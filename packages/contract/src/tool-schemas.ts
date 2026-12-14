@@ -279,7 +279,7 @@ const ACTION_SETS = {
     fields: {
       sliceId: text('The slice: the one changed ("save"; none adds one), removed, moved, or attached to.'), title: text('The slice\'s title.'), plan: text('The plan, in Markdown.'),
       kind: choice(SLICE_KINDS, 'What kind of change the slice is.'),
-      milestoneId: text('The milestone a new slice belongs to ("save"), or the one it moves to ("move").'),
+      milestoneId: text('The milestone a new slice belongs to ("save") or new slices belong to ("save_batch"), or the one it moves to ("move").'),
       workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
       deps: texts('The slice ids that must be merged before this one is built.'),
       afterSliceId: text('The slice it goes after ("move"); none puts it first.'),

@@ -510,7 +510,7 @@ test('slice save_batch plans 1 to 25 slices atomically: keys name batch slices b
   const item = (key: string, deps?: string[], extra: Record<string, unknown> = {}) => ({ key, title: key, plan: PLAN, ...(deps === undefined ? {} : { deps }), ...extra });
   const batch = (slices: unknown[], extra: Record<string, unknown> = {}) => asLead(engine, 'slice', { action: 'save_batch', milestoneId: OLD, slices, ...extra });
   const count = (sql: string) => (engine.conn.prepare(sql).get() as { n: number }).n;
-  const rows = () => [count('SELECT count(*) AS n FROM slices'), count('SELECT count(*) AS n FROM slice_dependencies'), count('SELECT count(*) AS n FROM acceptance_checks')];
+  const rows = () => [count('SELECT count(*) AS n FROM slices'), count('SELECT count(*) AS n FROM slice_dependencies'), count('SELECT count(*) AS n FROM acceptance_checks'), count('SELECT count(*) AS n FROM slice_checklist')];
   const refused: [string, unknown[], Record<string, unknown>?][] = [
     ['key a is used twice', [item('a'), item('a')]],
     ['deps make a cycle among a', [item('a', ['a'])]],
@@ -523,7 +523,7 @@ test('slice save_batch plans 1 to 25 slices atomically: keys name batch slices b
   ];
   for (const [message, slices, extra] of refused) {
     await expect(batch(slices, extra), message).rejects.toThrow(message);
-    expect(rows(), message).toEqual([1, 0, 0]);
+    expect(rows(), message).toEqual([1, 0, 0, 0]);
   }
 
   // b waits on a later slice (c) and on an existing one; c waits on a.
@@ -533,8 +533,33 @@ test('slice save_batch plans 1 to 25 slices atomically: keys name batch slices b
   const deps = engine.conn.prepare('SELECT slice_id AS s, depends_on_id AS d FROM slice_dependencies ORDER BY s, d').all();
   expect(deps).toEqual(expect.arrayContaining([{ s: id('b'), d: id('c') }, { s: id('b'), d: SLICE }, { s: id('c'), d: id('a') }]));
   expect(deps).toHaveLength(3);
-  expect(rows()).toEqual([4, 3, 3]);
+  expect(rows()).toEqual([4, 3, 3, 3]);
   expect(engine.conn.prepare('SELECT title FROM slices WHERE milestone_id = ? ORDER BY position').all(OLD).map((row) => (row as { title: string }).title)).toEqual(['Existing', 'b', 'a', 'c']);
+});
+
+test('slice save_batch in a Lead turn posts every created slice on the turn\'s roadmap card, and a refused batch posts none', async () => {
+  const outcomes: { ok: boolean; value?: unknown }[] = [];
+  const engine = await leadEngine(async ({ tools, token }) => {
+    const batch = async (slices: unknown[]) => outcomes.push(await tools.call(token, 'slice', { action: 'save_batch', milestoneId: OLD, slices }));
+    await batch([{ key: 'a', title: 'A', plan: PLAN }, { key: 'a', title: 'A again', plan: PLAN }]);
+    await batch([{ key: 'b', title: 'B', plan: PLAN, deps: ['a'], workflowSlug: 'docs' }, { key: 'a', title: 'A', plan: PLAN }]);
+  });
+  new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  await engine.session.receive({ type: 'snapshot.workflows', workflows: [DELIVERY, { ...DELIVERY, id: 'wf-docs', slug: 'docs' }], catalog: [] });
+  const cards = async () => RPC_CATALOG['chat.transcript'].output.parse(await rpc(engine, 'chat.transcript', { sessionId: engine.lead })).items
+    ?.filter((item) => item.kind === 'roadmap_changes');
+
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the wave' });
+
+  expect(outcomes.map(({ ok }) => ok)).toEqual([false, true]);
+  const id = (key: string) => (outcomes[1]?.value as { slices: { key: string; sliceId: string }[] }).slices.find((each) => each.key === key)?.sliceId;
+  expect(await cards()).toEqual([expect.objectContaining({
+    milestones: [],
+    slices: [
+      { sliceId: id('b'), milestoneId: OLD, op: 'created', title: 'B', workflowSlug: 'docs' },
+      { sliceId: id('a'), milestoneId: OLD, op: 'created', title: 'A', workflowSlug: 'feature' },
+    ],
+  })]);
 });
 
 test('milestone save and slice save post one roadmap_changes item per turn: created stays created, saving by id is an edit, outside a turn the write stands', async () => {
