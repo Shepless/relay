@@ -59,6 +59,8 @@ const SECRET_OWNER_ONLY = 'Raw credentials are owner-only in the Integrations UI
 /** Why the owner alone submits one-time auth codes, callback URLs, and API keys/tokens for subscriptions. */
 const SUBSCRIPTION_SECRET_OWNER_ONLY = 'One-time auth codes, callback URLs and API keys/tokens are owner-only in Subscriptions, so raw credentials never enter Lead\'s chat transcript or runner logs.';
 
+const MCP_CREDENTIAL_OWNER_ONLY = 'Raw credentials are owner-only: a header value, a client secret, an OAuth sign-in or a draft test of unsaved values never enters Lead\'s transcript (the host refuses them from an engine too).';
+
 /**
  * Branches and fields of RPCs Lead's tools reach (`rpc#op=branch.field`, as `surface` names them) that no Lead call
  * sends, each with why: what only the owner's window can do, what a Lead tool does another way, and what the plan
@@ -91,6 +93,13 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'integrations.connections#op=test.integrationKey': SECRET_OWNER_ONLY,
   'integrations.connections#op=test.config': SECRET_OWNER_ONLY,
   'integrations.connections#op=test.secret': SECRET_OWNER_ONLY,
+  'integrations.mcp#op=test.config': MCP_CREDENTIAL_OWNER_ONLY,
+  'integrations.mcp#op=oauthStart': MCP_CREDENTIAL_OWNER_ONLY,
+  'integrations.mcp#op=oauthStart.id': MCP_CREDENTIAL_OWNER_ONLY,
+  'integrations.mcp#op=oauthStart.redirectOrigin': MCP_CREDENTIAL_OWNER_ONLY,
+  'integrations.mcp#op=oauthFinish': MCP_CREDENTIAL_OWNER_ONLY,
+  'integrations.mcp#op=oauthFinish.id': MCP_CREDENTIAL_OWNER_ONLY,
+  'integrations.mcp#op=oauthFinish.callbackUrl': MCP_CREDENTIAL_OWNER_ONLY,
   'global.workflows.change#op=reset.projectId': 'A project override is reset by removing it: workflow remove with projectScoped, which the owner approves.',
   'chat.list#folder': 'The chat rail\'s own folder filter: chat list answers every chat.',
   'chat.list#before': 'The chat rail\'s lazy paging: chat list answers every chat.',
@@ -138,7 +147,6 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
 const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
   roadmap: ['pipeline.runs'],
-  integration: ['integrations.mcp', 'integrations.mcpBindings'], // closed in M88 G2
   efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
 };
 
@@ -178,6 +186,8 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.settings.get': { settings: { theme: 'carbon', governorTestSlots: null } },
   'global.rules': { content: '- Be plain' },
   'integrations.connections': { catalog: [], mcpServers: [], connections: [{ id: 'c1', label: 'Hub', config: { registry: 'docker.io', username: 'me' } }] },
+  'integrations.mcp': { servers: [{ id: 'm1', name: 'Docs', transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'oauth', entries: [{ kind: 'header', key: 'X-Team', sealed: true }], usedByProjects: 1 }] },
+  'integrations.mcpBindings': { bindings: [] },
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
@@ -432,6 +442,10 @@ const PLAN: readonly Plan[] = [
         { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' },
         { action: 'bind', area: 'preview', integrationKey: 'local-docker' },
         { action: 'unbind', area: 'deployment' },
+        { action: 'mcp_list' }, { action: 'mcp_add', name: 'Docs', url: 'https://mcp.example.com/mcp', authMode: 'oauth', scope: 'all_agents' },
+        { action: 'mcp_edit', serverId: 'm1', url: 'https://mcp.example.com/v2' }, { action: 'mcp_edit', serverId: 'm1', name: 'Docs 2', scope: 'lead_and_playbooks' },
+        { action: 'mcp_test', serverId: 'm1' }, { action: 'mcp_sign_out', serverId: 'm1' }, { action: 'mcp_bindings' },
+        { action: 'mcp_enable', serverId: 'm1', enabled: true, scope: 'all_agents' }, { action: 'mcp_remove', serverId: 'm1' },
       ];
     },
     proves: () => {
@@ -439,6 +453,16 @@ const PLAN: readonly Plan[] = [
       // an edit of one registry setting keeps the saved others; no call ever carries a token
       expect(sent('integrations.connections').filter((input) => (input as { op: string }).op === 'edit'))
         .toEqual([{ op: 'edit', id: 'c1', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme' } }]);
+      // an edit re-sends the stored header names without values; nothing Lead sends carries a value, a command or a sign-in
+      const mcp = sent('integrations.mcp') as { op: string }[];
+      expect(mcp.filter((input) => input.op === 'edit')).toEqual([
+        { op: 'edit', id: 'm1', config: { transport: 'http', url: 'https://mcp.example.com/v2', authMode: 'oauth', headers: [{ key: 'X-Team' }] } },
+        { op: 'edit', id: 'm1', name: 'Docs 2', defaultScope: 'lead_and_playbooks' },
+      ]);
+      expect(mcp.filter((input) => input.op === 'add')).toEqual([
+        { op: 'add', name: 'Docs', config: { transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'oauth' }, defaultScope: 'all_agents' },
+      ]);
+      expect(sent('integrations.mcpBindings')).toEqual([{ op: 'get' }, { op: 'set', serverId: 'm1', enabled: true, scope: 'all_agents' }]);
       // `project` `setup` reads the bindings too, so this tool's own calls are the last five
       expect(sent('integrations.bindings').slice(-5)).toEqual([
         { op: 'get' },

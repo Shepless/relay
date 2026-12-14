@@ -521,6 +521,16 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
       run: async (args) => (await bridge.host('integrations.connections', { op: 'remove', id: text(args, 'connectionId') }), 'removed'),
     },
+    'integration.mcp_remove': {
+      card: async (args) => {
+        const id = text(args, 'serverId');
+        const { servers } = await bridge.host('integrations.mcp', { op: 'list' });
+        const found = servers.find((each) => each.id === id);
+        if (!found) throw new Error(`No MCP server ${id}`);
+        return { title: `Remove the MCP server "${found.name}" and its stored credentials? ${found.usedByProjects} project${found.usedByProjects === 1 ? '' : 's'} use it.`, approveLabel: 'Remove MCP server' };
+      },
+      run: async (args) => (await bridge.host('integrations.mcp', { op: 'remove', id: text(args, 'serverId') }), 'removed'),
+    },
   };
 }
 

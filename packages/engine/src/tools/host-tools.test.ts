@@ -34,6 +34,7 @@ const WORKFLOWS = [
 const SETTINGS = { theme: 'carbon', leadDefault: null, spillWatermarkPercent: 90, governorReservedCores: 1, governorTestSlots: null, governorCoresPerTest: 2 };
 /** What the host answers a call: its registry, workflows and settings, or done. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
+  'integrations.mcp': { servers: [{ id: 'm1', transport: 'http', url: 'https://a.example.com', authMode: 'none', entries: [] }, { id: 'm2', transport: 'stdio', url: null, authMode: 'none', entries: [] }] },
   'global.subscriptions.registry': REGISTRY, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS },
   'global.subscriptions.signIn': {
     status: 'waiting',
@@ -251,6 +252,16 @@ test('workflow save carries a model step\'s playbook brief and output to the hos
   } }]);
   await expect(call('workflow', { action: 'save', workflow: { ...QUICK, steps: [{ ...STEP, output: 'essay' }] } }))
     .rejects.toThrow('workflow.steps[0].output: expected one of none, report, design, verdict, slices, code, got "essay"');
+});
+
+test('integration mcp_add and mcp_edit name the owner\'s next step, and an edit of a local command server is refused', async () => {
+  const { call } = lead();
+  const added = await call('integration', { action: 'mcp_add', name: 'Docs', url: 'https://mcp.example.com/mcp', authMode: 'none' });
+  expect(added.value).toMatchObject({ next: expect.stringContaining('Ask the owner') });
+  expect(JSON.stringify(added.sent)).not.toMatch(/value|command|secret/i);
+  const edited = await call('integration', { action: 'mcp_edit', serverId: 'm1', name: 'Docs 2' });
+  expect(edited.value).toMatchObject({ next: expect.stringContaining('Ask the owner') });
+  await expect(call('integration', { action: 'mcp_edit', serverId: 'm2', url: 'https://x.example.com' })).rejects.toThrow('local command');
 });
 
 test('workflow remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {

@@ -284,7 +284,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       ...triggerActions(places.triggers),
     },
     subscription: subscriptionActions(bridge),
-    integration: { ...integrationActions(bridge), ...bindingActions(settings['integrations.bindings']) },
+    integration: { ...integrationActions(bridge), ...mcpActions(bridge), ...bindingActions(settings['integrations.bindings']) },
   };
 }
 
@@ -435,6 +435,49 @@ function integrationActions(bridge: HostBridge): Record<string, ToolHandler> {
       const { testResult } = await call({ op: 'test', id: id(args), ...defined({ image: args.image as string | undefined }) });
       return { testResult };
     },
+  };
+}
+
+type McpConfig = Extract<HostInput<'integrations.mcp'>, { op: 'add' }>['config'];
+type McpScope = NonNullable<Extract<HostInput<'integrations.mcp'>, { op: 'add' }>['defaultScope']>;
+const OWNER_MCP_NEXT = 'Ask the owner to add any header token, OAuth sign-in or local command in System → Integrations; none is ever given to Lead.';
+
+/**
+ * `integration`'s external MCP actions, over `integrations.mcp` and `integrations.mcpBindings`. Lead manages HTTP
+ * servers only: no credential, sign-in or command is taken, and an edit re-sends the stored header names without values.
+ */
+function mcpActions(bridge: HostBridge): Record<string, ToolHandler> {
+  const mcp = (input: HostInput<'integrations.mcp'>) => bridge.host('integrations.mcp', input);
+  const id = (args: Args): string => text(args, 'serverId');
+  const scope = (args: Args) => defined({ defaultScope: args.scope as McpScope | undefined });
+  return {
+    mcp_list: async () => ({ servers: (await mcp({ op: 'list' })).servers }),
+    mcp_add: async (args) => {
+      const config: McpConfig = { transport: 'http', url: text(args, 'url'), authMode: text(args, 'authMode') as 'none' | 'oauth' };
+      const { server } = await mcp({ op: 'add', name: text(args, 'name'), config, ...scope(args) });
+      return { server, next: OWNER_MCP_NEXT };
+    },
+    mcp_edit: async (args) => {
+      const stored = async () => (await mcp({ op: 'list' })).servers.find((each) => each.id === id(args)) ?? fail(`No MCP server ${id(args)}`);
+      let config: McpConfig | undefined;
+      if (args.url !== undefined || args.authMode !== undefined) {
+        const was = await stored();
+        if (was.transport !== 'http') fail('A local command server is changed by the owner in System → Integrations');
+        const headers = was.entries.filter((entry) => entry.kind === 'header').map((entry) => ({ key: entry.key }));
+        config = {
+          transport: 'http', url: (args.url as string | undefined) ?? was.url ?? fail('url must be given'),
+          authMode: (args.authMode as 'none' | 'oauth' | undefined) ?? was.authMode, ...(headers.length > 0 ? { headers } : {}),
+        };
+      }
+      const { server } = await mcp({ op: 'edit', id: id(args), ...defined({ name: args.name as string | undefined, config }), ...scope(args) });
+      return { server, next: OWNER_MCP_NEXT };
+    },
+    mcp_test: async (args) => ({ testResult: (await mcp({ op: 'test', id: id(args) })).testResult }),
+    mcp_sign_out: async (args) => ({ server: (await mcp({ op: 'oauthDisconnect', id: id(args) })).server }),
+    mcp_bindings: () => bridge.host('integrations.mcpBindings', { op: 'get' }),
+    mcp_enable: (args) => bridge.host('integrations.mcpBindings', {
+      op: 'set', serverId: id(args), enabled: args.enabled === true, ...defined({ scope: args.scope as McpScope | undefined }),
+    }),
   };
 }
 

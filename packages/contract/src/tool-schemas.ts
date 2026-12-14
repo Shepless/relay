@@ -6,6 +6,7 @@
  */
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
+import { MCP_ROLE_SCOPES } from './mcp';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
@@ -509,6 +510,12 @@ const ACTION_SETS = {
       command: text('The shell command that releases ("relay" deployment, mode "command").'),
       dockerfile: text('The Dockerfile, a file inside the repository (deployment through a registry).'),
       context: text('The docker build context, a folder inside the repository (deployment through a registry).'),
+      serverId: text('The external MCP server, as mcp_list answers it.'),
+      name: text('The MCP server\'s display name.'),
+      url: text('The MCP server\'s https:// (or local http://) endpoint.'),
+      authMode: choice(['none', 'oauth'], 'How the MCP server signs a caller in: not at all, or by the owner\'s OAuth sign-in. Header tokens are the owner\'s alone.'),
+      scope: choice(MCP_ROLE_SCOPES, 'Which agents get an MCP server: Lead and playbooks, or every agent.'),
+      enabled: bool('Whether this project uses the MCP server.'),
     },
     actions: {
       list: { does: 'List the integrations Relay knows and the host\'s connections to them (never a secret).' },
@@ -525,6 +532,17 @@ const ACTION_SETS = {
         needs: ['area', 'integrationKey'], takes: ['connectionId', 'mode', 'command', 'registry', 'image', 'dockerfile', 'context'],
       },
       unbind: { does: 'Drop an Area\'s saved binding: it goes back to the default, and a deployment to what the repository suggests.', needs: ['area'] },
+      mcp_list: { does: 'List the host\'s external MCP servers: endpoint, status, tools and how many projects use each (never a secret).' },
+      mcp_add: {
+        does: 'Add an external HTTP MCP server without any credential: the owner enters header tokens, signs in (OAuth) and adds local-command servers in System → Integrations.',
+        needs: ['name', 'url', 'authMode'], takes: ['scope'],
+      },
+      mcp_edit: { does: 'Change an HTTP MCP server\'s name, endpoint, sign-in mode or scope; its stored credentials are left as they are.', needs: ['serverId'], takes: ['name', 'url', 'authMode', 'scope'] },
+      mcp_test: { does: 'Connect to a saved MCP server as stored and count its tools.', needs: ['serverId'] },
+      mcp_sign_out: { does: 'Sign out of an OAuth MCP server and clear its stored tokens.', needs: ['serverId'] },
+      mcp_bindings: { does: 'Read which external MCP servers this project has switched on, and for which agents.' },
+      mcp_enable: { does: 'Switch an MCP server on or off for this project; scope omitted keeps its scope or takes its default.', needs: ['serverId', 'enabled'], takes: ['scope'] },
+      mcp_remove: { does: 'Ask the owner to remove an MCP server from the host (every project loses it).', needs: ['serverId'] },
     },
   },
   files_read: {
@@ -623,7 +641,7 @@ export const TOOL_SCHEMAS = {
   }),
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
-  integration: actionTool('Integration', 'List the host\'s integrations and connections, add, edit or test a registry connection, or ask the owner to remove one; read, bind or unbind which integration serves each Area of this project. Access tokens are the owner\'s alone, entered in System → Integrations.', ACTION_SETS.integration),
+  integration: actionTool('Integration', 'List the host\'s integrations and connections, add, edit or test a registry connection, or ask the owner to remove one; list, add, edit, test, switch on or ask the owner to remove external HTTP MCP servers; read, bind or unbind which integration serves each Area of this project. Access tokens, header values, OAuth sign-in and local commands are the owner\'s alone, entered in System → Integrations.', ACTION_SETS.integration),
   command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),
   }),

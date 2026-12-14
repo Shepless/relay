@@ -10,7 +10,7 @@ const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'files_read'
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [
-  'chat delete', 'command_run', 'files cleanup', 'files delete', 'integration remove', 'milestone release', 'milestone remove', 'project remove',
+  'chat delete', 'command_run', 'files cleanup', 'files delete', 'integration mcp_remove', 'integration remove', 'milestone release', 'milestone remove', 'project remove',
   'release decide', 'slice remove', 'slice_run settle', 'workflow remove', 'workflow settle_gate',
 ];
 
