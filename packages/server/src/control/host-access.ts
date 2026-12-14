@@ -63,21 +63,46 @@ const SIGNED_OUT = 4401;
 const csv = (value: string | null): string[] => (value ?? '').split(',').map((item) => item.trim()).filter((item) => item !== '');
 const joinCsv = (items: readonly string[]): string | null => (items.length === 0 ? null : items.join(','));
 
+// a Cloudflare deployment from the environment is a network one unless RELAY_HOST says otherwise
+function listenModeOf(row: HostAccess, env: EnvOverrides): Effective['listenMode'] {
+  if (env.host) return LOCAL_HOSTS.has(env.host.value) ? 'local' : 'network';
+  return env.cloudflare ? 'network' : row.listenMode;
+}
+
+/** The stored Cloudflare setup, or null until it has a team domain and at least one audience tag. */
+function storedCloudflare(row: HostAccess): CloudflareConfig | null {
+  const audience = csv(row.cfAudienceCsv);
+  if (!row.cfTeamDomain || audience.length === 0) return null;
+  return { teamDomain: row.cfTeamDomain, audience, allowedEmails: csv(row.cfAllowedEmailsCsv) };
+}
+
 /** The stored choice with the environment's overrides applied; pure, so boot and every later change agree. */
 export function effectiveAccess(row: HostAccess, env: EnvOverrides): Effective {
-  // a Cloudflare deployment from the environment is a network one unless RELAY_HOST says otherwise
-  const listenMode = env.host ? (LOCAL_HOSTS.has(env.host.value) ? 'local' : 'network') : env.cloudflare ? 'network' : row.listenMode;
-  const cloudflare = env.cloudflare?.value ?? (row.cfTeamDomain && csv(row.cfAudienceCsv).length > 0
-    ? { teamDomain: row.cfTeamDomain, audience: csv(row.cfAudienceCsv), allowedEmails: csv(row.cfAllowedEmailsCsv) }
-    : null);
+  const listenMode = listenModeOf(row, env);
   return {
     listenMode,
     bindHost: env.host?.value ?? (listenMode === 'network' ? NETWORK_BIND : LOOPBACK_BIND),
     port: env.port?.value ?? row.port,
     authMode: env.cloudflare ? 'cloudflare' : row.authMode,
-    cloudflare,
+    cloudflare: env.cloudflare?.value ?? storedCloudflare(row),
     previewDomain: env.previewDomain?.value ?? row.previewDomain,
   };
+}
+
+const trimmedCsv = (items: readonly string[]): string | null => joinCsv(items.map((item) => item.trim()).filter((item) => item !== ''));
+const hostnameOrNull = (value: string | null): string | null => value?.trim().toLowerCase() || null;
+
+/** The stored columns an owner's change sets, each field left out kept as it is. */
+function columnsOf(change: AccessChange): { -readonly [K in keyof HostAccessPatch]: HostAccessPatch[K] } {
+  const patch: { -readonly [K in keyof HostAccessPatch]: HostAccessPatch[K] } = {};
+  if (change.listenMode !== undefined) patch.listenMode = change.listenMode;
+  if (change.port !== undefined) patch.port = change.port;
+  if (change.authMode !== undefined) patch.authMode = change.authMode;
+  if (change.cfTeamDomain !== undefined) patch.cfTeamDomain = hostnameOrNull(change.cfTeamDomain);
+  if (change.cfAudience !== undefined) patch.cfAudienceCsv = trimmedCsv(change.cfAudience);
+  if (change.cfAllowedEmails !== undefined) patch.cfAllowedEmailsCsv = trimmedCsv(change.cfAllowedEmails);
+  if (change.previewDomain !== undefined) patch.previewDomain = hostnameOrNull(change.previewDomain);
+  return patch;
 }
 
 /** The sign-in every request and upgrade passes, swappable while the server runs. */
@@ -229,14 +254,7 @@ export class HostAccessService {
 
   /** The stored columns `change` sets, with a token made when token sign-in is first chosen. */
   private patchOf(row: HostAccess, change: AccessChange): HostAccessPatch {
-    const patch: { -readonly [K in keyof HostAccessPatch]: HostAccessPatch[K] } = {};
-    if (change.listenMode !== undefined) patch.listenMode = change.listenMode;
-    if (change.port !== undefined) patch.port = change.port;
-    if (change.authMode !== undefined) patch.authMode = change.authMode;
-    if (change.cfTeamDomain !== undefined) patch.cfTeamDomain = change.cfTeamDomain?.trim().toLowerCase() || null;
-    if (change.cfAudience !== undefined) patch.cfAudienceCsv = joinCsv(change.cfAudience.map((tag) => tag.trim()).filter((tag) => tag !== ''));
-    if (change.cfAllowedEmails !== undefined) patch.cfAllowedEmailsCsv = joinCsv(change.cfAllowedEmails.map((email) => email.trim()).filter((email) => email !== ''));
-    if (change.previewDomain !== undefined) patch.previewDomain = change.previewDomain?.trim().toLowerCase() || null;
+    const patch = columnsOf(change);
     if ((patch.authMode ?? row.authMode) === 'token' && row.tokenBlob === null) Object.assign(patch, this.sealedSecrets());
     return patch;
   }
