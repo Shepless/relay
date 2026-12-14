@@ -1,0 +1,307 @@
+import { mcpNameProblem, mcpSlugOf, mcpUrlProblem, type McpRoleScope, type McpServer, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { useState } from 'react';
+import { messageOf } from '../transport/error';
+import { useTransport } from '../transport/react';
+import { entriesOf, entryRowsOf, EntryRows, type EntryRow } from './McpEntryRows';
+import { SignIn } from './McpSignIn';
+import { Button } from './relay/Button';
+import { Callout } from './relay/Extras';
+import { Field, Input } from './relay/Form';
+import { Column, Row, Text } from './relay/Layout';
+import { SegmentedControl } from './relay/SegmentedControl';
+import { Sheet } from './relay/Templates';
+import { duration } from './SliceStepTrack';
+
+type McpInput = RpcInput<'integrations.mcp'>;
+type McpOutput = RpcOutput<'integrations.mcp'>;
+type McpConfig = NonNullable<Extract<McpInput, { op: 'test' }>['config']>;
+type TestResult = NonNullable<McpOutput['testResult']>;
+type AuthMode = 'none' | 'oauth' | 'headers';
+type Transport = 'http' | 'stdio';
+
+/** Splits on spaces, keeping a quoted run (single or double quotes) as one argument; no shell expansion happens. */
+function splitArgs(text: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  let open = false;
+  for (const char of text) {
+    if (quote !== null) {
+      if (char === quote) quote = null;
+      else current += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      open = true;
+    } else if (/\s/.test(char)) {
+      if (open || current !== '') args.push(current);
+      current = '';
+      open = false;
+    } else {
+      current += char;
+    }
+  }
+  if (open || current !== '') args.push(current);
+  return args;
+}
+
+const quoteArg = (arg: string) => (/[\s"']/.test(arg) || arg === '' ? `"${arg}"` : arg);
+
+const TRANSPORTS = [{ value: 'http', label: 'HTTP URL' }, { value: 'stdio', label: 'Local command' }] as const;
+const AUTH_MODES = [{ value: 'none', label: 'No auth' }, { value: 'oauth', label: 'OAuth' }, { value: 'headers', label: 'Headers' }] as const;
+const SCOPES: readonly { readonly value: McpRoleScope; readonly title: string; readonly note: string; readonly recommended?: true }[] = [
+  { value: 'lead_and_playbooks', title: 'Lead & Playbooks only', note: 'Keeps short-lived builders and reviewers fast and focused.', recommended: true },
+  { value: 'all_agents', title: 'All agents', note: 'Lead, Playbooks, Builders & Reviewers.' },
+];
+
+interface Draft {
+  readonly name: string;
+  readonly transport: Transport;
+  readonly url: string;
+  readonly authMode: AuthMode;
+  readonly headers: readonly EntryRow[];
+  readonly command: string;
+  readonly args: string;
+  readonly env: readonly EntryRow[];
+  readonly scope: McpRoleScope;
+}
+
+const draftOf = (server: McpServer | null): Draft => ({
+  name: server?.name ?? '',
+  transport: server?.transport ?? 'http',
+  url: server?.url ?? '',
+  authMode: server?.authMode ?? 'none',
+  headers: entryRowsOf(server, 'header'),
+  command: server?.command ?? '',
+  args: (server?.args ?? []).map(quoteArg).join(' '),
+  env: entryRowsOf(server, 'env'),
+  scope: server?.defaultScope ?? 'lead_and_playbooks',
+});
+
+function configOf(draft: Draft): McpConfig {
+  if (draft.transport === 'http') {
+    return { transport: 'http', url: draft.url.trim(), authMode: draft.authMode, headers: draft.authMode === 'headers' ? [...entriesOf(draft.headers)] : [] };
+  }
+  return { transport: 'stdio', command: draft.command.trim(), args: splitArgs(draft.args), env: [...entriesOf(draft.env)] };
+}
+
+const connectionProblem = (draft: Draft): string | null =>
+  draft.transport === 'http' ? (draft.url.trim() === '' ? 'an endpoint URL is required' : mcpUrlProblem(draft.url.trim())) : draft.command.trim() === '' ? 'a command is required' : null;
+
+type TestState = { readonly phase: 'idle' } | { readonly phase: 'running' } | { readonly phase: 'done'; readonly result: TestResult } | { readonly phase: 'failed'; readonly message: string };
+
+interface SheetProps {
+  /** The stored server when editing, null when adding. */
+  readonly server: McpServer | null;
+  readonly onClose: () => void;
+}
+
+/** Add / Edit one external MCP server: connection, auth, sealed secrets, default role scope and a live Test connection. */
+export function McpServerSheet({ server, onClose }: SheetProps) {
+  const socket = useTransport();
+  const [draft, setDraft] = useState(() => draftOf(server));
+  // once an Add has landed, the sheet is editing that server, so a retry never adds a second one
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const id = server?.id ?? savedId;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [test, setTest] = useState<TestState>({ phase: 'idle' });
+  const set = (change: Partial<Draft>) => setDraft((current) => ({ ...current, ...change }));
+
+  const nameProblem = mcpNameProblem(draft.name);
+  const urlProblem = connectionProblem(draft);
+  const signInOnSave = draft.transport === 'http' && draft.authMode === 'oauth' && server?.authMode !== 'oauth';
+  const invalid = nameProblem !== null || urlProblem !== null;
+
+  const runTest = () => {
+    setTest({ phase: 'running' });
+    socket.call('integrations.mcp', { op: 'test', ...(id !== null && { id }), config: configOf(draft) })
+      .then(({ testResult }) => setTest(testResult === undefined ? { phase: 'idle' } : { phase: 'done', result: testResult }))
+      .catch((failure: unknown) => setTest({ phase: 'failed', message: messageOf(failure) }));
+  };
+
+  const save = (thenSignIn: boolean) => {
+    // the tab opens in the click so popup blockers allow it; the sign-in page must not be able to script this one
+    const tab = thenSignIn ? window.open('', '_blank') : null;
+    if (tab !== null) tab.opener = null;
+    setSaving(true);
+    setError(null);
+    const config = configOf(draft);
+    const write: McpInput = id === null
+      ? { op: 'add', name: draft.name.trim(), defaultScope: draft.scope, config }
+      : { op: 'edit', id, name: draft.name.trim(), defaultScope: draft.scope, config };
+    socket.call('integrations.mcp', write)
+      .then(async (saved) => {
+        const savedServerId = id ?? saved.server?.id;
+        if (savedServerId === undefined) throw new Error('the server was not saved');
+        setSavedId(savedServerId);
+        if (thenSignIn) {
+          const { authorizationUrl } = await socket.call('integrations.mcp', { op: 'oauthStart', id: savedServerId, redirectOrigin: window.location.origin });
+          // a blocked tab leaves the server saved with its Sign in button on the card
+          if (authorizationUrl !== undefined && tab !== null && !tab.closed) tab.location.href = authorizationUrl;
+        }
+        onClose();
+      })
+      .catch((failure: unknown) => {
+        tab?.close();
+        setError(messageOf(failure));
+      })
+      .finally(() => setSaving(false));
+  };
+
+  const footer = (
+    <>
+      <Button block onClick={onClose}>Cancel</Button>
+      <Button block icon="refresh-cw" loading={test.phase === 'running'} disabled={urlProblem !== null || saving} onClick={runTest}>Test connection</Button>
+      <Button block variant="primary" loading={saving} disabled={invalid || saving} onClick={() => save(signInOnSave)}>{signInOnSave ? 'Save & sign in' : 'Save'}</Button>
+    </>
+  );
+
+  return (
+    <Sheet open kind="form" title={server === null && savedId === null ? 'Add MCP server' : 'Edit MCP server'} breadcrumb="MCP servers" onOpenChange={(open) => !open && onClose()} footer={footer}>
+      <Column gap={4} className="px-4 py-4 md:px-6">
+        {error !== null && <div role="alert"><Callout tone="destructive" icon="octagon-x" title="Could not save" description={error} /></div>}
+        <Field label="Name" hint={`Agents see its tools as ${mcpSlugOf(draft.name) || 'name'}__*. Names starting relay- are reserved.`} {...(draft.name !== '' && nameProblem !== null && { error: nameProblem })}>
+          <Input value={draft.name} invalid={draft.name !== '' && nameProblem !== null} placeholder="Linear" onChange={(event) => set({ name: event.target.value })} />
+        </Field>
+        <Column gap={2}>
+          <Text variant="small" muted>Transport</Text>
+          <TransportPicker value={draft.transport} locked={id !== null} onChange={(transport) => set({ transport })} />
+        </Column>
+        {draft.transport === 'http'
+          ? <HttpFields draft={draft} problem={urlProblem} server={server} set={set} />
+          : <StdioFields draft={draft} problem={urlProblem} set={set} />}
+        <ScopeCards value={draft.scope} onChange={(scope) => set({ scope })} />
+        <TestPanel state={test} onSwitchToOAuth={draft.transport === 'http' && draft.authMode !== 'oauth' ? () => { set({ authMode: 'oauth' }); setTest({ phase: 'idle' }); } : null} />
+      </Column>
+    </Sheet>
+  );
+}
+
+function TransportPicker({ value, locked, onChange }: { readonly value: Transport; readonly locked: boolean; readonly onChange: (value: Transport) => void }) {
+  return (
+    <>
+      <SegmentedControl aria-label="Transport" items={TRANSPORTS.map((item) => ({ ...item, disabled: locked && item.value !== value }))} value={value} onValueChange={(next) => onChange(next as Transport)} />
+      {locked && <Text variant="small" muted as="p">The transport is fixed once a server is saved.</Text>}
+    </>
+  );
+}
+
+interface FieldsProps {
+  readonly draft: Draft;
+  readonly problem: string | null;
+  readonly set: (change: Partial<Draft>) => void;
+}
+
+function HttpFields({ draft, problem, server, set }: FieldsProps & { readonly server: McpServer | null }) {
+  const shown = draft.url.trim() !== '' && problem !== null;
+  return (
+    <>
+      <Field label="Endpoint URL" {...(shown && { error: problem })}>
+        <Input code type="url" invalid={shown} placeholder="https://mcp.example.com/mcp" value={draft.url} onChange={(event) => set({ url: event.target.value })} />
+      </Field>
+      <Column gap={2}>
+        <Text variant="small" muted>Authentication</Text>
+        <SegmentedControl aria-label="Authentication" items={AUTH_MODES} value={draft.authMode} onValueChange={(next) => set({ authMode: next as AuthMode })} />
+      </Column>
+      {draft.authMode === 'headers' && <EntryRows label="Headers" addLabel="Add header" keyPlaceholder="Authorization" rows={draft.headers} onChange={(headers) => set({ headers })} />}
+      {draft.authMode === 'oauth' && <OAuthStatus server={server} />}
+    </>
+  );
+}
+
+function oauthLine(server: McpServer | null): string {
+  if (server?.authMode !== 'oauth' || server.oauth === null) return 'Not signed in';
+  if (server.oauth.status === 'connected') return server.oauth.expiresAt === null ? 'Signed in' : `Signed in · expires in ${duration(server.oauth.expiresAt - Date.now())}`;
+  return `Sign-in needed${server.oauth.lastError === null ? '' : `: ${server.oauth.lastError}`}`;
+}
+
+function OAuthStatus({ server }: { readonly server: McpServer | null }) {
+  const socket = useTransport();
+  const [error, setError] = useState<string | null>(null);
+  const saved = server?.authMode === 'oauth' ? server : null;
+  const disconnect = () => {
+    if (saved === null) return;
+    setError(null);
+    socket.call('integrations.mcp', { op: 'oauthDisconnect', id: saved.id }).catch((failure: unknown) => setError(messageOf(failure)));
+  };
+  return (
+    <Column gap={2}>
+      <Text variant="small" as="p">{oauthLine(server)}</Text>
+      {saved === null
+        ? <Text variant="small" muted as="p">Save to sign in — you will be sent to the server's sign-in page.</Text>
+        : <Row gap={2} wrap><SignIn server={saved} />{saved.oauth !== null && <Button size="sm" variant="ghost" onClick={disconnect}>Disconnect</Button>}</Row>}
+      {error !== null && <Text variant="small" as="p" className="break-words text-destructive"><span role="alert">{error}</span></Text>}
+    </Column>
+  );
+}
+
+function StdioFields({ draft, problem, set }: FieldsProps) {
+  return (
+    <>
+      <Field label="Command" {...(problem !== null && draft.command.trim() !== '' && { error: problem })}>
+        <Input code placeholder="sentry-mcp" value={draft.command} onChange={(event) => set({ command: event.target.value })} />
+      </Field>
+      <Field label="Arguments" hint="Space-separated; quote values with spaces. No shell expansion.">
+        <Input code placeholder="--stdio" value={draft.args} onChange={(event) => set({ args: event.target.value })} />
+      </Field>
+      <EntryRows label="Environment variables" addLabel="Add variable" keyPlaceholder="API_TOKEN" rows={draft.env} onChange={(env) => set({ env })} />
+      <Callout tone="neutral" icon="terminal" title="Local command MCPs start a subprocess for each agent session." description="Prefer HTTP or pre-installed binaries over npx." />
+    </>
+  );
+}
+
+function ScopeCards({ value, onChange }: { readonly value: McpRoleScope; readonly onChange: (value: McpRoleScope) => void }) {
+  return (
+    <Column gap={2}>
+      <Text variant="small" muted>Default role scope</Text>
+      <div role="radiogroup" aria-label="Default role scope" className="flex flex-col gap-2">
+        {SCOPES.map((scope) => (
+          <button
+            key={scope.value}
+            type="button"
+            role="radio"
+            aria-checked={value === scope.value}
+            onClick={() => onChange(scope.value)}
+            className={`flex flex-col gap-0.5 rounded-lg border px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-primary ${value === scope.value ? 'border-primary bg-secondary' : 'border-border bg-card'}`}
+          >
+            <span className="label">{scope.title}{scope.recommended && <span className="small ml-2 text-muted-foreground">Recommended</span>}</span>
+            <span className="small text-muted-foreground">{scope.note}</span>
+          </button>
+        ))}
+      </div>
+      <Text variant="small" muted as="p">Each project can narrow or widen this when it switches the server on.</Text>
+    </Column>
+  );
+}
+
+function TestPanel({ state, onSwitchToOAuth }: { readonly state: TestState; readonly onSwitchToOAuth: (() => void) | null }) {
+  const [showTools, setShowTools] = useState(false);
+  if (state.phase === 'idle') return <Text variant="small" muted as="p">Test the connection to discover its tools before saving.</Text>;
+  if (state.phase === 'running') return <div role="status"><Callout tone="neutral" icon="refresh-cw" title="Connecting… listing tools" /></div>;
+  if (state.phase === 'failed') return <div role="alert"><Callout tone="destructive" icon="octagon-x" title="Couldn’t connect" description={state.message} /></div>;
+  const { result } = state;
+  if (!result.ok) {
+    const switchable = result.authRequired && onSwitchToOAuth !== null;
+    return (
+      <div role="alert">
+        <Callout
+          tone="destructive"
+          icon="octagon-x"
+          title="Couldn’t connect"
+          description={result.message}
+          {...(switchable && { actions: <Button size="sm" onClick={onSwitchToOAuth}>Switch to OAuth</Button> })}
+        >
+          {switchable && <Text variant="small" as="p">This server offers OAuth sign-in</Text>}
+        </Callout>
+      </div>
+    );
+  }
+  const count = result.toolCount ?? result.toolNames.length;
+  return (
+    <div role="status">
+      <Callout tone="neutral" icon="circle-check" title={`Connected · ${count} ${count === 1 ? 'tool' : 'tools'} discovered`} actions={result.toolNames.length > 0 && <Button size="sm" variant="ghost" onClick={() => setShowTools(!showTools)}>{showTools ? 'Hide tool names' : 'Show tool names'}</Button>}>
+        {showTools && <Text variant="small" as="p" className="break-words font-mono">{result.toolNames.join(' ')}</Text>}
+      </Callout>
+    </div>
+  );
+}

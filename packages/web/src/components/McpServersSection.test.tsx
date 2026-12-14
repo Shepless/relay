@@ -14,7 +14,7 @@ const roots: Root[] = [];
 type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 
 /** The section on a socket over a fake wire; `answer`/`fail` settle the latest RPC of a name. */
-function render(servers: readonly McpServer[] | null, extra: { onAdd?: () => void; onEdit?: (server: McpServer) => void } = {}) {
+function render(servers: readonly McpServer[] | null) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -24,7 +24,7 @@ function render(servers: readonly McpServer[] | null, extra: { onAdd?: () => voi
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><McpServersSection servers={servers} {...extra} /></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><McpServersSection servers={servers} /></TransportProvider>));
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   const latest = () => sent.at(-1)?.callId;
   return {
@@ -56,15 +56,14 @@ afterEach(() => {
 });
 
 test('loading shows skeletons, and no servers shows the empty state with Add', () => {
-  const added = vi.fn();
   render(null);
   expect(document.querySelector('[aria-busy="true"]')).not.toBeNull();
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
-  render([], { onAdd: added });
+  render([]);
   expect(document.body.textContent).toContain('No MCP servers yet');
   click('Add MCP server');
-  expect(added).toHaveBeenCalledOnce();
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Add MCP server');
 });
 
 test('each card shows its transport, status, tools, auth chip and footer; ≥ 25 tools warns in amber', () => {
@@ -165,17 +164,17 @@ test('a blocked tab shows the URL as a link and a paste field that finishes the 
   expect(screen.calls().at(-1)).toEqual({ op: 'oauthFinish', id: 'notion', callbackUrl: 'http://localhost/cb?code=1' });
 });
 
-test('Edit raises the callback and Remove… opens a confirm that removes the server', async () => {
-  const edited = vi.fn();
+test('Edit opens the sheet on the stored server and Remove… opens a confirm that removes the server', async () => {
   const linear = server('linear');
-  const screen = render([linear], { onEdit: edited });
+  const screen = render([linear]);
   const open = (item: string) => {
     act(() => void button('linear actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
     const found = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((each) => each.textContent?.startsWith(item));
     return act(async () => found?.click());
   };
   await open('Edit');
-  expect(edited).toHaveBeenCalledWith(linear);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Edit MCP server');
+  act(() => button('Cancel').click());
   await open('Remove…');
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement;
   expect(dialog.textContent).toContain('Remove linear?');

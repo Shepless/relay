@@ -3,10 +3,11 @@ import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { McpRemoveDialog } from './IntegrationRemoveDialog';
+import { McpServerSheet } from './McpServerSheet';
+import { oauthFailed, SignIn } from './McpSignIn';
 import { Badge } from './relay/Badge';
 import { Button, ButtonGroup } from './relay/Button';
 import { Chip, Section, Skeleton } from './relay/Extras';
-import { Input } from './relay/Form';
 import { Icon } from './relay/Icon';
 import { Column, Divider, Grid, Row, Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
@@ -24,14 +25,15 @@ const STATUS: Readonly<Record<ReturnType<typeof mcpCardStatus>, { readonly label
 interface SectionProps {
   /** The servers from the `integrations` view; null until it has a value. */
   readonly servers: readonly McpServer[] | null;
-  /** Hidden until the owner can act on them. */
-  readonly onAdd?: () => void;
-  readonly onEdit?: (server: McpServer) => void;
 }
 
-/** The host's external MCP servers: what each is, whether it works, and Test, Sign in and Remove. */
-export function McpServersSection({ servers, onAdd, onEdit }: SectionProps) {
+/** The host's external MCP servers: what each is, whether it works, and Add, Edit, Test, Sign in and Remove. */
+export function McpServersSection({ servers }: SectionProps) {
   const [removing, setRemoving] = useState<McpServer | null>(null);
+  // the id, not the server, so the open sheet follows the live view (an OAuth sign-in lands while it is open)
+  const [sheet, setSheet] = useState<'new' | string | null>(null);
+  const onAdd = () => setSheet('new');
+  const editing = sheet === null || sheet === 'new' ? null : (servers?.find((each) => each.id === sheet) ?? null);
   let body;
   if (servers === null) {
     body = (
@@ -46,23 +48,24 @@ export function McpServersSection({ servers, onAdd, onEdit }: SectionProps) {
         icon="plug"
         title="No MCP servers yet"
         description="Add a server to give AI agents extra tools they can call on demand. Each project switches on the ones it wants."
-        action={onAdd && <Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button>}
+        action={<Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button>}
       />
     );
   } else {
     body = (
       <Grid cols={2}>
-        {servers.map((server) => <McpCard key={server.id} server={server} onEdit={onEdit} onRemove={() => setRemoving(server)} />)}
+        {servers.map((server) => <McpCard key={server.id} server={server} onEdit={() => setSheet(server.id)} onRemove={() => setRemoving(server)} />)}
       </Grid>
     );
   }
   return (
     <>
       <Section title="MCP servers" {...(servers !== null && { count: servers.length })} hint="Tools AI agents can call on demand — enabled per project">
-        {servers !== null && servers.length > 0 && onAdd && <ButtonGroup><Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button></ButtonGroup>}
+        {servers !== null && servers.length > 0 && <ButtonGroup><Button size="sm" icon="plus" onClick={onAdd}>Add MCP server</Button></ButtonGroup>}
         {body}
       </Section>
       {removing !== null && <McpRemoveDialog key={removing.id} server={removing} onClose={() => setRemoving(null)} />}
+      {sheet !== null && (sheet === 'new' || editing !== null) && <McpServerSheet key={sheet} server={editing} onClose={() => setSheet(null)} />}
     </>
   );
 }
@@ -88,7 +91,7 @@ function ToolsBadge({ server }: { readonly server: McpServer }) {
 
 interface CardProps {
   readonly server: McpServer;
-  readonly onEdit: ((server: McpServer) => void) | undefined;
+  readonly onEdit: () => void;
   readonly onRemove: () => void;
 }
 
@@ -113,8 +116,8 @@ function McpCard({ server, onEdit, onRemove }: CardProps) {
       .finally(() => setTesting(false));
   };
   const items = [
-    ...(onEdit ? [{ id: 'edit', label: 'Edit', icon: 'pen-line', onSelect: () => onEdit(server) } as const] : []),
-    ...(onEdit ? ['separator' as const] : []),
+    { id: 'edit', label: 'Edit', icon: 'pen-line', onSelect: onEdit } as const,
+    'separator' as const,
     { id: 'remove', label: 'Remove…', icon: 'trash-2', destructive: true, onSelect: onRemove } as const,
   ];
   return (
@@ -151,9 +154,6 @@ interface StatusProps {
   readonly status: ReturnType<typeof mcpCardStatus>;
 }
 
-/** An OAuth refresh failure lives on `oauth`, leaving the server's own probe status untouched. */
-const oauthFailed = (server: McpServer) => server.authMode === 'oauth' && server.oauth?.status === 'error';
-
 function Footer({ server, status }: StatusProps) {
   const error = status === 'error' ? (oauthFailed(server) ? (server.oauth?.lastError ?? server.lastError) : server.lastError) : null;
   if (error !== null) {
@@ -164,57 +164,3 @@ function Footer({ server, status }: StatusProps) {
 }
 
 const needsSignIn = (server: McpServer, status: StatusProps['status']) => status === 'auth_required' || oauthFailed(server);
-
-/**
- * OAuth sign-in. The tab opens synchronously in the click so popup blockers allow it; if it was blocked the authorization
- * address is shown as a link instead, with a field to paste the address the server sent the owner back to.
- */
-function SignIn({ server }: { readonly server: McpServer }) {
-  const socket = useTransport();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
-  const [pasted, setPasted] = useState('');
-  const reconnect = oauthFailed(server);
-  const start = () => {
-    const tab = window.open('', '_blank');
-    // the third-party sign-in page must not be able to script this one
-    if (tab !== null) tab.opener = null;
-    setBusy(true);
-    setError(null);
-    setBlockedUrl(null);
-    socket.call('integrations.mcp', { op: 'oauthStart', id: server.id, redirectOrigin: window.location.origin }).then(
-      ({ authorizationUrl }) => {
-        if (authorizationUrl === undefined) throw new Error('the server gave no sign-in address');
-        if (tab === null || tab.closed) setBlockedUrl(authorizationUrl);
-        else tab.location.href = authorizationUrl;
-      },
-    ).catch((failure: unknown) => {
-      tab?.close();
-      setError(`Sign-in failed: ${messageOf(failure)}`);
-    }).finally(() => setBusy(false));
-  };
-  const finish = () => {
-    setBusy(true);
-    setError(null);
-    socket.call('integrations.mcp', { op: 'oauthFinish', id: server.id, callbackUrl: pasted.trim() })
-      .then(() => { setBlockedUrl(null); setPasted(''); })
-      .catch((failure: unknown) => setError(`Sign-in failed: ${messageOf(failure)}`))
-      .finally(() => setBusy(false));
-  };
-  return (
-    <>
-      <Button size="sm" icon="key-round" disabled={busy} onClick={start}>{reconnect ? 'Reconnect' : 'Sign in'}</Button>
-      {blockedUrl !== null && (
-        <Column gap={2} className="w-full">
-          <Text variant="small" as="p">Your browser blocked the sign-in tab. <a className="underline" href={blockedUrl} target="_blank" rel="noreferrer">Open the sign-in page</a>, then paste the address you were sent back to.</Text>
-          <Row gap={2}>
-            <Input size="sm" aria-label="Paste the address you were sent back to" placeholder="Paste the address you were sent back to" value={pasted} onChange={(event) => setPasted(event.target.value)} />
-            <Button size="sm" disabled={busy || pasted.trim() === ''} onClick={finish}>Finish</Button>
-          </Row>
-        </Column>
-      )}
-      {error !== null && <Text variant="small" as="p" className="w-full break-words text-destructive"><span role="alert">{error}</span></Text>}
-    </>
-  );
-}
