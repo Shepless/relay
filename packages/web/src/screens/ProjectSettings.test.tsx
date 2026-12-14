@@ -210,6 +210,7 @@ test('the app opens System settings and Project settings at their routes', async
   localStorage.clear();
   window.location.hash = '#/settings/general';
   const app = render((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
+  await app.show('host', { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: 1, initialPath: null } }); // the app paints once the host answers
   await act(() => import('./SystemSettings'));
   expect(['Appearance', 'Lead', 'Notifications', 'Host'].map((title) => region(title) !== null)).toEqual([true, true, true, false]); // the route picks General
 

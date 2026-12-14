@@ -1124,6 +1124,8 @@ test("the sidebar's Lead item carries a dot, and no other item does, while any L
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   const themePreference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: relay.socket });
   act(() => root.render(<App socket={relay.socket} themePreference={themePreference} />));
+  // the app paints once the host answers
+  relay.say({ type: 'view.patch', subId: relay.subOf('host'), rev: 1, view: { name: 'host', value: { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: 1, initialPath: null } } } });
   const project = { projectId: 'p-a', engine: 'active', summary: { title: 'Alpha', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } };
   relay.say({ type: 'view.patch', subId: relay.subOf('projects'), rev: 1, view: { name: 'projects', value: { projects: [project] } } });
   const list = (rev: number, unread: boolean) =>
