@@ -1,6 +1,8 @@
 // Cloudflare Access: every request through the tunnel carries a JWT signed by the team's Access keys. It is checked
 // here with node:crypto alone (signature, issuer, audience, expiry), so a request that skips the tunnel is refused.
 import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import type { AuthProvider, AuthRequest, Identity } from './provider';
 
 interface CloudflareAccessOptions {
@@ -168,5 +170,66 @@ class VerifiedTokens {
   set(token: string, identity: Identity, exp: number): void {
     this.byToken.set(token, { identity, exp });
     if (this.byToken.size > this.capacity) this.byToken.delete(this.byToken.keys().next().value as string);
+  }
+}
+
+export interface CertTest {
+  readonly ok: boolean;
+  readonly url: string;
+  readonly keyCount?: number;
+  readonly error?: string;
+}
+
+/** Injectable for tests: resolves every address of a host, and fetches. */
+interface CertTestDeps {
+  readonly resolve?: (host: string) => Promise<readonly string[]>;
+  readonly fetchJson?: (url: string) => Promise<{ readonly status: number; readonly body: unknown }>;
+}
+
+const RESERVED_SUFFIXES = ['.localhost', '.local', '.internal'];
+
+/** A bare DNS name with at least two labels, never a literal address or a name that is local by convention. */
+function normalizeHost(input: string): string | null {
+  const host = input.trim().toLowerCase().replace(/^https:\/\//, '').replace(/\/$/, '');
+  if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host) || isIP(host) !== 0) return null;
+  return host === 'localhost' || RESERVED_SUFFIXES.some((suffix) => host.endsWith(suffix)) ? null : host;
+}
+
+/** Whether an address is one the server must never be made to call: this host, its network, or a non-unicast one. */
+export function isInternalAddress(address: string): boolean {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
+  const ip = mapped ?? address.toLowerCase();
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split('.').map(Number) as [number, number];
+    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  if (ip === '::' || ip === '::1') return true;
+  const first = parseInt(ip.split(':')[0] || '0', 16);
+  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00;
+}
+
+const resolveAll = async (host: string): Promise<readonly string[]> => (await lookup(host, { all: true })).map((entry) => entry.address);
+
+async function fetchJson(url: string): Promise<{ status: number; body: unknown }> {
+  // redirects are errors: a 3xx must not carry the request to an address that was never checked
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  return { status: response.status, body: response.ok ? await response.json() : null };
+}
+
+/** Checks that a team's Access certs URL answers, without letting a typed hostname reach this host's own network. */
+export async function testCloudflareCerts(input: string, deps: CertTestDeps = {}): Promise<CertTest> {
+  const host = normalizeHost(input);
+  if (host === null) return { ok: false, url: input.trim(), error: 'Enter a public team domain such as myteam.cloudflareaccess.com' };
+  const url = `https://${host}/cdn-cgi/access/certs`;
+  try {
+    const addresses = await (deps.resolve ?? resolveAll)(host);
+    if (addresses.length === 0 || addresses.some(isInternalAddress)) return { ok: false, url, error: `${host} resolves to a private or local address` };
+    const { status, body } = await (deps.fetchJson ?? fetchJson)(url);
+    if (status !== 200) return { ok: false, url, error: `The certs URL answered ${status}` };
+    const keys = (body as { keys?: JsonWebKey[] } | null)?.keys ?? [];
+    const keyCount = keys.filter((jwk) => jwk.kty === 'RSA' && typeof jwk['kid'] === 'string').length;
+    return keyCount > 0 ? { ok: true, url, keyCount } : { ok: false, url, error: 'The certs URL answered, but holds no signing keys' };
+  } catch (error) {
+    return { ok: false, url, error: error instanceof Error ? error.message : String(error) };
   }
 }

@@ -3,12 +3,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { isLoopback, type AuthProvider } from './auth/provider';
+import type { TokenGate } from './auth/token';
+import { unlockPage } from './auth/unlock-page';
 import { json } from './http/router';
 import type { PreviewUpgrade } from './previews/manager';
 import { isOwnOrigin, refuseUpgrade } from './previews/proxy';
 
 export { bearerProvider, localProvider, type AuthProvider } from './auth/provider';
-export { cloudflareAccessProvider } from './auth/cloudflare';
+export { cloudflareAccessProvider, testCloudflareCerts } from './auth/cloudflare';
+export { tokenProvider, type TokenGate } from './auth/token';
 export { LeaseArbiter } from './control/leases';
 export { SubscriptionService } from './control/subscriptions';
 export type { ProviderTools } from './providers/types';
@@ -52,8 +55,8 @@ type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
  * cannot decide answers 503. Health carries this process's `bootId` and is never cached, so a client polling it sees
  * a restart (or rollback) as a changed id rather than a stale answer.
  */
-export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve: Serve }) {
-  const { db, auth, version, serve } = options;
+export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve: Serve; authGate?: TokenGate }) {
+  const { db, auth, version, serve, authGate } = options;
   const bootId = options.bootId ?? randomUUID();
   const answerHealth = (res: ServerResponse): void => {
     const { ok } = health(db);
@@ -64,11 +67,25 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
     // Pathname only: a cache-busting `?t=` must still reach health, not the (authenticated) routes
     const isHealth = req.method === 'GET' && (req.url ?? '').split('?', 1)[0] === '/api/health';
     if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
+    const path = (req.url ?? '').split('?', 1)[0] ?? '';
+    if (authGate && req.method === 'POST' && (path === '/api/auth/unlock' || path === '/api/auth/logout')) return guardSession(authGate, path, req, res);
     const admitted = await admit(auth, req);
-    if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
+    if (!admitted.ok) {
+      const signInPage = authGate !== undefined && admitted.status === 401 && req.method === 'GET' && !path.startsWith('/api/') && wantsHtml(req);
+      return signInPage ? unlockPage(res) : json(res, admitted.status, { error: admitted.error });
+    }
     if (isHealth) return answerHealth(res);
     await serve(req, res);
   };
+}
+
+const wantsHtml = (req: IncomingMessage): boolean => (req.headers.accept ?? '').includes('text/html');
+
+/** Unlock and logout run before the sign-in check; logout also refuses another site's page, as it changes this browser's session. */
+async function guardSession(gate: TokenGate, path: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (path === '/api/auth/unlock') return gate.unlock(req, res);
+  if (req.headers.origin !== undefined && !isOwnOrigin(req.headers.origin, req.headers.host)) return json(res, 403, { error: 'Cross-site request refused' });
+  gate.logout(req, res);
 }
 
 /**

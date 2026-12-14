@@ -27,6 +27,8 @@ const upload = object({ uploadId: name, received: count, bytes: count });
  */
 export const HTTP_ROUTES = {
   '/api/health': json('GET', none, object({ ok: boolean(), version: name, bootId: name })),
+  '/api/auth/unlock': json('POST', object({ token: name }), done),
+  '/api/auth/logout': json('POST', none, done),
   '/api/uploads': json('GET', object({ projectId: name }), object({ uploads: array(upload) })),
   '/api/uploads/init': json('POST', object({ projectId: name, name, bytes: count }), upload),
   '/api/uploads/:id/chunk': raw('bytes', 'PUT'),

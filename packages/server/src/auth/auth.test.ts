@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { expect, test, vi } from 'vitest';
 import { openDatabase } from '@relay-v3/storage';
-import { bearerProvider, cloudflareAccessProvider, guardedHandler, localProvider, type AuthProvider } from '../index';
+import { Readable } from 'node:stream';
+import { bearerProvider, cloudflareAccessProvider, guardedHandler, localProvider, tokenProvider, type AuthProvider } from '../index';
 
 const TEAM = 'team.cloudflareaccess.com';
 const AUD = 'relay-app-aud';
@@ -119,4 +120,34 @@ test('the provider is pluggable: local lets in this machine only, and a bearer e
 
   const down: AuthProvider = { authenticate: () => Promise.reject(new Error('certs unreachable')) };
   expect((await call(down, '/probe', '203.0.113.9')).status).toBe(503);
+});
+
+test('in token mode a browser without a session gets the sign-in page, an API call gets JSON 401, and unlock opens the door', async () => {
+  const gate = tokenProvider({ token: 'rly_t', cookieSecret: Buffer.alloc(32, 1), generation: 1, now: () => NOW });
+  const run = async (method: string, url: string, headers: Record<string, string>, body = '') => {
+    const out = { status: 0, body: '', headers: {} as Record<string, string> };
+    const res = Object.assign(new EventEmitter(), {
+      setHeader(name: string, value: string) { out.headers[name] = value; return res; },
+      writeHead(status: number, h: Record<string, string> = {}) { out.status = status; Object.assign(out.headers, h); return res; },
+      end(text?: string) { out.body = text ?? ''; return res; },
+    });
+    const req = Object.assign(Readable.from([Buffer.from(body)]), { method, url, headers: { host: 'relay.example.com', ...headers }, socket: { remoteAddress: '203.0.113.9' } });
+    await guardedHandler({ db: openDatabase(':memory:'), auth: gate, authGate: gate, version: '3.0.0', bootId: 'b', serve })(req as unknown as IncomingMessage, res as unknown as ServerResponse);
+    return out;
+  };
+  const page = await run('GET', '/', { accept: 'text/html' });
+  expect(page.status).toBe(401);
+  expect(page.headers).toMatchObject({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+  expect(page.headers['content-security-policy']).toMatch(/default-src 'none'; style-src 'sha256-.*script-src 'sha256-/);
+  expect(page.body).toContain('Sign in to Relay');
+  expect((await run('GET', '/api/projects', { accept: 'text/html' })).body).toBe('{"error":"Not signed in"}');
+  expect(JSON.parse((await run('GET', '/x.js', { accept: '*/*' })).body)).toEqual({ error: 'Not signed in' });
+
+  const json = { 'content-type': 'application/json' };
+  const unlocked = await run('POST', '/api/auth/unlock', json, '{"token":"rly_t"}');
+  expect(unlocked.status).toBe(200);
+  const cookie = unlocked.headers['set-cookie']!.split(';')[0]!;
+  expect((await run('GET', '/', { accept: 'text/html', cookie })).status).toBe(200);
+  expect((await run('POST', '/api/auth/logout', { ...json, origin: 'https://evil.example' })).status).toBe(403);
+  expect((await run('POST', '/api/auth/logout', { ...json, origin: 'https://relay.example.com', cookie })).headers['set-cookie']).toContain('Max-Age=0');
 });

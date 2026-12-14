@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { expect, test } from 'vitest';
-import { cloudflareAccessProvider } from './cloudflare';
+import { describe, expect, test, vi } from 'vitest';
+import { cloudflareAccessProvider, testCloudflareCerts } from './cloudflare';
 
 const TEAM = 'team.cloudflareaccess.com';
 const NOW = 1_800_000_000_000;
@@ -53,4 +53,37 @@ test('an empty or absent allowlist admits any verified identity, with or without
     expect(await admits(provider, { ...claims, email: 'anyone@example.com' })).toBe(true);
     expect(await admits(provider, { ...claims, email: undefined })).toBe(true);
   }
+});
+
+describe('testCloudflareCerts', () => {
+  const publicIp = async (): Promise<string[]> => ['104.16.0.1'];
+  const certs = async () => ({ status: 200, body: { keys: [{ kty: 'RSA', kid: 'a' }, { kty: 'EC', kid: 'b' }] } });
+
+  test('counts the RSA signing keys of a public team domain, tolerating a pasted https:// and slash', async () => {
+    expect(await testCloudflareCerts(' HTTPS://Team.CloudflareAccess.com/ ', { resolve: publicIp, fetchJson: certs })).toEqual({
+      ok: true,
+      url: 'https://team.cloudflareaccess.com/cdn-cgi/access/certs',
+      keyCount: 1,
+    });
+  });
+
+  test.each(['localhost', 'a.localhost', 'printer.local', 'db.internal', '127.0.0.1', '10.0.0.1', 'host:8080', 'user@host.com', 'a.com/path', 'single', ''])('%j is refused without any lookup', async (input) => {
+    const resolve = vi.fn(publicIp);
+    expect((await testCloudflareCerts(input, { resolve, fetchJson: certs })).ok).toBe(false);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  test.each(['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', 'ff02::1', '::ffff:127.0.0.1'])('a name resolving to %s is refused, even beside a public address', async (address) => {
+    const fetchJson = vi.fn(certs);
+    const result = await testCloudflareCerts('team.example.com', { resolve: async () => ['104.16.0.1', address], fetchJson });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('private') });
+    expect(fetchJson).not.toHaveBeenCalled();
+  });
+
+  test('a failing fetch, a bad status or an empty key set is reported, not thrown', async () => {
+    const run = (fetchJson: () => Promise<{ status: number; body: unknown }>) => testCloudflareCerts('team.example.com', { resolve: publicIp, fetchJson });
+    expect((await run(async () => ({ status: 404, body: null }))).error).toContain('404');
+    expect((await run(async () => ({ status: 200, body: { keys: [] } }))).ok).toBe(false);
+    expect((await run(async () => { throw new Error('redirect'); })).error).toBe('redirect');
+  });
 });
