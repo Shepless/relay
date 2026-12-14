@@ -9,8 +9,9 @@ export const MAX_BRIDGE_HTML_BYTES = 4 * 1024 * 1024;
 
 /**
  * The script. Plain ES5 in one IIFE, as it runs in whatever browser shows the preview. It talks only to its parent
- * window's origin (never `'*'`) and acts only on messages from that origin's window. The parent origin is the
- * browser's own `ancestorOrigins` where it has them, else the one the proxy wrote on the script tag.
+ * window's origin (never `'*'`) and acts only on messages from that origin's window. The parent origin is only ever the
+ * one the proxy checked against Relay's own origins and wrote on the script tag (or kept from an earlier page of the
+ * tab); the browser's `ancestorOrigins`, where it has them, can only confirm it, never name a parent of their own.
  */
 export const BRIDGE_SCRIPT = `(function () {
   'use strict';
@@ -20,8 +21,9 @@ export const BRIDGE_SCRIPT = `(function () {
   // a reload or link inside the frame names no parent on the tag, so the first one seen is kept for the tab's session
   var STORED = '__relayDevBridgeParent';
   function stored() { try { return sessionStorage.getItem(STORED); } catch (e) { return null; } }
-  var parentOrigin = (ancestors && ancestors.length ? ancestors[0] : (tag && tag.getAttribute('data-relay-origin')) || stored()) || '';
+  var parentOrigin = (tag && tag.getAttribute('data-relay-origin')) || stored() || '';
   if (!/^https?:\\/\\/[^\\/]+$/.test(parentOrigin)) return;
+  if (ancestors && ancestors.length && ancestors[0] !== parentOrigin) return;
   try { sessionStorage.setItem(STORED, parentOrigin); } catch (e) { /* storage off: the tag or ancestorOrigins still name it */ }
   window.__relayDevBridgeLoaded = true;
 
@@ -193,7 +195,9 @@ export const BRIDGE_SCRIPT = `(function () {
       var from = live[i];
       var to = copy[i];
       if (from.tagName === 'INPUT') {
-        if (from.type === 'checkbox' || from.type === 'radio') { if (from.checked) to.setAttribute('checked', ''); else to.removeAttribute('checked'); }
+        // a password is never drawn: the clone keeps neither the typed value nor the page's own value attribute
+        if (String(from.type).toLowerCase() === 'password') to.removeAttribute('value');
+        else if (from.type === 'checkbox' || from.type === 'radio') { if (from.checked) to.setAttribute('checked', ''); else to.removeAttribute('checked'); }
         else to.setAttribute('value', from.value);
       } else if (from.tagName === 'TEXTAREA') to.textContent = from.value;
       else if (from.tagName === 'OPTION') { if (from.selected) to.setAttribute('selected', ''); else to.removeAttribute('selected'); }
@@ -281,15 +285,15 @@ export const BRIDGE_SCRIPT = `(function () {
 `;
 
 /**
- * The parent page's origin as the browser tells the proxy (`Referer`, sent when Relay's page first loads the iframe), or
- * null. A `Referer` on `previewHost` is the preview's own page (a reload or link inside the frame), never the parent.
+ * The parent page's origin as the browser tells the proxy (`Referer`, sent when Relay's page first loads the iframe),
+ * when it is one of `allowed` (Relay's own origins); null for any other site's, and for the preview's own page (a reload
+ * or link inside the frame), which is never an allowed origin.
  */
-export function parentOriginOf(referer: string | undefined, previewHost: string | null): string | null {
+export function parentOriginOf(referer: string | undefined, allowed: readonly string[]): string | null {
   if (referer === undefined) return null;
   try {
-    const { protocol, origin, host } = new URL(referer);
-    if (previewHost !== null && host === previewHost.toLowerCase()) return null;
-    return protocol === 'http:' || protocol === 'https:' ? origin : null;
+    const { origin } = new URL(referer);
+    return allowed.includes(origin) ? origin : null;
   } catch {
     return null;
   }
@@ -330,19 +334,18 @@ export function decodeBody(body: Buffer, encoding: string | undefined): Buffer |
 const SCRIPT_DIRECTIVES = new Set(['script-src', 'script-src-elem']);
 
 /**
- * A preview's `Content-Security-Policy` header as Relay's iframe can show it: `frame-ancestors` is dropped (the page is
- * only reachable behind Relay's own sign-in, and a preview's own host is never Relay's), and, with the bridge on,
- * `'self'` is let into its script sources. A header of several comma-joined policies is read policy by policy; the
- * result is empty when nothing is left of it.
+ * A preview's `Content-Security-Policy` header (empty when it sent none) as Relay's iframe can show it: the page's own
+ * `frame-ancestors` is replaced by `ancestors` (the preview's own origin and Relay's, so no other site can frame it),
+ * and, with the bridge on, `'self'` is let into its script sources. A header of several comma-joined policies is read
+ * policy by policy; every policy of it still applies, the new `frame-ancestors` being added to the first.
  */
-export function relaxCsp(header: string, devBridge: boolean): string {
-  return header
+export function relaxCsp(header: string, devBridge: boolean, ancestors: readonly string[]): string {
+  const [first, ...rest] = header
     .split(',')
     .map((policy) => relaxPolicy(policy, devBridge))
-    .filter((policy) => policy !== '')
-    .join(', ');
+    .filter((policy) => policy !== '');
+  return [[first, `frame-ancestors ${ancestors.join(' ')}`].filter((part) => part !== undefined).join('; '), ...rest].join(', ');
 }
-
 function relaxPolicy(policy: string, devBridge: boolean): string {
   return policy
     .split(';')

@@ -11,7 +11,7 @@ import { detectProjectStack } from './detect';
 import { PreviewError } from './errors';
 import { externalAvailable } from './external';
 import { placeholderPage, wantsHtml } from './placeholder';
-import { forward, forwardUpgrade, refuseUpgrade } from './proxy';
+import { forward, forwardUpgrade, refuseUpgrade, relayOriginsOf } from './proxy';
 import { labelsOf } from './slug';
 
 type Status = RpcOutput<'preview.status'>;
@@ -561,7 +561,9 @@ export class PreviewManager {
     const reached = await this.reach(projectId);
     if ('status' in reached) return this.refuse(projectId, req, res, reached);
     const unreachable = (error: string): void => this.refuse(projectId, req, res, { status: 502, error, state: 'failed' });
-    await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge, mount, unreachable });
+    // on its own host the preview's parent is Relay's domain; under `/preview/<id>` it is this very host
+    const relayOrigins = relayOriginsOf(req, mount === '' ? this.options.domain : null);
+    await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge, mount, relayOrigins, unreachable });
   }
 
   /** Answers a preview that cannot be shown: a browser's page request gets the placeholder page, anything else the JSON error. */

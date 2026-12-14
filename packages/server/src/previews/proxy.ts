@@ -20,6 +20,8 @@ interface ForwardOptions {
   readonly devBridge: boolean;
   /** The path prefix the browser reaches the preview under: `''` on its own `preview-<id>` host, `/preview/<id>` on Relay's. */
   readonly mount: string;
+  /** Relay's own origins, the only pages that may frame the preview or be its Dev Bridge's parent; none when Relay's origin is unknown. */
+  readonly relayOrigins: readonly string[];
   /** Answers the request when the upstream cannot be reached, given why. */
   readonly unreachable: (error: string) => void;
 }
@@ -28,7 +30,7 @@ interface ForwardOptions {
  * Forwards `req` to `path` on `upstream`; resolves once the answer is sent or the request has failed. A path that
  * would leave the upstream's own origin (`//host/…`, `http://host/…`) is refused, never followed.
  */
-export function forward(req: IncomingMessage, res: ServerResponse, upstream: string, path: string, { devBridge, mount, unreachable }: ForwardOptions): Promise<void> {
+export function forward(req: IncomingMessage, res: ServerResponse, upstream: string, path: string, { devBridge, mount, relayOrigins, unreachable }: ForwardOptions): Promise<void> {
   const target = targetOf(upstream, path);
   if (target === null) {
     json(res, 400, { error: 'The path is not inside the preview' });
@@ -40,6 +42,7 @@ export function forward(req: IncomingMessage, res: ServerResponse, upstream: str
     res.end(BRIDGE_SCRIPT);
     return Promise.resolve();
   }
+  const ancestors = ["'self'", ...relayOrigins];
   const page = get && (req.headers.accept ?? '').includes('text/html');
   const headers = forwardedHeaders(req.headers, target);
   if (page) {
@@ -51,10 +54,9 @@ export function forward(req: IncomingMessage, res: ServerResponse, upstream: str
   }
   return new Promise((resolve) => {
     const out = request(target, { method: req.method ?? 'GET', headers }, (answer) => {
-      // on Relay's own host (path mode) a same-host `Referer` is Relay's page, so only a preview host's own is ignored
-      if (page && injectable(answer)) buffered(answer, res, shown(answer.headers, true, target, mount), mount + BRIDGE_PATH, parentOriginOf(req.headers.referer, mount === '' ? (req.headers.host ?? null) : null));
+      if (page && injectable(answer)) buffered(answer, res, shown(answer.headers, true, target, mount, ancestors), mount + BRIDGE_PATH, parentOriginOf(req.headers.referer, relayOrigins));
       else {
-        res.writeHead(answer.statusCode ?? 502, shown(answer.headers, devBridge, target, mount));
+        res.writeHead(answer.statusCode ?? 502, shown(answer.headers, devBridge, target, mount, ancestors));
         answer.pipe(res);
       }
       answer.on('error', () => res.destroy());
@@ -150,6 +152,23 @@ function ownUrl(value: string | undefined, host: string | undefined): URL | null
   }
 }
 
+/**
+ * Relay's own page origin(s) as seen by this request: `domain`'s (Relay's host, which a preview host is one label
+ * under) when the preview is on its own host, else the request's own host (path mode); the request's protocol and port
+ * are kept. None when the host is unusable.
+ */
+export function relayOriginsOf(req: IncomingMessage, domain: string | null): string[] {
+  const forwarded = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0]?.trim().toLowerCase();
+  const protocol = forwarded === 'http' || forwarded === 'https' ? forwarded : (req.socket as { encrypted?: boolean }).encrypted ? 'https' : 'http';
+  try {
+    const own = new URL(`${protocol}://${req.headers.host ?? ''}`);
+    if (domain !== null) own.hostname = domain;
+    return own.hostname === '' ? [] : [own.origin];
+  } catch {
+    return [];
+  }
+}
+
 /** Whether `origin` (an `Origin` header) names `host` (a `Host` header): same host, case and the protocol's default port aside. */
 export const isOwnOrigin = (origin: string, host: string | undefined): boolean => ownUrl(origin, host) !== null;
 
@@ -185,17 +204,12 @@ function relocated(location: string, target: URL, mount: string): string {
   }
 }
 
-/** A preview's answer headers as Relay's iframe can show it: no `X-Frame-Options`, and a `Content-Security-Policy` that lets Relay frame it. */
-function shown(headers: IncomingHttpHeaders, devBridge: boolean, target: URL, mount: string): OutgoingHttpHeaders {
+/** A preview's answer headers as Relay's iframe can show it: no `X-Frame-Options`, and a `Content-Security-Policy` that lets only `ancestors` frame it. */
+function shown(headers: IncomingHttpHeaders, devBridge: boolean, target: URL, mount: string, ancestors: readonly string[]): OutgoingHttpHeaders {
   const out: OutgoingHttpHeaders = { ...headers };
   delete out['x-frame-options'];
   if (headers.location !== undefined) out.location = relocated(headers.location, target, mount);
-  const policy = headers['content-security-policy'];
-  if (policy !== undefined) {
-    const relaxed = relaxCsp([policy].flat().join(', '), devBridge);
-    if (relaxed === '') delete out['content-security-policy'];
-    else out['content-security-policy'] = relaxed;
-  }
+  out['content-security-policy'] = relaxCsp([headers['content-security-policy'] ?? []].flat().join(', '), devBridge, ancestors);
   return out;
 }
 

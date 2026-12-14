@@ -73,10 +73,11 @@ function get(path: string, { id = 'p-a', accept = 'text/html' }: { id?: string; 
   });
 }
 
-const TAG = '<script src="/__relay_dev_bridge.js" data-relay-origin="https://relay.example.test" defer></script>';
+const TAG = '<script src="/__relay_dev_bridge.js" data-relay-origin="http://example.test" defer></script>';
+const BARE = '<script src="/__relay_dev_bridge.js" defer></script>';
 
 test('a bridged preview’s pages, plain or gzipped, get the script before </head> with their own length; nothing else is touched', async () => {
-  const referer = { referer: 'https://relay.example.test/projects/p-a/preview' };
+  const referer = { referer: 'http://example.test/projects/p-a/preview' };
   const plain = await get('/', {}, referer);
   expect(plain.body).toBe(PAGE.replace('</head>', `${TAG}</head>`));
   expect(plain.headers['content-length']).toBe(String(Buffer.byteLength(plain.body)));
@@ -90,9 +91,10 @@ test('a bridged preview’s pages, plain or gzipped, get the script before </hea
   expect(gzipped.headers.etag).toBeUndefined();
 
   expect((await get('/bodyonly', {}, referer)).body).toBe(`<body>just body${TAG}</body>`);
-  // no parent page named, or only the preview's own page (a reload inside the frame): the script names no origin
-  expect((await get('/')).body).toContain('<script src="/__relay_dev_bridge.js" defer></script>');
-  expect((await get('/', {}, { referer: 'https://preview-p-a.example.test/about' })).body).toContain('<script src="/__relay_dev_bridge.js" defer></script>');
+  // no parent page named, the preview's own page (a reload inside the frame), or a site that is not Relay's (another site, another scheme or port, a sibling host): the script names no origin
+  for (const referer of [undefined, 'http://preview-p-a.example.test/about', 'https://evil.example/', 'https://example.test/', 'http://example.test:8080/', 'http://relay.example.test/']) {
+    expect((await get('/', {}, referer === undefined ? {} : { referer })).body).toContain(BARE);
+  }
 
   const script = await get('/app.js', { accept: '*/*' });
   const json = await get('/data.json', { accept: 'application/json' });
@@ -102,9 +104,13 @@ test('a bridged preview’s pages, plain or gzipped, get the script before </hea
 });
 
 test('on the /preview/<id>/ fallback the script is served and named under that path, and Relay’s own page is the parent', async () => {
-  const relay = { host: 'relay.example.test', referer: 'https://relay.example.test/projects/p-a/preview' };
+  const relay = { host: 'relay.example.test', referer: 'http://relay.example.test/projects/p-a/preview' };
   const page = await get('/preview/p-a/', {}, relay);
-  expect(page.body).toContain('<script src="/preview/p-a/__relay_dev_bridge.js" data-relay-origin="https://relay.example.test" defer></script>');
+  expect(page.body).toContain('<script src="/preview/p-a/__relay_dev_bridge.js" data-relay-origin="http://relay.example.test" defer></script>');
+  // behind a TLS-terminating proxy Relay's page is https, and another site's Referer is not the parent
+  const tls = await get('/preview/p-a/', {}, { host: 'relay.example.test', 'x-forwarded-proto': 'https', referer: 'https://relay.example.test/x' });
+  expect(tls.body).toContain('data-relay-origin="https://relay.example.test"');
+  expect((await get('/preview/p-a/', {}, { host: 'relay.example.test', referer: 'https://evil.example/' })).body).toContain('<script src="/preview/p-a/__relay_dev_bridge.js" defer></script>');
   const script = await get('/preview/p-a/__relay_dev_bridge.js', { accept: '*/*' }, { host: 'relay.example.test' });
   expect(script.headers['cache-control']).toBe('no-store');
 });
@@ -120,14 +126,20 @@ test('a page over 4 MB, a preview without the bridge, and the bridge’s path on
   expect((await get('/__relay_dev_bridge.js', { id: 'p-b' })).body).toBe(PAGE);
 });
 
-test('a preview is let into Relay’s iframe: no x-frame-options, no frame-ancestors, and the bridge’s own script allowed', async () => {
+test('a preview is framable only by itself and Relay: x-frame-options goes, its frame-ancestors is replaced, its other directives stay, and one is added when it sent none', async () => {
   const bridged = await get('/framed');
   expect(bridged.headers['x-frame-options']).toBeUndefined();
-  expect(bridged.headers['content-security-policy']).toBe("default-src 'self'; script-src https://cdn.example 'self'");
+  expect(bridged.headers['content-security-policy']).toBe("default-src 'self'; script-src https://cdn.example 'self'; frame-ancestors 'self' http://example.test");
 
   const plain = await get('/framed', { id: 'p-b' });
   expect(plain.headers['x-frame-options']).toBeUndefined();
-  expect(plain.headers['content-security-policy']).toBe("default-src 'self'; script-src https://cdn.example");
+  expect(plain.headers['content-security-policy']).toBe("default-src 'self'; script-src https://cdn.example; frame-ancestors 'self' http://example.test");
+
+  // on every answer, a page or an asset, with a policy of its own or none
+  expect((await get('/app.js', { accept: '*/*' })).headers['content-security-policy']).toBe("frame-ancestors 'self' http://example.test");
+  // in path mode Relay's page is this very host, in the protocol the browser used
+  const path = await get('/preview/p-b/', {}, { host: 'relay.example.test:8443', 'x-forwarded-proto': 'https' });
+  expect(path.headers['content-security-policy']).toBe("frame-ancestors 'self' https://relay.example.test:8443");
 });
 
 /** A minimal element tree: just enough DOM (clone, `*`/tag/attribute selectors, serialization) for the bridge's live capture. */
@@ -180,7 +192,7 @@ function serialize(node: FakeNode): string {
 }
 
 /** What the bridge does in a page framed by `https://relay.example.test`, with every `postMessage` it makes and the handlers it registers. */
-async function framedBridge({ imageLoads = true, page = el('html'), styleSheets = [] as unknown[], toDataURL = ((): string => 'data:image/png;base64,iVBORw0KGgo=') as (type?: string) => string } = {}) {
+async function framedBridge({ origin = 'https://relay.example.test' as string | null, ancestors = undefined as string[] | undefined, stored = undefined as string | undefined, imageLoads = true, page = el('html'), styleSheets = [] as unknown[], toDataURL = ((): string => 'data:image/png;base64,iVBORw0KGgo=') as (type?: string) => string } = {}) {
   const { body, headers } = await get('/__relay_dev_bridge.js', { accept: '*/*' });
   const posted: { message: Record<string, unknown>; origin: string }[] = [];
   const handlers: Record<string, ((event: unknown) => void)[]> = {};
@@ -197,7 +209,7 @@ async function framedBridge({ imageLoads = true, page = el('html'), styleSheets 
     location: { pathname: '/p', search: '?x=1', hash: '#h' }, requestAnimationFrame: (fn: () => void) => fn(), setTimeout,
     console: { error: (...args: unknown[]) => void errors.push(args), warn: () => undefined }, performance: { getEntriesByType: () => [] },
     document: {
-      title: 'T', currentScript: { getAttribute: () => 'https://relay.example.test' }, styleSheets, documentElement: page, body: page['querySelector'] ? (page['querySelector'] as (s: string) => unknown)('body') : null,
+      title: 'T', currentScript: { getAttribute: () => origin }, styleSheets, documentElement: page, body: page['querySelector'] ? (page['querySelector'] as (s: string) => unknown)('body') : null,
       createElement: (tag: string) => (tag === 'canvas' ? canvas : el(tag)), ...listeners(documentHandlers),
     },
     XMLSerializer: class { serializeToString(node: FakeNode) { return serialize(node); } },
@@ -211,6 +223,8 @@ async function framedBridge({ imageLoads = true, page = el('html'), styleSheets 
       }
     },
     ...listeners(handlers),
+    ...(ancestors === undefined ? {} : { location: { pathname: '/p', search: '?x=1', hash: '#h', ancestorOrigins: ancestors } }),
+    ...(stored === undefined ? {} : { sessionStorage: { getItem: () => stored, setItem: () => undefined } }),
   };
   sandbox['window'] = sandbox;
   runInContext(body, createContext(sandbox));
@@ -242,6 +256,20 @@ test('the bridge script is served uncached, talks only to its parent’s origin,
   expect(bridge.posted.map(({ origin }) => origin)).not.toContain('*');
 });
 
+test('the bridge takes its parent only from the origin the proxy named, never from the framing page: a browser’s ancestorOrigins can only confirm it', async () => {
+  const named = await framedBridge({ ancestors: ['https://relay.example.test'] });
+  expect(named.posted[0]?.origin).toBe('https://relay.example.test');
+  // no origin on the tag and none kept: whoever frames the preview gets nothing, and its commands are not heard
+  const unnamed = await framedBridge({ origin: null, ancestors: ['https://evil.example'] });
+  expect(unnamed.posted).toEqual([]);
+  unnamed.send('https://evil.example', { __relayDevBridge: 1, type: 'picker', enabled: true });
+  expect(unnamed.documentHandlers['click']).toBeUndefined();
+  // a framing page that is not the named one switches it off
+  expect((await framedBridge({ ancestors: ['https://evil.example'] })).posted).toEqual([]);
+  // a reload inside the frame names nothing on its tag: the origin kept from the first page is used
+  expect((await framedBridge({ origin: null, stored: 'https://relay.example.test' })).posted[0]?.origin).toBe('https://relay.example.test');
+});
+
 test('a capture request from the parent draws the page with the callouts on and answers its data URL, or null when the page cannot be drawn', async () => {
   const pins = [{ n: 2, rect: { x: 5, y: 6, width: 30, height: 40 } }];
   const bridge = await framedBridge();
@@ -266,6 +294,7 @@ test('a live capture draws the page as the owner sees it: typed values, inlined 
     el('h1', { textContent: 'Hi' }),
     el('input', { type: 'text', value: 'typed' }),
     el('input', { type: 'checkbox', checked: true }),
+    el('input', { type: 'PassWord', value: 'hunter2', attrs: { type: 'PassWord', value: 'hunter2' } }),
     el('textarea', { value: 'line one\nline two', scrollTop: 30 }, []),
     el('div', { scrollTop: 50 }, [el('p', { textContent: 'list' })]),
     el('script', { textContent: 'evil()' }),
@@ -283,6 +312,8 @@ test('a live capture draws the page as the owner sees it: typed values, inlined 
   const svg = bridge.drawnSvg[0]!;
   expect(svg).toContain('<input value="typed"></input>');
   expect(svg).toContain('<input checked=""></input>');
+  expect(svg).not.toContain('hunter2');
+  expect(svg).toContain('<input type="PassWord"></input>');
   expect(svg).toContain('<textarea>line one\nline two</textarea>');
   expect(svg).toContain('<div><div style="transform:translate(0px,-50px)"><p>list</p></div></div>');
   expect(svg).toContain('<style>h1 { color: red; }\n</style>');
