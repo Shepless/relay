@@ -1,6 +1,7 @@
 // The host's external MCP servers: the one entry point for the web UI and Lead, so bounds, masking and the
 // secret-never-follows-a-moved-endpoint rule are enforced once. The only code that seals or opens header and env values.
 import {
+  isLoopbackUrl,
   launchConfigProblems,
   mcpAttachable,
   mcpNameProblem,
@@ -12,6 +13,7 @@ import {
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { guardedFetch } from '../mcp/bounded-fetch';
 import { probeHttp } from '../mcp/probe-http';
 import { probeStdio } from '../mcp/probe-stdio';
 import { CodedError } from '../ws/project-served';
@@ -47,7 +49,8 @@ export interface McpTestResult {
 }
 
 interface McpDeps {
-  readonly fetch: typeof fetch;
+  /** Replaces the connect-time-guarded network fetch; tests inject a scripted one. */
+  readonly fetch?: typeof fetch;
   readonly version: string;
   readonly now: () => number;
   readonly newId: () => string;
@@ -185,7 +188,6 @@ export class McpServersService {
     deps: Partial<McpDeps> = {},
   ) {
     this.deps = {
-      fetch,
       version: '0',
       now: Date.now,
       newId: randomUUID,
@@ -357,7 +359,7 @@ export class McpServersService {
     if (draft.transport === 'stdio') {
       return this.result(await this.deps.probeStdio({ command: draft.command!, args: draft.args, env: values }, { version: this.deps.version }));
     }
-    return this.result(await this.deps.probeHttp({ url: draft.url!, headers: values }, { fetch: this.deps.fetch, version: this.deps.version }));
+    return this.result(await this.deps.probeHttp({ url: draft.url!, headers: values }, { fetch: this.deps.fetch ?? guardedFetch({ allowLoopback: isLoopbackUrl(draft.url!) }), version: this.deps.version }));
   }
 
   private result(found: { ok: boolean; message: string; toolCount?: number | null; toolNames?: readonly string[]; httpKind?: 'http' | 'sse'; authRequired?: boolean }): McpTestResult {

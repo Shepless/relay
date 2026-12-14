@@ -46,35 +46,80 @@ function ipv4Of(host: string): readonly number[] | null {
   return octets.every((octet) => octet <= 255) ? octets : null;
 }
 
-/** An IPv4-mapped IPv6 host (`::ffff:a9fe:a9fe`) as its IPv4 octets, so the IPv4 rules cannot be sidestepped. */
-function mappedIpv4Of(host: string): readonly number[] | null {
-  const match = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
-  if (match === null) return null;
-  const high = parseInt(match[1] ?? '', 16);
-  const low = parseInt(match[2] ?? '', 16);
-  return [high >> 8, high & 255, low >> 8, low & 255];
-}
-
 interface Host {
   readonly v4: readonly number[] | null;
-  readonly v6: string | null;
+  /** Eight 16-bit groups; an IPv4-mapped address is held in `v4` instead so the IPv4 rules cannot be sidestepped. */
+  readonly v6: readonly number[] | null;
   readonly name: string;
 }
 
+const IPV6_GROUPS = 8;
+const AWS_IMDS_V6 = [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
+const GCP_METADATA_HOST = 'metadata.google.internal';
+
+function ipv6PartOf(part: string): number[] | null {
+  if (part === '') return [];
+  const pieces = part.split(':');
+  const groups: number[] = [];
+  for (const [index, piece] of pieces.entries()) {
+    const dotted = index === pieces.length - 1 ? ipv4Of(piece) : null;
+    if (dotted !== null) {
+      const [a = 0, b = 0, c = 0, d = 0] = dotted;
+      groups.push(a * 256 + b, c * 256 + d);
+    } else if (/^[0-9a-f]{1,4}$/.test(piece)) {
+      groups.push(parseInt(piece, 16));
+    } else {
+      return null;
+    }
+  }
+  return groups;
+}
+
+/** The eight groups of an IPv6 literal (lower-case, no brackets; `::` and a trailing dotted IPv4 accepted), or null. */
+function ipv6GroupsOf(text: string): readonly number[] | null {
+  const halves = (text.split('%')[0] ?? '').split('::');
+  const head = ipv6PartOf(halves[0] ?? '');
+  const tail = halves.length === 2 ? ipv6PartOf(halves[1] ?? '') : [];
+  if (halves.length > 2 || head === null || tail === null) return null;
+  if (halves.length === 1) return head.length === IPV6_GROUPS ? head : null;
+  const missing = IPV6_GROUPS - head.length - tail.length;
+  return missing >= 1 ? [...head, ...new Array<number>(missing).fill(0), ...tail] : null;
+}
+
+function hostOfName(bare: string): Host {
+  if (!bare.includes(':')) return { v4: ipv4Of(bare), v6: null, name: bare };
+  const groups = ipv6GroupsOf(bare);
+  const [, , , , , mark = 0, high = 0, low = 0] = groups ?? [];
+  const mapped = groups !== null && groups.slice(0, 5).every((group) => group === 0) && mark === 0xffff;
+  return { v4: mapped ? [high >> 8, high & 255, low >> 8, low & 255] : null, v6: mapped ? null : groups, name: bare };
+}
+
 function hostOf(url: ParsedUrl): Host {
-  const bare = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  const isV6 = bare.includes(':');
-  return { v4: isV6 ? mappedIpv4Of(bare) : ipv4Of(bare), v6: isV6 ? bare : null, name: bare };
+  return hostOfName(url.hostname.replace(/^\[|\]$/g, '').toLowerCase());
+}
+
+const sameGroups = (a: readonly number[], b: readonly number[]): boolean => a.every((group, index) => group === b[index]);
+
+function isUnspecified(host: Host): boolean {
+  if (host.v4 !== null) return host.v4[0] === 0;
+  return host.v6 !== null && host.v6.every((group) => group === 0);
 }
 
 function isLinkLocal(host: Host): boolean {
   if (host.v4 !== null) return host.v4[0] === 169 && host.v4[1] === 254;
-  return host.v6 !== null && /^fe[89ab]/.test(host.v6);
+  return host.v6 !== null && ((host.v6[0] ?? 0) & 0xffc0) === 0xfe80;
 }
 
 function isLoopback(host: Host): boolean {
   if (host.v4 !== null) return host.v4[0] === 127;
-  return host.name === 'localhost' || host.name === '::1';
+  if (host.v6 !== null) return sameGroups(host.v6, [0, 0, 0, 0, 0, 0, 0, 1]);
+  return host.name === 'localhost' || host.name.endsWith('.localhost');
+}
+
+/** Cloud instance-metadata endpoints that are not link-local IPv4: AWS's IPv6 IMDS and GCP's internal name. */
+function isCloudMetadata(host: Host): boolean {
+  if (host.v6 !== null) return sameGroups(host.v6, AWS_IMDS_V6);
+  return host.name.replace(/\.$/, '') === GCP_METADATA_HOST;
 }
 
 /** RFC 1918: 10/8, 172.16/12, 192.168/16. */
@@ -85,8 +130,22 @@ function isPrivateV4([a, b = 0]: readonly number[]): boolean {
 function isPrivateHost(host: Host): boolean {
   if (isLoopback(host)) return true;
   if (host.v4 !== null) return isPrivateV4(host.v4);
-  if (host.v6 !== null) return /^f[cd]/.test(host.v6);
+  if (host.v6 !== null) return ((host.v6[0] ?? 0) & 0xfe00) === 0xfc00;
   return !host.name.includes('.') || host.name.endsWith('.local') || host.name.endsWith('.internal');
+}
+
+/** The one address policy: never unspecified, link-local or a cloud metadata endpoint; loopback only when `allowLoopback`. */
+function hostProblem(host: Host, allowLoopback: boolean): string | null {
+  if (isUnspecified(host)) return 'unspecified addresses are not allowed';
+  if (isLinkLocal(host)) return 'link-local addresses are not allowed';
+  if (isCloudMetadata(host)) return 'cloud metadata addresses are not allowed';
+  return !allowLoopback && isLoopback(host) ? 'loopback addresses are only allowed for a loopback MCP server' : null;
+}
+
+/** Why the IP literal `ip` (as a resolver returns it) may not be connected to, or null. Shared with the server's connect-time guard. */
+export function mcpIpProblem(ip: string, opts: { readonly allowLoopback: boolean }): string | null {
+  const host = hostOfName(ip.toLowerCase());
+  return host.v4 === null && host.v6 === null ? 'not an IP address' : hostProblem(host, opts.allowLoopback);
 }
 
 function parseUrl(value: string): ParsedUrl | string {
@@ -97,29 +156,41 @@ function parseUrl(value: string): ParsedUrl | string {
   }
 }
 
-/**
- * Why `url` cannot be an MCP endpoint, or null. Refused: anything but http:/https:, userinfo, a fragment, over 2048
- * chars, a link-local host, and http: on any host that is not loopback or private.
- */
-export function mcpUrlProblem(value: string): string | null {
+/** True when `value` is a URL whose host is loopback (`127.0.0.0/8`, `::1`, `localhost`). */
+export function isLoopbackUrl(value: string): boolean {
+  const url = parseUrl(value);
+  return typeof url !== 'string' && isLoopback(hostOf(url));
+}
+
+/** The URL rules every MCP and OAuth URL shares: length, syntax, scheme, no userinfo or fragment, and the address policy. */
+function urlProblem(value: string, allowLoopback: boolean): ParsedUrl | string {
   if (value.length > MCP_LIMITS.url) return `a URL is at most ${MCP_LIMITS.url} characters`;
   const url = parseUrl(value);
   if (typeof url === 'string') return url;
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'only http: and https: URLs are allowed';
   if (url.username !== '' || url.password !== '') return 'a URL may not carry a username or password';
   if (url.hash !== '') return 'a URL may not have a fragment';
-  const host = hostOf(url);
-  if (isLinkLocal(host)) return 'link-local addresses are not allowed';
-  return url.protocol === 'http:' && !isPrivateHost(host) ? 'http: is only allowed for localhost and private networks; use https:' : null;
+  return hostProblem(hostOf(url), allowLoopback) ?? url;
 }
 
-/** Why `url` cannot be an OAuth endpoint, or null: https: only, or http: on loopback; no userinfo. */
-export function oauthUrlProblem(value: string): string | null {
-  const url = parseUrl(value);
+/**
+ * Why `url` cannot be an MCP endpoint, or null. Refused: anything but http:/https:, userinfo, a fragment, over 2048
+ * chars, a link-local, unspecified or cloud-metadata host, and http: on any host that is not loopback or private.
+ */
+export function mcpUrlProblem(value: string): string | null {
+  const url = urlProblem(value, true);
   if (typeof url === 'string') return url;
-  if (url.username !== '' || url.password !== '') return 'a URL may not carry a username or password';
-  if (url.protocol === 'https:') return null;
-  return url.protocol === 'http:' && isLoopback(hostOf(url)) ? null : 'OAuth endpoints must use https: (http: only on localhost)';
+  return url.protocol === 'http:' && !isPrivateHost(hostOf(url)) ? 'http: is only allowed for localhost and private networks; use https:' : null;
+}
+
+/**
+ * Why `url` cannot be an OAuth endpoint, or null: the MCP rules, plus https: only (http: on loopback). Loopback is
+ * allowed only with `allowLoopback`, which callers set solely when the MCP server itself is on loopback.
+ */
+export function oauthUrlProblem(value: string, opts: { readonly allowLoopback?: boolean } = {}): string | null {
+  const url = urlProblem(value, opts.allowLoopback === true);
+  if (typeof url === 'string') return url;
+  return url.protocol === 'https:' || isLoopback(hostOf(url)) ? null : 'OAuth endpoints must use https: (http: only on localhost)';
 }
 
 /** The one rule for which sessions a scope reaches. */

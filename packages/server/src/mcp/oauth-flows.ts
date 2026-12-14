@@ -1,16 +1,18 @@
 // Interactive MCP OAuth sign-in (start / finish / disconnect) and the single-flight token refresh every session spawn
 // goes through. Pending sign-ins live only in memory: a restart mid-sign-in costs one more click and leaves nothing half-written.
-import { oauthUrlProblem } from '@relay-v3/contract';
+import { isLoopbackUrl, oauthUrlProblem } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { CodedError } from '../ws/project-served';
 import type { SecretBox } from '../control/secret-box';
+import { guardedFetch } from './bounded-fetch';
 import { authorizationUrl, discover, exchange, OAuthError, randomToken, refresh, register, type OAuthEndpoints } from './oauth-client';
 
 const MAX_PENDING = 8;
 const PENDING_TTL_MS = 10 * 60_000;
 
 interface OAuthFlowDeps {
-  readonly fetch: typeof fetch;
+  /** Replaces the connect-time-guarded network fetch; tests inject a scripted one. */
+  readonly fetch?: typeof fetch;
   readonly now: () => number;
   readonly random: (bytes: number) => Uint8Array;
 }
@@ -29,8 +31,9 @@ interface Pending {
   readonly expiresAt: number;
 }
 
+// The redirect origin is Relay's own (loopback in development), not something a remote server chose.
 const originProblem = (value: string): string | null => {
-  const problem = oauthUrlProblem(value);
+  const problem = oauthUrlProblem(value, { allowLoopback: true });
   if (problem !== null) return problem;
   return new URL(value).origin === value ? null : 'redirectOrigin must be an origin: no path, query or fragment';
 };
@@ -45,7 +48,12 @@ export class McpOAuth {
     private readonly box: SecretBox,
     deps: Partial<OAuthFlowDeps> = {},
   ) {
-    this.deps = { fetch, now: Date.now, random: (bytes) => crypto.getRandomValues(new Uint8Array(bytes)), ...deps };
+    this.deps = { now: Date.now, random: (bytes) => crypto.getRandomValues(new Uint8Array(bytes)), ...deps };
+  }
+
+  /** Network access for one server: loopback is reachable only when that server's own URL is on loopback. */
+  private fetchDeps(mcpUrl: string): { fetch: typeof fetch } {
+    return { fetch: this.deps.fetch ?? guardedFetch({ allowLoopback: isLoopbackUrl(mcpUrl) }) };
   }
 
   /** Begins a sign-in; the caller opens the returned URL in the owner's browser. A second start for a server replaces its first. */
@@ -58,7 +66,7 @@ export class McpOAuth {
     this.assertCapacity(serverId);
     const redirectUri = new URL('/api/mcp/oauth/callback', redirectOrigin).href;
     try {
-      const endpoints = await discover(this.deps, server.url);
+      const endpoints = await discover(this.fetchDeps(server.url), server.url);
       const client = await this.clientFor(serverId, endpoints, redirectUri);
       const state = randomToken(this.deps.random);
       const verifier = randomToken(this.deps.random);
@@ -89,7 +97,7 @@ export class McpOAuth {
     try {
       const secret = entry.registration === 'manual' ? this.openSecret(serverId, 'client_secret') : null;
       const client = { clientId: entry.clientId, ...(secret === null ? {} : { clientSecret: secret }) };
-      const tokens = await exchange(this.deps, entry.endpoints, client, { code: input.code, redirectUri: entry.redirectUri, verifier: entry.verifier });
+      const tokens = await exchange(this.fetchDeps(entry.serverUrl), entry.endpoints, client, { code: input.code, redirectUri: entry.redirectUri, verifier: entry.verifier });
       this.assertOauthServer(serverId, entry.serverUrl);
       const now = this.deps.now();
       const { endpoints } = entry;
@@ -146,7 +154,7 @@ export class McpOAuth {
   private async refreshToken(serverId: string, meta: Meta, current: string | null, isActive: () => boolean): Promise<string | null> {
     const input = this.refreshInput(serverId, meta);
     if (input === null) return this.reject(serverId, meta, 'Sign in again: the stored sign-in cannot be refreshed');
-    const outcome = await refresh(this.deps, input.endpoints, input.client, input.refreshToken);
+    const outcome = await refresh(this.fetchDeps(input.serverUrl), input.endpoints, input.client, input.refreshToken);
     if (!this.stillCurrent(serverId, meta, input.serverUrl, isActive)) return null;
     const now = this.deps.now();
     if (outcome.kind === 'reauthorise') return this.reject(serverId, meta, 'Sign in again: the server revoked this sign-in');
@@ -208,7 +216,7 @@ export class McpOAuth {
     const meta = this.store.mcpServers.oauthMeta(serverId);
     if (meta?.clientId && meta.clientRegistration === 'manual') return { clientId: meta.clientId, registration: 'manual' };
     if (meta?.clientId && meta.clientRegistration === 'dynamic' && meta.redirectUri === redirectUri) return { clientId: meta.clientId, registration: 'dynamic' };
-    return { clientId: (await register(this.deps, endpoints, redirectUri)).clientId, registration: 'dynamic' };
+    return { clientId: (await register(this.fetchDeps(endpoints.resource), endpoints, redirectUri)).clientId, registration: 'dynamic' };
   }
 
   private sealed(serverId: string, accessToken: string, refreshToken: string | null) {

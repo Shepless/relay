@@ -102,6 +102,40 @@ describe('discover', () => {
     await expect(discover(deps, MCP)).rejects.toThrow(message);
   });
 
+  it('refuses resource metadata that does not name its resource', async () => {
+    const { deps } = script({ [`POST ${MCP}`]: unauthorized(), [`GET ${PRM_URL}`]: json({ ...PRM, resource: undefined }), [`GET ${AS_URL}`]: json(AS) });
+    await expect(discover(deps, MCP)).rejects.toThrow('does not belong');
+  });
+
+  it.each(['https://auth.example.com/', 'https://evil.example.com', undefined])('refuses authorization metadata whose issuer is %s', async (issuer) => {
+    const { deps } = script({ [`POST ${MCP}`]: unauthorized(), [`GET ${PRM_URL}`]: json(PRM), [`GET ${AS_URL}`]: json({ ...AS, issuer }) });
+    await expect(discover(deps, MCP)).rejects.toThrow('advertised issuer');
+  });
+
+  it.each([
+    ['loopback token endpoint', { ...AS, token_endpoint: 'http://127.0.0.1:9/token' }],
+    ['IMDS registration endpoint', { ...AS, registration_endpoint: 'https://169.254.169.254/register' }],
+    ['AWS IPv6 IMDS authorization endpoint', { ...AS, authorization_endpoint: 'https://[fd00:ec2::254]/authorize' }],
+  ])('refuses a remote server advertising a %s', async (_label, meta) => {
+    const { deps } = script({ [`POST ${MCP}`]: unauthorized(), [`GET ${PRM_URL}`]: json(PRM), [`GET ${AS_URL}`]: json(meta) });
+    await expect(discover(deps, MCP)).rejects.toThrow('insecure OAuth endpoint');
+  });
+
+  it('never fetches a metadata hint or issuer on a link-local or loopback address for a remote server', async () => {
+    const imds = 'http://169.254.169.254/meta';
+    const hinted = script({ [`POST ${MCP}`]: unauthorized(`Bearer resource_metadata="${imds}"`), [`GET ${PRM_URL}`]: json({ ...PRM, authorization_servers: ['http://127.0.0.1:9'] }) });
+    await expect(discover(hinted.deps, MCP)).rejects.toThrow('does not advertise OAuth sign-in');
+    expect(hinted.calls.map((c) => c.url)).not.toContain(imds);
+    expect(hinted.calls.some((c) => c.url.includes('127.0.0.1'))).toBe(false);
+  });
+
+  it('allows loopback OAuth endpoints only for a loopback MCP server', async () => {
+    const local = 'http://127.0.0.1:8123/mcp';
+    const meta = { ...AS, issuer: 'http://127.0.0.1:8123', authorization_endpoint: 'http://127.0.0.1:8123/authorize', token_endpoint: 'http://127.0.0.1:8123/token', registration_endpoint: undefined };
+    const { deps } = script({ [`POST ${local}`]: unauthorized(), 'GET http://127.0.0.1:8123/.well-known/oauth-authorization-server': json(meta) });
+    expect((await discover(deps, local)).tokenEndpoint).toBe('http://127.0.0.1:8123/token');
+  });
+
   it('reports a server with no OAuth metadata at all', async () => {
     await expect(discover(script({ [`POST ${MCP}`]: unauthorized() }).deps, MCP)).rejects.toThrow('does not advertise OAuth sign-in');
   });

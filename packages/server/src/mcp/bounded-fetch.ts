@@ -1,3 +1,10 @@
+import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
+import { Readable } from 'node:stream';
+import { mcpIpProblem } from '@relay-v3/contract';
+
 const DEFAULT_MAX_BYTES = 1_000_000;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const REDACTED = '••••';
@@ -80,4 +87,85 @@ export function redactSecrets(text: string, values: readonly string[]): string {
   }
   out = out.replace(/Bearer\s+\S+/gi, REDACTED);
   return out.length > MAX_MESSAGE_CHARS ? out.slice(0, MAX_MESSAGE_CHARS) : out;
+}
+
+type Resolve = (hostname: string) => Promise<readonly LookupAddress[]>;
+
+interface GuardOptions {
+  /** True only when the MCP server the requests are for is itself on loopback. */
+  allowLoopback: boolean;
+  /** Replaces the system resolver; tests inject one so no DNS is touched. */
+  resolve?: Resolve;
+}
+
+const systemResolve: Resolve = (hostname) =>
+  new Promise((resolve, reject) => dnsLookup(hostname, { all: true, verbatim: true }, (error, addresses) => (error ? reject(error) : resolve(addresses))));
+
+class BlockedAddressError extends Error {
+  constructor(problem: string) {
+    super(`Connection refused: ${problem}`);
+  }
+}
+
+/**
+ * A `net` lookup that resolves, checks every returned address against the shared policy and hands only those back, so the
+ * address that is connected to is the one that was checked: a DNS-rebinding answer cannot change between check and connect.
+ */
+function guardedLookup({ allowLoopback, resolve = systemResolve }: GuardOptions): LookupFunction {
+  return (hostname, options, callback) => {
+    resolve(hostname).then(
+      (addresses) => {
+        const problem = addresses.length === 0 ? 'the host did not resolve' : addresses.map((a) => mcpIpProblem(a.address, { allowLoopback })).find((p) => p !== null);
+        if (problem) return callback(new BlockedAddressError(problem), []);
+        const [first] = addresses;
+        return options.all || !first ? callback(null, [...addresses]) : callback(null, first.address, first.family);
+      },
+      (error: unknown) => callback(error instanceof Error ? error : new Error('lookup failed'), []),
+    );
+  };
+}
+
+function plainHeaders(init: RequestInit['headers']): Record<string, string> {
+  const out: Record<string, string> = {};
+  new Headers(init).forEach((value, name) => {
+    out[name] = value;
+  });
+  return out;
+}
+
+function responseOf(incoming: IncomingMessage): Response {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(incoming.headers)) {
+    for (const v of Array.isArray(value) ? value : [value]) if (v !== undefined) headers.append(name, v);
+  }
+  const status = incoming.statusCode ?? 502;
+  const bodyless = status === 204 || status === 205 || status === 304;
+  // `Readable.toWeb` hands back the node:stream/web type; Response wants the DOM one — the same object at runtime.
+  const body = bodyless ? null : (Readable.toWeb(incoming) as unknown as ReadableStream<Uint8Array>);
+  return new Response(body, { status, statusText: incoming.statusMessage ?? '', headers });
+}
+
+/**
+ * A `fetch` for untrusted MCP and OAuth hosts: every connection is made to an address checked by `mcpIpProblem` at connect
+ * time (literal IPs here, hostnames in the lookup). It never follows a redirect: a 3xx rejects, as `boundedFetch` asks for.
+ */
+export function guardedFetch(options: GuardOptions): typeof fetch {
+  const lookup = guardedLookup(options);
+  return (input, init = {}) =>
+    new Promise<Response>((resolve, reject) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      const literal = url.hostname.replace(/^\[|\]$/g, '');
+      const problem = isIP(literal) === 0 ? null : mcpIpProblem(literal, { allowLoopback: options.allowLoopback });
+      if (problem !== null) return reject(new BlockedAddressError(problem));
+      const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
+      const request = send(url, { method: init.method ?? 'GET', headers: plainHeaders(init.headers), lookup, agent: false, ...(init.signal ? { signal: init.signal } : {}) }, (incoming) => {
+        if ((incoming.statusCode ?? 0) >= 300 && (incoming.statusCode ?? 0) < 400) {
+          incoming.destroy();
+          return reject(new TypeError('Unexpected redirect'));
+        }
+        resolve(responseOf(incoming));
+      });
+      request.on('error', reject);
+      request.end(typeof init.body === 'string' || init.body instanceof Uint8Array ? init.body : undefined);
+    });
 }

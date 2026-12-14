@@ -34,5 +34,5 @@ export { CHART_TYPES, chartSpec, parseChartSpec, type ChartSpec } from './chart'
 export { ATTACHMENT_NOTE_MAX_CHARS, isImageRecordPath, isRecordPath, RECORD_FOLDER_KIND, RECORD_FOLDERS, recordKindOf, recordTitleOf, recordUrlOf, type RecordKind, type SliceAttachment } from './records';
 export {
   MCP_AUTH_MODES, MCP_LIMITS, MCP_ROLE_SCOPES, MCP_TOOL_WARN_THRESHOLD, mcpAttachable, mcpAttachesTo, mcpCardStatus, mcpIsLarge, mcpNameProblem, mcpServerSchema,
-  mcpSlugOf, mcpUrlProblem, oauthUrlProblem, resolvedMcpServer, type McpRoleScope, type McpServer, type McpSessionKind, type ResolvedMcpServer,
+  isLoopbackUrl, mcpIpProblem, mcpSlugOf, mcpUrlProblem, oauthUrlProblem, resolvedMcpServer, type McpRoleScope, type McpServer, type McpSessionKind, type ResolvedMcpServer,
 } from './mcp';

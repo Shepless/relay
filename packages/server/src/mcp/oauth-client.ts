@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { oauthUrlProblem } from '@relay-v3/contract';
+import { isLoopbackUrl, oauthUrlProblem } from '@relay-v3/contract';
 import { boundedFetch } from './bounded-fetch.js';
 
 const METADATA_MAX_BYTES = 256 * 1024;
@@ -101,16 +101,17 @@ const coversMcpUrl = (resource: string, mcp: URL): boolean => {
   return mcpPath === resPath || mcpPath.startsWith(`${resPath}/`);
 };
 
-async function protectedResource(deps: OAuthDeps, mcp: URL, hint: string | null): Promise<{ issuer: string; resource: string } | null> {
+async function protectedResource(deps: OAuthDeps, mcp: URL, hint: string | null, allowLoopback: boolean): Promise<{ issuer: string; resource: string } | null> {
   const path = mcp.pathname === '/' ? '' : mcp.pathname;
   const candidates = [hint, `${mcp.origin}/.well-known/oauth-protected-resource${path}`, `${mcp.origin}/.well-known/oauth-protected-resource`];
-  for (const url of new Set(candidates.filter((c): c is string => c !== null && oauthUrlProblem(c) === null))) {
+  for (const url of new Set(candidates.filter((c): c is string => c !== null && oauthUrlProblem(c, { allowLoopback }) === null))) {
     const doc = await getJson(deps, url);
     const servers = doc?.authorization_servers;
     const issuer = Array.isArray(servers) ? text(servers[0]) : null;
     if (!doc || !issuer) continue;
-    const resource = text(doc.resource) ?? mcp.href;
-    if (!coversMcpUrl(resource, mcp)) throw new OAuthError('The sign-in server does not belong to this MCP server');
+    // RFC 9728 §3.3: a document that does not name its resource proves nothing about who owns it.
+    const resource = text(doc.resource);
+    if (resource === null || !coversMcpUrl(resource, mcp)) throw new OAuthError('The sign-in server does not belong to this MCP server');
     return { issuer, resource };
   }
   return null;
@@ -133,16 +134,20 @@ async function authorizationServer(deps: OAuthDeps, issuerUrl: string): Promise<
 
 const notOffered = (): OAuthError => new OAuthError('This server does not advertise OAuth sign-in');
 
-/** Validates RFC 8414 metadata: both endpoints present, PKCE `S256` offered, and every endpoint safe to send secrets to. */
-function serverEndpoints(meta: Json | null): Omit<OAuthEndpoints, 'resource' | 'scope'> {
+/**
+ * Validates RFC 8414 metadata: it names the issuer it was fetched for (§3.3, exact string match), both endpoints are
+ * present, PKCE `S256` is offered, and every endpoint is safe to send secrets to.
+ */
+function serverEndpoints(meta: Json | null, issuerUrl: string, allowLoopback: boolean): Omit<OAuthEndpoints, 'resource' | 'scope'> {
   const authorizationEndpoint = text(meta?.authorization_endpoint);
   const tokenEndpoint = text(meta?.token_endpoint);
   if (!meta || !authorizationEndpoint || !tokenEndpoint) throw notOffered();
+  if (meta.issuer !== issuerUrl) throw new OAuthError('The sign-in server does not match its advertised issuer');
   const methods = meta.code_challenge_methods_supported;
   if (!Array.isArray(methods) || !methods.includes('S256')) throw new OAuthError('This server does not support PKCE S256');
   const registrationEndpoint = text(meta.registration_endpoint);
   const urls = [authorizationEndpoint, tokenEndpoint, ...(registrationEndpoint ? [registrationEndpoint] : [])];
-  if (urls.some((url) => oauthUrlProblem(url) !== null)) throw new OAuthError('This server advertises an insecure OAuth endpoint');
+  if (urls.some((url) => oauthUrlProblem(url, { allowLoopback }) !== null)) throw new OAuthError('This server advertises an insecure OAuth endpoint');
   const authMethods = meta.token_endpoint_auth_methods_supported;
   return {
     authorizationEndpoint,
@@ -156,10 +161,12 @@ function serverEndpoints(meta: Json | null): Omit<OAuthEndpoints, 'resource' | '
 export async function discover(deps: OAuthDeps, mcpUrl: string): Promise<OAuthEndpoints> {
   const mcp = new URL(mcpUrl);
   const challenge = await challengeOf(deps, mcpUrl);
-  const found = await protectedResource(deps, mcp, challenge.metadataUrl);
+  // Loopback endpoints are reachable only when the MCP server itself is on loopback, never from a remote server's metadata.
+  const allowLoopback = isLoopbackUrl(mcp.href);
+  const found = await protectedResource(deps, mcp, challenge.metadataUrl, allowLoopback);
   const issuer = found?.issuer ?? mcp.origin;
-  if (oauthUrlProblem(issuer) !== null) throw notOffered();
-  const endpoints = serverEndpoints(await authorizationServer(deps, issuer));
+  if (oauthUrlProblem(issuer, { allowLoopback }) !== null) throw notOffered();
+  const endpoints = serverEndpoints(await authorizationServer(deps, issuer), issuer, allowLoopback);
   return { resource: found?.resource ?? mcp.href, ...endpoints, scope: challenge.scope };
 }
 
