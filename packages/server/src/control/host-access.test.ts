@@ -1,0 +1,124 @@
+import { openGlobalStore } from '@relay-v3/storage';
+import { randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
+import { expect, test, vi } from 'vitest';
+import { CodedError } from '../ws/project-served';
+import { effectiveAccess, HostAccessService, MutableAuthProvider, type EnvOverrides } from './host-access';
+import { SecretBox } from './secret-box';
+
+const NO_ENV: EnvOverrides = { port: null, host: null, previewDomain: null, cloudflare: null };
+const LOCAL = { headers: {}, remoteAddress: '127.0.0.1' };
+const REMOTE = { headers: {}, remoteAddress: '203.0.113.9' };
+
+/** A service over a real `global.db` and sealing box, with a fake listener that records where it was asked to bind. */
+function setup(env: EnvOverrides = NO_ENV) {
+  const { store } = openGlobalStore(':memory:', () => 1_000);
+  const box = new SecretBox(randomBytes(32), 1, 'host_access');
+  const auth = new MutableAuthProvider();
+  const bound = { host: '127.0.0.1', port: 4170 };
+  const live = {
+    listen: vi.fn(async (host: string, port: number) => void Object.assign(bound, { host, port })),
+    address: () => bound,
+    rebind: vi.fn(async (host: string, port: number, commit: () => void) => {
+      if (port === 1) throw new CodedError('failed', 'Could not listen on port 1: EACCES');
+      commit();
+      Object.assign(bound, { host, port });
+    }),
+  };
+  const previews = { setDomain: vi.fn() };
+  const mux = { disconnectRemote: vi.fn() };
+  const testCerts = vi.fn(async (url: string) => ({ ok: true as const, url, keyCount: 2 }));
+  const service = new HostAccessService({ store: store.hostAccess, box, env, auth, live, previews, mux, testCerts });
+  return { service, store: store.hostAccess, auth, live, previews, mux, testCerts };
+}
+
+/** Signs in with `token` the way the unlock page does and returns the cookie the server set. */
+async function unlock(auth: MutableAuthProvider, token: string): Promise<string> {
+  const req = Object.assign(Readable.from([Buffer.from(JSON.stringify({ token }))]), { headers: { 'content-type': 'application/json' }, socket: { remoteAddress: '203.0.113.9' } });
+  let setCookie: unknown;
+  const res = { writableEnded: false, destroyed: false, writeHead: (_status: number, headers: Record<string, unknown>) => (setCookie = headers['set-cookie'], { end: () => undefined }) };
+  await auth.gate()?.unlock(req as never, res as never);
+  return String(setCookie).split(';')[0] ?? '';
+}
+
+test('the environment wins: its port, host, Cloudflare setup and preview domain are applied and read-only, and an unchanged value may be saved back', async () => {
+  const env: EnvOverrides = {
+    port: { value: 8080, name: 'PORT' },
+    host: null,
+    previewDomain: { value: 'p.example.com', name: 'RELAY_PREVIEW_DOMAIN' },
+    cloudflare: { value: { teamDomain: 't.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] }, name: 'RELAY_CF_TEAM_DOMAIN' },
+  };
+  const { service, live, store } = setup(env);
+  await service.listen();
+  // Cloudflare from the environment is a network deployment, as the Docker image was before
+  expect(live.listen).toHaveBeenCalledWith('0.0.0.0', 8080);
+  expect(service.get()).toMatchObject({ authMode: 'cloudflare', port: 8080, previewDomain: 'p.example.com', envManaged: { port: true, host: true, cloudflare: true, previewDomain: true } });
+
+  await expect(service.set({ port: 9090 })).rejects.toThrow('Managed by environment: unset PORT to edit in UI');
+  await expect(service.set({ authMode: 'token' })).rejects.toThrow('unset RELAY_CF_TEAM_DOMAIN');
+  await expect(service.set({ previewDomain: 'other.example.com' })).rejects.toThrow('RELAY_PREVIEW_DOMAIN');
+  await service.set({ port: 8080, authMode: 'cloudflare' });
+  expect(store.get().port).toBe(4170);
+
+  expect(effectiveAccess(store.get(), { ...NO_ENV, host: { value: '10.0.0.5', name: 'RELAY_HOST' } })).toMatchObject({ listenMode: 'network', bindHost: '10.0.0.5' });
+  expect(effectiveAccess(store.get(), { ...NO_ENV, host: { value: 'localhost', name: 'RELAY_HOST' } }).listenMode).toBe('local');
+});
+
+test('going to the network fails closed without auth; token mode seals a token and cookie secret, admits this machine and a signed-in browser only', async () => {
+  const { service, store, auth, live, mux } = setup();
+  await service.listen();
+  expect(live.listen).toHaveBeenCalledWith('127.0.0.1', 4170);
+  await expect(service.set({ listenMode: 'network' })).rejects.toThrow(/needs token or Cloudflare/);
+  await expect(service.set({ listenMode: 'network', authMode: 'cloudflare', cfTeamDomain: 'team.example.com' })).rejects.toThrow(/audience/);
+  await expect(service.set({ port: 70_000 })).rejects.toBeInstanceOf(CodedError);
+  expect(live.rebind).not.toHaveBeenCalled();
+  expect(store.get()).toMatchObject({ listenMode: 'local', authMode: 'local' });
+
+  const view = await service.set({ listenMode: 'network', authMode: 'token' });
+  expect(live.rebind).toHaveBeenCalledWith('0.0.0.0', 4170, expect.any(Function));
+  const row = store.get();
+  expect(view).toMatchObject({ listenMode: 'network', authMode: 'token', tokenHint: row.tokenHint });
+  expect(JSON.stringify(view)).not.toContain(service.revealToken());
+  // sealed: the stored blob is not the token
+  expect(Buffer.from(row.tokenBlob ?? []).toString('utf8')).not.toContain(service.revealToken());
+
+  expect(await auth.authenticate(LOCAL)).toEqual({ subject: 'local' });
+  expect(await auth.authenticate(REMOTE)).toBeNull();
+  const cookie = await unlock(auth, service.revealToken());
+  expect(await auth.authenticate({ headers: { cookie }, remoteAddress: '203.0.113.9' })).toEqual({ subject: 'token' });
+
+  // back to this machine only: remote tabs are signed out
+  await service.set({ listenMode: 'local', authMode: 'local' });
+  expect(mux.disconnectRemote).toHaveBeenCalledWith(4401, 'Server switched to local-only mode');
+});
+
+test('rotating the token invalidates earlier cookies and disconnects remote sockets', async () => {
+  const { service, store, auth, mux } = setup();
+  await service.set({ authMode: 'token' });
+  const oldToken = service.revealToken();
+  const oldCookie = await unlock(auth, oldToken);
+  expect(await auth.authenticate({ headers: { cookie: oldCookie }, remoteAddress: '203.0.113.9' })).not.toBeNull();
+
+  await service.rotateToken();
+  expect(service.revealToken()).not.toBe(oldToken);
+  expect(store.get().tokenGeneration).toBe(2);
+  expect(await auth.authenticate({ headers: { cookie: oldCookie }, remoteAddress: '203.0.113.9' })).toBeNull();
+  expect(mux.disconnectRemote).toHaveBeenCalledWith(4401, 'Access token rotated');
+  await expect(setup().service.rotateToken()).rejects.toThrow('not on');
+});
+
+test('a failed bind keeps the stored choice, the sign-in and the preview domain as they were', async () => {
+  const { service, store, auth, previews } = setup();
+  await expect(service.set({ listenMode: 'network', authMode: 'token', port: 1, previewDomain: 'x.example.com' })).rejects.toThrow(/EACCES/);
+  expect(store.get()).toMatchObject({ listenMode: 'local', authMode: 'local', port: 4170, tokenBlob: null, previewDomain: null });
+  expect(auth.gate()).toBeUndefined();
+  expect(previews.setDomain).not.toHaveBeenCalled();
+});
+
+test('a preview domain change reaches the preview manager, and Cloudflare certs are tested through the SSRF-safe check', async () => {
+  const { service, previews, testCerts } = setup();
+  await service.set({ previewDomain: ' Preview.Example.com ' });
+  expect(previews.setDomain).toHaveBeenCalledWith('preview.example.com');
+  await expect(service.testCertificates('t.cloudflareaccess.com')).resolves.toMatchObject({ ok: true, keyCount: 2 });
+  expect(testCerts).toHaveBeenCalledWith('t.cloudflareaccess.com');
+});

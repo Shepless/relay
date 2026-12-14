@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { isDirectLocal } from '../auth/token';
 
 /** The RFC 6455 key suffix a server hashes with the client's key to accept an upgrade. */
 const ACCEPT_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -14,8 +15,11 @@ const OP = { continuation: 0x0, text: 0x1, binary: 0x2, close: 0x8, ping: 0x9, p
 
 /** One browser tab's socket, as the multiplexer sees it: text out, and a way to end it. */
 export interface Peer {
+  /** Whether it connected directly from this machine (no proxy in front), so a network-to-local switch leaves it be. */
+  readonly isLocal: boolean;
   send(text: string): void;
-  close(): void;
+  /** Ends the socket, telling the client `code` and `reason` when given. */
+  close(code?: number, reason?: string): void;
 }
 
 interface SocketEvents {
@@ -62,8 +66,8 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
       socket.uncork();
     }
   };
-  const close = (): void => {
-    write(OP.close, Buffer.alloc(0));
+  const close = (code?: number, reason = ''): void => {
+    write(OP.close, closePayload(code, reason));
     finish();
     socket.end();
   };
@@ -92,9 +96,19 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
   };
   socket.on('close', finish);
   socket.on('error', destroy);
-  Object.assign(events, connect({ send: (text) => write(OP.text, text), close }));
+  Object.assign(events, connect({ isLocal: isDirectLocal({ headers: req.headers, remoteAddress: req.socket.remoteAddress }), send: (text) => write(OP.text, text), close }));
   socket.on('data', receive);
   if (head.length > 0) receive(head);
+}
+
+/** A close frame's body: the status code and a reason cut to the 123 bytes a control frame may carry. */
+function closePayload(code: number | undefined, reason: string): Buffer {
+  if (code === undefined) return Buffer.alloc(0);
+  const text = Buffer.from(reason, 'utf8').subarray(0, 123);
+  const body = Buffer.alloc(2 + text.length);
+  body.writeUInt16BE(code, 0);
+  text.copy(body, 2);
+  return body;
 }
 
 /** A server frame's header: never masked, never fragmented. */

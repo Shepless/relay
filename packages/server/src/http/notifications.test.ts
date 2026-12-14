@@ -54,7 +54,7 @@ async function host() {
     return sending;
   };
   const tab = () => {
-    const socket = mux.connect({ send: () => undefined, close: () => undefined });
+    const socket = mux.connect({ isLocal: true, send: () => undefined, close: () => undefined });
     return { watch: (projectId: string | null, sessionId: string | null) => socket.message(JSON.stringify({ type: 'client.watching', projectId, sessionId })), close: socket.closed };
   };
   return { store, posted, engine, tab, notifications };

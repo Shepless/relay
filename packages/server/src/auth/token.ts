@@ -32,7 +32,7 @@ const MAX_BODY_BYTES = 4096;
 const FORWARD_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip'] as const;
 
 /** Loopback without proxy headers: a reverse proxy on this machine forwards remote users and must not pass as local. */
-const isDirectLocal = ({ headers, remoteAddress }: AuthRequest): boolean => isLoopback(remoteAddress) && FORWARD_HEADERS.every((name) => headers[name] === undefined);
+export const isDirectLocal = ({ headers, remoteAddress }: AuthRequest): boolean => isLoopback(remoteAddress) && FORWARD_HEADERS.every((name) => headers[name] === undefined);
 
 const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
 const safeEqual = (a: Buffer, b: Buffer): boolean => a.length === b.length && timingSafeEqual(a, b);

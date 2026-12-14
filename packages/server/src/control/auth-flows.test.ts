@@ -183,7 +183,7 @@ test('setSecret, clearSecret and logout persist/clear SecretBox, invoke driver h
   });
 
   const patches: ViewPatch[] = [];
-  mux.connect({ send: (text) => void patches.push(viewPatch.parse(JSON.parse(text))), close: () => undefined })
+  mux.connect({ isLocal: true, send: (text) => void patches.push(viewPatch.parse(JSON.parse(text))), close: () => undefined })
     .message(JSON.stringify({ type: 'view.sub', subId: 's', view: { name: 'subscriptions' } }));
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 

@@ -132,7 +132,7 @@ test('in token mode a browser without a session gets the sign-in page, an API ca
       end(text?: string) { out.body = text ?? ''; return res; },
     });
     const req = Object.assign(Readable.from([Buffer.from(body)]), { method, url, headers: { host: 'relay.example.com', ...headers }, socket: { remoteAddress: '203.0.113.9' } });
-    await guardedHandler({ db: openDatabase(':memory:'), auth: gate, authGate: gate, version: '3.0.0', bootId: 'b', serve })(req as unknown as IncomingMessage, res as unknown as ServerResponse);
+    await guardedHandler({ db: openDatabase(':memory:'), auth: gate, authGate: () => gate, version: '3.0.0', bootId: 'b', serve })(req as unknown as IncomingMessage, res as unknown as ServerResponse);
     return out;
   };
   const page = await run('GET', '/', { accept: 'text/html' });

@@ -106,6 +106,11 @@ export class Multiplexer {
     return { message: (text) => this.receive(conn, text), closed: () => this.disconnect(conn) };
   }
 
+  /** Closes every socket that is not a direct local one with `code` and `reason`, so a tab that lost its access reloads into the sign-in gate. */
+  disconnectRemote(code: number, reason: string): void {
+    for (const conn of [...this.connections]) if (!conn.peer.isLocal) conn.peer.close(code, reason);
+  }
+
   /** Tells every open tab the server is about to update or restart; a tab that connects within 45 s is told too. */
   broadcastLifecycle(event: ServerLifecycle): void {
     this.lifecycle = { event, at: this.now() };

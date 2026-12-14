@@ -34,7 +34,7 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, s
   /** One browser tab: what it receives lands in `got`. */
   const tab = () => {
     const got: Record<string, unknown>[] = [];
-    const socket = mux.connect({ send: (text) => void got.push(JSON.parse(text) as Record<string, unknown>), close: () => undefined });
+    const socket = mux.connect({ isLocal: true, send: (text) => void got.push(JSON.parse(text) as Record<string, unknown>), close: () => undefined });
     return { got, say: (message: object) => socket.message(JSON.stringify(message)), close: socket.closed };
   };
   const engine = (projectId: string, message: EngineToServer) => mux.fromEngine(projectId, message);
@@ -342,4 +342,14 @@ test('the server view is served without an engine, and a closed tab stops its re
   expect([holds.held, sent.length]).toEqual([0, 0]);
   a.close();
   expect(timer.stopped).toBe(true);
+});
+
+test('disconnectRemote closes only the sockets that are not direct local ones, telling them why', () => {
+  const { mux } = host();
+  const closed: [string, number | undefined, string | undefined][] = [];
+  const peer = (name: string, isLocal: boolean) => mux.connect({ isLocal, send: () => undefined, close: (code, reason) => void closed.push([name, code, reason]) });
+  peer('here', true);
+  peer('there', false);
+  mux.disconnectRemote(4401, 'Access token rotated');
+  expect(closed).toEqual([['there', 4401, 'Access token rotated']]);
 });

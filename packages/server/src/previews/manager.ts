@@ -87,7 +87,7 @@ const MAX_RELAY_HOSTS = 8;
 const kindOf = (config: PreviewConfig | null): PreviewAdapterKind => config?.kind ?? 'web-process';
 
 export class PreviewManager {
-  private readonly hostSuffix: string | null;
+  private hostSuffix: string | null = null;
   private readonly adapters = new Map<PreviewAdapterKind, ServedAdapter>();
   /** Each started preview's adapter and target. In memory: a server restart starts previews afresh with the defaults. */
   private readonly shown = new Map<string, Shown>();
@@ -116,9 +116,15 @@ export class PreviewManager {
    */
   private readonly relayHosts = new Set<string>();
 
+  /** Serves previews under `domain` from now on (null: only at `/preview/<project>/`); hosts noted under the old domain are forgotten. */
+  setDomain(domain: string | null): void {
+    this.hostSuffix = domain === null ? null : `.${domain.toLowerCase()}`;
+    this.relayHosts.clear();
+    if (domain !== null) this.relayHosts.add(domain.toLowerCase());
+  }
+
   constructor(private readonly options: PreviewManagerOptions) {
-    this.hostSuffix = options.domain === null ? null : `.${options.domain.toLowerCase()}`;
-    if (options.domain !== null) this.relayHosts.add(options.domain.toLowerCase());
+    this.setDomain(options.domain);
     this.touchEveryMs = Math.min(TOUCH_EVERY_MS, options.idleMs / 2);
     for (const adapter of options.adapters) {
       if (this.adapters.has(adapter.kind)) throw new Error(`Two preview adapters are registered as ${adapter.kind}`);

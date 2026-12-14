@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { bootRecover, createSweepRunner, engineEnv, parseCsv, resolveAuthProvider, resolveServerEnv } from './main';
+import { accessOverrides, bootRecover, createSweepRunner, engineEnv, parseCsv, resolveServerEnv } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -39,15 +39,14 @@ test('bootRecover purges stale concurrency_leases and wakes only projects with a
 });
 
 test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT and RELAY_PREVIEW_DOMAIN are unset, and RELAY_VERSION is served', () => {
-  expect(resolveServerEnv({})).toMatchObject({ port: 8080, previewDomain: null });
-  expect(resolveServerEnv({ RELAY_SERVER_PORT: '9090', RELAY_PREVIEW_HOST: 'v2.example', RELAY_VERSION: '3.1.4' }))
-    .toMatchObject({ port: 9090, previewDomain: 'v2.example', version: '3.1.4' });
-  expect(resolveServerEnv({ PORT: '7070', RELAY_SERVER_PORT: '9090', RELAY_PREVIEW_DOMAIN: 'v3.example', RELAY_PREVIEW_HOST: 'v2.example' }))
-    .toMatchObject({ port: 7070, previewDomain: 'v3.example' });
+  const previewOf = (vars: Record<string, string>) => accessOverrides(vars).previewDomain;
+  expect(previewOf({ RELAY_PREVIEW_HOST: 'v2.example' })).toEqual({ value: 'v2.example', name: 'RELAY_PREVIEW_HOST' });
+  expect(previewOf({ RELAY_PREVIEW_DOMAIN: 'v3.example', RELAY_PREVIEW_HOST: 'v2.example' })).toEqual({ value: 'v3.example', name: 'RELAY_PREVIEW_DOMAIN' });
+  expect(resolveServerEnv({ RELAY_VERSION: '3.1.4' }).version).toBe('3.1.4');
   // a legacy `preview.<domain>` host drops its `preview.` label; an explicit domain is kept as is, and a single label after it is not stripped
-  expect(resolveServerEnv({ RELAY_PREVIEW_HOST: 'preview.shepless.uk' }).previewDomain).toBe('shepless.uk');
-  expect(resolveServerEnv({ RELAY_PREVIEW_DOMAIN: 'preview.shepless.uk', RELAY_PREVIEW_HOST: 'preview.other.uk' }).previewDomain).toBe('preview.shepless.uk');
-  expect(resolveServerEnv({ RELAY_PREVIEW_HOST: 'preview.localhost' }).previewDomain).toBe('preview.localhost');
+  expect(previewOf({ RELAY_PREVIEW_HOST: 'preview.shepless.uk' })?.value).toBe('shepless.uk');
+  expect(previewOf({ RELAY_PREVIEW_DOMAIN: 'preview.shepless.uk', RELAY_PREVIEW_HOST: 'preview.other.uk' })?.value).toBe('preview.shepless.uk');
+  expect(previewOf({ RELAY_PREVIEW_HOST: 'preview.localhost' })?.value).toBe('preview.localhost');
   // the image stamps an empty RELAY_VERSION when built without one
   expect(resolveServerEnv({ RELAY_VERSION: '' }).version).toBe(resolveServerEnv({}).version);
   expect(resolveServerEnv({}).version).not.toBe('');
@@ -123,14 +122,19 @@ test('createSweepRunner skips overlapping ticks and always resets its in-flight 
   await expect(throwingHandler()).rejects.toThrow('logger-err');
 });
 
-test('RELAY_CF_* settings pick Cloudflare Access only with a team domain and an audience, and comma lists are trimmed', async () => {
+test('the environment fixes the port, host, preview domain and Cloudflare Access; an unset or invalid one leaves the stored choice', () => {
   expect(parseCsv(' a, b ,,c ')).toEqual(['a', 'b', 'c']);
   expect(parseCsv(undefined)).toEqual([]);
-  const local = { headers: {}, remoteAddress: '127.0.0.1' };
-  const remote = { headers: {}, remoteAddress: '203.0.113.9' };
-  // local sign-in admits loopback only; Cloudflare Access admits nobody without a token
-  expect(await resolveAuthProvider({}).authenticate(local)).not.toBeNull();
-  expect(await resolveAuthProvider({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: ' , ' }).authenticate(local)).not.toBeNull();
-  expect(await resolveAuthProvider({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: 'a1,a2', RELAY_CF_ALLOWED_EMAILS: 'me@x.test' }).authenticate(local)).toBeNull();
-  expect(await resolveAuthProvider({}).authenticate(remote)).toBeNull();
+  expect(accessOverrides({})).toEqual({ port: null, host: null, previewDomain: null, cloudflare: null });
+  // RELAY_PORT > PORT > RELAY_SERVER_PORT, so a v2 compose file's port still applies
+  expect(accessOverrides({ PORT: '7070', RELAY_SERVER_PORT: '9090' }).port).toEqual({ value: 7070, name: 'PORT' });
+  expect(accessOverrides({ RELAY_PORT: '6060', PORT: '7070' }).port).toEqual({ value: 6060, name: 'RELAY_PORT' });
+  expect(accessOverrides({ RELAY_SERVER_PORT: '9090' }).port?.value).toBe(9090);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  expect(accessOverrides({ PORT: 'abc', RELAY_SERVER_PORT: '9090' }).port?.name).toBe('RELAY_SERVER_PORT');
+  expect(accessOverrides({ RELAY_HOST: ' 0.0.0.0 ' }).host).toEqual({ value: '0.0.0.0', name: 'RELAY_HOST' });
+  // Cloudflare Access needs a team domain and an audience; RELAY_CF_ALLOWED_EMAILS narrows it
+  expect(accessOverrides({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: ' , ' }).cloudflare).toBeNull();
+  expect(accessOverrides({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: 'a1,a2', RELAY_CF_ALLOWED_EMAILS: 'me@x.test' }).cloudflare?.value)
+    .toEqual({ teamDomain: 't.example', audience: ['a1', 'a2'], allowedEmails: ['me@x.test'] });
 });

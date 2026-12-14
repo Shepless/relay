@@ -457,7 +457,7 @@ test('integrations.connections answers its listing on every op, from the window 
   });
   const got: ViewPatch[] = [];
   const sent: string[] = [];
-  mux.connect({ send: (text) => void (sent.push(text), got.push(viewPatch.parse(JSON.parse(text)))), close: () => undefined })
+  mux.connect({ isLocal: true, send: (text) => void (sent.push(text), got.push(viewPatch.parse(JSON.parse(text)))), close: () => undefined })
     .message(JSON.stringify({ type: 'view.sub', subId: 'i', view: { name: 'integrations' } }));
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
   const labels = (patch: ViewPatch | undefined) => (patch?.view.name === 'integrations' ? patch.view.value.connections.map((each) => [each.label, each.hasSecret]) : null);
@@ -612,7 +612,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
     if (view) mux.changed(view);
   });
   const got: ViewPatch[] = [];
-  mux.connect({ send: (text) => void got.push(viewPatch.parse(JSON.parse(text))), close: () => undefined }).message(
+  mux.connect({ isLocal: true, send: (text) => void got.push(viewPatch.parse(JSON.parse(text))), close: () => undefined }).message(
     JSON.stringify({ type: 'view.sub', subId: 'w', view: { name: 'workflows' } }),
   );
   const notHere = async (): Promise<never> => {
@@ -659,7 +659,7 @@ test('a workflows change patches its followers, while an unchanged workflows vie
     if (view) mux.changed(view);
   });
   const got: ViewPatch[] = [];
-  const socket = mux.connect({ send: (text) => void got.push(viewPatch.parse(JSON.parse(text))), close: () => undefined });
+  const socket = mux.connect({ isLocal: true, send: (text) => void got.push(viewPatch.parse(JSON.parse(text))), close: () => undefined });
   socket.message(JSON.stringify({ type: 'view.sub', subId: 'workflows', view: { name: 'workflows' } }));
   const revs = () => got.map((patch) => patch.rev);
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));

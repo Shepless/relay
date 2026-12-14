@@ -1,0 +1,84 @@
+import { request, type IncomingMessage } from 'node:http';
+import { createServer as createTcpServer, type Server as TcpServer, type Socket } from 'node:net';
+import { afterEach, expect, test, vi } from 'vitest';
+import { CodedError } from '../ws/project-served';
+import { acceptWebSocket, type Peer } from '../ws/socket';
+import { LiveHttpServer } from './live-server';
+
+const opened: { live: LiveHttpServer; sockets: Socket[]; blockers: TcpServer[] }[] = [];
+afterEach(async () => {
+  for (const { live, sockets, blockers } of opened.splice(0)) {
+    sockets.forEach((socket) => socket.destroy());
+    blockers.forEach((blocker) => blocker.close());
+    await live.close();
+  }
+});
+
+/** A server that answers every request `ok` and accepts WebSocket upgrades, remembering the server side of each. */
+async function started() {
+  const peers: Peer[] = [];
+  const live = new LiveHttpServer(
+    (_req, res) => void res.end('ok'),
+    (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => (peers.push(peer), { message: () => undefined, closed: () => undefined })),
+  );
+  await live.listen('127.0.0.1', 0);
+  const track = { live, sockets: [] as Socket[], blockers: [] as TcpServer[] };
+  opened.push(track);
+  const port = (): number => live.address()?.port ?? 0;
+  const get = (): Promise<string> => new Promise((resolve, reject) => {
+    request({ host: '127.0.0.1', port: port(), agent: false }, (res: IncomingMessage) => void res.setEncoding('utf8').once('data', resolve)).on('error', reject).end();
+  });
+  const upgrade = (): Promise<Socket> => new Promise((resolve, reject) => {
+    request({ host: '127.0.0.1', port: port(), headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' } })
+      .on('upgrade', (_res, socket) => (track.sockets.push(socket), resolve(socket))).on('error', reject).end();
+  });
+  return { live, peers, get, upgrade, track, port };
+}
+
+test('a same-port 127.0.0.1 -> 0.0.0.0 swap keeps an open /ws socket alive and serves on the new listener', async () => {
+  const { live, peers, get, upgrade, port } = await started();
+  const socket = await upgrade();
+  const before = port();
+  const commit = vi.fn();
+  await live.rebind('0.0.0.0', before, commit);
+  expect(commit).toHaveBeenCalledOnce();
+  expect(live.address()).toEqual({ host: '0.0.0.0', port: before });
+  expect(await get()).toBe('ok');
+  const echoed = new Promise<string>((resolve) => socket.once('data', (chunk: Buffer) => resolve(chunk.subarray(2).toString())));
+  peers[0]?.send('still here');
+  expect(await echoed).toBe('still here');
+});
+
+test('a bind that fails, or a commit that throws, leaves the previous listener serving and commits nothing', async () => {
+  const { live, peers, get, upgrade, track, port } = await started();
+  await upgrade();
+  const taken = createTcpServer();
+  track.blockers.push(taken);
+  await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve));
+  const takenPort = (taken.address() as { port: number }).port;
+  const original = live.address();
+
+  const commit = vi.fn();
+  await expect(live.rebind('127.0.0.1', takenPort, commit)).rejects.toBeInstanceOf(CodedError);
+  expect(commit).not.toHaveBeenCalled();
+  expect(live.address()).toEqual(original);
+  expect(await get()).toBe('ok');
+
+  // the save failing after a same-port swap puts the old host back
+  const before = port();
+  await expect(live.rebind('0.0.0.0', before, () => { throw new Error('disk full'); })).rejects.toThrow(/disk full/);
+  expect(live.address()).toEqual(original);
+  expect(await get()).toBe('ok');
+  expect(peers).toHaveLength(1);
+});
+
+test('concurrent rebinds run one at a time and the last one wins', async () => {
+  const { live, get } = await started();
+  const order: string[] = [];
+  const first = live.rebind('127.0.0.1', 0, () => void order.push('first'));
+  const second = live.rebind('0.0.0.0', 0, () => void order.push('second'));
+  await Promise.all([first, second]);
+  expect(order).toEqual(['first', 'second']);
+  expect(live.address()?.host).toBe('0.0.0.0');
+  expect(await get()).toBe('ok');
+});

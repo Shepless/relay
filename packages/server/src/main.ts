@@ -5,15 +5,13 @@ import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cloudflareAccessProvider } from './auth/cloudflare';
-import { localProvider } from './auth/provider';
 import { AuthFlowManager } from './control/auth-flows';
 import { engineArgs, pushMcp } from './control/engines';
 import { coreOverridesOf, ResourceGovernor } from './control/governor';
+import { effectiveAccess, HostAccessService, MutableAuthProvider, type EnvOverrides } from './control/host-access';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
@@ -28,6 +26,7 @@ import { TriggerWake } from './control/trigger-wake';
 import { updateStatusWatch } from './control/update-status-watch';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
+import { LiveHttpServer } from './http/live-server';
 import { projectDataDir } from './http/layout';
 import { mcpOAuthRoutes } from './http/mcp-oauth';
 import { NotificationService } from './http/notifications';
@@ -121,17 +120,42 @@ export function parseCsv(raw: string | undefined): string[] {
   return (raw ?? '').split(',').map((item) => item.trim()).filter((item) => item !== '');
 }
 
-/** Cloudflare Access when a team domain and at least one audience are set (`RELAY_CF_ALLOWED_EMAILS` narrows it), else local. */
-export function resolveAuthProvider(vars: EnvVars) {
-  const teamDomain = vars['RELAY_CF_TEAM_DOMAIN'];
-  const audience = parseCsv(vars['RELAY_CF_AUDIENCE']);
-  if (!teamDomain || audience.length === 0) return localProvider();
-  return cloudflareAccessProvider({ teamDomain, audience, allowedEmails: parseCsv(vars['RELAY_CF_ALLOWED_EMAILS']) });
+/** A listening port from `vars`, first of `names` that is set; one that is no port is logged and left out. */
+function portOverride(vars: EnvVars): EnvOverrides['port'] {
+  for (const name of ['RELAY_PORT', 'PORT', 'RELAY_SERVER_PORT']) {
+    const raw = vars[name]?.trim();
+    if (!raw) continue;
+    const value = Number(raw);
+    if (Number.isInteger(value) && value >= 1 && value <= 65_535) return { value, name };
+    console.error(`relay-server: ignoring ${name}: ${raw} is not a port`);
+  }
+  return null;
 }
 
 /**
- * The server's settings read from `vars`. A v2 host's compose file sets `RELAY_SERVER_PORT` and `RELAY_PREVIEW_HOST`,
- * so each is read when its v3 name (`PORT`, `RELAY_PREVIEW_DOMAIN`) is unset, and the image drops onto it unchanged.
+ * The settings the environment fixes, which the Access screen then shows read-only. Cloudflare Access needs a team
+ * domain and at least one audience (`RELAY_CF_ALLOWED_EMAILS` narrows it). A v2 host's compose file sets
+ * `RELAY_SERVER_PORT` and `RELAY_PREVIEW_HOST`, so each is read when its v3 name is unset.
+ */
+export function accessOverrides(vars: EnvVars): EnvOverrides {
+  const teamDomain = vars['RELAY_CF_TEAM_DOMAIN']?.trim();
+  const audience = parseCsv(vars['RELAY_CF_AUDIENCE']);
+  const host = vars['RELAY_HOST']?.trim();
+  const previewDomain = vars['RELAY_PREVIEW_DOMAIN']?.trim()
+    ? { value: vars['RELAY_PREVIEW_DOMAIN'].trim(), name: 'RELAY_PREVIEW_DOMAIN' }
+    : legacyPreviewDomain(vars['RELAY_PREVIEW_HOST'])
+      ? { value: legacyPreviewDomain(vars['RELAY_PREVIEW_HOST']), name: 'RELAY_PREVIEW_HOST' }
+      : null;
+  return {
+    port: portOverride(vars),
+    host: host ? { value: host, name: 'RELAY_HOST' } : null,
+    previewDomain,
+    cloudflare: teamDomain && audience.length > 0 ? { value: { teamDomain, audience, allowedEmails: parseCsv(vars['RELAY_CF_ALLOWED_EMAILS']) }, name: 'RELAY_CF_TEAM_DOMAIN' } : null,
+  };
+}
+
+/**
+ * The server's settings read from `vars`; how it listens and who it lets in is {@link accessOverrides} over the stored choice.
  */
 export function resolveServerEnv(vars: EnvVars) {
   const or = (key: string, fallback: string): string => vars[key] || fallback;
@@ -139,11 +163,10 @@ export function resolveServerEnv(vars: EnvVars) {
   return {
     globalDbPath,
     home: dirname(globalDbPath),
-    port: Number(vars['PORT'] || or('RELAY_SERVER_PORT', '8080')),
+    access: accessOverrides(vars),
     webDir: or('RELAY_WEB_DIR', join(dirname(fileURLToPath(import.meta.url)), 'web')),
     updaterUrl: vars['RELAY_DOCKER_URL'] || or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
     updaterToken: vars['RELAY_DOCKER_TOKEN'] || (vars['RELAY_UPDATER_TOKEN'] ?? ''),
-    previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || legacyPreviewDomain(vars['RELAY_PREVIEW_HOST']) || null,
     vapidSubject: vapidSubjectOf(vars['RELAY_VAPID_SUBJECT']),
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
@@ -199,7 +222,7 @@ export function engineEnv(vars: EnvVars): Record<string, string> {
 }
 
 function serverEnv() {
-  return { ...resolveServerEnv(process.env), auth: resolveAuthProvider(process.env) };
+  return resolveServerEnv(process.env);
 }
 
 function openStoreOrExit(globalDbPath: string, home: string) {
@@ -214,7 +237,7 @@ function openStoreOrExit(globalDbPath: string, home: string) {
 
 async function startServer(): Promise<void> {
 const env = serverEnv();
-const { home, port, webDir, auth, updaterUrl, updaterToken } = env;
+const { home, webDir, updaterUrl, updaterToken } = env;
 const { conn, store } = openStoreOrExit(env.globalDbPath, home);
 
 const diskSpace = () => {
@@ -324,7 +347,7 @@ const previews = new PreviewManager({
   ],
   targets: gitWorktrees,
   headCommit,
-  domain: env.previewDomain,
+  domain: effectiveAccess(store.hostAccess.get(), env.access).previewDomain,
   idleMs: env.previewIdleMs,
   now: Date.now,
   onUnhealthy: (projectId, detail) => {
@@ -474,10 +497,18 @@ const routes = router(
   spaFallback(webDir),
 );
 
-const server = createServer(guardedHandler({ db: conn.db, auth, version: env.version, bootId, serve: previews.serve(routes) }));
+const auth = new MutableAuthProvider();
+const handle = guardedHandler({ db: conn.db, auth, authGate: auth.gate, version: env.version, bootId, serve: previews.serve(routes) });
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)), previews.upgrades);
-server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
-server.listen(port, () => process.stdout.write(`relay-server listening on ${port}\n`));
+const server = new LiveHttpServer((req, res) => void handle(req, res), (req, socket, head) => void upgrade(req, socket, head));
+const access = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, live: server, previews, mux });
+try {
+  await access.listen();
+} catch (error) {
+  process.stderr.write(`relay-server: cannot listen: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(1);
+}
+process.stdout.write(`relay-server listening on ${server.address()?.host}:${server.address()?.port}\n`);
 bootRecover(conn, store, supervisor);
 
 let stopping = false;
@@ -486,7 +517,7 @@ const stop = async (): Promise<void> => {
   stopping = true;
   clearInterval(previewSweep);
   stopUpdateChecks();
-  server.close();
+  await server.close();
   // one teardown failing never keeps the others, or the database, from being closed
   for (const result of await Promise.allSettled([supervisor.shutdown(), subscriptions.close(), webProcesses.stopAll(), consoles.stopAll()])) {
     if (result.status === 'rejected') console.error('relay-server: shutdown step failed:', result.reason);
