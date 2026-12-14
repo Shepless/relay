@@ -544,6 +544,19 @@ test('on a phone a playbook run in the Activity sheet closes it and opens the pl
 /** What the app's one top bar holds. */
 const inBar = (selector: string) => document.querySelector(`header[class*="bg-background"] ${selector}`);
 
+/** The docked rail is a full-height column after the top bar + page, its tab bar the top bar's height and hairline. */
+function expectRailBesideTopBar() {
+  const leadRail = document.querySelector('aside[aria-label="Lead panel"]')!;
+  const column = document.querySelector('header[class*="bg-background"]')!.parentElement!;
+  const tabBar = leadRail.firstElementChild!;
+  expect(leadRail.closest('main')).toBeNull();
+  expect(column.querySelector('main')).not.toBeNull();
+  expect(column.nextElementSibling?.contains(leadRail)).toBe(true);
+  expect(tabBar.className).toMatch(/\bh-13\b/);
+  expect(tabBar.className).toContain('border-b border-border');
+  expect(tabBar.textContent).toMatch(/Live.*Recent/);
+}
+
 test('inside the app the one top bar holds a pulsing connection dot, the ellipsized title and the chats dropdown, tightly grouped, with no desktop rail toggle (an Activity button below xl)', async () => {
   const dotOf = () => inBar('[role="img"][aria-label]:has([data-tone])');
   screenWidth(false);
@@ -568,15 +581,7 @@ test('inside the app the one top bar holds a pulsing connection dot, the ellipsi
   await openChat(docked);
   expect(inBar('button[aria-label="Activity"]')).toBeNull();
   expect(inBar('[aria-label="Lead panel"]')).toBeNull();
-  // the docked rail is a full-height column after the top bar + page, its tab bar the top bar's height and hairline
-  const leadRail = document.querySelector('aside[aria-label="Lead panel"]')!;
-  const column = document.querySelector('header[class*="bg-background"]')!.parentElement!;
-  expect(leadRail.closest('main')).toBeNull();
-  expect(column.querySelector('main')).not.toBeNull();
-  expect(column.nextElementSibling?.contains(leadRail)).toBe(true);
-  expect(leadRail.firstElementChild?.className).toMatch(/\bh-13\b/);
-  expect(leadRail.firstElementChild?.className).toContain('border-b border-border');
-  expect(leadRail.firstElementChild?.textContent).toMatch(/Live.*Recent/);
+  expectRailBesideTopBar();
   act(() => docked.root.unmount());
 });
 
