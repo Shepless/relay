@@ -421,10 +421,10 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.mcp.resolve' | ServedPreviewName>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.mcp.resolve' | ServedProjectName>;
 
-/** The host procedures the server-served preview answers, not a host handler. */
-type ServedPreviewName = 'preview.configure' | 'preview.detect';
+/** The host procedures the server serves for the calling project, not a host handler. */
+type ServedProjectName = 'preview.configure' | 'preview.detect' | 'integrations.mcpBindings';
 
 /** What answering an engine's `host.call` reaches: the host's own handlers and the server-served preview procedures. */
 export interface HostRoutes {
@@ -465,6 +465,23 @@ function assertEngineSignInOp(op: RpcInput<'global.subscriptions.signIn'>['op'])
   }
 }
 
+/**
+ * An engine (and so Lead) manages HTTP servers and a project's opt-in, never a secret or a program: sign-in, raw
+ * values, a client secret, a local command and a draft test all stay the owner's alone, whatever the engine sends.
+ */
+function assertEngineMcpOp(input: RpcInput<'integrations.mcp'>): void {
+  const refuse = (what: string): never => {
+    throw new CodedError('invalid', `${what} may only be set by the owner in System Settings → Integrations`);
+  };
+  if (input.op === 'oauthStart' || input.op === 'oauthFinish') refuse('Signing in to an MCP server');
+  if (input.op === 'test' && input.config !== undefined) refuse('Testing an unsaved MCP server');
+  if (input.op !== 'add' && input.op !== 'edit') return;
+  const { config } = input;
+  if (config === undefined) return;
+  if (config.transport === 'stdio') return refuse('A local command');
+  if (config.headers?.some((entry) => entry.value !== undefined)) refuse('A header value');
+}
+
 async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
   switch (call.name) {
     case 'host.release.job':
@@ -472,9 +489,11 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
     case 'host.mcp.resolve':
       return { name: call.name, output: { servers: await routes.mcp.resolve(projectId, call.input.serverIds) } };
     case 'preview.configure':
-      return { name: call.name, output: await servedPreview(routes, projectId, call.name, call.input) };
+      return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'preview.detect':
-      return { name: call.name, output: await servedPreview(routes, projectId, call.name, call.input) };
+      return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
+    case 'integrations.mcpBindings':
+      return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'global.projects.remove':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.workflows.list':
@@ -483,6 +502,9 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return answerGlobal(routes, call);
     case 'global.server.status':
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
+    case 'integrations.mcp':
+      assertEngineMcpOp(call.input);
+      return answerGlobal(routes, call);
     case 'global.subscriptions.signIn':
       assertEngineSignInOp(call.input.op);
       return answerGlobal(routes, call);
@@ -492,7 +514,7 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
 }
 
 /** Runs a server-served preview procedure for the engine's own project, refused when this server does not serve previews. */
-function servedPreview<N extends ServedPreviewName>(routes: HostRoutes, projectId: string, name: N, input: RpcInput<N>): Promise<RpcOutput<N>> {
+function servedProject<N extends ServedProjectName>(routes: HostRoutes, projectId: string, name: N, input: RpcInput<N>): Promise<RpcOutput<N>> {
   const served = routes.project.rpcs[name] as ((projectId: string, input: RpcInput<N>) => Promise<RpcOutput<N>>) | undefined;
   if (!served) throw new CodedError('notFound', `${name} is not served by this server`);
   return served(projectId, input);

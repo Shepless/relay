@@ -252,3 +252,13 @@ test('host.mcp.resolve is an engine-only host call of 1 to 32 ids, and snapshot.
   ]);
   expect(serverToEngine.safeParse({ type: 'rpc.call', callId: 1, call: { name: 'host.mcp.resolve', input: { serverIds: ['s1'] } } })).toMatchObject({ ok: false });
 });
+
+test('integrations.mcp and integrations.mcpBindings are host calls an engine may send, answered by their catalog shapes', () => {
+  const call = (name: string, input: unknown) => ({ type: 'host.call', callId: 4, call: { name, input } });
+  roundTrips(engineToServer, [call('integrations.mcp', { op: 'list' }), call('integrations.mcpBindings', { op: 'set', serverId: 's1', enabled: true })], [
+    [call('integrations.mcp', { op: 'oauthStart', id: 's1' }), '$.call.input.redirectOrigin'],
+    [call('integrations.mcpBindings', { op: 'set', serverId: 's1' }), '$.call.input.enabled'],
+  ]);
+  const answer = { type: 'host.answer', callId: 4, answer: { name: 'integrations.mcpBindings', output: { bindings: [{ serverId: 's1', scope: 'all_agents' }] } } };
+  roundTrips(serverToEngine, [answer], [[{ ...answer, answer: { ...answer.answer, output: { bindings: [{ serverId: 's1', scope: 'x' }] } } }, '$.answer.output.bindings[0].scope']]);
+});

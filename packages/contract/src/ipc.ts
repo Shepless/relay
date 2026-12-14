@@ -111,6 +111,8 @@ const HOST_RPCS = [
   'global.server.status',
   'global.rules',
   'integrations.connections',
+  'integrations.mcp',
+  'integrations.mcpBindings',
   'preview.configure',
   'preview.detect',
 ] as const satisfies readonly RpcName[];

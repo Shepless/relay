@@ -9,7 +9,8 @@ import { controlStore, fakeEngines, fakeTools } from './fixture';
 import { McpOAuth } from '../mcp/oauth-flows';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import { McpServersService } from './mcp-servers';
-import { hostInfoReader, mcpBindingServices, mcpHandlers } from './rpcs';
+import { answerHostCall, hostInfoReader, mcpBindingServices, mcpHandlers, type HostRoutes } from './rpcs';
+import { engineToServer, type EngineToServer } from '@relay-v3/contract';
 import { SecretBox } from './secret-box';
 
 let dir = '';
@@ -86,4 +87,40 @@ test('integrations.mcpBindings defaults a scope, refuses an error server, always
   expect(await bindings(p2, { op: 'get' })).toEqual({ bindings: [] });
   expect(await bindings(p1, { op: 'set', serverId: bad, enabled: false })).toEqual({ bindings: [{ serverId: good, scope: 'all_agents' }] });
   expect(await bindings(p1, { op: 'set', serverId: good, enabled: false })).toEqual({ bindings: [] });
+});
+
+test('an engine reaches integrations.mcp and integrations.mcpBindings, refused every secret, sign-in, command and draft test', async () => {
+  const store = controlStore({ now: 0 });
+  const box = new SecretBox(randomBytes(32), 1, 'mcp_secret');
+  const probeHttp = vi.fn(async () => ({ ok: true, message: 'ok', toolCount: 1, toolNames: ['t'], httpKind: 'http' as const, authRequired: false, wwwAuthenticate: null }));
+  const service = new McpServersService(store, box, { probeHttp });
+  store.projects.add({ id: 'p1', name: 'p1', path: '/projects/p1', position: 9 });
+  const routes = {
+    handlers: mcpHandlers(service, new McpOAuth(store, box)),
+    project: { rpcs: mcpBindingServices(service), views: {}, streams: {} },
+  } as unknown as HostRoutes;
+  const call = (name: string, input: unknown) =>
+    answerHostCall(routes, 'p1', engineToServer.parse({ type: 'host.call', callId: 1, call: { name, input } }) as Extract<EngineToServer, { type: 'host.call' }>);
+  const mcp = (input: unknown) => call('integrations.mcp', input);
+  const http = { transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'headers' } as const;
+
+  const added = await mcp({ op: 'add', name: 'Docs', config: { ...http, authMode: 'none' } });
+  const id = (added as { answer: { output: { server: { id: string } } } }).answer.output.server.id;
+  for (const input of [
+    { op: 'list' },
+    { op: 'edit', id, name: 'Docs 2' },
+    { op: 'test', id },
+    { op: 'oauthDisconnect', id },
+  ]) expect(await mcp(input)).toMatchObject({ type: 'host.answer' });
+  expect(await call('integrations.mcpBindings', { op: 'set', serverId: id, enabled: true })).toMatchObject({ answer: { output: { bindings: [{ serverId: id }] } } });
+
+  for (const input of [
+    { op: 'oauthStart', id, redirectOrigin: 'https://relay.example.com' },
+    { op: 'oauthFinish', id, callbackUrl: 'https://relay.example.com/cb?state=s' },
+    { op: 'add', name: 'Local', config: { transport: 'stdio', command: 'npx', args: [] } },
+    { op: 'edit', id, config: { transport: 'stdio', command: 'npx', args: [] } },
+    { op: 'add', name: 'Keyed', config: { ...http, headers: [{ key: 'X-Key', value: 'SENTINEL' }] } },
+    { op: 'edit', id, config: { ...http, headers: [{ key: 'X-Key', value: 'SENTINEL' }] } },
+    { op: 'test', config: http },
+  ]) expect(await mcp(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
 });

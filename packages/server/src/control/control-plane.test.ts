@@ -520,6 +520,9 @@ test("an engine's host calls reach only its own project: its preview is configur
   const engines = fakeEngines([]);
   const handlers = {
     ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc,
+    'integrations.mcp': async (): Promise<never> => {
+      throw new Error('not reached by a preview or workflow call');
+    },
     ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32))), new McpServersService(h.store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret'))),
   };
   const configure = vi.fn(async () => ({ ok: true as const }));
@@ -615,7 +618,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   const notHere = async (): Promise<never> => {
     throw new Error('not reached by a workflow change');
   };
-  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'global.rules': notHere };
+  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere };
   const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */
