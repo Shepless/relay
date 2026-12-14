@@ -89,10 +89,39 @@ function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
           onClose={() => setAdding(false)}
         />
       )}
-      {editing !== null && <IntegrationModal key={editing.connection?.id ?? 'new'} connection={editing.connection} focusToken={editing.focusToken} onClose={() => setEditing(null)} />}
-      {removing !== null && <IntegrationRemoveDialog key={removing.id} connection={removing} onClose={() => setRemoving(null)} />}
-      {removingServer !== null && <McpRemoveDialog key={removingServer.id} server={removingServer} onClose={() => setRemovingServer(null)} />}
-      {editingServer !== null && <McpServerSheet key={editingServer.id} server={editingServer} onClose={() => setServerId(null)} />}
+      <EditOverlays
+        editing={editing}
+        removing={removing}
+        removingServer={removingServer}
+        editingServer={editingServer}
+        onCloseEditing={() => setEditing(null)}
+        onCloseRemoving={() => setRemoving(null)}
+        onCloseRemovingServer={() => setRemovingServer(null)}
+        onCloseServer={() => setServerId(null)}
+      />
+    </>
+  );
+}
+
+interface EditOverlaysProps {
+  readonly editing: Editing | null;
+  readonly removing: IntegrationConnection | null;
+  readonly removingServer: McpServer | null;
+  readonly editingServer: McpServer | null;
+  readonly onCloseEditing: () => void;
+  readonly onCloseRemoving: () => void;
+  readonly onCloseRemovingServer: () => void;
+  readonly onCloseServer: () => void;
+}
+
+/** Whichever edit sheet or remove confirmation is open on a saved registry or tool server. */
+function EditOverlays({ editing, removing, removingServer, editingServer, onCloseEditing, onCloseRemoving, onCloseRemovingServer, onCloseServer }: EditOverlaysProps) {
+  return (
+    <>
+      {editing !== null && <IntegrationModal key={editing.connection?.id ?? 'new'} connection={editing.connection} focusToken={editing.focusToken} onClose={onCloseEditing} />}
+      {removing !== null && <IntegrationRemoveDialog key={removing.id} connection={removing} onClose={onCloseRemoving} />}
+      {removingServer !== null && <McpRemoveDialog key={removingServer.id} server={removingServer} onClose={onCloseRemovingServer} />}
+      {editingServer !== null && <McpServerSheet key={editingServer.id} server={editingServer} onClose={onCloseServer} />}
     </>
   );
 }
