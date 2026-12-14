@@ -69,13 +69,17 @@ export class LiveHttpServer {
       this.current = await this.bind(host, port, samePort ? BIND_RETRIES : 0);
       commit();
     } catch (error) {
-      if (this.current !== previous && this.current) this.discard(this.current.server);
-      // a same-port move released `previous` already; nothing is served until the restore succeeds
-      this.current = samePort ? null : previous;
-      if (samePort) this.current = await this.restore(previous);
+      await this.rollback(previous, samePort);
       throw new CodedError('failed', `Could not listen on ${host}:${port}: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!samePort) this.release(previous.server);
+  }
+
+  private async rollback(previous: Listening, samePort: boolean): Promise<void> {
+    if (this.current && this.current !== previous) this.discard(this.current.server);
+    // a same-port move released `previous` already; nothing is served until the restore succeeds
+    this.current = samePort ? null : previous;
+    if (samePort) this.current = await this.restore(previous);
   }
 
   /** Stops accepting new connections on `server`; connections already upgraded stay open. */
