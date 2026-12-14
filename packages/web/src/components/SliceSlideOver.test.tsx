@@ -260,6 +260,14 @@ test('every hold but the gate shows its plain reason, what it carries and the co
   expect(document.querySelector('[role="region"]')).toBeNull();
 });
 
+test('a hold on unruled checks offers Approve checks, which accepts them', async () => {
+  const screen = await open();
+  await screen.show(detail({ ...held('owner_requested', 'Checks not ruled: manual-ok (Owner verified)') }));
+  expect(card('Checks not ruled: manual-ok (Owner verified)')?.textContent?.endsWith('Approve checksRetry')).toBe(true);
+  click('Approve checks');
+  expect(screen.calls('pipeline.resolve')).toEqual([{ sliceId: SLICE, of: 'failure', settle: 'accept' }]);
+});
+
 test('the step track draws each step in the shared track\'s states and leaves out a repair step that never ran', async () => {
   const screen = await open();
   await screen.show(detail({ steps: [

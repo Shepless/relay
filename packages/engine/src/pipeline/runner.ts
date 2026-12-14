@@ -83,6 +83,10 @@ const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
 const UNRULED_CHECKS = "SELECT group_concat(check_key || ' (' || text || ')', '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
 
+const RULE_OWNER_CHECKS = "UPDATE acceptance_checks SET met = 1, ruled_by = 'owner', ruled_at = ?, ruled_reason = NULL WHERE slice_id = ? AND met = 0 RETURNING id";
+const MERGE_LANDED = "SELECT EXISTS (SELECT 1 FROM step_dispatches WHERE run_id = ? AND step_type = 'merge' AND outcome = 'succeeded') AS landed";
+const CHECKS_UNRULED_PREFIX = 'Checks not ruled:';
+
 const backoff = (retry: number): number => Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_MAX_MS);
 
 /** The first enabled happy-path step after `after` (from the start when null). */
@@ -211,7 +215,12 @@ export class WorkflowRunner {
     const at = this.now();
     if (revise) return this.requestChanges(rt, approve, note, at);
     this.conn.transaction(() => {
-      if (approve) this.moveOn(rt, { ...rt, retryCount: 0 }, rt.currentStep, at);
+      if (approve) {
+        // The owner's approval is the sign-off on manual checks: ruling them here keeps the next move from holding on them again.
+        const next = nextStep(rt.workflow, rt.currentStep);
+        if (!next || next.step_type === 'merge') this.ruleOwnerChecks(sliceId, at);
+        this.moveOn(rt, { ...rt, retryCount: 0 }, rt.currentStep, at);
+      }
       else writeMove(this.conn, { sliceId, event: 'gate_refused', runId: rt.runId, at, hold: { code: 'owner_requested', reason: note ?? 'The gate was refused' } });
     });
   }
@@ -232,23 +241,44 @@ export class WorkflowRunner {
   /**
    * The owner accepts a held step as it is: moves via the same transition rules as a passed step (so a held `repair`
    * re-verifies from `recheckStep` rather than skipping to `merge`, and `UNRULED_CHECKS` still blocks entering `merge`
-   * or `completed`). Refuses merges, merge recoveries, and replans.
+   * or `completed`). Refuses merges, merge recoveries, and replans. A `Checks not ruled` hold is the exception: accepting
+   * it is the owner's sign-off, so the checks are ruled met and the slice merges (when it has not yet) or completes.
    */
   accept(sliceId: string): 'completed' | 'active' | 'held' {
     return this.conn.transaction(() => {
       const rt = this.store.load(sliceId);
       if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step`);
       const current = stepNamed(rt.workflow, rt.currentStep, this.options.replanStep);
+      const at = this.now();
+      if (rt.hold.code === 'owner_requested' && rt.hold.reason.startsWith(CHECKS_UNRULED_PREFIX)) return this.signOffChecks(rt, current, at);
       if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT || rt.currentStep === REBASE_REPAIR) {
         throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
       }
       if (rt.currentStep === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
-      const at = this.now();
-      const settled: Counters = { ...rt, retryCount: 0, nextRetryAt: null, mergeQueueSeq: null };
-      const outcome = this.moveTo(rt, settled, this.nextAfter(rt, current) ?? null, at, 'accepted');
-      if (outcome === 'active') this.store.reopenRun(rt.runId, at);
-      return outcome;
+      return this.acceptInto(rt, this.nextAfter(rt, current) ?? null, at);
     });
+  }
+
+  private acceptInto(rt: SliceRuntime, next: WorkflowStep | null, at: number): 'completed' | 'active' | 'held' {
+    const settled: Counters = { ...rt, retryCount: 0, nextRetryAt: null, mergeQueueSeq: null };
+    const outcome = this.moveTo(rt, settled, next, at, 'accepted');
+    if (outcome === 'active') this.store.reopenRun(rt.runId, at);
+    return outcome;
+  }
+
+  /** Rules the unruled checks and moves on: a merge that has not landed still runs, so the slice never completes without it. */
+  private signOffChecks(rt: SliceRuntime, current: WorkflowStep | undefined, at: number): 'completed' | 'active' | 'held' {
+    this.ruleOwnerChecks(rt.sliceId, at);
+    const landed = (this.conn.prepare(MERGE_LANDED).get(rt.runId) as { landed: number }).landed === 1;
+    const resume = current?.step_type === 'merge' && !landed;
+    return this.acceptInto(rt, resume ? current : this.nextAfter(rt, current) ?? null, at);
+  }
+
+  /** The owner's sign-off: every check still unruled is met, ruled by the owner. */
+  private ruleOwnerChecks(sliceId: string, at: number): void {
+    const ruled = this.conn.prepare(RULE_OWNER_CHECKS).all(at, sliceId) as { id: number }[];
+    for (const { id } of ruled) this.conn.changed('acceptance_checks', id);
+    if (ruled.length > 0) this.conn.changed('slices', sliceId);
   }
 
   /** Aborts a dispatch in flight (the watchdog reaped it); its step settles as a failure. */
@@ -571,7 +601,7 @@ export class WorkflowRunner {
   private moveTo(rt: SliceRuntime, counters: Counters, next: WorkflowStep | null, at: number, event?: string): 'completed' | 'active' | 'held' {
     const { unruled } = next === null || next.step_type === 'merge' ? this.conn.prepare(UNRULED_CHECKS).get(rt.sliceId) as { unruled: string | null } : { unruled: null };
     if (unruled !== null) {
-      this.hold(rt, counters, { code: 'owner_requested', reason: `Checks not ruled: ${unruled}` }, at, next ? { step: next.step_name } : {});
+      this.hold(rt, counters, { code: 'owner_requested', reason: `${CHECKS_UNRULED_PREFIX} ${unruled}` }, at, next ? { step: next.step_name } : {});
       return 'held';
     }
     this.store.saveCounters(rt.sliceId, counters, at);

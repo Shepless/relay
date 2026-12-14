@@ -491,7 +491,8 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
   merge_failed: mergeFailed,
   quota,
   baseline_failing: (detail, { again, reason }) => ({ controls: again('Retry'), body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
-  owner_requested: (_, { again }) => ({ controls: again('Resume') }),
+  // Unruled checks only wait for the owner's sign-off: approving rules them met, so Resume would only hold on them again.
+  owner_requested: (_, { again, settle, reason }) => ({ controls: reason.startsWith('Checks not ruled:') ? [settle('Approve checks', 'accept', 'primary'), again('Retry')] : again('Resume') }),
   stopped: (_, { again }) => ({ controls: again('Retry') }),
 };
 

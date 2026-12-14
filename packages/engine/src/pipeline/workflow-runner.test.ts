@@ -202,6 +202,78 @@ describe('workflow shapes', () => {
   });
 });
 
+describe('the owner signs off unruled checks', () => {
+  const addManualCheck = (conn: SqlConnection): void => {
+    conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES ('s1', 'manual-ok', 1, 'Owner verified', 'manual', 0)").run();
+  };
+  const checks = (conn: SqlConnection) => conn.prepare("SELECT met, ruled_by AS by, ruled_at AS at, ruled_reason AS reason FROM acceptance_checks WHERE slice_id = 's1'").all();
+
+  test('accepting a hold before the merge rules the checks, then merges and completes', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters();
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    addManualCheck(conn);
+    runner.start('s1', workflow('feature'));
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+
+    expect(runner.accept('s1')).toBe('active');
+    expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
+  });
+
+  test('accepting a hold after the merge landed completes without merging again', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters();
+    // A check added while the merge runs is still unruled once it has landed.
+    const merge: StepAdapter = { run: (context) => { addManualCheck(conn); return adapters.merge.run(context); } };
+    const runner = testRunner(conn, { ...adapters, merge }, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested', reason: 'Checks not ruled: manual-ok (Owner verified)' } });
+
+    expect(runner.accept('s1')).toBe('completed');
+    expect(calls.filter((name) => name === 'merge')).toHaveLength(1);
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
+    expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
+  });
+
+  test('approving a gate rules the manual checks, so the slice merges instead of holding on them', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters();
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    addManualCheck(conn);
+    runner.start('s1', workflow('feature', {}, { human_gate: { enabled: true } }));
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'waiting_owner' } });
+
+    runner.resolveGate('s1', true);
+
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+    expect(calls.at(-1)).toBe('merge');
+    expect(checks(conn)).toEqual([{ met: 1, by: 'owner', at: expect.any(Number), reason: null }]);
+  });
+
+  test('a failed merge still cannot be accepted', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters } = scriptedAdapters({ merge: [testsFailed] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', { onFailure: 'pause_owner' }, { merge: { max_retries: 3 } }));
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+
+    expect(() => runner.accept('s1')).toThrow('cannot be accepted without landing');
+  });
+});
+
 describe('live model steps', () => {
   test('a thinking workflow runs in its isolated worktree when usesWorktree is set, and in the project repo otherwise', async () => {
     const conn = testProject();
