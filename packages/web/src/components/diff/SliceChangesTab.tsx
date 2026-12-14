@@ -122,6 +122,13 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
   const [looking, setLooking] = useState(true);
   const [focus, setFocus] = useState<Focus | null>(null);
   const [expanded, setExpanded] = useState(false);
+  // every file starts folded; the paths opened by the owner (or a jump) are kept here
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const onFold = useCallback((path: string, folded: boolean) => setOpen((now) => {
+    const next = new Set(now);
+    if (folded) next.delete(path); else next.add(path);
+    return next;
+  }), []);
   const [viewed, setViewed] = useState<ReadonlySet<string>>(new Set());
   const onViewed = useCallback((path: string, on: boolean) => setViewed((now) => {
     const next = new Set(now);
@@ -140,6 +147,7 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
     held.current = answering;
   }, [answering, clear]);
   const full = useFullFiles(diff);
+  const allOpen = full.files.every((file) => open.has(file.path));
   const load = useCallback(async (path: string): Promise<DiffFileData> => {
     const file = (await socket.call('git.diff', { target: 'slice', sliceId, path }, projectId)).files[0];
     if (file === undefined) throw new Error('The file is no longer in the diff.');
@@ -169,13 +177,14 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
       <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} /></div>
+        <Button onClick={() => setOpen(allOpen ? new Set() : new Set(full.files.map((file) => file.path)))}>{allOpen ? 'Collapse all' : 'Expand all'}</Button>
         {/* the inline files unmount and forget which jump they handled, so a kept focus would re-fire on return */}
         <Button icon="maximize-2" onClick={() => { setFocus(null); setExpanded(true); }}>Full screen</Button>
       </div>
       {/* one diff tree at a time: the full-screen modal shows its own, so no second set of rows, comment boxes or key handlers */}
       {!expanded && full.files.map((file, at) => (
         <DiffFile key={file.path} id={fileId(at)} file={file} loaded={full.loaded.has(file.path)} onLoaded={full.onLoaded} controls={controls} onLine={onLine} load={load}
-          looks={looking ? looks : NO_LOOKS} focus={focus} viewed={viewed.has(file.path)} onViewed={onViewed} />
+          looks={looking ? looks : NO_LOOKS} focus={focus} viewed={viewed.has(file.path)} onViewed={onViewed} folded={!open.has(file.path)} onFold={onFold} />
       ))}
       {!expanded && footer}
       <FullScreenDiffModal open={expanded} onClose={() => setExpanded(false)} diff={diff} full={full} controls={controls} onLine={onLine} load={load} looks={looks} looking={looking} onLooking={setLooking}

@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { Button } from '../relay/Button';
 import { Checkbox } from '../relay/Form';
+import { Icon } from '../relay/Icon';
 import { EmptyState } from '../relay/Panel';
 import { DiffRow, SplitDiffRow, type Highlight, type SplitSideData } from './DiffRow';
 import { lineKey, pairSplitLines, type DiffMatch, type SplitCell } from './diff-search';
@@ -37,10 +38,23 @@ interface DiffFileProps {
   /** Ticked once the owner has read the file: its diff folds away. Held by the caller so a sidebar and a search can read it too. */
   readonly viewed: boolean;
   readonly onViewed: (path: string, viewed: boolean) => void;
+  /** Folded to its header until opened; absent where the file is always open (the full-screen view). */
+  readonly folded?: boolean | undefined;
+  readonly onFold?: ((path: string, folded: boolean) => void) | undefined;
   /** Unified lines, or each hunk side by side. */
   readonly layout?: 'unified' | 'split' | undefined;
   /** Search hits by line and the one the search bar is stopped on. */
   readonly search?: FileSearch | undefined;
+}
+
+/** The file's change as one letter, in its signal colour. */
+const KIND = {
+  added: ['A', 'text-success'], modified: ['M', 'text-warning'], deleted: ['D', 'text-destructive'], renamed: ['R', 'text-info'],
+} as const;
+
+function ChangeBadge({ status }: { readonly status: DiffFileData['status'] }) {
+  const [letter, tone] = KIND[status];
+  return <span title={status} className={`inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-secondary font-mono text-[11px] font-bold ${tone}`}>{letter}</span>;
 }
 
 export interface FileSearch {
@@ -134,23 +148,30 @@ function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readon
 }
 
 /** One changed file: its path, stats and Viewed box, then its unified diff (collapsed once Viewed). */
-function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, looks = [], focus = null, viewed, onViewed, layout, search }: DiffFileProps) {
+function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, looks = [], focus = null, viewed, onViewed, folded = false, onFold, layout, search }: DiffFileProps) {
   const handled = useRef<Focus | null>(null);
   // a jump into a folded file unfolds it first; the scroll runs on the render that shows the lines
   useEffect(() => {
     if (focus === null || focus.path !== file.path || handled.current === focus) return;
     if (viewed) { onViewed(file.path, false); return; }
+    if (folded && onFold !== undefined) { onFold(file.path, false); return; }
     handled.current = focus;
     (document.getElementById(lineId(id, focus.line)) ?? document.getElementById(id))?.scrollIntoView({ block: 'center' });
-  }, [focus, viewed, onViewed, file.path, id]);
+  }, [focus, viewed, onViewed, folded, onFold, file.path, id]);
   return (
     <section id={id} aria-label={file.path} className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-        <span className="min-w-0 flex-1 font-mono text-xs break-all">{file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`}</span>
+        {onFold !== undefined && (
+          <button type="button" aria-expanded={!folded} aria-label={`${folded ? 'Expand' : 'Collapse'} ${file.path}`} onClick={() => onFold(file.path, !folded)}
+            className="-ml-1 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground hover:text-foreground max-md:size-11"><Icon name={folded ? 'chevron-right' : 'chevron-down'} size={14} /></button>
+        )}
+        <ChangeBadge status={file.status} />
+        {/* rtl on the clipping box ellipsises the start of a long path, so the filename stays visible */}
+        <span className="min-w-0 flex-1 truncate text-left font-mono text-xs [direction:rtl]" title={file.path}><bdi>{file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`}</bdi></span>
         <DiffStat additions={file.additions} deletions={file.deletions} />
         <Checkbox checked={viewed} onCheckedChange={(on) => onViewed(file.path, on)}>Viewed</Checkbox>
       </header>
-      {!viewed && (
+      {!viewed && !folded && (
         <div className="border-t border-border">
           {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks id={id} file={file} controls={controls} onLine={onLine} looks={looks} layout={layout} search={search} />}
           {file.truncated && <Truncated file={file} loaded={loaded} load={async () => onLoaded(await load(file.path))} />}

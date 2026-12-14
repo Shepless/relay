@@ -2,21 +2,21 @@ import { readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay
 import { useMemo, useState, type ReactNode } from 'react';
 import { optimistic } from '../transport/rpc';
 import { useTransport } from '../transport/react';
-import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
 import { AttachmentChips } from './RecordAttachments';
 import { Chip, Stat, StatGrid } from './relay/Extras';
 import { Checkbox } from './relay/Form';
 import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
-import { SliceStatusBadge, StatusBadge, type StatusTone } from './relay/Status';
+import { SliceStatusBadge, StatusBadge, StatusIcon, STEP_STATUS_TONE, type StatusTone } from './relay/Status';
 import { DiffCount, type SliceDiff } from './diff/SliceChangesTab';
 import { duration, type TranscriptStep } from './SliceStepTrack';
 import { messageOf } from '../transport/error';
 
 /**
- * A slice's body in four tabs: Overview (outcome, the facts strip, tasks, the rest of the plan), Checks & Evidence
- * (the latest verdict and each check with what proves it), Changes (its diff, drawn by `diff/`), and Activity (events and runs, grouped by revision). The
+ * A slice's body in five tabs: Overview (outcome, the reviewer's verdict, the facts strip), Plan (tasks, records, the rest of
+ * the plan), Checks (each check with what proves it, its output folded), Changes (its diff, drawn by `diff/`), and Timeline
+ * (each run's steps in order, attempt by attempt). The
  * tab row itself sits in the inspector's header, so the slide-over holds which tab is shown and this file draws it.
  */
 
@@ -31,16 +31,17 @@ export interface SliceDep {
   readonly status: SliceStatus;
 }
 
-export type SliceTab = 'overview' | 'checks' | 'changes' | 'activity';
+export type SliceTab = 'overview' | 'plan' | 'checks' | 'changes' | 'timeline';
 
-/** The tab row's items: Checks & Evidence counts the checks met, and shortens to Checks where three tabs share a phone's width. */
+/** The tab row's items: Checks counts the checks met; the Changes count drops its file total on a phone. */
 export function sliceTabItems(detail: Detail, short: boolean, diff: SliceDiff['diff']) {
   const met = detail.checks.filter((check) => check.status === 'met').length;
   return [
     { value: 'overview', label: 'Overview' },
-    { value: 'checks', label: short ? 'Checks' : 'Checks & Evidence', count: `${met}/${detail.checks.length}` },
+    { value: 'plan', label: 'Plan' },
+    { value: 'checks', label: 'Checks', count: `${met}/${detail.checks.length}` },
     { value: 'changes', label: 'Changes', ...(diff === null ? {} : { count: <DiffCount diff={diff} short={short} /> }) },
-    { value: 'activity', label: 'Activity' },
+    { value: 'timeline', label: 'Timeline' },
   ] as const;
 }
 
@@ -68,21 +69,25 @@ interface SliceTabPanelProps {
 
 export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
+  if (tab === 'timeline') return <TimelineTab runs={runs ?? []} onOpenTranscript={onOpenTranscript} />;
+  if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
+  if (read === null) return <p className="text-muted-foreground">Loading the plan…</p>;
+  if (tab === 'checks') return <ChecksTab detail={detail} checks={read.checks} />;
+  if (tab === 'plan') {
+    return (
+      <>
+        <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
+        <AttachmentChips variant="section" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
+          targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
+        <PlanNotes sections={read.extraSections} />
+      </>
+    );
+  }
   return (
     <>
-      {(tab === 'overview' || tab === 'checks') && read === null && <p className="text-muted-foreground">Loading the plan…</p>}
-      {tab === 'overview' && read !== null && (
-        <>
-          <Outcome text={read.outcome} />
-          <AttachmentChips variant="section" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
-            targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
-          <FactStrip detail={detail} status={status} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onChecks={() => onTab('checks')} />
-          <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
-          <PlanNotes sections={read.extraSections} />
-        </>
-      )}
-      {tab === 'checks' && read !== null && <ChecksTab detail={detail} checks={read.checks} />}
-      {tab === 'activity' && <ActivityTab projectId={projectId} detail={detail} runs={runs ?? []} onOpenTranscript={onOpenTranscript} />}
+      <Outcome text={read.outcome} />
+      <VerdictCard detail={detail} />
+      <FactStrip detail={detail} status={status} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onChecks={() => onTab('checks')} />
     </>
   );
 }
@@ -197,21 +202,32 @@ const SaidBadge = ({ said: [word, tone] }: { readonly said: Said }) => <StatusBa
 /** What sits under a row's line: its own text and evidence, inset to the row's padding. */
 const Under = ({ children }: { readonly children: ReactNode }) => <div className="flex flex-col gap-2 px-4 pt-0 pb-3 text-[13px]">{children}</div>;
 
-function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly checks: Plan['checks'] }) {
+/** The newest review's verdict with who gave it and how many findings it left. */
+function VerdictCard({ detail }: { readonly detail: Detail }) {
   const verdict = newest(detail.revisions.filter((each) => each.outcome !== null));
+  if (verdict?.outcome == null) return null;
+  const reviewer = detail.steps.find((step) => step.type === 'review' && step.model != null);
+  const findings = detail.evidence.find((each) => each.kind === 'review')?.findings?.length ?? 0;
+  return (
+    <Panel title="Reviewer verdict" {...(findings > 0 ? { count: `${findings} ${findings === 1 ? 'finding' : 'findings'}` } : {})}>
+      <div>
+        <StatusRow layout="stacked" tone={OUTCOME[verdict.outcome][1]} title={OUTCOME[verdict.outcome][0]} code={revisionName(verdict)}
+          {...(reviewer?.model == null ? {} : { badge: <ModelPill model={reviewer.model} runner={reviewer.runner} /> })} />
+        {verdict.outcomeText !== null && <Under><p className="whitespace-pre-wrap">{verdict.outcomeText}</p></Under>}
+      </div>
+    </Panel>
+  );
+}
+
+/** `model · runner`, as a step or reviewer is said everywhere in the drawer. */
+const ModelPill = ({ model, runner }: { readonly model: string; readonly runner: string | null | undefined }) => <Chip code>{runner == null ? model : `${model} · ${runner}`}</Chip>;
+
+function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly checks: Plan['checks'] }) {
   const byCheck = new Map<string | null, Detail['evidence'][number][]>();
   for (const each of detail.evidence) byCheck.set(each.checkId, [...(byCheck.get(each.checkId) ?? []), each]);
   const loose = byCheck.get(null) ?? [];
   return (
     <>
-      {verdict?.outcome != null && (
-        <Panel title="Verdict">
-          <div>
-            <StatusRow layout="stacked" tone={OUTCOME[verdict.outcome][1]} title={OUTCOME[verdict.outcome][0]} code={revisionName(verdict)} />
-            {verdict.outcomeText !== null && <Under><p className="whitespace-pre-wrap">{verdict.outcomeText}</p></Under>}
-          </div>
-        </Panel>
-      )}
       {detail.checks.length === 0 ? <EmptyState size="inline" description="No checks." /> : (
         <Panel title="Checks" count={detail.checks.length}>
           {detail.checks.map((check) => {
@@ -236,7 +252,7 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
   );
 }
 
-/** The last lines of a failure's output, open to read; the full text stays behind the Evidence disclosure. */
+/** The last lines of a failure's output, open to read where a hold's card carries one. */
 const TAIL_LINES = 12;
 export function FailureTail({ text }: { readonly text: string }) {
   if (text.trim() === '') return null;
@@ -247,94 +263,84 @@ export function FailureTail({ text }: { readonly text: string }) {
 const Findings = ({ findings }: { readonly findings: readonly string[] | undefined }) =>
   findings !== undefined && findings.length > 0 && <ul aria-label="Findings" className="list-disc pl-5 text-[12px]">{findings.map((finding, at) => <li key={at}>{finding}</li>)}</ul>;
 
-/** The newest evidence's output (and findings) shown open when it failed (a later pass closes it); every piece, in full, behind its disclosure. */
+/** Every piece of a check's proof, newest first, folded: the row above already says whether it passed. */
 function Evidence({ items }: { readonly items: readonly Detail['evidence'][number][] }) {
   if (items.length === 0) return null;
-  // items come newest first, so on a tie in time the first one seen stays the newest
-  const latest = items.reduce((newest, each) => (each.at > newest.at ? each : newest));
   return (
-    <>
-      {latest.result === 'failed' && <><FailureTail text={latest.text} /><Findings findings={latest.findings} /></>}
-      <Disclosure summary="Evidence">
-        <ul className="flex flex-col gap-2">
-          {items.map((each) => (
-            <li key={each.id} className="flex flex-col gap-1">
-              <pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{each.text}</pre>
-              <Findings findings={each.findings} />
-              {each.files.length > 0 && <span className="flex flex-wrap gap-1">{each.files.map((file) => <Chip key={file} code>{file}</Chip>)}</span>}
-            </li>
-          ))}
-        </ul>
-      </Disclosure>
-    </>
+    <Disclosure summary="Evidence">
+      <ul className="flex flex-col gap-2">
+        {items.map((each) => (
+          <li key={each.id} className="flex flex-col gap-1">
+            <pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{each.text}</pre>
+            <Findings findings={each.findings} />
+            {each.files.length > 0 && <span className="flex flex-wrap gap-1">{each.files.map((file) => <Chip key={file} code>{file}</Chip>)}</span>}
+          </li>
+        ))}
+      </ul>
+    </Disclosure>
   );
 }
 
 const RUN_TONE: Readonly<Record<Run['status'], StatusTone>> = { running: 'building', succeeded: 'completed', failed: 'failed', stopped: 'archived' };
-interface Entry { readonly at: number; readonly kind: string; readonly tone: StatusTone; readonly detail: string; readonly steps?: readonly TranscriptStep[] }
+const STEP_TONE: Readonly<Record<string, StatusTone>> = STEP_STATUS_TONE;
 const LONG = 160;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-/** Events and runs as one newest-first list, grouped under the newest revision put up before each. */
-function timeline(events: Detail['events'], runs: readonly Run[], revisions: Detail['revisions']): { revision: number | null; entries: Entry[] }[] {
-  const entries: Entry[] = [
-    ...events.map((event) => ({ at: event.at, kind: event.kind, tone: 'planned' as const, detail: event.detail })),
-    ...runs.map((run) => ({ at: run.startedAt, kind: run.status, tone: RUN_TONE[run.status], detail: `${run.step ?? 'Run'} run`, steps: (run.steps ?? []).filter((step) => step.sessionId != null) })),
-  ].sort((a, b) => b.at - a.at);
-  const newestFirst = [...revisions].sort((a, b) => b.at - a.at);
-  const groups: { revision: number | null; entries: Entry[] }[] = [];
-  for (const entry of entries) {
-    const revision = newestFirst.find((each) => each.at <= entry.at)?.n ?? null;
-    const last = groups.at(-1);
-    if (last?.revision === revision) last.entries.push(entry);
-    else groups.push({ revision, entries: [entry] });
-  }
-  return groups;
+type RunStep = NonNullable<Run['steps']>[number];
+/** A run's dispatches in the order they started; one without a start time (never began) goes last. A run read without dispatches is one step of its own. */
+function stepsOf(run: Run): readonly RunStep[] {
+  const steps = run.steps ?? [];
+  if (steps.length === 0) return [{ name: run.step ?? 'run', type: run.step ?? 'run', status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, sessionId: run.sessionId }];
+  return [...steps].sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity));
 }
 
-/** A run's steps that ran in a session, each opening its transcript (a dual review shows both reviewers). */
-function RunSteps({ steps, onOpen }: { readonly steps: readonly TranscriptStep[]; readonly onOpen: (step: TranscriptStep) => void }) {
+const cap = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+
+/** A step's summary as its one-line outcome, and the whole of it when there is more than that line. */
+function outcomeOf(summary: string | null | undefined): { readonly line: string; readonly full: string | null } {
+  const text = (summary ?? '').trim();
+  const long = text.length > LONG || text.includes('\n');
+  const [first = ''] = text.split('\n', 1);
+  return { line: long ? `${first.slice(0, LONG)}…` : first, full: long ? text : null };
+}
+
+/** One dispatch: its status glyph and name, who ran it and for how long, what it concluded, and where to read it. */
+function TimelineStep({ step, onOpen }: { readonly step: RunStep; readonly onOpen: (step: TranscriptStep) => void }) {
+  const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
+  const outcome = outcomeOf(step.summary);
   return (
-    <ul aria-label="Run steps" className="flex flex-wrap gap-1">
-      {steps.map((step, at) => (
-        <li key={`${step.name}-${at}`}>
-          <button type="button" className={pill} onClick={() => onOpen(step)}>{`${step.name} transcript`}</button>
-        </li>
-      ))}
-    </ul>
+    <li data-step={step.name} className="relative flex flex-col gap-1 pb-4 pl-7 last:pb-0">
+      <span className="absolute top-0.5 left-0"><StatusIcon tone={STEP_TONE[step.status] ?? 'planned'} /></span>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <b className="text-[13px]">{cap(step.name)}</b>
+        {(step.attempt ?? 1) > 1 && <span className="text-xs text-muted-foreground">{`attempt ${step.attempt}`}</span>}
+        {step.model != null && <ModelPill model={step.model} runner={step.runner} />}
+        {took !== null && <span className="text-xs text-muted-foreground tabular-nums">{took}</span>}
+      </div>
+      {outcome.line !== '' && <p className="text-xs text-muted-foreground">{outcome.line}</p>}
+      <div className="flex flex-wrap gap-2">
+        {step.sessionId != null && <button type="button" className={pill} onClick={() => onOpen(step)}>View transcript</button>}
+        {outcome.full !== null && <Disclosure summary="View log"><pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{outcome.full}</pre></Disclosure>}
+      </div>
+    </li>
   );
 }
 
-function ActivityTab({ projectId, detail, runs, onOpenTranscript }: { readonly projectId: string; readonly detail: Detail; readonly runs: readonly Run[]; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
-  const socket = useTransport();
-  const [older, setOlder] = useState<{ readonly events: Detail['events']; readonly more: boolean } | null>(null);
-  const [load, setLoad] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
-  const events = [...detail.events, ...(older?.events ?? [])];
-  const more = older === null ? detail.more : older.more;
-  // the view holds the newest page; older pages are read from the oldest event shown, one page at a time
-  const loadOlder = () => {
-    setLoad({ busy: true, error: null });
-    void socket.call('pipeline.slice', { sliceId: detail.sliceId, before: events.at(-1)?.at ?? 0 }, projectId).then((page) => {
-      setOlder((now) => ({ events: [...(now?.events ?? []), ...page.events], more: page.more })); setLoad({ busy: false, error: null });
-    }, (failure: unknown) => setLoad({ busy: false, error: messageOf(failure) }));
-  };
-  const groups = timeline(events, runs, detail.revisions);
-  if (groups.length === 0) return <EmptyState size="inline" description="No activity yet." />;
+/** Every run, oldest first, as a vertical stepper of the steps it dispatched: what happened, in the order it happened. */
+function TimelineTab({ runs, onOpenTranscript }: { readonly runs: readonly Run[]; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
+  if (runs.length === 0) return <EmptyState size="inline" description="No runs yet." />;
   return (
     <>
-      {groups.map(({ revision, entries }) => (
-        <Panel key={revision ?? 'before'} {...(revision === null ? {} : { title: `Revision ${revision}` })}>
-          {entries.map((entry, at) => (
-            <div key={`${entry.at}-${at}`} data-entry={entry.kind}>
-              <StatusRow tone={entry.tone} title={entry.detail.split('\n', 1)[0]} badge={<StatusBadge tone={entry.tone} icon={false}>{entry.kind}</StatusBadge>} cue={when(entry.at)} />
-              {entry.steps !== undefined && entry.steps.length > 0 && <Under><RunSteps steps={entry.steps} onOpen={onOpenTranscript} /></Under>}
-              {(entry.detail.length > LONG || entry.detail.includes('\n')) && <Under><Disclosure summary="Details"><pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{entry.detail}</pre></Disclosure></Under>}
-            </div>
-          ))}
+      {[...runs].reverse().map((run, at) => (
+        <Panel key={run.runId} title={`Attempt ${at + 1}`} count={when(run.startedAt)}>
+          <PanelRow top>
+            <ol aria-label={`Attempt ${at + 1} steps`} className="flex w-full flex-col">
+              {stepsOf(run).map((step, index) => <TimelineStep key={`${step.name}-${index}`} step={step} onOpen={onOpenTranscript} />)}
+            </ol>
+          </PanelRow>
+          <PanelRow><StatusBadge tone={RUN_TONE[run.status]} icon={false}>{cap(run.status)}</StatusBadge></PanelRow>
         </Panel>
       ))}
-      {load.error !== null && <p className="text-destructive">{load.error}</p>}
-      {more && <Button size="sm" variant="ghost" className="cursor-pointer self-start max-md:min-h-11" disabled={load.busy} onClick={loadOlder}>Load older</Button>}
     </>
   );
 }

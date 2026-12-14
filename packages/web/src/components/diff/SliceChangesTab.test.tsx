@@ -46,6 +46,8 @@ interface Mount {
   readonly looks?: readonly LookItem[];
   readonly attachments?: readonly { path: string; kind: 'screenshot' | 'doc'; note: string; source: 'slice' | 'milestone' }[];
   readonly onReview?: (approve: boolean, note: string) => Promise<boolean>;
+  /** Leaves every file folded, as the tab opens; by default each render then opens them, so a test can read the lines. */
+  readonly folded?: boolean;
 }
 
 /** The tab on a fake wire; `reviews` collects what the footer answers. */
@@ -60,7 +62,7 @@ function mount(initial: Mount = {}) {
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  const render = ({ diff = READY, error = null, review = 'gate', retry = () => undefined, looks = [], attachments, onReview }: Mount) => {
+  const render = ({ diff = READY, error = null, review = 'gate', retry = () => undefined, looks = [], attachments, onReview, folded = false }: Mount) => {
     const state: SliceDiff = { diff, error, retry };
     const handleReview = onReview ?? (async (approve: boolean, note: string) => { reviews.push([approve, note]); return true; });
     act(() => root.render(
@@ -70,6 +72,7 @@ function mount(initial: Mount = {}) {
         </TooltipProvider>
       </TransportProvider>,
     ));
+    if (!folded) act(() => document.querySelectorAll<HTMLButtonElement>('section button[aria-expanded="false"]').forEach((each) => each.click()));
   };
   render(initial);
   return {
@@ -108,6 +111,32 @@ test('the tab says it is loading, why a diff could not be read (with a retry), a
   expect(retry).toHaveBeenCalledOnce();
   mount({ diff: diffOf([]) });
   expect(text()).toContain('No changes yet');
+});
+
+test('files start folded to their header with a change badge and counts; a file opens on click and Expand all / Collapse all move them together', () => {
+  mount({ folded: true, diff: diffOf([file({ hunks: [HUNK] }), file({ path: 'new.ts', status: 'added', hunks: [HUNK] })]) });
+  const headers = () => Array.from(document.querySelectorAll('section[aria-label] > header'), (head) => head.textContent);
+  expect(headers()).toEqual(['Msrc/a.ts+2−1Viewed', 'Anew.ts+2−1Viewed']);
+  expect(text()).not.toContain('first();');
+  click('Expand src/a.ts');
+  expect(text()).toContain('first();');
+  expect(button('Collapse src/a.ts').getAttribute('aria-expanded')).toBe('true');
+  expect(document.querySelector('section[aria-label="new.ts"] code')).toBeNull();
+  click('Expand all');
+  expect(document.querySelectorAll('section[aria-label] code')).toHaveLength(8);
+  click('Collapse all');
+  expect(text()).not.toContain('first();');
+});
+
+test('added and removed lines carry a tinted wash, a gutter stripe and a signal-coloured sign', () => {
+  mount();
+  const row = (needle: string) => Array.from(document.querySelectorAll('section[aria-label="src/a.ts"] code')).find((each) => each.textContent?.includes(needle))?.parentElement;
+  expect(row('first();')?.className).toContain('bg-success/20');
+  expect(row('first();')?.className).toContain('border-success');
+  expect(row('first();')?.querySelector('code > span')?.className).toContain('text-success');
+  expect(row('old();')?.className).toContain('bg-destructive/20');
+  expect(row('old();')?.querySelector('code > span')?.className).toContain('text-destructive');
+  expect(row('start();')?.className).not.toContain('bg-');
 });
 
 test('full screen replaces the inline list rather than doubling it, and a file read whole stays read across the toggle', async () => {

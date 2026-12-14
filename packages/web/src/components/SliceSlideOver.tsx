@@ -102,7 +102,7 @@ function crumbsOf(place: string): readonly [string, string] {
 const breadcrumbOf = (place: string | undefined): string | undefined =>
   place === undefined ? undefined : crumbsOf(place).filter((part) => part !== '').join(' › ');
 
-const tabOf = (value: string): SliceTab => (value === 'checks' || value === 'changes' || value === 'activity' ? value : 'overview');
+const tabOf = (value: string): SliceTab => (value === 'plan' || value === 'checks' || value === 'changes' || value === 'timeline' ? value : 'overview');
 
 function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
   const socket = useTransport();

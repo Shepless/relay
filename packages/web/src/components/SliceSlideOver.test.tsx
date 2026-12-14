@@ -39,8 +39,6 @@ const detail = (over: Partial<Detail> = {}): Detail => ({
   sliceId: SLICE, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'build',
   steps: [], checks: [], evidence: [], revisions: [], tasksDone: [1], events: [], more: false, ...over,
 });
-type Run = RpcOutput<'pipeline.runs'>['runs'][number];
-const run = (over: Partial<Run>): Run => ({ runId: '44444444-4444-4444-8444-444444444444' as Run['runId'], sliceId: SLICE, sessionId: null, step: null, status: 'running', startedAt: 0, endedAt: null, ...over });
 
 const roots: Root[] = [];
 afterEach(() => {
@@ -288,19 +286,26 @@ test('the step track draws each step in the shared track\'s states and leaves ou
   expect(marks()).toEqual(['review:failed', 'repair:failed']);
 });
 
-test('Overview shows the outcome, the facts strip, tickable tasks and the rest of the plan', async () => {
+test('Overview shows the outcome, the reviewer verdict and the facts strip; Plan holds tickable tasks and the rest of the plan', async () => {
   const screen = await open();
   await screen.show(detail({
     checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
-    revisions: [{ n: 2, commit: 'e0a3aa61ff', at: 1, met: 1, total: 1, current: true, outcome: null, outcomeText: null }],
+    revisions: [{ n: 2, commit: 'e0a3aa61ff', at: 1, met: 1, total: 1, current: true, outcome: 'approved', outcomeText: 'Reads well' }],
+    steps: [{ name: 'review', type: 'review', status: 'succeeded', model: 'opus', runner: 'claude' }],
+    evidence: [{ id: 1, checkId: null, kind: 'review', result: 'passed', text: 'ok', files: [], by: 'review', at: 1, current: true, findings: ['Name it'] }],
   }));
   expect(document.querySelector('section[aria-label="Outcome"]')?.textContent).toBe('OutcomeGates resolve from the slide-over.');
   expect(Array.from(document.querySelectorAll('[role="dialog"] .grid-cols-2 > div'), (cell) => cell.textContent)).toEqual(['Depends onM6 · 11aMerged', 'RevisionRev 2 · e0a3aa6', 'Checks1 / 1 met', 'TimingNot started']);
   click('M6 · 11aMerged');
   expect(screen.opened).toEqual([DEP]);
   const notes = document.querySelector('[role="dialog"] details');
-  expect(notes?.querySelector('summary')?.textContent).toBe('Full plan notes');
-  expect(notes?.querySelector('strong')?.textContent).toBe('gate');
+  expect(notes).toBeNull(); // plan notes belong to Plan
+  expect(panel('Reviewer verdict')?.textContent).toBe('Reviewer verdict1 findingApprovedRev 2 · e0a3aa6opus · claudeReads well');
+
+  tab('Plan');
+  const planNotes = document.querySelector('[role="dialog"] details');
+  expect(planNotes?.querySelector('summary')?.textContent).toBe('Full plan notes');
+  expect(planNotes?.querySelector('strong')?.textContent).toBe('gate');
 
   const ticked = (task: string) => box(task)?.getAttribute('aria-checked');
   // tasks are numbered from 1, as the engine keeps them: `tasksDone: [1]` is the first task
@@ -315,23 +320,24 @@ test('Overview shows the outcome, the facts strip, tickable tasks and the rest o
   expect(ticked('Write the test')).toBe('false');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Slice has no task 2');
 
+  tab('Overview');
   click('1 / 1 met');
-  expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Checks & Evidence1/1');
+  expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Checks1/1');
   expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('The gate resolves1Met'); // a ruled check with no reason says nothing more
   expect(Array.from(document.querySelectorAll('[data-check="gate-check"] [data-tone]'), (each) => each.getAttribute('data-tone'))).toEqual(['completed', 'completed']);
 });
 
-test('Overview lists the designs and specs between the outcome and the facts: own ones detachable, the milestone\'s marked and read-only', async () => {
+test('Plan lists the designs and specs between the tasks and the notes: own ones detachable, the milestone\'s marked and read-only', async () => {
   const screen = await open();
   await screen.show(detail({ attachments: [
     { path: 'qa/slide-over-390.png', kind: 'screenshot', note: '', source: 'slice' },
     { path: 'reports/m60-architect.md', kind: 'report', note: '§2.5', source: 'milestone' },
   ] }));
+  tab('Plan');
   // the project holds only the inherited report, so the slice's own screenshot reads as missing
   await screen.answer('files.list', { retentionDays: null, files: [{ path: 'reports/m60-architect.md', kind: 'report', name: 'm60-architect.md', title: 'M60 architect', summary: null, alwaysInclude: false, bytes: 1, mtimeMs: 1, attachments: [], origin: null }] });
   const section = document.querySelector('section[aria-labelledby]') as HTMLElement;
-  expect(section.previousElementSibling?.getAttribute('aria-label')).toBe('Outcome');
-  expect(section.nextElementSibling?.className).toContain('grid-cols-2'); // the facts strip
+  expect(section.previousElementSibling?.querySelector('header')?.textContent).toBe('Tasks1/2');
   expect(Array.from(section.querySelectorAll('li'), (row) => row.textContent)).toEqual(['Slide over 390No longer on disk · Screenshot', 'M60 architectM6Report · §2.5']);
   expect(badges()).toEqual(['Feature', 'Running']); // the header's badges stay as they were
 
@@ -344,13 +350,14 @@ test('Overview lists the designs and specs between the outcome and the facts: ow
 test('a one-task slice with `tasksDone: [1]` shows its only task ticked and unticks it as task 1', async () => {
   const screen = await open(['## Tasks', '', '- [ ] Ship it', ''].join('\n'));
   await screen.show(detail({ tasksDone: [1] }));
+  tab('Plan');
   expect(box('Ship it')?.getAttribute('aria-checked')).toBe('true');
   expect(panel('Tasks')?.querySelector('header')?.textContent).toBe('Tasks1/1');
   act(() => box('Ship it')?.click());
   expect(screen.calls('roadmap.tick')).toEqual([{ sliceId: SLICE, task: 1, done: false }]);
 });
 
-test('a failed review shows its findings open right below its failure output, and again inside the Evidence disclosure', async () => {
+test('a failed check keeps its output and findings folded inside Evidence, never open in the list', async () => {
   const screen = await open();
   await screen.show(detail({
     checks: [{ checkId: 'gate-check', n: 1, status: 'not-met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
@@ -358,69 +365,48 @@ test('a failed review shows its findings open right below its failure output, an
   }));
   tab('Checks');
   const check = document.querySelector('[data-check="gate-check"]') as HTMLElement;
-  const tail = check.querySelector('pre[aria-label="Failure output"]') as HTMLElement;
-  expect(tail.textContent).toBe('Needs a test');
-  expect(tail.nextElementSibling?.matches('ul[aria-label="Findings"]')).toBe(true);
-  expect(tail.nextElementSibling?.closest('details')).toBeNull();
+  expect(check.querySelector('pre[aria-label="Failure output"]')).toBeNull();
+  expect(check.querySelector('details')?.hasAttribute('open')).toBe(false);
+  expect(check.querySelector('details pre')?.textContent).toBe('Needs a test');
   expect(check.querySelector('details ul[aria-label="Findings"]')?.textContent).toBe('No test for the gate');
 });
 
-test('Checks & Evidence shows the verdict and each check with its evidence; Activity groups events and runs by revision and pages older', async () => {
+test('Checks shows each check with its evidence folded; Timeline lists each run chronologically as a stepper, without raw events', async () => {
   const screen = await open();
   await screen.show(detail({
     checks: [{ checkId: 'gate-check', n: 1, status: 'not-met', reason: 'No test yet', evidence: [], ruledBy: 'review', ruledAt: 1 }],
-    revisions: [
-      { n: 1, commit: 'abcdef1234', at: 100, met: 0, total: 1, current: false, outcome: 'changes', outcomeText: 'Add a test' },
-      { n: 2, commit: null, at: 250, met: 0, total: 1, current: true, outcome: null, outcomeText: null },
-    ],
     evidence: [
       { id: 1, checkId: 'gate-check', kind: 'tests', result: 'failed', text: 'gate.test.ts failed', files: ['gate.test.ts'], by: 'tests', at: 1, current: true },
       { id: 2, checkId: null, kind: 'review', result: 'passed', text: 'Looks right', files: [], by: 'review', at: 2, current: true, findings: ['Name the helper', 'Drop the log'] },
     ],
-    events: [{ at: 300, kind: 'step', detail: 'review started' }], more: true,
+    events: [{ at: 300, kind: 'step', detail: 'active [review]' }],
   }));
-  await screen.answer('pipeline.runs', { runs: [run({ step: 'build', status: 'succeeded', startedAt: 260, endedAt: 280 })], more: false });
+  await screen.answer('pipeline.runs', { more: false, runs: [
+    { runId: '44444444-4444-4444-8444-444444444444', sliceId: SLICE, sessionId: null, step: 'build', status: 'running', startedAt: 500_000, endedAt: null, steps: [
+      { name: 'build', type: 'agent', status: 'running', startedAt: 500_000, sessionId: '66666666-6666-4666-8666-666666666666', model: 'sonnet', runner: 'claude' },
+    ] },
+    { runId: '55555555-5555-4555-8555-555555555555', sliceId: SLICE, sessionId: null, step: 'review', status: 'failed', startedAt: 100_000, endedAt: 280_000, steps: [
+      { name: 'review', type: 'review', status: 'failed', startedAt: 160_000, endedAt: 220_000, summary: 'Add a test', model: 'opus', runner: 'claude' },
+      { name: 'build', type: 'agent', status: 'succeeded', startedAt: 100_000, endedAt: 150_000, model: 'sonnet', runner: 'claude' },
+    ] },
+  ] });
   tab('Checks');
-  expect(panel('Verdict')?.textContent).toBe('VerdictChangesRev 1 · abcdef1Add a test');
-  expect(panel('Verdict')?.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('retrying');
   const check = document.querySelector('[data-check="gate-check"]') as HTMLElement;
   expect(check.textContent).toContain('The gate resolves1Not metNo test yet');
-  expect(check.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe('gate.test.ts failed'); // the failure is open to read
+  expect(check.querySelector('details')?.hasAttribute('open')).toBe(false);
   expect(check.querySelector('details pre')?.textContent).toBe('gate.test.ts failed');
   // a review's findings are a list in its evidence, not spliced into its text
   const loose = panel('Slice evidence');
   expect(Array.from(loose?.querySelectorAll('details ul[aria-label="Findings"] li') ?? [], (each) => each.textContent)).toEqual(['Name the helper', 'Drop the log']);
-  expect(loose?.querySelector('details pre')?.textContent).toBe('Looks right');
 
-  tab('Activity');
-  const rows = () => Array.from(document.querySelectorAll('[data-entry] .label'), (row) => row.textContent);
-  const groups = () => Array.from(document.querySelectorAll('[role="dialog"] section > header'), (head) => head.textContent);
-  const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? '';
-  expect([groups(), rows()]).toEqual([['Revision 2'], ['review started', 'build run']]);
-  click('Load older');
-  expect(button('Load older').disabled).toBe(true);
-  expect(screen.calls('pipeline.slice')).toEqual([{ sliceId: SLICE, before: 300 }]);
-  await screen.fail('pipeline.slice', 'Engine away');
-  expect(dialog()).toContain('Engine away');
-  click('Load older');
-  await screen.answer('pipeline.slice', detail({ events: [{ at: 200, kind: 'step', detail: 'queued' }], more: true }));
-  expect(dialog()).not.toContain('Engine away');
-  click('Load older');
-  expect(screen.calls('pipeline.slice').at(-1)).toEqual({ sliceId: SLICE, before: 200 });
-  await screen.answer('pipeline.slice', detail({ events: [{ at: 50, kind: 'step', detail: 'planned' }], more: false }));
-  // each group is the newest revision put up before its entries; the first event predates every revision, so it has no heading
-  expect([groups(), rows()]).toEqual([['Revision 2', 'Revision 1'], ['review started', 'build run', 'queued', 'planned']]);
-  expect(buttons()).not.toContain('Load older');
-
-  // the newest evidence rules: a later pass, newest first even at the same time, closes the open failure
-  const passed = { id: 2, checkId: 'gate-check', kind: 'tests', result: 'passed', text: 'gate.test.ts passed', files: [], by: 'tests', at: 1, current: true } as const;
-  await screen.show(detail({
-    checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 2 }],
-    evidence: [passed, { ...passed, id: 1, result: 'failed', text: 'gate.test.ts failed' }],
-  }));
-  tab('Checks');
-  expect(document.querySelector('[data-check="gate-check"] details')).not.toBeNull();
-  expect(document.querySelector('pre[aria-label="Failure output"]')).toBeNull();
+  tab('Timeline');
+  const dialog = document.querySelector('[role="dialog"]')?.textContent ?? '';
+  expect(dialog).not.toMatch(/active \[|dispatch|complete/);
+  expect(Array.from(document.querySelectorAll('[role="dialog"] section > header'), (head) => /^Attempt \d/.exec(head.textContent ?? '')?.[0])).toEqual(['Attempt 1', 'Attempt 2']);
+  // the oldest attempt first; its steps in the order they started, with who ran them, how long, and what they concluded
+  const steps = (n: number) => Array.from(document.querySelectorAll(`ol[aria-label="Attempt ${n} steps"] li`), (each) => each.textContent);
+  expect(steps(1)).toEqual(['Buildsonnet · claude50s', 'Reviewopus · claude1mAdd a test']);
+  expect(steps(2)).toEqual(['Buildsonnet · claudeView transcript']);
 });
 
 test('the hold card and its controls belong to Overview; the tab row counts the checks and the other tabs leave the card behind', async () => {
@@ -429,11 +415,11 @@ test('the hold card and its controls belong to Overview; the tab row counts the 
     ...held('owner_requested', 'Changes asked for at the gate'),
     checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
   }));
-  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Checks & Evidence1/1', 'Changes', 'Activity']);
+  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Plan', 'Checks1/1', 'Changes', 'Timeline']);
   expect(card('Changes asked for at the gate')).not.toBeNull();
-  tab('Activity');
+  tab('Timeline');
   expect(card('Changes asked for at the gate')).toBeNull();
-  expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Activity');
+  expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Timeline');
   tab('Overview');
   expect(card('Changes asked for at the gate')).not.toBeNull();
 });
@@ -448,7 +434,7 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
   expect(actionsOf('footer')).toEqual(['Retry', 'Put back', '⋯Stop']);
   const heights = Array.from(dialog.querySelectorAll('footer button'), (each) => each.className.includes('h-11') || each.className.includes('size-11'));
   expect(heights).toEqual([true, true, true]);
-  expect(Array.from(dialog.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Checks0/0', 'Changes', 'Activity']);
+  expect(Array.from(dialog.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Plan', 'Checks0/0', 'Changes', 'Timeline']);
 
   click('Put back');
   expect(dialog.querySelector('footer textarea[aria-label="Why put it back"]')).not.toBeNull();
@@ -500,9 +486,10 @@ test('a step with a session opens its transcript from the track and from each la
   expect(document.body.textContent).toContain('Gate cards · build');
   expect(screen.transcripts()).toEqual([S1]);
 
-  tab('Activity');
-  expect(Array.from(document.querySelectorAll('[aria-label="Run steps"] button'), (each) => each.textContent)).toEqual(['review transcript', 'review-2 transcript']);
-  click('review-2 transcript');
+  tab('Timeline');
+  const views = Array.from(document.querySelectorAll('ol[aria-label="Attempt 1 steps"] button'));
+  expect(views.map((each) => each.textContent)).toEqual(['View transcript', 'View transcript']);
+  act(() => (views[1] as HTMLButtonElement).click());
   expect(document.body.textContent).toContain('Gate cards · review-2');
   expect(screen.transcripts()).toEqual([S1, S2]);
 });
@@ -529,6 +516,7 @@ test('Changes waits for the slice view before diffing, stays read-only on non-ga
   };
   await screen.answer('git.diff', diff);
   tab('Changes');
+  click('Expand all');
   expect(document.querySelector('[role="toolbar"][aria-label="Review"]')).toBeNull();
   expect(document.querySelector('button[aria-label^="Comment on"]')).toBeNull();
 
