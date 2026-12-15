@@ -22,12 +22,33 @@ test('a check folder must exist inside the repository: missing, a file, and a sy
   writeFileSync(join(repo.repo, 'file.txt'), 'x');
   symlinkSync(repo.root, join(repo.repo, 'escape'));
   symlinkSync(join(repo.repo, 'game'), join(repo.repo, 'alias'));
-  expect(resolveCheckCwd(repo.repo, '.')).toEqual({ ok: true, dir: repo.repo });
+  expect(resolveCheckCwd(repo.repo, '.')).toEqual({ ok: true, dir: repo.repo, root: repo.repo });
   expect(resolveCheckCwd(repo.repo, 'game')).toMatchObject({ ok: true });
   expect(resolveCheckCwd(repo.repo, 'alias')).toMatchObject({ ok: true });
   expect(resolveCheckCwd(repo.repo, 'nowhere')).toEqual({ ok: false, reason: 'Check folder "nowhere" does not exist' });
   expect(resolveCheckCwd(repo.repo, 'file.txt')).toEqual({ ok: false, reason: 'Check folder "file.txt" is not a folder' });
   expect(resolveCheckCwd(repo.repo, 'escape')).toEqual({ ok: false, reason: 'Check folder "escape" resolves outside the repository' });
+});
+
+test('a folder named like a parent hop is inside the repository, and a path through a file or a symlink loop is refused, not thrown', () => {
+  folder('..cache');
+  writeFileSync(join(repo.repo, 'file.txt'), 'x');
+  symlinkSync('loop', join(repo.repo, 'loop'));
+  expect(resolveCheckCwd(repo.repo, '..cache')).toMatchObject({ ok: true });
+  expect(resolveCheckCwd(repo.repo, 'file.txt/sub')).toMatchObject({ ok: false });
+  expect(resolveCheckCwd(repo.repo, 'loop/sub')).toMatchObject({ ok: false });
+});
+
+test('a subfolder check finds the hoisted node_modules when the repository is reached through a symlink', async () => {
+  folder('game');
+  mkdirSync(join(repo.repo, 'node_modules'));
+  writeFileSync(join(repo.repo, 'game', 'package.json'), '{}');
+  const link = join(repo.root, 'linked');
+  symlinkSync(repo.repo, link);
+
+  const ran = await runChecks({ checks: [{ cwd: 'game', command: 'true' }], rootDir: link });
+
+  expect(ran.map(({ result }) => result.classification)).toEqual(['passed']);
 });
 
 test('checks run in order, each in its own folder (spaces and shell metacharacters included), and a failure never hides the next; the lease wait is kept once', async () => {

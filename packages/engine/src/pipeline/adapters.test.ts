@@ -428,7 +428,7 @@ function checkStepOver(checks: { cwd: string; command: string }[], changed: () =
 
 test('a slice build runs the root checks and the subfolder checks its diff touches under one lease, one run each with its folder, and proves its tests only when all pass', async () => {
   let changed = ['game/a.ts'];
-  const { run, recorded, met } = checkStepOver([
+  const { conn, run, recorded, met } = checkStepOver([
     { cwd: '.', command: 'true' }, { cwd: 'game', command: 'true' }, { cwd: 'ticket fetcher', command: 'echo fetcher broke; exit 2' },
   ], () => changed);
 
@@ -437,10 +437,12 @@ test('a slice build runs the root checks and the subfolder checks its diff touch
   expect(recorded()).toEqual([{ cwd: '.', command: 'true', outcome: 'passed', waited: 1 }, { cwd: 'game', command: 'true', outcome: 'passed', waited: 1 }]);
   expect(met()).toBe(1);
 
-  // A shared file runs every check; one failing keeps the slice's tests unproven and says which folder failed.
+  // A shared file runs every check; one failing keeps the slice's tests unproven (as at the start) and says which folder failed.
+  conn.db.exec("UPDATE acceptance_checks SET met = 0 WHERE check_key = 'tests'");
   changed = ['game/a.ts', 'package.json'];
   expect(await run()).toMatchObject({ outcome: 'failed', failureKind: 'tests_failed', summary: expect.stringMatching(/^The project check in ticket fetcher: [\s\S]*fetcher broke/) });
   expect(recorded().slice(2).map(({ cwd, outcome }) => [cwd, outcome])).toEqual([['.', 'passed'], ['game', 'passed'], ['ticket fetcher', 'failed']]);
+  expect(met()).toBe(0);
 });
 
 test('every failing check is told to the repair, and one that could not run (a missing folder) is did_not_run, never a test failure', async () => {

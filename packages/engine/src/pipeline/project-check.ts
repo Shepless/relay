@@ -4,7 +4,7 @@
 import { formatCheckLabel, type ProjectCheck } from '@relay-v3/contract';
 import { readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { revParse } from '../git/git';
 import type { LeaseGrant, Leased } from './containment';
 import { runCommand, type CommandOptions, type CommandResult } from './run-command';
@@ -85,18 +85,24 @@ export interface RanCheck {
   readonly result: CheckResult & Pick<CommandResult, 'outputTail' | 'summary'>;
 }
 
-/** The folder of `cwd` inside `rootDir` to run in, or why not. Symlinks are followed only to refuse one that leaves the repository. */
-export function resolveCheckCwd(rootDir: string, cwd: string): { readonly ok: true; readonly dir: string } | { readonly ok: false; readonly reason: string } {
-  if (cwd === '.') return { ok: true, dir: rootDir };
+/**
+ * The folder of `cwd` inside `rootDir` to run in, with the repository root it is relative to, or why not. Symlinks are
+ * followed only to refuse one that leaves the repository; both paths come back canonical so they compare with each other.
+ */
+export function resolveCheckCwd(rootDir: string, cwd: string): { readonly ok: true; readonly dir: string; readonly root: string } | { readonly ok: false; readonly reason: string } {
+  if (cwd === '.') return { ok: true, dir: rootDir, root: rootDir };
   const dir = join(rootDir, ...cwd.split('/'));
   try {
     if (!statSync(dir).isDirectory()) return { ok: false, reason: `Check folder "${cwd}" is not a folder` };
+    const root = realpathSync(rootDir);
     const real = realpathSync(dir);
-    const outside = relative(realpathSync(rootDir), real);
-    if (outside.startsWith('..') || isAbsolute(outside)) return { ok: false, reason: `Check folder "${cwd}" resolves outside the repository` };
-    return { ok: true, dir: real };
+    const outside = relative(root, real);
+    if (outside === '..' || outside.startsWith(`..${sep}`) || isAbsolute(outside)) return { ok: false, reason: `Check folder "${cwd}" resolves outside the repository` };
+    return { ok: true, dir: real, root };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ok: false, reason: `Check folder "${cwd}" does not exist` };
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { ok: false, reason: `Check folder "${cwd}" does not exist` };
+    if (code === 'ENOTDIR' || code === 'ELOOP') return { ok: false, reason: `Check folder "${cwd}" is not a folder` };
     throw error;
   }
 }
@@ -154,7 +160,7 @@ async function runOne(
   const folder = resolveCheckCwd(rootDir, check.cwd);
   if (!folder.ok) return { result: notRun('did_not_run', folder.reason), last: false };
   const result = await runCommand({
-    command: check.command, cwd: folder.dir, repoRoot: rootDir, checkDeps: true, signal, budget, leaseWaitMs: index === 0 ? waitMs : 0,
+    command: check.command, cwd: folder.dir, repoRoot: folder.root, checkDeps: true, signal, budget, leaseWaitMs: index === 0 ? waitMs : 0,
     ...limitsOf(remaining, idleTimeoutMs, onOutput),
   });
   return { result, last: result.classification === 'timed_out' && deadline !== undefined && now() >= deadline };
