@@ -72,3 +72,18 @@ test('a subfolder with a space and a matching lockfile is copied', async () => {
   expect(read(join(worktree, FOLDER), 'node_modules/dep/index.js')).toBe('module.exports = 1;');
   expect(read(repo.root, 'npm.log')).toBeNull();
 });
+
+test('a changed lockfile-less folder still runs its install when a sibling lockfile-backed package was linked', async () => {
+  const lock = JSON.stringify({ packages: { '': {} } });
+  const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}', 'game/package.json': '{}', 'game/package-lock.json': lock });
+  mkdirSync(join(repo.repo, 'game/node_modules'), { recursive: true });
+  writeFileSync(join(repo.repo, 'game/node_modules/.package-lock.json'), lock);
+  writeFileSync(join(worktree, FOLDER, 'package.json'), '{"changed":true}');
+  fakeNpm();
+
+  await prepareWorktree(repo.repo, worktree, { install: [SKIPPED[0]!], ...NO_RECIPE });
+
+  expect(existsSync(join(worktree, 'game/node_modules/.package-lock.json'))).toBe(true);
+  expect(existsSync(join(worktree, FOLDER, 'node_modules'))).toBe(false);
+  expect(read(repo.root, 'npm.log')).toBe('ci\n');
+});

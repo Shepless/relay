@@ -109,12 +109,13 @@ async function hardlinkDependencies(repoDir: string, worktreePath: string): Prom
 
 /**
  * Copies the repository's `node_modules` of package folder `dir`; undefined when there is nothing to copy. Without a
- * lockfile (`lockless`) the tracked `package.json` is the only proof the installed folder still fits this worktree.
+ * lockfile (`lockless`) the tracked `package.json` is the only proof the installed folder still fits this worktree:
+ * when it changed, false (not undefined) so the install commands still run for that folder.
  */
 async function linkModules(repoDir: string, worktreePath: string, dir: string, lockless: boolean): Promise<boolean | undefined> {
-  if (lockless && !(await sameFile(join(repoDir, dir, 'package.json'), join(worktreePath, dir, 'package.json')))) return undefined;
   const source = join(repoDir, dir, 'node_modules');
   if (!(await isRealDir(source))) return undefined;
+  if (lockless && !(await sameFile(join(repoDir, dir, 'package.json'), join(worktreePath, dir, 'package.json')))) return false;
   return hardlinkCopy(source, join(worktreePath, dir, 'node_modules'));
 }
 
