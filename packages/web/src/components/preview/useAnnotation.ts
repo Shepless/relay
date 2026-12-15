@@ -109,7 +109,7 @@ export interface AnnotateSession {
 }
 
 /** Contract bounds for the page's size, so a tiny or huge frame still sends. */
-const clampSize = (value: number): number => Math.min(4_096, Math.max(200, Math.round(value)));
+const clampSize = (value: number): number => Math.min(16_384, Math.max(1, Math.round(value)));
 
 export interface Sender {
   readonly sending: boolean;

@@ -1,7 +1,6 @@
-// Looks at a running web preview in the engine's own headless Chromium: the text of a page, a screenshot of it, or a
-// screenshot with the owner's numbered callouts drawn over it by an injected SVG (so no image library is needed). Each
+// Looks at a running web preview in the engine's own headless Chromium: the text of a page or a screenshot of it. Each
 // runs on the one browser queue Visual QA uses, against a loopback upstream only, and says so (never throws) when no
-// Chromium can start, so the caller can fall back to plain HTTP.
+// Chromium can start, so the caller can fall back to plain HTTP. It also keeps a live capture the owner's own browser took.
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SETTLE_SCRIPT } from './audit-script';
@@ -43,24 +42,6 @@ interface PreviewScreenshot extends PageProblems {
   readonly width: number;
   readonly height: number;
 }
-
-/** One callout over the page, in the page's CSS pixels from the viewport's top-left. */
-interface Callout {
-  readonly n: number;
-  readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
-}
-
-interface AnnotatedShot {
-  readonly route: string;
-  readonly viewport: { readonly width: number; readonly height: number };
-  readonly scrollY?: number;
-  readonly pins: readonly Callout[];
-}
-
-/** An annotated capture, or why there is none (no Chromium to take it). */
-type AnnotatedResult =
-  | { readonly screenshotPath: string; readonly absolutePath: string; readonly fallbackReason: null }
-  | { readonly screenshotPath: null; readonly absolutePath: null; readonly fallbackReason: string };
 
 export interface InspectOptions {
   readonly driver?: BrowserDriver;
@@ -143,7 +124,7 @@ const MAX_CLIENT_SHOT_BYTES = 2_500_000;
 const IMAGE_DATA_URL = /^data:image\/(png|jpeg);base64,/;
 const MAGIC = { png: [0x89, 0x50, 0x4e, 0x47], jpeg: [0xff, 0xd8, 0xff] } as const;
 
-/** A live capture the owner's browser took (a `data:image/png|jpeg;base64,` URL) kept in `<recordsDir>/qa/`; null when it is not a sound image within the size bound, so the headless capture takes over. */
+/** A live capture the owner's browser took (a `data:image/png|jpeg;base64,` URL) kept in `<recordsDir>/qa/`; null when it is not a sound image within the size bound. */
 export async function saveClientAnnotatedScreenshot(
   recordsDir: string, dataUrl: string, { now = Date.now }: Pick<InspectOptions, 'now'> = {},
 ): Promise<{ screenshotPath: string; absolutePath: string } | null> {
@@ -169,41 +150,4 @@ export async function capturePreviewScreenshot(
   const { png, ...problems } = shot;
   const kept = await keepPng(recordsDir, `preview-${slug(input.path ?? '/')}-${viewport}-${now()}.png`, png);
   return { path: kept.path, url: target, viewport, width: size.width, height: size.height, ...problems };
-}
-
-/** Draws each callout as a box with a numbered badge, over everything, without catching a click. The colours are the preview-annotation marks', fixed so a shot reads the same on any page. */
-function overlayScript(pins: readonly Callout[], scrollY: number): string {
-  return `(() => {
-  window.scrollTo(0, ${JSON.stringify(scrollY)});
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('style', 'position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;pointer-events:none');
-  for (const { n, rect } of ${JSON.stringify(pins)}) {
-    const box = document.createElementNS(ns, 'rect');
-    for (const [key, value] of Object.entries({ x: rect.x, y: rect.y, width: rect.width, height: rect.height, fill: 'rgba(155,133,208,0.12)', stroke: '#9b85d0', 'stroke-width': 2 })) box.setAttribute(key, String(value));
-    const badge = document.createElementNS(ns, 'circle');
-    for (const [key, value] of Object.entries({ cx: rect.x, cy: rect.y, r: 12, fill: '#9b85d0', stroke: '#ffffff', 'stroke-width': 2 })) badge.setAttribute(key, String(value));
-    const label = document.createElementNS(ns, 'text');
-    for (const [key, value] of Object.entries({ x: rect.x, y: rect.y + 4.5, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 700, 'font-family': 'sans-serif', fill: '#191919' })) label.setAttribute(key, String(value));
-    label.textContent = String(n);
-    svg.append(box, badge, label);
-  }
-  document.documentElement.append(svg);
-  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))));
-})()`;
-}
-
-/** The preview's `route` at the size the owner annotated it, with their callouts drawn on, kept in `<recordsDir>/qa/`. */
-export async function captureAnnotatedScreenshot(
-  upstream: string, recordsDir: string, input: AnnotatedShot, { driver = cdpBrowserDriver(), now = Date.now }: InspectOptions = {},
-): Promise<AnnotatedResult> {
-  const target = pageUrl(upstream, input.route);
-  const viewport = { width: input.viewport.width, height: input.viewport.height, mobile: input.viewport.width <= 480 };
-  const shot = await withPage(driver, viewport, target, async (page) => {
-    await page.evaluate(overlayScript(input.pins, input.scrollY ?? 0));
-    return page.screenshot(false);
-  });
-  if ('unavailable' in shot) return { screenshotPath: null, absolutePath: null, fallbackReason: shot.unavailable };
-  const kept = await keepPng(recordsDir, `annotate-${now()}.png`, shot);
-  return { screenshotPath: kept.path, absolutePath: kept.absolute, fallbackReason: null };
 }

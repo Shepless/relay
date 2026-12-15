@@ -386,6 +386,8 @@ const ACTION_SETS = {
       exec: { does: 'Run a command in a service.', needs: ['service', 'command'] },
       stdin: { does: 'Write text to a console preview\'s input.', needs: ['data'] },
       clear_logs: { does: 'Empty the logs shown.' },
+      open_browser: { does: 'Launch or focus the host Preview Browser on the running web preview.' },
+      close_browser: { does: 'Close the host Preview Browser for this project.' },
       configure: { does: 'Save what the preview runs.', needs: ['config'], takes: ['startNew'] },
     },
   },

@@ -236,6 +236,9 @@ export class PreviewManager {
         return this.writeStdin(projectId, input.data);
       case 'clearLogs':
         return this.adapterOf(projectId).clearLogs?.(projectId);
+      default:
+        // openBrowser / closeBrowser: no Preview Browser is wired into the manager yet
+        throw new PreviewError('invalid', 'Preview Browser is not available on this host');
     }
   }
 

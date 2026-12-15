@@ -137,7 +137,7 @@ test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; categ
   expect(el('textarea[aria-label="Note for annotation 1"]')).not.toBeNull();
 
   // the page's size is the surface's at send time (jsdom lays nothing out, so give it one)
-  vi.spyOn(el('[data-annotate-surface]'), 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 1024.4, height: 640 }));
+  vi.spyOn(el('[data-annotate-surface]'), 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 120.4, height: 640 }));
   click(control('Send to Lead Chat'));
   // the connected page is asked for a live capture first; this one has none to give
   bridge({ type: 'captured', id: (post.mock.calls.at(-1)?.[0] as { id: string }).id, dataUrl: null });
@@ -146,7 +146,7 @@ test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; categ
     kind: 'web',
     route: '/billing',
     scrollY: 241,
-    viewport: { width: 1024, height: 640 },
+    viewport: { width: 120, height: 640 }, // a narrow Device Mode pane is sent as it is, not clamped up
     target: null,
     pins: [{ n: 1, mode: 'box', category: 'performance', note: 'plans grid is cramped', selector: null, rect: { x: 10, y: 20, width: 120, height: 80 } }],
     consoleErrors: ['TypeError: amount'],

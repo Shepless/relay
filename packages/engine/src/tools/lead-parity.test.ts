@@ -423,7 +423,7 @@ const PLAN: readonly Plan[] = [
     calls: () => [
       ...acts('start', { target: 'main', args: ['--fast'] }), ...acts('restart', { target: 'main', args: ['--fast'] }), ...acts('rebuild', { target: 'main' }),
       ...acts('refresh', {}), ...acts('stop', {}), ...acts('pin', {}), { action: 'restart_service', service: 'web' },
-      { action: 'stdin', data: 'y\n' }, { action: 'clear_logs' },
+      { action: 'stdin', data: 'y\n' }, { action: 'clear_logs' }, ...acts('open_browser', {}), ...acts('close_browser', {}),
       { action: 'configure', config: { kind: 'console', name: 'job', command: 'node', args: ['job.js'] }, startNew: true },
     ],
   },

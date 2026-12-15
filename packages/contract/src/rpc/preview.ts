@@ -45,8 +45,8 @@ const detectedItem = object({
 /** What one annotation may carry: callouts over a page, or lines of a console's output. */
 export const ANNOTATE_LIMITS = { pins: 20, consoleLines: 200 } as const;
 const MAX_PINS = ANNOTATE_LIMITS.pins;
-/** Page sizes the annotation overlay is captured at, in CSS pixels. */
-const pageSize = number({ integer: true, min: 200, max: 4_096 });
+/** Page sizes the annotation overlay is captured at, in CSS pixels; Chromium's own capture ceiling is 16,384, and a narrow Device Mode pane is not clamped up. */
+const pageSize = number({ integer: true, min: 1, max: 16_384 });
 const rectNumber = number({ min: 0, max: 100_000 });
 
 /** The most characters a live page capture's data URL carries: 2.5 MB of image as base64, plus its prefix. */
@@ -77,7 +77,7 @@ const annotation = discriminated(
     pins: array(pin),
     consoleErrors: optional(array(string())),
     networkErrors: optional(array(string())),
-    /** The framed page as the Dev Bridge saw it live, callouts drawn on; the engine takes it ahead of its own headless capture when it is a sound PNG/JPEG. */
+    /** The framed page as the Dev Bridge saw it live, callouts drawn on; the engine keeps it when it is a sound PNG/JPEG; without one the pins go on without a screenshot. */
     screenshotDataUrl: optional(screenshotDataUrl),
   }),
   object({
@@ -93,6 +93,9 @@ const annotation = discriminated(
     exitCode: optional(nullable(int)),
   }),
 );
+
+/** The host's Preview Browser for a web preview: whether it can be opened at all (and why not), is closed, starting or open. */
+const previewBrowser = object({ state: oneOf(['unavailable', 'closed', 'launching', 'open']), reason: nullable(string()) });
 
 /** The running product preview: its state, surface, services, logs and saved configuration. */
 export const PREVIEW_PROCEDURES = {
@@ -123,6 +126,8 @@ export const PREVIEW_PROCEDURES = {
       externalAvailable: optional(boolean()),
       /** Whether the checkout the running preview was started on has new commits since (e.g. a slice merged): it shows the old source until restarted. */
       sourceUpdated: optional(boolean()),
+      /** The host Preview Browser; omitted for console and external previews and for adapters that serve no page over HTTP. */
+      browser: optional(previewBrowser),
     }),
   ),
   'preview.logs': procedure(object({ service: optional(name), lines: optional(limit) }), object({ lines: array(string()) })),
@@ -140,6 +145,8 @@ export const PREVIEW_PROCEDURES = {
       object({ action: literal('pin'), pinned: boolean() }),
       object({ action: literal('stdin'), data: stdinText }),
       object({ action: literal('clearLogs') }),
+      object({ action: literal('openBrowser') }),
+      object({ action: literal('closeBrowser') }),
     ),
     done,
   ),

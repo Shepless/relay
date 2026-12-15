@@ -2,7 +2,7 @@
 // written up as one Markdown message to the primary Lead chat. It is served here, not by the host, because the browser
 // that draws the callouts and the chat that receives them are the engine's alone; only the preview's address comes over the bridge.
 import { ANNOTATE_LIMITS, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { captureAnnotatedScreenshot, saveClientAnnotatedScreenshot, type InspectOptions } from '../visual-qa/preview-inspect';
+import { saveClientAnnotatedScreenshot, type InspectOptions } from '../visual-qa/preview-inspect';
 
 type Annotate = RpcInput<'preview.annotate'>;
 type WebAnnotation = Extract<Annotate, { kind: 'web' }>;
@@ -24,6 +24,9 @@ interface PreviewPlaces {
 /** Terminal colour and cursor escapes, which mean nothing in a chat. */
 const ANSI = /\u001B\[[0-9;?]*[ -/]*[@-~]/g;
 const CATEGORY = { layout: 'Layout', bug: 'Bug', performance: 'Performance', copy: 'Copy' } as const;
+
+const NO_SHOT = 'no screenshot was captured (open in Relay’s Preview Browser or enable Live tab capture to include one)';
+const BAD_SHOT = 'the captured image was invalid or exceeded the 2.5 MB limit';
 
 const branchOf = (target: { branch?: string | null } | string | null | undefined): string => (typeof target === 'string' ? target : (target?.branch ?? ''));
 
@@ -74,10 +77,11 @@ export function previewHandlers({ bridge, chat, recordsDir, inspect }: PreviewPl
       if (input.kind === 'web') {
         const { upstream, surface } = (await bridge.preview('upstream', {})) as Upstream;
         if (upstream === null || surface !== 'web') throw new Error('The preview is not running a web page to annotate');
+        // Never a headless capture: it would show the page logged out of whatever the owner's own session reached.
         const live = input.screenshotDataUrl === undefined ? null : await saveClientAnnotatedScreenshot(recordsDir, input.screenshotDataUrl, inspect);
-        const captured = live === null ? await captureAnnotatedScreenshot(upstream, recordsDir, input, inspect) : { ...live, fallbackReason: null };
-        shot = captured;
-        text = webMessage(input, branchOf(input.target), captured.fallbackReason);
+        if (live !== null) shot = live;
+        const missing = input.screenshotDataUrl === undefined ? NO_SHOT : BAD_SHOT;
+        text = webMessage(input, branchOf(input.target), live === null ? missing : null);
       } else text = consoleMessage(input, branchOf(input.target));
       const { sessionId } = await chat['chat.open']({ kind: 'lead' });
       await chat['chat.send']({ kind: 'message', sessionId, text, attachments: shot.absolutePath === null ? [] : [shot.absolutePath] });

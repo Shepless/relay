@@ -607,16 +607,19 @@ test('a preview reports its surface, capabilities, saved config and services, an
     services: [{ name: 'web', state: 'running', port: 4173, pid: 9, exitCode: null, entry: true }],
     adapter: 'web-process', target: feat, targets: [{ branch: 'main', path: '/w/p' }, feat, look],
     startedAt: 5, lastExitCode: null, lastError: null, steps: [{ label: 'install', state: 'done', durationMs: 12 }], externalAvailable: false,
+    browser: { state: 'unavailable', reason: 'No Chrome on this host' },
   };
   const output = RPC_CATALOG['preview.status'].output;
   expect(output.parse(status)).toEqual(status);
   expect(output.parse({ ...status, adapter: 'console', surface: 'console', config: null, target: null })).toMatchObject({ config: null, target: null });
+  expect(output.safeParse({ ...status, browser: { state: 'minimised', reason: null } })).toMatchObject({ ok: false, issues: [{ path: '$.browser.state' }] });
   expect(output.safeParse({ ...status, adapter: 'android' })).toMatchObject({ ok: false, issues: [{ path: '$.adapter' }] });
   expect(output.safeParse({ ...status, recipe: 'npm run dev' })).toMatchObject({ ok: false, issues: [{ path: '$.recipe' }] });
   const control = RPC_CATALOG['preview.control'].input;
   for (const input of [
     { action: 'restart', target: null, args: ['-v'] }, { action: 'restart', target: look }, { action: 'rebuild', target: feat }, { action: 'pin', pinned: true },
     { action: 'stdin', data: 'yes\n' }, { action: 'clearLogs' },
+    { action: 'openBrowser' }, { action: 'closeBrowser' },
   ] as const) expect(control.parse(input)).toEqual(input);
   expect(control.safeParse({ action: 'restart', target: { path: '/w/p' } })).toMatchObject({ ok: false, issues: [{ path: '$.target.branch' }] });
   expect(control.safeParse({ action: 'start', adapter: 'web-process' })).toMatchObject({ ok: false, issues: [{ path: '$.adapter' }] });
@@ -629,7 +632,8 @@ test('preview.annotate takes a web annotation or a console selection, and answer
   const console = { kind: 'console', fromLine: 1, toLine: 2, lines: ['a', 'b'], tag: 'bug', note: '' } as const;
   expect(annotate.input.parse(web)).toEqual(web);
   expect(annotate.input.parse(console)).toEqual(console);
-  expect(annotate.input.safeParse({ ...web, viewport: { width: 100, height: 800 } })).toMatchObject({ ok: false, issues: [{ path: '$.viewport.width' }] });
+  expect(annotate.input.safeParse({ ...web, viewport: { width: 16_385, height: 800 } })).toMatchObject({ ok: false, issues: [{ path: '$.viewport.width' }] });
+  expect(annotate.input.parse({ ...web, viewport: { width: 1, height: 16_384 } })).toMatchObject({ viewport: { width: 1, height: 16_384 } });
   expect(annotate.input.safeParse({ ...console, tag: 'idea' })).toMatchObject({ ok: false, issues: [{ path: '$.tag' }] });
 });
 

@@ -10,6 +10,10 @@ export const ANNOTATOR_SCRIPT = `
   var MAX_PINS = 20;
   var ANNOTATE_PATH = '/__relay_dev_bridge/annotate';
   var DOCK_KEY = '__relayDevBridgeDock';
+  var BINDING_NAME = '__relayCdpAnnotate';
+  var NONCE_HEADER = 'x-relay-capture-nonce';
+  var MAX_VIEWPORT = 16384;
+  var LIVE_FRAME_WAIT_MS = 1500;
   var TAP_SIZE = 44;
   var MIN_DRAG = 6;
   var STYLE = [
@@ -46,6 +50,16 @@ export const ANNOTATOR_SCRIPT = `
   var liveOffered = false;
   var liveTab = false;
 
+  // Inside Relay's own Preview Browser the host adds this binding over CDP: it takes the picture itself, no prompt needed.
+  function isAttached() { return typeof window[BINDING_NAME] === 'function'; }
+  // getRandomValues, not randomUUID: the latter is missing on an insecure http:// origin
+  function randomNonce() {
+    var bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) out += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+    return out;
+  }
+  function viewportSize(value) { return Math.min(MAX_VIEWPORT, Math.max(1, Math.round(value))); }
   function ownUi(node) { return ui !== null && (node === ui.host || node === overlay); }
   function make(name, cls, text) {
     var node = document.createElement(name);
@@ -249,10 +263,11 @@ export const ANNOTATOR_SCRIPT = `
   function start() {
     annotating = true;
     notice = '';
-    liveTab = false;
     var media = document.documentElement.querySelector('canvas,iframe') !== null;
     mode = media ? 'box' : 'element';
-    liveOffered = media && canLiveCapture() && hasUnrenderableMedia();
+    liveOffered = !isAttached() && media && canLiveCapture() && hasUnrenderableMedia();
+    // a page this cannot draw has no other faithful picture, so the browser's own is the default
+    liveTab = liveOffered;
     applyTarget();
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('scroll', renderMarkers, true);
@@ -305,17 +320,24 @@ export const ANNOTATOR_SCRIPT = `
 
   function finish(text, sent) {
     busy = false;
+    ui.panel.style.visibility = '';
     if (sent) stop();
     else applyTarget();
     say(text);
     if (sent) setTimeout(function () { if (notice === text) say(''); }, 4000);
   }
-  function post(body) {
+  function sentText(response, data) {
+    if (!response.ok) return 'Not sent: ' + clip(data.error || 'HTTP ' + response.status);
+    return data.screenshotPath === null ? 'Sent to Lead Chat (no screenshot).' : 'Sent to Lead Chat.';
+  }
+  function post(body, nonce) {
     if (typeof realFetch !== 'function') return finish('Not sent: this browser cannot send it.', false);
-    realFetch.call(window, endpoint, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-relay-bridge': '1' }, body: JSON.stringify(body) }).then(
+    var headers = { 'content-type': 'application/json', 'x-relay-bridge': '1' };
+    if (nonce) headers[NONCE_HEADER] = nonce;
+    realFetch.call(window, endpoint, { method: 'POST', credentials: 'same-origin', headers: headers, body: JSON.stringify(body) }).then(
       function (response) {
         return response.json().then(function (data) { return data; }, function () { return {}; }).then(function (data) {
-          finish(response.ok ? 'Sent to Lead Chat.' : 'Not sent: ' + clip(data.error || 'HTTP ' + response.status), response.ok);
+          finish(sentText(response, data), response.ok);
         });
       },
       function (error) { finish('Not sent: ' + clip(describe(error)), false); }
@@ -323,10 +345,28 @@ export const ANNOTATOR_SCRIPT = `
   }
 
   // Live tab capture: the browser's own picture of this tab (canvas, WebGL and nested iframes as they are), which the owner
-  // allows in a prompt of the browser's. Never offered on a touch device, whose browsers have no such capture.
+  // allows in a prompt of the browser's. Only a secure context has it; touch emulation in a desktop browser's Device Mode keeps it.
   function canLiveCapture() {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return false;
-    return !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    if (typeof window.isSecureContext !== 'undefined' && !window.isSecureContext) return false;
+    return typeof navigator !== 'undefined' && !!navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function';
+  }
+  // a stream's video reports 0×0 until its first frame is decoded; one that never does within the bound is no picture at all
+  function whenDecoded(video, ready) {
+    var settled = false;
+    function decoded() { return typeof video.videoWidth !== 'number' || (video.videoWidth > 0 && video.videoHeight > 0); }
+    function settle(ok) {
+      if (settled) return;
+      settled = true;
+      ready(ok);
+    }
+    function poll() {
+      if (settled) return;
+      if (decoded()) return settle(true);
+      requestAnimationFrame(poll);
+    }
+    setTimeout(function () { settle(decoded()); }, LIVE_FRAME_WAIT_MS);
+    if (typeof video.addEventListener === 'function') video.addEventListener('loadeddata', poll);
+    poll();
   }
   function frameOf(video, callouts) {
     try {
@@ -357,9 +397,27 @@ export const ANNOTATOR_SCRIPT = `
       video.srcObject = media;
       ui.host.style.visibility = 'hidden';
       return video.play().then(function () {
-        requestAnimationFrame(function () { requestAnimationFrame(function () { end(frameOf(video, callouts)); }); });
+        whenDecoded(video, function (ok) {
+          if (!ok) return end(null);
+          requestAnimationFrame(function () { requestAnimationFrame(function () { end(frameOf(video, callouts)); }); });
+        });
       });
     }).then(undefined, function () { end(null); });
+  }
+  function annotationBody(payload) {
+    return {
+      kind: 'web', route: route(), viewport: { width: viewportSize(window.innerWidth), height: viewportSize(window.innerHeight) },
+      scrollY: Math.max(0, Math.round(window.scrollY)), pins: payload, consoleErrors: recent.console.slice(), networkErrors: recent.network.slice()
+    };
+  }
+  // Inside Relay's Preview Browser the host captures the tab itself on this request, so only the panel steps aside: the markers
+  // are the callouts, and the compositor draws them where they are. The nonce ties the request to this tab's binding call.
+  function sendAttached(payload) {
+    renderMarkers();
+    var nonce = randomNonce();
+    window[BINDING_NAME](nonce);
+    ui.panel.style.visibility = 'hidden';
+    post(annotationBody(payload), nonce);
   }
   function sendAnnotation() {
     if (busy || pins.length === 0) return;
@@ -367,12 +425,10 @@ export const ANNOTATOR_SCRIPT = `
     applyTarget();
     say('Sending…');
     var payload = pinPayload();
-    // the callouts are drawn on the capture; one that cannot be taken is left to the engine's own screenshot
+    if (isAttached()) return sendAttached(payload);
+    // the callouts are drawn on the capture; a page that cannot be captured is sent with its callouts and no screenshot
     (liveTab && liveOffered ? liveCapture : capture)(payload, function (dataUrl) {
-      var body = {
-        kind: 'web', route: route(), viewport: { width: Math.min(4096, Math.max(200, window.innerWidth)), height: Math.min(4096, Math.max(200, window.innerHeight)) },
-        scrollY: Math.max(0, Math.round(window.scrollY)), pins: payload, consoleErrors: recent.console.slice(), networkErrors: recent.network.slice()
-      };
+      var body = annotationBody(payload);
       if (dataUrl) body.screenshotDataUrl = dataUrl;
       post(body);
     });

@@ -228,6 +228,8 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         return bridge.preview('control', { action: 'stdin', data: args.data });
       },
       clear_logs: () => bridge.preview('control', { action: 'clearLogs' }),
+      open_browser: () => bridge.preview('control', { action: 'openBrowser' }),
+      close_browser: () => bridge.preview('control', { action: 'closeBrowser' }),
       configure: (args) => bridge.host('preview.configure', { config: args.config as HostInput<'preview.configure'>['config'], startNew: args.startNew === true }),
     },
     recipe: {

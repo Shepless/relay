@@ -449,7 +449,8 @@ const canvasEl = (pixels: string | (() => string) = READABLE): FakeNode =>
   el('canvas', { attrs: { class: 'game', style: 'border:0' }, width: 300, height: 150, toDataURL: typeof pixels === 'function' ? pixels : () => pixels, getBoundingClientRect: () => ({ width: 300, height: 150 }) });
 const tab = (...media: FakeNode[]): FakeNode => el('html', {}, [el('head'), el('body', {}, media)]);
 const target = { nodeType: 1, tagName: 'BUTTON', id: 'save', textContent: ' Save ', parentElement: null, previousElementSibling: null, getBoundingClientRect: () => ({ left: 1, top: 2, width: 3, height: 4 }) };
-const okAnswer = { ok: true, status: 200, json: async () => ({ sessionId: SESSION, screenshotPath: null, messageSent: true }) };
+const answer = (screenshotPath: string | null) => ({ ok: true, status: 200, json: async () => ({ sessionId: SESSION, screenshotPath, messageSent: true }) });
+const okAnswer = answer('qa/annotate-1.png');
 /** The owner draws on the Box overlay with a mouse (or a finger): press, move, release. */
 const sweep = (overlay: FakeNode, from: [number, number], to: [number, number]): void => {
   const at = ([clientX, clientY]: [number, number]) => ({ clientX, clientY, button: 0, pointerType: 'mouse', pointerId: 1, preventDefault: () => undefined });
@@ -622,42 +623,104 @@ test('a capture inlines a readable canvas as an image, and answers null for an i
   for (const page of unreadable) expect(await request(page)).toBeUndefined();
 });
 
-test('a standalone tab on an iframe page offers live tab capture, taken only when switched on, with the pill out of the frame', async () => {
+/** A standalone tab on an iframe page, with what a browser adds for tab capture and the `video` it decodes into. */
+async function liveTabPage({ videoWidth = 800 as number | undefined, coarse = false, secure = undefined as boolean | undefined, attached = false, answerWith = okAnswer as ReturnType<typeof answer> } = {}) {
   const stopped = vi.fn();
   const getDisplayMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopped }] }));
-  const requests: RequestInit[] = [];
+  const requests: { init: RequestInit; panelHidden: string | undefined; markersHidden: string | undefined }[] = [];
+  const bindingCalls: string[] = [];
   const page = tab(el('iframe'));
   const bridge = await framedBridge({
     page,
     setup: (sandbox) => {
-      standalonePage(async (_url, init) => (requests.push(init), okAnswer))(sandbox);
+      standalonePage(async (_url, init) => (requests.push({ init, panelHidden: panel()?.style['visibility'], markersHidden: markers()?.style['visibility'] }), answerWith))(sandbox);
       sandbox['navigator'] = { mediaDevices: { getDisplayMedia } };
-      sandbox['matchMedia'] = () => ({ matches: false });
+      sandbox['matchMedia'] = () => ({ matches: coarse });
+      sandbox['crypto'] = { getRandomValues: (bytes: Uint8Array) => bytes.map((_, index) => index * 17) };
+      if (secure !== undefined) sandbox['isSecureContext'] = secure;
+      if (attached) sandbox['__relayCdpAnnotate'] = (nonce: string) => void bindingCalls.push(nonce);
       const document = sandbox['document'] as { createElement: (tag: string) => unknown };
       const create = document.createElement;
-      document.createElement = (name) => (name === 'video' ? { play: async () => undefined } : create(name));
+      document.createElement = (name) => (name === 'video' ? { play: async () => undefined, videoWidth, videoHeight: videoWidth } : create(name));
     },
   });
   const shadow = shadowOf(page);
-  const annotate = async (live: boolean) => {
+  // the pill's panel and marker layers are the shadow root's last two children
+  const panel = (): FakeNode | undefined => shadow.children.at(-1);
+  const markers = (): FakeNode | undefined => shadow.children.at(-2);
+  const annotate = async (afterPin: () => void = () => undefined) => {
     click(buttonOf(shadow, /Annotate/));
     expect(pressed(shadow, /^Box/)).toBe('true');
-    if (live) click(buttonOf(shadow, /Live tab capture/));
     sweep(overlayOf(page)!, [10, 20], [110, 80]);
     addNote(shadow, /bug/, 'Wrong sprite');
+    afterPin();
     click(buttonOf(shadow, /Send 1/));
     await flush();
-    return JSON.parse(requests.at(-1)!.body as string) as { screenshotDataUrl?: string };
+    const request = requests.at(-1)!;
+    return { ...request, headers: request.init.headers as Record<string, string>, body: JSON.parse(request.init.body as string) as Record<string, unknown> };
   };
+  return { bridge, shadow, page, stopped, getDisplayMedia, bindingCalls, annotate, panel, markers };
+}
 
-  // off: the page's iframe cannot be drawn in an SVG, so no screenshot is sent and the engine takes its own
-  expect(await annotate(false)).not.toHaveProperty('screenshotDataUrl');
-  expect(getDisplayMedia).not.toHaveBeenCalled();
-  // on: the browser's picture of this tab, with the callouts drawn on
-  expect((await annotate(true)).screenshotDataUrl).toBe('data:image/png;base64,iVBORw0KGgo=');
-  expect(getDisplayMedia).toHaveBeenCalledWith({ video: true, preferCurrentTab: true });
-  expect(stopped).toHaveBeenCalledOnce();
-  expect(bridge.drawn).toEqual(expect.arrayContaining(['drawImage', 'strokeRect', 'fillText:1']));
-  expect(bridge.drawnSvg).toEqual([]);
-  expect(ui(page).style['visibility']).toBe('');
+test('live tab capture is on by default for a page the bridge cannot draw, in a secure context even with touch emulation, and takes the browser\'s picture with the pill out of the frame', async () => {
+  const live = await liveTabPage({ coarse: true });
+  // Device Mode of a desktop browser reports a coarse pointer, which no longer hides the toggle
+  click(buttonOf(live.shadow, /Annotate/));
+  expect(pressed(live.shadow, /Live tab capture/)).toBe('true');
+  click(buttonOf(live.shadow, /Cancel/));
+
+  const sent = await live.annotate();
+  expect(sent.body['screenshotDataUrl']).toBe('data:image/png;base64,iVBORw0KGgo=');
+  expect(sent.body['viewport']).toEqual({ width: 800, height: 600 });
+  expect(live.getDisplayMedia).toHaveBeenCalledWith({ video: true, preferCurrentTab: true });
+  expect(live.stopped).toHaveBeenCalledOnce();
+  expect(live.bridge.drawn).toEqual(expect.arrayContaining(['drawImage', 'strokeRect', 'fillText:1']));
+  expect(live.bridge.drawnSvg).toEqual([]);
+  expect(ui(live.page).style['visibility']).toBe('');
+});
+
+test('switching live tab capture off sends the pins with no screenshot and says so; an insecure page never offers it', async () => {
+  const off = await liveTabPage({ answerWith: answer(null) });
+  const sent = await off.annotate(() => click(buttonOf(off.shadow, /Live tab capture/)));
+  expect(sent.body).not.toHaveProperty('screenshotDataUrl');
+  expect(off.getDisplayMedia).not.toHaveBeenCalled();
+  expect(textsOf(off.shadow)).toContain('Sent to Lead Chat (no screenshot).');
+
+  const insecure = await liveTabPage({ secure: false });
+  click(buttonOf(insecure.shadow, /Annotate/));
+  expect(shown(insecure.shadow).some((node) => /Live tab capture/.test(node.textContent))).toBe(false);
+});
+
+test('a live capture whose video never decodes a frame within the bound is sent with no screenshot, never a blank one', async () => {
+  vi.useFakeTimers();
+  try {
+    const live = await liveTabPage({ videoWidth: 0 });
+    click(buttonOf(live.shadow, /Annotate/));
+    sweep(overlayOf(live.page)!, [10, 20], [110, 80]);
+    addNote(live.shadow, /bug/, 'Blank');
+    click(buttonOf(live.shadow, /Send 1/));
+    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(live.stopped).toHaveBeenCalledOnce();
+    expect(live.bridge.drawn).not.toContain('drawImage');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('inside Relay\'s Preview Browser the toggle is gone: Send calls the binding with a 32-hex nonce, hides only the panel, posts the nonce at once and restores the panel on the answer', async () => {
+  const live = await liveTabPage({ attached: true, answerWith: answer('qa/annotate-2.png') });
+  click(buttonOf(live.shadow, /Annotate/));
+  expect(shown(live.shadow).some((node) => /Live tab capture/.test(node.textContent))).toBe(false);
+  click(buttonOf(live.shadow, /Cancel/));
+
+  const sent = await live.annotate();
+  expect(live.bindingCalls).toEqual(['00112233445566778899aabbccddeeff']);
+  expect(sent.headers['x-relay-capture-nonce']).toBe('00112233445566778899aabbccddeeff');
+  expect(sent.panelHidden).toBe('hidden');
+  expect(sent.markersHidden).toBeUndefined();
+  expect(sent.body).not.toHaveProperty('screenshotDataUrl');
+  expect(live.getDisplayMedia).not.toHaveBeenCalled();
+  expect(live.panel()!.style['visibility']).toBe('');
+  expect(textsOf(live.shadow)).toContain('Sent to Lead Chat.');
 });
