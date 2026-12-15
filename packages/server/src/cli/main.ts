@@ -3,12 +3,13 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { backupRelay, restoreDatabases } from '../updater/backup';
 import { realClock } from '../updater/health';
 import { noDataMessage, readToken, resetAccess, storedPort } from './auth-cli';
+import { commandOf, installRelayService, launchArgsOf, startRelay } from './launch';
 import { releasePidFile } from './pid-file';
 import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, pidAlive, portOf, detectInstallMode, realProbe, type InstallMode } from './runtime';
 import { applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type DirectOps } from './self-update';
@@ -18,7 +19,7 @@ import { execRun, installService, restartService, serviceContextOf, serviceStatu
 declare const __RELAY_BUILD_VERSION__: string | undefined;
 const VERSION = typeof __RELAY_BUILD_VERSION__ === 'string' ? __RELAY_BUILD_VERSION__ : '0.0.0-dev';
 const SCRIPT = fileURLToPath(import.meta.url);
-const HELP = `relay [start [path] [--no-open]] | serve | service install [--no-open]|status|uninstall | update [--check] [--version <v>] | auth token|reset | --version`;
+const HELP = `relay [start] [path] [--no-open] | serve | service install [--no-open]|status|uninstall | update [--check] [--version <v>] | auth token|reset | --version`;
 const env = process.env;
 const layout = layoutOf(env);
 const out = (line: string): void => void process.stdout.write(`${line}\n`);
@@ -41,11 +42,6 @@ async function waitHealthy(port: number, ms: number): Promise<boolean> {
   return false;
 }
 
-function reveal(url: string, shouldOpen: boolean): void {
-  out(`Relay is running at ${url}`);
-  if (shouldOpen) openBrowser(url);
-}
-
 /** Runs `relay-server.mjs` in the foreground until it exits, forwarding SIGINT/SIGTERM; resolves with its exit code. */
 async function serve(extraEnv: Readonly<Record<string, string>>, onListening?: () => void): Promise<number> {
   await mkdir(layout.installDir, { recursive: true });
@@ -66,30 +62,29 @@ async function serve(extraEnv: Readonly<Record<string, string>>, onListening?: (
   });
 }
 
-async function start(path: string | undefined, shouldOpen: boolean): Promise<number> {
+/** What the launch flows need, wired to this host; the port is read now because the UI can move it at any time. */
+function launchDeps() {
   const port = localPort();
-  const url = `http://127.0.0.1:${port}`;
-  if ((await fetchHealth(port))?.ok) return reveal(url, shouldOpen), 0;
-  const ctx = serviceContext();
-  if (isNativeService(mode()) && (await serviceStatus(ctx)).installed) {
-    await startService(ctx);
-    if (!(await waitHealthy(port, 15_000))) return out('Relay did not become healthy within 15 s; see `relay service status`.'), 1;
-    return reveal(url, shouldOpen), 0;
-  }
-  const extra = path ? { RELAY_INITIAL_PROJECT_PATH: resolve(path) } : {};
-  return serve(extra, () => void waitHealthy(port, 30_000).then((ok) => ok && reveal(url, shouldOpen)));
+  return { port, out, openBrowser, waitHealthy: (ms: number) => waitHealthy(port, ms) };
 }
 
-async function service(action: string | undefined, shouldOpen: boolean): Promise<number> {
+function start(rest: readonly string[]): Promise<number> {
+  const ctx = serviceContext();
+  const base = launchDeps();
+  const deps = {
+    ...base,
+    healthy: async () => (await fetchHealth(base.port))?.ok === true,
+    serviceInstalled: async () => isNativeService(mode()) && (await serviceStatus(ctx)).installed,
+    startService: () => startService(ctx),
+    serve,
+  };
+  return startRelay(deps, launchArgsOf(rest));
+}
+
+async function service(action: string | undefined, rest: readonly string[]): Promise<number> {
   const ctx = serviceContext();
   if (action === 'install') {
-    const warning = await installService(ctx);
-    out('Relay is installed as a user service and started.');
-    if (warning) out(warning);
-    const port = localPort();
-    const url = `http://127.0.0.1:${port}`;
-    if (await waitHealthy(port, 15_000)) reveal(url, shouldOpen);
-    else out('Relay did not become healthy within 15 s; see `relay service status`.');
+    return installRelayService({ ...launchDeps(), install: () => installService(ctx) }, launchArgsOf(rest).open);
   } else if (action === 'status') {
     const status = await serviceStatus(ctx);
     out(`installed: ${status.installed}\nenabled: ${status.enabled}\nactive: ${status.active}`);
@@ -166,9 +161,9 @@ async function auth(action: string | undefined): Promise<number> {
 function dispatch(command: string | undefined, rest: readonly string[]): Promise<number> | number {
   switch (command) {
     case undefined:
-    case 'start': return start(rest.find((arg) => !arg.startsWith('--')), !rest.includes('--no-open'));
+    case 'start': return start(rest);
     case 'serve': return serve({});
-    case 'service': return service(rest[0], !rest.includes('--no-open'));
+    case 'service': return service(rest[0], rest.slice(1));
     case 'update': return update(rest);
     case 'auth': return auth(rest[0]);
     case '--version':
@@ -180,7 +175,7 @@ function dispatch(command: string | undefined, rest: readonly string[]): Promise
 
 async function main(argv: readonly string[]): Promise<number> {
   if (!nodeVersionOk(process.versions.node)) return out(`Relay needs Node ${MIN_NODE.join('.')} or newer; this is ${process.versions.node}.`), 1;
-  const [command, ...rest] = argv;
+  const { command, rest } = commandOf(argv);
   return dispatch(command, rest);
 }
 

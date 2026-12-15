@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -36,12 +37,42 @@ test('install.sh falls back to the API when the redirect names no release tag', 
   expect(out).toContain('Downloading Relay v9.9.9...');
 });
 
-test('install.sh rejects Node older than 22.20 and accepts --no-open', () => {
+/** A `node` that runs the real one but reports `version`, so install.sh's own `node -e` floor check is what decides. */
+function fakeNode(dir: string, version: string): void {
+  const preload = join(dir, 'as-version.cjs');
+  writeFileSync(preload, `Object.defineProperty(process.versions, 'node', { value: '${version}' });\n`);
+  writeFileSync(join(dir, 'node'), `#!/bin/sh\nif [ "$1" = "-v" ]; then echo v${version}; exit 0; fi\nexec "${process.execPath}" --require "${preload}" "$@"\n`);
+  chmodSync(join(dir, 'node'), 0o755);
+}
+
+/** Runs install.sh end to end against a local release (fake curl copies it) whose `relay` logs the arguments it is run with. */
+function install(nodeVersion: string, args: readonly string[]) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
-  const node = join(dir, 'node');
-  writeFileSync(node, `#!/bin/sh\nif [ "$1" = "-v" ]; then echo v22.19.0; else exit 1; fi\n`);
-  chmodSync(node, 0o755);
-  const run = spawnSync('sh', [INSTALL_SH, '--no-open'], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  fakeNode(dir, nodeVersion);
+  const release = join(dir, 'release');
+  const relayLog = join(dir, 'relay.log');
+  mkdirSync(join(release, 'pkg', 'dist'), { recursive: true });
+  writeFileSync(join(release, 'pkg', 'dist', 'relay-cli.mjs'), `#!/bin/sh\necho "$*" >> "${relayLog}"\n`);
+  writeFileSync(join(release, 'pkg', 'dist', 'relay-server.mjs'), '');
+  spawnSync('tar', ['-czf', join(release, 'relay-v1.2.3.tar.gz'), '-C', join(release, 'pkg'), 'dist']);
+  const sum = createHash('sha256').update(readFileSync(join(release, 'relay-v1.2.3.tar.gz'))).digest('hex');
+  writeFileSync(join(release, 'SHA256SUMS.txt'), `${sum}  relay-v1.2.3.tar.gz\n`);
+  writeFileSync(join(dir, 'curl'), `#!/bin/sh\nwhile [ "$#" -gt 1 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\ncp "${release}/$(basename "$1")" "$out"\n`);
+  chmodSync(join(dir, 'curl'), 0o755);
+  const run = spawnSync('sh', [INSTALL_SH, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '1.2.3' } });
+  return { status: run.status, stderr: run.stderr, relayCalls: existsSync(relayLog) ? readFileSync(relayLog, 'utf8') : '' };
+}
+
+test('install.sh refuses Node 22.19 with its own version check', () => {
+  const run = install('22.19.0', []);
   expect(run.status).toBe(1);
-  expect(run.stderr).toContain('Node.js >= 22.20 is required');
+  expect(run.stderr).toContain('Node.js >= 22.20 is required (found v22.19.0).');
+  expect(run.relayCalls).toBe('');
+});
+
+test('install.sh accepts Node 22.20 and forwards --no-open to `relay service install`', () => {
+  expect(install('22.20.0', []).relayCalls).toBe('service install\n');
+  const quiet = install('22.20.0', ['--no-open']);
+  expect(quiet.status).toBe(0);
+  expect(quiet.relayCalls).toBe('service install --no-open\n');
 });
