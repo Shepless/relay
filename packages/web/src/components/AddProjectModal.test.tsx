@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { navigate } from '../layouts/nav';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { AddProjectModal } from './AddProjectModal';
@@ -29,6 +29,7 @@ const radios = () => Array.from(document.querySelectorAll('[aria-label="Source"]
 const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
 
 afterEach(() => {
+  vi.useRealTimers();
   unmountPages();
   window.location.hash = '';
 });
@@ -63,6 +64,31 @@ test('an existing folder is added by its typed path and opens its Lead chat, wit
   await wire.answer('global.projects.add', { projectId: 'p9', said: 'Added argus' });
   expect(window.location.hash).toBe('#/p/p9/lead');
   expect(dialog()).toBeNull();
+});
+
+test('an existing folder is inspected once typed, showing its repository and detected checks without changing what is added', async () => {
+  vi.useFakeTimers();
+  const wire = open();
+  type(field('Folder'), '/work/argus');
+  expect(wire.calls('global.projects.browse')).toEqual([]);
+  await act(async () => void vi.advanceTimersByTime(300));
+  expect(wire.calls('global.projects.browse')).toEqual([{ op: 'inspect', path: '/work/argus' }]);
+  await wire.answer('global.projects.browse', { path: '/work/argus', entries: [], inspection: { path: '/work/argus', name: 'argus', branch: 'main', checkCommand: null, detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }] } });
+  expect(dialog()?.textContent).toContain('Found argus');
+  expect(dialog()?.textContent).toContain('Branch main · check ticket fetcher: npm test');
+  click('Add project');
+  expect(wire.calls('global.projects.add')).toEqual([{ op: 'folder', path: '/work/argus' }]);
+});
+
+test('a folder that is not a repository is said under the field, and leaving the Existing folder tab inspects nothing', async () => {
+  vi.useFakeTimers();
+  const wire = open();
+  type(field('Folder'), '/work/plain');
+  await act(async () => void vi.advanceTimersByTime(300));
+  await wire.answer('global.projects.browse', { path: '/work/plain', entries: [] });
+  expect(dialog()?.textContent).toContain('No git repository at /work/plain.');
+  click('Clone URL');
+  expect(dialog()?.textContent).not.toContain('No git repository');
 });
 
 test('a duplicate or a bad folder is said inside the dialog, which stays open to try again', async () => {

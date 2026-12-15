@@ -8,6 +8,7 @@ import { Callout } from './relay/Extras';
 import { Field, Input } from './relay/Form';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusIcon } from './relay/Status';
+import { FolderInspectionCallout, useFolderInspection } from './FolderInspectionCallout';
 import { FolderPicker, joinPath } from './FolderPicker';
 
 type Source = 'folder' | 'clone' | 'init';
@@ -44,6 +45,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
   const projectsDir = host?.projectsDir;
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const inspection = useFolderInspection(folder, source === 'folder' && !browsing);
   const repository = name.trim();
   const cloneInput = typedFolder ?? folderOf(url);
   const cloneFolder = cloneInput.trim();
@@ -90,7 +92,10 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
           {/* The source is locked while an add runs, so its result always lands on the tab that started it. */}
           <SegmentedControl aria-label="Source" items={SOURCES.map((item) => ({ ...item, disabled: busy && item.value !== source }))} value={source} onValueChange={(next) => { setSource(next as Source); setFailure(null); }} />
           {source === 'folder' ? (
-            <PathField label="Folder" value={folder} onChange={setFolder} onBrowse={() => setBrowsing(true)} />
+            <>
+              <PathField label="Folder" value={folder} onChange={setFolder} onBrowse={() => setBrowsing(true)} />
+              <FolderInspectionCallout inspection={inspection} />
+            </>
           ) : source === 'clone' ? (
             <CloneFields url={url} onUrl={setUrl} folder={cloneInput} onFolder={setTypedFolder} projectsDir={projectsDir} hostLoaded={host !== null} branch={branch} onBranch={setBranch} />
           ) : (

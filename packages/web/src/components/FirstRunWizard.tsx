@@ -5,6 +5,7 @@ import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { RelayLogo } from '../ui/relay-logo';
 import { folderOf } from './AddProjectModal';
+import { FolderInspectionCallout, useFolderInspection, type FolderInspection } from './FolderInspectionCallout';
 import { FolderPicker } from './FolderPicker';
 import { IntegrationModal } from './IntegrationModal';
 import { McpServerSheet } from './McpServerSheet';
@@ -25,7 +26,6 @@ type Capabilities = Environment['capabilities'];
 type Step = 1 | 2 | 3;
 type Source = 'folder' | 'clone';
 
-const INSPECT_DELAY_MS = 300;
 const STEPS = ['This machine', 'First project', 'Connections'] as const;
 const SOURCES = [{ value: 'folder', label: 'Local folder' }, { value: 'clone', label: 'Clone URL' }] as const;
 const GROUPS = [
@@ -211,36 +211,7 @@ function MachineStep({ onNext }: { readonly onNext: () => void }) {
   );
 }
 
-// `path` is the server's resolved absolute path (`~` expanded): `global.projects.add` accepts only absolute paths.
-type Inspection = { readonly status: 'idle' } | { readonly status: 'checking' } | { readonly status: 'found'; readonly path: string; readonly name: string; readonly branch: string | null; readonly checkCommand: string | null } | { readonly status: 'error'; readonly message: string };
-
-/** What `global.projects.browse` finds at `path`, asked 300 ms after the owner stops typing. */
-function useInspection(path: string, active: boolean): Inspection {
-  const socket = useTransport();
-  const [result, setResult] = useState<Inspection>({ status: 'idle' });
-  useEffect(() => {
-    const trimmed = path.trim();
-    if (!active || trimmed === '') return setResult({ status: 'idle' });
-    let current = true;
-    setResult({ status: 'checking' });
-    const timer = setTimeout(() => {
-      socket.call('global.projects.browse', { op: 'inspect', path: trimmed }).then(
-        ({ inspection }) => {
-          if (!current) return;
-          setResult(inspection === undefined ? { status: 'error', message: `No git repository at ${trimmed}.` } : { status: 'found', path: inspection.path, name: inspection.name, branch: inspection.branch, checkCommand: inspection.checkCommand });
-        },
-        (error: unknown) => current && setResult({ status: 'error', message: messageOf(error) }),
-      );
-    }, INSPECT_DELAY_MS);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [socket, path, active]);
-  return result;
-}
-
-function FolderFields({ folder, projectsDir, inspection, onFolder }: { readonly folder: string; readonly projectsDir: string | undefined; readonly inspection: Inspection; readonly onFolder: (folder: string) => void }) {
+function FolderFields({ folder, projectsDir, inspection, onFolder }: { readonly folder: string; readonly projectsDir: string | undefined; readonly inspection: FolderInspection; readonly onFolder: (folder: string) => void }) {
   const [browsing, setBrowsing] = useState(false);
   const typed = folder.trim();
   if (browsing) {
@@ -268,15 +239,9 @@ function FolderFields({ folder, projectsDir, inspection, onFolder }: { readonly 
           </div>
           <Button onClick={() => setBrowsing(true)}>Browse…</Button>
         </div>
-        {inspection.status === 'error' ? (
-          <Text variant="small" className="text-destructive">{inspection.message}</Text>
-        ) : (
-          <Text variant="small" muted>Pick an existing git repository on this machine.</Text>
-        )}
+        {inspection.status !== 'error' && <Text variant="small" muted>Pick an existing git repository on this machine.</Text>}
       </div>
-      {inspection.status === 'found' && (
-        <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · check command ${inspection.checkCommand ?? 'none detected'}`} />
-      )}
+      <FolderInspectionCallout inspection={inspection} />
     </Column>
   );
 }
@@ -309,7 +274,7 @@ function ProjectStep({ initialPath, projectsDir, onBack, onSkip, onAdded }: Proj
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const inspection = useInspection(folder, source === 'folder');
+  const inspection = useFolderInspection(folder, source === 'folder');
   const cloneFolder = folderOf(url);
   const found = inspection.status === 'found' ? inspection.path : null;
   const ready = source === 'folder' ? found !== null : projectsDir !== undefined && cloneFolder !== '';

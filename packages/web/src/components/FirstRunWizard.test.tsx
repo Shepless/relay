@@ -213,6 +213,25 @@ test('a folder that is not a repository shows the reason and keeps Add & continu
   expect(button('Add & continue').disabled).toBe(true);
 });
 
+const found = (detectedChecks: object[]) => ({ path: '/home/me/app', entries: [], inspection: { path: '/home/me/app', name: 'app', branch: 'main', checkCommand: null, detectedChecks } });
+const check = (cwd: string, command: string) => ({ cwd, command });
+
+test.each([
+  ['no checks', [], 'Branch main · no checks detected'],
+  ['a single subfolder check', [check('game', 'npm run lint')], 'Branch main · check game: npm run lint'],
+  ['several checks, space-named folders included', [check('game', 'npm run lint'), check('ticket fetcher', 'npm test')], 'Branch main · 2 checks detected (game: npm run lint, ticket fetcher: npm test)'],
+  ['more checks than are named', ['a', 'b', 'c', 'd', 'e'].map((cwd) => check(cwd, 'make test')), 'Branch main · 5 checks detected (a: make test, b: make test, c: make test, +2 more)'],
+])('the folder callout summarises %s', async (_label, checks, summary) => {
+  vi.useFakeTimers();
+  const app = render('~/app');
+  click('Continue');
+  await act(async () => void vi.advanceTimersByTime(300));
+  await app.answer('global.projects.browse', found(checks));
+  expect(text()).toContain('Found app');
+  expect(text()).toContain(summary);
+  expect(button('Add & continue').disabled).toBe(false);
+});
+
 test('Browse… opens the folder picker at the projects folder and a picked folder is inspected', async () => {
   vi.useFakeTimers();
   const app = render(null);
