@@ -42,7 +42,7 @@ interface ContextMeterProps {
   /** Lead is replying: Compact waits until it is done. */
   readonly running: boolean;
   readonly onCompact: () => Promise<unknown>;
-  /** Totals across every model the thread ran on; shown in the popover only once it has run on more than one. */
+  /** Totals across every model the thread ran on; shown in the popover once the thread has any turn. */
   readonly threadUsage?: ThreadUsage;
   /** Opens the usage summary; the action shows only with `threadUsage`. */
   readonly onOpenUsage?: () => void;
@@ -90,6 +90,11 @@ export function ContextMeter({ context, running, onCompact, threadUsage, onOpenU
   const percent = Math.min(100, Math.round((context.used / context.size) * 100));
   const shown = level(percent);
   const approx = context.quality === 'partial' ? ' · approx.' : '';
+  // the usage summary takes over: a pinned popover would otherwise stay open over it
+  const openUsage = onOpenUsage === undefined ? undefined : () => {
+    popover.root.onOpenChange(false);
+    onOpenUsage();
+  };
   const compact = () => {
     setCompacting(true);
     // the screen says why it failed; the meter only stops waiting
@@ -124,7 +129,7 @@ export function ContextMeter({ context, running, onCompact, threadUsage, onOpenU
         <Button size={phone ? 'touch' : 'sm'} disabled={running || compacting} onClick={compact}>
           <Minimize2 size={14} /> {compacting ? 'Compacting…' : 'Compact'}
         </Button>
-        {threadUsage !== undefined && threadUsage.byModel.length > 1 && <ThreadTotals usage={threadUsage} onOpenUsage={onOpenUsage} />}
+        {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThreadTotals usage={threadUsage} onOpenUsage={openUsage} />}
       </PopoverContent>
     </Popover>
   );

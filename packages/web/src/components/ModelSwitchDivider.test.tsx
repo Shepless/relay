@@ -35,7 +35,7 @@ test('an inline summary shows on open without any blob read, with its docs and w
   expect(load).not.toHaveBeenCalled();
 });
 
-test('a summary kept in a blob is read once on open, shows its preview meanwhile, and a failure retries', async () => {
+test('a summary kept in a blob is read once on first open, shows its preview meanwhile, a failure retries, and a refold keeps it', async () => {
   let settle: { resolve: (text: string) => void; reject: (error: Error) => void } = { resolve: () => {}, reject: () => {} };
   const load = vi.fn(() => new Promise<string>((resolve, reject) => (settle = { resolve, reject })));
   const { host, open } = draw(item({ handoff: { ...HANDOFF, handoffBlobHash: 'a'.repeat(64), carriedSummary: 'preview…' } }), load);
@@ -52,6 +52,10 @@ test('a summary kept in a blob is read once on open, shows its preview meanwhile
   await act(async () => settle.resolve('the whole summary'));
   expect(host.querySelector('[data-handoff-carried]')!.textContent).toContain('the whole summary');
   expect(host.textContent).not.toContain('preview…');
+  open(); // fold
+  open(); // and unfold: the summary is kept, never read again
+  expect(host.querySelector('[data-handoff-carried]')!.textContent).toContain('the whole summary');
+  expect(load).toHaveBeenCalledTimes(2);
 });
 
 test.each([

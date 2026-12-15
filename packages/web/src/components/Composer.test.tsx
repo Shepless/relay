@@ -178,25 +178,25 @@ test('the context meter follows the latest turn that reported its context, warns
   expect(Array.from(document.querySelectorAll('button')).filter((button) => button.textContent?.includes('Compact')).at(-1)!.disabled).toBe(true);
 });
 
-test("the context meter's popover adds thread totals per model and a usage action only once the thread ran on several models", () => {
+test("the context meter's popover adds thread totals per model once the thread has a turn, and its usage action closes it", () => {
   const entry = (runner: 'claude' | 'codex', inputTokens: number) => ({ runner, model: null, turns: 1, inputTokens, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 });
-  const usage = (byModel: ThreadUsage['byModel']): ThreadUsage => ({
-    asOfTurnId: 2, totalTurns: 2, totalInputTokens: 3_000, totalOutputTokens: 1_000, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, totalCostUsd: 0, hasPartialTelemetry: false, byModel,
+  const usage = (totalTurns: number, byModel: ThreadUsage['byModel']): ThreadUsage => ({
+    asOfTurnId: 2, totalTurns, totalInputTokens: 3_000, totalOutputTokens: 1_000, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, totalCostUsd: 0, hasPartialTelemetry: false, byModel,
   });
   const onOpenUsage = vi.fn();
   const open = (threadUsage: ThreadUsage) => {
     const host = render(<ContextMeter context={{ used: 1, size: 2, quality: 'full' }} running={false} onCompact={async () => undefined} threadUsage={threadUsage} onOpenUsage={onOpenUsage} />);
     act(() => (host.querySelector('[data-context-meter]') as HTMLButtonElement).click());
   };
-  open(usage([entry('claude', 3_000)]));
+  open(usage(0, []));
   expect(document.querySelector('[data-thread-usage]')).toBeNull();
   act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  open(usage([entry('claude', 2_000), entry('codex', 1_000)]));
+  open(usage(2, [entry('claude', 2_000), entry('codex', 1_000)]));
   expect(document.querySelector('[data-thread-usage]')!.textContent).toContain('Thread total · 3k in / 1k out');
   expect(document.querySelectorAll('[data-thread-usage] li')).toHaveLength(2);
   act(() => Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'View usage')!.click());
   expect(onOpenUsage).toHaveBeenCalledTimes(1);
-  act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))); // a pinned popover would outlive this test
+  expect(document.querySelector('[data-thread-usage]')).toBeNull();
 });
 
 /** A mouse moving onto (`pointerover`) or off (`pointerout`) `target`; jsdom has no PointerEvent. */
