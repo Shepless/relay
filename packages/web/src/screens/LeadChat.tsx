@@ -11,7 +11,8 @@ import { ChatSearchBar } from '../components/ChatSearchBar';
 import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage, type RewoundMessage } from '../components/Composer';
 import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
-import { ContextMeter, latestContext } from '../components/ContextMeter';
+import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
+import { mergeThreadUsage } from '../components/thread-usage';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail } from '../components/LeadRail';
 import { LeadRailChats } from '../components/LeadRailChats';
@@ -29,7 +30,7 @@ import { WorkspaceSplit } from '../components/relay/Templates';
 import { StatusCard } from '../components/StatusCard';
 import { UsageCard } from '../components/UsageCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
-import { navigate, projectHref, workHref } from '../layouts/nav';
+import { navigate, projectHref, settingsHref, workHref } from '../layouts/nav';
 import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
@@ -62,7 +63,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked);
-  const { draft, savedDraft, history, context, compact } = useComposerChat(socket, projectId, opened, picked.item, stream.turns, fail, clearError);
+  const { draft, savedDraft, history, context, threadUsage, compact } = useComposerChat(socket, projectId, opened, picked.item, stream.turns, fail, clearError);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   useWatchPresence(socket, projectId, thread, fail);
@@ -174,6 +175,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
                   cards={cards}
                   projectId={projectId}
                   context={context}
+                  threadUsage={threadUsage}
                   running={running}
                   providers={providers}
                   route={picked.route}
@@ -228,12 +230,14 @@ function useComposerChat(
   const history = useSentHistory(socket, projectId, opened, fail);
   const read = item === null ? null : item.context;
   const context = useMemo(() => latestContext(turns, read), [turns, read]);
+  const readUsage = item === null ? undefined : item.threadUsage;
+  const threadUsage = useMemo(() => mergeThreadUsage(readUsage, turns), [turns, readUsage]);
   const compact = async () => {
     if (opened === null) return;
     clearError();
     await socket.call('chat.compact', { sessionId: opened }, projectId).catch(fail);
   };
-  return { draft, savedDraft: item === null ? null : item.draftText, history, context, compact };
+  return { draft, savedDraft: item === null ? null : item.draftText, history, context, threadUsage, compact };
 }
 
 /**
@@ -464,14 +468,17 @@ type ComposerCardsProps = Omit<ComponentProps<typeof StatusCard>, 'onDismiss' | 
   readonly cards: ReturnType<typeof useComposerCards>;
   readonly opened: SessionId | null;
   readonly compact: () => Promise<unknown>;
+  readonly threadUsage: ThreadUsage | undefined;
   readonly workflows: readonly Workflow[] | null;
   readonly abTestPicker: ReturnType<typeof useAbTestPicker>;
   /** A model picker in a card was opened or closed. */
   readonly onProvidersOpen: (open: boolean) => void;
 };
 
+const openUsageBurn = () => navigate(`${settingsHref('subscriptions')}?tab=usage`);
+
 /** Above the composer: the `/btw` answer, the `/status` summary (with Quick Compact once a chat is open) and the `/abtest` picker, each while open. */
-function ComposerCards({ cards, opened, compact, workflows, abTestPicker, onProvidersOpen, ...status }: ComposerCardsProps) {
+function ComposerCards({ cards, opened, compact, threadUsage, workflows, abTestPicker, onProvidersOpen, ...status }: ComposerCardsProps) {
   return (
     <>
       {cards.abTest !== null && (
@@ -488,7 +495,7 @@ function ComposerCards({ cards, opened, compact, workflows, abTestPicker, onProv
       )}
       {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
       {cards.status && <StatusCard {...status} onCompact={opened === null ? null : compact} onDismiss={cards.closeStatus} />}
-      {cards.usage && <UsageCard onDismiss={cards.closeUsage} />}
+      {cards.usage && <UsageCard threadUsage={threadUsage} onOpenUsage={openUsageBurn} onDismiss={cards.closeUsage} />}
     </>
   );
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
@@ -10,7 +10,7 @@ import { UsageCard } from './UsageCard';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Sent = { readonly type: string; readonly subId?: string; readonly view?: { readonly name: string }; readonly call?: { readonly name: string; readonly input: unknown } };
+type Sent = { readonly type: string; readonly callId?: number; readonly subId?: string; readonly view?: { readonly name: string }; readonly call?: { readonly name: string; readonly input: unknown } };
 
 const roots: Root[] = [];
 afterEach(() => {
@@ -25,7 +25,7 @@ const subscription = (id: string, label: string, over: object = {}) => ({
   version: DEFAULT_VERSION, quotaWindows: [], ...over,
 });
 
-function renderCard(onDismiss: () => void = () => undefined) {
+function renderCard(props: Partial<ComponentProps<typeof UsageCard>> = {}) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -35,13 +35,17 @@ function renderCard(onDismiss: () => void = () => undefined) {
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><UsageCard onDismiss={onDismiss} /></TooltipProvider></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><UsageCard onOpenUsage={() => undefined} onDismiss={() => undefined} {...props} /></TooltipProvider></TransportProvider>));
   let rev = 0;
   const feed = (subscriptions: object[]) => {
     const subId = sent.find((message) => message.view?.name === 'subscriptions')?.subId;
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: ++rev, view: { name: 'subscriptions', value: { subscriptions } } })));
   };
-  return { sent, feed };
+  const answer = async (name: string, output: object) => {
+    const call = sent.findLast((message) => message.call?.name === name);
+    await act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: call?.callId, answer: { name, output } })));
+  };
+  return { sent, feed, answer };
 }
 
 const card = () => document.querySelector('section[aria-label="Usage"]')!;
@@ -68,10 +72,34 @@ test('shows loading, then an empty note, then each subscription with its windows
 
 test('Refresh polls every subscription again; Esc and the X dismiss', () => {
   const onDismiss = vi.fn();
-  const { sent } = renderCard(onDismiss);
+  const { sent } = renderCard({ onDismiss });
   act(() => button('Refresh usage').click());
   expect(sent.find((message) => message.call?.name === 'global.subscriptions.change')?.call?.input).toEqual({ op: 'refreshUsage', force: true });
   act(() => button('Dismiss (Esc)').click());
   act(() => void card().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   expect(onDismiss).toHaveBeenCalledTimes(2);
+});
+
+const counters = { turns: 4, inputTokens: 1000, cacheReadTokens: 3000, cacheWriteTokens: 0, outputTokens: 500, costUsd: 1, partialTurns: 1, cacheHitRate: 0.75 };
+const threadUsage = {
+  asOfTurnId: 3, totalTurns: 2, totalInputTokens: 2000, totalOutputTokens: 400, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, totalCostUsd: 0, hasPartialTelemetry: true,
+  byModel: [{ runner: 'claude', model: 'opus', turns: 1, inputTokens: 1200, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 }, { runner: 'codex', model: null, turns: 1, inputTokens: 800, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, partialTurns: 1 }],
+};
+
+test('shows this thread per model, the host burn for 7d then 30d, and the link to Usage & Burn', async () => {
+  const onOpenUsage = vi.fn();
+  const { sent, answer } = renderCard({ threadUsage, onOpenUsage });
+  const thread = card().querySelector('[data-thread-usage]')!;
+  expect(thread.textContent).toContain('2k in / 400 out · approx.');
+  expect(thread.textContent).toContain('opus');
+  expect(thread.textContent).toContain('codex');
+  expect(card().textContent).toContain('Live quotas');
+  const summaries = () => sent.filter((message) => message.call?.name === 'global.usage.summary').map((message) => message.call?.input);
+  expect(summaries()).toEqual([{ days: 7 }]);
+  await answer('global.usage.summary', { days: 7, sinceDayUtc: 'a', untilDayUtc: 'b', totals: counters, bySubscription: [], byProject: [], byRole: [], daily: [] });
+  expect(card().querySelector('[data-host-burn]')?.textContent).toContain('4.5k tokens · 75% cached · approx.');
+  act(() => Array.from(card().querySelectorAll<HTMLElement>('[data-host-burn] [role="radio"], [data-host-burn] button')).find((each) => each.textContent === '30d')!.click());
+  expect(summaries()).toEqual([{ days: 7 }, { days: 30 }]);
+  act(() => Array.from(card().querySelectorAll('button')).find((each) => each.textContent?.includes('Usage & Burn'))!.click());
+  expect(onOpenUsage).toHaveBeenCalledTimes(1);
 });

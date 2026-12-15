@@ -2,6 +2,9 @@ import type { RpcInput, Subscription } from '@relay-v3/contract';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Banner, Skeleton } from '../components/relay/Extras';
+import { Tabs } from '../components/relay/Tabs';
+import { UsageBurnPanel } from '../components/UsageBurnPanel';
+import { navigate, useLocation } from '../layouts/nav';
 import { Grid } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState } from '../components/relay/Panel';
@@ -70,8 +73,25 @@ type Sheet =
   | { readonly kind: 'auth'; readonly id: string; readonly tab?: AuthSheetTab | undefined }
   | null;
 
-/** Every AI tool on this host as a card, with what can be done to each and, from the header menu, to all of them; add one from a sheet. */
+const TABS = [{ value: 'subscriptions', label: 'Subscriptions' }, { value: 'usage', label: 'Usage & Burn' }] as const;
+
+/** The tab the hash names (`?tab=usage`); a switch rewrites only that parameter, keeping `from`. */
+function useTab(): { readonly tab: 'subscriptions' | 'usage'; readonly choose: (value: string) => void } {
+  const location = useLocation();
+  const tab = location.params.get('tab') === 'usage' ? 'usage' : 'subscriptions';
+  const choose = (value: string) => {
+    const params = new URLSearchParams(location.params);
+    if (value === 'usage') params.set('tab', 'usage');
+    else params.delete('tab');
+    const query = params.toString();
+    navigate(`#/settings/subscriptions${query === '' ? '' : `?${query}`}`, { replace: true });
+  };
+  return { tab, choose };
+}
+
+/** Every AI tool on this host as a card, with what can be done to each and, from the header menu, to all of them; add one from a sheet. Its second tab is the host's token burn. */
 export function Subscriptions() {
+  const { tab, choose } = useTab();
   const phone = useMediaQuery(BELOW_MD);
   const subscriptions = useLastReady(useView(SUBSCRIPTIONS))?.subscriptions ?? null;
   const { socket, busy, error, run } = useSubscriptionCalls();
@@ -90,7 +110,8 @@ export function Subscriptions() {
       <PageHeader
         title="Subscriptions"
         meta={phone ? undefined : withHostScope()}
-        actions={
+        tabs={<Tabs variant={phone ? 'equal' : 'bar'} items={TABS} value={tab} onValueChange={choose} />}
+        actions={tab !== 'subscriptions' ? undefined : (
           <ButtonGroup>
             {phone ? <IconButton icon="plus" label="Add subscription" size="touch" onClick={add} /> : <Button variant="primary" icon="plus" onClick={add}>Add subscription</Button>}
             <ActionMenu
@@ -103,13 +124,15 @@ export function Subscriptions() {
               ]}
             />
           </ButtonGroup>
-        }
+        )}
       />
       {error !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{error}</span></Banner>}
       <Page gap={4}>
-        <SubscriptionList subscriptions={subscriptions} render={(subscription) => (
-          <SubscriptionCard key={subscription.id} subscription={subscription} busy={busy.has(subscription.id)} onAction={act(subscription)} />
-        )} />
+        {tab === 'usage' ? <UsageBurnPanel /> : (
+          <SubscriptionList subscriptions={subscriptions} render={(subscription) => (
+            <SubscriptionCard key={subscription.id} subscription={subscription} busy={busy.has(subscription.id)} onAction={act(subscription)} />
+          )} />
+        )}
       </Page>
       <ActiveSheet sheet={sheet} subscriptions={subscriptions} taken={taken} onClose={() => setSheet(null)} />
     </>

@@ -286,3 +286,17 @@ test('a custom own binary offers no Update action even when a newer version is k
   expect(items.some((text) => text.startsWith('Update'))).toBe(false);
   act(() => screen.root.unmount());
 });
+
+test('?tab=usage opens Usage & Burn and the tabs switch between it and the cards, keeping the Add action to the cards', () => {
+  window.location.hash = '#/settings/subscriptions?tab=usage';
+  const screen = renderSubscriptions();
+  const tabs = () => Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'));
+  expect(tabs().map((tab) => tab.textContent)).toEqual(['Subscriptions', 'Usage & Burn']);
+  expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true');
+  expect(screen.calls('global.usage.summary')).toEqual([{ days: 30 }]);
+  expect(document.body.textContent).not.toContain('Add subscription');
+  act(() => void tabs()[0]?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
+  expect(window.location.hash).toBe('#/settings/subscriptions');
+  act(() => screen.root.unmount());
+  window.location.hash = '';
+});

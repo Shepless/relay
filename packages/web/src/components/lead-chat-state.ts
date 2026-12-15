@@ -6,7 +6,7 @@ import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem, type TurnMeta } from './chat-exchanges';
 import { ChatTailCache, chatKey, tailOf, type ChatTail } from './chat-tail-cache';
 import type { FeedHistory, FeedReads } from './ChatFeed';
-import type { ContextUse } from './ContextMeter';
+import type { ContextUse, ThreadUsage } from './ContextMeter';
 import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 import { messageOf } from '../transport/error';
 
@@ -487,7 +487,7 @@ export function useLeadRoute(
       const during = visit.current;
       socket.call('chat.item', { sessionId }, projectId).then(
         (item) => {
-          if (during === visit.current) setOpening({ chat: sessionId, read: { draftText: item.draftText ?? '', context: item.context ?? null } });
+          if (during === visit.current) setOpening({ chat: sessionId, read: { draftText: item.draftText ?? '', context: item.context ?? null, threadUsage: item.threadUsage } });
           if (request === latest.current) keep({ chat: sessionId, route: routeOf(item.options) });
         },
         (failure: unknown) => request === latest.current && fail(failure),
@@ -544,6 +544,7 @@ export function useLeadRoute(
 interface ChatOpening {
   readonly draftText: string;
   readonly context: ContextUse | null;
+  readonly threadUsage: ThreadUsage | undefined;
 }
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;

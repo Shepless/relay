@@ -2,9 +2,14 @@ import { effectiveUsagePercent, quotaWindowsFor, type Subscription } from '@rela
 import { useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
+import type { ThreadUsage } from './ContextMeter';
+import { compactTokens } from './format-tokens';
+import { useUsageSummary } from './UsageBurnPanel';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
+import { TextLink } from './relay/Extras';
 import { Progress } from './relay/Form';
+import { SegmentedControl } from './relay/SegmentedControl';
 import { Icon } from './relay/Icon';
 import { Panel, PanelRow } from './relay/Panel';
 
@@ -13,10 +18,11 @@ const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 const resetText = (resetsAt: number): string => `resets ${new Date(resetsAt).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
 
 /**
- * Above the composer, from `/usage`: each configured subscription's live quota windows, read from the host-wide
- * `subscriptions` view. Refresh polls every tool's usage again; nothing is saved, it lives until dismissed.
+ * Above the composer, from `/usage`: this thread's cumulative tokens per model (`threadUsage`, already merged with live
+ * turns), each configured subscription's live quota windows from the host-wide `subscriptions` view, and a compact host
+ * burn with a way to the full Usage & Burn tab. Refresh polls every tool's usage again; nothing is saved, it lives until dismissed.
  */
-export function UsageCard({ onDismiss }: { readonly onDismiss: () => void }) {
+export function UsageCard({ threadUsage, onOpenUsage, onDismiss }: { readonly threadUsage?: ThreadUsage | undefined; readonly onOpenUsage: () => void; readonly onDismiss: () => void }) {
   const socket = useTransport();
   const subscriptions = useLastReady(useView(SUBSCRIPTIONS))?.subscriptions ?? null;
   const [refreshing, setRefreshing] = useState(false);
@@ -58,6 +64,8 @@ export function UsageCard({ onDismiss }: { readonly onDismiss: () => void }) {
         <PanelRow top>
           <div className="small flex min-w-0 flex-1 flex-col gap-3">
             {failure !== null && <p role="alert" className="caption text-destructive">{failure}</p>}
+            {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThisThread usage={threadUsage} />}
+            <Heading>Live quotas</Heading>
             {subscriptions === null ? (
               <p className="text-muted-foreground">Loading…</p>
             ) : subscriptions.length === 0 ? (
@@ -65,10 +73,63 @@ export function UsageCard({ onDismiss }: { readonly onDismiss: () => void }) {
             ) : (
               subscriptions.map((subscription) => <SubscriptionUsage key={subscription.id} subscription={subscription} now={now} />)
             )}
+            <HostBurn onOpenUsage={onOpenUsage} />
           </div>
         </PanelRow>
       </Panel>
     </section>
+  );
+}
+
+const Heading = ({ children }: { readonly children: string }) => <h3 className="relay-overline m-0 text-muted-foreground">{children}</h3>;
+
+/** Cumulative tokens of this chat per provider and model, with `approx.` when any turn reported no usage. */
+function ThisThread({ usage }: { readonly usage: ThreadUsage }) {
+  return (
+    <div data-thread-usage className="flex min-w-0 flex-col gap-1">
+      <Heading>This thread</Heading>
+      <p className="m-0 tabular-nums">
+        {compactTokens(usage.totalInputTokens + usage.totalCacheReadTokens + usage.totalCacheWriteTokens)} in / {compactTokens(usage.totalOutputTokens)} out{usage.hasPartialTelemetry ? ' · approx.' : ''}
+      </p>
+      <ul className="caption m-0 flex list-none flex-col gap-0.5 p-0">
+        {usage.byModel.map((entry) => (
+          <li key={`${entry.runner}/${entry.model ?? ''}`} className="flex min-w-0 justify-between gap-3">
+            <span className="min-w-0 truncate">{entry.model ?? entry.runner}</span>
+            <span className="whitespace-nowrap tabular-nums text-muted-foreground">
+              {compactTokens(entry.inputTokens + entry.cacheReadTokens + entry.cacheWriteTokens)} in / {compactTokens(entry.outputTokens)} out{entry.partialTurns > 0 ? ' · approx.' : ''}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const BURN_RANGES = [{ value: '7', label: '7d' }, { value: '30', label: '30d' }] as const;
+
+/** The host's token burn over 7 or 30 days in one line, with a link to the full panel. */
+function HostBurn({ onOpenUsage }: { readonly onOpenUsage: () => void }) {
+  const [days, setDays] = useState<7 | 30>(7);
+  const { summary, error } = useUsageSummary(days);
+  const totals = summary?.totals;
+  const hit = totals?.cacheHitRate ?? null;
+  return (
+    <div data-host-burn className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <Heading>Host burn</Heading>
+        <SegmentedControl size="sm" aria-label="Burn range" items={BURN_RANGES} value={String(days)} onValueChange={(value) => setDays(value === '7' ? 7 : 30)} />
+      </div>
+      {error !== null ? (
+        <p role="alert" className="caption text-destructive">{error}</p>
+      ) : totals === undefined ? (
+        <p className="caption text-muted-foreground">Loading…</p>
+      ) : (
+        <p className="m-0 tabular-nums">
+          {compactTokens(totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens + totals.outputTokens)} tokens · {hit === null ? 'no cache data' : `${Math.round(hit * 100)}% cached`}{totals.partialTurns > 0 ? ' · approx.' : ''}
+        </p>
+      )}
+      <TextLink arrow onClick={onOpenUsage}>Usage &amp; Burn</TextLink>
+    </div>
   );
 }
 
