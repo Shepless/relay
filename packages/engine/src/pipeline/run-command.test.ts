@@ -86,6 +86,20 @@ describe('classification', () => {
     expect((await runCommand({ command: 'touch ran', cwd: dir, checkDeps: true })).classification).toBe('passed');
   });
 
+  test('a hoisted workspace install in an ancestor counts only up to repoRoot', async () => {
+    const pkg = join(dir, 'repo', 'packages', 'app');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), '{}');
+    const check = (repoRoot: string) => runCommand({ command: 'touch ran', cwd: pkg, checkDeps: true, repoRoot }).then((result) => result.classification);
+
+    mkdirSync(join(dir, 'node_modules')); // above repoRoot: never counted
+    expect(await check(join(dir, 'repo'))).toBe('did_not_run');
+
+    mkdirSync(join(dir, 'repo', 'node_modules'));
+    expect(await check(join(dir, 'repo'))).toBe('passed');
+    expect(await check(join(dir, 'repo', 'packages'))).toBe('did_not_run'); // the hoisted folder is above this root
+  });
+
   test('a monorepo check without a root install still runs: in a subfolder it switches to, or one with its own install', async () => {
     writeFileSync(join(dir, 'package.json'), '{}');
     mkdirSync(join(dir, 'app'));

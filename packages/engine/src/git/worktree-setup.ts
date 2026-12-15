@@ -43,7 +43,8 @@ export class WorktreeSetupError extends Error {
 const LOCKFILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
 const READ_RECIPE = "SELECT value FROM standing_consents WHERE key = 'recipe:build'";
 const TAIL_CHARS = 4000;
-const WORD = String.raw`[^\s;&|()]+`;
+/** One shell argument: a double- or single-quoted string (which may hold spaces) or a bare word. */
+const WORD = String.raw`(?:"[^"\n]+"|'[^'\n]+'|[^\s;&|()]+)`;
 const ASSIGN = String.raw`[A-Za-z_]\w*=${WORD}`;
 /** `[cd <dir> &&] [env (-u <VAR> | KEY=VALUE)…] [KEY=VALUE…] (npm|pnpm|yarn|bun) … (ci|install|i) …`, nothing chained after it. */
 const INSTALL_CORE = String.raw`(?:cd\s+${WORD}\s*&&\s*)?(?:env(?:\s+(?:-u\s+${WORD}|${ASSIGN}))*\s+)?(?:${ASSIGN}\s+)*`
@@ -92,14 +93,29 @@ async function hardlinkDependencies(repoDir: string, worktreePath: string): Prom
     lockDirs.set(dir, (await sameFile(join(repoDir, file), join(worktreePath, file))) && (await installedMatchesLock(repoDir, dir, file)));
   }
   const packageDirs = new Set([...lockDirs.keys(), ...tracked.filter((each) => posix.basename(each) === 'package.json').map(posix.dirname)]);
+  let lockless = 0;
+  let locklessFailed = false;
   for (const dir of packageDirs) {
     const owner = owningLockDir(dir, lockDirs);
-    if (owner === undefined || !lockDirs.get(owner)) continue;
-    const source = join(repoDir, dir, 'node_modules');
-    if (!(await isRealDir(source))) continue;
-    if (!(await hardlinkCopy(source, join(worktreePath, dir, 'node_modules')))) lockDirs.set(owner, false);
+    if (owner !== undefined && !lockDirs.get(owner)) continue;
+    const linked = await linkModules(repoDir, worktreePath, dir, owner === undefined);
+    if (linked === undefined) continue;
+    if (owner !== undefined) lockDirs.set(owner, linked);
+    else if (linked) lockless += 1;
+    else locklessFailed = true;
   }
-  return lockDirs.size > 0 && [...lockDirs.values()].every(Boolean);
+  return !locklessFailed && lockDirs.size + lockless > 0 && [...lockDirs.values()].every(Boolean);
+}
+
+/**
+ * Copies the repository's `node_modules` of package folder `dir`; undefined when there is nothing to copy. Without a
+ * lockfile (`lockless`) the tracked `package.json` is the only proof the installed folder still fits this worktree.
+ */
+async function linkModules(repoDir: string, worktreePath: string, dir: string, lockless: boolean): Promise<boolean | undefined> {
+  if (lockless && !(await sameFile(join(repoDir, dir, 'package.json'), join(worktreePath, dir, 'package.json')))) return undefined;
+  const source = join(repoDir, dir, 'node_modules');
+  if (!(await isRealDir(source))) return undefined;
+  return hardlinkCopy(source, join(worktreePath, dir, 'node_modules'));
 }
 
 /** The nearest folder at or above `dir` that holds a lockfile. */

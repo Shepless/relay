@@ -5,7 +5,7 @@
 // `ionice`, concurrency hints, `shell: false` wrappers) and its process tree sampled (`proc-metrics`) for `check_runs`.
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
 import { NO_METRICS, ProcSampler, type ProcMetrics, type SamplerOptions } from './proc-metrics';
 
@@ -35,6 +35,8 @@ export interface CommandOptions {
    * runs in a subfolder (`cd …`, `--prefix …`) or a subfolder holds its own install (a monorepo): `classify` judges those.
    */
   readonly checkDeps?: boolean;
+  /** With `checkDeps`: the repository's top folder, up to which a hoisted workspace `node_modules` in an ancestor of `cwd` counts as installed. */
+  readonly repoRoot?: string;
   /** The lease's budget: the run is contained by it (`containment`) and given its concurrency hints. */
   readonly budget?: ResourceBudget | undefined;
   /** How long the run waited for its lease, kept with its telemetry. */
@@ -84,7 +86,7 @@ const VITEST_TESTS_LINE = /^\s*Tests\s+(.*)$/gm;
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
   const started = Date.now();
   if (options.signal?.aborted === true) return Promise.resolve(notRun('The command was stopped before it started', started, options));
-  if (options.checkDeps === true && missingInstall(options.cwd, options.command)) {
+  if (options.checkDeps === true && missingInstall(options.cwd, options.command, options.repoRoot)) {
     return Promise.resolve(notRun(`The dependencies are not installed: ${options.cwd} has package.json but no node_modules`, started, options));
   }
   return new Promise((resolve) => spawnRun(options, started, resolve));
@@ -170,9 +172,21 @@ function commandEnv(extra: CommandOptions['env'] = {}): NodeJS.ProcessEnv {
 /** A command that switches to a subfolder first (`cd dir && …`, `(cd dir; …)`) or points npm at one (`--prefix dir`). */
 const RUNS_ELSEWHERE = /(?:^|[;&|(])\s*cd\s|--prefix[\s=]/;
 
-function missingInstall(cwd: string, command: string): boolean {
+function missingInstall(cwd: string, command: string, repoRoot?: string): boolean {
   if (!existsSync(join(cwd, 'package.json')) || existsSync(join(cwd, 'node_modules')) || RUNS_ELSEWHERE.test(command)) return false;
+  if (repoRoot !== undefined && hasHoistedInstall(cwd, repoRoot)) return false;
   return !readdirSync(cwd, { withFileTypes: true }).some((entry) => entry.isDirectory() && existsSync(join(cwd, entry.name, 'node_modules')));
+}
+
+/** Whether an ancestor of `cwd`, up to and including `repoRoot` but never above it, holds the `node_modules` a workspace hoists. */
+function hasHoistedInstall(cwd: string, repoRoot: string): boolean {
+  const root = resolve(repoRoot);
+  for (let at = dirname(resolve(cwd)); ; at = dirname(at)) {
+    const inside = relative(root, at);
+    if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return false;
+    if (existsSync(join(at, 'node_modules'))) return true;
+    if (at === root || at === dirname(at)) return false;
+  }
 }
 
 function classify(code: number | null, ended: 'timed_out' | 'stopped' | null, spawnError: NodeJS.ErrnoException | null, text: string): CommandClassification {
