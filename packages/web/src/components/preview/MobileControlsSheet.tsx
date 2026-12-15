@@ -5,7 +5,7 @@ import { Switch } from '../relay/Form';
 import { Icon } from '../relay/Icon';
 import { StatusIcon } from '../relay/Status';
 import { Sheet } from '../relay/Templates';
-import { isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from './preview-state';
+import { browserStateOf, isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from './preview-state';
 import { TargetPicker } from './TargetPicker';
 
 interface MobileControlsSheetProps {
@@ -88,6 +88,15 @@ function Facts({ status }: { readonly status: Status }) {
   );
 }
 
+/** Opens or closes the host's Preview Browser; nothing where the host has none. */
+function BrowserAction({ status, busy, control }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control'>) {
+  const state = browserStateOf(status);
+  if (state === null) return null;
+  if (state === 'launching') return <Button size="touch" loading>Opening…</Button>;
+  if (state === 'open') return <Button size="touch" icon="x" disabled={busy} onClick={() => control({ action: 'closeBrowser' })}>Close browser</Button>;
+  return <Button size="touch" icon="app-window" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'openBrowser' })}>Browser</Button>;
+}
+
 function Actions({ status, busy, control, onLogs }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control' | 'onLogs'>) {
   const rerunnable = busy || status.config === null;
   return (
@@ -104,6 +113,7 @@ function Actions({ status, busy, control, onLogs }: Pick<MobileControlsSheetProp
         </>
       )}
       <Button size="touch" icon="scroll-text" onClick={onLogs}>Logs</Button>
+      <BrowserAction status={status} busy={busy} control={control} />
       {status.adapter === 'web-compose' ? <Button size="touch" icon="wrench" disabled={busy} onClick={() => control({ action: 'rebuild' })}>Rebuild</Button> : null}
     </div>
   );

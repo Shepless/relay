@@ -793,3 +793,77 @@ test('?target= starts the matching worktree once, is stripped in place, and a mi
   expect(textOf('[role="status"]')).toContain('Set up');
   act(() => unset.root.unmount());
 });
+
+test('Preview Browser control: hidden when unavailable or omitted; Browser, Opening… and open states in the toolbar, fullscreen bar, ⋯ menu and phone sheet', async () => {
+  const screen = renderPreview();
+  const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
+  const names = (root: ParentNode) => Array.from(root.querySelectorAll('button'), (each) => each.getAttribute('aria-label') ?? each.textContent.trim());
+  const hasMenuItem = (item: string) => {
+    press(control('More preview actions'), 'Enter');
+    const found = all('[role="menuitem"]').some((each) => each.textContent.startsWith(item));
+    press(document.body, 'Escape');
+    return found;
+  };
+
+  for (const browser of [undefined, { state: 'unavailable', reason: 'no Chromium on this host' }]) {
+    screen.show(web('running', { browser }), 1);
+    expect([names(document.body).includes('Browser'), hasMenuItem('Close Preview Browser')]).toEqual([false, false]);
+    click(control('Fullscreen'));
+    expect(names(find('[role="dialog"]'))).not.toContain('Browser');
+    press(document.body, 'Escape');
+  }
+
+  screen.show(web('stopped', { browser: { state: 'closed', reason: null } }), 2);
+  expect(control('Browser').hasAttribute('disabled')).toBe(true);
+
+  screen.show(web('running', { browser: { state: 'closed', reason: null } }), 3);
+  click(control('Browser'));
+  expect(controls().at(-1)).toEqual({ action: 'openBrowser' });
+  await screen.answer('preview.control', { ok: true });
+  expect(hasMenuItem('Close Preview Browser')).toBe(false);
+
+  screen.show(web('running', { browser: { state: 'launching', reason: null } }), 4);
+  expect(control('Opening…').hasAttribute('disabled')).toBe(true);
+
+  screen.show(web('running', { browser: { state: 'open', reason: null } }), 5);
+  expect(control('Browser').getAttribute('aria-pressed')).toBe('true');
+  expect(control('Browser').querySelector('[data-tone="completed"]')).not.toBeNull();
+  click(control('Browser'));
+  expect(controls().at(-1)).toEqual({ action: 'openBrowser' });
+  await screen.answer('preview.control', { ok: true });
+  click(control('Fullscreen'));
+  expect(names(find('[role="dialog"]'))).toContain('Browser');
+  press(document.body, 'Escape');
+  click(menu('Close Preview Browser'));
+  expect(controls().at(-1)).toEqual({ action: 'closeBrowser' });
+  act(() => screen.root.unmount());
+});
+
+test('Preview Browser control in the phone controls sheet: touch Browser, Opening…, Close browser; absent when unavailable', async () => {
+  const screen = renderPreview(true);
+  const sheet = () => Array.from(find('[role="dialog"]').querySelectorAll('button'), (each) => each.textContent.trim());
+  const open = (browser: object | undefined, rev: number) => {
+    screen.show(web('running', { browser }), rev);
+    click(control('Preview controls'));
+  };
+
+  open({ state: 'unavailable', reason: 'headless' }, 1);
+  expect(sheet().some((label) => /browser|Opening/i.test(label))).toBe(false);
+  click(control('Close'));
+
+  open({ state: 'closed', reason: null }, 2);
+  expect(control('Browser').className).toContain('h-11');
+  click(control('Browser'));
+  expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'openBrowser' });
+  await screen.answer('preview.control', { ok: true });
+  click(control('Close'));
+
+  open({ state: 'launching', reason: null }, 3);
+  expect(control('Opening…').hasAttribute('disabled')).toBe(true);
+  click(control('Close'));
+
+  open({ state: 'open', reason: null }, 4);
+  click(control('Close browser'));
+  expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'closeBrowser' });
+  act(() => screen.root.unmount());
+});

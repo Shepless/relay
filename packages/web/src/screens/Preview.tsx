@@ -5,7 +5,7 @@ import { ConsoleView } from '../components/preview/ConsoleView';
 import { EmbedCanvas } from '../components/preview/EmbedCanvas';
 import { LogsSheet, type BrowserEntry } from '../components/preview/LogsSheet';
 import { MobileControlsSheet } from '../components/preview/MobileControlsSheet';
-import { isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from '../components/preview/preview-state';
+import { browserStateOf, isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from '../components/preview/preview-state';
 import { TargetPicker, targetKey } from '../components/preview/TargetPicker';
 import { Failed, FirstRun, Starting, Stopped } from '../components/preview/PreviewStates';
 import { useDevBridge, type BridgePick, type CapturePin } from '../components/preview/useDevBridge';
@@ -495,8 +495,24 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
       {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'} onClick={tools.onAnnotate}>Annotate</Button> : null}
       {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="scan" aria-pressed={tools.fullscreen} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Fullscreen (preview not running)'} onClick={tools.onFullscreen}>Fullscreen</Button> : null}
       <OpenLink url={openableUrl(status.url)} touch={false} />
+      <BrowserButton status={status} busy={busy} control={control} />
       <RouteText route={route} />
     </Toolbar>
+  );
+}
+
+/** Opens, or focuses, the host's Preview Browser on this preview; renders nothing where the host has none. */
+function BrowserButton({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'control'>) {
+  const state = browserStateOf(status);
+  if (state === null) return null;
+  if (state === 'launching') return <Button variant="ghost" size="sm" loading>Opening…</Button>;
+  const running = status.state === 'running';
+  const open = state === 'open';
+  const title = open ? 'Focus Preview Browser' : running ? 'Open in Preview Browser' : 'Preview Browser (preview not running)';
+  return (
+    <Button variant="ghost" size="sm" icon="app-window" aria-pressed={open || undefined} disabled={busy || !running} title={title} onClick={() => control({ action: 'openBrowser' })}>
+      Browser{open ? <StatusDot tone="completed" /> : null}
+    </Button>
   );
 }
 
@@ -513,6 +529,7 @@ function FullscreenBar({ mode, onMode, route, onExit, ...tools }: Tools & { read
       <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} onClick={tools.onAnnotate}>Annotate</Button>
       <LogsButton phone={false} errors={tools.errors} onClick={tools.onLogs} />
       <OpenLink url={openableUrl(tools.status.url)} touch={false} />
+      <BrowserButton status={tools.status} busy={tools.busy} control={tools.control} />
       <RouteText route={route} />
       <Button size="sm" icon="x" className="ml-auto" onClick={onExit}>Exit fullscreen</Button>
     </>
@@ -530,9 +547,9 @@ function RunToggle({ status, busy, stopping, control }: Tools) {
   return <Button variant="primary" icon="play" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: 'start' })}>Start</Button>;
 }
 
-type MenuItem = { readonly id: string; readonly label: string; readonly icon: 'sliders-horizontal' | 'rotate-ccw' | 'wrench' | 'pin'; readonly disabled?: boolean; readonly trailing?: ReactNode; readonly onSelect: () => void };
+type MenuItem = { readonly id: string; readonly label: string; readonly icon: 'sliders-horizontal' | 'rotate-ccw' | 'wrench' | 'pin' | 'x'; readonly disabled?: boolean; readonly trailing?: ReactNode; readonly onSelect: () => void };
 
-/** Configure, Restart, Rebuild (a Compose preview) and whether the preview is kept running while nobody looks at it. */
+/** Configure, Restart, Rebuild (a Compose preview), whether the preview is kept running while nobody looks at it, and closing an open Preview Browser. */
 function MoreActions({ status, busy, control, onConfigure }: Tools) {
   const items: MenuItem[] = [
     { id: 'configure', label: 'Configure', icon: 'sliders-horizontal', onSelect: onConfigure },
@@ -540,6 +557,7 @@ function MoreActions({ status, busy, control, onConfigure }: Tools) {
     { id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) },
     ...(status.adapter === 'web-compose' ? [{ id: 'rebuild', label: 'Rebuild', icon: 'wrench' as const, disabled: busy, onSelect: () => control({ action: 'rebuild' }) }] : []),
     { id: 'pin', label: 'Keep running', icon: 'pin', disabled: busy || status.config === null, ...(status.pinned ? { trailing: <Icon name="check" size={14} className="text-primary" /> } : {}), onSelect: () => control({ action: 'pin', pinned: !status.pinned }) },
+    ...(browserStateOf(status) === 'open' ? [{ id: 'closeBrowser', label: 'Close Preview Browser', icon: 'x' as const, disabled: busy, onSelect: () => control({ action: 'closeBrowser' }) }] : []),
   ];
   return <ActionMenu label="More preview actions" items={items} />;
 }

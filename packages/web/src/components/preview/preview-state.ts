@@ -21,5 +21,11 @@ export const isLive = (state: RunState): boolean => state === 'running' || state
 /** A project with no saved preview yet: nothing to start, so the page onboards instead. */
 export const isFirstRun = (status: Status): boolean => status.config === null && status.state === 'stopped';
 
+/** The host Preview Browser's state, or null when the preview has none to offer (not a web preview, or a host that cannot run one), so callers render nothing. */
+export const browserStateOf = (status: Status): 'closed' | 'launching' | 'open' | null => {
+  const state = status.surface === 'web' ? status.browser?.state : undefined;
+  return state === undefined || state === 'unavailable' ? null : state;
+};
+
 /** An address the owner can open: an http(s) URL, or the same-origin `/preview/<id>/` path Relay serves without a preview domain. */
 export const openableUrl = (url: string | null): string | null => (url !== null && url.startsWith('/') && !url.startsWith('//') ? url : httpUrl(url));

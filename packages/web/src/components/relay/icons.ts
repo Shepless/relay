@@ -1,7 +1,7 @@
 // The Lucide icons Relay uses, by kebab-case name. Add an icon here before using it. Brand marks (GitHub included: lucide-react 1.x
 // dropped it) are not icons: they live in brands.ts and draw through BrandIcon.
 import {
-  Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
+  AppWindow, Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
   ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, ClipboardList, Clock, Code, Compass, Container,
   Copy, Ellipsis, Eraser, ExternalLink, Eye, File, FileArchive, FileCode, FilePen, FileText, Film, Flag, FlaskConical, Gauge,
   GitBranch, GitMerge, Globe, Hand, House, Image, KeyRound, Layers, Lightbulb, ListFilter, ListX, LoaderCircle, Menu,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 
 export const ICONS = {
+  'app-window': AppWindow,
   'archive': Archive,
   'arrow-left': ArrowLeft,
   'arrow-right': ArrowRight,
