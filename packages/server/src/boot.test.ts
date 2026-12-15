@@ -44,12 +44,12 @@ test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT a
   expect(previewOf({ RELAY_PREVIEW_DOMAIN: 'v3.example', RELAY_PREVIEW_HOST: 'v2.example' })).toEqual({ value: 'v3.example', name: 'RELAY_PREVIEW_DOMAIN' });
   expect(resolveServerEnv({ RELAY_VERSION: '3.1.4' }).version).toBe('3.1.4');
   // a legacy `preview.<domain>` host drops its `preview.` label; an explicit domain is kept as is, and a single label after it is not stripped
-  expect(previewOf({ RELAY_PREVIEW_HOST: 'preview.shepless.uk' })?.value).toBe('shepless.uk');
-  expect(previewOf({ RELAY_PREVIEW_DOMAIN: 'preview.shepless.uk', RELAY_PREVIEW_HOST: 'preview.other.uk' })?.value).toBe('preview.shepless.uk');
+  expect(previewOf({ RELAY_PREVIEW_HOST: 'preview.example.test' })?.value).toBe('example.test');
+  expect(previewOf({ RELAY_PREVIEW_DOMAIN: 'preview.example.test', RELAY_PREVIEW_HOST: 'preview.other.uk' })?.value).toBe('preview.example.test');
   expect(previewOf({ RELAY_PREVIEW_HOST: 'preview.localhost' })?.value).toBe('preview.localhost');
   // hostnames are validated lowercase, so a capitalized one from the environment is lowercased
   expect(previewOf({ RELAY_PREVIEW_DOMAIN: ' Relay.Example.com ' })?.value).toBe('relay.example.com');
-  expect(previewOf({ RELAY_PREVIEW_HOST: 'Preview.Shepless.UK' })?.value).toBe('shepless.uk');
+  expect(previewOf({ RELAY_PREVIEW_HOST: 'Preview.Example.TEST' })?.value).toBe('example.test');
   // the image stamps an empty RELAY_VERSION when built without one
   expect(resolveServerEnv({ RELAY_VERSION: '' }).version).toBe(resolveServerEnv({}).version);
   expect(resolveServerEnv({}).version).not.toBe('');

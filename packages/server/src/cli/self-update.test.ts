@@ -42,6 +42,25 @@ test('the latest release is read from GitHub, compared by semver, and ignored wi
   await expect(latestRelease((async () => json({}, 403)) as typeof fetch, '3.32.0')).rejects.toThrow(/403/);
 });
 
+test('with a token, GitHub is asked with a bearer header and the asset API URLs are used; downloads send it with octet-stream', async () => {
+  const assets = [
+    { name: 'relay-v3.33.0.tar.gz', url: 'https://api/asset/1', browser_download_url: 'https://dl/tar' },
+    { name: 'SHA256SUMS.txt', url: 'https://api/asset/2', browser_download_url: 'https://dl/sums' },
+  ];
+  const seen: Headers[] = [];
+  const fetchFn = (async (_url: string | URL | Request, init?: RequestInit) => (seen.push(new Headers(init?.headers)), json({ tag_name: 'v3.33.0', assets }))) as typeof fetch;
+  const found = await latestRelease(fetchFn, '3.32.0', undefined, 'o/r', 'tok');
+  expect(found?.release).toEqual({ version: '3.33.0', tarballUrl: 'https://api/asset/1', sumsUrl: 'https://api/asset/2' });
+  expect(seen[0]?.get('authorization')).toBe('Bearer tok');
+
+  const layout = installDir(['3.32.0'], '3.32.0');
+  const files = releaseFiles('3.33.0');
+  const downloads: Headers[] = [];
+  const spy = (async (url: string | URL | Request, init?: RequestInit) => (downloads.push(new Headers(init?.headers)), files.fetchFn(url, init))) as typeof fetch;
+  await stageRelease({ fetchFn: spy, run, layout, token: 'tok' }, files.release);
+  expect(downloads.map((h) => [h.get('authorization'), h.get('accept')])).toEqual([['Bearer tok', 'application/octet-stream'], ['Bearer tok', 'application/octet-stream']]);
+});
+
 /** A real release tarball and the checksum file that lists it. */
 function releaseFiles(version: string, sumFor?: string) {
   const src = mkdtempSync(join(tmpdir(), 'relay-pack-'));

@@ -38,14 +38,17 @@ interface LatestRelease {
 
 interface GithubRelease {
   readonly tag_name?: unknown;
-  readonly assets?: readonly { readonly name?: unknown; readonly browser_download_url?: unknown }[];
+  readonly assets?: readonly { readonly name?: unknown; readonly url?: unknown; readonly browser_download_url?: unknown }[];
 }
 
+/** The optional GitHub token for private release repos; unset keeps the unauthenticated public flow. */
+const githubToken = (): string | undefined => process.env.RELAY_GITHUB_TOKEN || process.env.GITHUB_TOKEN || undefined;
+
 /** The newest GitHub Release (or `version`'s) and whether it beats `running`; null when it has no tarball and checksum file for its tag. */
-export async function latestRelease(fetchFn: typeof fetch, running: string, version?: string, repo: string = RELEASES_REPO): Promise<LatestRelease | null> {
+export async function latestRelease(fetchFn: typeof fetch, running: string, version?: string, repo: string = RELEASES_REPO, token: string | undefined = githubToken()): Promise<LatestRelease | null> {
   const which = version ? `tags/v${version.replace(/^v/, '')}` : 'latest';
   const answer = await fetchFn(`https://api.github.com/repos/${repo}/releases/${which}`, {
-    headers: { accept: 'application/vnd.github+json' },
+    headers: { accept: 'application/vnd.github+json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     signal: AbortSignal.timeout(10_000),
   });
   if (!answer.ok) throw new Error(`GitHub Releases answered ${answer.status}`);
@@ -55,7 +58,9 @@ export async function latestRelease(fetchFn: typeof fetch, running: string, vers
   const found = tag.replace(/^v/, '');
   const urlOf = (name: string): string | null => {
     const asset = body.assets?.find((candidate) => candidate.name === name);
-    return typeof asset?.browser_download_url === 'string' ? asset.browser_download_url : null;
+    // a private repo's browser_download_url needs a web session; the asset API URL accepts the token
+    const url = token ? asset?.url : asset?.browser_download_url;
+    return typeof url === 'string' ? url : null;
   };
   const tarballUrl = urlOf(`relay-v${found}.tar.gz`);
   const sumsUrl = urlOf('SHA256SUMS.txt');
@@ -78,11 +83,14 @@ interface StageDeps {
   readonly layout: Layout;
   /** Cap on the tarball; an answer that outgrows it is cut off. Defaults to {@link MAX_TARBALL_BYTES}. */
   readonly maxTarballBytes?: number;
+  /** GitHub token for private release assets. Defaults to `RELAY_GITHUB_TOKEN` / `GITHUB_TOKEN`. */
+  readonly token?: string;
 }
 
 /** Streams `url` into `file`, hashing as it goes, and aborts the moment more than `maxBytes` arrive; returns the SHA-256 hex. */
-async function download(fetchFn: typeof fetch, url: string, file: string, maxBytes: number): Promise<string> {
-  const answer = await fetchFn(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+async function download(fetchFn: typeof fetch, url: string, file: string, maxBytes: number, token?: string): Promise<string> {
+  const headers = token ? { authorization: `Bearer ${token}`, accept: 'application/octet-stream' } : undefined;
+  const answer = await fetchFn(url, { ...(headers ? { headers } : {}), signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!answer.ok) throw new Error(`Downloading ${url} answered ${answer.status}`);
   if (!answer.body) throw new Error(`Downloading ${url} answered without a body`);
   const tooBig = () => new Error(`Downloading ${url} exceeded the ${maxBytes}-byte limit`);
@@ -106,6 +114,7 @@ const exists = (path: string): Promise<boolean> => readFile(path).then(() => tru
 /** Downloads, verifies the SHA-256, extracts and renames into `versions/<ver>`; any failure leaves no staging folder behind. */
 export async function stageRelease(deps: StageDeps, release: ReleaseInfo): Promise<string> {
   const { layout } = deps;
+  const token = deps.token ?? githubToken();
   const final = join(layout.versionsDir, release.version);
   // replacing the version directory the server is executing from would pull its files out from under it
   if (basename(await readlink(layout.currentLink).catch(() => '')) === release.version) throw new Error(`Relay v${release.version} is the running version and cannot be staged again`);
@@ -115,8 +124,8 @@ export async function stageRelease(deps: StageDeps, release: ReleaseInfo): Promi
     const archive = join(staging, 'release.tar.gz');
     const sumsFile = join(staging, 'SHA256SUMS.txt');
     const [actual] = await Promise.all([
-      download(deps.fetchFn, release.tarballUrl, archive, deps.maxTarballBytes ?? MAX_TARBALL_BYTES),
-      download(deps.fetchFn, release.sumsUrl, sumsFile, MAX_SUMS_BYTES),
+      download(deps.fetchFn, release.tarballUrl, archive, deps.maxTarballBytes ?? MAX_TARBALL_BYTES, token),
+      download(deps.fetchFn, release.sumsUrl, sumsFile, MAX_SUMS_BYTES, token),
     ]);
     const expected = checksumFor(await readFile(sumsFile, 'utf8'), `relay-v${release.version}.tar.gz`);
     if (!expected) throw new Error(`SHA256SUMS.txt has no entry for relay-v${release.version}.tar.gz`);

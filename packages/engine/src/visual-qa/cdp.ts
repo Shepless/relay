@@ -330,7 +330,7 @@ export function chromiumFlags(profile: string, { allowHost }: BrowserOpenOptions
 }
 
 /** How long Chromium gets to print its DevTools address, and to exit once killed. */
-const STARTUP_MS = 15_000;
+const STARTUP_MS = 45_000;
 const EXIT_WAIT_MS = 3_000;
 /** stderr kept for the startup error message. */
 const STDERR_TAIL = 4_096;
@@ -339,7 +339,10 @@ const STDERR_TAIL = 4_096;
 function devToolsUrl(child: ChildProcess, signal: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     let tail = '';
-    const timer = setTimeout(() => finish(new Error('Chromium did not start in time')), STARTUP_MS);
+    const timer = setTimeout(() => {
+      const stderr = tail.trim().slice(-500);
+      finish(new Error(stderr ? `Chromium did not start in time: ${stderr}` : 'Chromium did not start in time'));
+    }, STARTUP_MS);
     const onAbort = () => finish(signal.reason instanceof Error ? signal.reason : new Error('Visual QA was aborted'));
     const onData = (chunk: Buffer) => {
       tail = (tail + chunk.toString('utf8')).slice(-STDERR_TAIL);
