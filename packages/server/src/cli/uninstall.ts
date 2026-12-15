@@ -1,0 +1,96 @@
+// `relay uninstall [--purge] [--yes]`: stops Relay, removes its service and app files, and keeps the data home and backups
+// unless `--purge` is confirmed. Every read and write of the machine is injected so the teardown is provable without one.
+import { join, resolve, sep } from 'node:path';
+import type { InstallMode, Layout } from './runtime';
+
+export interface UninstallDeps {
+  readonly layout: Layout;
+  readonly mode: InstallMode;
+  readonly home: string;
+  readonly platform: NodeJS.Platform;
+  readonly out: (line: string) => void;
+  serviceInstalled(): Promise<boolean>;
+  removeService(): Promise<void>;
+  readPid(): Promise<number | null>;
+  kill(pid: number): void;
+  alive(pid: number): boolean;
+  sleep(ms: number): Promise<void>;
+  /** Deletes a file or directory tree; a missing path is not an error. */
+  remove(path: string): Promise<void>;
+  /** Removes `path` only when it is an empty directory. */
+  removeIfEmpty(path: string): Promise<void>;
+  /** Whether the user can be asked; false when there is no terminal. */
+  readonly interactive: boolean;
+  confirm(question: string): Promise<boolean>;
+}
+
+export interface UninstallFlags {
+  readonly purge: boolean;
+  readonly yes: boolean;
+}
+
+const STOP_POLLS = 20;
+const STOP_POLL_MS = 250;
+
+/** Whether deleting `path` would take the filesystem root or the user's home (or a parent of it) with it. */
+function dangerousPath(path: string, home: string): boolean {
+  const target = resolve(path);
+  const root = resolve(sep);
+  const base = resolve(home);
+  return target === root || target === base || base.startsWith(target + sep);
+}
+
+async function stopDirect(deps: UninstallDeps): Promise<void> {
+  const pid = await deps.readPid();
+  if (pid === null || !deps.alive(pid)) return;
+  deps.kill(pid);
+  for (let poll = 0; poll < STOP_POLLS && deps.alive(pid); poll++) await deps.sleep(STOP_POLL_MS);
+  deps.out(deps.alive(pid) ? `Relay (pid ${pid}) did not stop; stop it yourself.` : `Stopped Relay (pid ${pid}).`);
+}
+
+async function removeAppFiles(deps: UninstallDeps): Promise<void> {
+  const { layout, home, platform } = deps;
+  const entries = [layout.versionsDir, layout.currentLink, `${layout.currentLink}.next`, join(layout.installDir, 'bin', 'relay'), layout.pidFile, layout.stateFile, layout.lockFile];
+  for (const entry of entries) await deps.remove(entry);
+  await deps.removeIfEmpty(join(layout.installDir, 'bin'));
+  await deps.removeIfEmpty(layout.installDir);
+  if (platform === 'darwin') await deps.remove(join(home, 'Library', 'Logs', 'Relay'));
+}
+
+/** Refuses a purge that is unsafe or unconfirmed; null when it may go ahead. */
+async function purgeRefusal(deps: UninstallDeps, flags: UninstallFlags): Promise<string | null> {
+  const { dataHome, backupsDir } = deps.layout;
+  const unsafe = [dataHome, backupsDir].find((path) => dangerousPath(path, deps.home));
+  if (unsafe) return `Refusing to purge ${unsafe}: it is the filesystem root or your home folder.`;
+  if (flags.yes) return null;
+  if (!deps.interactive) return 'Purging deletes your Relay data and backups; pass --yes to confirm.';
+  return (await deps.confirm(`Delete ${dataHome} and ${backupsDir}? This cannot be undone.`)) ? null : 'Purge cancelled; nothing was removed.';
+}
+
+export async function uninstallRelay(deps: UninstallDeps, flags: UninstallFlags): Promise<number> {
+  const { out, layout } = deps;
+  if (deps.mode === 'docker') return out('Relay runs in Docker: stop it with `docker compose down` (add `-v` to delete its volumes).'), 1;
+  if (flags.purge) {
+    const refusal = await purgeRefusal(deps, flags);
+    if (refusal) return out(refusal), 1;
+  }
+  if (await deps.serviceInstalled()) {
+    await deps.removeService();
+    out('Relay service removed.');
+  }
+  if (deps.mode === 'homebrew') {
+    out('Relay files are managed by Homebrew: run `brew uninstall relay` to remove them.');
+  } else {
+    await stopDirect(deps);
+    await removeAppFiles(deps);
+    out(`Relay removed from ${layout.installDir}.`);
+  }
+  if (flags.purge) {
+    await deps.remove(layout.backupsDir);
+    await deps.remove(layout.dataHome);
+    out(`Purged ${layout.dataHome} and ${layout.backupsDir}.`);
+  } else {
+    out(`Kept your data in ${layout.dataHome} and backups in ${layout.backupsDir}; rerun with --purge to delete them.`);
+  }
+  return 0;
+}

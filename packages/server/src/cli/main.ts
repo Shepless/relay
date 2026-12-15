@@ -2,7 +2,9 @@
 // is running and opens it; the rest manage the service, updates and the host's sign-in.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { createInterface } from 'node:readline/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -13,13 +15,14 @@ import { commandOf, installRelayService, launchArgsOf, startRelay } from './laun
 import { releasePidFile } from './pid-file';
 import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, pidAlive, portOf, detectInstallMode, realProbe, type InstallMode } from './runtime';
 import { applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type DirectOps } from './self-update';
+import { uninstallRelay } from './uninstall';
 import { execRun, installService, restartService, serviceContextOf, serviceStatus, startService, uninstallService } from './service';
 
 /** Replaced by esbuild's `define` in scripts/build.mjs. */
 declare const __RELAY_BUILD_VERSION__: string | undefined;
 const VERSION = typeof __RELAY_BUILD_VERSION__ === 'string' ? __RELAY_BUILD_VERSION__ : '0.0.0-dev';
 const SCRIPT = fileURLToPath(import.meta.url);
-const HELP = `relay [start] [path] [--no-open] | serve | service install [--no-open]|status|uninstall | update [--check] [--version <v>] | auth token|reset | --version`;
+const HELP = `relay [start] [path] [--no-open] | serve | service install [--no-open]|status|uninstall | uninstall [--purge] [--yes] | update [--check] [--version <v>] | auth token|reset | --version`;
 const env = process.env;
 const layout = layoutOf(env);
 const out = (line: string): void => void process.stdout.write(`${line}\n`);
@@ -97,6 +100,42 @@ async function service(action: string | undefined, rest: readonly string[]): Pro
   return 0;
 }
 
+async function uninstall(argv: readonly string[]): Promise<number> {
+  const { values } = parseArgs({ args: [...argv], options: { purge: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' } } });
+  const ctx = serviceContext();
+  const direct = directOps();
+  const supported = ctx.platform === 'linux' || ctx.platform === 'darwin';
+  return uninstallRelay(
+    {
+      layout,
+      mode: mode(),
+      home: homedir(),
+      platform: process.platform,
+      out,
+      serviceInstalled: async () => supported && (await serviceStatus(ctx)).installed,
+      removeService: () => uninstallService(ctx),
+      readPid: direct.readPid,
+      kill: direct.kill,
+      alive: direct.alive,
+      sleep,
+      remove: (path) => rm(path, { recursive: true, force: true }),
+      removeIfEmpty: (path) => rmdir(path).catch((error: NodeJS.ErrnoException) => {
+        if (!['ENOENT', 'ENOTEMPTY', 'ENOTDIR'].includes(error.code ?? '')) throw error;
+      }),
+      interactive: Boolean(process.stdin.isTTY),
+      confirm: async (question) => {
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
+        } finally {
+          rl.close();
+        }
+      },
+    },
+    { purge: values.purge === true, yes: values.yes === true },
+  );
+}
+
 async function update(argv: readonly string[]): Promise<number> {
   const { values } = parseArgs({ args: [...argv], options: { check: { type: 'boolean' }, version: { type: 'string' } } });
   const current = mode();
@@ -164,6 +203,7 @@ function dispatch(command: string | undefined, rest: readonly string[]): Promise
     case 'start': return start(rest);
     case 'serve': return serve({});
     case 'service': return service(rest[0], rest.slice(1));
+    case 'uninstall': return uninstall(rest);
     case 'update': return update(rest);
     case 'auth': return auth(rest[0]);
     case '--version':
