@@ -23,6 +23,11 @@ import {
   toSlice,
 } from './common';
 
+/** A check as set: the folder it runs in (the repository root when left out) and its command. */
+const projectCheckInput = object({ cwd: optional(nullable(string())), command: name });
+/** A check as kept: its folder relative to the repository (`.` for the root) and its command. */
+const projectCheck = object({ cwd: name, command: name });
+
 /** What a step was handed from the one before it, by the role it plays. */
 const DISPATCH_HANDOFF_KINDS = ['plan', 'build_to_review', 'review_to_repair', 'gate_note', 'step_output'] as const;
 const dispatchHandoffKind = oneOf(DISPATCH_HANDOFF_KINDS);
@@ -211,13 +216,25 @@ export const PIPELINE_PROCEDURES = {
     object({ dispatchId }),
     object({ dispatchId, kind: nullable(dispatchHandoffKind), tokens: count, text: string(), fromStep: nullable(name) }),
   ),
-  /** The project check: read it, set it, or `run` it on the repository as it is, keeping the outcome as `HEAD`'s baseline. */
+  /**
+   * The project's checks: read them, replace them (`checks`, the ordered list, or the legacy `command`, one check at the root; never
+   * both; empty clears), or `run` them all on the repository as it is, keeping the outcome as `HEAD`'s baseline.
+   */
   'pipeline.tests': procedure(
-    discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), command: name }), object({ op: literal('run') })),
+    discriminated(
+      'op',
+      object({ op: literal('get') }),
+      object({ op: literal('set'), checks: optional(array(projectCheckInput)), command: optional(nullable(string())) }),
+      object({ op: literal('run') }),
+    ),
     object({
+      checks: array(projectCheck),
+      /** The legacy single-command view: the command when the checks are one at the repository root, else null. */
       command: nullable(name),
       standing,
-      /** The check the repository itself suggests (read-only, never run or saved), when one is found. */
+      /** What the repository itself suggests (read-only, never run or saved): its root check, else its immediate subfolders' checks. */
+      detectedChecks: array(projectCheck),
+      /** The detected check when it is the one root check. */
       detectedCommand: optional(name),
     }),
   ),

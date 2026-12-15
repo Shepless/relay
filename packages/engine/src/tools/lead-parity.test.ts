@@ -76,6 +76,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'pipeline.resolve#of=gate.approve': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.note': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.revise': 'The owner\'s gate approval, above.',
+  'pipeline.tests#op=run': 'tests_run runs the project checks on the repository or a slice copy directly.',
   'chat.send#kind=answer': 'Answers to a question card are the owner\'s: an agent never answers for them.',
   'chat.send#kind=answer.sessionId': 'The owner\'s answers, above.',
   'chat.send#kind=answer.answers': 'The owner\'s answers, above.',
@@ -396,6 +397,17 @@ const PLAN: readonly Plan[] = [
     },
   },
   { tool: 'recipe', calls: () => [{ action: 'run', start: 'npm start' }] },
+  {
+    tool: 'project',
+    // read the checks, replace them with one in a folder, then the legacy single-command setting puts back one at the root
+    calls: ({ repo }) => (mkdirSync(join(repo, 'game')), [{ action: 'checks' }, { action: 'checks', checks: [{ cwd: 'game', command: 'true' }] }, { action: 'set_setting', setting: 'check_command', value: 'true' }]),
+    proves: async ([read, replaced, legacy], p) => {
+      expect(read).toMatchObject({ checks: [{ cwd: '.', command: 'true' }], command: 'true' });
+      expect(replaced).toMatchObject({ checks: [{ cwd: 'game', command: 'true' }], command: null });
+      expect(legacy).toEqual({ set: 'check_command', value: expect.objectContaining({ checks: [{ cwd: '.', command: 'true' }] }) });
+      await expect(p.call('project', { action: 'checks', checks: [{ cwd: 'nowhere', command: 'true' }] })).rejects.toThrow('Check folder "nowhere" does not exist');
+    },
+  },
   {
     tool: 'project',
     calls: () => Object.entries({

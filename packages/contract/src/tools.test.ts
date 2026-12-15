@@ -208,6 +208,16 @@ test('a refused call names the tool, lists every issue with a "did you mean" for
   }
 });
 
+test('project checks reads, or replaces every check with at most 32 non-empty commands, and is Lead\'s alone', () => {
+  expect(issues('project', { action: 'checks' })).toBeNull();
+  expect(issues('project', { action: 'checks', checks: [{ cwd: 'game', command: 'npm run lint' }, { command: 'npm test' }] })).toBeNull();
+  expect(issues('project', { action: 'checks', checks: [] })).toBeNull();
+  expect(issues('project', { action: 'checks', checks: [{ cwd: 'game' }] })).toEqual(['checks[0].command: missing']);
+  expect(issues('project', { action: 'checks', checks: [{ command: '' }] })).toEqual(['checks[0].command: expected at least 1 characters, got 0']);
+  expect(issues('project', { action: 'checks', checks: Array.from({ length: 33 }, (_, i) => ({ command: `c${i}` })) })).toEqual(['checks: expected at most 32 items, got 33']);
+  expect(TOOL_REGISTRY['project']?.rpc).toContain('pipeline.tests');
+});
+
 test('exactly-one-of rules, least lengths and least values are held, and the rule is listed with the fields taken', () => {
   expect(issues('workflow', {})).toEqual(['action: missing', 'arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId | action "settle_gate" with runId, approve | action "abtest_candidates" with slug, stepName | action "abtest_start" with slug, stepName, challenger | action "abtest_status" with runId | action "abtest_apply" with runId, target | action "list_triggers" | action "save_trigger" with slug, objective | action "remove_trigger" with triggerId | action "toggle_trigger" with triggerId, enabled | action "test_trigger" with triggerId | action "trigger_runs" with triggerId | action "mark_trigger_read" with triggerId, got none']);
   expect(validateToolArgs('workflow', {})).toContain('\nGive exactly one of: action "save" with workflow | action "reset" with slug | action "remove" with slug');

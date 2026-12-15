@@ -6,6 +6,7 @@
  */
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
+import { MAX_PROJECT_CHECKS } from './checks';
 import { MCP_ROLE_SCOPES } from './mcp';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
@@ -419,8 +420,14 @@ const ACTION_SETS = {
       }) },
       previewDomain: strOrNull('The domain previews are served under, or null to clear it.'),
       testCloudflareDomain: str('A Cloudflare team domain whose Access certs are checked instead of reading the access settings.'),
+      checks: list(
+        obj({ command: text('The shell command to run.') }, { cwd: str('The folder it runs in, relative to the repository ("." or left out for the repository root).') }),
+        `The project's whole ordered list of checks ("checks": it replaces every saved check, [] clears them, at most ${MAX_PROJECT_CHECKS}); left out, "checks" only reads them.`,
+        MAX_PROJECT_CHECKS,
+      ),
     },
     actions: {
+      checks: { does: 'Read the project\'s checks with the baseline standing and the checks the repository suggests, or replace all its checks when `checks` is given.', takes: ['checks'] },
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
       setup: { does: 'The project\'s set-up items: list them (the check item carries the command the repository suggests as detected; the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },

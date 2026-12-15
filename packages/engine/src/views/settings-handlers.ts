@@ -1,7 +1,7 @@
 // The project's settings procedures (house rules, the project check, the deployment binding, the delivery and release settings, pull
 // requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
 // every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
-import type { DeploymentTarget, RpcHandlerMap, RpcInput, RpcOutput } from '@relay-v3/contract';
+import { normalizeProjectChecks, type DeploymentTarget, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -12,8 +12,8 @@ import type { Worktrees } from '../git/worktrees';
 import { retentionDaysOf } from '../files/store';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import type { Leased } from '../pipeline/containment';
-import { detectCheckCommand } from '../pipeline/detect-check';
-import { checkCommand, checkRepository, type CheckBlobs } from '../pipeline/project-check';
+import { detectProjectChecks } from '../pipeline/detect-check';
+import { checkCommand, checkRepository, resolveCheckCwd, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
 
@@ -62,11 +62,6 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void): SettingsProcedures {
   const writeRules = (value: string | null): void => {
     conn.prepare('UPDATE project_settings SET house_rules = ? WHERE id = 1').run(value);
-  };
-  /** The one root check as the legacy single-command setting; null when none is set or the checks are not just one at the root. */
-  const rootCommand = (): string | null => {
-    const [only, ...rest] = readProjectChecks(conn);
-    return only !== undefined && rest.length === 0 && only.cwd === '.' ? only.command : null;
   };
   const pullRequests = async (): Promise<PullRequests> => {
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
@@ -126,8 +121,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     },
     'pipeline.tests': async (input) => {
       if (input.op === 'set') {
-        const command = input.command.trim();
-        conn.transaction(() => writeProjectChecks(conn, command === '' ? [] : [{ cwd: '.', command }]));
+        const checks = checksToSet(input, repoDir);
+        conn.transaction(() => writeProjectChecks(conn, checks));
       }
       if (input.op === 'run') {
         if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
@@ -135,8 +130,9 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         if (checkCommand(conn) === null) throw new Error('The project has no check command: set one in Project settings');
         await checkRepository(conn, repoDir, check);
       }
-      const detectedCommand = repoDir === undefined ? undefined : detectCheckCommand(repoDir);
-      return { command: rootCommand(), standing: readBaseline(conn).standing, ...(detectedCommand === undefined ? {} : { detectedCommand }) };
+      const checks = readProjectChecks(conn);
+      const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);
+      return { checks, command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks) };
     },
     'integrations.bindings': async (input) => {
       const store = new ProjectIntegrationsStore(conn);
@@ -214,6 +210,41 @@ function repositoryRules(repoDir: string | undefined): string {
   if (repoDir === undefined) return '';
   const file = join(repoDir, RULES_FILE);
   return existsSync(file) ? readFileSync(file, 'utf8') : '';
+}
+
+/** The legacy single-command view of `checks`: the command when they are one at the repository root, else null. */
+function rootCommandOf(checks: readonly ProjectCheck[]): string | null {
+  const [only] = checks;
+  return checks.length === 1 && only?.cwd === '.' ? only.command : null;
+}
+
+/** `detectedCommand` as a reply carries it: the detected check when it is the one root check, else nothing. */
+function detectedCommandOf(detected: readonly ProjectCheck[]): { detectedCommand?: string } {
+  const command = rootCommandOf(detected);
+  return command === null ? {} : { detectedCommand: command };
+}
+
+/** `command` as the checks it stands for: one at the repository root, none when null or blank. */
+const legacyChecks = (command: string | null | undefined): { command: string }[] => ((command ?? '').trim() === '' ? [] : [{ command: command ?? '' }]);
+
+/** Refuses a check folder that is not a real folder inside the repository (a symlink out of it included). */
+function checkFoldersExist(checks: readonly ProjectCheck[], repoDir: string | undefined): void {
+  for (const { cwd } of checks) {
+    if (cwd === '.') continue;
+    if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check folders cannot be checked');
+    const folder = resolveCheckCwd(repoDir, cwd);
+    if (!folder.ok) throw new Error(folder.reason);
+  }
+}
+
+/** The checks a `pipeline.tests` `set` saves: `checks` (the ordered list) or the legacy `command`, never both, each folder a real one. */
+function checksToSet({ checks, command }: Extract<RpcInput<'pipeline.tests'>, { op: 'set' }>, repoDir: string | undefined): ProjectCheck[] {
+  if (checks !== undefined && command !== undefined) throw new Error('Provide either checks or command, not both');
+  if (checks === undefined && command === undefined) throw new Error('Provide checks or command');
+  const normalized = normalizeProjectChecks(checks ?? legacyChecks(command));
+  if (!normalized.ok) throw new Error(normalized.reason);
+  checkFoldersExist(normalized.checks, repoDir);
+  return normalized.checks;
 }
 
 /** What went wrong in `check`, as the owner reads it, or null when it passes. */

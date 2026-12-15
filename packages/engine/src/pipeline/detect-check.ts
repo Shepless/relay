@@ -1,13 +1,12 @@
-// The check command a repository suggests, found read-only (nothing is run, written or saved) and offered as advice
-// only while the owner decides. Precedence, first match wins: a package.json script -> Rust -> Go -> Python -> Makefile.
-import { existsSync, readFileSync } from 'node:fs';
+// The checks a repository suggests, found read-only (nothing is run, written or saved) and offered as advice only while the
+// owner decides. What one folder's manifests name is `detectDirectory`'s rule, shared with the server's folder inspection;
+// this reads the folders synchronously. The root decides alone; only a root without a check is searched, one folder deep.
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { detectPackageManager, readJson } from '../release/detect';
-
-/** The package.json scripts that check a project, most thorough first. */
-const NODE_SCRIPTS = ['check', 'ci', 'verify', 'test', 'typecheck', 'lint', 'build'] as const;
-/** What `npm init` writes as the `test` script: it fails by design, so it is no check. */
-const NPM_TEST_STUB = /no test specified/i;
+import {
+  DETECTION_MARKER_FILES, DETECTION_TEXT_FILES, detectDirectory, IGNORED_SUBFOLDERS, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, normalizeCheckCwd,
+  type DirectoryFiles, type ProjectCheck,
+} from '@relay-v3/contract';
 
 const readText = (file: string): string | undefined => {
   try {
@@ -17,39 +16,50 @@ const readText = (file: string): string | undefined => {
   }
 };
 
-function nodeCheck(repoDir: string): string | undefined {
-  const manifest = readJson(join(repoDir, 'package.json'));
-  if (!manifest || typeof manifest !== 'object') return undefined;
-  const record = manifest as Record<string, unknown>;
-  const scripts = record['scripts'];
-  if (!scripts || typeof scripts !== 'object') return undefined;
-  const found = NODE_SCRIPTS.find((name) => {
-    const body = (scripts as Record<string, unknown>)[name];
-    return typeof body === 'string' && body.trim() !== '' && !NPM_TEST_STUB.test(body);
-  });
-  return found === undefined ? undefined : `${detectPackageManager(repoDir, record)} run ${found}`;
+/** What `dir` holds of the files `detectDirectory` reads: one listing, then only the manifests' own text. */
+function readDirectory(dir: string): DirectoryFiles {
+  let present: Set<string>;
+  try {
+    present = new Set(readdirSync(dir));
+  } catch {
+    return {};
+  }
+  const files: Record<string, string> = {};
+  for (const marker of DETECTION_MARKER_FILES) if (present.has(marker)) files[marker] = '';
+  for (const file of DETECTION_TEXT_FILES) {
+    // A manifest that cannot be read counts as absent.
+    const text = present.has(file) ? readText(join(dir, file)) : undefined;
+    if (text !== undefined) files[file] = text;
+  }
+  return files;
 }
 
-function pythonCheck(repoDir: string): string | undefined {
-  const pyproject = readText(join(repoDir, 'pyproject.toml'));
-  const configured = pyproject !== undefined || ['pytest.ini', 'tox.ini', 'setup.cfg'].some((file) => existsSync(join(repoDir, file)));
-  if (!configured) return undefined;
-  if (existsSync(join(repoDir, 'uv.lock'))) return 'uv run pytest';
-  if (existsSync(join(repoDir, 'poetry.lock')) || /^\[tool\.poetry\]/m.test(pyproject ?? '')) return 'poetry run pytest';
-  return 'pytest';
+/** Checks of the real, visible, non-ignored folders directly under `root`, sorted by name, up to the caps. */
+function subfolderChecks(root: string): ProjectCheck[] {
+  let entries;
+  try {
+    // `isDirectory()` is false for a symlink, so a link out of the repository is never followed.
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const names = entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !IGNORED_SUBFOLDERS.has(entry.name))
+    .map((entry) => entry.name)
+    .sort() // default order is by UTF-16 code unit, the same on every host
+    .slice(0, MAX_DETECT_SUBFOLDERS);
+  const checks: ProjectCheck[] = [];
+  for (const folder of names) {
+    const { check } = detectDirectory(readDirectory(join(root, folder)));
+    const cwd = normalizeCheckCwd(folder);
+    if (check !== null && cwd.ok) checks.push({ cwd: cwd.cwd, command: check });
+    if (checks.length >= MAX_PROJECT_CHECKS) break;
+  }
+  return checks;
 }
 
-function makeCheck(repoDir: string): string | undefined {
-  const makefile = readText(join(repoDir, 'Makefile'));
-  const target = ['check', 'test'].find((name) => new RegExp(`^${name}\\s*:`, 'm').test(makefile ?? ''));
-  return target === undefined ? undefined : `make ${target}`;
-}
-
-/** The command that checks the repository, or undefined when it shows none. */
-export function detectCheckCommand(repoDir: string): string | undefined {
-  return nodeCheck(repoDir)
-    ?? (existsSync(join(repoDir, 'Cargo.toml')) ? 'cargo test' : undefined)
-    ?? (existsSync(join(repoDir, 'go.mod')) ? 'go test ./...' : undefined)
-    ?? pythonCheck(repoDir)
-    ?? makeCheck(repoDir);
+/** The checks the repository shows: its root check alone, else those of its immediate subfolders; none when it shows none. */
+export function detectProjectChecks(repoDir: string): ProjectCheck[] {
+  const { check } = detectDirectory(readDirectory(repoDir));
+  return check === null ? subfolderChecks(repoDir) : [{ cwd: '.', command: check }];
 }

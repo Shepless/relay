@@ -126,7 +126,7 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   await call(tools, 'project', { action: 'setup', setup: 'note', setupItemId: 'docs', value: 'After M2' });
   const setup = await call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'check', value: 'true' }) as { items: unknown[] };
   expect(setup.items).toEqual([
-    { id: 'check', title: 'The project check', done: true, state: null, note: null, detected: null },
+    { id: 'check', title: 'The project check', done: true, state: null, note: null, checks: [{ cwd: '.', command: 'true' }], detected: null, detectedChecks: [] },
     { id: 'release', title: 'How the project is released', done: true, state: null, note: null, source: 'saved', problem: null,
       delivery: { deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'manual', byItself: false, pullRequests: false } },
     { id: 'rules', title: 'House rules', done: true, state: null, note: null },
@@ -394,6 +394,32 @@ test('tests_run runs each check, on the repository and on a slice copy, under a 
   expect(requests).toEqual(['test', 'test']);
   expect(released).toEqual(['lease-1', 'lease-2']);
   expect(conn.prepare('SELECT cpu_budget AS cpuBudget FROM check_runs ORDER BY id').all()).toEqual([{ cpuBudget: 2 }, { cpuBudget: 2 }]);
+});
+
+test('tests_run runs every check in each place, reports each one\'s folder, command and outcome, and keeps a check run per check', async () => {
+  const { root, conn, blobs, repo, recordsDir } = project();
+  const copy = join(root, 'copy');
+  mkdirSync(join(copy, 'ticket fetcher'), { recursive: true });
+  mkdirSync(join(repo, 'ticket fetcher'));
+  conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-1', '${S3}', 'Three', '{}', 'running', 1, 1);
+    INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-1', 'run-1', 'build', '${copy}', 'b', 'c', 'ready', 1);
+    DELETE FROM project_checks;
+    INSERT INTO project_checks (position, cwd, command) VALUES (0, '.', 'true'), (1, 'ticket fetcher', 'test "$(basename "$PWD")" = "ticket fetcher"');`);
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
+
+  const report = await call(tools, 'tests_run') as { command: string; passed: boolean; results: { cwd: string; command: string; passed: boolean; classification: string }[] };
+  expect(report).toMatchObject({ command: 'true; ticket fetcher: test "$(basename "$PWD")" = "ticket fetcher"', passed: true, checks: [{ cwd: '.' }, { cwd: 'ticket fetcher' }] });
+  expect(report.results.map(({ cwd, command, passed, classification }) => ({ cwd, command, passed, classification }))).toEqual([
+    { cwd: '.', command: 'true', passed: true, classification: 'passed' },
+    { cwd: 'ticket fetcher', command: 'test "$(basename "$PWD")" = "ticket fetcher"', passed: true, classification: 'passed' },
+  ]);
+  expect(await call(tools, 'tests_run', { sliceId: S3 })).toMatchObject({ passed: true, results: [{ where: 'copy', cwd: '.' }, { where: 'copy', cwd: 'ticket fetcher' }] });
+  expect(conn.prepare('SELECT slice_id AS sliceId, cwd FROM check_runs ORDER BY id').all()).toEqual([
+    { sliceId: null, cwd: '.' }, { sliceId: null, cwd: 'ticket fetcher' }, { sliceId: S3, cwd: '.' }, { sliceId: S3, cwd: 'ticket fetcher' },
+  ]);
+
+  conn.db.exec("UPDATE project_checks SET command = 'false' WHERE position = 0");
+  expect(await call(tools, 'tests_run')).toMatchObject({ passed: false, results: [{ cwd: '.', passed: false, classification: 'tests_failed' }, { cwd: 'ticket fetcher', passed: true }] });
 });
 
 test('tests_run with wait false answers a job id at once, read back by jobId until its report, whose outputs share one bound, is kept', async () => {

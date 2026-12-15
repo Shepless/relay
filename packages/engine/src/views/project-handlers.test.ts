@@ -248,9 +248,11 @@ test('settings procedures keep house rules, the check and release settings on pr
   expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: '' })).toEqual({ content: '' });
 
   engine.conn.db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c1', 'failed', 7)");
-  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ command: 'npm test', standing: 'failing' });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', detectedChecks: [] });
   writeFileSync(join(engine.dir, 'Makefile'), 'check:\n\ttrue\n');
-  expect(await rpc(engine, 'pipeline.tests', { op: 'get' })).toEqual({ command: 'npm test', standing: 'failing', detectedCommand: 'make check' });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'get' })).toEqual({
+    checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', detectedChecks: [{ cwd: '.', command: 'make check' }], detectedCommand: 'make check',
+  });
   expect(await rpc(engine, 'pipeline.baseline', {})).toEqual({ standing: 'failing', checkedAt: 7 });
 
   expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({ deployment: { target: { integrationKey: 'relay', mode: 'none' }, source: 'detected', problem: null } });
@@ -401,6 +403,39 @@ test('release.pullRequests settles open pull requests GitHub merged or closed, r
   expect(await handlers['release.pullRequests']({})).toEqual({ canOpen: true, reason: 'offline', open: [] });
 });
 
+test('pipeline.tests set keeps an ordered list of folder checks, answers the legacy command only for one root check, and refuses a clash, a missing folder and a symlink out of the repository', async () => {
+  const { repo, cleanup } = tempRepo();
+  made.push({ remove: cleanup });
+  const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
+  made.push({ remove: () => rmSync(outside, { recursive: true, force: true }) });
+  mkdirSync(join(repo, 'game'));
+  mkdirSync(join(repo, 'ticket fetcher'));
+  symlinkSync(outside, join(repo, 'escape'));
+  writeFileSync(join(repo, 'plain'), '');
+  writeFileSync(join(repo, 'ticket fetcher', 'package.json'), JSON.stringify({ scripts: { test: 'vitest run' } }));
+  const engine = testEngine({}, undefined, undefined, undefined, repo);
+  made.push(engine);
+
+  const checks = [{ cwd: './game/', command: ' npm run lint ' }, { cwd: 'ticket fetcher', command: 'npm test' }];
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', checks })).toEqual({
+    checks: [{ cwd: 'game', command: 'npm run lint' }, { cwd: 'ticket fetcher', command: 'npm test' }], command: null, standing: 'unknown',
+    detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }],
+  });
+  await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks, command: 'true' })).rejects.toThrow('Provide either checks or command, not both');
+  await expect(rpc(engine, 'pipeline.tests', { op: 'set' })).rejects.toThrow('Provide checks or command');
+  await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks: [{ cwd: 'nowhere', command: 'true' }] })).rejects.toThrow('Check folder "nowhere" does not exist');
+  await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks: [{ cwd: 'plain', command: 'true' }] })).rejects.toThrow('Check folder "plain" is not a folder');
+  await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks: [{ cwd: 'escape', command: 'true' }] })).rejects.toThrow('Check folder "escape" resolves outside the repository');
+  await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks: [{ cwd: '../x', command: 'true' }] })).rejects.toThrow('cannot leave the repository');
+  await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks: [{ command: 'true' }, { cwd: '.', command: 'true' }] })).rejects.toThrow('is listed twice');
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM project_checks').get()).toEqual({ n: 2 }); // every refusal left the saved checks alone
+
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toMatchObject({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test' });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: null })).toMatchObject({ checks: [], command: null });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'true' })).toMatchObject({ command: 'true' });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', checks: [] })).toMatchObject({ checks: [], command: null });
+});
+
 test('pipeline.tests run checks the repository, keeps each run\'s exit, classification and output, keeps HEAD\'s baseline and pushes it to the baseline view; unconfigured, it refuses', async () => {
   const { repo, cleanup } = tempRepo();
   made.push({ remove: cleanup });
@@ -410,11 +445,11 @@ test('pipeline.tests run checks the repository, keeps each run\'s exit, classifi
   await expect(rpc(engine, 'pipeline.tests', { op: 'run' })).rejects.toThrow('The project has no check command: set one in Project settings');
 
   await rpc(engine, 'pipeline.tests', { op: 'set', command: 'cat fixed' });
-  expect(await rpc(engine, 'pipeline.tests', { op: 'run' })).toEqual({ command: 'cat fixed', standing: 'failing' });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'run' })).toMatchObject({ command: 'cat fixed', standing: 'failing' });
   writeFileSync(join(repo, 'fixed'), '');
   // Two runs asked for at once share one run of the check.
   const both = await Promise.all([rpc(engine, 'pipeline.tests', { op: 'run' }), rpc(engine, 'pipeline.tests', { op: 'run' })]);
-  expect(both).toEqual([{ command: 'cat fixed', standing: 'passing' }, { command: 'cat fixed', standing: 'passing' }]);
+  expect(both).toEqual([expect.objectContaining({ command: 'cat fixed', standing: 'passing' }), expect.objectContaining({ command: 'cat fixed', standing: 'passing' })]);
   await settle();
 
   const runs = engine.conn.prepare(`SELECT slice_id AS sliceId, outcome, exit_code AS exitCode, classification, output_hash AS hash, created_at AS at

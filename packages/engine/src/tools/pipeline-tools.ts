@@ -2,11 +2,11 @@
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
 // slice's copy or the repository, house rules, set-up items, and chats and their needs (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
-import { isId, type EngineToServer, type Id, type MilestoneId, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
+import { readProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
-import { checkCommand, checkRepository, recordCheck, runCheck, type CheckBlobs } from '../pipeline/project-check';
+import { checkRepository, insertCheckRun, runChecks, type CheckBlobs, type RanCheck } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { leasedBy, type LeaseClient } from '../views/session';
@@ -51,11 +51,11 @@ export function text(args: Args, key: string): string {
   return value;
 }
 
-/** The project's check command, for a tool; refuses, saying how to set one, when none is set. */
-function toolCheckCommand(conn: SqlConnection): string {
-  const command = checkCommand(conn);
-  if (command === null) throw new Error('The project has no check command: set it with project setup (fix check)');
-  return command;
+/** The project's checks, for a tool; refuses, saying how to set them, when none is set. */
+function toolChecks(conn: SqlConnection): ProjectCheck[] {
+  const checks = readProjectChecks(conn);
+  if (checks.length === 0) throw new Error('The project has no check command: set it with project checks or setup (fix check)');
+  return checks;
 }
 
 export const optionalText = (args: Args, key: string): string | undefined => (args[key] === undefined ? undefined : text(args, key));
@@ -106,17 +106,17 @@ const COPY_OF = `SELECT s.id AS sliceId, (SELECT w.path FROM runs AS r JOIN work
 const SLICE_COPY = `${COPY_OF} WHERE s.id = ?`;
 const MILESTONE_COPIES = `${COPY_OF} WHERE s.milestone_id = ? ORDER BY s.position`;
 
-interface CheckPlace { readonly sliceId: string | null; readonly cwd: string }
+interface CheckPlace { readonly sliceId: string | null; readonly dir: string }
 
 /** Where `tests_run` runs: each slice's live copy, else (merged, or never built) the repository it lands in. */
 function checkPlaces(conn: SqlConnection, repoDir: string, args: Args): CheckPlace[] {
-  if (args.sliceId === undefined && args.milestoneId === undefined) return [{ sliceId: null, cwd: repoDir }];
+  if (args.sliceId === undefined && args.milestoneId === undefined) return [{ sliceId: null, dir: repoDir }];
   const target = sliceOrMilestone(args);
   const rows = ('sliceId' in target ? conn.prepare(SLICE_COPY).all(target.sliceId) : conn.prepare(MILESTONE_COPIES).all(target.milestoneId)) as
     { sliceId: string; path: string | null }[];
   if (rows.length === 0) throw new Error('sliceId' in target ? `No slice ${target.sliceId}` : `No slices in milestone ${target.milestoneId}`);
-  const copies = rows.filter((row) => row.path !== null).map((row) => ({ sliceId: row.sliceId, cwd: row.path as string }));
-  return copies.length > 0 ? copies : [{ sliceId: 'sliceId' in target ? target.sliceId : null, cwd: repoDir }];
+  const copies = rows.filter((row) => row.path !== null).map((row) => ({ sliceId: row.sliceId, dir: row.path as string }));
+  return copies.length > 0 ? copies : [{ sliceId: 'sliceId' in target ? target.sliceId : null, dir: repoDir }];
 }
 
 const SLICE_PLACE = 'SELECT milestone_id AS milestoneId, position, revision FROM slices WHERE id = ?';
@@ -149,35 +149,42 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
   };
 
-  /** Runs the check in a slice's copy, kept as a check run of that slice. */
-  const checkCopy = async (command: string, sliceId: string | null, cwd: string, lease: Leased, signal?: AbortSignal) => {
+  /** Runs every check in a slice's copy, each kept as a check run of that slice. */
+  const checkCopy = async (checks: readonly ProjectCheck[], sliceId: string | null, dir: string, lease: Leased, signal?: AbortSignal) => {
     checkAborted(signal);
-    const result = await runCheck(command, cwd, signal, lease);
+    const ran = await runChecks({ checks, rootDir: dir, lease, signal });
     checkAborted(signal);
-    return { ...result, checkRunId: recordCheck(conn, blobs, { sliceId, command, result, at: now() }) };
+    const at = now();
+    return conn.transaction(() => ran.map((each) => ({
+      ...each, checkRunId: insertCheckRun(conn, blobs, { sliceId, command: each.check.command, cwd: each.check.cwd, result: each.result, at }),
+    })));
   };
-  /** Runs the check in each place in turn, each kept in `check_runs`; the outputs together stay within `TESTS_OUTPUT_CHARS`. */
-  const runChecks = async (command: string, where: readonly CheckPlace[], signal?: AbortSignal): Promise<TestsReport> => {
-    const ran = [];
+  /** Runs every check in each place in turn, each kept in `check_runs`; the outputs together stay within `TESTS_OUTPUT_CHARS`. */
+  const runPlaces = async (checks: readonly ProjectCheck[], where: readonly CheckPlace[], signal?: AbortSignal): Promise<TestsReport> => {
+    const ran: { sliceId: string | null; where: string; run: RanCheck & { checkRunId: number } }[] = [];
     const lease = leasedBy(places.leases, 'test');
-    for (const { sliceId, cwd } of where) {
+    for (const { sliceId, dir } of where) {
       checkAborted(signal);
-      const { checkRunId, ...result } = cwd === repoDir
-        ? await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, ...(signal ? { signal } : {}) })
-        : await checkCopy(command, sliceId, cwd, lease, signal);
-      ran.push({ sliceId, where: cwd === repoDir ? 'project' : 'copy', checkRunId, passed: result.passed, durationMs: result.durationMs, output: result.output });
+      const runs = dir === repoDir
+        ? (await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, ...(signal ? { signal } : {}) })).runs
+        : await checkCopy(checks, sliceId, dir, lease, signal);
+      for (const run of runs) ran.push({ sliceId, where: dir === repoDir ? 'project' : 'copy', run });
     }
     const room = Math.floor(TESTS_OUTPUT_CHARS / Math.max(1, ran.length));
-    return { command, results: ran.map((result) => ({ ...result, output: clipOutput(result.output, room, result.checkRunId) })) };
+    const results = ran.map(({ sliceId, where: place, run: { check, result, checkRunId } }) => ({
+      sliceId, where: place, cwd: check.cwd, command: check.command, checkRunId, passed: result.passed, classification: result.classification,
+      durationMs: result.durationMs, output: clipOutput(result.output, room, checkRunId),
+    }));
+    return { command: checks.map(formatCheckLabel).join('; '), checks, passed: results.every((result) => result.passed), results };
   };
 
-  /** Runs the check and answers with its report; with `wait: false` answers at once with a job id, read back by `jobId`. */
+  /** Runs the checks and answers with the report; with `wait: false` answers at once with a job id, read back by `jobId`. */
   const testsRun: ToolHandler = (args) => {
     const jobId = optionalText(args, 'jobId');
     if (jobId !== undefined) return jobs.read(jobId);
-    const command = toolCheckCommand(conn);
+    const checks = toolChecks(conn);
     const where = checkPlaces(conn, repoDir, args);
-    return args.wait === false ? jobs.start((signal) => runChecks(command, where, signal)) : runChecks(command, where, jobs.signal);
+    return args.wait === false ? jobs.start((signal) => runPlaces(checks, where, signal)) : runPlaces(checks, where, jobs.signal);
   };
 
   /** Slice `sliceId`'s place, when it may move into milestone `to`: it is planned, and neither milestone is shipped. */
@@ -230,14 +237,14 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     const { deployment } = await settings['integrations.bindings']({ op: 'get' });
     const delivery = await settings['release.settings']({ op: 'get' });
     const done: Record<SetupId, boolean> = {
-      check: tests.command !== null,
+      check: tests.checks.length > 0,
       release: !('mode' in deployment.target && deployment.target.mode === 'none'),
       rules: (await settings['roadmap.rules']({ op: 'get' })).content.trim() !== '',
       docs: (await loadLivingDocs(places.recordsDir)).length > 0,
     };
     /** What the repository suggests for the check, and where the deployment target came from and what is wrong with it: advice, never acted on. */
     const advice: Partial<Record<SetupId, object>> = {
-      check: { detected: tests.detectedCommand ?? null },
+      check: { checks: tests.checks, detected: tests.detectedCommand ?? null, detectedChecks: tests.detectedChecks },
       release: { source: deployment.source, problem: deployment.problem, delivery: delivery.settings, ...(delivery.status ? { deliveryStatus: delivery.status } : {}) },
     };
     return (Object.keys(SETUP_ITEMS) as SetupId[]).map((id) => ({ id, title: SETUP_ITEMS[id], done: done[id], state: said.get(id)?.state ?? null, note: said.get(id)?.note ?? null, ...advice[id] }));

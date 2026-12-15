@@ -887,3 +887,17 @@ test('M106: a folder inspection carries its detected checks next to the backward
   expect(output.safeParse({ path: '/r', entries: [], inspection: legacy })).toMatchObject({ ok: false, issues: [{ path: '$.inspection.detectedChecks' }] });
   expect(output.safeParse({ path: '/r', entries: [], inspection: { ...inspection, detectedChecks: [{ cwd: '.', command: '' }] } }).ok).toBe(false);
 });
+
+test('M106: pipeline.tests sets an ordered list of checks or the legacy command, and answers both views with the detected checks', () => {
+  const { input, output } = RPC_CATALOG['pipeline.tests'];
+  expect(input.safeParse({ op: 'set', checks: [{ cwd: 'game', command: 'npm run lint' }, { command: 'npm test' }, { cwd: null, command: 'make' }] }).ok).toBe(true);
+  expect(input.safeParse({ op: 'set', checks: [] }).ok).toBe(true);
+  expect(input.safeParse({ op: 'set', command: 'npm test' }).ok).toBe(true);
+  expect(input.safeParse({ op: 'set', command: null }).ok).toBe(true);
+  expect(input.safeParse({ op: 'set', checks: [{ cwd: 'game', command: '' }] }).ok).toBe(false);
+  expect(input.safeParse({ op: 'get' }).ok && input.safeParse({ op: 'run' }).ok).toBe(true);
+  const answer = { checks: [{ cwd: 'game', command: 'npm run lint' }], command: null, standing: 'unknown', detectedChecks: [{ cwd: 'game', command: 'npm run lint' }] };
+  expect(output.safeParse(answer).ok).toBe(true);
+  expect(output.safeParse({ ...answer, checks: [], command: 'npm test', detectedChecks: [], detectedCommand: 'make check' }).ok).toBe(true);
+  expect(output.safeParse({ ...answer, detectedChecks: undefined })).toMatchObject({ ok: false, issues: [{ path: '$.detectedChecks' }] });
+});

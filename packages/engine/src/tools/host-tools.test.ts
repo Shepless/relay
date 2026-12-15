@@ -130,6 +130,25 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
   expect(sent).toHaveLength(5);
 });
 
+test('project checks reads and replaces every check, and the legacy check_command setting still sets or clears the one root check', async () => {
+  const { conn, call, sent } = lead();
+  const saved = (): unknown => conn.prepare('SELECT cwd, command FROM project_checks ORDER BY position').all();
+
+  expect((await call('project', { action: 'checks' })).value).toMatchObject({ checks: [], command: null, standing: 'unknown', detectedChecks: [] });
+  expect((await call('project', { action: 'checks', checks: [{ command: 'npm run check' }] })).value).toMatchObject({ checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check' });
+  // a folder cannot be checked to exist without the repository, so no check is saved in one
+  await expect(call('project', { action: 'checks', checks: [{ cwd: 'game', command: 'npm test' }] })).rejects.toThrow('not told where the repository is');
+  expect(saved()).toEqual([{ cwd: '.', command: 'npm run check' }]);
+
+  expect((await call('project', { action: 'set_setting', setting: 'check_command', value: 'npm test' })).value).toMatchObject({ value: { checks: [{ cwd: '.', command: 'npm test' }] } });
+  await call('project', { action: 'set_setting', setting: 'check_command', value: 'none' });
+  expect(saved()).toEqual([]);
+  await call('recipe', { action: 'build', test: 'make test' });
+  expect(saved()).toEqual([{ cwd: '.', command: 'make test' }]);
+  expect(await call('project', { action: 'checks', checks: [] })).toMatchObject({ value: { checks: [] } });
+  expect(sent).toEqual([]); // the checks are the project's own: nothing went to the host
+});
+
 test('the host-backed tools reach the host only over the bridge, and keep the project\'s own settings in project.db', async () => {
   const { conn, call, sent, snapshots } = lead();
   const routes: [string, Record<string, unknown>, unknown[]][] = [

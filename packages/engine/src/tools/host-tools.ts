@@ -14,6 +14,7 @@ type Args = Readonly<Record<string, unknown>>;
 const fail = (message: string): never => { throw new Error(message); };
 type PreviewStatus = { services: { name: string }[]; targets: { branch: string | null; path: string }[] } & Record<string, unknown>;
 type ReleaseChanges = Extract<RpcInput<'release.settings'>, { op: 'set' }>['changes'];
+type ChecksToSet = NonNullable<Extract<RpcInput<'pipeline.tests'>, { op: 'set' }>['checks']>;
 type SettingsChanges = HostInput<'global.settings.set'>['changes'];
 type Workflow = Extract<HostInput<'global.workflows.change'>, { op: 'save' }>['workflow'];
 type WorkflowStep = Workflow['steps'][number];
@@ -139,7 +140,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     });
   };
   const setProject = (setting: string, value: string): Promise<unknown> | unknown => {
-    if (setting === 'check_command') return settings['pipeline.tests']({ op: 'set', command: text({ value }, 'value') });
+    if (setting === 'check_command') return settings['pipeline.tests']({ op: 'set', command: orNone(value) });
     if (setting === 'release_by_itself') return settings['release.settings']({ op: 'set', changes: { byItself: onOff(value) } });
     if (setting === 'merge_pull_requests') return settings['release.settings']({ op: 'set', changes: { pullRequests: onOff(value) } });
     const delivery = DELIVERY_SETTINGS[setting];
@@ -243,6 +244,8 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     project: {
       /** How the host listens and signs people in (the token only as a hint), or a Cloudflare team's certs checked. */
       host_access: (args) => bridge.host('global.host.access', args.testCloudflareDomain === undefined ? { op: 'get' } : { op: 'testCloudflareCerts', teamDomain: text(args, 'testCloudflareDomain') }),
+      /** The configured checks, baseline standing and detected checks; replaces every saved check when `checks` is given. */
+      checks: (args) => settings['pipeline.tests'](args.checks === undefined ? { op: 'get' } : { op: 'set', checks: args.checks as ChecksToSet }),
       set_setting: async (args) => {
         const setting = text(args, 'setting');
         const value = args.value as string;

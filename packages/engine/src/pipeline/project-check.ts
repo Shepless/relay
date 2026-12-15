@@ -55,7 +55,7 @@ export interface CheckRun {
 
 /**
  * The one writer of a check run: keeps its output in `blobs` and inserts its row, returning its id. It opens no
- * transaction of its own, so the caller's (which may do more in it) holds it; `recordCheck` is the one that stands alone.
+ * transaction of its own: the caller's holds it.
  */
 export function insertCheckRun(conn: SqlConnection, blobs: CheckBlobs, run: CheckRun): number {
   const { result } = run;
@@ -73,11 +73,6 @@ export function insertCheckRun(conn: SqlConnection, blobs: CheckBlobs, run: Chec
 const TELEMETRY = ['leaseWaitMs', 'cpuBudget', 'cpuMs', 'peakRssMb', 'peakProcs', 'hostLoadBefore', 'hostLoadPeak'] as const;
 /** A run's telemetry in `check_runs` column order (`lease_wait_ms` … `host_load_peak`), null where it was not measured. */
 const telemetryColumns = (telemetry: CheckResult['telemetry']): (number | null)[] => TELEMETRY.map((key) => telemetry?.[key] ?? null);
-
-/** Writes one check run in its own transaction and returns its id. */
-export function recordCheck(conn: SqlConnection, blobs: CheckBlobs, run: CheckRun): number {
-  return conn.transaction(() => insertCheckRun(conn, blobs, run));
-}
 
 /** A check that ran, with how it ended. */
 export interface RanCheck {

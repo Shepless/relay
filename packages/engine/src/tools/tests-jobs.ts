@@ -2,6 +2,7 @@
 // outputs of all its checks together stay within one bound, and a run started with `wait: false` answers at once with a
 // job id that is read back later. Each check is kept in `check_runs` (full output in `blobs/`) as it ends, so a job
 // forgotten here, or lost with the engine, loses only its handle, never a result.
+import type { ProjectCheck } from '@relay-v3/contract';
 import { randomUUID } from 'node:crypto';
 
 /** At most how many characters of check output one `tests_run` answer holds, shared evenly between its checks. */
@@ -9,17 +10,24 @@ export const TESTS_OUTPUT_CHARS = 16_000;
 /** At most how many jobs are remembered: the oldest finished one is forgotten first, and none starts past it while all run. */
 const JOBS_KEPT = 20;
 
-/** One check `tests_run` ran: where, its `check_runs` id, how it ended and (clipped) what it printed. */
+/** One check `tests_run` ran: where, in which folder, its `check_runs` id, how it ended and (clipped) what it printed. */
 interface TestsResult {
   readonly sliceId: string | null;
   readonly where: string;
+  readonly cwd: string;
+  readonly command: string;
   readonly checkRunId: number;
   readonly passed: boolean;
+  readonly classification: string;
   readonly durationMs: number;
   readonly output: string;
 }
 export interface TestsReport {
+  /** The checks as labelled (`folder: command`), joined by "; ". */
   readonly command: string;
+  readonly checks: readonly ProjectCheck[];
+  /** Whether every check passed. */
+  readonly passed: boolean;
   readonly results: readonly TestsResult[];
 }
 

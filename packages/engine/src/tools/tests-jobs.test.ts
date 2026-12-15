@@ -35,5 +35,5 @@ test('TestsJobs.drain aborts running jobs, waits for them to settle, and refuses
   await jobs.drain();
   expect([sawAbort, settled]).toEqual([true, true]);
   expect(jobs.read(started.jobId)).toEqual({ jobId: started.jobId, state: 'failed', error: 'aborted' });
-  expect(() => jobs.start(() => Promise.resolve({ command: 'true', results: [] }))).toThrow('draining');
+  expect(() => jobs.start(() => Promise.resolve({ command: 'true', checks: [], passed: true, results: [] }))).toThrow('draining');
 });
