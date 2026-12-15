@@ -185,69 +185,73 @@ export function parseCodexRateLimits(jsonl: string): Window[] {
   return [];
 }
 
-const COPILOT_UNITS: Readonly<Record<string, { unit: QuotaUnit; label: string }>> = {
-  credit: { unit: 'credits', label: 'AI credits' },
-  request: { unit: 'requests', label: 'Premium requests' },
+const COPILOT_PLANS: Readonly<Record<string, string>> = {
+  individual: 'Pro', individual_pro: 'Pro+', individual_max: 'Max', individual_edu: 'EDU', business: 'Business', enterprise: 'Enterprise',
 };
-const copilotUnitOf = (text: string) => COPILOT_UNITS[/credit/i.test(text) ? 'credit' : 'request']!;
 
-/** A metered Copilot window; a capped one carries its percent, an uncapped one never limits anything. */
-function meteredWindow(id: string, unit: QuotaUnit, label: string, used: number, limit: number | null, resetsAt: number | null, note: string | null): Window {
-  const capped = limit !== null && limit > 0;
+/** The plan tier of a `copilot_internal/user` answer; the Free SKU is checked first because a Free account reports `copilot_plan: "individual"`. */
+function parseCopilotPlan(user: Json): string | null {
+  if (user['access_type_sku'] === 'free_limited_copilot') return 'Free';
+  const plan = user['copilot_plan'];
+  return typeof plan === 'string' ? (COPILOT_PLANS[plan] ?? null) : null;
+}
+
+/** What the card says about the account beside a window: plan and organization, and a disabled MCP policy. */
+function copilotAccountNote(user: Json): string[] {
+  const plan = parseCopilotPlan(user);
+  const orgs = Array.isArray(user['organization_login_list']) ? user['organization_login_list'].filter((org): org is string => typeof org === 'string') : [];
+  return [
+    ...(plan === null ? [] : [orgs.length === 0 ? plan : `${plan} (${orgs.join(', ')})`]),
+    ...(user['is_mcp_enabled'] === false ? ['MCP disabled by your organization'] : []),
+  ];
+}
+
+/** A Copilot window; a capped one carries its percent, an uncapped one never limits anything. */
+function copilotWindow(id: string, unit: QuotaUnit, label: string, used: number, limit: number | null, resetsAt: number | null, notes: readonly string[]): Window {
   return {
-    id, label, scope: null, usedPercent: capped ? Math.min(100, (used / limit) * 100) : 0, resetsAt, status: null,
-    usedValue: used, limitValue: capped ? limit : null, unit, unlimited: !capped, note,
+    id, label, scope: null, usedPercent: limit === null ? 0 : Math.min(100, (used / limit) * 100), resetsAt, status: null,
+    usedValue: used, limitValue: limit, unit, unlimited: limit === null, note: notes.length === 0 ? null : notes.join(' · '),
   };
 }
 
-/** The quota snapshots `chat` and `completions` report are unmetered features, not a quota to show. */
-const COPILOT_FEATURE_SNAPSHOTS = new Set(['chat', 'completions']);
+/** The window of an org pool with no per-seat budget: `credits_used` has no denominator, and a spent pool blocks the seat. */
+function copilotPooledWindow(base: Window, snapshot: Json): Window[] {
+  if (snapshot['has_quota'] === false) {
+    return [{ ...base, usedPercent: 100, unlimited: false, status: 'exhausted', note: ['Your organization has used up its Copilot credits', base.note].filter(Boolean).join(' · ') }];
+  }
+  return asNumber(snapshot['credits_used']) === null ? [] : [{ ...base, note: [base.note, 'No monthly limit set by your organization'].filter(Boolean).join(' · ') }];
+}
+
+const copilotReset = (user: Json): number | null => {
+  const parsed = Date.parse(String(user['quota_reset_date_utc'] ?? user['quota_reset_date'] ?? ''));
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/** The window of a seat with its own budget: `entitlement - quota_remaining` of `entitlement`; a zero entitlement is no quota. */
+function copilotCappedWindow(base: Window, snapshot: Json): Window[] {
+  const entitlement = asNumber(snapshot['entitlement']);
+  const remaining = asNumber(snapshot['quota_remaining']) ?? asNumber(snapshot['remaining']);
+  if (entitlement === null || entitlement <= 0 || remaining === null) return [];
+  const used = Math.max(0, entitlement - remaining);
+  return [{ ...base, usedPercent: Math.min(100, (used / entitlement) * 100), usedValue: used, limitValue: entitlement, unlimited: false }];
+}
 
 /**
- * The windows of GitHub's `copilot_internal/user` answer: each metered `quota_snapshots` entry (AI credits, or the legacy
- * `premium_interactions`), capped by its entitlement or uncapped by the organization; `quota_reset_date_utc` is the reset.
+ * The window of GitHub's `copilot_internal/user` answer, mirroring the way GitHub's own client reads it: the unit follows
+ * `token_based_billing`; a pooled seat shows `credits_used`, a capped one `entitlement - quota_remaining`; a Free
+ * account's allowance is its `chat` snapshot. `quota_reset_date_utc` is the reset.
  */
 export function parseCopilotUserUsage(body: unknown): Window[] {
   const user = asObject(body);
-  const snapshots = asObject(user?.['quota_snapshots']);
-  if (!user || !snapshots) return [];
-  const parsedReset = Date.parse(String(user['quota_reset_date_utc'] ?? user['quota_reset_date'] ?? ''));
-  const resetsAt = Number.isFinite(parsedReset) ? parsedReset : null;
-  return Object.entries(snapshots).flatMap(([key, value]) => {
-    const snapshot = asObject(value);
-    if (!snapshot || COPILOT_FEATURE_SNAPSHOTS.has(key)) return [];
-    const { unit, label } = copilotUnitOf(key);
-    const entitlement = asNumber(snapshot['entitlement']);
-    const remaining = asNumber(snapshot['remaining']) ?? asNumber(snapshot['quota_remaining']);
-    const unlimited = snapshot['unlimited'] === true;
-    const used = asNumber(snapshot['used']) ?? (entitlement !== null && remaining !== null ? Math.max(0, entitlement - remaining) : null);
-    if (unlimited) {
-      return used === null ? [] : [meteredWindow(slug(key), unit, label, used, null, resetsAt, 'No monthly limit set by your organization')];
-    }
-    return entitlement !== null && used !== null ? [meteredWindow(slug(key), unit, label, used, entitlement, resetsAt, null)] : [];
-  });
-}
-
-const COPILOT_UNCAPPED = /([\d,]+(?:\.\d+)?)\s+(ai credits?|premium (?:requests?|interactions?))\s+used\b.*\bno\b[^·]*\blimit\b(.*)/i;
-const COPILOT_CAPPED = /([\d,]+(?:\.\d+)?)\s*(?:\/|of)\s*([\d,]+(?:\.\d+)?)\s+(ai credits?|premium (?:requests?|interactions?))\s+used\b(.*)/i;
-const COPILOT_RESET = /resets?\s+(?:on\s+)?(\d{4}-\d{2}-\d{2})/i;
-const number = (text: string): number => Number(text.replace(/,/g, ''));
-
-/** The windows Copilot CLI's `/usage` transcript prints, e.g. `62,056 AI credits used · No monthly limit set by your organization`. */
-export function parseCopilotCliUsage(text: string): Window[] {
-  return text.split('\n').flatMap((raw) => {
-    const line = raw.replace(/[*_`]/g, '').trim();
-    const reset = COPILOT_RESET.exec(line)?.[1];
-    const resetsAt = reset === undefined ? null : Date.parse(`${reset}T00:00:00Z`);
-    const capped = COPILOT_CAPPED.exec(line);
-    if (capped) {
-      const { unit, label } = copilotUnitOf(capped[3]!);
-      return [meteredWindow(unit, unit, label, number(capped[1]!), number(capped[2]!), resetsAt, null)];
-    }
-    const uncapped = COPILOT_UNCAPPED.exec(line);
-    if (!uncapped) return [];
-    const { unit, label } = copilotUnitOf(uncapped[2]!);
-    const note = line.slice(line.search(/\bno\b/i)).split('·')[0]!.trim();
-    return [meteredWindow(unit, unit, label, number(uncapped[1]!), null, resetsAt, note)];
-  });
+  if (!user) return [];
+  const key = user['access_type_sku'] === 'free_limited_copilot' ? 'chat' : 'premium_interactions';
+  const snapshot = asObject(asObject(user['quota_snapshots'])?.[key]);
+  if (!snapshot) return [];
+  const credits = user['token_based_billing'] === true || snapshot['token_based_billing'] === true;
+  const notes = [...copilotAccountNote(user), ...(snapshot['overage_permitted'] === true ? ['Additional paid usage allowed'] : [])];
+  const base = copilotWindow(
+    slug(key), credits ? 'credits' : 'requests', credits ? 'AI Credits' : 'Premium requests',
+    asNumber(snapshot['credits_used']) ?? 0, null, copilotReset(user), notes,
+  );
+  return snapshot['unlimited'] === true ? copilotPooledWindow(base, snapshot) : copilotCappedWindow(base, snapshot);
 }

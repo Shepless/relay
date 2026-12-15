@@ -10,7 +10,7 @@ import { probeAcp } from './acp-probe';
 import { sanitizeEnv } from './launch';
 import { ProviderRegistry } from './registry';
 import { HttpStatusError } from './types';
-import { parseAntigravityUsage, parseClaudeUsage, parseCopilotCliUsage, parseCopilotUserUsage } from './usage-parsers';
+import { parseAntigravityUsage, parseClaudeUsage, parseCopilotUserUsage } from './usage-parsers';
 
 // A fake ACP tool: writes what it was started with to its first argument, then answers as its second says: `ok`,
 // `auth` (session/new needs sign-in) or `hang` (never answers). Stray log lines and its own requests come first.
@@ -251,37 +251,72 @@ test('sanitizeEnv strips loader overrides and the sidecar token under any name o
   expect(base.DOCKER_TOKEN).toBe('t2');
 });
 
-test('Copilot quota snapshots give capped credits, uncapped org credits and legacy premium requests, ignoring unmetered chat', () => {
-  const body = {
-    quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
-    quota_snapshots: {
-      chat: { unlimited: true, entitlement: 0, remaining: 0 },
-      premium_interactions: { entitlement: 300, remaining: 120, unlimited: false },
-      ai_credits: { unlimited: true, used: 62_056 },
-    },
-  };
-  const reset = Date.parse('2027-01-01T00:00:00Z');
-  expect(parseCopilotUserUsage(body)).toEqual([
-    { id: 'premium-interactions', label: 'Premium requests', scope: null, usedPercent: 60, resetsAt: reset, status: null, usedValue: 180, limitValue: 300, unit: 'requests', unlimited: false, note: null },
-    { id: 'ai-credits', label: 'AI credits', scope: null, usedPercent: 0, resetsAt: reset, status: null, usedValue: 62_056, limitValue: null, unit: 'credits', unlimited: true, note: 'No monthly limit set by your organization' },
+/** A `quota_snapshots` entry as GitHub's `copilot_internal/user` sends it. */
+const snapshot = (id: string, fields: Record<string, unknown>) => ({
+  [id]: { overage_count: 0, overage_permitted: false, quota_id: id, quota_reset_at: 0, timestamp_utc: '2026-12-15T18:44:36.502Z', ...fields },
+});
+
+// Captured from a Copilot Free account (identifiers redacted)
+const FREE_USER = {
+  access_type_sku: 'free_limited_copilot', copilot_plan: 'individual', chat_enabled: true, cli_enabled: true,
+  enterprise_list: [], organization_login_list: [], organization_list: [], can_upgrade_plan: true,
+  quota_snapshots: {
+    ...snapshot('chat', { percent_remaining: 100.0, quota_remaining: 200.0, unlimited: false, has_quota: true, token_based_billing: true, credits_used: 0, remaining: 200, entitlement: 200 }),
+    ...snapshot('completions', { percent_remaining: 100.0, quota_remaining: 2000.0, unlimited: false, has_quota: true, token_based_billing: true, credits_used: 0, remaining: 2000, entitlement: 2000 }),
+    ...snapshot('premium_interactions', { percent_remaining: 0.0, quota_remaining: 0.0, unlimited: false, has_quota: false, token_based_billing: true, credits_used: 0, remaining: 0, entitlement: 0 }),
+  },
+  token_based_billing: true, quota_reset_date: '2027-01-01', quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+};
+
+// A Business seat with no per-user budget: GitHub gives `credits_used` and no denominator
+const BUSINESS_USER = {
+  access_type_sku: 'copilot_for_business_seat_quota', copilot_plan: 'business', organization_login_list: ['acme'], can_upgrade_plan: false,
+  quota_snapshots: snapshot('premium_interactions', { percent_remaining: 100, unlimited: true, has_quota: true, token_based_billing: true, credits_used: 70_429, overage_entitlement: 0, entitlement: 0, quota_remaining: 0 }),
+  token_based_billing: true, quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+};
+
+const RESET = Date.parse('2027-01-01T00:00:00Z');
+const withSnapshot = (user: Record<string, unknown>, fields: Record<string, unknown>) => ({ ...user, quota_snapshots: snapshot('premium_interactions', fields) });
+
+test('Copilot Business pooled seat shows the credits used with no limit, and Free shows its chat allowance', () => {
+  expect(parseCopilotUserUsage(BUSINESS_USER)).toEqual([
+    { id: 'premium-interactions', label: 'AI Credits', scope: null, usedPercent: 0, resetsAt: RESET, status: null, usedValue: 70_429, limitValue: null, unit: 'credits', unlimited: true, note: 'Business (acme) · No monthly limit set by your organization' },
+  ]);
+  expect(parseCopilotUserUsage({ ...FREE_USER, quota_snapshots: { ...FREE_USER.quota_snapshots, chat: { ...FREE_USER.quota_snapshots.chat, quota_remaining: 199.8, remaining: 199.8 } } })).toMatchObject([
+    { id: 'chat', label: 'AI Credits', unit: 'credits', usedValue: expect.closeTo(0.2, 5), limitValue: 200, unlimited: false, note: 'Free' },
   ]);
   expect(parseCopilotUserUsage({ login: 'x' })).toEqual([]);
 });
 
-test('Copilot /usage text gives uncapped and capped credits with their reset', () => {
-  expect(parseCopilotCliUsage('**62,056 AI credits used** · No monthly limit set by your organization')).toEqual([
-    { id: 'credits', label: 'AI credits', scope: null, usedPercent: 0, resetsAt: null, status: null, usedValue: 62_056, limitValue: null, unit: 'credits', unlimited: true, note: 'No monthly limit set by your organization' },
+test('Copilot capped seats count entitlement minus remaining, skip a zero entitlement and note overage and a disabled MCP policy', () => {
+  const pro = { copilot_plan: 'individual_pro', token_based_billing: true, quota_reset_date_utc: '2027-01-01T00:00:00.000Z' };
+  expect(parseCopilotUserUsage(withSnapshot(pro, { unlimited: false, has_quota: true, entitlement: 20_000, remaining: 10_835, quota_remaining: 10_835, overage_permitted: true }))).toMatchObject([
+    { usedValue: 9_165, limitValue: 20_000, usedPercent: expect.closeTo(45.825, 5), unit: 'credits', unlimited: false, resetsAt: RESET, note: 'Pro+ · Additional paid usage allowed' },
   ]);
-  expect(parseCopilotCliUsage('1,500 of 3,000 AI credits used · resets 2027-01-01\nnothing here')).toMatchObject([
-    { usedPercent: 50, usedValue: 1_500, limitValue: 3_000, unlimited: false, resetsAt: Date.parse('2027-01-01T00:00:00Z') },
+  expect(parseCopilotUserUsage(withSnapshot({ ...pro, copilot_plan: 'enterprise', is_mcp_enabled: false }, { unlimited: false, entitlement: 0, remaining: 0 }))).toEqual([]);
+  expect(parseCopilotUserUsage(withSnapshot({ ...pro, copilot_plan: 'individual_max' }, { unlimited: false, entitlement: 100, quota_remaining: 0 }))).toMatchObject([{ usedPercent: 100, note: 'Max' }]);
+  expect(parseCopilotUserUsage(withSnapshot({ ...pro, copilot_plan: 'individual_edu', is_mcp_enabled: false }, { unlimited: false, entitlement: 10, quota_remaining: 5 }))).toMatchObject([{ note: 'EDU · MCP disabled by your organization' }]);
+});
+
+test('an exhausted Copilot org pool blocks the seat instead of reading as unlimited', () => {
+  const exhausted = withSnapshot(BUSINESS_USER, { unlimited: true, has_quota: false, token_based_billing: true, entitlement: 0, quota_remaining: 0 });
+  expect(parseCopilotUserUsage(exhausted)).toEqual([
+    { id: 'premium-interactions', label: 'AI Credits', scope: null, usedPercent: 100, resetsAt: RESET, status: 'exhausted', usedValue: 0, limitValue: null, unit: 'credits', unlimited: false, note: 'Your organization has used up its Copilot credits · Business (acme)' },
   ]);
 });
 
-test('the copilot plugin prefers the installed CLI, reads usage with the gh token, falls back to /usage, and serves an acp subscription that launches Copilot', async () => {
+test('Copilot legacy billing counts premium requests', () => {
+  const legacy = { copilot_plan: 'individual', token_based_billing: false, quota_reset_date: '2027-01-01' };
+  expect(parseCopilotUserUsage(withSnapshot(legacy, { unlimited: false, has_quota: true, entitlement: 300, remaining: 120, quota_remaining: 120 }))).toMatchObject([
+    { label: 'Premium requests', unit: 'requests', usedValue: 180, limitValue: 300, usedPercent: 60, resetsAt: RESET, note: 'Pro' },
+  ]);
+});
+
+test('the copilot plugin prefers the installed CLI, reads usage with the gh token, and serves an acp subscription that launches Copilot', async () => {
   const bin = join(dir, 'copilot-bin');
   mkdirSync(bin);
   writeFileSync(join(bin, 'copilot'), '', { mode: 0o755 });
-  const fetchJson = vi.fn(async (): Promise<unknown> => ({ quota_snapshots: { ai_credits: { unlimited: true, used: 5 } } }));
+  const fetchJson = vi.fn(async (): Promise<unknown> => (BUSINESS_USER));
   const tools = fakeTools({ pathEnv: bin, fetchJson });
   tools.run.mockResolvedValue({ code: 0, stdout: 'gho_token\n' });
   const registry = new ProviderRegistry(tools);
@@ -295,8 +330,8 @@ test('the copilot plugin prefers the installed CLI, reads usage with the gh toke
   expect(registry.serving(subscription('acp', npx)).key).toBe('copilot');
   expect(registry.serving(subscription('acp', { command: 'opencode', args: [], env: {} })).key).toBe('acp');
 
-  await expect(registry.serving(copilot).readUsage(copilot)).resolves.toMatchObject({ supported: true, signedIn: true, windows: [{ unlimited: true, usedValue: 5, unit: 'credits' }] });
-  expect(fetchJson).toHaveBeenCalledWith('https://api.github.com/copilot_internal/user', expect.any(Number), expect.objectContaining({ authorization: 'Bearer gho_token' }));
+  await expect(registry.serving(copilot).readUsage(copilot)).resolves.toMatchObject({ supported: true, signedIn: true, windows: [{ unlimited: true, usedValue: 70_429, unit: 'credits' }] });
+  expect(fetchJson).toHaveBeenCalledWith('https://api.github.com/copilot_internal/user', expect.any(Number), expect.objectContaining({ authorization: 'Bearer gho_token', 'x-github-api-version': '2025-04-01' }));
   // a token in the environment is used without asking gh
   tools.run.mockClear();
   await registry.get('copilot').readUsage(copilot, { GH_TOKEN: 'env_token' });
@@ -305,14 +340,10 @@ test('the copilot plugin prefers the installed CLI, reads usage with the gh toke
   fetchJson.mockRejectedValueOnce(new HttpStatusError('u', 401));
   await expect(registry.get('copilot').readUsage(copilot)).resolves.toEqual({ supported: true, signedIn: false, windows: [] });
 
-  // GitHub's endpoint down: the CLI's own /usage answer is read instead
+  // GitHub's endpoint down or no gh at all: the quota is unknown, never guessed from a CLI transcript
   fetchJson.mockRejectedValueOnce(new HttpStatusError('u', 500));
-  tools.probe.mockResolvedValueOnce(probeAnswer([], { transcript: '62,056 AI credits used · No monthly limit set by your organization' }));
-  await expect(registry.get('copilot').readUsage(copilot)).resolves.toMatchObject({ supported: true, signedIn: true, windows: [{ usedValue: 62_056, unlimited: true }] });
-  expect(tools.probe).toHaveBeenLastCalledWith(expect.objectContaining({ command: 'copilot' }), expect.objectContaining({ prompt: '/usage' }));
-
-  // no gh at all, and a transcript saying nothing: usage is simply unsupported
-  tools.run.mockRejectedValueOnce(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
-  tools.probe.mockResolvedValueOnce(probeAnswer([], { transcript: 'hello' }));
   await expect(registry.get('copilot').readUsage(copilot)).resolves.toEqual({ supported: false, windows: [] });
+  tools.run.mockRejectedValueOnce(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
+  await expect(registry.get('copilot').readUsage(copilot)).resolves.toEqual({ supported: false, windows: [] });
+  expect(tools.probe).not.toHaveBeenCalled();
 });
