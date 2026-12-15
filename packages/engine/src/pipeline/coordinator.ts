@@ -276,6 +276,8 @@ export class PipelineCoordinator {
       'release.editNotes': ({ releaseId, notes }) => (this.releases.editNotes(releaseId, notes), Promise.resolve(DONE)),
       'release.landMilestone': ({ milestoneId, mode }) => {
         if (!options.milestoneLanding) return Promise.reject(new Error('This engine cannot land milestone branches'));
+        // close() has already awaited `landings`; a landing started now would run past shutdown.
+        if (this.closed) return Promise.reject(new Error('Engine is closing'));
         const running = this.landings.get(milestoneId);
         if (running) return running;
         const landing = this.landMilestone(options.milestoneLanding, milestoneId, mode).finally(() => this.landings.delete(milestoneId));

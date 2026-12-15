@@ -899,6 +899,29 @@ describe('liveAdapters', () => {
     expect(sh(e.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nmain moved');
   });
 
+  test('close waits for a milestone landing in flight to abort and put its worktree back on its branch, then refuses new landings', async () => {
+    const dir = project({ s1: 'docs' });
+    const e = await engine(dir, {}, NO_DEPLOYMENT);
+    // The retest holds detached until the engine closes and the abort ends it.
+    e.conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`touch '${join(dir, 'retesting')}' && sleep 30`);
+    await e.connect();
+    const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
+    const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
+    commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    commit(e.repo, { 'other.txt': 'o' }, 'main moved');
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+
+    const order: string[] = [];
+    // Straight to the handler: the rpc layer's own promise hops would blur the order against close().
+    const landing = e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never }).then(() => 'landed', () => 'aborted').then((end) => order.push(end));
+    await until(() => read(dir, 'retesting') !== null, true);
+    await e.pipeline.close().then(() => order.push(`closed on ${sh(worktree.path, 'symbolic-ref', '-q', 'HEAD')}`));
+    await landing;
+
+    expect(order).toEqual(['aborted', `closed on refs/heads/${branch}`]);
+    await expect(e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never })).rejects.toThrow('Engine is closing');
+  });
+
   test('put back and drain end a live step\'s runner before its worktree is removed or the database closed', async () => {
     const events: string[] = [];
     const e = await engine(project({ s1: 'bugfix', s2: 'bugfix' }), {}, NO_DEPLOYMENT, events);
