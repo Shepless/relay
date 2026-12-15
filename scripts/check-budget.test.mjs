@@ -3,16 +3,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkBudget, nodeTestConcurrency, slotPool } from './check-budget.mjs';
 
-test('the budget defaults to a quarter of the cores between 2 and 8 (never exceeding cores), and the env overrides it', () => {
-  assert.deepEqual(checkBudget({}, 20), { budget: 5, workers: 5 });
+test('the budget defaults to a quarter of the cores between 2 and 8 (never exceeding cores) with at most 4 Vitest workers, and the env overrides it', () => {
+  assert.deepEqual(checkBudget({}, 20), { budget: 5, workers: 4 });
   assert.deepEqual(checkBudget({}, 4), { budget: 2, workers: 2 });
   assert.deepEqual(checkBudget({}, 2), { budget: 2, workers: 2 });
   assert.deepEqual(checkBudget({}, 1), { budget: 1, workers: 1 });
-  assert.deepEqual(checkBudget({}, 128), { budget: 8, workers: 8 });
+  assert.deepEqual(checkBudget({}, 128), { budget: 8, workers: 4 });
   assert.deepEqual(checkBudget({ RELAY_CPU_BUDGET: '3' }, 20), { budget: 3, workers: 3 });
   assert.deepEqual(checkBudget({ VITEST_MAX_WORKERS: '2' }, 20), { budget: 5, workers: 2 });
   assert.deepEqual(checkBudget({ RELAY_CPU_BUDGET: '3', VITEST_MAX_WORKERS: '12' }, 20), { budget: 3, workers: 3 });
-  for (const bad of ['0', '-2', 'many', '1.5', '']) assert.deepEqual(checkBudget({ RELAY_CPU_BUDGET: bad }, 20), { budget: 5, workers: 5 });
+  assert.deepEqual(checkBudget({ RELAY_CPU_BUDGET: '8', VITEST_MAX_WORKERS: '6' }, 20), { budget: 8, workers: 6 });
+  assert.deepEqual(checkBudget({ RELAY_CPU_BUDGET: '8' }, 20), { budget: 8, workers: 4 });
+  for (const bad of ['0', '-2', 'many', '1.5', '']) assert.deepEqual(checkBudget({ RELAY_CPU_BUDGET: bad }, 20), { budget: 5, workers: 4 });
 });
 
 test('node --test gates run as many files at once as the budget, or fewer when told, never more', () => {

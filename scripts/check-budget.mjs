@@ -1,7 +1,8 @@
 // The CPU budget one `npm run check` keeps to, so a single run no longer takes every core of the host.
 // RELAY_CPU_BUDGET caps the cores one check may use (gates at once, and Vitest workers); VITEST_MAX_WORKERS
 // overrides the Vitest share alone. With neither, a check takes a quarter of the host's cores, between 2 and 8
-// (and never more than the host's available cores).
+// (and never more than the host's available cores), and runs at most 4 Vitest workers: each is a heavy process,
+// and more of them across parallel worktree checks spiked memory and queued the `test` leases.
 // The budget is per run: nothing here coordinates separate processes, so enough worktrees checking at once can
 // still oversubscribe the host (five or more at the default). Bounding parallel runs is the job of whoever starts
 // them: in Relay, the server's LeaseArbiter `test` leases (M43), which also set RELAY_CPU_BUDGET for each run.
@@ -9,6 +10,7 @@ import { availableParallelism } from 'node:os';
 
 const MIN_DEFAULT = 2;
 const MAX_DEFAULT = 8;
+const MAX_DEFAULT_WORKERS = 4;
 
 /** A whole number of at least 1 from an env value, or null when it is unset or not one. */
 function positiveInt(value) {
@@ -23,7 +25,7 @@ export function checkBudget(env = process.env, cores = availableParallelism()) {
   const usable = Math.max(1, Math.floor(cores));
   const fallback = Math.min(usable, MAX_DEFAULT, Math.max(MIN_DEFAULT, Math.floor(usable / 4)));
   const budget = positiveInt(env.RELAY_CPU_BUDGET) ?? fallback;
-  const workers = Math.min(positiveInt(env.VITEST_MAX_WORKERS) ?? budget, budget);
+  const workers = Math.min(positiveInt(env.VITEST_MAX_WORKERS) ?? Math.min(budget, MAX_DEFAULT_WORKERS), budget);
   return { budget, workers };
 }
 

@@ -1,17 +1,15 @@
 #!/usr/bin/env node
-// `npm run check`: runs every v3 gate within a bounded CPU budget (see check-budget.mjs), and `test` once `build`
-// is done (tests run the built programs). Each gate takes one slot of the budget, except the ones that fan out:
-// `test` takes as many slots as it has Vitest workers, and the `node --test` gates take as many as the test files
-// they run at once, so none of them runs wider than its share on top of the compilers and linters. Each gate's
-// output is printed whole when it ends; exits 1 if any gate fails.
+// `npm run check`: runs every v3 gate within a bounded CPU budget (see check-budget.mjs), in two phases: the fast
+// ones first (`build`, `typecheck`, `lint`, `knip`), then the slow ones (`test`, which runs the built programs, and
+// the `node --test` gates) only when the first phase passed, so a broken build fails in seconds instead of after a
+// full Vitest run. Each gate takes one slot of the budget, except the ones that fan out: `test` takes as many slots
+// as it has Vitest workers, and the `node --test` gates take as many as the test files they run at once. Each gate
+// prints one line when it ends; the whole output of every failed gate is printed last (see check-run.mjs).
+// Exits 1 if any gate fails.
 import { spawn } from 'node:child_process';
 import { checkBudget, slotPool } from './check-budget.mjs';
+import { finalReport, gateLine, runPhases } from './check-run.mjs';
 
-// `build` first: `test` waits on it, so it should not queue behind the others, and once `build` ends `test` goes
-// ahead of every gate still waiting (the longest gate is the one that decides how long the check takes).
-const SINGLE = ['typecheck', 'lint', 'knip'];
-// These run `node --test` (through node-test.mjs), which runs several test files at once.
-const NODE_TEST = ['check:fitness', 'check:scripts'];
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
 const nodeTestWidth = Math.max(1, Math.floor(budget / 2));
@@ -25,8 +23,17 @@ const env = {
   GOMAXPROCS: process.env.GOMAXPROCS || String(budget),
 };
 
-/** Runs one npm script with its output captured, and prints it as one block when it ends. */
-function gate(script, args = []) {
+const vitestArgs = [`--maxWorkers=${workers}`, '--minWorkers=1'];
+const PHASES = [
+  ['build', 'typecheck', 'lint', 'knip'].map((script) => ({ script, weight: 1, args: [] })),
+  [
+    { script: 'test', weight: workers, args: vitestArgs },
+    ...['check:fitness', 'check:scripts'].map((script) => ({ script, weight: nodeTestWidth, args: [] })),
+  ],
+];
+
+/** Runs one npm script with its output captured, and prints one line when it ends. */
+function gate({ script, args }) {
   const started = performance.now();
   return new Promise((resolve) => {
     const child = spawn('npm', ['run', '--silent', script, ...(args.length ? ['--', ...args] : [])], {
@@ -37,9 +44,9 @@ function gate(script, args = []) {
     child.stdout.on('data', (chunk) => (output += chunk));
     child.stderr.on('data', (chunk) => (output += chunk));
     const finish = (ok, detail = '') => {
-      const seconds = ((performance.now() - started) / 1000).toFixed(1);
-      console.log(`\n── ${script}: ${ok ? 'passed' : 'FAILED'} in ${seconds}s ${detail}──\n${output.trimEnd()}`);
-      resolve(ok);
+      const result = { script, ok, detail, output, seconds: ((performance.now() - started) / 1000).toFixed(1) };
+      console.log(gateLine(result));
+      resolve(result);
     };
     child.on('error', (error) => finish(false, `(${error.message}) `));
     child.on('close', (code) => finish(code === 0));
@@ -48,14 +55,6 @@ function gate(script, args = []) {
 
 console.log(`v3 check: CPU budget ${budget}, Vitest workers ${workers}, node --test files at once ${nodeTestWidth} (RELAY_CPU_BUDGET / VITEST_MAX_WORKERS to change)`);
 const started = performance.now();
-const vitestArgs = [`--maxWorkers=${workers}`, '--minWorkers=1'];
-const results = await Promise.all([
-  pool.run(1, () => gate('build')).then((built) =>
-    built ? pool.run(workers, () => gate('test', vitestArgs), { front: true }) : (console.log('\n── test: skipped, build failed ──'), false)),
-  ...SINGLE.map((script) => pool.run(1, () => gate(script))),
-  ...NODE_TEST.map((script) => pool.run(nodeTestWidth, () => gate(script))),
-]);
-const seconds = ((performance.now() - started) / 1000).toFixed(1);
-const ok = results.every(Boolean);
-console.log(`\nv3 check ${ok ? 'passed' : 'FAILED'} in ${seconds}s`);
-process.exitCode = ok ? 0 : 1;
+const report = await runPhases(PHASES, (item) => pool.run(item.weight, () => gate(item)));
+console.log(finalReport(report, ((performance.now() - started) / 1000).toFixed(1)));
+process.exitCode = report.results.every((result) => result.ok) ? 0 : 1;
