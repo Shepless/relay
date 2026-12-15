@@ -219,6 +219,16 @@ interface StepItemProps {
 
 const STEP_WORD: Readonly<Record<Step['status'], string>> = { pending: 'Pending', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped' };
 
+/** A step's latest dispatch: its token spend, and the handoff it passed on when one was kept. */
+function StepDispatchDetails({ projectId, dispatch }: { readonly projectId: string; readonly dispatch: Dispatch }) {
+  return (
+    <>
+      <StepTokenBadge step={dispatch} className="self-start" />
+      {dispatch.handoff != null && dispatch.dispatchId != null && <StepHandoffPill projectId={projectId} dispatchId={dispatch.dispatchId} handoff={dispatch.handoff} />}
+    </>
+  );
+}
+
 /** One step on the vertical stepper: status icon on the connector line, name, route pill, time, what it said and kept. */
 function StepItem({ step, projectId, dispatch, number, last, now, openRecord, onOpen }: StepItemProps) {
   const route = routeOf(step);
@@ -235,8 +245,7 @@ function StepItem({ step, projectId, dispatch, number, last, now, openRecord, on
           {step.startedAt !== null && <span className="caption text-muted-foreground">{duration((step.endedAt ?? now) - step.startedAt)}</span>}
           {onOpen !== null && <Button variant="ghost" size="sm" className="ml-auto" onClick={onOpen} aria-label={`Open ${step.name} transcript`}>Transcript</Button>}
         </div>
-        {dispatch !== undefined && <StepTokenBadge step={dispatch} className="self-start" />}
-        {dispatch?.handoff != null && dispatch.dispatchId != null && <StepHandoffPill projectId={projectId} dispatchId={dispatch.dispatchId} handoff={dispatch.handoff} />}
+        {dispatch !== undefined && <StepDispatchDetails projectId={projectId} dispatch={dispatch} />}
         {step.summary !== undefined && step.summary !== '' && <p className="small break-words text-muted-foreground">{step.summary}</p>}
         {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
         {step.artifacts.length > 0 && (
