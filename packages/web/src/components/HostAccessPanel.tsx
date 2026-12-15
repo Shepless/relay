@@ -1,5 +1,5 @@
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useId, useMemo, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { ConfirmModal } from '../ui/modal';
@@ -20,6 +20,8 @@ type Reach = 'local' | 'network';
 type Method = 'token' | 'cloudflare';
 /** The Test certs button's state: nothing asked, asking, or the answer — each about the team domain it was asked for. */
 type CertTest = { readonly state: 'idle' } | { readonly state: 'busy'; readonly domain: string } | { readonly state: 'done'; readonly domain: string; readonly ok: boolean; readonly keyCount: number | undefined; readonly url: string; readonly error: string | undefined };
+/** The Test route button's state: nothing asked, asking, or the answer — each about the preview domain it was asked for. */
+type RouteTest = { readonly state: 'idle' } | { readonly state: 'busy'; readonly domain: string } | { readonly state: 'done'; readonly domain: string; readonly ok: boolean; readonly url: string; readonly error: string | undefined };
 
 interface Form {
   readonly reach: Reach;
@@ -41,6 +43,20 @@ const formOf = (access: Access): Form => ({
   previewDomain: access.previewDomain ?? '',
 });
 
+/** Registrable suffixes with two labels, where the parent of `relay.co.uk` is the host itself, never `co.uk`. */
+const TWO_PART_TLDS: ReadonlySet<string> = new Set(['co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp', 'com.br', 'com.sg', 'co.za', 'co.in', 'com.mx']);
+const PRIVATE_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa', '.ts.net'];
+
+/** The parent domain of the host Relay is opened on, as a wildcard preview domain guess; null where no public parent exists (IPs, localhost, private suffixes, single labels). */
+export function suggestPreviewDomain(hostname: string): string | null {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, '');
+  if (!host.includes('.') || host.includes(':') || host.includes('[') || /^\d+(?:\.\d+){3}$/.test(host)) return null;
+  if (host === 'localhost' || PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) return null;
+  const labels = host.split('.');
+  if (labels.length === 2) return TWO_PART_TLDS.has(host) ? null : host;
+  return labels.length === 3 && TWO_PART_TLDS.has(labels.slice(1).join('.')) ? host : labels.slice(1).join('.');
+}
+
 /** Why the form cannot be applied: a network listener needs a sign-in that can actually let someone in, and the server refuses the same. */
 const blocker = (form: Form): string | null =>
   form.reach === 'network' && form.method === 'cloudflare' && (form.teamDomain.trim() === '' || list(form.audience).length === 0) ? 'Cloudflare Access needs a team domain and at least one audience tag before Relay listens on the network.' : null;
@@ -55,7 +71,8 @@ function changeOf(form: Form, { envManaged }: Access): Change {
       authMode,
       ...(authMode === 'cloudflare' ? { cloudflare: { teamDomain: form.teamDomain.trim(), audience: list(form.audience), allowedEmails: list(form.emails) } } : {}),
     }),
-    ...(envManaged.previewDomain ? {} : { previewDomain: form.previewDomain.trim() === '' ? null : form.previewDomain.trim() }),
+    // A local listener serves previews on loopback proxy ports, so a domain left over from network mode must not stay active unseen.
+    ...(envManaged.previewDomain ? {} : { previewDomain: form.reach === 'local' || form.previewDomain.trim() === '' ? null : form.previewDomain.trim() }),
   };
 }
 
@@ -101,6 +118,7 @@ function AccessForm({ access, saved, saving, error, onApply, onRotate }: AccessF
           { value: 'network', icon: 'globe', label: 'Network / Remote', description: `0.0.0.0:${access.port} · Requires sign-in · For homelabs, Tailscale or tunnels` },
         ]}
       />
+      {form.reach === 'local' && <LocalPreviewRow access={access} />}
       {form.reach === 'network' && <NetworkRows access={access} form={form} saving={saving} onChange={set} onRotate={onRotate} />}
       <AccessFooter editable={editable} dirty={dirty} saving={saving} error={error} problem={problem} onDiscard={() => setForm(saved)} onSave={() => void onApply(changeOf(form, access))} />
     </Panel>
@@ -163,12 +181,68 @@ function NetworkRows({ access, form, saving, onChange, onRotate }: NetworkRowsPr
         control={<SegmentedControl size="sm" aria-label="Sign-in method" value={authLocked ? 'cloudflare' : form.method} onValueChange={(method) => !authLocked && onChange({ method: method as Method })} items={[{ value: 'token', label: 'Access token', disabled: authLocked }, { value: 'cloudflare', label: 'Cloudflare Access' }]} />}
       />
       {form.method === 'token' ? <TokenRow access={access} saving={saving} onRotate={onRotate} /> : <CloudflareRows form={form} locked={authLocked} onChange={onChange} />}
-      <SettingRow
-        label="Preview domain"
-        description={<>Leave blank to serve previews at <code>/preview/&lt;project&gt;/</code>.</>}
-        control={<Input code aria-label="Preview domain" className="w-full md:w-64" readOnly={envManaged.previewDomain} value={form.previewDomain} onChange={(event) => onChange({ previewDomain: event.target.value })} />}
-      />
+      <PreviewDomainRow readOnly={envManaged.previewDomain} form={form} onChange={onChange} />
     </>
+  );
+}
+
+/** Local mode needs no preview setup: each preview gets its own loopback port, unless the environment pins a domain. */
+function LocalPreviewRow({ access }: { readonly access: Access }) {
+  const pinned = access.envManaged.previewDomain && access.previewDomain !== null;
+  return (
+    <SettingRow
+      label="Previews"
+      description={pinned ? <><code className="break-all">https://preview-&lt;project&gt;.{access.previewDomain}/</code> (set by environment)</> : <>Each running preview gets its own <code>http://127.0.0.1:&lt;port&gt;/</code> origin.</>}
+      control={<Badge variant="outline">{pinned ? 'Subdomain · env' : 'Automatic · local proxy ports'}</Badge>}
+    />
+  );
+}
+
+/** The route test for `domain`: a result speaks only for the domain it was asked about, so editing the domain hides it. */
+function useRouteTest(domain: string): readonly [RouteTest, () => void] {
+  const socket = useTransport();
+  const [asked, setTest] = useState<RouteTest>({ state: 'idle' });
+  const run = () => {
+    setTest({ state: 'busy', domain });
+    socket.call('global.host.access', { op: 'testPreviewRoute', domain }).then(
+      ({ previewRouteTest }) => setTest(previewRouteTest === undefined ? { state: 'idle' } : { state: 'done', domain, ok: previewRouteTest.ok, url: previewRouteTest.url, error: previewRouteTest.error }),
+      (cause: unknown) => setTest({ state: 'done', domain, ok: false, url: '', error: messageOf(cause) }),
+    );
+  };
+  return [asked.state !== 'idle' && asked.domain === domain ? asked : { state: 'idle' }, run];
+}
+
+function RouteTestStatus({ test }: { readonly test: RouteTest }) {
+  if (test.state === 'busy') return <span role="status" className="small flex items-center gap-1 text-info"><Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />Checking wildcard route…</span>;
+  if (test.state !== 'done') return null;
+  return test.ok
+    ? <span role="status"><StatusBadge tone="completed">Verified · wildcard route reached this server</StatusBadge></span>
+    : <div role="alert" className="w-full"><Callout tone="destructive" icon="x" title="Wildcard route check failed" description={<><code className="break-all">{test.url}</code> — {test.error ?? 'did not reach Relay'}</>} /></div>;
+}
+
+/** The wildcard preview domain: a one-click guess from the address bar, the URL previews will open at, and a route test. */
+function PreviewDomainRow({ readOnly, form, onChange }: { readonly readOnly: boolean; readonly form: Form; readonly onChange: (patch: Partial<Form>) => void }) {
+  const inputId = useId();
+  const domain = form.previewDomain.trim();
+  const [test, run] = useRouteTest(domain);
+  const suggested = suggestPreviewDomain(window.location.hostname);
+  return (
+    <PanelRow top>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor={inputId} className="label">Preview domain</label>
+          {!readOnly && suggested !== null && domain !== suggested && <Button size="sm" variant="ghost" onClick={() => onChange({ previewDomain: suggested })}>Use {suggested}</Button>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input id={inputId} code aria-label="Preview domain" placeholder="example.com" className="w-full md:w-64" readOnly={readOnly} value={form.previewDomain} onChange={(event) => onChange({ previewDomain: event.target.value })} />
+          <Button size="sm" icon="globe" disabled={domain === '' || test.state === 'busy'} onClick={run}>Test route</Button>
+          <RouteTestStatus test={test} />
+        </div>
+        <span className="small text-muted-foreground">
+          {domain === '' ? <>Leave blank to serve previews at <code>/preview/&lt;project&gt;/</code> (LAN fallback).</> : <>Previews open at <code className="break-all">https://preview-&lt;project&gt;.{domain}/</code></>}
+        </span>
+      </div>
+    </PanelRow>
   );
 }
 

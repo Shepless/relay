@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
-import { HostAccessPanel } from './HostAccessPanel';
+import { HostAccessPanel, suggestPreviewDomain } from './HostAccessPanel';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -140,4 +140,76 @@ test('what the environment fixes is read-only and left out of the change', async
   type('Preview domain', 'p.example');
   press('Save & apply');
   expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'network', previewDomain: 'p.example' });
+});
+
+const atHost = (hostname: string) => vi.stubGlobal('location', { hostname });
+
+test('local mode hides the domain input behind a calm automatic row, and leaving network clears the saved domain', async () => {
+  const screen = render();
+  await screen.answer({ access: access({ listenMode: 'network', authMode: 'token', previewDomain: 'relay.example' }) });
+  expect(document.querySelector('input[aria-label="Preview domain"]')).not.toBeNull();
+  choose('This machine only');
+  expect(document.querySelector('input[aria-label="Preview domain"]')).toBeNull();
+  expect(text()).toContain('Previews');
+  expect(text()).toContain('Automatic · local proxy ports');
+  press('Save & apply');
+  expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'local', authMode: 'local', previewDomain: null });
+});
+
+test('an environment-set preview domain stays visible in local mode and is never sent', async () => {
+  const screen = render();
+  await screen.answer({ access: access({ previewDomain: 'env.example', envManaged: { ...NO_ENV, any: true, previewDomain: true, vars: ['RELAY_PREVIEW_DOMAIN'] } }) });
+  expect(text()).toContain('https://preview-<project>.env.example/');
+  expect(text()).toContain('Subdomain · env');
+  expect(text()).not.toContain('Automatic · local proxy ports');
+  choose('Network / Remote');
+  press('Save & apply');
+  expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'network', authMode: 'token' });
+});
+
+test('network mode offers the parent domain in one click, shows the example URL, and tests the route per domain', async () => {
+  atHost('relay.shepless.uk');
+  const screen = render();
+  await screen.answer({ access: access({ listenMode: 'network', authMode: 'token' }) });
+  expect(text()).toContain('/preview/<project>/');
+  expect(button('Test route').disabled).toBe(true);
+
+  press('Use shepless.uk');
+  expect(button('Use shepless.uk')).toBeUndefined();
+  expect(text()).toContain('https://preview-<project>.shepless.uk/');
+  press('Test route');
+  expect(screen.calls().at(-1)).toEqual({ op: 'testPreviewRoute', domain: 'shepless.uk' });
+  expect(text()).toContain('Checking wildcard route…');
+  expect(button('Test route').disabled).toBe(true);
+  await screen.answer({ access: access(), previewRouteTest: { ok: true, url: 'https://preview-relay-check.shepless.uk/__relay_preview_ping', status: 200 } });
+  expect(text()).toContain('Verified · wildcard route reached this server');
+  type('Preview domain', 'other.example');
+  expect(text()).not.toContain('Verified');
+
+  press('Test route');
+  await screen.answer({ access: access(), previewRouteTest: { ok: false, url: 'https://preview-relay-check.other.example/__relay_preview_ping', error: 'redirected' } });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Wildcard route check failed');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('redirected');
+  type('Preview domain', 'other.example.org');
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+test('a route test that cannot be asked reports why, and an environment-set domain offers no suggestion', async () => {
+  atHost('relay.shepless.uk');
+  const screen = render();
+  await screen.answer({ access: access({ listenMode: 'network', authMode: 'token', previewDomain: 'env.example', envManaged: { ...NO_ENV, any: true, previewDomain: true, vars: ['RELAY_PREVIEW_DOMAIN'] } }) });
+  expect(button('Use shepless.uk')).toBeUndefined();
+  press('Test route');
+  await screen.fail('host unreachable');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('host unreachable');
+});
+
+test('the suggested preview domain is the parent, never an address, a private name or a public suffix', () => {
+  const cases: ReadonlyArray<readonly [string, string | null]> = [
+    ['relay.shepless.uk', 'shepless.uk'], ['Relay.Dev.Example.com.', 'dev.example.com'], ['shepless.uk', 'shepless.uk'],
+    ['relay.co.uk', 'relay.co.uk'], ['co.uk', null], ['a.relay.co.uk', 'relay.co.uk'],
+    ['192.168.1.5', null], ['[::1]', null], ['localhost', null], ['relay', null], ['', null],
+    ['box.local', null], ['box.internal', null], ['host.tail1234.ts.net', null], ['x.localhost', null], ['nas.home.arpa', null],
+  ];
+  for (const [host, expected] of cases) expect(suggestPreviewDomain(host), host).toBe(expected);
 });
