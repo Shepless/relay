@@ -3,6 +3,9 @@ import type { ThreadUsage } from './ContextMeter';
 
 type ModelUsage = ThreadUsage['byModel'][number];
 
+/** The states `chat.item`'s totals count (every state but queued and running), so totals never jump on reload. */
+const ENDED: ReadonlySet<TurnMeta['state']> = new Set<TurnMeta['state']>(['done', 'failed', 'stopped']);
+
 const isPartial = (turn: TurnMeta): boolean => turn.telemetryQuality !== 'full';
 
 const withTurn = (entry: ModelUsage, turn: TurnMeta): ModelUsage => ({
@@ -28,7 +31,7 @@ export function mergeThreadUsage(read: ThreadUsage | undefined, turns: ReadonlyM
   const total = { ...read };
   let newest = read.asOfTurnId;
   for (const turn of turns.values()) {
-    if (turn.state === 'queued' || turn.state === 'running' || turn.runner === null || turn.turnId <= since) continue;
+    if (!ENDED.has(turn.state) || turn.runner === null || turn.turnId <= since) continue;
     const key = `${turn.runner}/${turn.model ?? ''}`;
     byModel.set(key, withTurn(byModel.get(key) ?? { runner: turn.runner, model: turn.model, turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 }, turn));
     const partial = isPartial(turn);
