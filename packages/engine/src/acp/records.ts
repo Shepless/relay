@@ -98,6 +98,11 @@ function tokensOf(usage: NormalizedUsage | null): TurnTokens {
   };
 }
 
+/** The prompt tokens a turn adds to the cache-hit denominator: cache hits are measured only over turns that reported cache telemetry. */
+function cacheDenomOf(quality: string, tokens: TurnTokens): number {
+  return quality === 'full' || tokens.cacheReadTokens > 0 ? tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens : 0;
+}
+
 /**
  * What a turn cost and how that is known: the runner's own figure when it gave one, else the model's list price for
  * its tokens; uncosted ($0, no source) when it used none or Relay does not price the model.
@@ -164,8 +169,7 @@ export class SessionRecords {
       tokens.cacheReadTokens, tokens.cacheWriteTokens, tokens.thoughtTokens, cost.usd, cost.source,
       context?.used ?? null, context?.size ?? null, Math.max(0, at - promptStartedAt), promptStartedAt, quality, at, turnId,
     );
-    // Cache hits are measured only over turns that reported cache telemetry.
-    const cacheDenomTokens = quality === 'full' || tokens.cacheReadTokens > 0 ? tokens.inputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens : 0;
+    const cacheDenomTokens = cacheDenomOf(quality, tokens);
     return {
       turnId,
       bucket: {

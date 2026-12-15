@@ -473,6 +473,11 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
   return { source, route: routed.route, launch };
 }
 
+/** The session callbacks `deps` carries, each left out when absent. */
+function sessionHooks({ onAuthFailed, onTurnUsage }: LiveDeps): Pick<AcpSessionOptions, 'onAuthFailed' | 'onTurnUsage'> {
+  return { ...(onAuthFailed ? { onAuthFailed } : {}), ...(onTurnUsage ? { onTurnUsage } : {}) };
+}
+
 /** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a worktree build step is contained by `budget`. */
 async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget, conflicted?: readonly string[]): Promise<StepResult> {
   const place = await workplace(deps, context, source);
@@ -484,8 +489,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
-    ...(deps.onAuthFailed ? { onAuthFailed: deps.onAuthFailed } : {}),
-    ...(deps.onTurnUsage ? { onTurnUsage: deps.onTurnUsage } : {}),
+    ...sessionHooks(deps),
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
@@ -858,8 +862,7 @@ async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { 
         conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: deps.worktrees.project.repoDir, env: launch.launch.env,
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId: context.dispatchId as DispatchId }, ...(budget ? { budget } : {}),
-        ...(deps.onAuthFailed ? { onAuthFailed: deps.onAuthFailed } : {}),
-        ...(deps.onTurnUsage ? { onTurnUsage: deps.onTurnUsage } : {}),
+        ...sessionHooks(deps),
       }, signal);
       const stop = (): void => acp.kill();
       signal.addEventListener('abort', stop, { once: true });
