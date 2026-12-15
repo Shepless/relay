@@ -218,6 +218,7 @@ const check = (cwd: string, command: string) => ({ cwd, command });
 
 test.each([
   ['no checks', [], 'Branch main · no checks detected'],
+  ['a root check', [check('.', 'npm run check')], 'Branch main · check npm run check'],
   ['a single subfolder check', [check('game', 'npm run lint')], 'Branch main · check game: npm run lint'],
   ['several checks, space-named folders included', [check('game', 'npm run lint'), check('ticket fetcher', 'npm test')], 'Branch main · 2 checks detected (game: npm run lint, ticket fetcher: npm test)'],
   ['more checks than are named', ['a', 'b', 'c', 'd', 'e'].map((cwd) => check(cwd, 'make test')), 'Branch main · 5 checks detected (a: make test, b: make test, c: make test, +2 more)'],

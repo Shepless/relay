@@ -20,8 +20,8 @@ export type FolderInspection =
 export function useFolderInspection(path: string, active: boolean): FolderInspection {
   const socket = useTransport();
   const [result, setResult] = useState<FolderInspection>({ status: 'idle' });
+  const trimmed = path.trim();
   useEffect(() => {
-    const trimmed = path.trim();
     if (!active || trimmed === '') return setResult({ status: 'idle' });
     let current = true;
     setResult({ status: 'checking' });
@@ -38,7 +38,7 @@ export function useFolderInspection(path: string, active: boolean): FolderInspec
       current = false;
       clearTimeout(timer);
     };
-  }, [socket, path, active]);
+  }, [socket, trimmed, active]);
   return result;
 }
 
