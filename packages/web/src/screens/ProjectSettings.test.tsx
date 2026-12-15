@@ -80,7 +80,7 @@ test('General links house rules to Documents and saves the check command only on
   expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
   expect(document.body.textContent).toContain('Saved');
   expect(document.body.textContent).toContain('Applies to this project only'); // before the host `projects` view names it
-  await screen.answer('pipeline.tests', { command: 'npm test', standing: 'failing' });
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', detectedChecks: [] });
   expect(region('Checks')?.querySelector('[data-tone]')?.textContent).toBe('Failing');
   expect(field('House rules')).toBeNull(); // edited once, in Documents
   click('Edit in Documents', region('House rules') as HTMLElement);
@@ -93,7 +93,7 @@ test('General links house rules to Documents and saves the check command only on
   expect(region('Checks')?.querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
   expect(field('Check command').value).toBe('  npm run check '); // the edit is kept for another try
   click('Save', region('Checks') as HTMLElement);
-  await screen.answer('pipeline.tests', { command: 'npm run check', standing: 'unknown' });
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check', standing: 'unknown', detectedChecks: [] });
   expect(region('Checks')?.querySelector('[data-tone]')).toBeNull();
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'npm run check' }, { op: 'set', command: 'npm run check' }]);
   expect(screen.projects()).toEqual(new Set(['p1']));
@@ -138,19 +138,19 @@ test('the tab in the URL opens on load, follows the location back and forward, a
 
 test('Checks accepts the detected command in one click, then runs the saved check inline', async () => {
   const screen = renderSettings();
-  await screen.answer('pipeline.tests', { command: null, standing: 'unknown', detectedCommand: 'pnpm run check' });
+  await screen.answer('pipeline.tests', { checks: [], command: null, standing: 'unknown', detectedChecks: [{ cwd: '.', command: 'pnpm run check' }], detectedCommand: 'pnpm run check' });
   const checks = region('Checks') as HTMLElement;
   expect(field('Check command').getAttribute('placeholder')).toBe('pnpm run check');
   expect(checks.textContent).toContain('Found in the repository: pnpm run check');
   expect(button('Run check', checks).disabled).toBe(true); // nothing saved to run yet
 
   click('Use detected', checks);
-  await screen.answer('pipeline.tests', { command: 'pnpm run check', standing: 'unknown', detectedCommand: 'pnpm run check' });
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'pnpm run check' }], command: 'pnpm run check', standing: 'unknown', detectedChecks: [{ cwd: '.', command: 'pnpm run check' }], detectedCommand: 'pnpm run check' });
   expect(() => button('Use detected', checks)).toThrow(); // what is saved needs no suggestion
 
   click('Run check', checks);
   expect(button('Running…', checks).disabled).toBe(true);
-  await screen.answer('pipeline.tests', { command: 'pnpm run check', standing: 'passing', detectedCommand: 'pnpm run check' });
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'pnpm run check' }], command: 'pnpm run check', standing: 'passing', detectedChecks: [{ cwd: '.', command: 'pnpm run check' }], detectedCommand: 'pnpm run check' });
   expect(checks.querySelector('[data-tone]')?.textContent).toBe('Passing');
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'pnpm run check' }, { op: 'run' }]);
 });
