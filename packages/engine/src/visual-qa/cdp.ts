@@ -4,7 +4,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { isExecutableFile, signalProcessGroup } from '../acp/spawn';
 import type { BrowserDriver, BrowserOpenOptions, BrowserPage, NetworkErrorEntry, PageErrorEntry, PageSource, Viewport } from './types';
@@ -18,28 +18,57 @@ export interface ChromiumLookup {
   readonly reason: string;
 }
 
+/** macOS application bundles that ship a Chromium, as `<name>.app/Contents/MacOS/<name>`, in preference order. */
+const MACOS_APP_NAMES = ['Google Chrome', 'Google Chrome Canary', 'Chromium', 'Brave Browser', 'Microsoft Edge', 'Arc'];
+
+/** Every macOS bundle executable to try: the system-wide /Applications first, then the user's own ~/Applications. */
+function macosAppBinaries(home: string): string[] {
+  return ['/Applications', join(home, 'Applications')].flatMap((folder) =>
+    MACOS_APP_NAMES.map((name) => join(folder, `${name}.app`, 'Contents', 'MacOS', name)));
+}
+
 /** An explicitly configured binary: blank turns Visual QA off; otherwise it must be an executable file. */
-function configuredBinary(value: string, name: string): ChromiumLookup {
+function configuredBinary(value: string, name: string, isExecutable: (path: string) => boolean): ChromiumLookup {
   if (value === '') return { path: null, reason: `Visual QA is turned off: ${name} is blank` };
-  return isExecutableFile(value)
+  return isExecutable(value)
     ? { path: value, reason: `from ${name}` }
     : { path: null, reason: `${name} (${value}) is not an executable file` };
 }
 
-/** The Chromium to run: `RELAY_CHROMIUM_PATH` (blank disables), else `CHROME_PATH`, else a known name on PATH or in /usr/bin. */
-export function findChromiumBinary(env: NodeJS.ProcessEnv = process.env): ChromiumLookup {
-  const pinned = env.RELAY_CHROMIUM_PATH;
-  if (pinned !== undefined) return configuredBinary(pinned.trim(), 'RELAY_CHROMIUM_PATH');
-  const chrome = env.CHROME_PATH?.trim();
-  if (chrome) return configuredBinary(chrome, 'CHROME_PATH');
-  const folders = [...new Set([...(env.PATH ?? '').split(delimiter), '/usr/bin'])].filter((folder) => folder !== '');
+/** The first known Chromium program name found in a PATH folder (or /usr/bin), or undefined. */
+function pathBinary(pathVar: string, isExecutable: (path: string) => boolean): string | undefined {
+  const folders = [...new Set([...pathVar.split(delimiter), '/usr/bin'])].filter((folder) => folder !== '');
   for (const name of CHROMIUM_NAMES) {
     for (const folder of folders) {
       const candidate = join(folder, name);
-      if (isExecutableFile(candidate)) return { path: candidate, reason: 'found on PATH' };
+      if (isExecutable(candidate)) return candidate;
     }
   }
-  return { path: null, reason: 'No Chromium is installed: install chromium or set RELAY_CHROMIUM_PATH' };
+  return undefined;
+}
+
+/**
+ * The Chromium to run: `RELAY_CHROMIUM_PATH` (blank disables), else `CHROME_PATH`, else a known name on PATH or in /usr/bin,
+ * else (macOS only) a standard browser `.app` bundle. `platform`, `home` and `isExecutable` are injectable so every host OS
+ * can be tested on any machine.
+ */
+export function findChromiumBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+  isExecutable: (path: string) => boolean = isExecutableFile,
+): ChromiumLookup {
+  const pinned = env.RELAY_CHROMIUM_PATH;
+  if (pinned !== undefined) return configuredBinary(pinned.trim(), 'RELAY_CHROMIUM_PATH', isExecutable);
+  const chrome = env.CHROME_PATH?.trim();
+  if (chrome) return configuredBinary(chrome, 'CHROME_PATH', isExecutable);
+  const onPath = pathBinary(env.PATH ?? '', isExecutable);
+  if (onPath) return { path: onPath, reason: 'found on PATH' };
+  if (platform === 'darwin') {
+    const app = macosAppBinaries(home).find(isExecutable);
+    if (app) return { path: app, reason: 'found in Applications' };
+  }
+  return { path: null, reason: 'No Chrome or Chromium is installed: install one or set RELAY_CHROMIUM_PATH' };
 }
 
 /** Reads `keys` down through nested CDP objects; undefined when any step is missing. */

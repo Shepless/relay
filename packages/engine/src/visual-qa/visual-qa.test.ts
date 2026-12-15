@@ -86,6 +86,24 @@ test('findChromiumBinary honours RELAY_CHROMIUM_PATH (blank disables), then CHRO
   expect(findChromiumBinary({ PATH: bin }).path).toBe(chromium);
 });
 
+test('findChromiumBinary on macOS falls back to .app bundles: /Applications before ~/Applications, never on Linux, never over explicit config', () => {
+  const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const brave = '/Users/me/Applications/Brave Browser.app/Contents/MacOS/Brave Browser';
+  const arc = '/Applications/Arc.app/Contents/MacOS/Arc';
+  const lookup = (installed: string[], env: NodeJS.ProcessEnv = { PATH: '' }, platform: NodeJS.Platform = 'darwin') =>
+    findChromiumBinary(env, platform, '/Users/me', (path) => installed.includes(path));
+
+  expect(lookup([brave, arc, chrome])).toEqual({ path: chrome, reason: 'found in Applications' });
+  expect(lookup([brave]).path).toBe(brave);
+  expect(lookup([arc]).path).toBe(arc);
+  expect(lookup([chrome], { PATH: '/opt/bin' }).path).toBe(chrome);
+  expect(lookup(['/opt/bin/chromium', chrome], { PATH: '/opt/bin' }).path).toBe('/opt/bin/chromium');
+  expect(lookup([chrome], { CHROME_PATH: '/x/chrome' }).path).toBeNull();
+  expect(lookup([chrome, '/x/chrome'], { CHROME_PATH: '/x/chrome' }).path).toBe('/x/chrome');
+  expect(lookup([chrome], { RELAY_CHROMIUM_PATH: '' }).reason).toBe('Visual QA is turned off: RELAY_CHROMIUM_PATH is blank');
+  expect(lookup([chrome], { PATH: '' }, 'linux').path).toBeNull();
+});
+
 test('a missing browser is a typed browser_unavailable result, not a throw', async () => {
   const result = await runVisualQa(
     { target: 'designs/Board View.html', root, outDir: out },
