@@ -160,13 +160,14 @@ const lstatExists = (path: string): boolean => {
   }
 };
 const flush = (): Promise<unknown> => vi.advanceTimersByTimeAsync(0);
-/** Lets real file I/O finish between fake-time steps, until `promise` settles. */
+const realSetTimeout = globalThis.setTimeout; // captured before fake timers replace it
+/** Lets real file I/O finish (a real millisecond per step, however loaded the machine) between fake-time steps, until `promise` settles. */
 async function drive<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
   let outcome: PromiseSettledResult<T> | undefined;
   promise.then((value) => (outcome = { status: 'fulfilled', value }), (reason: unknown) => (outcome = { status: 'rejected', reason }));
-  for (let step = 0; step < 300 && outcome === undefined; step++) {
-    await vi.advanceTimersByTimeAsync(100);
-    await new Promise((resolve) => setImmediate(resolve));
+  for (let step = 0; step < 2000 && outcome === undefined; step++) {
+    await vi.advanceTimersByTimeAsync(50);
+    await new Promise((resolve) => realSetTimeout(resolve, 1));
   }
   if (outcome === undefined) throw new Error('did not settle');
   return outcome;
