@@ -55,6 +55,18 @@ test('a wake\'s token backfill waits for the quota snapshot that names its provi
   expect(backfills()).toHaveLength(1);
 });
 
+test('a failed wake backfill sends no final chunk, so the host keeps holding live turns back', async () => {
+  const { session, sent, conn } = engine();
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const prepare = vi.spyOn(conn, 'prepare').mockImplementation(() => { throw new Error('disk I/O error'); });
+  await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
+  await session.receive({ type: 'snapshot.quota', quota: { subscriptions: [] } });
+  prepare.mockRestore();
+  expect(sent.filter((message) => message.type === 'usage.backfill')).toEqual([]);
+  expect(logged).toHaveBeenCalledWith('relay-engine: backfilling token usage failed', expect.any(Error));
+  logged.mockRestore();
+});
+
 test('files.* serve the project\'s files over IPC, and a deletion settles the chat card that asked for it', async () => {
   const e = engine();
   const saved = await rpc(e, 'files.saveDoc', { title: 'House rules', summary: 'How we work', alwaysInclude: true, body: 'Be plain' });

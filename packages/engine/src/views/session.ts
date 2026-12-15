@@ -328,13 +328,9 @@ export class EngineSession {
     try {
       backfillTurnUsage(this.options.conn, watermark, this.now(), this.options.send, (subscriptionId) => providers.get(subscriptionId) ?? subscriptionId);
     } catch (error) {
+      // No final chunk: the host keeps holding live turns back, so none moves its watermark past the turns this
+      // backfill failed to count; `project.db` keeps them, and the next wake backfills from the unchanged watermark.
       console.error('relay-engine: backfilling token usage failed', error);
-      // a final chunk that counts nothing still ends the backfill, which the host holds live turns back for
-      try {
-        this.options.send({ type: 'usage.backfill', upToTurnId: 0, buckets: [], final: true });
-      } catch (sendError) {
-        console.error('relay-engine: ending the token usage backfill failed', sendError);
-      }
     }
   }
 

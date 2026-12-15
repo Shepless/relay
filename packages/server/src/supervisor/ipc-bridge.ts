@@ -55,6 +55,11 @@ export class EngineLink {
    * counted are then below the watermark. Held only in memory: a crash loses them, and the next backfill finds them.
    */
   private heldTurns: UsageTurn[] | null = [];
+  /**
+   * A backfill chunk was refused or failed to apply: later chunks would move the watermark over the turns it carried,
+   * so every further chunk on this link is ignored and the gate stays shut; the next wake backfills from the watermark.
+   */
+  private backfillFailed = false;
 
   constructor(
     private readonly projectId: string,
@@ -99,7 +104,13 @@ export class EngineLink {
     // fire-and-forget: a repeat of either is counted once by the ledger's watermark
     'usage.turn': ({ turnId, minActiveTurnId, bucket }) => this.recordTurn({ turnId, minActiveTurnId, bucket }),
     'usage.backfill': ({ upToTurnId, buckets, final }) => {
-      this.options.store.tokenUsage.applyBackfill(this.projectId, { upToTurnId, buckets });
+      if (this.backfillFailed) return;
+      try {
+        this.options.store.tokenUsage.applyBackfill(this.projectId, { upToTurnId, buckets });
+      } catch (error) {
+        this.backfillFailed = true;
+        throw error;
+      }
       if (final) this.endBackfill();
     },
     'lease.request': (message) => this.options.leases.receive(this.projectId, message),
@@ -119,6 +130,7 @@ export class EngineLink {
       const tagged = engineToServer.parseTrusted(raw, false);
       message = this.options.checkInFull === false && RELAYED.has(tagged.type) ? tagged : engineToServer.parse(raw);
     } catch (error) {
+      if (isBackfill(raw)) this.backfillFailed = true;
       console.error(`relay-server: refused a message from the engine of ${this.projectId}:`, error);
       return;
     }
@@ -137,8 +149,9 @@ export class EngineLink {
       this.options.store.tokenUsage.recordTurn(this.projectId, turn);
       return;
     }
-    this.heldTurns.push(turn);
-    if (this.heldTurns.length >= MAX_HELD_TURNS) this.endBackfill(); // a backfill this slow is not coming: count them as they are
+    // past the bound the turn is dropped, never counted: counting it would bury what the backfill has yet to count,
+    // while `project.db` keeps it for the next wake's backfill
+    if (this.heldTurns.length < MAX_HELD_TURNS) this.heldTurns.push(turn);
   }
 
   private endBackfill(): void {
@@ -165,6 +178,10 @@ export class EngineLink {
     change();
     if (this.holdsLeases() !== before) this.events.leasesChanged();
   }
+}
+
+function isBackfill(raw: unknown): boolean {
+  return typeof raw === 'object' && raw !== null && (raw as { type?: unknown }).type === 'usage.backfill';
 }
 
 /** The engine reports only what `project.db` holds; the project's title is the server's, so an empty one keeps it. */

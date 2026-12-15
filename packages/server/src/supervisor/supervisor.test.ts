@@ -123,6 +123,20 @@ test('live turns wait for the wake backfill to end, so none buries what it is to
   expect(store.tokenUsage.watermark('p-a').lastTurnId).toBe(21);
 });
 
+test('a refused backfill chunk stops the rest, and live turns stay held (bounded) so none buries what it missed', async () => {
+  const { store, engine, holdReady } = host();
+  const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  await holdReady('p-a');
+  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 10, buckets: [{ ...bucket, turns: 10 }], final: false });
+  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 20, buckets: Array.from({ length: 501 }, () => bucket), final: false } as unknown as EngineToServer);
+  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 30, buckets: [{ ...bucket, turns: 10 }], final: true });
+  for (let turnId = 31; turnId < 31 + 300; turnId += 1) engine('p-a').say({ type: 'usage.turn', turnId, minActiveTurnId: null, bucket });
+
+  expect(store.tokenUsage.watermark('p-a').lastTurnId).toBe(10);
+  expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 10 });
+  refused.mockRestore();
+});
+
 test('concurrent wakes spawn one engine, which gets every snapshot on wake and again on a mutation', async () => {
   const { store, spawn, supervisor, engine } = host(true, () => ({ claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } }));
   const holds = [supervisor.hold('p-a'), supervisor.hold('p-a'), supervisor.wake('p-a')];
