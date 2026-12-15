@@ -18,7 +18,7 @@ import { Icon } from './relay/Icon';
 import { Column, Row, Text } from './relay/Layout';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusBadge, type StatusTone } from './relay/Status';
-import { foundAiClis, ToolRow, WizardAiClis, type Tool } from './WizardAiClis';
+import { foundAiClis, ToolRow, useAddedAiCliTools, WizardAiClis, type Tool } from './WizardAiClis';
 
 type Environment = RpcOutput<'global.host.environment'>;
 type Capabilities = Environment['capabilities'];
@@ -173,8 +173,9 @@ function Summary({ tools, onRecheck }: { readonly tools: readonly Tool[]; readon
 function MachineStep({ onNext }: { readonly onNext: () => void }) {
   const { probe, setProbe, recheck } = useProbe();
   const capabilities = probe !== null && 'capabilities' in probe ? probe.capabilities : null;
+  const addedClis = useAddedAiCliTools();
   const foundClis = capabilities === null ? [] : foundAiClis(capabilities);
-  const tools = capabilities === null ? [] : [...foundClis.map((cli) => cli.tool), capabilities.git, capabilities.gh, capabilities.docker];
+  const tools = capabilities === null ? [] : [...foundClis.map((cli) => cli.tool), ...addedClis, capabilities.git, capabilities.gh, capabilities.docker];
   return (
     <Column gap={4}>
       <Column gap={1}>

@@ -194,6 +194,8 @@ test('Sign in on a needs-sign-in AI CLI adds its subscription, opens the sheet a
   click('Sign in');
   expect(inputOf(app.calls('global.subscriptions.change')[0])).toEqual({ op: 'add', label: 'Claude Code', providerKey: 'claude' });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  click('Sign in');
+  expect(app.calls('global.subscriptions.change')).toHaveLength(1);
   await app.subscriptions([{ id: 'claude', label: 'Claude Code', providerKey: 'claude', launch: { command: 'claude-acp', args: [], env: {} }, status: 'auth_required', lastError: null, lastProbedAt: null, auth: { signedIn: false, account: null, signInCommand: null, authMethods: [], secretHints: [], authFlow: null }, capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [] }]);
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Claude Code');
   click('Close');

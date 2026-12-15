@@ -72,6 +72,14 @@ const toolOfSubscription = (subscription: Subscription): Tool => ({
   detail: subscription.status === 'error' ? subscription.lastError : subscription.status === 'probing' ? 'Checking…' : null,
 });
 
+/** Subscriptions added outside the built-in scan (ACP Registry agents, custom commands). */
+const addedOf = (subscriptions: readonly Subscription[] | null) => (subscriptions ?? []).filter((subscription) => !isBuiltIn(subscription.providerKey));
+
+/** The added subscriptions' tool rows, so Step 1's summary counts every AI CLI row it shows. */
+export function useAddedAiCliTools(): readonly Tool[] {
+  return addedOf(useLastReady(useView(SUBSCRIPTIONS_VIEW))?.subscriptions ?? null).map(toolOfSubscription);
+}
+
 const needsSignIn = (subscription: Subscription) => subscription.status === 'auth_required' || (!subscription.auth.signedIn && subscription.status !== 'ready');
 
 interface AuthTarget {
@@ -87,13 +95,18 @@ function useAuth(recheck: () => void) {
   const subscriptions = useLastReady(useView(SUBSCRIPTIONS_VIEW))?.subscriptions ?? null;
   const [auth, setAuth] = useState<AuthTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const live = (match: string) => subscriptions?.find((subscription) => subscription.id === match || subscription.providerKey === match);
+  // An exact id wins over a provider key: a Registry agent without a valid runner id is stored under id `acp`, which other ACP subscriptions share as provider key.
+  const live = (match: string) => subscriptions?.find((subscription) => subscription.id === match) ?? subscriptions?.find((subscription) => subscription.providerKey === match);
+  const target = auth === null ? undefined : (live(auth.match) ?? auth.snapshot);
+  /** The match whose subscription is still being created; a second click must not add it again. */
+  const pending = auth !== null && target === undefined ? auth.match : null;
   const open = (target: AuthTarget) => {
     setError(null);
     setAuth(target);
   };
   /** A built-in AI CLI that never signed in has no subscription yet: it is created first, and the sheet opens once the view carries it. */
   const openBuiltIn = (key: AiCliKey, label: string) => {
+    if (pending === key) return;
     open({ match: key });
     if (live(key) !== undefined) return;
     socket.call('global.subscriptions.change', { op: 'add', label, providerKey: key }).catch((failure: unknown) => {
@@ -105,7 +118,7 @@ function useAuth(recheck: () => void) {
     setAuth(null);
     recheck();
   };
-  return { error, open, openBuiltIn, close, target: auth === null ? undefined : (live(auth.match) ?? auth.snapshot), subscriptions };
+  return { error, open, openBuiltIn, close, target, pending, subscriptions };
 }
 
 type Catalog = readonly RegistryAgent[] | null;
@@ -141,11 +154,12 @@ function useChoices(capabilities: Capabilities, subscriptions: readonly Subscrip
   const registry = useRegistry();
   const taken = new Set((subscriptions ?? []).flatMap((subscription) => [subscription.id, subscription.label]));
   const agents = (registry ?? []).filter((agent) => agent.launch !== null && !taken.has(agent.id) && !taken.has(agent.name));
+  const builtIns = AI_CLIS.filter((cli) => capabilities[cli.key]?.installed !== true);
   const options = [
-    ...AI_CLIS.filter((cli) => capabilities[cli.key]?.installed !== true).map((cli) => ({ value: builtInValue(cli.key), label: cli.label })),
+    ...builtIns.map((cli) => ({ value: builtInValue(cli.key), label: cli.label })),
     ...agents.map((agent) => ({ value: agentValue(agent.id), label: agent.name })),
   ];
-  return { loading: registry === null, agents, options };
+  return { loading: registry === null, builtIns, agents, options };
 }
 
 /** One-click install and connect for the picked choice; a CLI that still needs sign-in hands over to the auth sheet. */
@@ -190,12 +204,12 @@ type InstallableCli = Extract<(typeof AI_CLIS)[number], { install: true }>;
 /** The AI CLIs the scan found plus the subscriptions added outside it, each with live status and its own Sign in. */
 function AiCliRows({ capabilities, subscriptions, signIn }: { readonly capabilities: Capabilities; readonly subscriptions: readonly Subscription[] | null; readonly signIn: ReturnType<typeof useAuth> }) {
   const found = foundAiClis(capabilities);
-  const added = (subscriptions ?? []).filter((subscription) => !isBuiltIn(subscription.providerKey));
+  const added = addedOf(subscriptions);
   if (found.length === 0 && added.length === 0) return null;
   return (
     <div className="flex flex-col divide-y divide-border rounded-md border border-border">
       {found.map((cli) => (
-        <ToolRow key={cli.key} label={cli.label} optional={false} hint="" tool={cli.tool} onSignIn={() => signIn.openBuiltIn(cli.key, cli.label)} />
+        <ToolRow key={cli.key} label={cli.label} optional={false} hint="" tool={cli.tool} onSignIn={() => signIn.openBuiltIn(cli.key, cli.label)} signInBusy={signIn.pending === cli.key} />
       ))}
       {added.map((subscription) => (
         <ToolRow key={subscription.id} label={subscription.label} optional={false} hint="" tool={toolOfSubscription(subscription)} onSignIn={() => signIn.open({ match: subscription.id, snapshot: subscription })} />
@@ -207,10 +221,10 @@ function AiCliRows({ capabilities, subscriptions, signIn }: { readonly capabilit
 /** First-run Step 1's AI CLIs: the ones found or added, with sign-in, and one dropdown to install and connect any other. */
 export function WizardAiClis({ capabilities, onResult, recheck }: Props) {
   const signIn = useAuth(recheck);
-  const { loading, agents, options } = useChoices(capabilities, signIn.subscriptions);
+  const { loading, builtIns, agents, options } = useChoices(capabilities, signIn.subscriptions);
   const connect = useConnect(onResult, signIn);
   const [choice, setChoice] = useState('');
-  const builtIn = AI_CLIS.find((cli) => builtInValue(cli.key) === choice);
+  const builtIn = builtIns.find((cli) => builtInValue(cli.key) === choice);
   const agent = agents.find((each) => agentValue(each.id) === choice);
   const native = builtIn !== undefined && !builtIn.install;
   const reset = () => setChoice('');
