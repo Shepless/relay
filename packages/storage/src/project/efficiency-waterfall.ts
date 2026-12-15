@@ -71,7 +71,7 @@ const SELECT_STEPS = `WITH st AS (
     FROM step_dispatches AS d WHERE d.run_id = ?1
     ORDER BY d.created_at, d.id LIMIT ?2
   )
-  SELECT st.*, c.id AS checkRunId, c.command AS checkCommand, c.outcome AS checkOutcome, c.classification AS checkClassification,
+  SELECT st.*, c.id AS checkRunId, c.cwd AS checkCwd, c.command AS checkCommand, c.outcome AS checkOutcome, c.classification AS checkClassification,
     c.duration_ms AS checkDurationMs, c.lease_wait_ms AS leaseWait, c.cpu_ms AS checkCpuMs,
     c.peak_rss_mb AS checkPeakRssMb, c.peak_procs AS checkPeakProcs,
     CASE WHEN EXISTS (SELECT 1 FROM baselines AS b WHERE b.check_run_id = c.id) THEN 'baseline'
@@ -114,6 +114,7 @@ type CheckPhase = 'initial' | 'merge_retest' | 'baseline';
 /** A check run inside a step: how long it took, what it waited for and the CPU and memory it used (null when never measured). */
 interface WaterfallCheckRun {
   readonly checkRunId: number;
+  readonly cwd: string;
   readonly command: string;
   readonly outcome: string;
   readonly classification: string | null;
@@ -230,6 +231,7 @@ interface StepRow extends RunTotals, Omit<WaterfallStep, 'checkRuns' | 'costSour
   readonly costSource: 'reported' | 'estimated' | 'mixed' | null;
   readonly checkCount: number;
   readonly checkRunId: number | null;
+  readonly checkCwd: string;
   readonly checkCommand: string;
   readonly checkOutcome: string;
   readonly checkClassification: string | null;
@@ -251,7 +253,7 @@ const NO_TOTALS: RunTotals = {
 function checkRunOf(row: StepRow): WaterfallCheckRun | null {
   if (row.checkRunId === null) return null;
   return {
-    checkRunId: row.checkRunId, command: row.checkCommand, outcome: row.checkOutcome, classification: row.checkClassification,
+    checkRunId: row.checkRunId, cwd: row.checkCwd, command: row.checkCommand, outcome: row.checkOutcome, classification: row.checkClassification,
     phase: row.checkPhase, durationMs: row.checkDurationMs, leaseWaitMs: row.leaseWait, cpuMs: row.checkCpuMs,
     peakRssMb: row.checkPeakRssMb, peakProcs: row.checkPeakProcs,
   };

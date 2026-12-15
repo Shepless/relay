@@ -153,10 +153,10 @@ export const RAN_A_COMMAND = "c.command <> 'docs-scoped-check'";
 /**
  * Each check command's runs in a window by phase, read through `check_runs_created` (a seek on `created_at`, a
  * primary-key lookup of the dispatch behind each run, then one sort to group), so a merge retest of the same command
- * never blurs its initial runs. Averages of integer measures are rounded; a measure no run recorded is NULL. `cpuParallelism` is CPU time
+ * never blurs its initial runs and the same command in two folders stays two rows. Averages of integer measures are rounded; a measure no run recorded is NULL. `cpuParallelism` is CPU time
  * over the wall time of the runs that measured CPU, so unmeasured runs never dilute it. Longest in all first.
  */
-const SELECT_CHECK_STATS = `SELECT c.command AS command, ${CHECK_PHASE} AS phase,
+const SELECT_CHECK_STATS = `SELECT c.cwd AS cwd, c.command AS command, ${CHECK_PHASE} AS phase,
     count(*) AS runs,
     count(CASE WHEN c.outcome = 'passed' THEN 1 END) AS passed,
     count(CASE WHEN c.outcome <> 'passed' THEN 1 END) AS failed,
@@ -177,8 +177,8 @@ const SELECT_CHECK_STATS = `SELECT c.command AS command, ${CHECK_PHASE} AS phase
     max(c.host_load_peak) AS maxHostLoadPeak
   FROM check_runs AS c INDEXED BY check_runs_created LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id
   WHERE c.created_at >= ? AND c.created_at < ? AND ${RAN_A_COMMAND}
-  GROUP BY c.command, phase
-  ORDER BY totalDurationMs DESC, command, phase`;
+  GROUP BY c.cwd, c.command, phase
+  ORDER BY totalDurationMs DESC, command, cwd, phase`;
 
 const ABORTED = `failure_kind IN (${RUNNER_ABORT_KINDS.map((kind) => `'${kind}'`).join(', ')})`;
 

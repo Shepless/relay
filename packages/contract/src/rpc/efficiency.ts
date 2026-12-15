@@ -53,12 +53,14 @@ const rankingFilter = {
 };
 
 /**
- * How one check command ran in one phase over a window: its runs and how they ended, how long they took, and, over the runs the
+ * How one check command ran in one phase, in one folder of the repository, over a window: its runs and how they ended, how long they took, and, over the runs the
  * engine measured, the lease wait, CPU budget and use, peak memory and processes, and the host's load. A measure is null
  * when no run in the window recorded it. `cpuParallelism` is CPU time over wall time: above `avgCpuBudget`, the check
  * runs more in parallel than its lease allows.
  */
 const checkStat = object({
+  /** The repo-relative folder the command ran in; absent or `.` for the repository root. */
+  cwd: optional(string(1)),
   command: string(1),
   phase: oneOf(CHECK_PHASES),
   runs: count,
@@ -99,6 +101,8 @@ const suggestion = object({
   route: nullable(name),
   instead: nullable(name),
   command: optional(nullable(string(1))),
+  /** The folder `command` ran in when it is not the repository root. */
+  cwd: optional(string(1)),
   detail: string(),
 });
 
@@ -210,6 +214,7 @@ const releaseSlice = object({
 /** A check run inside one step: how long it took, what it waited for, and the CPU and memory it used (null when never measured). */
 const waterfallCheckRun = object({
   checkRunId: count,
+  cwd: optional(string(1)),
   command: string(1),
   outcome: name,
   classification: nullable(name),

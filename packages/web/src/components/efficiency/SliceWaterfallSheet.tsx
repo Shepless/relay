@@ -11,6 +11,7 @@ import { Panel } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { SliceStatusBadge, WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import { Sheet } from '../relay/Templates';
+import { CheckCommand } from './CheckTelemetry';
 import { CostSourceBadge, costText } from './CostSourceBadge';
 import { useDrilldown } from './drilldown';
 import { compactTokens } from '../format-tokens';
@@ -81,7 +82,7 @@ function CheckRunItem({ run }: { readonly run: CheckRun }) {
   return (
     <li className="rounded-md border p-2.5">
       <div className="flex flex-wrap items-center gap-1.5">
-        <code className="min-w-0 flex-1 basis-40 truncate font-mono">{run.command}</code>
+        <code className="min-w-0 flex-1 basis-40 truncate"><CheckCommand cwd={run.cwd} command={run.command} /></code>
         <Badge variant="outline">{checkRunPhaseLabel(run.phase)}</Badge>
         <Badge>{run.classification === null ? run.outcome : `${run.outcome} · ${run.classification}`}</Badge>
       </div>

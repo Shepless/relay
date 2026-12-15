@@ -80,7 +80,7 @@ test('checkStats() reads only the window through check_runs_created, one query w
   const zero = rows.find((row) => row.command === 'npm test 0');
   // i % 4 = 0 in [4000, 5000), all measured: i % 100 = 0 did not run (10), the other i % 20 = 0 timed out (40).
   expect(zero).toEqual({
-    command: 'npm test 0', phase: 'baseline', runs: 250, passed: 200, failed: 50, timedOut: 40, didNotRun: 10,
+    cwd: '.', command: 'npm test 0', phase: 'baseline', runs: 250, passed: 200, failed: 50, timedOut: 40, didNotRun: 10,
     totalDurationMs: 250_000, avgDurationMs: 1000, maxDurationMs: 1000, measuredRuns: 250,
     avgLeaseWaitMs: expect.any(Number) as number, maxLeaseWaitMs: 60, avgCpuBudget: 2, cpuMs: 250_000, cpuParallelism: 1,
     peakRssMb: 396, peakProcs: 9, avgHostLoadBefore: 0.5, maxHostLoadPeak: 5,
@@ -113,6 +113,22 @@ test('checkStats() splits one command by the phase it ran in and leaves out the 
     { command: 'npm test', phase: 'initial', runs: 1, failed: 0, totalDurationMs: 300 },
     { command: 'npm test', phase: 'merge_retest', runs: 2, failed: 2, totalDurationMs: 300 },
     { command: 'npm test', phase: 'baseline', runs: 1, failed: 0, totalDurationMs: 50 },
+  ]);
+  db.close();
+});
+
+test('checkStats() keeps one command run in different folders as separate rows, each through the one indexed query', () => {
+  const db = migratedProjectDb();
+  db.exec(`INSERT INTO check_runs (command, cwd, outcome, classification, duration_ms, created_at) VALUES
+    ('npm test', '.', 'passed', 'passed', 100, 4100), ('npm test', 'game', 'failed', 'tests_failed', 300, 4100),
+    ('npm test', 'game', 'passed', 'passed', 200, 4100), ('npm test', 'ticket fetcher', 'passed', 'passed', 50, 4100);`);
+  const { rows, sql } = readAndPlan(db, (store) => store.checkStats(WINDOW));
+  expect(sql).toHaveLength(1);
+  expect(planOf(db, sql[0] ?? '', [WINDOW.since, WINDOW.until])).toMatch(/^SEARCH c USING INDEX check_runs_created/);
+  expect(rows.map(({ cwd, command, runs, failed, totalDurationMs }) => ({ cwd, command, runs, failed, totalDurationMs }))).toEqual([
+    { cwd: 'game', command: 'npm test', runs: 2, failed: 1, totalDurationMs: 500 },
+    { cwd: '.', command: 'npm test', runs: 1, failed: 0, totalDurationMs: 100 },
+    { cwd: 'ticket fetcher', command: 'npm test', runs: 1, failed: 0, totalDurationMs: 50 },
   ]);
   db.close();
 });

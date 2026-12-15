@@ -150,16 +150,23 @@ function bottlenecks(steps: readonly StepTime[]): Suggestion[] {
 /** How a suggestion names the phase a check ran in; an initial check is the plain case and goes unnamed. */
 const PHASE_LABEL: Readonly<Record<CheckStat['phase'], string>> = { initial: '', merge_retest: 'Merge retest', baseline: 'Baseline on main' };
 
-/** A suggestion about one check command in one phase, the detail led by the phase unless it is the initial check. */
-const aboutCheck = (kind: Suggestion['kind'], check: CheckStat, detail: string): Suggestion => ({
-  kind, workflowSlug: null, stepName: null, route: null, instead: null, command: check.command,
-  detail: check.phase === 'initial' ? detail : `${PHASE_LABEL[check.phase]}: ${detail}`,
-});
+/** The folder a check ran in when it is not the repository root. */
+const subfolderOf = (check: CheckStat): string | undefined => (check.cwd === undefined || check.cwd === '.' ? undefined : check.cwd);
+
+/** A suggestion about one check command in one folder and phase, the detail led by the folder and phase unless it is the root's initial check. */
+const aboutCheck = (kind: Suggestion['kind'], check: CheckStat, detail: string): Suggestion => {
+  const cwd = subfolderOf(check);
+  const lead = [cwd, check.phase === 'initial' ? undefined : PHASE_LABEL[check.phase]].filter((part) => part !== undefined).join(' · ');
+  return {
+    kind, workflowSlug: null, stepName: null, route: null, instead: null, command: check.command,
+    ...(cwd === undefined ? {} : { cwd }), detail: lead === '' ? detail : `${lead}: ${detail}`,
+  };
+};
 
 /** The checks `keep` picks, worst (`measure` highest) first, ties by command, each turned into a suggestion. */
 function worstChecks(checks: readonly CheckStat[], keep: (check: CheckStat) => boolean, measure: (check: CheckStat) => number,
   advise: (check: CheckStat) => Suggestion): Suggestion[] {
-  return checks.filter(keep).sort((a, b) => measure(b) - measure(a) || compareText(a.command, b.command)).map(advise);
+  return checks.filter(keep).sort((a, b) => measure(b) - measure(a) || compareText(a.command, b.command) || compareText(a.cwd ?? '.', b.cwd ?? '.')).map(advise);
 }
 
 /** CPU over wall time above its lease's budget: the check spawns more workers than it was given and slows its neighbours. */

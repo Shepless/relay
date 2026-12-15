@@ -77,6 +77,22 @@ test('each bad-actor rule fires on its own signal, with an actionable detail', (
   expect(found[6]?.detail).toContain('Aborted 4 of 10');
 });
 
+test('a suggestion about a check outside the repository root names its folder, and the same command in two folders is judged apart', () => {
+  const found = adviseEfficiency([], [], {
+    checkStats: [
+      check('npm test', { cwd: 'game', phase: 'merge_retest', runs: 4, passed: 2, failed: 2 }),
+      check('npm test', { cwd: '.', cpuParallelism: 6, avgCpuBudget: 2 }),
+      check('npm test', { cwd: 'ticket fetcher', cpuParallelism: 6, avgCpuBudget: 2 }),
+    ],
+    runnerAborts: [],
+  });
+  expect(found.map(({ kind, cwd, detail }) => [kind, cwd, detail.split(':')[0]])).toEqual([
+    ['check_oversubscribed', undefined, 'Runs 6.0 CPUs in parallel on a budget of 2.0'],
+    ['check_oversubscribed', 'ticket fetcher', 'ticket fetcher'],
+    ['merge_retest_overhead', 'game', 'game · Merge retest'],
+  ]);
+});
+
 test('no bad-actor rule fires below its sample threshold or just under its trip point', () => {
   expect(advise([
     // Too few measured runs to judge CPU, lease wait or memory; too few runs to judge duration or timeouts.

@@ -201,7 +201,7 @@ test('slice waterfall: the newest run by default, run-wide totals, check phases 
   const [build, test, merge] = water.steps;
   expect(build?.checkRuns).toEqual([expect.objectContaining({ phase: 'baseline', outcome: 'failed' })]);
   expect(test?.checkRuns).toHaveLength(20); // 25 ran, 20 shown: that is why `truncated` is set
-  expect(test?.checkRuns[0]).toMatchObject({ phase: 'initial', durationMs: 100, leaseWaitMs: 10, cpuMs: 90, peakRssMb: 512, peakProcs: 4, classification: 'passed' });
+  expect(test?.checkRuns[0]).toMatchObject({ cwd: '.', phase: 'initial', durationMs: 100, leaseWaitMs: 10, cpuMs: 90, peakRssMb: 512, peakProcs: 4, classification: 'passed' });
   expect(merge?.checkRuns).toEqual([expect.objectContaining({ phase: 'merge_retest', outcome: 'failed', classification: 'tests_failed', leaseWaitMs: null, cpuMs: null })]);
   expect(water.events.map((e) => e.kind)).toEqual(['queued', 'start', 'hold', 'carry_on', 'retry', 'start', 'complete', 'gate']);
 

@@ -167,6 +167,14 @@ test('the window selector offers 24 hours to 90 days, reads again over the chose
   expect(panel('Check telemetry')?.textContent).toContain('No check runs in this window.');
 });
 
+test('check rows from different folders stay apart, a subfolder labelled with a muted folder prefix and the root left bare', async () => {
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf({ checkStats: [{ ...CHECK, cwd: 'game' }, { ...CHECK, cwd: 'ticket fetcher' }, { ...CHECK, cwd: '.' }] }));
+  tab('Spend & Time');
+  expect(checkRows().map((row) => row[0])).toEqual(['game/npm test', 'ticket fetcher/npm test', 'npm test']);
+  expect(body('table[aria-label="Check telemetry"] tbody td:first-child .text-muted-foreground').map((prefix) => prefix.textContent)).toEqual(['game/', 'ticket fetcher/']);
+});
+
 test('Refresh and a new window draw an outline of the screen instead of a bare spinner, and keep the chosen tab', async () => {
   const screen = renderPage();
   expect(skeletons()).toBeGreaterThan(0);
