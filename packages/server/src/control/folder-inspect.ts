@@ -1,8 +1,9 @@
 // What the add-project wizard shows of a folder before it is added: whether it is a git repository, and its name,
 // branch and check command as its manifest declares them. Read-only, and async so a slow disk never stalls the server.
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { DETECTION_MARKER_FILES, DETECTION_TEXT_FILES, detectDirectory, IGNORED_SUBFOLDERS, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, normalizeCheckCwd, type DirectoryFiles, type ProjectCheck } from '@relay-v3/contract';
 import { checkRepository, git } from './projects';
 
 export interface FolderInspection {
@@ -10,6 +11,8 @@ export interface FolderInspection {
   readonly name: string;
   readonly branch: string | null;
   readonly checkCommand: string | null;
+  /** The root's check, else the checks of its immediate subfolders; empty when none. */
+  readonly detectedChecks: readonly ProjectCheck[];
 }
 
 /** `~` and `~/…` mean the server host's home; anything else is returned as given. */
@@ -18,51 +21,46 @@ export function expandHome(path: string, home: string = homedir()): string {
   return path.startsWith('~/') ? join(home, path.slice(2)) : path;
 }
 
-const read = (path: string): Promise<string | null> => readFile(path, 'utf8').catch(() => null);
-const firstGroup = (text: string, pattern: RegExp): string | null => pattern.exec(text)?.[1]?.trim() || null;
-
-interface Manifest {
-  readonly name: string | null;
-  readonly check: string | null;
+/** What one folder holds of the files `detectDirectory` reads: one listing, then only the manifests' own text. */
+async function readDirectory(dir: string): Promise<DirectoryFiles> {
+  const present = new Set(await readdir(dir).catch(() => [] as string[]));
+  const files: Record<string, string> = {};
+  for (const marker of DETECTION_MARKER_FILES) if (present.has(marker)) files[marker] = '';
+  await Promise.all(
+    DETECTION_TEXT_FILES.filter((file) => present.has(file)).map(async (file) => {
+      // A manifest that cannot be read counts as absent.
+      const text = await readFile(join(dir, file), 'utf8').catch(() => null);
+      if (text !== null) files[file] = text;
+    }),
+  );
+  return files;
 }
 
-/** Manifests in the order they decide: the first one present that names a check command wins it, the first name wins the name. */
-const MANIFESTS: readonly { readonly file: string; readonly parse: (text: string) => Manifest }[] = [
-  {
-    file: 'package.json',
-    parse: (text) => {
-      try {
-        const json = JSON.parse(text) as { name?: unknown; scripts?: Record<string, unknown> };
-        const scripts = json.scripts ?? {};
-        const name = typeof json.name === 'string' ? json.name.trim() : '';
-        const has = (script: string): boolean => {
-          const body = scripts[script];
-          return typeof body === 'string' && body.trim() !== '';
-        };
-        return { name: name || null, check: has('check') ? 'npm run check' : has('test') ? 'npm test' : null };
-      } catch {
-        return { name: null, check: null };
-      }
-    },
-  },
-  { file: 'Cargo.toml', parse: (text) => ({ name: firstGroup(text, /^\s*name\s*=\s*"([^"]+)"/m), check: 'cargo test' }) },
-  { file: 'go.mod', parse: (text) => ({ name: firstGroup(text, /^module\s+(\S+)/m)?.split('/').pop() ?? null, check: 'go test ./...' }) },
-  { file: 'pyproject.toml', parse: (text) => ({ name: firstGroup(text, /^\s*name\s*=\s*"([^"]+)"/m), check: 'pytest' }) },
-  { file: 'Makefile', parse: (text) => ({ name: null, check: /^check:/m.test(text) ? 'make check' : /^test:/m.test(text) ? 'make test' : null }) },
-];
+/** Checks of the real, visible, non-ignored folders directly under `root`, sorted by name, up to the caps. */
+async function subfolderChecks(root: string): Promise<ProjectCheck[]> {
+  // `isDirectory()` is false for a symlink, so a link out of the repository is never followed.
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const names = entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !IGNORED_SUBFOLDERS.has(entry.name))
+    .map((entry) => entry.name)
+    .sort() // default order is by UTF-16 code unit, the same on every host
+    .slice(0, MAX_DETECT_SUBFOLDERS);
+  const found = await Promise.all(names.map(async (folder) => ({ folder, check: detectDirectory(await readDirectory(join(root, folder))).check })));
+  const checks: ProjectCheck[] = [];
+  for (const { folder, check } of found) {
+    const cwd = normalizeCheckCwd(folder);
+    if (check !== null && cwd.ok) checks.push({ cwd: cwd.cwd, command: check });
+    if (checks.length >= MAX_PROJECT_CHECKS) break;
+  }
+  return checks;
+}
 
 /** Inspects the git repository's top folder at `path` (`~` expanded); throws, naming why, when it is not one. */
 export async function inspectFolder(path: string, home?: string): Promise<FolderInspection> {
   const top = await checkRepository(expandHome(path, home));
   const branch = (await git(top, 'rev-parse', '--abbrev-ref', 'HEAD').catch(() => '')).trim();
-  let name: string | null = null;
-  let check: string | null = null;
-  for (const { file, parse } of MANIFESTS) {
-    const text = await read(join(top, file));
-    if (text === null) continue;
-    const found = parse(text);
-    name ??= found.name;
-    check ??= found.check;
-  }
-  return { path: top, name: name ?? basename(top), branch: branch && branch !== 'HEAD' ? branch : null, checkCommand: check };
+  const root = detectDirectory(await readDirectory(top));
+  // A root check decides the repository alone; only a root without one is searched for subfolder checks.
+  const detectedChecks = root.check === null ? await subfolderChecks(top) : [{ cwd: '.', command: root.check }];
+  return { path: top, name: root.name ?? basename(top), branch: branch && branch !== 'HEAD' ? branch : null, checkCommand: root.check, detectedChecks };
 }

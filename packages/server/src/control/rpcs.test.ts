@@ -163,7 +163,7 @@ test("projects.browse 'inspect' reads a repository's name, branch and check comm
   writeFileSync(join(root, 'go.mod'), 'module example.test/app\n');
   const path = realpathSync(root);
   const answer = await handlers(undefined)['global.projects.browse']({ op: 'inspect', path: root });
-  expect(answer).toEqual({ path, homeDir: homedir(), isGitRepo: true, entries: [{ name: '.git', isDir: true, isGitRepo: false }, { name: 'go.mod', isDir: false }], inspection: { path, name: 'app', branch: 'main', checkCommand: 'go test ./...' } });
+  expect(answer).toEqual({ path, homeDir: homedir(), isGitRepo: true, entries: [{ name: '.git', isDir: true, isGitRepo: false }, { name: 'go.mod', isDir: false }], inspection: { path, name: 'app', branch: 'main', checkCommand: 'go test ./...', detectedChecks: [{ cwd: '.', command: 'go test ./...' }] } });
   await expect(handlers(undefined)['global.projects.browse']({ op: 'inspect', path: dir })).rejects.toThrow();
 });
 

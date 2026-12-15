@@ -204,7 +204,17 @@ export const GLOBAL_PROCEDURES = {
       isGitRepo: optional(boolean()),
       entries: array(object({ name, isDir: boolean(), isGitRepo: optional(boolean()) })),
       /** Only for `inspect`: what the git repository at `path` is, read from its manifest. */
-      inspection: optional(object({ path: name, name, branch: nullable(name), checkCommand: nullable(name) })),
+      inspection: optional(
+        object({
+          path: name,
+          name,
+          branch: nullable(name),
+          /** The root's check command; null when it has none, even if its subfolders do. */
+          checkCommand: nullable(name),
+          /** Every detected check, sorted: the root's, else those of its immediate subfolders; [] when none. */
+          detectedChecks: array(object({ cwd: name, command: name })),
+        }),
+      ),
     }),
   ),
   'global.projects.remove': procedure(object({ projectId: name, deleteFiles: boolean() }), done),

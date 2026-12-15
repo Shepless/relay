@@ -1,0 +1,105 @@
+// Project checks: where in a repository a check command runs, and how a folder's manifests name one. Pure rules shared by
+// the server's folder inspection and the engine's detection, so neither parses manifests of its own.
+
+export const MAX_PROJECT_CHECKS = 32;
+export const MAX_DETECT_SUBFOLDERS = 64;
+
+/** Folders that hold dependencies, build output or caches, never a project of their own. */
+export const IGNORED_SUBFOLDERS: ReadonlySet<string> = new Set([
+  '.git', 'node_modules', 'dist', 'build', 'out', 'target', 'vendor', '.next', '.nuxt', '.svelte-kit', '.turbo', '.cache', '.venv', 'venv',
+  '__pycache__', '.pytest_cache', '.mypy_cache', 'coverage', 'tmp', 'temp',
+]);
+
+export interface ProjectCheck {
+  /** A POSIX folder relative to the repository root: `.` for the root itself, else e.g. `game` or `ticket fetcher`. */
+  readonly cwd: string;
+  readonly command: string;
+}
+
+type CwdResult = { readonly ok: true; readonly cwd: string } | { readonly ok: false; readonly reason: string };
+
+/**
+ * A check folder as the repository-relative POSIX path it names (`.` for none, `./game/` → `game`). A folder that could
+ * leave the repository or be read two ways is refused: absolute, `..`, backslashes, NUL bytes and empty segments (`a//b`).
+ */
+export function normalizeCheckCwd(raw: string | null | undefined): CwdResult {
+  const value = raw ?? '';
+  if (value.includes('\0')) return { ok: false, reason: 'A check folder cannot contain a NUL byte' };
+  if (value.includes('\\')) return { ok: false, reason: 'A check folder uses "/" separators, never "\\"' };
+  if (value.startsWith('/')) return { ok: false, reason: 'A check folder is relative to the repository, never absolute' };
+  const segments = (value.endsWith('/') ? value.slice(0, -1) : value).split('/');
+  if (segments.some((segment, index) => segment === '' && !(index === 0 && segments.length === 1))) return { ok: false, reason: 'A check folder cannot have an empty segment' };
+  if (segments.includes('..')) return { ok: false, reason: 'A check folder cannot leave the repository with ".."' };
+  const kept = segments.filter((segment) => segment !== '' && segment !== '.');
+  return { ok: true, cwd: kept.length === 0 ? '.' : kept.join('/') };
+}
+
+/** Files whose text a folder's detection reads. */
+export const DETECTION_TEXT_FILES = ['package.json', 'Cargo.toml', 'go.mod', 'pyproject.toml', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Makefile'] as const;
+/** Files only their presence matters of; reading a lockfile's text would be wasted work. */
+export const DETECTION_MARKER_FILES = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'package-lock.json', 'uv.lock', 'poetry.lock'] as const;
+/** What a caller found of the detection files in one folder: a present file's text (empty for a marker file) by its name. */
+export type DirectoryFiles = Readonly<Record<string, string | undefined>>;
+
+export interface Detection {
+  readonly name: string | null;
+  /** The shell command that checks this folder, or null when its manifests name none. */
+  readonly check: string | null;
+}
+
+const firstGroup = (text: string, pattern: RegExp): string | null => pattern.exec(text)?.[1]?.trim() || null;
+const NO_DETECTION: Detection = { name: null, check: null };
+const PACKAGE_SCRIPTS = ['check', 'ci', 'verify', 'test', 'typecheck', 'lint', 'build'] as const;
+const PACKAGE_MANAGERS = ['npm', 'pnpm', 'yarn', 'bun'] as const;
+
+function packageManager(files: DirectoryFiles, declared: unknown): string {
+  if (files['pnpm-lock.yaml'] !== undefined) return 'pnpm';
+  if (files['yarn.lock'] !== undefined) return 'yarn';
+  if (files['bun.lock'] !== undefined || files['bun.lockb'] !== undefined) return 'bun';
+  if (files['package-lock.json'] !== undefined) return 'npm';
+  const named = typeof declared === 'string' ? declared.split('@')[0] : '';
+  return PACKAGE_MANAGERS.find((manager) => manager === named) ?? 'npm';
+}
+
+function detectPackage(text: string, files: DirectoryFiles): Detection {
+  let json: { name?: unknown; scripts?: unknown; packageManager?: unknown };
+  try {
+    json = JSON.parse(text) as typeof json;
+  } catch {
+    return NO_DETECTION;
+  }
+  const scripts = typeof json.scripts === 'object' && json.scripts !== null ? (json.scripts as Record<string, unknown>) : {};
+  // `npm init`'s stub test script runs nothing, so it names no check.
+  const runs = (script: string): boolean => typeof scripts[script] === 'string' && scripts[script].trim() !== '' && !(script === 'test' && /no test specified/i.test(scripts[script]));
+  const script = PACKAGE_SCRIPTS.find(runs);
+  const manager = packageManager(files, json.packageManager);
+  const name = typeof json.name === 'string' ? json.name.trim() : '';
+  return { name: name || null, check: script === undefined ? null : manager === 'npm' && script === 'test' ? 'npm test' : `${manager} run ${script}` };
+}
+
+function detectPython(files: DirectoryFiles): Detection | null {
+  const project = files['pyproject.toml'];
+  if (project === undefined && !['pytest.ini', 'tox.ini', 'setup.cfg'].some((file) => files[file] !== undefined)) return null;
+  const poetry = files['poetry.lock'] !== undefined || /\[tool\.poetry\]/.test(project ?? '');
+  const check = files['uv.lock'] !== undefined ? 'uv run pytest' : poetry ? 'poetry run pytest' : 'pytest';
+  return { name: project === undefined ? null : firstGroup(project, /^\s*name\s*=\s*"([^"]+)"/m), check };
+}
+
+/** Each manifest in the order it decides: the first that names a check wins the command, and the first name wins the name. */
+function detections(files: DirectoryFiles): Detection[] {
+  const { 'package.json': pkg, 'Cargo.toml': cargo, 'go.mod': go, Makefile: make } = files;
+  const found: (Detection | null)[] = [
+    pkg === undefined ? null : detectPackage(pkg, files),
+    cargo === undefined ? null : { name: firstGroup(cargo, /^\s*name\s*=\s*"([^"]+)"/m), check: 'cargo test' },
+    go === undefined ? null : { name: firstGroup(go, /^module\s+(\S+)/m)?.split('/').pop() ?? null, check: 'go test ./...' },
+    detectPython(files),
+    make === undefined ? null : { name: null, check: /^check\s*:/m.test(make) ? 'make check' : /^test\s*:/m.test(make) ? 'make test' : null },
+  ];
+  return found.filter((detection): detection is Detection => detection !== null);
+}
+
+/** The name and check command one folder's files declare. */
+export function detectDirectory(files: DirectoryFiles): Detection {
+  const found = detections(files);
+  return { name: found.find((d) => d.name !== null)?.name ?? null, check: found.find((d) => d.check !== null)?.check ?? null };
+}
