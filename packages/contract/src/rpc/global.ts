@@ -39,7 +39,7 @@ const usageSummary = object({
   daily: array(object({
     dayUtc: name,
     ...usageCounters,
-    bySubscription: array(object({ subscriptionId: name, inputTokens: count, outputTokens: count, cacheReadTokens: count })),
+    bySubscription: array(object({ subscriptionId: name, inputTokens: count, outputTokens: count, cacheReadTokens: count, cacheWriteTokens: count })),
   })),
 });
 

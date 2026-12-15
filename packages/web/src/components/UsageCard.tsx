@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
 import type { ThreadUsage } from './ContextMeter';
-import { compactTokens } from './format-tokens';
+import { compactTokens, promptTokens } from './format-tokens';
 import { useUsageSummary } from './UsageBurnPanel';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
@@ -89,14 +89,14 @@ function ThisThread({ usage }: { readonly usage: ThreadUsage }) {
     <div data-thread-usage className="flex min-w-0 flex-col gap-1">
       <Heading>This thread</Heading>
       <p className="m-0 tabular-nums">
-        {compactTokens(usage.totalInputTokens + usage.totalCacheReadTokens + usage.totalCacheWriteTokens)} in / {compactTokens(usage.totalOutputTokens)} out{usage.hasPartialTelemetry ? ' · approx.' : ''}
+        {compactTokens(promptTokens({ inputTokens: usage.totalInputTokens, cacheReadTokens: usage.totalCacheReadTokens, cacheWriteTokens: usage.totalCacheWriteTokens }))} in / {compactTokens(usage.totalOutputTokens)} out{usage.hasPartialTelemetry ? ' · approx.' : ''}
       </p>
       <ul className="caption m-0 flex list-none flex-col gap-0.5 p-0">
         {usage.byModel.map((entry) => (
           <li key={`${entry.runner}/${entry.model ?? ''}`} className="flex min-w-0 justify-between gap-3">
             <span className="min-w-0 truncate">{entry.model ?? entry.runner}</span>
             <span className="whitespace-nowrap tabular-nums text-muted-foreground">
-              {compactTokens(entry.inputTokens + entry.cacheReadTokens + entry.cacheWriteTokens)} in / {compactTokens(entry.outputTokens)} out{entry.partialTurns > 0 ? ' · approx.' : ''}
+              {compactTokens(promptTokens(entry))} in / {compactTokens(entry.outputTokens)} out{entry.partialTurns > 0 ? ' · approx.' : ''}
             </span>
           </li>
         ))}
@@ -125,7 +125,7 @@ function HostBurn({ onOpenUsage }: { readonly onOpenUsage: () => void }) {
         <p className="caption text-muted-foreground">Loading…</p>
       ) : (
         <p className="m-0 tabular-nums">
-          {compactTokens(totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens + totals.outputTokens)} tokens · {hit === null ? 'no cache data' : `${Math.round(hit * 100)}% cached`}{totals.partialTurns > 0 ? ' · approx.' : ''}
+          {compactTokens(promptTokens(totals) + totals.outputTokens)} tokens · {hit === null ? 'no cache data' : `${Math.round(hit * 100)}% cached`}{totals.partialTurns > 0 ? ' · approx.' : ''}
         </p>
       )}
       <TextLink arrow onClick={onOpenUsage}>Usage &amp; Burn</TextLink>

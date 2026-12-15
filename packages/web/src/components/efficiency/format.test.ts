@@ -1,6 +1,6 @@
 import { COST_SOURCES, FAILURE_KINDS, REVIEW_VERDICTS } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { checkPhaseLabel, checkRunPhaseLabel, compactTokens, costSourceLabel, dollars, failureKindLabel, failureLabel, percent, routeOf, span, storedVerdictLabel, verdictLabel } from './format';
+import { checkPhaseLabel, checkRunPhaseLabel, costSourceLabel, dollars, failureKindLabel, failureLabel, percent, routeOf, span, storedVerdictLabel, verdictLabel } from './format';
 
 test('dollars keeps a tenth of a cent under $1 and whole cents above', () => {
   expect([0, 0.0123, 0.9996, 1, 12.345].map(dollars)).toEqual(['$0.000', '$0.012', '$1.000', '$1.00', '$12.35']);
@@ -12,10 +12,6 @@ test('span picks ms, s or min, and a dash when unknown', () => {
 
 test('percent rounds a rate to a whole percent, and a dash when unknown', () => {
   expect([null, 0, 0.666, 1].map(percent)).toEqual(['—', '0%', '67%', '100%']);
-});
-
-test('compactTokens abbreviates thousands and millions', () => {
-  expect([950, 1_234, 999_950, 3_400_000].map(compactTokens)).toEqual(['950', '1.2k', '1.0M', '3.4M']);
 });
 
 test('routeOf adds effort and speed only when set', () => {

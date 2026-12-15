@@ -405,7 +405,7 @@ test('Checks shows each check with its evidence folded; Timeline lists each run 
   expect(Array.from(document.querySelectorAll('[role="dialog"] section > header'), (head) => /^Attempt \d/.exec(head.textContent ?? '')?.[0])).toEqual(['Attempt 1', 'Attempt 2']);
   // the oldest attempt first; its steps in the order they started, with who ran them, how long, and what they concluded
   const steps = (n: number) => Array.from(document.querySelectorAll(`ol[aria-label="Attempt ${n} steps"] li`), (each) => each.textContent);
-  expect(steps(1)).toEqual(['Buildsonnet · claude50s12.0k in · 88% cached · 3.1k out', 'Reviewopus · claude1mHandoff · 1.2k tokens · diff + commitAdd a test']);
+  expect(steps(1)).toEqual(['Buildsonnet · claude50s100k in · 88% cached · 3.1k out', 'Reviewopus · claude1mHandoff · 1.2k tokens · diff + commitAdd a test']);
   expect(screen.calls('pipeline.dispatchHandoff')).toEqual([]); // read only when a handoff is opened
   expect(steps(2)).toEqual(['Buildsonnet · claudeView transcript']);
 });

@@ -842,6 +842,11 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   act(() => again.unmount());
 });
 
+const THREAD_USAGE = {
+  asOfTurnId: 1, totalTurns: 1, totalInputTokens: 2_000, totalOutputTokens: 2_000, totalCacheReadTokens: 10_000, totalCacheWriteTokens: 0, totalCostUsd: 0, hasPartialTelemetry: false,
+  byModel: [{ runner: 'claude' as const, model: 'opus', turns: 1, inputTokens: 2_000, outputTokens: 2_000, cacheReadTokens: 10_000, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 }],
+};
+
 test("live: the composer keeps each chat's context meter, Compact, sent history and unsent draft through switching chats and reopening the screen", async () => {
   screenWidth(true);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the meter's tooltip measures its arrow
@@ -853,7 +858,7 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   const read = (rev: number, draftText: string) => {
     const subId = screen.sent.findLast((message) => message.view?.name === 'chats')?.subId;
     screen.say({ type: 'view.patch', subId, rev, view: { name: 'chats', value: { chats: [summary('idle')], folders: [], more: false } } });
-    return screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' }, draftText, context: { used: 150_000, size: 200_000, quality: 'full' } });
+    return screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' }, draftText, context: { used: 150_000, size: 200_000, quality: 'full' }, threadUsage: THREAD_USAGE });
   };
   const caughtUp = (turnMeta: object[] = []) => {
     const subId = screen.sent.findLast((message) => message.type === 'stream.sub')?.subId;
@@ -872,6 +877,9 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   caughtUp([{ turnId: 1, runner: 'claude', model: 'opus', effort: 'medium', state: 'done', startedAt: 0, endedAt: 0, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: 190_000, contextSize: 200_000, telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null }]);
   expect(meter()?.getAttribute('data-context-meter')).toBe('destructive');
   act(() => (meter() as HTMLButtonElement).click());
+  // the popover carries the thread's totals (prompt = input + cache) and the way to the usage tab
+  expect(document.querySelector('[data-thread-usage]')!.textContent).toContain('Thread total · 12k in / 2k out');
+  expect(Array.from(document.querySelectorAll('button')).some((each) => each.textContent === 'View usage')).toBe(true);
   act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('Compact'))!.click());
   expect(calls('chat.compact')).toEqual([{ sessionId: CHAT }]);
 

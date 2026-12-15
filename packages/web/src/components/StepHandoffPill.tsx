@@ -6,7 +6,7 @@ import { cn } from '../ui/cn';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { CopyButton } from './CodeBlock';
-import { compactTokens } from './efficiency/format';
+import { compactTokens } from './format-tokens';
 
 interface StepHandoff {
   readonly kind: DispatchHandoffKind;

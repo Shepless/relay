@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import type { ModelSwitchItem } from './chat-exchanges';
 import { CopyButton } from './CodeBlock';
@@ -53,12 +53,18 @@ function useCarriedSummary(item: ModelSwitchItem, handoff: Handoff | undefined, 
   const key = `${item.id}:${handoff?.handoffBlobHash ?? ''}`;
   const [kept, setKept] = useState<{ readonly key: string; readonly summary: Summary } | null>(null);
   const summary = kept !== null && kept.key === key ? kept.summary : initialSummary(handoff);
-  const settle = (next: Summary) => setKept((prev) => (prev === null || prev.key === key ? { key, summary: next } : prev));
+  // the key the row has now: a read that outlives its key must not settle into (or hold up) the next one
+  const liveKey = useRef(key);
+  liveKey.current = key;
+  const settle = (readKey: string, next: Summary) => {
+    if (liveKey.current === readKey) setKept({ key: readKey, summary: next });
+  };
   const read = () => {
-    settle({ state: 'loading' });
+    const readKey = key;
+    settle(readKey, { state: 'loading' });
     loadItemBlob(item.id).then(
-      (text) => settle({ state: 'ready', text }),
-      () => settle({ state: 'failed' }),
+      (text) => settle(readKey, { state: 'ready', text }),
+      () => settle(readKey, { state: 'failed' }),
     );
   };
   return { summary, read };

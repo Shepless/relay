@@ -17,13 +17,6 @@ export function span(ms: number | null): string {
 /** A 0..1 rate as a whole percent. */
 export const percent = (rate: number | null): string => (rate === null ? DASH : `${Math.round(rate * 100)}%`);
 
-/** A token count as `950`, `1.2k` or `3.4M`. */
-export function compactTokens(count: number): string {
-  if (count < 1_000) return `${Math.round(count)}`;
-  if (count < 999_950) return `${(count / 1_000).toFixed(1)}k`; // 999 950 and up would round to "1000.0k"
-  return `${(count / 1_000_000).toFixed(1)}M`;
-}
-
 const COST_SOURCE: Readonly<Record<CostSource, string>> = { reported: 'Reported', estimated: 'Estimated', mixed: 'Mixed', unknown: 'Unknown' };
 export const costSourceLabel = (source: CostSource): string => COST_SOURCE[source];
 

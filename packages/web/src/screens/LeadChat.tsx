@@ -157,7 +157,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
               upload={actions.upload}
               picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
               queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
-              meter={<ContextMeter key={opened} context={context} running={running} onCompact={compact} />}
+              meter={<ContextMeter key={opened} context={context} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
               chat={opened}
               savedDraft={savedDraft}
               onDraft={draft.change}

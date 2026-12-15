@@ -192,7 +192,7 @@ export class TokenUsageStore {
         dayUtc,
         ...counters(dayGroups.get(dayUtc) ?? emptyAcc()),
         bySubscription: [...group(dayRows, (r) => r.subscriptionId)].map(([subscriptionId, acc]) => ({
-          subscriptionId, inputTokens: acc.inputTokens, outputTokens: acc.outputTokens, cacheReadTokens: acc.cacheReadTokens,
+          subscriptionId, inputTokens: acc.inputTokens, outputTokens: acc.outputTokens, cacheReadTokens: acc.cacheReadTokens, cacheWriteTokens: acc.cacheWriteTokens,
         })),
       };
     });

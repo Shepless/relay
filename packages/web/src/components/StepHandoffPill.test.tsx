@@ -41,7 +41,7 @@ test('cache hit counts cache writes in its denominator, is omitted for partial s
 test('the token badge reads compact on its face, and opens the exact breakdown on a tap', () => {
   mount(<StepTokenBadge step={{ inputTokens: 12_000, outputTokens: 3_100, cacheReadTokens: 88_000, costUsd: 0.5 }} />);
   const badge = document.querySelector('[data-step-tokens]') as HTMLButtonElement;
-  expect(badge.textContent).toBe('12.0k in · 88% cached · 3.1k out');
+  expect(badge.textContent).toBe('100k in · 88% cached · 3.1k out');
   act(() => badge.click());
   const text = document.querySelector('[data-slot="popover-content"]')?.textContent ?? '';
   expect(text).toContain('Input12,000');
@@ -52,7 +52,7 @@ test('the token badge reads compact on its face, and opens the exact breakdown o
 test('a partial step is marked approximate with an approx. label, and an unknown cost or zero count is left out of the breakdown', () => {
   mount(<StepTokenBadge step={{ inputTokens: 31_400, outputTokens: 1_900, cacheReadTokens: 100, cacheWriteTokens: 0, thoughtTokens: 0, costUsd: 0, partialTelemetry: true }} />);
   const badge = document.querySelector('[data-step-tokens]') as HTMLButtonElement;
-  expect(badge.textContent).toContain('≈ 31.4k');
+  expect(badge.textContent).toContain('≈ 31.5k');
   expect(document.querySelector('[data-approx]')?.textContent).toBe('approx.');
   act(() => badge.click());
   const text = document.querySelector('[data-slot="popover-content"]')?.textContent ?? '';

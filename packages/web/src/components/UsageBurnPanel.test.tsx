@@ -43,7 +43,7 @@ const summary = (days: number, over: object = {}) => ({
   bySubscription: [{ subscriptionId: 'claude', label: 'Claude Max', providerKey: 'claude', ...counters({ partialTurns: 1 }), byModel: [{ model: 'opus', ...counters() }] }],
   byProject: [{ projectId: 'p1', projectName: 'Relay', ...counters() }],
   byRole: [{ role: 'lead', ...counters() }],
-  daily: [{ dayUtc: '2026-12-01', ...counters(), bySubscription: [{ subscriptionId: 'claude', inputTokens: 1000, outputTokens: 500, cacheReadTokens: 3000 }] }],
+  daily: [{ dayUtc: '2026-12-01', ...counters(), bySubscription: [{ subscriptionId: 'claude', inputTokens: 1000, outputTokens: 500, cacheReadTokens: 3000, cacheWriteTokens: 200 }] }],
   ...over,
 });
 const text = () => document.body.textContent ?? '';
@@ -54,6 +54,9 @@ test('loads, then shows stats, the daily chart, honest breakdowns; switching ran
   await answer(summary(30));
   expect(sent.at(-1)?.call?.input).toEqual({ days: 30 });
   expect(text()).toContain('Daily token burn');
+  act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="radio"], button')).find((each) => each.textContent === 'Table')!.click());
+  expect(document.querySelector('table td')?.textContent).toBe('4,700'); // input + output + cache read + cache write, as the totals count a prompt
+  act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="radio"], button')).find((each) => each.textContent === 'Chart')!.click());
   expect(text()).toContain('4.5k');
   expect(text()).toContain('By subscription');
   expect(text()).toContain('Claude Max');

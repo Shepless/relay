@@ -13,7 +13,8 @@ import { SliceStatusBadge, WorkTypeLabel, workTypeFromSlug } from '../relay/Stat
 import { Sheet } from '../relay/Templates';
 import { CostSourceBadge, costText } from './CostSourceBadge';
 import { useDrilldown } from './drilldown';
-import { checkRunPhaseLabel, compactTokens, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
+import { compactTokens } from '../format-tokens';
+import { checkRunPhaseLabel, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
 import { ReportNote } from './ReportNote';
 import { AgentTranscriptSlideOver } from '../AgentTranscriptSlideOver';
 import { stepTranscriptOf, type TranscriptStep } from '../SliceStepTrack';

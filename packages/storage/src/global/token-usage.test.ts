@@ -76,6 +76,11 @@ test('summary groups by subscription, model, project, role and zero-filled day, 
   noCache.store.tokenUsage.recordTurn('p1', { turnId: 1, minActiveTurnId: null, bucket: bucket({ cacheReadTokens: 0, cacheDenomTokens: 0 }) });
   expect(noCache.store.tokenUsage.summary(7).totals.cacheHitRate).toBeNull();
 
+  // a day's per-subscription split carries cache writes, so a stacked chart of it sums to the whole prompt
+  const written = setup();
+  written.store.tokenUsage.recordTurn('p1', { turnId: 1, minActiveTurnId: null, bucket: bucket({ cacheWriteTokens: 25 }) });
+  expect(written.store.tokenUsage.summary(7).daily.at(-1)?.bySubscription).toEqual([{ subscriptionId: 's1', inputTokens: 100, outputTokens: 50, cacheReadTokens: 300, cacheWriteTokens: 25 }]);
+
   // Reads and the retention prune stay on the primary-key index.
   await withinBudget(db, { maxQueries: 4 }, (counted) => {
     const counting = storeAt(counted, { now: NOW });

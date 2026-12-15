@@ -4,7 +4,7 @@ import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { ChartPanel } from './ChartBlock';
 import { ReportNote } from './efficiency/ReportNote';
-import { compactTokens } from './format-tokens';
+import { compactTokens, promptTokens } from './format-tokens';
 import { Badge } from './relay/Badge';
 import { Skeleton, Stat, StatGrid } from './relay/Extras';
 import { Panel, PanelRow } from './relay/Panel';
@@ -22,7 +22,7 @@ const RANGES: readonly { readonly value: string; readonly label: string }[] = [
 const ROLE: Readonly<Record<UsageSummary['byRole'][number]['role'], string>> = { lead: 'Lead chat', delivery: 'Delivery', playbook: 'Playbooks', other: 'Other' };
 
 const percent = (rate: number | null): string => (rate === null ? '—' : `${Math.round(rate * 100)}%`);
-const totalOf = (c: Counters): number => c.inputTokens + c.cacheReadTokens + c.cacheWriteTokens + c.outputTokens;
+const totalOf = (c: Counters): number => promptTokens(c) + c.outputTokens;
 
 /** The host-wide burn for `days` UTC days, read from the host's ledger (no project engine wakes); null while loading, a message when it failed. */
 export function useUsageSummary(days: Days): { readonly summary: UsageSummary | null; readonly error: string | null; readonly retry: () => void } {
@@ -58,7 +58,7 @@ function dailyChart(summary: UsageSummary): ChartSpec {
       name: labelOf.get(id) ?? id,
       values: summary.daily.map((day) => {
         const found = day.bySubscription.find((s) => s.subscriptionId === id);
-        return found === undefined ? 0 : found.inputTokens + found.outputTokens + found.cacheReadTokens;
+        return found === undefined ? 0 : promptTokens(found) + found.outputTokens;
       }),
     })),
   };

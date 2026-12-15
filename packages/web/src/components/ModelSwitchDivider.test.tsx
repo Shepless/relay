@@ -74,3 +74,23 @@ test('pending and legacy rows are a plain divider with nothing to open', () => {
   expect(legacy.host.querySelector('[data-slot="collapsible-trigger"]')).toBeNull();
   expect(legacy.host.textContent).toBe('opus→gpt-5.5· Switched to gpt-5.5· you chose');
 });
+
+test('a read that outlives its row never settles into the next one, which reads its own blob', async () => {
+  const pending = new Map<number, (text: string) => void>();
+  const load = vi.fn((id: number) => new Promise<string>((resolve) => pending.set(id, resolve)));
+  const row = (id: number) => item({ id, handoff: { ...HANDOFF, handoffBlobHash: String(id).repeat(64), carriedSummary: `preview ${id}` } });
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const show = (id: number) => act(() => root.render(<ModelSwitchDivider item={row(id)} loadItemBlob={load} />));
+  const toggle = () => act(() => host.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!.click());
+  show(1);
+  toggle();
+  show(2); // the row's key changes while row 1's blob is still loading
+  await act(async () => pending.get(1)!('summary of 1'));
+  expect(host.textContent).not.toContain('summary of 1');
+  toggle(); // fold
+  toggle(); // unfold: row 2 is still unread, so it reads its own blob
+  expect(load.mock.calls).toEqual([[1], [2]]);
+  await act(async () => pending.get(2)!('summary of 2'));
+  expect(host.querySelector('[data-handoff-carried]')!.textContent).toContain('summary of 2');
+});

@@ -179,9 +179,9 @@ test('the context meter follows the latest turn that reported its context, warns
 });
 
 test("the context meter's popover adds thread totals per model once the thread has a turn, and its usage action closes it", () => {
-  const entry = (runner: 'claude' | 'codex', inputTokens: number) => ({ runner, model: null, turns: 1, inputTokens, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 });
+  const entry = (runner: 'claude' | 'codex', inputTokens: number, cacheReadTokens = 0) => ({ runner, model: null, turns: 1, inputTokens, outputTokens: 500, cacheReadTokens, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 });
   const usage = (totalTurns: number, byModel: ThreadUsage['byModel']): ThreadUsage => ({
-    asOfTurnId: 2, totalTurns, totalInputTokens: 3_000, totalOutputTokens: 1_000, totalCacheReadTokens: 0, totalCacheWriteTokens: 0, totalCostUsd: 0, hasPartialTelemetry: false, byModel,
+    asOfTurnId: 2, totalTurns, totalInputTokens: 3_000, totalOutputTokens: 1_000, totalCacheReadTokens: 40_000, totalCacheWriteTokens: 0, totalCostUsd: 0, hasPartialTelemetry: false, byModel,
   });
   const onOpenUsage = vi.fn();
   const open = (threadUsage: ThreadUsage) => {
@@ -191,8 +191,10 @@ test("the context meter's popover adds thread totals per model once the thread h
   open(usage(0, []));
   expect(document.querySelector('[data-thread-usage]')).toBeNull();
   act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  open(usage(2, [entry('claude', 2_000), entry('codex', 1_000)]));
-  expect(document.querySelector('[data-thread-usage]')!.textContent).toContain('Thread total · 3k in / 1k out');
+  open(usage(2, [entry('claude', 2_000, 40_000), entry('codex', 1_000)]));
+  // a prompt is input plus cache reads: the same total the usage card shows
+  expect(document.querySelector('[data-thread-usage]')!.textContent).toContain('Thread total · 43k in / 1k out');
+  expect(document.querySelector('[data-thread-usage] li')!.textContent).toContain('42k in / 500 out');
   expect(document.querySelectorAll('[data-thread-usage] li')).toHaveLength(2);
   act(() => Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'View usage')!.click());
   expect(onOpenUsage).toHaveBeenCalledTimes(1);

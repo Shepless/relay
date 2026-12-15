@@ -18,7 +18,7 @@ const withTurn = (entry: ModelUsage, turn: TurnMeta): ModelUsage => ({
 /**
  * `read` (the chat's totals as of its latest finished turn when `chat.item` answered) plus every turn the stream has
  * finished since, so the totals keep growing while the chat runs without re-reading. Nothing is read yet → nothing to say.
- * A finished turn that reports less than full telemetry counts as partial, never as exact. Cost is not on the stream,
+ * Ended means done, failed or stopped (a replaced turn too): what `chat.item` counts, so totals never jump on reload. A turn that reports less than full telemetry counts as partial, never as exact. Cost is not on the stream,
  * so live turns add tokens only.
  */
 export function mergeThreadUsage(read: ThreadUsage | undefined, turns: ReadonlyMap<number, TurnMeta>): ThreadUsage | undefined {
@@ -28,7 +28,7 @@ export function mergeThreadUsage(read: ThreadUsage | undefined, turns: ReadonlyM
   const total = { ...read };
   let newest = read.asOfTurnId;
   for (const turn of turns.values()) {
-    if (turn.state !== 'done' || turn.runner === null || turn.turnId <= since || turn.replacedKind !== null) continue;
+    if (turn.state === 'queued' || turn.state === 'running' || turn.runner === null || turn.turnId <= since) continue;
     const key = `${turn.runner}/${turn.model ?? ''}`;
     byModel.set(key, withTurn(byModel.get(key) ?? { runner: turn.runner, model: turn.model, turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 }, turn));
     const partial = isPartial(turn);

@@ -1,8 +1,8 @@
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import { cn } from '../ui/cn';
 import { Badge } from './relay/Badge';
-import { compactTokens, dollars } from './efficiency/format';
-import { cacheHitPercent, exactTokens } from './format-tokens';
+import { dollars } from './efficiency/format';
+import { cacheHitPercent, compactTokens, exactTokens, promptTokens } from './format-tokens';
 
 interface StepTokens {
   readonly inputTokens?: number | undefined;
@@ -38,7 +38,7 @@ export function StepTokenBadge({ step, className }: { readonly step: StepTokens;
           aria-label={`${approx}${exactTokens(input)} input tokens${hit === null ? '' : `, ${hit.approx ? 'about ' : ''}${hit.percent} percent cached`}, ${exactTokens(output)} output. Show breakdown`}
           className="inline-flex min-h-6 max-w-full flex-wrap items-center gap-x-1.5 rounded-full px-2.5 py-0.5 text-xs text-muted-foreground tabular-nums ring-1 ring-border hover:text-foreground max-md:min-h-11"
         >
-          <b className="font-medium text-foreground">{approx}{compactTokens(input)}</b> in
+          <b className="font-medium text-foreground">{approx}{compactTokens(promptTokens({ inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }))}</b> in
           {hit !== null && <>{' · '}{hit.approx ? '≈ ' : ''}{hit.percent}% cached</>}
           {' · '}<b className="font-medium text-foreground">{approx}{compactTokens(output)}</b> out
         </PopoverTrigger>

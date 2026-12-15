@@ -180,7 +180,7 @@ test('the waterfall draws each step as a proportional bar, outlines and labels t
   expect(text()).not.toContain('npm test'); // folded until the step opens
 
   click(button('build'));
-  expect(facts(panel('Step waterfall')?.querySelector('dl') as Element)).toMatchObject({ Route: 'claude/opus@high', Time: '50.0 s working · 10.0 s waiting', Cost: '$0.500Estimated', Tokens: '1.2k in · 300 out · 4.0k cached' });
+  expect(facts(panel('Step waterfall')?.querySelector('dl') as Element)).toMatchObject({ Route: 'claude/opus@high', Time: '50.0 s working · 10.0 s waiting', Cost: '$0.500Estimated', Tokens: '1.2k in · 300 out · 4k cached' });
   click(button(/^test/));
   const checks = body('[aria-label="Check runs of test"] > li');
   expect(checks.map((check) => Array.from(check.querySelectorAll('div:first-child > span')).map((badge) => badge.textContent))).toEqual([['Initial', 'failed'], ['Baseline', 'passed']]);

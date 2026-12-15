@@ -5,7 +5,7 @@ import { Button as UiButton } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import type { TurnMeta } from './chat-exchanges';
-import { compactTokens, exactTokens } from './format-tokens';
+import { compactTokens, exactTokens, promptTokens } from './format-tokens';
 import { Button } from './relay/Button';
 
 /** How full a chat's context window is, as its runtime last reported it. */
@@ -43,7 +43,7 @@ interface ContextMeterProps {
   readonly running: boolean;
   readonly onCompact: () => Promise<unknown>;
   /** Totals across every model the thread ran on; shown in the popover once the thread has any turn. */
-  readonly threadUsage?: ThreadUsage;
+  readonly threadUsage?: ThreadUsage | undefined;
   /** Opens the usage summary; the action shows only with `threadUsage`. */
   readonly onOpenUsage?: () => void;
 }
@@ -56,14 +56,14 @@ function ThreadTotals({ usage, onOpenUsage }: { readonly usage: ThreadUsage; rea
   return (
     <div data-thread-usage className="flex w-full flex-col gap-1 border-t pt-1.5">
       <span className="caption text-muted-foreground">
-        Thread total · {compactTokens(usage.totalInputTokens)} in / {compactTokens(usage.totalOutputTokens)} out{approx}
+        Thread total · {compactTokens(promptTokens({ inputTokens: usage.totalInputTokens, cacheReadTokens: usage.totalCacheReadTokens, cacheWriteTokens: usage.totalCacheWriteTokens }))} in / {compactTokens(usage.totalOutputTokens)} out{approx}
       </span>
       <ul className="caption flex flex-col gap-0.5">
         {usage.byModel.map((entry) => (
           <li key={`${entry.runner}/${entry.model ?? ''}`} className="flex min-w-0 justify-between gap-3">
             <span className="min-w-0 truncate">{modelLabel(entry)}</span>
             <span className="whitespace-nowrap tabular-nums text-muted-foreground">
-              {compactTokens(entry.inputTokens)} in / {compactTokens(entry.outputTokens)} out
+              {compactTokens(promptTokens(entry))} in / {compactTokens(entry.outputTokens)} out
             </span>
           </li>
         ))}

@@ -187,7 +187,7 @@ test('each step shows its latest dispatch\'s tokens and a handoff pill that unfo
     dispatch('research', { inputTokens: 12_000, outputTokens: 3_100, handoff: { kind: 'plan', tokens: 900, preview: 'Plan first', fromStep: null } }),
   ]);
   const first = dialog()!.querySelector('ol[aria-label="Steps"] > li')!;
-  expect(first.querySelector('[data-step-tokens]')?.textContent).toBe('12.0k in · 0% cached · 3.1k out');
+  expect(first.querySelector('[data-step-tokens]')?.textContent).toBe('12k in · 0% cached · 3.1k out');
   act(() => first.querySelector<HTMLButtonElement>('[data-handoff] button')!.click());
   expect(first.textContent).toContain('Plan first');
   expect(dialog()!.querySelectorAll('[data-step-tokens]')).toHaveLength(1);
