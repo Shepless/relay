@@ -286,8 +286,8 @@ test('docs workflow skips full check on docs-only changes in command check and m
   git(repoDir, 'commit', '-m', 'init');
 
   const conn = testProject();
-  // A failing check_command proves the heavy check was skipped when the fast path passes, and ran when it falls back.
-  conn.prepare("UPDATE project_settings SET check_command = 'exit 1' WHERE id = 1").run();
+  // A failing project check proves the heavy check was skipped when the fast path passes, and ran when it falls back.
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'exit 1')").run();
   const worktrees = new Worktrees(conn, { repoDir, mainBranch: 'main', worktreeRoot }, () => 100);
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 100, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
@@ -332,7 +332,7 @@ test('docs workflow skips full check on docs-only changes in command check and m
   expect(conn.prepare("SELECT count(*) AS n FROM check_runs WHERE slice_id = 's-docs' AND command = 'docs-scoped-check' AND outcome = 'passed'").get())
     .toEqual({ n: 2 });
 
-  // 2. Docs workflow + a code file changed: falls back to full check_command ('exit 1') and fails.
+  // 2. Docs workflow + a code file changed: falls back to full project check ('exit 1') and fails.
   addSlice(conn, 's-code');
   const codeRunId = conn.transaction(() => store.openRun('s-code', docsWf, 100));
   const codeDispatch = conn.transaction(() => store.openDispatch(codeRunId, testStep, 100));
@@ -345,7 +345,7 @@ test('docs workflow skips full check on docs-only changes in command check and m
   expect(conn.prepare("SELECT command, outcome FROM check_runs WHERE slice_id = 's-code'").all())
     .toEqual([{ command: 'exit 1', outcome: 'failed' }]);
 
-  // 3. Non-docs workflow ('feature') + markdown-only change: still runs full check_command ('exit 1').
+  // 3. Non-docs workflow ('feature') + markdown-only change: still runs full project check ('exit 1').
   addSlice(conn, 's-feat');
   const featWf = workflow('feature');
   const featStep = stepOf(featWf, 'command');

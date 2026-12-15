@@ -68,7 +68,9 @@ function setup(): { v2: string; v3: string; records: string } {
 }
 
 const projectDb = (v3: string): DatabaseSync => new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'), { readOnly: true });
-const SETUP_ROW = `SELECT house_rules, check_command, release_target, release_by_itself, merge_pull_requests FROM project_settings`;
+/** The project check is the root row of `project_checks`, read beside the settings it was once a column of. */
+const CHECK = '(SELECT command FROM project_checks WHERE position = 0 AND cwd = \'.\') AS check_';
+const SETUP_ROW = `SELECT house_rules, ${CHECK}, release_target, release_by_itself, merge_pull_requests FROM project_settings`;
 const consentsOf = (db: DatabaseSync): Record<string, unknown> =>
   Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']]));
 
@@ -80,8 +82,8 @@ test('imports the house rules, knowledge areas as Living Docs, check and recipes
   expect(snapshot(v2)).toEqual(before);
   expect(readFileSync(join(v3, 'rules.md'), 'utf8')).toBe('# House rules\n\n- Be plain.\n');
   const db = projectDb(v3);
-  expect(db.prepare('SELECT house_rules, check_command, release_target, release_by_itself FROM project_settings').get())
-    .toEqual({ house_rules: RULES, check_command: RECIPE.test, release_target: '{"kind":"tag"}', release_by_itself: 0 });
+  expect(db.prepare(`SELECT house_rules, ${CHECK}, release_target, release_by_itself FROM project_settings`).get())
+    .toEqual({ house_rules: RULES, check_: RECIPE.test, release_target: '{"kind":"tag"}', release_by_itself: 0 });
   const consents = Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents').all().map((row) => [row['key'], row['value']]));
   db.close();
   expect(consents).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', 'recipe:run': JSON.stringify(RUN), 'recipe:build': JSON.stringify(BUILD) });
@@ -117,7 +119,7 @@ test('a second import replaces the first outright: no baseline falls back to the
   expect(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']])).toEqual([
     ['import:v2', '9000'], ['import:v2:merge_pull_requests', '9000'], ['import:v2:release_by_itself', '9000'], ['recipe:build', JSON.stringify({ ...WORKTREES, test: 'npm run check' })],
   ]);
-  expect(db.prepare('SELECT check_command FROM project_settings').get()).toEqual({ check_command: 'npm run check' });
+  expect(db.prepare('SELECT cwd, command FROM project_checks').all()).toEqual([{ cwd: '.', command: 'npm run check' }]);
   db.close();
   const register = readFileSync(join(v3, 'projects', 'p1', 'records', 'docs', 'foundation-register.md'), 'utf8');
   expect(register).toContain('# Register');
@@ -147,7 +149,7 @@ test('the full migration carries the whole v2 set-up: house rules, check, releas
   expect(snapshot(v2)).toEqual(before);
   expect(readFileSync(join(v3, 'rules.md'), 'utf8')).toBe('# House rules\n\n- Be plain.\n');
   const db = projectDb(v3);
-  expect(db.prepare(SETUP_ROW).get()).toEqual({ house_rules: RULES, check_command: RECIPE.test, release_target: '{"kind":"tag"}',
+  expect(db.prepare(SETUP_ROW).get()).toEqual({ house_rules: RULES, check_: RECIPE.test, release_target: '{"kind":"tag"}',
     release_by_itself: 0, merge_pull_requests: 1 });
   expect(consentsOf(db)).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': JSON.stringify(RUN) });
   db.close();
@@ -163,8 +165,9 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
   // A v3 home migrated before the set-up was carried, then edited in v3: its check and run recipe are the owner's.
   writeFileSync(join(v3, 'rules.md'), '# Edited in v3\n');
   const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
-  edit.exec(`UPDATE project_settings SET house_rules = NULL, check_command = 'npm test', release_target = NULL, release_by_itself = 0,
-    merge_pull_requests = 0; DELETE FROM standing_consents WHERE key IN ('import:v2', 'recipe:build') OR key LIKE 'import:v2:%';
+  edit.exec(`UPDATE project_settings SET house_rules = NULL, release_target = NULL, release_by_itself = 0,
+    merge_pull_requests = 0; INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'npm test');
+    DELETE FROM standing_consents WHERE key IN ('import:v2', 'recipe:build') OR key LIKE 'import:v2:%';
     UPDATE standing_consents SET value = '{"start":"edited"}' WHERE key = 'recipe:run';`);
   edit.close();
   const before = snapshot(v2);
@@ -185,7 +188,7 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
     }
   };
   const filled = read();
-  expect(filled.settings).toEqual({ house_rules: RULES, check_command: 'npm test', release_target: '{"kind":"tag"}', release_by_itself: 0, merge_pull_requests: 1 });
+  expect(filled.settings).toEqual({ house_rules: RULES, check_: 'npm test', release_target: '{"kind":"tag"}', release_by_itself: 0, merge_pull_requests: 1 });
   expect(filled.consents).toEqual({ 'import:v2': '7000', 'import:v2:merge_pull_requests': '7000', 'import:v2:release_by_itself': '7000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': '{"start":"edited"}' });
 
   // Once imported, a flag turned off in v3 stays off; every field is held, so a second run changes nothing but the stamp.

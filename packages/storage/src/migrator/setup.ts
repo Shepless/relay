@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { SqlConnection } from '../migrations/runner';
+import { readProjectChecks, writeProjectChecks } from '../project/checks';
 import { attachReadOnly, readJson, tablesOf } from './source';
 
 /**
@@ -44,7 +45,7 @@ const UPSERT_CONSENT = `INSERT INTO standing_consents (key, label, value, create
 const INSERT_CONSENT = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING`;
 const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
 const HAS_CONSENT = 'SELECT EXISTS (SELECT 1 FROM standing_consents WHERE key = ?) AS held';
-const SETTINGS_ROW = `SELECT house_rules, check_command, release_target, release_by_itself, merge_pull_requests FROM project_settings WHERE id = 1`;
+const SETTINGS_ROW = `SELECT house_rules, release_target, release_by_itself, merge_pull_requests FROM project_settings WHERE id = 1`;
 /** v2 keeps one release recipe per project root (`release.recipe:<root>`); the newest saved is the project's. */
 const V2_RECIPE = "SELECT json FROM v2.project_state WHERE key >= 'release.recipe:' AND key < 'release.recipe;' ORDER BY at DESC LIMIT 1";
 /** v2's proven baseline (`baselines`, one row per project root): its recipe is the project's check and build recipe. */
@@ -67,7 +68,6 @@ interface V2Store {
 /** The v3 project's settings row, as `fillMissing` reads it. */
 interface SettingsRow {
   house_rules: string | null;
-  check_command: string | null;
   release_target: string | null;
   release_by_itself: number;
   merge_pull_requests: number;
@@ -139,7 +139,7 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
   const flag = (value: boolean | null): number | undefined => (value === null ? undefined : Number(value));
 
   apply('house_rules', setup.rules ?? undefined, true, 'project house rules', 'project house rules (v2 has none)');
-  apply('check_command', setup.check ?? undefined, true, 'project check', 'project check (v2 names none)');
+  applyCheck(conn, setup.check, fill, lines);
   apply('release_by_itself', flag(setup.byItself), false, 'release by itself', 'release by itself (v2 leaves it unset)');
   apply('merge_pull_requests', flag(setup.pullRequests), false, 'merge pull requests', 'merge pull requests (v2 leaves it unset)');
   apply('release_target', setup.recipe, false, setup.recipe === '{"kind":"none"}' ? 'release recipe (none: a merge alone)' : 'release recipe', 'release recipe (v2 saved none)');
@@ -148,6 +148,17 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
   conn.prepare(UPSERT_CONSENT).run(PROVENANCE, 'Imported from v2', String(at), at);
   conn.changed('project_settings', 1);
   conn.changed('standing_consents', PROVENANCE);
+}
+
+/** The project check, which lives in `project_checks` as the root check: replace sets or clears it as v2 has it; fill only sets it while v3 has none. */
+function applyCheck(conn: SqlConnection, check: string | null, fill: boolean, lines: SetupLines): void {
+  if (check === null) {
+    if (!fill) writeProjectChecks(conn, []);
+    return void lines.skipped.push('project check (v2 names none)');
+  }
+  if (fill && readProjectChecks(conn).length > 0) return void lines.skipped.push('project check (v3 already has it)');
+  writeProjectChecks(conn, [{ cwd: '.', command: check }]);
+  lines.copied.push('project check');
 }
 
 /** Keeps recipe `key` as v2 has it: replace drops it when v2 has none; fill adds it only when v3 has none. */

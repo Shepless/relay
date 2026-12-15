@@ -842,7 +842,7 @@ describe('Work mutations run live through relay-engine', () => {
 describe('liveAdapters', () => {
   test('a bugfix slice is built in its worktree, its check recorded in check_runs, approved by a reviewer on another family, and landed on main', async () => {
     const e = await engine(project({ s1: 'bugfix' }), {}, NO_DEPLOYMENT);
-    e.conn.prepare("UPDATE project_settings SET check_command = 'test -f feature.txt' WHERE id = 1").run();
+    e.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f feature.txt')").run();
     await e.connect();
 
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
@@ -867,7 +867,7 @@ describe('liveAdapters', () => {
   test('release.landMilestone rebases a milestone branch onto a moved main, retests it with the project check, lands it, and prepares its milestone release', async () => {
     const dir = project({ s1: 'docs' });
     const e = await engine(dir, {}, NO_DEPLOYMENT);
-    e.conn.prepare("UPDATE project_settings SET check_command = 'test -f m.txt -a -f other.txt' WHERE id = 1").run();
+    e.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f m.txt -a -f other.txt')").run();
     await e.connect();
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
@@ -885,7 +885,7 @@ describe('liveAdapters', () => {
   test('release.landMilestone is single-flight per milestone', async () => {
     const dir = project({ s1: 'docs' });
     const e = await engine(dir, {}, NO_DEPLOYMENT);
-    e.conn.prepare("UPDATE project_settings SET check_command = 'test -f m.txt -a -f other.txt' WHERE id = 1").run();
+    e.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f m.txt -a -f other.txt')").run();
     await e.connect();
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
@@ -903,7 +903,7 @@ describe('liveAdapters', () => {
     const dir = project({ s1: 'docs' });
     const e = await engine(dir, {}, NO_DEPLOYMENT);
     // The retest holds detached until the engine closes and the abort ends it.
-    e.conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`touch '${join(dir, 'retesting')}' && sleep 30`);
+    e.conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(`touch '${join(dir, 'retesting')}' && sleep 30`);
     await e.connect();
     const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
     const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });

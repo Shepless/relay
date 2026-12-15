@@ -195,7 +195,7 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one is rep
   const conn = testProject();
   const clock = testClock();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
-  const checkCommand = (command: string): unknown => conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(command);
+  const checkCommand = (command: string): unknown => conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(command);
   checkCommand('echo merge retest broke; exit 3');
   const live = liveAdapters({
     conn, worktrees, blobs: new BlobStore(join(repo.root, 'blobs')), now: clock.now, snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),

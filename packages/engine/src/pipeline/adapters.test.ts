@@ -154,7 +154,7 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-lease-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  conn.prepare("UPDATE project_settings SET check_command = 'true' WHERE id = 1").run();
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'true')").run();
   const events: string[] = [];
   let seq = 0;
   const leases: LeaseClient = {
@@ -362,7 +362,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   conn.db.exec("UPDATE runs SET pipeline_json = '{\"usesWorktree\":true}'");
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-budget-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  conn.prepare("UPDATE project_settings SET check_command = 'true' WHERE id = 1").run();
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'true')").run();
   const budget = { cpuCores: 2, nice: 10, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' as const };
   const leases: LeaseClient = {
     requestLease: async (kind) => ({ granted: true, leaseId: kind, resourceBudget: budget }),
@@ -452,13 +452,13 @@ const askFor = (
 
 test.each(['build', 'repair'])('a %s step names the project check whatever its stack, and limits the coder to targeted checks', (name) => {
   const conn = reviewRun();
-  conn.prepare("UPDATE project_settings SET check_command = 'pytest -q' WHERE id = 1").run();
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
   const ask = askFor(conn, name, true);
   expect(ask).toContain('The project check is `pytest -q`; Relay runs it right after your turn.');
   expect(ask).toContain('never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree');
 
   // With no check set there is no command to name, but the boundary stays.
-  conn.prepare('UPDATE project_settings SET check_command = NULL WHERE id = 1').run();
+  conn.prepare('DELETE FROM project_checks').run();
   const bare = askFor(conn, name, true);
   expect(bare).not.toContain('The project check is');
   expect(bare).toContain('Run only the targeted checks for the files you changed');
@@ -466,7 +466,7 @@ test.each(['build', 'repair'])('a %s step names the project check whatever its s
 
 test('a step that does not build is not given the check boundary', () => {
   const conn = reviewRun();
-  conn.prepare("UPDATE project_settings SET check_command = 'pytest -q' WHERE id = 1").run();
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'pytest -q')").run();
   expect(askFor(conn, 'build', false)).not.toContain('targeted checks');
 });
 
@@ -666,11 +666,11 @@ test('with no model that can run it, the release notes fall back to the structur
 test('the verify check runs in a clean detached worktree of the release\'s commit, never the dirty repository folder, and removes it afterwards', async () => {
   const { conn, repo, root } = registryRelease();
   writeFileSync(join(repo, 'dirty.txt'), 'uncommitted');
-  conn.prepare("UPDATE project_settings SET check_command = 'test ! -e dirty.txt && test -e shared.txt' WHERE id = 1").run();
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test ! -e dirty.txt && test -e shared.txt')").run();
   const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
   await adapters.release.check(noteContext());
   expect(sh(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
-  conn.prepare("UPDATE project_settings SET check_command = 'test ! -e shared.txt' WHERE id = 1").run();
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test ! -e shared.txt')").run();
   await expect(adapters.release.check(noteContext())).rejects.toThrow('The project check');
   expect(sh(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
 });

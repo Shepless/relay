@@ -58,7 +58,7 @@ function liveSteps(
 function deliveryProject(): { conn: ReturnType<typeof testProject>; root: string; repo: string; worktrees: Worktrees; cleanup: () => void } {
   const { root, repo, cleanup } = tempRepo();
   const conn = testProject();
-  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run("printf ' Tests  2 passed (2)\\n'; test -f built.txt");
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run("printf ' Tests  2 passed (2)\\n'; test -f built.txt");
   addSlice(conn, 's1');
   return { conn, root, repo, worktrees: testWorktrees(conn, root, repo), cleanup };
 }
@@ -396,7 +396,7 @@ describe('live delivery steps', () => {
   test('gate change request allows paths cited in owner feedback through scope-guard without inheriting stale pre-gate test failures', async () => {
     const { conn, root, repo, worktrees, cleanup } = deliveryProject();
     try {
-      conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run("printf ' Tests  2 passed (2)\\n'; grep -q '^ok$' built.txt");
+      conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run("printf ' Tests  2 passed (2)\\n'; grep -q '^ok$' built.txt");
       const clock = testClock();
       const flow = workflow('feature', {}, { review: { models: [REVIEWER_SLOT] }, human_gate: { enabled: true } });
       const repairPrompts: string[] = [];

@@ -131,7 +131,7 @@ test('feature slice runs build -> failing test -> single repair -> passing test 
   expect(read(repo, 'app.js')).toBe('export const status = "FIXED";\n');
 
   // Part 2: missing-tool fault holds immediately as `check_did_not_run` with 0 repair dispatches.
-  engine.conn.prepare("UPDATE project_settings SET check_command = 'nonexistent_relay_exit_gate_tool --check' WHERE id = 1").run();
+  engine.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'nonexistent_relay_exit_gate_tool --check')").run();
   addPlannedSlice(engine.conn, 's-missing', 'feature', 'Missing tool slice');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-missing' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-missing').hold?.code === 'check_did_not_run');
@@ -278,7 +278,7 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
 
   // 4. A resolution whose check fails: kept, not rolled back, and repaired on the resolved build (`rebase_repair`),
   //    re-checked and landed, its rollback refs cleared.
-  engine.conn.prepare("UPDATE project_settings SET check_command = ? WHERE id = 1").run(`test ! -f poison.txt && ${checkDeps}`);
+  engine.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)").run(`test ! -f poison.txt && ${checkDeps}`);
   addPlannedSlice(engine.conn, 's-poison', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-poison' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-poison').state === 'completed');

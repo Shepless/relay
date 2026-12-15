@@ -1,7 +1,7 @@
 // The project check: runs the project's check command in a folder, records each run in `check_runs`, and keeps a run
 // on the repository as the baseline of the commit it checked (what the `baseline` view shows). One run of the
 // repository at a time: a caller that asks while one is running waits for that run's answer.
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { revParse } from '../git/git';
 import type { Leased } from './containment';
 import { runCommand, type CommandResult } from './run-command';
@@ -22,7 +22,6 @@ export function runCheck(command: string, cwd: string, signal?: AbortSignal, lea
   return lease(({ budget, waitMs }) => runCommand({ command, cwd, signal, checkDeps: true, budget, leaseWaitMs: waitMs }), signal);
 }
 
-const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
 const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, exit_code, classification, counts_known,
     passed, failed, duration_ms, output_hash, created_at, lease_wait_ms, cpu_budget, cpu_ms, peak_rss_mb, peak_procs, host_load_before,
     host_load_peak) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
@@ -32,8 +31,7 @@ const UPSERT_BASELINE = `INSERT INTO baselines (commit_id, check_run_id, outcome
 
 /** The project's check command, or null when none is set; each caller says in its own words what to do then. */
 export function checkCommand(conn: SqlConnection): string | null {
-  const command = (conn.prepare(CHECK_COMMAND).get() as { command: string | null }).command;
-  return command === null || command.trim() === '' ? null : command;
+  return readProjectChecks(conn)[0]?.command ?? null;
 }
 
 /** Where a run's output is kept: as a blob, as the pipeline's `command` step keeps its own. */

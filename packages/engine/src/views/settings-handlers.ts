@@ -2,7 +2,7 @@
 // requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
 // every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
 import type { DeploymentTarget, RpcHandlerMap, RpcInput, RpcOutput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
@@ -30,7 +30,6 @@ const SETTING = {
   /** The rules and when they were last imported from v2 (`import:v2`), in one statement. */
   rules: `SELECT house_rules AS value, (SELECT CAST(value AS INTEGER) FROM standing_consents WHERE key = 'import:v2') AS importedAt
     FROM project_settings WHERE id = 1`,
-  check: 'SELECT check_command AS value FROM project_settings WHERE id = 1',
   release: `SELECT target_branch AS targetBranch, delivery_mode AS deliveryMode, pr_merge_mode AS prMergeMode,
     milestone_merge_mode AS milestoneMergeMode, release_policy AS releasePolicy FROM project_settings WHERE id = 1`,
   /** A slice in the merge queue is landing on the branch the target names now. */
@@ -61,9 +60,13 @@ type SettingsProcedures = Pick<RpcHandlerMap,
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
   check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased },
   env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void): SettingsProcedures {
-  const read = (sql: string): string | null => (conn.prepare(sql).get() as { value: string | null }).value;
-  const write = (column: 'house_rules' | 'check_command', value: string | null): void => {
-    conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
+  const writeRules = (value: string | null): void => {
+    conn.prepare('UPDATE project_settings SET house_rules = ? WHERE id = 1').run(value);
+  };
+  /** The one root check as the legacy single-command setting; null when none is set or the checks are not just one at the root. */
+  const rootCommand = (): string | null => {
+    const [only, ...rest] = readProjectChecks(conn);
+    return only !== undefined && rest.length === 0 && only.cwd === '.' ? only.command : null;
   };
   const pullRequests = async (): Promise<PullRequests> => {
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
@@ -116,13 +119,16 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   };
   return {
     'roadmap.rules': (input) => {
-      if (input.op === 'set') write('house_rules', input.content);
+      if (input.op === 'set') writeRules(input.content);
       const rules = conn.prepare(SETTING.rules).get() as { value: string | null; importedAt: number | null };
       const imported = rules.importedAt === null ? {} : { importedFromV2At: rules.importedAt };
       return Promise.resolve({ content: rules.value ?? repositoryRules(repoDir), ...imported });
     },
     'pipeline.tests': async (input) => {
-      if (input.op === 'set') write('check_command', input.command);
+      if (input.op === 'set') {
+        const command = input.command.trim();
+        conn.transaction(() => writeProjectChecks(conn, command === '' ? [] : [{ cwd: '.', command }]));
+      }
       if (input.op === 'run') {
         if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
         if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
@@ -131,7 +137,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         await checkRepository(conn, repoDir, command, check);
       }
       const detectedCommand = repoDir === undefined ? undefined : detectCheckCommand(repoDir);
-      return { command: read(SETTING.check), standing: readBaseline(conn).standing, ...(detectedCommand === undefined ? {} : { detectedCommand }) };
+      return { command: rootCommand(), standing: readBaseline(conn).standing, ...(detectedCommand === undefined ? {} : { detectedCommand }) };
     },
     'integrations.bindings': async (input) => {
       const store = new ProjectIntegrationsStore(conn);

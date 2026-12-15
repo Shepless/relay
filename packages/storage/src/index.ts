@@ -7,6 +7,7 @@ export { PROJECT_MIGRATIONS } from './migrations/project';
 export { GlobalStore, openGlobalStore } from './global/store';
 export type { HostAccess, HostAccessPatch } from './global/host-access';
 export { openProjectDatabase } from './project/database';
+export { readProjectChecks, writeProjectChecks } from './project/checks';
 export { EfficiencyStore } from './project/efficiency';
 export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './project/efficiency-breakdown';
 export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/efficiency-releases';

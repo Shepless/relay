@@ -43,7 +43,7 @@ function harness(turns: Record<string, Turn[]>) {
   slice.run(S1, 'Slice S1', 1, base, landed1, 20);
   slice.run(S2, 'Slice S2', 2, landed1, landed2, 10);
   conn.db.exec(`UPDATE milestones SET code = 'M1';
-    UPDATE project_settings SET check_command = 'test -f built.txt' WHERE id = 1;
+    INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f built.txt');
     INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES ('${S1}', 'works', 1, 'Works', 'tests');
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('${CONTROL_RUN}', '${S1}', 'S1', '{}', 'completed', 1, 1, 9);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, runner_kind, model_id, verdict, findings_json, cost_usd, cost_source, active_ms, created_at, updated_at, ended_at) VALUES

@@ -38,6 +38,29 @@ test('027 carries a 026 project over: releases and their slice and run links sur
   db.close();
 });
 
+test('029 carries a 028 project over: the check becomes the one root check, its column goes, and check runs gain a folder defaulting to the root', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 28));
+  seedProject(db);
+  db.exec("UPDATE project_settings SET check_command = '  npm run check  '");
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 28);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('SELECT position, cwd, command FROM project_checks').all()).toEqual([{ position: 0, cwd: '.', command: 'npm run check' }]);
+  expect(db.prepare("SELECT 1 FROM pragma_table_info('project_settings') WHERE name = 'check_command'").all()).toEqual([]);
+  expect(db.prepare('SELECT cwd FROM check_runs').all()).toEqual([{ cwd: '.' }]);
+  db.exec("INSERT INTO check_runs (slice_id, command, outcome, cwd, created_at) VALUES ('s1', 'npm test', 'passed', 'game', 2)");
+  expect(() => db.exec("INSERT INTO check_runs (slice_id, command, outcome, cwd, created_at) VALUES ('s1', 'npm test', 'passed', '../x', 2)")).toThrow(/CHECK/);
+  db.close();
+});
+
+test.each([[null], ['   ']])('029 backfills no check from a project whose check was %j', (command) => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 28));
+  db.prepare('UPDATE project_settings SET check_command = ?').run(command);
+  migrate(plainConnection(db), PROJECT_MIGRATIONS);
+  expect(db.prepare('SELECT count(*) AS n FROM project_checks').get()).toEqual({ n: 0 });
+  db.close();
+});
+
 test('a foreign-key-disabling migration that leaves a dangling reference rolls back entirely and turns foreign keys back on', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');

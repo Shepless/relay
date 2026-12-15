@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { FAILURE_KINDS, HOLD_CODES, isId, LIFECYCLE_STATES } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
-import { migrate, openProjectDatabase, PROJECT_MIGRATIONS } from '../index';
+import { migrate, openProjectDatabase, PROJECT_MIGRATIONS, readProjectChecks, writeProjectChecks } from '../index';
 import { count, migratedProjectDb, seedProject } from './fixture';
 
 const TABLES = [
@@ -13,13 +13,13 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events'],
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks'],
 ];
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 29 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 30 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -58,6 +58,7 @@ test('project.db migrates once, idempotently, into 29 strict tables and one FTS5
     { version: 26, name: 'pipeline_repair_lanes' },
     { version: 27, name: 'decoupled_releases_and_delivery' },
     { version: 28, name: 'dispatch_handoff_blob' },
+    { version: 29, name: 'project_checks' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -748,6 +749,31 @@ test('028 carries a 027 project over: dispatches keep their rows, a handoff hash
   expect(
     (db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM step_dispatches WHERE handoff_blob_hash = 'x'").all() as { detail: string }[]).map((row) => row.detail).join('\n'),
   ).toMatch(/USING COVERING INDEX step_dispatches_handoff_hash/);
+  db.close();
+});
+
+test('project_checks keeps an ordered list of checks, refuses a folder that leaves the repository, an empty command and a repeat, and reads in order with no sort', () => {
+  const db = migratedProjectDb();
+  const conn = plainConnection(db);
+  expect(readProjectChecks(conn)).toEqual([]);
+  const checks = [{ cwd: 'ticket fetcher', command: 'npm test' }, { cwd: '.', command: 'npm run lint' }, { cwd: 'game', command: 'npm test' }];
+  conn.transaction(() => writeProjectChecks(conn, checks));
+  expect(readProjectChecks(conn)).toEqual(checks); // written order, not alphabetical
+  conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'game', command: 'cargo test' }]));
+  expect(readProjectChecks(conn)).toEqual([{ cwd: 'game', command: 'cargo test' }]); // a write replaces
+  conn.transaction(() => writeProjectChecks(conn, []));
+  expect(readProjectChecks(conn)).toEqual([]);
+
+  const insert = (cwd: string, command: string, position = 5): void => void db.prepare('INSERT INTO project_checks (position, cwd, command) VALUES (?, ?, ?)').run(position, cwd, command);
+  for (const cwd of ['', '/abs', 'a/', 'a\\b', 'a//b', '..', '../x', 'a/..', 'a/../b', './a', 'a/.', 'a/./b', 'a\0b']) expect(() => insert(cwd, 'true'), JSON.stringify(cwd)).toThrow(/CHECK/);
+  for (const command of ['', '  ']) expect(() => insert('.', command), JSON.stringify(command)).toThrow(/CHECK/);
+  expect(() => insert('.', 'true', -1)).toThrow(/CHECK/);
+  insert('a b', 'true');
+  expect(() => insert('a b', 'true', 6)).toThrow(/UNIQUE/);
+  expect(() => conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: 'x' }, { cwd: '..', command: 'y' }]))).toThrow(/CHECK/);
+  expect(readProjectChecks(conn)).toEqual([{ cwd: 'a b', command: 'true' }]); // the refused write changed nothing
+  const plan = (db.prepare('EXPLAIN QUERY PLAN SELECT cwd, command FROM project_checks ORDER BY position').all() as { detail: string }[]).map((row) => row.detail).join('\n');
+  expect(plan).not.toMatch(/TEMP B-TREE/);
   db.close();
 });
 

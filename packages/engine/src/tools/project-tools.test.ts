@@ -45,7 +45,7 @@ function project() {
     INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at) VALUES
       ('${S1}', '${M1}', 'One', 1, 'docs', 'docs', 1, 1), ('${S2}', '${M1}', 'Two', 2, 'docs', 'docs', 1, 1), ('${S3}', '${M2}', 'Three', 1, 'docs', 'docs', 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1);
-    UPDATE project_settings SET check_command = 'test -f shared.txt' WHERE id = 1;`);
+    INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f shared.txt');`);
   const blobs = new BlobStore(join(root, 'blobs'));
   return { root, repo, conn, blobs, recordsDir: join(root, 'records'), worktrees: testWorktrees(conn, root, repo) };
 }
@@ -345,7 +345,7 @@ test('tests_run keeps the exit code, classification, counts and output of its ru
   const { root, conn, blobs, repo, recordsDir } = project();
   const out = join(root, 'vitest.txt');
   writeFileSync(out, VITEST_FAILED);
-  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`cat '${out}'; exit 1`);
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(`cat '${out}'; exit 1`);
   const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
 
   await call(tools, 'tests_run');
@@ -357,7 +357,7 @@ test('tests_run keeps the exit code, classification, counts and output of its ru
   expect(row(conn, 'SELECT check_run_id AS id, outcome FROM baselines')).toEqual({ id: run.id, outcome: 'failed' });
 
   // A check that could not run is kept as a run, but says nothing about HEAD: its baseline stays the last real run.
-  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run('missing-tool-xyz .');
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run('missing-tool-xyz .');
   await call(tools, 'tests_run');
   expect(row(conn, "SELECT count(*) AS n FROM check_runs WHERE classification = 'did_not_run'")).toEqual({ n: 1 });
   expect(conn.prepare('SELECT check_run_id AS id, outcome FROM baselines').all()).toEqual([{ id: run.id, outcome: 'failed' }]);
@@ -385,7 +385,7 @@ test('tests_run runs each check, on the repository and on a slice copy, under a 
   mkdirSync(copy);
   conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-1', '${S3}', 'Three', '{}', 'running', 1, 1);
     INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-1', 'run-1', 'build', '${copy}', 'b', 'c', 'ready', 1);
-    UPDATE project_settings SET check_command = 'test "$RELAY_CPU_BUDGET" = 2' WHERE id = 1;`);
+    INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test "$RELAY_CPU_BUDGET" = 2');`);
   const { leases, requests, released } = fakeLeases();
   const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
 
@@ -403,7 +403,7 @@ test('tests_run with wait false answers a job id at once, read back by jobId unt
     conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-${n}', '${sliceId}', 'x', '{}', 'running', 1, 1);
       INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-${n}', 'run-${n}', 'build', '${join(root, `copy-${n}`)}', 'b${n}', 'c', 'ready', 1);`);
   }
-  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`node -e "process.stdout.write('x'.repeat(30000))"`);
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(`node -e "process.stdout.write('x'.repeat(30000))"`);
   const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
 
   const started = await call(tools, 'tests_run', { milestoneId: M1, wait: false }) as { jobId: string; state: string };
@@ -422,7 +422,7 @@ test('tests_run with wait false answers a job id at once, read back by jobId unt
 test('tests_run fails without spawning the check when its test lease is denied for disk', async () => {
   const { root, conn, blobs, repo, recordsDir } = project();
   const marker = join(root, 'ran.txt');
-  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`touch '${marker}'`);
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(`touch '${marker}'`);
   const { leases, requests } = fakeLeases('disk');
   const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
 
@@ -434,7 +434,7 @@ test('tests_run fails without spawning the check when its test lease is denied f
 
 test('draining TestsJobs aborts a running wait: false tests_run job without recording a check run', async () => {
   const { conn, blobs, repo, recordsDir } = project();
-  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run('sleep 30');
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run('sleep 30');
   const jobs = new TestsJobs();
   const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, jobs, now: () => 7 }));
 

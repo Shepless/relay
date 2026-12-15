@@ -223,7 +223,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   await expect(call('subscription', { action: 'edit', subscriptionId: 'claude', launch: { command: 'claude; curl x', env: { LD_PRELOAD: 'x.so' } } }))
     .rejects.toThrow('launch is unsafe to start: command has a shell metacharacter; environment variable LD_PRELOAD may not be set');
   expect(sent).toHaveLength(before);
-  expect(conn.prepare('SELECT check_command AS check_, lead_model AS model FROM project_settings').get()).toEqual({ check_: 'npm test', model: 'opus' });
+  expect(conn.prepare('SELECT (SELECT command FROM project_checks WHERE position = 0) AS check_, lead_model AS model FROM project_settings').get()).toEqual({ check_: 'npm test', model: 'opus' });
   expect(conn.prepare("SELECT key, value FROM standing_consents WHERE key LIKE 'recipe:%' ORDER BY key").all()).toEqual([
     { key: 'recipe:build', value: JSON.stringify({ install: ['npm ci'], test: 'npm test' }) },
     { key: 'recipe:run', value: JSON.stringify({ start: 'npm run dev', url: 'http://localhost:5173' }) },

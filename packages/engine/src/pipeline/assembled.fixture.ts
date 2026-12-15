@@ -3,7 +3,7 @@
 // `PipelineCoordinator`, `ToolServer`, `ChatRunner`, `WakeScheduler` and the `worker_read`, `task_done` and `verdict` tools, on a real temp git repository,
 // with a fast in-memory ACP runner whose every turn is answered by the test's `onTurn`.
 import { isModelStepType, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
@@ -91,7 +91,7 @@ export function seedProject(conn: SqlConnection, checkCommand: string | null = n
     INSERT OR IGNORE INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('d1', 'm1', 1, 'Clean delivery', 'Exit gate', 1);
     INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at)
       VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1);`);
-  if (checkCommand !== null) conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(checkCommand);
+  if (checkCommand !== null) conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: checkCommand }]));
 }
 
 export function addPlannedSlice(conn: SqlConnection, id: string, kind: 'docs' | 'feature', spec = 'Deliver cleanly.'): void {

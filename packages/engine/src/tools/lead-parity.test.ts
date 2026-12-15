@@ -239,7 +239,7 @@ function leadParity() {
       ('${CHAT}', 'Researcher', 'claude', 'opus', 0, 'idle', 1, 1);
     INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
       VALUES ('${PLAYBOOK_RUN}', 'Pick', '{"title":"Research","steps":[{"step_name":"human_gate","step_type":"gate","enabled":true}]}', 'awaiting_gate', 'research', 'research', 'thinking', 1, 1);
-    UPDATE project_settings SET check_command = 'true' WHERE id = 1;`);
+    INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'true');`);
   const bridge: HostBridge = new HostBridge((message: EngineToServer) => {
     if (message.type === 'host.call') {
       reached.push({ name: message.call.name, input: message.call.input });
