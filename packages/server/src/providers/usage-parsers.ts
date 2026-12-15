@@ -1,6 +1,6 @@
 // Pure readers of what a tool says about its own usage: the `/usage` text Claude Code and Antigravity print, and the
 // rate-limit events Codex writes to its session files. No model call is ever needed to produce either.
-import { quotaWindowsFor } from '@relay-v3/contract';
+import { quotaWindowsFor, type QuotaUnit } from '@relay-v3/contract';
 import { asObject, type Json } from './json';
 import type { UsageReadResult } from './types';
 
@@ -185,14 +185,14 @@ export function parseCodexRateLimits(jsonl: string): Window[] {
   return [];
 }
 
-const COPILOT_UNITS: Readonly<Record<string, { unit: 'credits' | 'requests'; label: string }>> = {
+const COPILOT_UNITS: Readonly<Record<string, { unit: QuotaUnit; label: string }>> = {
   credit: { unit: 'credits', label: 'AI credits' },
   request: { unit: 'requests', label: 'Premium requests' },
 };
 const copilotUnitOf = (text: string) => COPILOT_UNITS[/credit/i.test(text) ? 'credit' : 'request']!;
 
 /** A metered Copilot window; a capped one carries its percent, an uncapped one never limits anything. */
-function meteredWindow(id: string, unit: 'credits' | 'requests', label: string, used: number, limit: number | null, resetsAt: number | null, note: string | null): Window {
+function meteredWindow(id: string, unit: QuotaUnit, label: string, used: number, limit: number | null, resetsAt: number | null, note: string | null): Window {
   const capped = limit !== null && limit > 0;
   return {
     id, label, scope: null, usedPercent: capped ? Math.min(100, (used / limit) * 100) : 0, resetsAt, status: null,
