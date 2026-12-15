@@ -66,6 +66,9 @@ export function parseAcpMcpCapabilities(initializeResponse: unknown): AcpMcpCapa
 
 const RESERVED_SLUG = /^relay(-|$)/;
 
+/** Whether `slug` is a name an external MCP server may never take, so it cannot shadow relay-mcp. */
+export const isReservedMcpSlug = (slug: string): boolean => RESERVED_SLUG.test(slug);
+
 /** The ACP `mcpServers` entries for `servers` the runner can take, and those it cannot (with why, never a secret). */
 export function acpMcpEntries(
   servers: readonly ResolvedMcpServer[],
@@ -75,7 +78,7 @@ export function acpMcpEntries(
   const skipped: { slug: string; reason: string }[] = [];
   for (const server of servers) {
     // Defence in depth: the store and contract already refuse these, but an entry must never shadow relay-mcp.
-    if (RESERVED_SLUG.test(server.slug)) skipped.push({ slug: server.slug, reason: "the name 'relay' is reserved" });
+    if (isReservedMcpSlug(server.slug)) skipped.push({ slug: server.slug, reason: "the name 'relay' is reserved" });
     else if (server.transport === 'stdio') entries.push({ name: server.slug, command: server.command, args: server.args, env: server.env });
     else if (!caps[server.transport]) skipped.push({ slug: server.slug, reason: `the runner does not accept ${server.transport} MCP servers` });
     else entries.push({ type: server.transport, name: server.slug, url: server.url, headers: server.headers });

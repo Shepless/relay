@@ -1,8 +1,8 @@
 import type { EngineToServer, Subscription } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { dialectFor } from '../dialects/registry';
 import { Cgroup } from '../pipeline/containment';
@@ -10,7 +10,7 @@ import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 import { RpcError } from './rpc';
-import { isAcpAuthError } from './session';
+import { isAcpAuthError, type AcpSessionOptions } from './session';
 import { minActiveTurnId } from './usage-sync';
 
 const PID = 4242;
@@ -532,4 +532,62 @@ test('a turn the owner stopped keeps the ledger\'s watermark behind it until its
   expect(reported).toEqual([null]);
   runner.exit();
   await session.exited;
+});
+
+test('a Copilot session starts from an owner-only MCP config file, sends session/new no mcpServers, and removes the file and revokes its token on exit or a failed start', async () => {
+  const conn = dispatchProject();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-copilot-'));
+  const tmp = mkdtempSync(join(tmpdir(), 'relay-copilot-tmp-'));
+  const previousTmp = process.env['TMPDIR'];
+  process.env['TMPDIR'] = tmp; // os.tmpdir() reads it per call: the session's config directory lands where it can be listed
+  const server = new ToolServer({});
+  const grant = vi.spyOn(server, 'grant');
+  const revoke = vi.spyOn(server, 'revoke');
+  const launch: { args: readonly string[]; file: string; mode: number; dirMode: number; token: string; mcpServers: unknown } = { args: [], file: '', mode: 0, dirMode: 0, token: '', mcpServers: null };
+  const start = (spawn: AcpSessionOptions['spawn']): Promise<AcpSession> => AcpSession.start({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('copilot'), route: { runner: 'copilot', model: 'gpt' }, agentName: 'lead', cwd: dir,
+    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 's-cop', dispatchId: null },
+    tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    externalMcp: [{ transport: 'http', id: '1', slug: 'docs', url: 'https://x/mcp', headers: [] }], spawn,
+  });
+  try {
+    const session = await start((_command, args) => {
+      const path = args[args.indexOf('--additional-mcp-config') + 1]!.slice(1);
+      launch.args = args;
+      launch.file = path;
+      launch.mode = statSync(path).mode & 0o777;
+      launch.dirMode = statSync(dirname(path)).mode & 0o777;
+      launch.token = (JSON.parse(readFileSync(path, 'utf8')) as { mcpServers: { relay: { env: { RELAY_TOOL_TOKEN: string } } } }).mcpServers.relay.env.RELAY_TOOL_TOKEN;
+      return mockRunner(12, {
+        notification: () => undefined,
+        request: (method, params) => {
+          if (method === 'session/new') launch.mcpServers = (params as { mcpServers: unknown }).mcpServers;
+          return Promise.resolve(method === 'session/new' ? { sessionId: 'thread', configOptions: [{ id: 'model', category: 'model' }] } : {});
+        },
+      }).child;
+    });
+    expect(launch.args.slice(0, 2)).toEqual(['--acp', '--additional-mcp-config']);
+    expect(launch.args.at(-1)).toBe('--allow-all-mcp-server-instructions');
+    expect([launch.mode, launch.dirMode]).toEqual([0o600, 0o700]);
+    expect(launch.args.join(' ')).not.toContain(launch.token);
+    expect(launch.token).not.toBe('');
+    expect(launch.mcpServers).toEqual([]);
+    expect(readdirSync(tmp)).toHaveLength(1);
+    session.kill();
+    await session.exited;
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(revoke).toHaveBeenCalledWith(launch.token);
+
+    // a spawn that throws leaves neither the file nor a live token behind
+    await expect(start(() => { throw new Error('no such program'); })).rejects.toThrow('no such program');
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(revoke).toHaveBeenLastCalledWith(grant.mock.results[1]!.value);
+  } finally {
+    if (previousTmp === undefined) delete process.env['TMPDIR'];
+    else process.env['TMPDIR'] = previousTmp;
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

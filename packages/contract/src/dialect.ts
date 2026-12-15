@@ -1,3 +1,4 @@
+import type { ResolvedMcpServer } from './mcp';
 import type { RunnerKind, StepSlotConfig } from './pipeline';
 import type { AcpConfigOption } from './subscriptions';
 
@@ -30,6 +31,20 @@ interface NormalizedUsage {
   readonly quality: TelemetryQuality;
 }
 
+/** relay-mcp as a runner is to start it: its server name, command line and environment (which carries the session's tool token). */
+export interface RelayMcpLaunch {
+  readonly name: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/** An MCP config a runner reads from a file at launch: its `content`, and the command-line arguments that point the runner at the file at `path`. */
+export interface McpConfigFile {
+  readonly content: string;
+  readonly args: (path: string) => readonly string[];
+}
+
 /**
  * Everything that differs between runners, behind one narrow interface: the engine speaks ACP to every runner and asks
  * its dialect only for these. Adding a runner adds a dialect; nothing else branches on the runner.
@@ -46,6 +61,12 @@ export interface RunnerDialect {
    * `fast_mode`); `resolveAcpConfigValues` sends one only when the runner advertises that option and value.
    */
   extraConfig?(choice: ModelChoice, advertised: readonly AcpConfigOption[]): readonly AcpConfigValue[];
+  /**
+   * For a runner that takes its MCP servers from a launch-time config file rather than from ACP `session/new`: the
+   * file's content for relay-mcp (absent when the session has no tools) and the owner's external servers, and the
+   * arguments that load it. The session then sends `session/new` no `mcpServers`, so the runner never loads them twice.
+   */
+  mcpConfigFile?(relayMcp: RelayMcpLaunch | null, externalMcp: readonly ResolvedMcpServer[]): McpConfigFile;
   /** The runner's raw ACP usage payload, in Relay's one shape. */
   normalizeUsage(raw: unknown): NormalizedUsage;
 }

@@ -1,7 +1,10 @@
 // One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as they stream.
 // Beats its dispatch heartbeat, renews its lease, and keeps its `active_processes` row and ToolServer token for its lifetime.
-import { acpMcpEntries, parseAcpCapabilities, parseAcpMcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type AcpMcpCapabilities, type EngineToServer, type ResolvedMcpServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
+import { acpMcpEntries, parseAcpCapabilities, parseAcpMcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type AcpMcpCapabilities, type EngineToServer, type ResolvedMcpServer, type RelayMcpLaunch, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
@@ -120,6 +123,8 @@ export class AcpSession {
   private readonly runtime: RuntimeStore;
   private readonly now: () => number;
   private readonly token: string | null;
+  /** The temp directory holding the runner's MCP config file (it carries the tool token), until the session ends. */
+  private configDir: string | null = null;
   /** Stops the runner; `exited` resolves once it is gone. */
   readonly kill: () => void;
   private threadId: string | null = null;
@@ -146,8 +151,16 @@ export class AcpSession {
       effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
     }, this.now);
     const [program = '', ...args] = command;
-    const child = options.spawn(program, args, options.cwd, options.env, options.budget);
+    // Minted before the spawn: a runner that reads its MCP config at launch needs the token in the file it starts from.
+    this.token = options.tools?.server.grant(caller) ?? null;
+    let child: RunnerProcess;
     let done = false;
+    try {
+      child = options.spawn(program, [...args, ...this.writeMcpConfig()], options.cwd, options.env, options.budget);
+    } catch (error) {
+      this.releaseLaunch();
+      throw error;
+    }
     this.kill = () => {
       if (!done) child.kill('SIGTERM');
     };
@@ -156,10 +169,9 @@ export class AcpSession {
       if (pid !== undefined) this.records.processStarted(pid, command.join(' '));
     } catch (error) {
       this.kill();
+      this.releaseLaunch();
       throw error;
     }
-    // Minted only once the runner is up and recorded, so a session that never started holds no token.
-    this.token = options.tools?.server.grant(caller) ?? null;
     this.peer = new JsonRpcPeer(child.stdout, child.stdin, {
       request: (method, params) => this.answer(method, params),
       notification: (method, params) => this.notified(method, params),
@@ -169,7 +181,7 @@ export class AcpSession {
         if (done) return;
         done = true;
         this.peer.close(reason);
-        if (this.token !== null) options.tools?.server.revoke(this.token);
+        this.releaseLaunch();
         if (pid !== undefined) this.records.processExited(pid);
         resolve();
       };
@@ -359,25 +371,51 @@ export class AcpSession {
     }
   }
 
-  /** The MCP servers the runner starts: relay-mcp, reaching the ToolServer with the session's token, or none without one. */
+  /** The MCP servers sent in `session/new`: relay-mcp (with the session's token) then the external ones, or none when the runner's dialect loads them from a launch file. */
   private mcpServers(caps: AcpMcpCapabilities): unknown[] {
+    if (this.options.dialect.mcpConfigFile) return [];
     const { entries, skipped } = acpMcpEntries(this.options.externalMcp ?? [], caps);
     // Slug and reason only: a header or env value must never reach a log.
     for (const { slug, reason } of skipped) console.info(`relay-engine: MCP server "${slug}" not attached to ${this.options.route.runner}: ${reason}`);
-    return [...this.relayMcp(), ...entries];
+    const relay = this.relayMcp();
+    return [...(relay ? [{ ...relay, env: Object.entries(relay.env).map(([name, value]) => ({ name, value })) }] : []), ...entries];
   }
 
-  private relayMcp(): unknown[] {
+  /** relay-mcp as the runner starts it, or null when the session has no tools. */
+  private relayMcp(): RelayMcpLaunch | null {
     const { tools } = this.options;
-    if (!tools || this.token === null) return [];
+    if (!tools || this.token === null) return null;
     const [command = '', ...args] = tools.mcpCommand;
-    return [{
+    return {
       // One name per role: runners that cache a server's tools by name (agy) would otherwise let a worker overwrite Lead's.
       name: MCP_SERVER_NAMES[this.options.caller.role],
       command,
       args,
-      env: [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }],
-    }];
+      env: { RELAY_TOOL_URL: tools.url, RELAY_TOOL_TOKEN: this.token },
+    };
+  }
+
+  /**
+   * For a dialect that loads MCP servers from a file at launch: writes it (owner-only, in a private temp directory, so
+   * the token never rides argv) and returns the arguments that load it; none for any other dialect.
+   */
+  private writeMcpConfig(): readonly string[] {
+    const { dialect, externalMcp = [] } = this.options;
+    const relay = this.relayMcp();
+    if (!dialect.mcpConfigFile || (relay === null && externalMcp.length === 0)) return [];
+    const { content, args } = dialect.mcpConfigFile(relay, externalMcp);
+    const dir = mkdtempSync(join(tmpdir(), 'relay-mcp-'));
+    this.configDir = dir;
+    const path = join(dir, 'mcp.json');
+    writeFileSync(path, content, { mode: 0o600 });
+    return args(path);
+  }
+
+  /** Ends what the launch held: the tool token and the MCP config file. */
+  private releaseLaunch(): void {
+    if (this.token !== null) this.options.tools?.server.revoke(this.token);
+    if (this.configDir !== null) rmSync(this.configDir, { recursive: true, force: true });
+    this.configDir = null;
   }
 
   /**

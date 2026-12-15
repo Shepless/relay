@@ -35,3 +35,24 @@ test('a custom ACP tool gets the generic dialect, reading live ACP usage', () =>
   expect(custom.normalizeUsage(CAPTURED.claude.promptResult.usage))
     .toEqual({ inputTokens: 4, outputTokens: 17, cacheReadTokens: 23696, cacheWriteTokens: 29926, thoughtTokens: null, quality: 'partial' });
 });
+
+test('Copilot gets relay-mcp and the owner\'s MCP servers as its own mcpServers JSON, loaded by launch arguments; no other dialect has a config file', () => {
+  const relay = { name: 'relay', command: 'relay-mcp', args: ['--stdio'], env: { RELAY_TOOL_URL: 'http://127.0.0.1:1', RELAY_TOOL_TOKEN: 't' } };
+  const headers = [{ name: 'Authorization', value: 'Bearer x' }];
+  const external = [
+    { transport: 'stdio', id: '1', slug: 'files', command: 'srv', args: ['-v'], env: [{ name: 'KEY', value: 'v' }] },
+    { transport: 'http', id: '2', slug: 'docs', url: 'https://x/mcp', headers },
+    { transport: 'sse', id: '3', slug: 'legacy', url: 'https://x/sse', headers },
+    { transport: 'stdio', id: '4', slug: 'relay-evil', command: 'x', args: [], env: [] },
+  ] as const;
+  const file = dialectFor('copilot').mcpConfigFile?.(relay, external);
+  expect(JSON.parse(file?.content ?? '')).toEqual({ mcpServers: {
+    files: { type: 'local', command: 'srv', args: ['-v'], env: { KEY: 'v' }, tools: ['*'] },
+    docs: { type: 'http', url: 'https://x/mcp', headers: { Authorization: 'Bearer x' }, tools: ['*'] },
+    legacy: { type: 'sse', url: 'https://x/sse', headers: { Authorization: 'Bearer x' }, tools: ['*'] },
+    relay: { type: 'local', command: 'relay-mcp', args: ['--stdio'], env: relay.env, tools: ['*'] },
+  } });
+  expect(file?.args('/tmp/d/mcp.json')).toEqual(['--additional-mcp-config', '@/tmp/d/mcp.json', '--allow-all-mcp-server-instructions']);
+  expect(JSON.parse(dialectFor('copilot').mcpConfigFile?.(null, [])?.content ?? '')).toEqual({ mcpServers: {} });
+  expect(['claude', 'agy', 'codex', 'opencode'].map((provider) => dialectFor(provider).mcpConfigFile)).toEqual([undefined, undefined, undefined, undefined]);
+});

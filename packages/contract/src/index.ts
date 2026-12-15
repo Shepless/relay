@@ -23,7 +23,7 @@ export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams
 export { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, LEAD_PARITY_EXCEPTIONS, mcpInstructions, roleSchema, TOOL_REGISTRY, type ToolSession } from './tools';
 export { publishedSchema, validateToolArgs, type JsonSchema } from './tool-schemas';
 export { clientWatching, engineToServer, MCP_RESOLVE_BATCH, serverToClient, serverToEngine, type EngineToServer, type ReleaseJobOutput, type ServerLifecycle, type ServerToClient, type ServerToEngine } from './ipc';
-export type { AcpConfigValue, RunnerDialect } from './dialect';
+export type { AcpConfigValue, McpConfigFile, RelayMcpLaunch, RunnerDialect } from './dialect';
 export type { PreviewAdapter, PreviewStart, PreviewTarget } from './preview';
 export {
   ADAPTER_CAPABILITIES, legacyRecipeToConfig, previewConfig, STACK_ICON_KEYS,
