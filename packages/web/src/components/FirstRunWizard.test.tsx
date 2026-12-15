@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
@@ -22,9 +23,10 @@ const CAPABILITIES = {
   docker: { ...tool('missing'), daemonRunning: false, composeAvailable: false, viaSidecar: false },
 };
 
-const environment = (probedAt: number, dismissedAt: number | null = null) => ({
+const environment = (probedAt: number, dismissedAt: number | null = null, capabilities: object = CAPABILITIES, extra: object = {}) => ({
   probedAt,
-  capabilities: CAPABILITIES,
+  capabilities,
+  ...extra,
   installMode: 'native-direct',
   service: { mode: 'native-direct', installed: false, enabled: false, running: true, unitName: null },
   onboarding: { required: false, dismissedAt, initialPath: null },
@@ -47,7 +49,9 @@ function render(initialPath: string | null, dockerInstalled = false) {
   const answer = (name: string, output: object) => act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: calls(name).at(-1)?.callId, answer: { name, output } })));
   const integrations = (connections: object[], mcpServers: object[]) =>
     act(async () => events?.message(JSON.stringify({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, rev: 1, view: { name: 'integrations', value: { catalog: [], connections, mcpServers } } })));
-  return { onClose, calls, answer, integrations };
+  const subscriptions = (list: object[]) =>
+    act(async () => events?.message(JSON.stringify({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'subscriptions')?.subId, rev: 1, view: { name: 'subscriptions', value: { subscriptions: list } } })));
+  return { onClose, calls, answer, integrations, subscriptions };
 }
 
 const inputOf = (message: Sent | undefined) => message?.call?.input;
@@ -74,9 +78,7 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   expect(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Skip setup')).toHaveLength(1);
   expect(text()).toContain('Checking this machine');
   await app.answer('global.host.environment', environment(1));
-  expect(text()).toContain('3 of 7 ready');
-  expect(text()).toContain('GitHub Copilot');
-  expect(text()).toContain('npm i -g @github/copilot');
+  expect(text()).toContain('3 of 5 ready');
   expect(text()).toContain('1 needs sign-in');
   expect(text()).toContain('Connected · auto-added');
   click('Check again');
@@ -103,6 +105,57 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   await app.answer('global.host.environment', environment(3, 3));
   expect(app.onClose).toHaveBeenCalledOnce();
   expect(window.location.hash).toBe('#/p/p1/work');
+});
+
+const NONE = { ...CAPABILITIES, claude: tool('missing'), agy: tool('missing') };
+const lines = () => Array.from(document.querySelectorAll('[class*="divide-y"] > div')).map((row) => row.textContent ?? '');
+
+test('Step 1 lists only the AI CLIs it found and marks none as required', async () => {
+  const app = render(null);
+  await app.answer('global.host.environment', environment(1));
+  const aiRows = lines().filter((row) => /Claude Code|Antigravity|Codex|GitHub Copilot/.test(row));
+  expect(aiRows).toHaveLength(2);
+  expect(text()).not.toContain('Codex');
+  expect(aiRows.join()).not.toContain('Optional');
+  expect(text()).not.toContain('Install an AI CLI');
+  expect(text()).toContain('Install another AI CLI');
+});
+
+test('with no AI CLI found, the installer installs the chosen ones, shows failures and refreshes the list from the answer', async () => {
+  const app = render(null);
+  await app.answer('global.host.environment', environment(1, null, NONE));
+  expect(text()).toContain('Install an AI CLI');
+  expect(text()).toContain('Antigravity is installed');
+  expect(button('Install selected').disabled).toBe(true);
+  act(() => document.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')[0]?.click());
+  act(() => document.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')[1]?.click());
+  click('Install selected');
+  expect(inputOf(app.calls('global.host.environment').at(-1))).toEqual({ op: 'installCli', clis: ['claude', 'copilot'] });
+  expect(text()).toContain('Installing…');
+  await app.answer('global.host.environment', environment(2, null, { ...NONE, claude: tool('ready') }, { installResults: [{ cli: 'claude', ok: true, error: null }, { cli: 'copilot', ok: false, error: 'npm exploded' }] }));
+  expect(text()).toContain('GitHub Copilot: npm exploded');
+  expect(lines().some((row) => row.startsWith('Claude Code'))).toBe(true);
+});
+
+test('with an AI CLI found, the installer sits behind the Install another AI CLI toggle', async () => {
+  const app = render(null);
+  await app.answer('global.host.environment', environment(1));
+  click('Install another AI CLI');
+  expect(text()).toContain('Install an AI CLI');
+  expect(document.body.textContent).toContain('Codex');
+});
+
+test('Sign in on a needs-sign-in AI CLI adds its subscription, opens the sheet and re-probes when closed', async () => {
+  const app = render(null);
+  await app.answer('global.host.environment', environment(1, null, { ...CAPABILITIES, claude: tool('needs_auth') }));
+  click('Sign in');
+  expect(inputOf(app.calls('global.subscriptions.change')[0])).toEqual({ op: 'add', label: 'Claude Code', providerKey: 'claude' });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await app.subscriptions([{ id: 'claude', label: 'Claude Code', providerKey: 'claude', launch: { command: 'claude-acp', args: [], env: {} }, status: 'auth_required', lastError: null, lastProbedAt: null, auth: { signedIn: false, account: null, signInCommand: null, authMethods: [], secretHints: [], authFlow: null }, capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [] }]);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Claude Code');
+  click('Close');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(inputOf(app.calls('global.host.environment').at(-1))).toEqual({ op: 'probe', refresh: true, autoAdd: true });
 });
 
 test('a folder that is not a repository shows the reason and keeps Add & continue off', async () => {
