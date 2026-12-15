@@ -150,7 +150,9 @@ export async function installService(ctx: ServiceContext): Promise<string | null
     await mkdir(dirname(unitPath(ctx.home)), { recursive: true });
     await writeFile(unitPath(ctx.home), renderSystemdUnit(ctx.nodePath, ctx.entry, servicePathOf(ctx.platform, ctx.home, ctx.nodePath, ctx.envPath)));
     await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
-    await mustRun(ctx, 'systemctl', ['--user', 'enable', '--now', SERVICE_UNIT]);
+    await mustRun(ctx, 'systemctl', ['--user', 'enable', SERVICE_UNIT]);
+    // `enable --now` leaves an already-running unit on the old binary and PATH; `restart` also starts a stopped one
+    await mustRun(ctx, 'systemctl', ['--user', 'restart', SERVICE_UNIT]);
     // linger keeps the user service running after logout; polkit may refuse it, which only costs that
     const linger = await ctx.run('loginctl', ['enable-linger', ctx.user]);
     return linger.code === 0 ? null : 'Could not enable linger: Relay will stop when you log out (try `sudo loginctl enable-linger $USER`).';
@@ -159,7 +161,7 @@ export async function installService(ctx: ServiceContext): Promise<string | null
     await mkdir(dirname(plistPath(ctx.home)), { recursive: true });
     await mkdir(logDir(ctx.home), { recursive: true });
     await writeFile(plistPath(ctx.home), renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home, servicePathOf(ctx.platform, ctx.home, ctx.nodePath, ctx.envPath)));
-    await ctx.run('launchctl', ['bootout', guiTarget(ctx)]); // not loaded yet is fine
+    await stopService(ctx); // bootstrapping while launchd still tears the old job down fails with exit code 5
     await mustRun(ctx, 'launchctl', ['bootstrap', `gui/${ctx.uid}`, plistPath(ctx.home)]);
     return null;
   }
@@ -189,7 +191,7 @@ export async function uninstallService(ctx: ServiceContext): Promise<void> {
     return;
   }
   if (ctx.platform === 'darwin') {
-    await ctx.run('launchctl', ['bootout', guiTarget(ctx)]);
+    await stopService(ctx);
     await rm(plistPath(ctx.home), { force: true });
     return;
   }

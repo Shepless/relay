@@ -43,7 +43,7 @@ test('the launchd plist escapes its paths and keeps Relay alive unless it exits 
 });
 
 test('installed units bake a deduplicated PATH so Homebrew, Docker Desktop and user-installed CLIs resolve', async () => {
-  const mac = context('darwin', () => false, { nodePath: '/Users/me/.nvm/bin/node', envPath: '/opt/homebrew/bin:/custom/bin::/usr/bin' });
+  const mac = context('darwin', (line) => line.startsWith('launchctl print'), { nodePath: '/Users/me/.nvm/bin/node', envPath: '/opt/homebrew/bin:/custom/bin::/usr/bin' });
   await installService(mac.ctx);
   const macPath = /<key>PATH<\/key>\s*<string>([^<]*)<\/string>/.exec(readFileSync(plistPath(mac.ctx.home), 'utf8'))?.[1]?.split(':');
   expect(macPath?.slice(0, 4)).toEqual(['/opt/homebrew/bin', '/custom/bin', '/usr/bin', '/Users/me/.nvm/bin']);
@@ -59,11 +59,11 @@ test('installed units bake a deduplicated PATH so Homebrew, Docker Desktop and u
   expect(unit).not.toContain('Docker.app');
 });
 
-test('systemd install writes the unit, enables it, and only warns when linger is refused', async () => {
+test('systemd install writes the unit, enables and restarts it, and only warns when linger is refused', async () => {
   const { ctx, calls } = context('linux', (line) => line.startsWith('loginctl'));
   expect(await installService(ctx)).toMatch(/linger/);
   expect(readFileSync(unitPath(ctx.home), 'utf8')).toContain('serve');
-  expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable --now relay.service', 'loginctl enable-linger me']);
+  expect(calls).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable relay.service', 'systemctl --user restart relay.service', 'loginctl enable-linger me']);
   expect(await installService(context('linux').ctx)).toBeNull();
 });
 
@@ -80,12 +80,12 @@ test('systemd status, start, stop, restart and uninstall drive systemctl and rem
   expect(await serviceStatus(ctx)).toMatchObject({ installed: false });
 });
 
-test('launchd install boots out any old agent, bootstraps the new one, and uninstall removes the plist', async () => {
+test('launchd install boots out and waits for any old agent before bootstrapping, and uninstall removes the plist', async () => {
   // `print` fails once the agent is gone, which is what stopService waits for
   const { ctx, calls } = context('darwin', (line) => line.startsWith('launchctl bootout') || (line.startsWith('launchctl print') && calls.some((call) => call.startsWith('launchctl bootout'))));
   expect(await installService(ctx)).toBeNull(); // "not loaded" from bootout is ignored
   expect(existsSync(plistPath(ctx.home))).toBe(true);
-  expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`]);
+  expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', 'launchctl print gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`]);
   expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: false }); // booted out above, so `print` fails
   await restartService(ctx);
   expect(calls.at(-1)).toBe('launchctl kickstart -k gui/501/dev.relay.server');
@@ -93,7 +93,9 @@ test('launchd install boots out any old agent, bootstraps the new one, and unins
   await stopService(ctx); // booted out, so KeepAlive cannot revive it mid-restore
   await startService(ctx); // bootstrapped again, then kicked
   expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', 'launchctl print gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`, 'launchctl kickstart gui/501/dev.relay.server']);
+  calls.length = 0;
   await uninstallService(ctx);
+  expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', 'launchctl print gui/501/dev.relay.server']);
   expect(existsSync(plistPath(ctx.home))).toBe(false);
 });
 
@@ -108,7 +110,7 @@ test('launchd stop waits for the agent to be gone and fails loudly when it never
   expect(draining.calls.filter((line) => line.startsWith('launchctl print'))).toHaveLength(3);
 });
 
-test('a failing enable aborts the install and other platforms are refused', async () => {
-  await expect(installService(context('linux', (line) => line.includes('enable --now')).ctx)).rejects.toThrow(/enable --now relay.service failed/);
+test('a failing restart aborts the install and other platforms are refused', async () => {
+  await expect(installService(context('linux', (line) => line.includes('restart')).ctx)).rejects.toThrow(/restart relay.service failed/);
   await expect(installService(context('win32').ctx)).rejects.toThrow(/no user service for win32/);
 });
