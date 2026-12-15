@@ -62,6 +62,7 @@ const SUBSCRIPTION_SECRET_OWNER_ONLY = 'One-time auth codes, callback URLs and A
 /** Why the owner alone sees or replaces the host's access token. */
 const ACCESS_TOKEN_OWNER_ONLY = 'The raw access token is owner-only, so it never enters Lead\'s chat transcript; the host refuses revealing or rotating it from an engine too.';
 
+const CLI_INSTALL_OWNER_ONLY = 'Installing AI CLIs runs npm on the host, so it is the owner\'s alone in the browser; the host refuses it from an engine too.';
 const MCP_CREDENTIAL_OWNER_ONLY = 'Raw credentials are owner-only: a header value, a client secret, an OAuth sign-in or a draft test of unsaved values never enters Lead\'s transcript (the host refuses them from an engine too).';
 
 /**
@@ -106,6 +107,8 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'global.host.access#op=revealToken': ACCESS_TOKEN_OWNER_ONLY,
   'global.host.access#op=rotateToken': ACCESS_TOKEN_OWNER_ONLY,
   'global.host.environment#op=probe.autoAdd': 'First-run CLI auto-setup is a browser onboarding action; Lead manages subscriptions explicitly with subscription.',
+  'global.host.environment#op=installCli': CLI_INSTALL_OWNER_ONLY,
+  'global.host.environment#op=installCli.clis': CLI_INSTALL_OWNER_ONLY,
   'global.host.environment#op=dismissOnboarding': 'Dismissing the first-run wizard is the owner\'s alone, in the browser.',
   'global.workflows.change#op=reset.projectId': 'A project override is reset by removing it: workflow remove with projectScoped, which the owner approves.',
   'chat.list#folder': 'The chat rail\'s own folder filter: chat list answers every chat.',
