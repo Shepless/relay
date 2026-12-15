@@ -6,7 +6,10 @@ import { layoutOf } from '../cli/runtime';
 import { NativeSelfUpdater, type NativeSelfUpdaterDeps } from './native-updater';
 
 let dir = '';
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+});
 
 const release = (tag: string) => ({ tag_name: tag, assets: [{ name: `relay-${tag}.tar.gz`, browser_download_url: 'https://x/t' }, { name: 'SHA256SUMS.txt', browser_download_url: 'https://x/s' }] });
 
@@ -23,17 +26,22 @@ function updater(overrides: Partial<NativeSelfUpdaterDeps> = {}, tag = 'v3.40.0'
 }
 
 test('status reads the newest release once per five minutes, unless asked fresh, and never caches a failure', async () => {
+  // no token keeps the public flow: the mock's redirect lookup names no tag, so each read lands on api.github.com
+  vi.stubEnv('RELAY_GITHUB_TOKEN', '');
+  vi.stubEnv('GITHUB_TOKEN', '');
   const { native, fetchFn, tick } = updater();
+  const apiReads = () => fetchFn.mock.calls.filter(([url]) => String(url).startsWith('https://api.github.com/')).length;
   const expected = { image: '', latestDigest: 'v3.40.0', latestVersion: '3.40.0', updateAvailable: true, busy: false };
   expect(await native.status()).toEqual(expected);
   await native.status();
-  expect(fetchFn).toHaveBeenCalledTimes(1);
+  expect(apiReads()).toBe(1);
   await native.status(undefined, { fresh: true });
   tick(300_000);
   await native.status();
-  expect(fetchFn).toHaveBeenCalledTimes(3);
+  expect(apiReads()).toBe(3);
   native.invalidateStatusCache();
-  fetchFn.mockRejectedValueOnce(new Error('offline'));
+  // offline fails both the redirect lookup and its API fallback
+  fetchFn.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
   expect(await native.status()).toBeNull();
   expect((await native.status())?.latestVersion).toBe('3.40.0');
 });
