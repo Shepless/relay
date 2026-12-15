@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, test, vi } from 'vitest';
-import { cloudflareAccessProvider, testCloudflareCerts } from './cloudflare';
+import { cloudflareAccessProvider, fetchCerts, testCloudflareCerts } from './cloudflare';
 
 const TEAM = 'team.cloudflareaccess.com';
 const NOW = 1_800_000_000_000;
@@ -58,6 +58,35 @@ test('an empty or absent allowlist admits any verified identity, with or without
 test.each(['127.0.0.1', '10.0.0.5', 'printer.local', 'db.internal'])('keys are never fetched from a team domain of %j: the provider cannot decide, so nobody is let in', async (teamDomain) => {
   const provider = cloudflareAccessProvider({ teamDomain, audience: 'aud-main', now: () => NOW });
   await expect(provider.authenticate({ headers: { 'cf-access-jwt-assertion': jwt(claims) }, remoteAddress: '203.0.113.9' })).rejects.toThrow(/public team domain/);
+});
+
+describe('fetchCerts', () => {
+  const URL = 'https://team.example.com/cdn-cgi/access/certs';
+
+  test.each(['127.0.0.1', '10.0.0.5', '172.16.4.4', '192.168.1.1', '100.64.0.1', '169.254.169.254', 'fd00::1', 'fe80::1', '::1', '224.0.0.1'])(
+    'refuses at connect time a name resolving to %s, even beside a public address (a rebinding answer)',
+    async (address) => {
+      const resolve = async () => [{ address: '104.16.0.1', family: 4 }, { address, family: address.includes(':') ? 6 : 4 }];
+      await expect(fetchCerts(URL, { resolve })).rejects.toThrow(/private or local/);
+    },
+  );
+
+  test('never follows a redirect', async () => {
+    const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      if (init?.redirect === 'error') throw new TypeError('unexpected redirect');
+      return new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/' } });
+    });
+    await expect(fetchCerts(URL, { fetchImpl: fetchImpl as unknown as typeof fetch })).rejects.toThrow(/redirect/);
+  });
+
+  test('refuses a body over 256 KB, declared or streamed', async () => {
+    const big = 'x'.repeat(256 * 1024 + 1);
+    const streamed = async () => new Response(new Blob([big]).stream(), { status: 200 });
+    const declared = async () => new Response(big, { status: 200, headers: { 'content-length': String(big.length) } });
+    for (const fetchImpl of [streamed, declared]) {
+      await expect(fetchCerts(URL, { fetchImpl: fetchImpl as unknown as typeof fetch })).rejects.toThrow(/larger than 262144/);
+    }
+  });
 });
 
 describe('testCloudflareCerts', () => {

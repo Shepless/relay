@@ -3,7 +3,7 @@
 import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { boundedFetch, guardedFetch } from '../mcp/bounded-fetch';
+import { boundedFetch, guardedFetch, type Resolve } from '../mcp/bounded-fetch';
 import type { AuthProvider, AuthRequest, Identity } from './provider';
 
 interface CloudflareAccessOptions {
@@ -239,9 +239,21 @@ const resolveAll = async (host: string): Promise<readonly string[]> => (await lo
 
 const certsUrl = (host: string): string => `https://${host}/cdn-cgi/access/certs`;
 
-/** Every address is checked at connect time (so a rebinding answer cannot slip in), a redirect is an error, and the body is capped. */
-async function fetchCerts(url: string): Promise<{ status: number; body: unknown }> {
-  const response = await boundedFetch(guardedFetch({ allowLoopback: false }), url, {}, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_CERTS_BYTES });
+const internalProblem = (ip: string): string | null => (isInternalAddress(ip) ? `${ip} is a private or local address` : null);
+
+/** Injectable for tests: the resolver behind the connect-time check, or the whole fetch. */
+interface CertsFetchDeps {
+  readonly resolve?: Resolve;
+  readonly fetchImpl?: typeof fetch;
+}
+
+/**
+ * Every address is checked at connect time against the same internal-address rule as the pre-check (so a rebinding
+ * answer cannot slip in, and unlike the MCP policy no LAN address is admitted), a redirect is an error, and the body is capped.
+ */
+export async function fetchCerts(url: string, deps: CertsFetchDeps = {}): Promise<{ status: number; body: unknown }> {
+  const fetchImpl = deps.fetchImpl ?? guardedFetch({ allowLoopback: false, ipProblem: internalProblem, ...(deps.resolve ? { resolve: deps.resolve } : {}) });
+  const response = await boundedFetch(fetchImpl, url, {}, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_CERTS_BYTES });
   if (response.status !== 200) {
     response.close();
     return { status: response.status, body: null };

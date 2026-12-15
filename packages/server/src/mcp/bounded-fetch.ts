@@ -89,14 +89,21 @@ export function redactSecrets(text: string, values: readonly string[]): string {
   return out.length > MAX_MESSAGE_CHARS ? out.slice(0, MAX_MESSAGE_CHARS) : out;
 }
 
-type Resolve = (hostname: string) => Promise<readonly LookupAddress[]>;
+export type Resolve = (hostname: string) => Promise<readonly LookupAddress[]>;
 
 interface GuardOptions {
   /** True only when the MCP server the requests are for is itself on loopback. */
   allowLoopback: boolean;
+  /**
+   * Replaces the MCP address policy (which admits LAN servers) for callers that must never reach this host's network;
+   * returns why an address is refused, or null.
+   */
+  ipProblem?: (ip: string) => string | null;
   /** Replaces the system resolver; tests inject one so no DNS is touched. */
   resolve?: Resolve;
 }
+
+const problemOf = ({ allowLoopback, ipProblem }: GuardOptions) => ipProblem ?? ((ip: string) => mcpIpProblem(ip, { allowLoopback }));
 
 const systemResolve: Resolve = (hostname) =>
   new Promise((resolve, reject) => dnsLookup(hostname, { all: true, verbatim: true }, (error, addresses) => (error ? reject(error) : resolve(addresses))));
@@ -111,11 +118,13 @@ class BlockedAddressError extends Error {
  * A `net` lookup that resolves, checks every returned address against the shared policy and hands only those back, so the
  * address that is connected to is the one that was checked: a DNS-rebinding answer cannot change between check and connect.
  */
-function guardedLookup({ allowLoopback, resolve = systemResolve }: GuardOptions): LookupFunction {
+function guardedLookup(options: GuardOptions): LookupFunction {
+  const { resolve = systemResolve } = options;
+  const ipProblem = problemOf(options);
   return (hostname, options, callback) => {
     resolve(hostname).then(
       (addresses) => {
-        const problem = addresses.length === 0 ? 'the host did not resolve' : addresses.map((a) => mcpIpProblem(a.address, { allowLoopback })).find((p) => p !== null);
+        const problem = addresses.length === 0 ? 'the host did not resolve' : addresses.map((a) => ipProblem(a.address)).find((p) => p !== null);
         if (problem) return callback(new BlockedAddressError(problem), []);
         const [first] = addresses;
         return options.all || !first ? callback(null, [...addresses]) : callback(null, first.address, first.family);
@@ -146,16 +155,17 @@ function responseOf(incoming: IncomingMessage): Response {
 }
 
 /**
- * A `fetch` for untrusted MCP and OAuth hosts: every connection is made to an address checked by `mcpIpProblem` at connect
+ * A `fetch` for untrusted hosts: every connection is made to an address checked by `ipProblem` (default `mcpIpProblem`) at connect
  * time (literal IPs here, hostnames in the lookup). It never follows a redirect: a 3xx rejects, as `boundedFetch` asks for.
  */
 export function guardedFetch(options: GuardOptions): typeof fetch {
   const lookup = guardedLookup(options);
+  const ipProblem = problemOf(options);
   return (input, init = {}) =>
     new Promise<Response>((resolve, reject) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       const literal = url.hostname.replace(/^\[|\]$/g, '');
-      const problem = isIP(literal) === 0 ? null : mcpIpProblem(literal, { allowLoopback: options.allowLoopback });
+      const problem = isIP(literal) === 0 ? null : ipProblem(literal);
       if (problem !== null) return reject(new BlockedAddressError(problem));
       const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
       const request = send(url, { method: init.method ?? 'GET', headers: plainHeaders(init.headers), lookup, agent: false, ...(init.signal ? { signal: init.signal } : {}) }, (incoming) => {
