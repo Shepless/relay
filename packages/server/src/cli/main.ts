@@ -197,20 +197,23 @@ async function auth(action: string | undefined): Promise<number> {
   return 0;
 }
 
+const version = (): number => (out(`v${VERSION}`), 0);
+const COMMANDS: Readonly<Record<string, (rest: readonly string[]) => Promise<number> | number>> = {
+  start,
+  serve: () => serve({}),
+  service: (rest) => service(rest[0], rest.slice(1)),
+  uninstall,
+  update,
+  auth: (rest) => auth(rest[0]),
+  '--version': version,
+  '-v': version,
+  '_apply-update': applyDetached,
+};
+
 function dispatch(command: string | undefined, rest: readonly string[]): Promise<number> | number {
-  switch (command) {
-    case undefined:
-    case 'start': return start(rest);
-    case 'serve': return serve({});
-    case 'service': return service(rest[0], rest.slice(1));
-    case 'uninstall': return uninstall(rest);
-    case 'update': return update(rest);
-    case 'auth': return auth(rest[0]);
-    case '--version':
-    case '-v': return out(`v${VERSION}`), 0;
-    case '_apply-update': return applyDetached(rest);
-    default: return out(HELP), command === '--help' || command === '-h' ? 0 : 1;
-  }
+  const name = command ?? 'start';
+  if (Object.hasOwn(COMMANDS, name)) return COMMANDS[name]!(rest);
+  return out(HELP), command === '--help' || command === '-h' ? 0 : 1;
 }
 
 async function main(argv: readonly string[]): Promise<number> {
