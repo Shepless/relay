@@ -794,12 +794,14 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
 
 test('global.host.access takes each op and answers the access with a token only beside reveal and rotate', () => {
   const { input, output } = RPC_CATALOG['global.host.access'];
-  for (const value of [{ op: 'get' }, { op: 'set', port: 4170, previewDomain: null }, { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'testCloudflareCerts', teamDomain: 'team.cloudflareaccess.com' }]) {
+  for (const value of [{ op: 'get' }, { op: 'set', port: 4170, previewDomain: null }, { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'testCloudflareCerts', teamDomain: 'team.cloudflareaccess.com' }, { op: 'testPreviewRoute', domain: 'example.com' }]) {
     expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
   }
   expect(input.safeParse({ op: 'set', port: 70_000 })).toMatchObject({ ok: false });
   const access = { listenMode: 'local', bindHost: '127.0.0.1', port: 4170, authMode: 'local', tokenHint: null, activeSessionCount: 0, cloudflare: null, previewDomain: null, envManaged: { any: false, port: false, host: false, cloudflare: false, previewDomain: false, vars: [] } };
   expect(output.safeParse({ access, token: 'rly_x' })).toMatchObject({ ok: true });
+  expect(output.safeParse({ access, previewRouteTest: { ok: false, url: 'https://preview-relay-check.example.com/__relay_preview_ping', status: 302, error: 'redirected' } })).toMatchObject({ ok: true });
+  expect(input.safeParse({ op: 'testPreviewRoute' })).toMatchObject({ ok: false });
 });
 
 test('global.host.environment takes a probe or the wizard dismissal and answers every tool, the service and onboarding', () => {

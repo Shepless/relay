@@ -31,7 +31,7 @@ const RATE_WINDOW_MS = 60_000;
 const MAX_BODY_BYTES = 4096;
 
 const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
-const safeEqual = (a: Buffer, b: Buffer): boolean => a.length === b.length && timingSafeEqual(a, b);
+export const safeEqual = (a: Buffer, b: Buffer): boolean => a.length === b.length && timingSafeEqual(a, b);
 
 export function tokenProvider(options: TokenOptions): TokenGate {
   const now = options.now ?? Date.now;

@@ -28,8 +28,9 @@ function setup(env: EnvOverrides = NO_ENV) {
   const previews = { setNetwork: vi.fn(async () => undefined), vacatePort: vi.fn(() => false) };
   const mux = { disconnectRemote: vi.fn() };
   const testCerts = vi.fn(async (url: string) => ({ ok: true as const, url, keyCount: 2 }));
-  const service = new HostAccessService({ store: store.hostAccess, box, env, auth, live, previews, mux, testCerts });
-  return { service, store: store.hostAccess, auth, live, previews, mux, testCerts };
+  const routeProber = { test: vi.fn(async (domain: string) => ({ ok: true, url: `https://preview-relay-check.${domain}/__relay_preview_ping`, status: 200 })) };
+  const service = new HostAccessService({ store: store.hostAccess, box, env, auth, live, previews, mux, testCerts, routeProber });
+  return { service, store: store.hostAccess, auth, live, previews, mux, testCerts, routeProber };
 }
 
 /** Signs in with `token` the way the unlock page does and returns the cookie the server set. */
@@ -153,12 +154,14 @@ test('a failed bind keeps the stored choice, the sign-in and the preview domain 
   expect(previews.setNetwork).not.toHaveBeenCalled();
 });
 
-test('a preview domain change reaches the preview manager, and Cloudflare certs are tested through the SSRF-safe check', async () => {
-  const { service, previews, testCerts } = setup();
+test('a preview domain change reaches the preview manager, and Cloudflare certs and the preview wildcard route are tested through the SSRF-safe checks', async () => {
+  const { service, previews, testCerts, routeProber } = setup();
   await service.set({ previewDomain: ' Preview.Example.com ' });
   expect(previews.setNetwork).toHaveBeenCalledWith({ listenMode: 'local', previewDomain: 'preview.example.com', relayPort: 4170, bindHost: '127.0.0.1' });
   await expect(service.testCertificates('t.cloudflareaccess.com')).resolves.toMatchObject({ ok: true, keyCount: 2 });
   expect(testCerts).toHaveBeenCalledWith('t.cloudflareaccess.com');
+  await expect(service.testPreviewRoute('example.com')).resolves.toMatchObject({ ok: true, status: 200 });
+  expect(routeProber.test).toHaveBeenCalledWith('example.com');
 });
 
 test('previews are told how they are reached at boot with the bound port, and again only when that changes', async () => {

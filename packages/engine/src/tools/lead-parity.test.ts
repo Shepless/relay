@@ -388,11 +388,12 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'project',
     calls: () => [
-      { action: 'host_access' }, { action: 'host_access', testCloudflareDomain: 'team.cloudflareaccess.com' },
+      { action: 'host_access' }, { action: 'host_access', testCloudflareDomain: 'team.cloudflareaccess.com' }, { action: 'host_access', testPreviewDomain: 'example.com' },
       { action: 'set_host_access', listenMode: 'network', port: 4200, authMode: 'cloudflare', previewDomain: null, cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: ['me@example.com'] } },
     ],
     proves: async (_, p) => {
-      expect(reached.filter(({ name }) => name === 'global.host.access').map(({ input }) => (input as { op: string }).op)).toEqual(['get', 'testCloudflareCerts', 'set']);
+      expect(reached.filter(({ name }) => name === 'global.host.access').map(({ input }) => (input as { op: string }).op)).toEqual(['get', 'testCloudflareCerts', 'testPreviewRoute', 'set']);
+      await expect(p.call('project', { action: 'host_access', testCloudflareDomain: 'a.example.com', testPreviewDomain: 'example.com' })).rejects.toThrow('not both');
       await expect(p.call('project', { action: 'set_host_access' })).rejects.toThrow('say what changes');
     },
   },

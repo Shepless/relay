@@ -47,6 +47,7 @@ import { LocalComposeBackend, dockerRunner } from './previews/local-compose';
 import { ConsoleAdapter } from './previews/console';
 import { ExternalAdapter } from './previews/external';
 import { PreviewManager } from './previews/manager';
+import { PreviewRouteProber } from './previews/route-probe';
 import { withoutHostSecrets } from './providers/launch';
 import { nodeProviderTools } from './providers/registry';
 import { previewServices } from './previews/served';
@@ -591,10 +592,11 @@ const routes = router(
 );
 
 const auth = new MutableAuthProvider();
-const handle = guardedHandler({ db: conn.db, auth, authGate: auth.gate, version: env.version, bootId, serve: previews.serve(routes) });
+const routeProber = new PreviewRouteProber();
+const handle = guardedHandler({ db: conn.db, auth, authGate: auth.gate, routeProber, version: env.version, bootId, serve: previews.serve(routes) });
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)), previews.upgrades);
 const server = new LiveHttpServer((req, res) => void handle(req, res), (req, socket, head) => void upgrade(req, socket, head));
-const access: HostAccessService = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, live: server, previews, mux });
+const access: HostAccessService = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, live: server, previews, mux, routeProber });
 try {
   await access.listen();
 } catch (error) {

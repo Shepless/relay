@@ -117,6 +117,14 @@ function defined<T extends Record<string, unknown>>(fields: T): { [K in keyof T]
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
 
+/** The `global.host.access` call for `host_access`: a Cloudflare certs test, a preview wildcard-route test, or a plain read. */
+function hostAccessInput(args: Args): HostInput<'global.host.access'> {
+  if (args.testCloudflareDomain !== undefined && args.testPreviewDomain !== undefined) throw new Error('Give either testCloudflareDomain or testPreviewDomain, not both');
+  if (args.testPreviewDomain !== undefined) return { op: 'testPreviewRoute', domain: text(args, 'testPreviewDomain') };
+  if (args.testCloudflareDomain !== undefined) return { op: 'testCloudflareCerts', teamDomain: text(args, 'testCloudflareDomain') };
+  return { op: 'get' };
+}
+
 /** The preview target a `preview` `target` names, by its branch or its folder. */
 function targetOf(status: PreviewStatus, target: string): { branch: string | null; path: string } {
   const found = status.targets.find((each) => each.branch === target || each.path === target);
@@ -242,8 +250,8 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       },
     },
     project: {
-      /** How the host listens and signs people in (the token only as a hint), or a Cloudflare team's certs checked. */
-      host_access: (args) => bridge.host('global.host.access', args.testCloudflareDomain === undefined ? { op: 'get' } : { op: 'testCloudflareCerts', teamDomain: text(args, 'testCloudflareDomain') }),
+      /** How the host listens and signs people in (the token only as a hint), a Cloudflare team's certs checked, or a preview domain's wildcard route tested. */
+      host_access: (args) => bridge.host('global.host.access', hostAccessInput(args)),
       /** The configured checks, baseline standing and detected checks; replaces every saved check when `checks` is given. */
       checks: (args) => settings['pipeline.tests'](args.checks === undefined ? { op: 'get' } : { op: 'set', checks: args.checks as ChecksToSet }),
       set_setting: async (args) => {

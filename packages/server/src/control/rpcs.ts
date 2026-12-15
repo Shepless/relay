@@ -400,7 +400,7 @@ export function hostEnvironmentHandlers(plane: EnvironmentPlane): {
 type HostAccessView = RpcOutput<'global.host.access'>['access'];
 
 /** The part of {@link HostAccessService} the procedure runs. */
-type HostAccessApi = Pick<HostAccessService, 'get' | 'set' | 'revealToken' | 'rotateToken' | 'testCertificates'>;
+type HostAccessApi = Pick<HostAccessService, 'get' | 'set' | 'revealToken' | 'rotateToken' | 'testCertificates' | 'testPreviewRoute'>;
 
 /** What the Access panel shows of the host's access: the token only as a hint, and never what the panel does not show. */
 function accessView(access: ReturnType<HostAccessService['get']>): HostAccessView {
@@ -434,6 +434,8 @@ export function hostAccessHandlers(service: () => HostAccessApi): { readonly 'gl
           return { access: accessView(await access.rotateToken()), token: access.revealToken() };
         case 'testCloudflareCerts':
           return { access: accessView(access.get()), certTest: await access.testCertificates(input.teamDomain) };
+        case 'testPreviewRoute':
+          return { access: accessView(access.get()), previewRouteTest: await access.testPreviewRoute(input.domain) };
       }
     },
   };

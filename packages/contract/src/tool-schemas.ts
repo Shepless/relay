@@ -420,6 +420,7 @@ const ACTION_SETS = {
       }) },
       previewDomain: strOrNull('The domain previews are served under, or null to clear it.'),
       testCloudflareDomain: str('A Cloudflare team domain whose Access certs are checked instead of reading the access settings.'),
+      testPreviewDomain: str('A preview domain whose wildcard route (https://preview-relay-check.<domain>/__relay_preview_ping) is checked against this Relay server.'),
       checks: list(
         obj({ command: text('The shell command to run.') }, { cwd: str('The folder it runs in, relative to the repository ("." or left out for the repository root).') }),
         `The project's whole ordered list of checks ("checks": it replaces every saved check, [] clears them, at most ${MAX_PROJECT_CHECKS}); left out, "checks" only reads them.`,
@@ -432,7 +433,7 @@ const ACTION_SETS = {
       setup: { does: 'The project\'s set-up items: list them (the check item carries the command the repository suggests as detected; the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
       remove: { does: 'Ask the owner to remove the project.', needs: ['work', 'data'] },
-      host_access: { does: 'Read how the host listens and signs people in (the access token only as a hint), or check a Cloudflare team\'s certs.', takes: ['testCloudflareDomain'] },
+      host_access: { does: 'Read how the host listens and signs people in (the access token only as a hint), check a Cloudflare team\'s certs, or check that a preview domain\'s wildcard route reaches this server.', takes: ['testCloudflareDomain', 'testPreviewDomain'] },
       set_host_access: { does: 'Ask the owner to change how the host listens and signs people in; a field left out is kept.', takes: ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain'] },
     },
   },

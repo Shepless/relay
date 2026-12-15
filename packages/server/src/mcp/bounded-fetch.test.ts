@@ -58,6 +58,6 @@ describe('guardedFetch', () => {
     const port = await listen();
     const guarded = guardedFetch({ allowLoopback: true });
     expect((await guarded(`http://127.0.0.1:${port}/empty`)).status).toBe(204);
-    await expect(guarded(`http://127.0.0.1:${port}/redirect`, { redirect: 'error' })).rejects.toThrow('redirect');
+    await expect(guarded(`http://127.0.0.1:${port}/redirect`, { redirect: 'error' })).rejects.toMatchObject({ name: 'TypeError', status: 302, location: 'http://169.254.169.254/' });
   });
 });

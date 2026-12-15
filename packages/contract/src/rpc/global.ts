@@ -257,7 +257,7 @@ export const GLOBAL_PROCEDURES = {
   ),
   /**
    * How the host listens and signs people in: read it, change it (a field left out is kept), test a Cloudflare team's
-   * certs, or reveal or rotate the access token (the raw token comes back only for those two, and only to the owner).
+   * certs, test that a preview domain's wildcard route reaches this server, or reveal or rotate the access token (the raw token comes back only for those two, and only to the owner).
    */
   'global.host.access': procedure(
     discriminated(
@@ -267,11 +267,13 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('revealToken') }),
       object({ op: literal('rotateToken') }),
       object({ op: literal('testCloudflareCerts'), teamDomain: name }),
+      object({ op: literal('testPreviewRoute'), domain: name }),
     ),
     object({
       access: hostAccessView,
       token: optional(name),
       certTest: optional(object({ ok: boolean(), url: string(), keyCount: optional(count), error: optional(string()) })),
+      previewRouteTest: optional(object({ ok: boolean(), url: string(), status: optional(count), error: optional(string()) })),
     }),
   ),
   /**

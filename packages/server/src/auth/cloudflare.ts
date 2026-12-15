@@ -202,7 +202,7 @@ export function normalizeHost(input: string): string | null {
 }
 
 /** Whether an address is one the server must never be made to call: this host, its network, or a non-unicast one. */
-function isInternalAddress(address: string): boolean {
+export function isInternalAddress(address: string): boolean {
   const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(address);
   const mapped = hex ? hexPairToV4(hex[1] as string, hex[2] as string) : /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
   const ip = mapped ?? address.toLowerCase();
@@ -239,7 +239,7 @@ const resolveAll = async (host: string): Promise<readonly string[]> => (await lo
 
 const certsUrl = (host: string): string => `https://${host}/cdn-cgi/access/certs`;
 
-const internalProblem = (ip: string): string | null => (isInternalAddress(ip) ? `${ip} is a private or local address` : null);
+export const internalProblem = (ip: string): string | null => (isInternalAddress(ip) ? `${ip} is a private or local address` : null);
 
 /** Injectable for tests: the resolver behind the connect-time check, or the whole fetch. */
 interface CertsFetchDeps {

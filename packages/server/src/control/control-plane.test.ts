@@ -574,6 +574,7 @@ const access = {
   revealToken: vi.fn(() => 'rly_secret'),
   rotateToken: vi.fn(async () => accessNow),
   testCertificates: vi.fn(async (teamDomain: string) => ({ ok: false, url: teamDomain.trim(), error: 'Enter a public team domain' })),
+  testPreviewRoute: vi.fn(async (domain: string) => ({ ok: true, url: `https://preview-relay-check.${domain}/__relay_preview_ping`, status: 200 })),
 };
 
 const toolsNow = { installed: true, state: 'ready' as const, version: '1', detail: null };
@@ -684,6 +685,8 @@ test("the owner's global.host.access is not limited as an engine's is: the raw t
   expect(await owner({ op: 'get' })).not.toHaveProperty('token');
   expect(await owner({ op: 'testCloudflareCerts', teamDomain: 'team.cloudflareaccess.com' })).toMatchObject({ certTest: { ok: false, url: 'team.cloudflareaccess.com' } });
   expect(access.testCertificates).toHaveBeenCalledWith('team.cloudflareaccess.com');
+  expect(await owner({ op: 'testPreviewRoute', domain: 'example.com' })).toMatchObject({ previewRouteTest: { ok: true, status: 200 } });
+  expect(access.testPreviewRoute).toHaveBeenCalledWith('example.com');
   // a Cloudflare change reaches the service as its flat cf* fields, and the reply carries no token
   const cloudflare = { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] };
   expect(await owner({ op: 'set', authMode: 'local', cloudflare })).not.toHaveProperty('token');

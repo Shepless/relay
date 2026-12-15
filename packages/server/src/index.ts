@@ -7,6 +7,7 @@ import type { TokenGate } from './auth/token';
 import { unlockPage } from './auth/unlock-page';
 import { json } from './http/router';
 import type { PreviewUpgrade } from './previews/manager';
+import type { PreviewRouteProber } from './previews/route-probe';
 import { isOwnOrigin, refuseUpgrade } from './previews/proxy';
 
 export { bearerProvider, localProvider, type AuthProvider } from './auth/provider';
@@ -51,13 +52,15 @@ type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 
 /**
  * The server's front door: every request passes `auth` before it reaches `serve` (the HTTP routes), except
- * `GET /api/health` from this machine, so the container's own health probe needs no credential. A provider that
+ * `GET /api/health` from this machine, so the container's own health probe needs no credential, and the one-time
+ * probe of a running preview-route test. A provider that
  * cannot decide answers 503. Health carries this process's `bootId` and is never cached, so a client polling it sees
  * a restart (or rollback) as a changed id rather than a stale answer.
  */
-export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve: Serve; authGate?: () => TokenGate | undefined }) {
-  const { db, auth, version, serve, authGate } = options;
+export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve: Serve; authGate?: () => TokenGate | undefined; routeProber?: Pick<PreviewRouteProber, 'answer'> }) {
+  const { db, auth, version, serve, authGate, routeProber } = options;
   const bootId = options.bootId ?? randomUUID();
+  const probed = (req: IncomingMessage, res: ServerResponse): boolean => routeProber?.answer(req, res) === true;
   const answerHealth = (res: ServerResponse): void => {
     const { ok } = health(db);
     res.setHeader('cache-control', 'no-store');
@@ -68,6 +71,8 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
     const path = (req.url ?? '').split('?', 1)[0] ?? '';
     const isHealth = req.method === 'GET' && path === '/api/health';
     if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
+    // a wildcard-route self-test's probe arrives from the internet, so it is answered ahead of sign-in, and only while one runs
+    if (probed(req, res)) return;
     const gate = authGate?.();
     if (gate && isSessionRoute(req, path)) return guardSession(gate, path, req, res);
     const admitted = await admit(auth, req);

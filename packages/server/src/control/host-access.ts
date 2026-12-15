@@ -8,6 +8,7 @@ import { localProvider, type AuthProvider, type AuthRequest, type Identity } fro
 import { tokenProvider, type TokenGate } from '../auth/token';
 import type { LiveHttpServer } from '../http/live-server';
 import type { PreviewManager } from '../previews/manager';
+import type { PreviewRouteProber } from '../previews/route-probe';
 import { CodedError } from '../ws/project-served';
 import type { Multiplexer } from '../ws/multiplexer';
 import type { SecretBox } from './secret-box';
@@ -152,6 +153,7 @@ interface HostAccessDeps {
   readonly previews: Pick<PreviewManager, 'setNetwork' | 'vacatePort'>;
   readonly mux: Pick<Multiplexer, 'disconnectRemote'>;
   readonly testCerts?: typeof testCloudflareCerts;
+  readonly routeProber: Pick<PreviewRouteProber, 'test'>;
 }
 
 /** The sealed token pair: both open together or the token mode cannot be served. */
@@ -256,6 +258,11 @@ export class HostAccessService {
 
   testCertificates(input: string): ReturnType<typeof testCloudflareCerts> {
     return (this.deps.testCerts ?? testCloudflareCerts)(input);
+  }
+
+  /** Whether `https://preview-relay-check.<domain>/…` reaches this server, proved by a single-use challenge only this server can answer. */
+  testPreviewRoute(domain: string): ReturnType<PreviewRouteProber['test']> {
+    return this.deps.routeProber.test(domain);
   }
 
   /** `change` less the fields the environment fixes, so they are never stored; a changed one is refused. */

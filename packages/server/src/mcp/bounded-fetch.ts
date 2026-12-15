@@ -108,6 +108,16 @@ const problemOf = ({ allowLoopback, ipProblem }: GuardOptions) => ipProblem ?? (
 const systemResolve: Resolve = (hostname) =>
   new Promise((resolve, reject) => dnsLookup(hostname, { all: true, verbatim: true }, (error, addresses) => (error ? reject(error) : resolve(addresses))));
 
+/** A 3xx answer, never followed; a `TypeError` as `fetch` rejects a redirect it was told to refuse. */
+export class RedirectError extends TypeError {
+  constructor(
+    readonly status: number,
+    readonly location: string | null,
+  ) {
+    super('Unexpected redirect');
+  }
+}
+
 class BlockedAddressError extends Error {
   constructor(problem: string) {
     super(`Connection refused: ${problem}`);
@@ -171,7 +181,8 @@ export function guardedFetch(options: GuardOptions): typeof fetch {
       const request = send(url, { method: init.method ?? 'GET', headers: plainHeaders(init.headers), lookup, agent: false, ...(init.signal ? { signal: init.signal } : {}) }, (incoming) => {
         if ((incoming.statusCode ?? 0) >= 300 && (incoming.statusCode ?? 0) < 400) {
           incoming.destroy();
-          return reject(new TypeError('Unexpected redirect'));
+          const { location } = incoming.headers;
+          return reject(new RedirectError(incoming.statusCode ?? 302, typeof location === 'string' ? location : null));
         }
         resolve(responseOf(incoming));
       });
