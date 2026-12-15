@@ -62,9 +62,9 @@ const openTab = (label: string) => act(() => void Array.from(document.querySelec
 const region = (title: string) => Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.firstChild?.textContent === title) ?? null;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const field = (label: string) => document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[aria-label="${label}"], textarea[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement;
-const type = (label: string, text: string) =>
+const type = (label: string, text: string, at = 0) =>
   act(() => {
-    const input = field(label);
+    const input = document.querySelectorAll<HTMLInputElement>(`input[aria-label="${label}"]`)[at] as HTMLInputElement;
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set?.call(input, text);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
@@ -95,7 +95,7 @@ test('General links house rules to Documents and saves the check command only on
   click('Save', region('Checks') as HTMLElement);
   await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check', standing: 'unknown', detectedChecks: [] });
   expect(region('Checks')?.querySelector('[data-tone]')).toBeNull();
-  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'npm run check' }, { op: 'set', command: 'npm run check' }]);
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', checks: [{ cwd: '.', command: 'npm run check' }] }, { op: 'set', checks: [{ cwd: '.', command: 'npm run check' }] }]);
   expect(screen.projects()).toEqual(new Set(['p1']));
 
   openTab('Pipeline');
@@ -136,23 +136,87 @@ test('the tab in the URL opens on load, follows the location back and forward, a
   expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
 });
 
-test('Checks accepts the detected command in one click, then runs the saved check inline', async () => {
-  const screen = renderSettings();
-  await screen.answer('pipeline.tests', { checks: [], command: null, standing: 'unknown', detectedChecks: [{ cwd: '.', command: 'pnpm run check' }], detectedCommand: 'pnpm run check' });
-  const checks = region('Checks') as HTMLElement;
-  expect(field('Check command').getAttribute('placeholder')).toBe('pnpm run check');
-  expect(checks.textContent).toContain('Found in the repository: pnpm run check');
-  expect(button('Run check', checks).disabled).toBe(true); // nothing saved to run yet
+const answer = (checks: { cwd: string; command: string }[], extra: object = {}) => ({ checks, command: checks.length === 1 && checks[0]?.cwd === '.' ? checks[0].command : null, standing: 'unknown', detectedChecks: [], ...extra });
+const ROOT = { cwd: '.', command: 'npm test' };
+const GAME = { cwd: 'game', command: 'npm run lint' };
+const FETCHER = { cwd: 'ticket fetcher', command: 'npm test' };
 
-  click('Use detected', checks);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'pnpm run check' }], command: 'pnpm run check', standing: 'unknown', detectedChecks: [{ cwd: '.', command: 'pnpm run check' }], detectedCommand: 'pnpm run check' });
-  expect(() => button('Use detected', checks)).toThrow(); // what is saved needs no suggestion
+test('Checks shows a root, a single-subfolder and a multi-folder list as rows, with Run check for one and Run all for several', async () => {
+  const screen = renderSettings();
+  await screen.answer('pipeline.tests', answer([ROOT], { standing: 'passing' }));
+  const checks = region('Checks') as HTMLElement;
+  expect(Array.from(document.querySelectorAll<HTMLInputElement>('input[aria-label="Check folder"]')).map((input) => input.value)).toEqual(['.']);
+  expect(checks.textContent).not.toContain('Slice builds and merges'); // the scope hint is for several checks
+  expect(button('Run check', checks).disabled).toBe(false);
+  expect(checks.querySelector('[data-tone]')?.textContent).toBe('Passing');
 
   click('Run check', checks);
   expect(button('Running…', checks).disabled).toBe(true);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'pnpm run check' }], command: 'pnpm run check', standing: 'passing', detectedChecks: [{ cwd: '.', command: 'pnpm run check' }], detectedCommand: 'pnpm run check' });
-  expect(checks.querySelector('[data-tone]')?.textContent).toBe('Passing');
-  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', command: 'pnpm run check' }, { op: 'run' }]);
+  await screen.answer('pipeline.tests', answer([ROOT], { standing: 'failing' }));
+  expect(checks.querySelector('[data-tone]')?.textContent).toBe('Failing');
+});
+
+test('Checks shows a single subfolder check as one row in its folder', async () => {
+  const screen = renderSettings();
+  await screen.answer('pipeline.tests', answer([GAME]));
+  expect([field('Check folder').value, field('Check command').value]).toEqual(['game', 'npm run lint']);
+  expect(button('Run check', region('Checks') as HTMLElement).disabled).toBe(false);
+});
+
+test('Checks adds, edits and removes rows, keeps a refused edit, cancels back to what is saved, saves the list, and clears it all', async () => {
+  const screen = renderSettings();
+  await screen.answer('pipeline.tests', answer([ROOT, GAME]));
+  const checks = region('Checks') as HTMLElement;
+  const commands = () => Array.from(checks.querySelectorAll<HTMLInputElement>('input[aria-label="Check command"]')).map((input) => input.value);
+  expect(checks.textContent).toContain('Slice builds and merges run root checks');
+  expect(button('Run all', checks).disabled).toBe(false);
+  expect(() => button('Cancel', checks)).toThrow(); // nothing edited
+  expect(button('Save', checks).disabled).toBe(true);
+
+  click('Add check', checks);
+  expect(button('Save', checks).disabled).toBe(true); // a row needs its command
+  expect(button('Run all', checks).disabled).toBe(true); // and an edited list is not what would run
+  click('Cancel', checks);
+  expect(commands()).toEqual(['npm test', 'npm run lint']);
+
+  click('Add check', checks);
+  type('Check folder', ' ticket fetcher ', 2);
+  type('Check command', ' npm test ', 2);
+  click('Remove check', checks); // the first row
+  click('Save', checks);
+  await screen.fail('pipeline.tests', 'disk full');
+  expect(checks.querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
+  expect(commands()).toEqual(['npm run lint', ' npm test ']); // the edit is kept for another try
+  click('Save', checks);
+  await screen.answer('pipeline.tests', answer([GAME, FETCHER]));
+  expect(commands()).toEqual(['npm run lint', 'npm test']);
+
+  click('Remove check', checks);
+  click('Remove check', checks);
+  expect(checks.textContent).toContain('No checks configured');
+  click('Save', checks);
+  await screen.answer('pipeline.tests', answer([]));
+  expect(screen.calls('pipeline.tests')).toEqual([
+    { op: 'get' },
+    { op: 'set', checks: [GAME, FETCHER] },
+    { op: 'set', checks: [GAME, FETCHER] },
+    { op: 'set', checks: [] },
+  ]);
+});
+
+test('Checks offers the detected checks in one click, saves them as the list, and stops offering what is saved', async () => {
+  const screen = renderSettings();
+  const detected = [GAME, FETCHER];
+  await screen.answer('pipeline.tests', answer([], { detectedChecks: detected }));
+  const checks = region('Checks') as HTMLElement;
+  expect(checks.textContent).toContain('Found in the repository: game: npm run lint, ticket fetcher: npm test');
+  expect(button('Run check', checks).disabled).toBe(true); // nothing saved to run yet
+
+  click('Use detected', checks);
+  await screen.answer('pipeline.tests', answer(detected, { detectedChecks: detected }));
+  expect(() => button('Use detected', checks)).toThrow();
+  expect(button('Run all', checks).disabled).toBe(false);
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', checks: detected }]);
 });
 
 test('on a phone the three tabs use short labels so they fit 390px, and the old delivery and integrations links open Pipeline', async () => {

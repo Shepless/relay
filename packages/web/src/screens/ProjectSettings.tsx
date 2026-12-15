@@ -1,9 +1,9 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { formatCheckLabel, MAX_PROJECT_CHECKS, type RpcOutput } from '@relay-v3/contract';
 import { Fragment, useState, type ReactNode } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
-import { Button } from '../components/relay/Button';
+import { Button, IconButton } from '../components/relay/Button';
 import { Input } from '../components/relay/Form';
 import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
@@ -12,7 +12,7 @@ import { Tabs } from '../components/relay/Tabs';
 import { Page } from '../components/relay/Templates';
 import { Skeleton, TextLink } from '../components/relay/Extras';
 import { Text } from '../components/relay/Layout';
-import { filled, useDraft, useRemote } from '../components/SettingsPanel';
+import { useDraft, useRemote } from '../components/SettingsPanel';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -23,6 +23,7 @@ import { messageOf } from '../transport/error';
 
 type Tab = 'general' | 'pipeline' | 'engine';
 type Tests = RpcOutput<'pipeline.tests'>;
+const ROOT_CWD = '.';
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 
 /** `short` is the phone label: the full engine label would overflow the equal-width tabs at 390px. */
@@ -102,58 +103,117 @@ function FileRetention({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** The baseline badge: only for a saved check whose standing is known. */
-const standingOf = (tests: Tests | null) => (tests === null || tests.command === null || tests.standing === 'unknown' ? null : STANDING[tests.standing]);
+/** The baseline badge: only when checks are saved and their standing is known. */
+const standingOf = (tests: Tests | null) => (tests === null || tests.checks.length === 0 || tests.standing === 'unknown' ? null : STANDING[tests.standing]);
 
-/** What the repository suggests for the check, offered as one click while it is not what is saved. */
-function DetectedCheck({ detected, busy, onUse }: { readonly detected: string; readonly busy: boolean; readonly onUse: () => void }) {
+type CheckRow = { readonly cwd: string; readonly command: string };
+const NO_CHECKS: readonly CheckRow[] = [];
+/** What is sent for a row: a blank folder means the repository root. */
+const normalized = (row: CheckRow): CheckRow => ({ cwd: row.cwd.trim() || ROOT_CWD, command: row.command.trim() });
+const sameChecks = (a: readonly CheckRow[], b: readonly CheckRow[]) => a.length === b.length && a.every((row, at) => row.cwd === b[at]?.cwd && row.command === b[at]?.command);
+
+/** What the repository suggests, offered as one click while it is not what is saved. */
+function DetectedChecks({ detected, busy, onUse }: { readonly detected: readonly CheckRow[]; readonly busy: boolean; readonly onUse: () => void }) {
   return (
     <PanelRow top>
-      <span className="min-w-0 flex-1 text-xs break-words text-muted-foreground">Found in the repository: <code className="font-mono text-foreground">{detected}</code></span>
+      <span className="min-w-0 flex-1 text-xs break-words text-muted-foreground">
+        Found in the repository: {detected.map((check, at) => <Fragment key={at}>{at > 0 && ', '}<code className="font-mono text-foreground">{formatCheckLabel(check)}</code></Fragment>)}
+      </span>
       <Button size="sm" disabled={busy} onClick={onUse}>Use detected</Button>
     </PanelRow>
   );
 }
 
-/** The check command's field, its Save and its inline run (which needs a saved, unedited command). */
-function CheckForm({ command, saved, placeholder, busy, running, onChange, onSave, onRun }: {
-  readonly command: string; readonly saved: string | null; readonly placeholder: string; readonly busy: boolean; readonly running: boolean;
-  readonly onChange: (command: string) => void; readonly onSave: (command: string) => void; readonly onRun: () => void;
-}) {
-  const dirty = filled(command) && command.trim() !== (saved ?? '');
+/** One check: the folder it runs in (blank is the repository root), its command, and its removal. */
+function CheckEditRow({ row, placeholder, onChange, onRemove }: { readonly row: CheckRow; readonly placeholder: string; readonly onChange: (row: CheckRow) => void; readonly onRemove: () => void }) {
   return (
-    <div className="flex w-full flex-wrap items-center gap-2 md:w-auto md:flex-nowrap">
-      <Input code aria-label="Check command" placeholder={placeholder} className="w-full md:w-64" value={command} onChange={(event) => onChange(event.currentTarget.value)} />
-      <Button size="sm" variant="primary" loading={busy && !running} disabled={!dirty} onClick={() => onSave(command.trim())}>Save</Button>
-      <Button size="sm" disabled={busy || saved === null || dirty} onClick={onRun}>{running ? 'Running…' : 'Run check'}</Button>
-    </div>
+    <PanelRow className="flex-col items-stretch md:flex-row md:items-center">
+      <Input code aria-label="Check folder" placeholder={ROOT_CWD} className="w-full md:w-44" value={row.cwd} onChange={(event) => onChange({ ...row, cwd: event.currentTarget.value })} />
+      <Input code aria-label="Check command" placeholder={placeholder} className="min-w-0 flex-1" value={row.command} onChange={(event) => onChange({ ...row, command: event.currentTarget.value })} />
+      <IconButton icon="trash-2" label="Remove check" size="sm" className="self-end md:self-auto" onClick={onRemove} />
+    </PanelRow>
   );
 }
 
-/** The command that checks the project, how its baseline stands, and the check the repository suggests (accepted or run in one click). */
+/** Add, Cancel and Save for the edited list, with the scope hint once there is more than one check. */
+function CheckActions({ count, dirty, valid, busy, saving, onAdd, onCancel, onSave }: {
+  readonly count: number; readonly dirty: boolean; readonly valid: boolean; readonly busy: boolean; readonly saving: boolean;
+  readonly onAdd: () => void; readonly onCancel: () => void; readonly onSave: () => void;
+}) {
+  return (
+    <PanelRow top className="flex-wrap">
+      <Button size="sm" variant="ghost" icon="plus" disabled={count >= MAX_PROJECT_CHECKS} onClick={onAdd}>Add check</Button>
+      {count > 1 && <Text muted variant="small" className="min-w-0 flex-1 basis-full md:basis-0">Slice builds and merges run root checks and changed subfolder checks (or all checks if shared files changed).</Text>}
+      <span className="flex-1" />
+      {dirty && <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>}
+      <Button size="sm" variant="primary" loading={saving} disabled={!dirty || !valid || busy} onClick={onSave}>Save</Button>
+    </PanelRow>
+  );
+}
+
+/** The baseline badge and the button that runs every saved check. */
+function CheckRun({ standing, count, disabled, running, onRun }: { readonly standing: ReturnType<typeof standingOf>; readonly count: number; readonly disabled: boolean; readonly running: boolean; readonly onRun: () => void }) {
+  return (
+    <>
+      {standing && <StatusBadge tone={standing.tone}>{standing.text}</StatusBadge>}
+      <Button size="sm" disabled={disabled} onClick={onRun}>{running ? 'Running…' : count > 1 ? 'Run all' : 'Run check'}</Button>
+    </>
+  );
+}
+
+/** The edited list of checks: what each action does to it, and whether it differs from (or can be saved over) what is saved. */
+function useCheckDraft(saved: readonly CheckRow[]) {
+  const [draft, setDraft] = useDraft<readonly CheckRow[]>(saved);
+  const edited = draft.map(normalized);
+  return {
+    draft,
+    edited,
+    dirty: !sameChecks(edited, saved),
+    valid: edited.every((row) => row.command !== ''),
+    add: () => setDraft([...draft, { cwd: '', command: '' }]),
+    change: (at: number, next: CheckRow) => setDraft(draft.map((each, index) => (index === at ? next : each))),
+    remove: (at: number) => setDraft(draft.filter((_, index) => index !== at)),
+    cancel: () => setDraft(saved),
+  };
+}
+
+/** The project's checks: one row per check (folder + command), how their baseline stands, and the checks the repository suggests (saved in one click). */
 function Checks({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const tests = useRemote(() => socket.call('pipeline.tests', { op: 'get' }, projectId));
-  const [command, setCommand] = useDraft(tests.value?.command ?? '');
-  const [running, setRunning] = useState(false);
-  const { command: saved = null, detectedCommand: detected } = tests.value ?? {};
-  const use = (value: string) => void tests.run(() => socket.call('pipeline.tests', { op: 'set', command: value }, projectId));
-  const runCheck = () => {
-    setRunning(true);
-    void tests.run(() => socket.call('pipeline.tests', { op: 'run' }, projectId), 'The check could not run').finally(() => setRunning(false));
+  const [mode, setMode] = useState<'run' | 'save' | null>(null);
+  const { checks: saved = NO_CHECKS, detectedChecks: detected = NO_CHECKS } = tests.value ?? {};
+  const editor = useCheckDraft(saved);
+  const send = (kind: 'run' | 'save', call: () => Promise<Tests>, failure?: string) => {
+    setMode(kind);
+    void tests.run(call, failure).finally(() => setMode(null));
   };
+  const save = (checks: readonly CheckRow[]) => send('save', () => socket.call('pipeline.tests', { op: 'set', checks: checks.map(normalized) }, projectId));
   const standing = standingOf(tests.value);
   return (
-    <Panel title="Checks" actions={standing && <StatusBadge tone={standing.tone}>{standing.text}</StatusBadge>}>
+    <Panel
+      title="Checks"
+      actions={<CheckRun standing={standing} count={saved.length} disabled={saved.length === 0 || editor.dirty || tests.busy} running={mode === 'run'} onRun={() => send('run', () => socket.call('pipeline.tests', { op: 'run' }, projectId), 'The check could not run')} />}
+    >
       {tests.value === null ? (tests.busy && <PanelRow><Skeleton className="h-6 w-32" /></PanelRow>) : (
-        <SettingRow
-          label="Check command"
-          control={<CheckForm command={command} saved={saved} placeholder={detected ?? 'npm test'} busy={tests.busy} running={running} onChange={setCommand} onSave={use} onRun={runCheck} />}
-        />
+        <CheckList editor={editor} placeholder={tests.value.detectedCommand ?? 'npm run check'} busy={tests.busy} saving={mode === 'save'} onSave={() => save(editor.draft)} />
       )}
-      {detected !== undefined && detected !== saved && <DetectedCheck detected={detected} busy={tests.busy} onUse={() => use(detected)} />}
+      {detected.length > 0 && !sameChecks(detected, saved) && <DetectedChecks detected={detected} busy={tests.busy} onUse={() => save(detected)} />}
       {tests.error !== null && <PanelRow><p role="alert" className="small text-destructive">{tests.error}</p></PanelRow>}
     </Panel>
+  );
+}
+
+/** The rows (or the empty line) and the actions under them. */
+function CheckList({ editor, placeholder, busy, saving, onSave }: { readonly editor: ReturnType<typeof useCheckDraft>; readonly placeholder: string; readonly busy: boolean; readonly saving: boolean; readonly onSave: () => void }) {
+  return (
+    <>
+      {editor.draft.length === 0 && <PanelRow><Text muted variant="small">No checks configured. Add a check or use what Relay detected below.</Text></PanelRow>}
+      {editor.draft.map((row, at) => (
+        <CheckEditRow key={at} row={row} placeholder={placeholder} onChange={(next) => editor.change(at, next)} onRemove={() => editor.remove(at)} />
+      ))}
+      <CheckActions count={editor.draft.length} dirty={editor.dirty} valid={editor.valid} busy={busy} saving={saving} onAdd={editor.add} onCancel={editor.cancel} onSave={onSave} />
+    </>
   );
 }
 
