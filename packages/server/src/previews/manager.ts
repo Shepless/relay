@@ -8,6 +8,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { json, type RouteContext } from '../http/router';
 import { detectProjectStack } from './detect';
+import { serveAnnotate, type Annotate } from './annotate';
+import { BRIDGE_ANNOTATE_PATH } from './dev-bridge';
 import { PreviewError } from './errors';
 import { externalAvailable } from './external';
 import { placeholderPage, wantsHtml } from './placeholder';
@@ -87,6 +89,8 @@ interface PreviewManagerOptions {
   readonly now: () => number;
   /** Told once each time a starting or running preview turns `failed`, with why; not again while it stays failed. */
   readonly onUnhealthy?: (projectId: string, detail: string) => void;
+  /** Sends the owner's annotation, made in a preview opened in a tab of its own, to the project's engine; without it that endpoint is not served. */
+  readonly annotate?: Annotate;
   /** Told when the health check finds a running preview's checkout moved off (or back to) the commit it was started at, so open tabs re-read its status. */
   readonly onSourceChanged?: (projectId: string) => void;
 }
@@ -714,8 +718,16 @@ export class PreviewManager {
   private async proxy(projectId: string, req: IncomingMessage, res: ServerResponse, path: string, mount: string, relayOrigins: readonly string[]): Promise<void> {
     const reached = await this.reach(projectId);
     if ('status' in reached) return this.refuse(projectId, req, res, reached);
+    if (req.method === 'POST' && path.split('?')[0] === BRIDGE_ANNOTATE_PATH) return this.annotated(projectId, req, res, reached.devBridge);
     const unreachable = (error: string): void => this.refuse(projectId, req, res, { status: 502, error, state: 'failed' });
     await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge, mount, relayOrigins, unreachable });
+  }
+
+  /** Answers the Dev Bridge's own annotate POST, which only a preview with the bridge on (and a manager given a sink for it) serves. */
+  private annotated(projectId: string, req: IncomingMessage, res: ServerResponse, devBridge: boolean): Promise<void> {
+    const { annotate } = this.options;
+    if (!devBridge || annotate === undefined) return Promise.resolve(json(res, 404, { error: 'Not found' }));
+    return serveAnnotate(projectId, req, res, annotate);
   }
 
   /** Answers a preview that cannot be shown: a browser's page request gets the placeholder page, anything else the JSON error. */

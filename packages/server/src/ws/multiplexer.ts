@@ -1,4 +1,4 @@
-import { SchemaError, type EngineToServer, type RpcHandlerMap, type ServerLifecycle, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
+import { SchemaError, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
 import { CodedError, ProjectScope, type ProjectServices } from './project-served';
 import { parseClient, safeJson, WatchPresence, type ClientMessage } from './client';
 import type { Peer } from './socket';
@@ -54,11 +54,15 @@ interface Served {
   readonly json: string;
 }
 
+type RpcReply = Extract<EngineReply, { type: 'rpc.answer' | 'rpc.error' }>;
+
 interface Pending {
-  readonly conn: Connection;
-  readonly callId: number;
+  /** The socket that asked; none for a call the server itself made (`callEngine`). */
+  readonly conn: Connection | null;
   readonly projectId: string;
   readonly release: () => void;
+  /** Delivers the engine's answer, or the error of it stopping, to whoever asked. */
+  readonly reply: (message: RpcReply) => void;
 }
 
 /**
@@ -160,7 +164,7 @@ export class Multiplexer {
     for (const engineCallId of owed.calls) {
       const pending = this.settle(engineCallId);
       pending?.release();
-      if (pending) this.send(pending.conn, { type: 'rpc.error', callId: pending.callId, error });
+      pending?.reply({ type: 'rpc.error', callId: engineCallId, error });
     }
     for (const engineSubId of owed.subs) {
       const route = this.routes.get(engineSubId);
@@ -209,10 +213,26 @@ export class Multiplexer {
     // the tab closed while the engine woke: nobody is left to answer
     if (!conn.open) return release();
     const engineCallId = this.nextCall++;
-    this.pending.set(engineCallId, { conn, callId, projectId, release });
+    this.pending.set(engineCallId, { conn, projectId, release, reply: (message) => this.send(conn, { ...message, callId }) });
     conn.calls.add(engineCallId);
     this.owedBy(projectId).calls.add(engineCallId);
     this.options.engines.send(projectId, { type: 'rpc.call', callId: engineCallId, call });
+  }
+
+  /** Calls a procedure of the project's engine on the server's own behalf, waking it for the call; rejects with what the engine refused, or when it stops. */
+  async callEngine<N extends RpcCall['name']>(projectId: string, name: N, input: RpcInput<N>): Promise<RpcOutput<N>> {
+    const release = await this.options.engines.hold(projectId);
+    const engineCallId = this.nextCall++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(engineCallId, {
+        conn: null,
+        projectId,
+        release,
+        reply: (message) => (message.type === 'rpc.answer' ? resolve(message.answer.output as RpcOutput<N>) : reject(new CodedError(message.error.code, message.error.message))),
+      });
+      this.owedBy(projectId).calls.add(engineCallId);
+      this.options.engines.send(projectId, { type: 'rpc.call', callId: engineCallId, call: { name, input } as RpcCall });
+    });
   }
 
   /** Answers a call the server serves itself; the handler is the one held for `name`, so its output is that procedure's. */
@@ -229,7 +249,7 @@ export class Multiplexer {
     if (this.pending.get(message.callId)?.projectId !== projectId) return;
     const pending = this.settle(message.callId);
     pending?.release();
-    if (pending) this.send(pending.conn, { ...message, callId: pending.callId });
+    pending?.reply(message);
   }
 
   /** Takes a call out of every index it is in; answers it, if it was still pending. */
@@ -237,7 +257,7 @@ export class Multiplexer {
     const pending = this.pending.get(engineCallId);
     if (!pending) return undefined;
     this.pending.delete(engineCallId);
-    pending.conn.calls.delete(engineCallId);
+    pending.conn?.calls.delete(engineCallId);
     this.owed.get(pending.projectId)?.calls.delete(engineCallId);
     return pending;
   }

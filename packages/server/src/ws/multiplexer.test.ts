@@ -123,6 +123,32 @@ test('a project call is relayed under a server call id and answered to the calli
   expect(holds.held).toBe(0);
 });
 
+test('a call the server makes itself holds the engine until it answers, resolves with the output, and rejects with the engine’s refusal or its stopping', async () => {
+  const { mux, sent, holds, engine, settle } = host();
+  const result = { sessionId: SESSION, screenshotPath: null, messageSent: true };
+  const input = { kind: 'console', fromLine: 1, toLine: 1, lines: ['x'], tag: 'note', note: '' } as const;
+  const call = (): Extract<ServerToEngine, { type: 'rpc.call' }> => sent.at(-1)?.[1] as Extract<ServerToEngine, { type: 'rpc.call' }>;
+
+  const answered = mux.callEngine('p-a', 'preview.annotate', input);
+  await settle();
+  expect(call()).toMatchObject({ call: { name: 'preview.annotate', input } });
+  expect(holds.held).toBe(1);
+  engine('p-a', { type: 'rpc.answer', callId: call().callId, answer: { name: 'preview.annotate', output: result } });
+  await expect(answered).resolves.toEqual(result);
+  expect(holds.held).toBe(0);
+
+  const refused = mux.callEngine('p-a', 'preview.annotate', input);
+  await settle();
+  engine('p-a', { type: 'rpc.error', callId: call().callId, error: { code: 'invalid', message: 'No pins' } });
+  await expect(refused).rejects.toMatchObject({ code: 'invalid', message: 'No pins' });
+
+  const stopped = mux.callEngine('p-a', 'preview.annotate', input);
+  await settle();
+  mux.engineStopped('p-a');
+  await expect(stopped).rejects.toMatchObject({ code: 'failed', message: 'The project engine stopped' });
+  expect(holds.held).toBe(0);
+});
+
 test('when an engine stops, its pending call is answered, its subscription ended, its holds released, and /all re-read', async () => {
   const { mux, sent, holds, projects, tab, engine, settle } = host();
   const a = tab();

@@ -5,11 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { SessionId } from '@relay-v3/contract';
+import type { Annotate } from './annotate';
 import { APP, IDLE_MS, NODE, SILENT, TOKEN, previewHost } from './fixture';
 import { PreviewError } from './errors';
 import { LoopbackProxyPool, localRelayOrigins } from './loopback-proxy';
 import { WebComposeAdapter } from './web-compose';
 
+const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 type Answer = { status: number; headers: IncomingHttpHeaders; body: string };
 
 /** A GET to `127.0.0.1:port`; `headers` may replace the `Host` the client would send. */
@@ -190,6 +193,7 @@ describe('the manager', () => {
   let folder = '';
   /** What the stand-in app saw of each request. */
   const seen: IncomingHttpHeaders[] = [];
+  const annotate = vi.fn<Annotate>(async () => ({ sessionId: SESSION, screenshotPath: null, messageSent: true }));
   const LOCAL = { listenMode: 'local', previewDomain: null, relayPort: 4170, bindHost: '127.0.0.1' } as const;
   const portOf = (url: string | null): number => Number(/^http:\/\/127\.0\.0\.1:(\d+)\/$/.exec(url ?? '')?.[1]);
   const urlOf = async (projectId = 'p-a'): Promise<string | null> => (await host.manager.status(projectId)).url;
@@ -209,7 +213,8 @@ describe('the manager', () => {
     opened.push(app);
     await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
     folder = realpathSync(mkdtempSync(join(tmpdir(), 'relay-loopback-')));
-    host = await previewHost();
+    annotate.mockClear();
+    host = await previewHost(undefined, undefined, annotate);
     host.sidecar.upstreams.set('p-a', `http://127.0.0.1:${(app.address() as AddressInfo).port}`);
     host.manager.configure('p-a', { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: true });
     await host.manager.setNetwork(LOCAL);
@@ -246,6 +251,29 @@ describe('the manager', () => {
     socket?.write('ping');
     expect(await reply).toBe('hello ping');
     socket?.destroy();
+  });
+
+  test('a standalone tab’s annotation is dispatched from the preview’s own loopback origin only, and never reaches the app', async () => {
+    await host.manager.control('p-a', { action: 'start' });
+    const port = portOf(await urlOf());
+    const annotation = { kind: 'web', route: '/', viewport: { width: 800, height: 600 }, pins: [{ n: 1, mode: 'element', category: 'bug', note: '', rect: { x: 0, y: 0, width: 1, height: 1 } }] };
+    const send = (headers: Record<string, string>): Promise<Answer> =>
+      new Promise((resolve, reject) => {
+        const base = { 'content-type': 'application/json', 'x-relay-bridge': '1', origin: `http://127.0.0.1:${port}`, ...headers };
+        request({ host: '127.0.0.1', port, path: '/__relay_dev_bridge/annotate', method: 'POST', headers: base }, (res) => {
+          let body = '';
+          res.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+        })
+          .on('error', reject)
+          .end(JSON.stringify(annotation));
+      });
+
+    expect((await send({ origin: 'http://localhost:4170' })).status).toBe(403);
+    expect(annotate).not.toHaveBeenCalled();
+    expect(await send({})).toMatchObject({ status: 200 });
+    expect(annotate).toHaveBeenCalledExactlyOnceWith('p-a', annotation);
+    expect(seen).toEqual([]);
   });
 
   test('a console preview binds no proxy port, as it serves no page', async () => {

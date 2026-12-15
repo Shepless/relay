@@ -2,14 +2,21 @@ import { createServer, request, type IncomingHttpHeaders, type Server } from 'no
 import type { AddressInfo } from 'node:net';
 import { createContext, runInContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { RPC_CATALOG, type SessionId } from '@relay-v3/contract';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { CodedError } from '../ws/project-served';
+import type { Annotate } from './annotate';
+import { MAX_ANNOTATE_BYTES } from './dev-bridge';
 import { previewHost } from './fixture';
 
 let host: Awaited<ReturnType<typeof previewHost>>;
 let app: Server;
+/** Stands in for the engine's `preview.annotate`: what the preview proxy dispatched, answered as the engine would. */
+const annotate = vi.fn<Annotate>(async () => ({ sessionId: SESSION, screenshotPath: null, messageSent: true }));
 /** The `accept-encoding` the app saw on each request, by path. */
 const encodings = new Map<string, string | undefined>();
 
+const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 const PAGE = '<html><head><title>T</title></head><body><h1>Hi</h1></body></html>';
 const BIG = `<html><head></head><body>${'x'.repeat(5 * 1024 * 1024)}</body></html>`;
 const POLICY = "default-src 'self'; script-src https://cdn.example; frame-ancestors 'none'";
@@ -41,7 +48,8 @@ beforeEach(async () => {
     }
   });
   await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
-  host = await previewHost();
+  annotate.mockClear();
+  host = await previewHost(undefined, undefined, annotate);
   const upstream = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
   for (const id of ['p-a', 'p-b']) host.sidecar.upstreams.set(id, upstream);
   host.manager.configure('p-a', { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: true });
@@ -172,6 +180,12 @@ function el(tag: string, props: Partial<FakeNode> = {}, children: FakeNode[] = [
       node.children.push(child);
     },
     remove: () => void node.parent?.children.splice(node.parent.children.indexOf(node), 1),
+    removeChild: (child: FakeNode) => (child['remove'] as () => void)(),
+    addEventListener: (type: string, fn: (event: unknown) => void) => void ((node['listeners'] as Record<string, ((event: unknown) => void)[]>)[type] ??= []).push(fn),
+    removeEventListener: () => undefined,
+    focus: () => undefined,
+    attachShadow: () => (node['shadow'] = el('#shadow-root')),
+    listeners: {},
     querySelectorAll: (selector: string) => descendants(node).filter((each) => selector.split(',').some((part) => matches(each, part.trim()))),
     querySelector: (selector: string) => descendants(node).find((each) => matches(each, selector)) ?? null,
     cloneNode: () => cloneOf(node),
@@ -199,8 +213,19 @@ function serialize(node: FakeNode): string {
   return `<${open}>${node.children.length > 0 ? node.children.map(serialize).join('') : node.textContent}</${node.tagName.toLowerCase()}>`;
 }
 
+/** What a browser may add to the page's globals: the origins that frame it, and the storage that kept its first parent. */
+const browserSpecifics = (ancestors: string[] | undefined, stored: string | undefined) => ({
+  ...(ancestors === undefined ? {} : { location: { pathname: '/p', search: '?x=1', hash: '#h', ancestorOrigins: ancestors } }),
+  ...(stored === undefined ? {} : { sessionStorage: { getItem: () => stored, setItem: () => undefined } }),
+});
+/** A page opened in a tab of its own is its own top window; `fetch` is what it can reach the network with. */
+const standalonePage = (fetch: (url: string, init: RequestInit) => Promise<unknown>) => (sandbox: Record<string, unknown>): void => {
+  sandbox['parent'] = sandbox;
+  sandbox['fetch'] = fetch;
+};
+
 /** What the bridge does in a page framed by `https://relay.example.test`, with every `postMessage` it makes and the handlers it registers. */
-async function framedBridge({ origin = 'https://relay.example.test' as string | null, ancestors = undefined as string[] | undefined, stored = undefined as string | undefined, imageLoads = true, page = el('html'), styleSheets = [] as unknown[], toDataURL = ((): string => 'data:image/png;base64,iVBORw0KGgo=') as (type?: string) => string } = {}) {
+async function framedBridge({ origin = 'https://relay.example.test' as string | null, ancestors = undefined as string[] | undefined, stored = undefined as string | undefined, imageLoads = true, page = el('html'), styleSheets = [] as unknown[], toDataURL = ((): string => 'data:image/png;base64,iVBORw0KGgo=') as (type?: string) => string, setup = (() => undefined) as (sandbox: Record<string, unknown>) => void } = {}) {
   const { body, headers } = await get('/__relay_dev_bridge.js', { accept: '*/*' });
   const posted: { message: Record<string, unknown>; origin: string }[] = [];
   const handlers: Record<string, ((event: unknown) => void)[]> = {};
@@ -217,7 +242,7 @@ async function framedBridge({ origin = 'https://relay.example.test' as string | 
     location: { pathname: '/p', search: '?x=1', hash: '#h' }, requestAnimationFrame: (fn: () => void) => fn(), setTimeout,
     console: { error: (...args: unknown[]) => void errors.push(args), warn: () => undefined }, performance: { getEntriesByType: () => [] },
     document: {
-      title: 'T', currentScript: { getAttribute: () => origin }, styleSheets, documentElement: page, body: page['querySelector'] ? (page['querySelector'] as (s: string) => unknown)('body') : null,
+      title: 'T', currentScript: { getAttribute: (name: string) => (name === 'src' ? '/preview/p-a/__relay_dev_bridge.js' : origin) }, styleSheets, documentElement: page, body: page['querySelector'] ? (page['querySelector'] as (s: string) => unknown)('body') : null,
       createElement: (tag: string) => (tag === 'canvas' ? canvas : el(tag)), ...listeners(documentHandlers),
     },
     XMLSerializer: class { serializeToString(node: FakeNode) { return serialize(node); } },
@@ -231,13 +256,13 @@ async function framedBridge({ origin = 'https://relay.example.test' as string | 
       }
     },
     ...listeners(handlers),
-    ...(ancestors === undefined ? {} : { location: { pathname: '/p', search: '?x=1', hash: '#h', ancestorOrigins: ancestors } }),
-    ...(stored === undefined ? {} : { sessionStorage: { getItem: () => stored, setItem: () => undefined } }),
+    ...browserSpecifics(ancestors, stored),
   };
   sandbox['window'] = sandbox;
+  setup(sandbox);
   runInContext(body, createContext(sandbox));
   const send = (origin: string, data: unknown) => handlers['message']?.forEach((fn) => fn({ origin, source: parent, data }));
-  return { headers, posted, documentHandlers, errors, drawn, drawnSvg, send, console: sandbox['console'] as { error: (...args: unknown[]) => void } };
+  return { headers, posted, documentHandlers, handlers, errors, drawn, drawnSvg, send, page, sandbox, console: sandbox['console'] as { error: (...args: unknown[]) => void } };
 }
 
 test('the bridge script is served uncached, talks only to its parent’s origin, and obeys only that origin', async () => {
@@ -339,4 +364,146 @@ test('a capture too large as PNG is answered as JPEG, and a tainted canvas answe
   tainted.send('https://relay.example.test', { __relayDevBridge: 1, type: 'capture', id: 'c5', pins: [] });
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(tainted.posted.at(-1)?.message).toMatchObject({ type: 'captured', id: 'c5', dataUrl: null });
+});
+
+/** A POST to the Relay server as the preview of `id` (on its own host, or under `/preview/<id>` when `path` says so), by default as its own page's script would send it. */
+function post(path: string, body: unknown, { id = 'p-a', headers = {} as Record<string, string | undefined> } = {}): Promise<Page> {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  const sent = { host: `preview-${id}.example.test`, origin: `http://preview-${id}.example.test`, 'content-type': 'application/json', 'x-relay-bridge': '1', ...headers };
+  return new Promise((resolve, reject) => {
+    const req = request(host.url + path, { method: 'POST', headers: Object.fromEntries(Object.entries(sent).filter(([, value]) => value !== undefined)) }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    // a body the proxy refuses early may close the socket under the sender
+    req.on('error', reject);
+    req.end(text);
+  });
+}
+
+const ANNOTATION = {
+  kind: 'web', route: '/p?x=1', viewport: { width: 800, height: 600 }, scrollY: 12, consoleErrors: ['error: boom'], networkErrors: ['GET /api/x -> 500'],
+  pins: [{ n: 1, mode: 'element', category: 'bug', note: 'Too tight', selector: '#save', text: 'Save', rect: { x: 1, y: 2, width: 3, height: 4 } }],
+};
+const ANNOTATE = '/__relay_dev_bridge/annotate';
+
+test('an annotation posted from the preview’s own origin reaches its project’s engine, on its host and under /preview/<id>/ alike, and never the app', async () => {
+  const own = await post(ANNOTATE, ANNOTATION);
+  expect(own).toMatchObject({ status: 200 });
+  expect(JSON.parse(own.body)).toEqual({ sessionId: SESSION, screenshotPath: null, messageSent: true });
+  const relay = { host: 'relay.example.test', origin: 'http://relay.example.test' };
+  expect((await post(`/preview/p-a${ANNOTATE}?x=1`, ANNOTATION, { headers: relay })).status).toBe(200);
+  expect(annotate.mock.calls).toEqual([['p-a', ANNOTATION], ['p-a', ANNOTATION]]);
+  expect(encodings.has(ANNOTATE)).toBe(false);
+});
+
+test('an annotation is refused unless it names the bridge, comes from the preview’s own origin, is JSON within the contract and 4 MB, and the preview has the bridge on', async () => {
+  const refusals: [string, Page][] = [
+    ['no bridge header', await post(ANNOTATE, ANNOTATION, { headers: { 'x-relay-bridge': undefined } })],
+    ['another site', await post(ANNOTATE, ANNOTATION, { headers: { origin: 'https://evil.example' } })],
+    ['no origin', await post(ANNOTATE, ANNOTATION, { headers: { origin: undefined } })],
+    ['a form', await post(ANNOTATE, 'a=b', { headers: { 'content-type': 'application/x-www-form-urlencoded' } })],
+    ['not JSON', await post(ANNOTATE, '{')],
+    ['outside the contract', await post(ANNOTATE, { ...ANNOTATION, pins: 'none' })],
+    ['too large', await post(ANNOTATE, { ...ANNOTATION, note: 'x'.repeat(MAX_ANNOTATE_BYTES) })],
+    ['no bridge on the preview', await post(ANNOTATE, ANNOTATION, { id: 'p-b' })],
+  ];
+  expect(refusals.map(([, answer]) => answer.status)).toEqual([403, 403, 403, 400, 400, 400, 413, 404]);
+  expect(annotate).not.toHaveBeenCalled();
+  expect(RPC_CATALOG['preview.annotate'].input.parse(ANNOTATION)).toEqual(ANNOTATION);
+  // another method reaches the app as ever
+  expect((await get(ANNOTATE)).body).toBe(PAGE.replace('</head>', `${BARE}</head>`));
+});
+
+test('an annotation the engine refuses answers the sender’s fault as 400, and any other failure as 502', async () => {
+  annotate.mockRejectedValueOnce(new CodedError('invalid', 'Pin at least one element'));
+  expect(await post(ANNOTATE, ANNOTATION)).toMatchObject({ status: 400, body: JSON.stringify({ error: 'Pin at least one element' }) });
+  vi.spyOn(console, 'error').mockImplementationOnce(() => undefined);
+  annotate.mockRejectedValueOnce(new Error('The project engine stopped'));
+  expect(await post(ANNOTATE, ANNOTATION)).toMatchObject({ status: 502, body: JSON.stringify({ error: 'The project engine stopped' }) });
+});
+
+const click = (node: FakeNode, event: Record<string, unknown> = {}): void => (node['listeners'] as Record<string, ((event: unknown) => void)[]>)['click']?.forEach((fn) => fn(event));
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const textsOf = (root: FakeNode): string[] => descendants(root).map((node) => node.textContent).filter((text) => text !== '');
+const buttonOf = (root: FakeNode, label: RegExp): FakeNode => descendants(root).find((node) => node.tagName === 'BUTTON' && label.test(node.textContent))!;
+
+test('a page in a tab of its own gets a floating pill, kept out of captures, to pin notes and send them with its recent errors and a live capture; Relay’s iframe gets none', async () => {
+  const requests: { url: string; init: RequestInit }[] = [];
+  const answer: { ok: boolean; status: number; json: () => Promise<unknown> } = { ok: true, status: 200, json: async () => ({ sessionId: SESSION, screenshotPath: null, messageSent: true }) };
+  const fetch = async (url: string, init: RequestInit) => {
+    requests.push({ url, init });
+    return url === '/api/x' ? { ok: false, status: 500, json: async () => ({}) } : answer;
+  };
+  const page = el('html', {}, [el('head'), el('body')]);
+  const bridge = await framedBridge({ setup: standalonePage(fetch), page });
+  const ui = page.children.find((child) => 'data-relay-bridge-ui' in child.attrs)!;
+  const shadow = ui['shadow'] as FakeNode;
+  expect(bridge.posted).toEqual([]);
+  expect(textsOf(shadow)).toEqual(['Relay · Annotate']);
+
+  // what the page logs and fails to load meanwhile travels with the annotation
+  bridge.console.error('boom');
+  await (bridge.sandbox['fetch'] as (url: string) => Promise<unknown>)('/api/x');
+  click(buttonOf(shadow, /Annotate/));
+  expect(textsOf(shadow)).toEqual(['Click an element to pin a note on it.', 'Cancel']);
+
+  // a click in the pill itself is the pill's; one on the page picks the element and opens the note popover
+  let prevented = 0;
+  const pick = (target: unknown) => bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => void prevented++, stopPropagation: () => undefined }));
+  pick(ui);
+  expect(prevented).toBe(0);
+  pick({ nodeType: 1, tagName: 'BUTTON', id: 'save', textContent: ' Save ', parentElement: null, previousElementSibling: null, getBoundingClientRect: () => ({ left: 1, top: 2, width: 3, height: 4 }) });
+  expect(prevented).toBe(1);
+  const select = descendants(shadow).find((node) => node.tagName === 'SELECT')!;
+  const note = descendants(shadow).find((node) => node.tagName === 'TEXTAREA')!;
+  expect(textsOf(select)).toEqual(['layout', 'bug', 'performance', 'copy']);
+  select['value'] = 'bug';
+  note['value'] = 'Too tight';
+  click(buttonOf(shadow, /Add pin/));
+  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['1', '1 pinned. Click another element, or send.', 'Send 1']));
+
+  click(buttonOf(shadow, /Send 1/));
+  expect(textsOf(shadow)).toEqual(['1', 'Sending…']);
+  await flush();
+  await flush();
+  expect(requests.at(-1)?.url).toBe('/preview/p-a/__relay_dev_bridge/annotate');
+  expect(requests.at(-1)?.init).toMatchObject({ method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-relay-bridge': '1' } });
+  const sent = JSON.parse(requests.at(-1)!.init.body as string) as Record<string, unknown>;
+  expect(sent).toEqual({ ...ANNOTATION, route: '/p?x=1#h', consoleErrors: ['error: boom'], networkErrors: ['GET /api/x -> 500'], screenshotDataUrl: 'data:image/png;base64,iVBORw0KGgo=' });
+  expect(() => RPC_CATALOG['preview.annotate'].input.parse(sent)).not.toThrow();
+  expect(bridge.drawn).toContain('fillText:1');
+  expect(bridge.drawnSvg[0]).not.toMatch(/Annotate|data-relay-bridge-ui/);
+  expect(textsOf(shadow)).toEqual(['Sent to Lead Chat.', 'Relay · Annotate']);
+});
+
+test('a standalone annotation the proxy refuses is shown and kept, Escape closes the note popover and then cancels, and an iframe has no pill', async () => {
+  const fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: 'Forbidden' }) });
+  const page = el('html', {}, [el('head'), el('body')]);
+  const bridge = await framedBridge({ setup: standalonePage(fetch), page });
+  const shadow = page.children.find((child) => 'data-relay-bridge-ui' in child.attrs)!['shadow'] as FakeNode;
+  const target = { nodeType: 1, tagName: 'P', id: 'p', textContent: 'Hi', parentElement: null, previousElementSibling: null, getBoundingClientRect: () => ({ left: 5, top: 6, width: 7, height: 8 }) };
+  const escape = () => bridge.documentHandlers['keydown']?.forEach((fn) => fn({ key: 'Escape' }));
+
+  click(buttonOf(shadow, /Annotate/));
+  bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => undefined, stopPropagation: () => undefined }));
+  expect(descendants(shadow).some((node) => node.tagName === 'TEXTAREA')).toBe(true);
+  escape();
+  expect(descendants(shadow).some((node) => node.tagName === 'TEXTAREA')).toBe(false);
+  expect(textsOf(shadow)).toContain('Cancel');
+
+  bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => undefined, stopPropagation: () => undefined }));
+  click(buttonOf(shadow, /Add pin/));
+  click(buttonOf(shadow, /Send 1/));
+  await flush();
+  await flush();
+  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['Not sent: Forbidden', 'Send 1', 'Cancel']));
+
+  escape();
+  expect(textsOf(shadow)).toEqual(['Relay · Annotate']);
+
+  const framedPage = el('html', {}, [el('head'), el('body')]);
+  await framedBridge({ page: framedPage });
+  expect(framedPage.children.some((child) => 'data-relay-bridge-ui' in child.attrs)).toBe(false);
 });

@@ -1,6 +1,6 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
-import { normalizeRegistry, type ServerLifecycle } from '@relay-v3/contract';
+import { normalizeRegistry, type RpcOutput, type ServerLifecycle } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -412,6 +412,8 @@ const previews = new PreviewManager({
     triggerWake.unhealthy(projectId, detail);
     void notifications.notifyHost('previewFailed', `${projectId}:${Date.now()}`, { title: 'Preview failed', body: detail }, projectId).catch(logNotifyFailure);
   },
+  // typed here: `mux` is built from this manager, so its type cannot be inferred into this initializer
+  annotate: (projectId, input): Promise<RpcOutput<'preview.annotate'>> => mux.callEngine(projectId, 'preview.annotate', input),
   // a merge into a running preview's checkout writes no `previews` row, so open tabs are told here
   onSourceChanged: (projectId) => mux.projectChanged('preview', projectId),
 });
