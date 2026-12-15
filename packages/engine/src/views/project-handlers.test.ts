@@ -72,11 +72,11 @@ const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_a
     ('sess-build', 'builder', 'claude', 'd1', 'ended', 11, 20), ('sess-review-1', 'reviewer', 'codex', 'd0', 'ended', 23, 24),
     ('sess-review-2', 'reviewer', 'claude', 'd2', 'active', 26, 26);`;
 
-/** A later check run of the slice that failed with exit code 1, its counts read and its output kept as a blob. */
+/** A later check run of the slice, in its `game` folder, that failed with exit code 1, its counts read and its output kept as a blob. */
 function seedFailedCheck({ conn, blobs }: ReturnType<typeof testEngine>): void {
   const { hash } = blobs.put(`${'noise\n'.repeat(1_000)}FAIL views/chats.test.ts\n`);
-  conn.prepare(`INSERT INTO check_runs (id, slice_id, dispatch_id, command, outcome, exit_code, counts_known, passed, failed, output_hash, created_at)
-    VALUES (2, ?, 'd1', 'npm test', 'failed', 1, 1, 2, 1, ?, 16)`).run(SLICE, hash);
+  conn.prepare(`INSERT INTO check_runs (id, slice_id, dispatch_id, command, cwd, outcome, exit_code, counts_known, passed, failed, output_hash, created_at)
+    VALUES (2, ?, 'd1', 'npm test', 'game', 'failed', 1, 1, 2, 1, ?, 16)`).run(SLICE, hash);
 }
 
 test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer from project.db', async () => {
@@ -103,7 +103,7 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     evidence: [
       { id: 7, checkId: null, kind: 'review', result: 'passed', text: 'review: approved', files: [], by: 'review', at: 25, current: true },
       { id: 5, checkId: null, kind: 'review', result: 'unknown', text: 'review: succeeded', files: [], by: 'review', at: 24, current: true },
-      { id: 4, checkId: null, kind: 'tests', result: 'failed', text: expect.stringMatching(/^npm test: exited 1, 2 passed, 1 failed\n[a-z]*\n(noise\n)+FAIL views\/chats\.test\.ts$/),
+      { id: 4, checkId: null, kind: 'tests', result: 'failed', text: expect.stringMatching(/^game: npm test: exited 1, 2 passed, 1 failed\n[a-z]*\n(noise\n)+FAIL views\/chats\.test\.ts$/),
         files: [], by: 'build', at: 16, current: true },
       { id: 2, checkId: 'c1', kind: 'tests', result: 'passed', text: 'npm test: exit code unknown, counts unknown', files: [], by: 'build', at: 15, current: true },
     ],
@@ -112,7 +112,7 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     tasksDone: [2], events: [{ at: 6, kind: 'move', detail: 'active' }], more: true,
   });
   const detail = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 });
-  expect(detail.evidence.find((item) => item.id === 4)?.text.length).toBeLessThanOrEqual(2_000 + 'npm test: exited 1, 2 passed, 1 failed\n'.length);
+  expect(detail.evidence.find((item) => item.id === 4)?.text.length).toBeLessThanOrEqual(2_000 + 'game: npm test: exited 1, 2 passed, 1 failed\n'.length);
   engine.conn.db.exec(`UPDATE slices SET landed_to = 'feedface' WHERE id = '${SLICE}'`);
   expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 })).revisions.map((revision) => revision.commit)).toEqual(['feedface']);
   const run = {

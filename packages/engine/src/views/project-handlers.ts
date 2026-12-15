@@ -1,6 +1,6 @@
 // The project's roadmap, pipeline and efficiency procedures and its `slice` and `releases` views, answered from `project.db`
 // through indexed, bounded reads.
-import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SessionId, SliceId, Workflow } from '@relay-v3/contract';
+import { formatCheckLabel, type DispatchId, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { MOST_LOOK_CLOSELY, type LookClosely } from '../pipeline/dual-review';
 import { efficiencyReport } from '../efficiency/report';
@@ -185,7 +185,7 @@ const CHECKS = `SELECT a.check_key AS checkId, a.position AS n, a.met, a.proof, 
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id
   WHERE a.slice_id = ? ORDER BY a.position`;
 /** The slice's newest check runs (`check_runs_slice`), each with its check, the run it was part of, its kept output and its step's failure. */
-const TESTS = `SELECT c.id * 2 AS id, a.check_key AS checkId, c.outcome, c.command, c.exit_code AS exitCode, c.counts_known AS countsKnown,
+const TESTS = `SELECT c.id * 2 AS id, a.check_key AS checkId, c.outcome, c.command, c.cwd, c.exit_code AS exitCode, c.counts_known AS countsKnown,
     c.passed, c.failed, c.created_at AS at, d.step_name AS step, d.run_id AS runId, c.output_hash AS outputHash, d.last_error AS failure
   FROM check_runs AS c LEFT JOIN acceptance_checks AS a ON a.id = c.acceptance_check_id
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
@@ -286,7 +286,7 @@ const VERDICT_RESULT: Readonly<Record<string, Result>> = {
   approve: 'passed', approve_with_fixes: 'passed', changes_needed: 'failed', needs_decision: 'failed',
 };
 
-type Test = { id: number; checkId: string | null; outcome: string; command: string; exitCode: number | null; countsKnown: number; passed: number;
+type Test = { id: number; checkId: string | null; outcome: string; command: string; cwd: string; exitCode: number | null; countsKnown: number; passed: number;
   failed: number; at: number; step: string | null; runId: string | null; outputHash: string | null; failure: string | null };
 /** How much of a failed check's output its evidence shows: the end, where a failure is told. */
 const TAIL_CHARS = 2_000;
@@ -295,7 +295,7 @@ const outputTail = (blobs: Blobs, hash: string | null): string | null => (blobs 
 
 /** A check run as it ended: its exit code, its counts only when they were read (never a made-up 0/0), then a failure's output tail. */
 function testText(row: Test, blobs: Blobs): string {
-  const ended = `${row.command}: ${row.exitCode === null ? 'exit code unknown' : `exited ${row.exitCode}`}, ${
+  const ended = `${formatCheckLabel(row)}: ${row.exitCode === null ? 'exit code unknown' : `exited ${row.exitCode}`}, ${
     row.countsKnown === 1 ? `${row.passed} passed, ${row.failed} failed` : 'counts unknown'}`;
   const output = row.outcome === FAILED ? outputTail(blobs, row.outputHash) ?? row.failure : null;
   return output ? `${ended}\n${output}` : ended;

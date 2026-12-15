@@ -10,7 +10,8 @@ import { idOf, type Args } from './pipeline-tools';
 import type { ToolHandler } from './server';
 
 /** At most how many check runs a read shows, newest first, and how much of each one's output it ends with. */
-const CHECK_RUNS = 5;
+/** A multi-check step keeps one run per check, so a read shows as many as the efficiency waterfall does. */
+const CHECK_RUNS = 20;
 const OUTPUT_TAIL = 4_096;
 
 /** The dispatch, its run and what that run builds, by the dispatch's key. */
@@ -21,7 +22,7 @@ const DISPATCH = `SELECT d.id AS dispatchId, d.run_id AS runId, r.slice_id AS sl
 /** The dispatch's newest session through `sessions_dispatch`; a worker one has the chat that started it. */
 const SESSION = `SELECT id, parent_session_id AS parent FROM sessions WHERE dispatch_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`;
 /** The dispatch's newest check runs through `check_runs_dispatch`, which keeps them in rowid order. */
-const CHECKS = `SELECT id, command, outcome, classification, exit_code AS exitCode, counts_known AS countsKnown, passed, failed,
+const CHECKS = `SELECT id, command, cwd, outcome, classification, exit_code AS exitCode, counts_known AS countsKnown, passed, failed,
   duration_ms AS durationMs, lease_wait_ms AS leaseWaitMs, cpu_budget AS cpuBudget, cpu_ms AS cpuMs, peak_rss_mb AS peakRssMb,
   peak_procs AS peakProcs, host_load_before AS hostLoadBefore, host_load_peak AS hostLoadPeak, output_hash AS outputHash,
   created_at AS at FROM check_runs WHERE dispatch_id = ? ORDER BY id DESC LIMIT ${CHECK_RUNS}`;

@@ -16,6 +16,13 @@ export interface ProjectCheck {
   readonly command: string;
 }
 
+const ROOT = '.';
+
+export interface ProjectCheckInput {
+  readonly cwd?: string | null | undefined;
+  readonly command: string;
+}
+
 type CwdResult = { readonly ok: true; readonly cwd: string } | { readonly ok: false; readonly reason: string };
 
 /**
@@ -31,7 +38,54 @@ export function normalizeCheckCwd(raw: string | null | undefined): CwdResult {
   if (segments.some((segment, index) => segment === '' && !(index === 0 && segments.length === 1))) return { ok: false, reason: 'A check folder cannot have an empty segment' };
   if (segments.includes('..')) return { ok: false, reason: 'A check folder cannot leave the repository with ".."' };
   const kept = segments.filter((segment) => segment !== '' && segment !== '.');
-  return { ok: true, cwd: kept.length === 0 ? '.' : kept.join('/') };
+  return { ok: true, cwd: kept.length === 0 ? ROOT : kept.join('/') };
+}
+
+/** The ordered checks `inputs` name, each folder and command normalized; refused when over `MAX_PROJECT_CHECKS`, empty or repeated. */
+export function normalizeProjectChecks(inputs: readonly ProjectCheckInput[]): { readonly ok: true; readonly checks: ProjectCheck[] } | { readonly ok: false; readonly reason: string } {
+  if (inputs.length > MAX_PROJECT_CHECKS) return { ok: false, reason: `A project has at most ${MAX_PROJECT_CHECKS} checks` };
+  const checks: ProjectCheck[] = [];
+  const seen = new Set<string>();
+  for (const input of inputs) {
+    const folder = normalizeCheckCwd(input.cwd);
+    if (!folder.ok) return folder;
+    const command = input.command.trim();
+    if (command === '') return { ok: false, reason: 'A check needs a command' };
+    const check = { cwd: folder.cwd, command };
+    const key = JSON.stringify([check.cwd, check.command]);
+    if (seen.has(key)) return { ok: false, reason: `The check ${formatCheckLabel(check)} is listed twice` };
+    seen.add(key);
+    checks.push(check);
+  }
+  return { ok: true, checks };
+}
+
+/** A check as shown: its command alone at the repository root, else `folder: command`. */
+export function formatCheckLabel(check: ProjectCheck): string {
+  return check.cwd === ROOT ? check.command : `${check.cwd}: ${check.command}`;
+}
+
+export interface DiffCheckSelection {
+  readonly selected: readonly ProjectCheck[];
+  readonly skipped: readonly ProjectCheck[];
+  readonly reason: 'none' | 'single' | 'unknown_diff' | 'shared_files' | 'scoped';
+}
+
+/**
+ * Which of `checks` a change to `changedFiles` has to run. A lone check always runs, and so do all of them when the diff is
+ * unknown or empty, or any changed file lies outside every subfolder check (a shared file may break any of them). Only when
+ * every changed file is inside a check's folder are the others skipped; the root checks always run.
+ */
+export function selectChecksForDiff(checks: readonly ProjectCheck[], changedFiles: readonly string[] | undefined): DiffCheckSelection {
+  if (checks.length === 0) return { selected: [], skipped: [], reason: 'none' };
+  if (checks.length === 1) return { selected: checks, skipped: [], reason: 'single' };
+  if (changedFiles === undefined || changedFiles.length === 0) return { selected: checks, skipped: [], reason: 'unknown_diff' };
+  const files = changedFiles.map((file) => (file.startsWith('./') ? file.slice(2) : file));
+  // A folder's boundary is its trailing `/`, so `game` never claims `gameplay/a.ts`.
+  const inside = (file: string, check: ProjectCheck): boolean => check.cwd !== ROOT && file.startsWith(`${check.cwd}/`);
+  if (files.some((file) => !checks.some((check) => inside(file, check)))) return { selected: checks, skipped: [], reason: 'shared_files' };
+  const runs = (check: ProjectCheck): boolean => check.cwd === ROOT || files.some((file) => inside(file, check));
+  return { selected: checks.filter(runs), skipped: checks.filter((check) => !runs(check)), reason: 'scoped' };
 }
 
 /** Files whose text a folder's detection reads. */

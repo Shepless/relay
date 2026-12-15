@@ -4,7 +4,10 @@ export { isValidCron, matchesCron, nextCronRun, parseCron, type CronSchedule } f
 export * from './slice-status';
 export { compareSemver, formatSemver, isNewerVersion, parseSemver, type Semver } from './semver';
 export { normalizeRegistry } from './registry';
-export { detectDirectory, DETECTION_MARKER_FILES, DETECTION_TEXT_FILES, IGNORED_SUBFOLDERS, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, normalizeCheckCwd, type DirectoryFiles, type ProjectCheck } from './checks';
+export {
+  detectDirectory, DETECTION_MARKER_FILES, DETECTION_TEXT_FILES, formatCheckLabel, IGNORED_SUBFOLDERS, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, normalizeCheckCwd,
+  normalizeProjectChecks, selectChecksForDiff, type DirectoryFiles, type ProjectCheck,
+} from './checks';
 export * from './pipeline';
 export * from './subscriptions';
 export * from './acp-options';

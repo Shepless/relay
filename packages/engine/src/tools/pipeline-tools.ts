@@ -163,7 +163,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     for (const { sliceId, cwd } of where) {
       checkAborted(signal);
       const { checkRunId, ...result } = cwd === repoDir
-        ? await checkRepository(conn, repoDir, command, { sliceId, now, blobs, lease, ...(signal ? { signal } : {}) })
+        ? await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, ...(signal ? { signal } : {}) })
         : await checkCopy(command, sliceId, cwd, lease, signal);
       ran.push({ sliceId, where: cwd === repoDir ? 'project' : 'copy', checkRunId, passed: result.passed, durationMs: result.durationMs, output: result.output });
     }

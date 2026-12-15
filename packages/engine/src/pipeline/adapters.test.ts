@@ -1,5 +1,5 @@
 import type { DispatchId, ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,8 +16,10 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { HostBridge, HostInput } from '../tools/preview';
 import { ReleaseRunner } from '../release/runner';
+import type { SliceId } from '@relay-v3/contract';
 import { liveAdapters, releaseNotes, stepTask, type LiveDeps } from './adapters';
-import { addSlice, testProject, workflow } from './fixture';
+import { addPlannedSlice, assembleEngine, seedProject, waitUntil, writeIn } from './assembled.fixture';
+import { addSlice, sliceRow, testProject, workflow } from './fixture';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
@@ -399,6 +401,96 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
 });
+
+/** A `command` step on slice `s1` over `checks`, in a `dir` holding their folders and whose diff (`changed`) is read from git as `changedFiles` says. */
+function checkStepOver(checks: { cwd: string; command: string }[], changed: () => string[]) {
+  const conn = reviewRun();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-multi-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  for (const { cwd } of checks) mkdirSync(join(dir, cwd), { recursive: true });
+  conn.transaction(() => writeProjectChecks(conn, checks));
+  conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Tests pass', 'tests', 0)");
+  const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), leases,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => changed() } as unknown as Worktrees,
+    tools: undefined as never, snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }), spawn: () => { throw new Error('no runner here'); },
+  });
+  const step = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
+  const run = () => adapters.steps.command.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+  });
+  const recorded = () => conn.prepare('SELECT cwd, command, outcome, lease_wait_ms IS NOT NULL AS waited FROM check_runs ORDER BY id').all().map((row) => ({ ...row }));
+  const met = () => (conn.prepare("SELECT met FROM acceptance_checks WHERE check_key = 'tests'").get() as { met: number }).met;
+  return { conn, run, recorded, met };
+}
+
+test('a slice build runs the root checks and the subfolder checks its diff touches under one lease, one run each with its folder, and proves its tests only when all pass', async () => {
+  let changed = ['game/a.ts'];
+  const { run, recorded, met } = checkStepOver([
+    { cwd: '.', command: 'true' }, { cwd: 'game', command: 'true' }, { cwd: 'ticket fetcher', command: 'echo fetcher broke; exit 2' },
+  ], () => changed);
+
+  // The fetcher is untouched, so it is skipped (its failure would otherwise fail this step).
+  expect(await run()).toMatchObject({ outcome: 'succeeded' });
+  expect(recorded()).toEqual([{ cwd: '.', command: 'true', outcome: 'passed', waited: 1 }, { cwd: 'game', command: 'true', outcome: 'passed', waited: 1 }]);
+  expect(met()).toBe(1);
+
+  // A shared file runs every check; one failing keeps the slice's tests unproven and says which folder failed.
+  changed = ['game/a.ts', 'package.json'];
+  expect(await run()).toMatchObject({ outcome: 'failed', failureKind: 'tests_failed', summary: expect.stringMatching(/^The project check in ticket fetcher: [\s\S]*fetcher broke/) });
+  expect(recorded().slice(2).map(({ cwd, outcome }) => [cwd, outcome])).toEqual([['.', 'passed'], ['game', 'passed'], ['ticket fetcher', 'failed']]);
+});
+
+test('every failing check is told to the repair, and one that could not run (a missing folder) is did_not_run, never a test failure', async () => {
+  const { conn, run } = checkStepOver([{ cwd: 'game', command: 'echo game broke; exit 1' }, { cwd: 'ticket fetcher', command: 'echo fetcher broke; exit 2' }], () => []);
+  const failed = await run();
+  expect(failed.summary).toMatch(/The project check in game: [\s\S]*game broke[\s\S]*The project check in ticket fetcher: [\s\S]*fetcher broke/);
+  conn.prepare("UPDATE project_checks SET cwd = 'nowhere' WHERE position = 1").run();
+  expect(await run()).toMatchObject({ outcome: 'failed', failureKind: 'did_not_run', summary: expect.stringContaining('Check folder "nowhere" does not exist') });
+});
+
+test('a multi-check project is named to a build, and a review sees every check of the latest passing step', async () => {
+  const { conn, run } = checkStepOver([{ cwd: 'game', command: 'npm run lint' }, { cwd: 'ticket fetcher', command: 'npm test' }], () => []);
+  conn.transaction(() => writeProjectChecks(conn, [{ cwd: 'game', command: 'true' }, { cwd: 'ticket fetcher', command: 'true' }]));
+  expect(askFor(conn, 'build', true)).toContain('The project checks are `game: true`, `ticket fetcher: true`; Relay runs them right after your turn.');
+  await run();
+  expect(askFor(conn, 'review', false)).toContain('Latest project check: passed: `game: true`; `ticket fetcher: true`');
+});
+
+test('a multi-check repair is shown each failing folder\'s lines, and a failure in a subfolder authorizes its test file there while an unrelated test stays blocked', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const repairs: string[] = [];
+  const engine = assembleEngine({
+    root, repo,
+    async onTurn({ cwd, prompt, callTool }) {
+      if (prompt.includes('Review the change')) return void await callTool('verdict', { verdict: 'approve', summary: 'Clean' });
+      if (prompt.includes('Repair this slice')) {
+        repairs.push(prompt);
+        if (repairs.length === 1) writeIn(cwd, 'game/other.test.js', 'it.skip("everything", () => {});\n');
+        else writeIn(cwd, 'game/app.js', 'export const status = "FIXED";\n');
+        return;
+      }
+      writeIn(cwd, 'game/app.js', 'export const status = "BROKEN";\n');
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn);
+  const gate = 'grep -q BROKEN app.js && echo "FAIL gate.test.js > early gate" && exit 1 || exit 0';
+  engine.conn.transaction(() => writeProjectChecks(engine.conn, [{ cwd: 'game', command: gate }, { cwd: 'ticket fetcher', command: 'false' }]));
+  addPlannedSlice(engine.conn, 's-multi', 'feature', 'Implement game/app.js');
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-multi' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-multi').state === 'completed' || sliceRow(engine.conn, 's-multi').hold !== null);
+
+  // `ticket fetcher` is not in the repository, but nothing touched it, so it is never run.
+  expect(sliceRow(engine.conn, 's-multi')).toMatchObject({ state: 'completed', hold: null });
+  expect(engine.conn.prepare("SELECT DISTINCT cwd FROM check_runs WHERE slice_id = 's-multi'").all().map((row) => ({ ...row }))).toEqual([{ cwd: 'game' }]);
+  expect(engine.conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
+    .toEqual([{ outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null }]);
+  for (const prompt of repairs) expect(prompt).toContain('FAIL gate.test.js > early gate');
+}, 60_000);
 
 test('a build is recorded as handed the plan, a repair the failed review it fixes, and a repair after an owner change request the owner\'s note', async () => {
   const conn = reviewRun();

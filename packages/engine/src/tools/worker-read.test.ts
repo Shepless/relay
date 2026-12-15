@@ -52,10 +52,10 @@ function setup() {
   for (let n = 1; n <= 260; n += 1) item.run('sb', `m${n}`, n, JSON.stringify({ text: `line ${n}` }));
   item.run('sw', 'm1', 1, JSON.stringify({ text: 'worker says hi' }));
   const big = blobs.put(`${'x'.repeat(10_000)}TAIL`).hash;
-  const check = conn.prepare(`INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, passed, failed, duration_ms, output_hash, cpu_ms, peak_rss_mb, lease_wait_ms, created_at)
-    VALUES ('s1', ?, ?, ?, 1, ?, 100, ?, 50, 300, 7, ?)`);
-  for (let n = 1; n <= 7; n += 1) check.run(TEST_D, `npm test #${n}`, 'failed', n, n === 7 ? big : null, 10 + n);
-  check.run(MERGE_D, 'npm run check', 'passed', 0, null, 30);
+  const check = conn.prepare(`INSERT INTO check_runs (slice_id, dispatch_id, command, cwd, outcome, passed, failed, duration_ms, output_hash, cpu_ms, peak_rss_mb, lease_wait_ms, created_at)
+    VALUES ('s1', ?, ?, ?, ?, 1, ?, 100, ?, 50, 300, 7, ?)`);
+  for (let n = 1; n <= 22; n += 1) check.run(TEST_D, `npm test #${n}`, n === 22 ? 'ticket fetcher' : '.', 'failed', n, n === 22 ? big : null, 10 + n);
+  check.run(MERGE_D, 'npm run check', '.', 'passed', 0, null, 40);
   return { conn, blobs, read: workerReadTool({ conn, blobs, pipeline: projectHandlers(conn, () => 1, blobs) }), taskDone: taskDoneTool(conn, () => 50) };
 }
 
@@ -91,13 +91,13 @@ test('worker_read caps limit at 200 and pages back through before', async () => 
   await expect(read({ dispatchId: BUILD_D, limit: 0 }, lead)).rejects.toThrow('limit');
 });
 
-test('worker_read reads a command step\'s newest 5 check runs with a 4 KB output tail, and a merge step\'s', async () => {
+test('worker_read reads a command step\'s newest 20 check runs, each with its folder, and a 4 KB output tail, and a merge step\'s', async () => {
   const { read } = setup();
   const step = await read({ dispatchId: TEST_D }, lead) as Read;
   expect(step).toMatchObject({ kind: 'pipeline', stepType: 'command', route: null, failureKind: 'tests_failed', items: [], more: null });
-  expect(step.checkRuns.map((run) => run.command)).toEqual(['npm test #7', 'npm test #6', 'npm test #5', 'npm test #4', 'npm test #3']);
+  expect(step.checkRuns.map((run) => run.command)).toEqual(Array.from({ length: 20 }, (_, n) => `npm test #${22 - n}`));
   const [newest] = step.checkRuns;
-  expect(newest).toMatchObject({ outcome: 'failed', failed: 7, durationMs: 100, cpuMs: 50, peakRssMb: 300, leaseWaitMs: 7, countsKnown: false });
+  expect(newest).toMatchObject({ cwd: 'ticket fetcher', outcome: 'failed', failed: 22, durationMs: 100, cpuMs: 50, peakRssMb: 300, leaseWaitMs: 7, countsKnown: false });
   expect(newest?.outputTail).toHaveLength(4096);
   expect(String(newest?.outputTail).endsWith('TAIL')).toBe(true);
   expect(step.checkRuns[1]?.outputTail).toBeNull();

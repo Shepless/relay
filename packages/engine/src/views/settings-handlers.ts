@@ -132,9 +132,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       if (input.op === 'run') {
         if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
         if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
-        const command = checkCommand(conn);
-        if (command === null) throw new Error('The project has no check command: set one in Project settings');
-        await checkRepository(conn, repoDir, command, check);
+        if (checkCommand(conn) === null) throw new Error('The project has no check command: set one in Project settings');
+        await checkRepository(conn, repoDir, check);
       }
       const detectedCommand = repoDir === undefined ? undefined : detectCheckCommand(repoDir);
       return { command: rootCommand(), standing: readBaseline(conn).standing, ...(detectedCommand === undefined ? {} : { detectedCommand }) };

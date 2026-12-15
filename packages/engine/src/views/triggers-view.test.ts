@@ -140,8 +140,8 @@ test('a failed baseline commit and the host’s preview_unhealthy fire their ena
   await save('baseline_failed');
   await save('preview_unhealthy');
   await save('release_shipped', false);
-  const baseline = (commit: string, outcome: string): void => e.conn.transaction(() => {
-    const { id: checkRunId } = e.conn.prepare("INSERT INTO check_runs (command, outcome, exit_code, created_at) VALUES ('npm test', ?, 1, ?) RETURNING id").get(outcome, T0) as { id: number };
+  const baseline = (commit: string, outcome: string, cwd = '.'): void => e.conn.transaction(() => {
+    const { id: checkRunId } = e.conn.prepare("INSERT INTO check_runs (command, cwd, outcome, exit_code, created_at) VALUES ('npm test', ?, ?, 1, ?) RETURNING id").get(cwd, outcome, T0) as { id: number };
     const { id } = e.conn.prepare('INSERT INTO baselines (commit_id, check_run_id, outcome, created_at) VALUES (?, ?, ?, ?) RETURNING id').get(commit, checkRunId, outcome, T0) as { id: number };
     e.conn.changed('baselines', id);
   });
@@ -149,9 +149,10 @@ test('a failed baseline commit and the host’s preview_unhealthy fire their ena
   baseline('c0ffee1', 'passed');
   await settle();
   expect(e.objectives()).toEqual([]);
-  baseline('badc0de', 'failed');
+  // A subfolder check is named with its folder, so two folders' `npm test` are told apart.
+  baseline('badc0de', 'failed', 'game');
   await settle();
-  expect(e.objectives()).toEqual([expect.stringMatching(/^On baseline_failed[\s\S]*- commit: badc0de\n- command: npm test\n- exitCode: 1$/)]);
+  expect(e.objectives()).toEqual([expect.stringMatching(/^On baseline_failed[\s\S]*- commit: badc0de\n- command: game: npm test\n- exitCode: 1$/)]);
 
   await e.session.receive({ type: 'event.internal', event: 'preview_unhealthy', detail: 'web exited with code 1', at: T0 });
   expect(e.objectives()[1]).toMatch(/^On preview_unhealthy[\s\S]*- detail: web exited with code 1/);

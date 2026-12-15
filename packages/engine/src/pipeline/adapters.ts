@@ -2,8 +2,8 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import type { DeploymentTarget, DispatchHandoffKind, DispatchId, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { formatCheckLabel, MAX_PROJECT_CHECKS, selectChecksForDiff, type DeploymentTarget, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkflowStep } from '@relay-v3/contract';
+import { EfficiencyStore, readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,11 +30,10 @@ import { routeStep, sameRoute, type Availability } from '../routing/router';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
-import type { ResourceBudget } from './containment';
+import type { Leased, ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
-import { checkCommand, insertCheckRun, type CheckResult } from './project-check';
-import { runCommand, type CommandResult } from './run-command';
+import { insertCheckRun, rollupOf, runChecks, type RanCheck } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
@@ -111,8 +110,9 @@ const LAST_FAILURE = `SELECT id, step_name AS step, coalesce(last_error, 'the re
   WHERE run_id = ? AND step_type <> 'repair'
     AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict NOT IN ('approve', 'approve_with_fixes'))
   ORDER BY ended_at DESC, coalesce(json_extract(config_json, '$.merged'), 0) DESC, required_repair DESC, rowid DESC LIMIT 1`;
-/** The output of the failed check run a `command` step left (kept in a blob: its `last_error` holds only the output's tail). */
-const FAILED_CHECK_OUTPUT = "SELECT output_hash AS hash FROM check_runs WHERE dispatch_id = ? AND outcome = 'failed' AND output_hash IS NOT NULL ORDER BY id DESC LIMIT 1";
+/** The failed check runs a `command` step left, one per failing check (kept in blobs: its `last_error` holds only the outputs' tails). */
+const FAILED_CHECK_OUTPUTS = `SELECT cwd, command, output_hash AS hash FROM check_runs
+  WHERE dispatch_id = ? AND outcome = 'failed' AND output_hash IS NOT NULL ORDER BY id LIMIT ${MAX_PROJECT_CHECKS}`;
 /** What a repair is shown of a check's full output beyond the error's tail, at most. */
 const EXCERPT_MAX_CHARS = 4096;
 /** The lines a failing check's runners print for what failed (vitest/jest `FAIL`, pytest `FAILED`, TAP `not ok`, tsc `error TS`, assertion errors). */
@@ -133,8 +133,10 @@ const OWNER_FEEDBACK = `SELECT e.kind, json_extract(e.data_json, '$.note') AS no
     )
   ORDER BY e.id DESC LIMIT 1`;
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
-const LATEST_PASSING_CHECK = `SELECT command, counts_known AS countsKnown, passed, failed FROM check_runs
-  WHERE slice_id = ? AND outcome = 'passed' ORDER BY id DESC LIMIT 1`;
+/** The passing runs of the slice's latest passing `command` step (one per check it ran), or its latest passing run alone when kept outside a step. */
+const LATEST_PASSING_CHECKS = `WITH latest AS (SELECT id, dispatch_id FROM check_runs WHERE slice_id = ?1 AND outcome = 'passed' ORDER BY id DESC LIMIT 1)
+  SELECT c.command, c.cwd, c.counts_known AS countsKnown, c.passed, c.failed FROM check_runs AS c JOIN latest AS l ON c.id = l.id OR c.dispatch_id = l.dispatch_id
+  WHERE c.slice_id = ?1 AND c.outcome = 'passed' ORDER BY c.id LIMIT ${MAX_PROJECT_CHECKS}`;
 /** A check whose proof is its tests (`tests`, `Test`, `test suite`: `LIKE` ignores case). */
 const TEST_PROOF = "proof LIKE 'test%'";
 /** A passing check proves the slice's test-proved checks, ruled whole by its step: a reason from an earlier ruling is cleared. */
@@ -256,18 +258,18 @@ interface CheckRun { readonly passed: boolean; readonly summary: string; readonl
 interface CheckRecord { readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree }
 
 /** Skips the full project check for `docs` and `revert` slices whose changed files are all documentation, and rules the doc paths their checks name. */
-async function docsFastCheck(deps: CheckDeps, record: CheckRecord): Promise<CheckRun | null> {
+async function docsFastCheck(deps: CheckDeps, record: CheckRecord, diff: ChangedFiles): Promise<CheckRun | null> {
   const slug = (deps.conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug;
   if (!slug || !DOCS_FAST_WORKFLOWS.has(slug)) return null;
   const started = deps.now();
-  const changed = await deps.worktrees.changedFiles(record.worktree);
-  if (changed.length === 0 || !changed.every((file) => DOC_FILE.test(file))) return null;
+  const changed = await diff();
+  if (changed === undefined || changed.length === 0 || !changed.every((file) => DOC_FILE.test(file))) return null;
   const summary = `Docs-scoped check passed (${changed.length} doc file${changed.length === 1 ? '' : 's'}; skipped project check)`;
-  const ran: CheckResult & Pick<CommandResult, 'outputTail' | 'summary'> = {
+  const ran: RanCheck['result'] = {
     passed: true, classification: 'passed', exitCode: 0, signal: null,
     output: summary, outputTail: summary, counts: null, durationMs: Math.max(0, deps.now() - started), summary,
   };
-  recordCheck(deps, record, 'docs-scoped-check', ran);
+  recordChecks(deps, record, [{ check: { cwd: '.', command: 'docs-scoped-check' }, result: ran }]);
   ruleDocsProofs(deps, record, changed);
   return { passed: true, summary };
 }
@@ -291,42 +293,63 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
   });
 }
 
-/** What running the project check reaches: the worktree's changed files only for a docs-only fast pass. */
+/** What running the project check reaches: the worktree's changed files, for a docs-only fast pass and to scope the checks to a diff. */
 type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases'> & { readonly worktrees: Pick<Worktrees, 'changedFiles'> };
 
+/** The changed files of a worktree, listed once; undefined when git cannot list them (then nothing is skipped on their account). */
+type ChangedFiles = () => Promise<readonly string[] | undefined>;
+const changedOnce = ({ worktrees }: CheckDeps, { worktree }: CheckRecord): ChangedFiles => {
+  let listed: Promise<readonly string[] | undefined> | undefined;
+  return () => (listed ??= worktrees.changedFiles(worktree).catch(() => undefined));
+};
+
 /**
- * Runs the project check in `cwd` (or fast-passes docs-only `docs` and `revert` slices) under a `test` lease; beats `heartbeat` at most
- * every `HEARTBEAT_EVERY_MS`. With a `record`, the run is kept as the slice's evidence and held to its step's limits.
+ * Runs the project's checks in `cwd` (or fast-passes docs-only `docs` and `revert` slices) under one `test` lease; beats `heartbeat` at most
+ * every `HEARTBEAT_EVERY_MS`. With a `record`, the runs are kept as the slice's evidence and held to its step's limits, and a change
+ * confined to some subfolder checks' folders runs only those and the root checks (`selectChecksForDiff`); without one, every check runs.
  */
 export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
-  if (record) {
-    const fast = await docsFastCheck(deps, record);
+  const diff = record ? changedOnce(deps, record) : undefined;
+  if (record && diff) {
+    const fast = await docsFastCheck(deps, record, diff);
     if (fast) return fast;
   }
-  const command = checkCommand(deps.conn);
-  if (command === null) return { passed: true, summary: 'No project check is set' };
+  const checks = readProjectChecks(deps.conn);
+  if (checks.length === 0) return { passed: true, summary: 'No project check is set' };
+  const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, await diff()).selected : checks;
   let beat = deps.now();
-  const idle = record?.step.idle_timeout_ms;
-  const ran = await withLease(deps.leases, 'test', record?.dispatchId ?? '', ({ budget, waitMs }) => runCommand({
-    command, cwd, signal, checkDeps: true, budget, leaseWaitMs: waitMs,
-    ...(record ? { timeoutMs: record.step.timeout_ms } : {}), ...(idle ? { idleTimeoutMs: idle } : {}),
+  const lease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
+  const ran = await runChecks({
+    checks: selected, rootDir: cwd, lease, signal, idleTimeoutMs: record?.step.idle_timeout_ms || undefined,
+    ...(record ? { timeoutMs: record.step.timeout_ms } : {}),
     onOutput: () => {
       const at = deps.now();
       if (at - beat < HEARTBEAT_EVERY_MS) return;
       beat = at;
       heartbeat();
     },
-  }), signal);
-  if (record) recordCheck(deps, record, command, ran);
-  if (ran.passed) return { passed: true, summary: 'The project check passed' };
-  return { passed: false, failureKind: ran.classification as FailureKind, summary: `The project check: ${ran.summary}\n${ran.outputTail.trim().slice(-OUTPUT_TAIL)}` };
+  });
+  if (record) recordChecks(deps, record, ran);
+  return outcomeOf(ran);
 }
 
-/** Keeps the run in `check_runs` (its output as a blob) and, when it passed, marks the slice's test-proved checks met. */
-function recordCheck({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, command: string, ran: CheckResult): void {
+/** How the checks that ran ended as a step's outcome: each failing one says why, within `OUTPUT_TAIL` of output in all. */
+function outcomeOf(ran: readonly RanCheck[]): CheckRun {
+  const failing = ran.filter(({ result }) => !result.passed);
+  if (failing.length === 0) return { passed: true, summary: 'The project check passed' };
+  const tail = Math.floor(OUTPUT_TAIL / failing.length);
+  const summary = failing.map(({ check, result }) =>
+    `The project check${check.cwd === '.' ? '' : ` in ${check.cwd}`}: ${result.summary}\n${result.outputTail.trim().slice(-tail)}`).join('\n\n');
+  return { passed: false, failureKind: rollupOf(ran) as FailureKind, summary };
+}
+
+/** Keeps each run in `check_runs` (its output as a blob) and, when every check that ran passed, marks the slice's test-proved checks met. */
+function recordChecks({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[]): void {
   conn.transaction(() => {
-    insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command, result: ran, at: now() });
-    if (!ran.passed) return;
+    for (const { check, result } of ran) {
+      insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
+    }
+    if (rollupOf(ran) !== 'passed') return;
     const met = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
     for (const { id } of met) conn.changed('acceptance_checks', id);
     if (met.length > 0) conn.changed('slices', record.sliceId); // the plan view reads a slice's checks through it
@@ -572,9 +595,20 @@ function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 
 
 /** What a build or repair is told about the project check: Relay runs the whole of it after the turn, so the Coder runs only what it touched. */
 function checkBoundary(conn: SqlConnection): string {
-  const command = checkCommand(conn);
-  const named = command === null ? '' : `The project check is \`${command}\`; Relay runs it right after your turn. `;
+  const checks = readProjectChecks(conn);
+  const labels = checks.map((check) => `\`${formatCheckLabel(check)}\``).join(', ');
+  const named = checks.length === 0 ? '' : `The project ${checks.length === 1 ? `check is ${labels}; Relay runs it` : `checks are ${labels}; Relay runs them`} right after your turn. `;
   return `\n\n${named}Run only the targeted checks for the files you changed: never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree.`;
+}
+
+/** The slice's latest passing check run(s) as a review reads them: each check's label, with its counts when they were read. */
+function latestPassing(conn: SqlConnection, sliceId: string): string {
+  const rows = conn.prepare(LATEST_PASSING_CHECKS).all(sliceId) as { command: string; cwd: string; countsKnown: number; passed: number; failed: number }[];
+  const counts = (row: (typeof rows)[number]): string => (row.countsKnown === 1 ? ` (${row.passed} passed, ${row.failed} failed)` : '');
+  const [only] = rows;
+  if (rows.length === 0 || !only) return 'none has passed yet';
+  if (rows.length === 1) return `passed${counts(only)} with \`${formatCheckLabel(only)}\``;
+  return `passed: ${rows.map((row) => `\`${formatCheckLabel(row)}\`${counts(row)}`).join('; ')}`;
 }
 
 /** What Relay already verified for a review, so the reviewer reads the change instead of re-running the checks. */
@@ -586,9 +620,7 @@ function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewSco
     if (changedFiles === undefined) lines.push('Changed files: they could not be listed; inspect the diff from the base commit directly.');
     else lines.push(changedFiles.length === 0 ? 'Changed files: none' : `Changed files:\n${changedFiles.map((file) => `- ${file}`).join('\n')}`);
   }
-  const ran = conn.prepare(LATEST_PASSING_CHECK).get(sliceId) as { command: string; countsKnown: number; passed: number; failed: number } | undefined;
-  const counts = ran?.countsKnown === 1 ? ` (${ran.passed} passed, ${ran.failed} failed)` : '';
-  lines.push(`Latest project check: ${ran ? `passed${counts} with \`${ran.command}\`` : 'none has passed yet'}`);
+  lines.push(`Latest project check: ${latestPassing(conn, sliceId)}`);
   if (reviewed?.rereview) lines.push(rereviewSection(reviewed.rereview));
   lines.push('Review the diff and read the code. Do not re-run checks, builds, linters or tests: Relay runs them.');
   return lines.join('\n');
@@ -685,40 +717,57 @@ const ownerAsk = (feedback: OwnerFeedback | null): string =>
 
 /**
  * Why the run's latest step failed, and the reviewer's findings when it was a review. A failed check's `last_error` keeps
- * only its output's tail, which a multi-gate check fills with later passing gates: so the check's full output (its blob)
- * adds the failing lines the tail lost to `why`, and every path it names to `failurePaths`.
+ * only its output's tail, which a multi-gate check fills with later passing gates: so each failing check's full output (its
+ * blob) adds the failing lines the tail lost to `why`, and every path it names to `failurePaths`. A subfolder check's paths
+ * are relative to its folder, so they are also named from the repository root, as the scope guard compares them.
  */
 function lastFailure(
   { conn, blobs }: Pick<LiveDeps, 'conn' | 'blobs'>, runId: string,
 ): { why: string; findings: string[]; failureKind: FailureKind | null; failurePaths: string[] } {
   const last = conn.prepare(LAST_FAILURE).get(runId) as { id: string; step: string; error: string; findings: string | null; failureKind: FailureKind | null } | undefined;
   const findings = JSON.parse(last?.findings ?? '[]') as string[];
-  const output = last ? failedCheckOutput(conn, blobs, last.id) : '';
-  const excerpt = failingExcerpt(output, last?.error ?? '');
+  const outputs = last ? failedCheckOutputs(conn, blobs, last.id) : [];
+  const excerpt = failingExcerpts(outputs, last?.error ?? '');
   const why = last ? `Step ${last.step} failed: ${last.error}${excerpt ? `\nFailing lines from the check's full output:\n${excerpt}` : ''}` : 'Its last check failed.';
-  return { why, findings, failureKind: last?.failureKind ?? null, failurePaths: pathsIn([why, ...findings, output].join('\n')) };
+  const paths = pathsIn([why, ...findings, ...outputs.map(({ output }) => output)].join('\n'));
+  return { why, findings, failureKind: last?.failureKind ?? null, failurePaths: [...new Set([...paths, ...outputs.flatMap(rootedPaths)])] };
 }
 
-/** The full output of dispatch `dispatchId`'s failed check, or '' when it ran none or its blob is gone (the error's tail then stands alone). */
-function failedCheckOutput(conn: SqlConnection, blobs: Pick<BlobStore, 'read'>, dispatchId: string): string {
-  const hash = (conn.prepare(FAILED_CHECK_OUTPUT).get(dispatchId) as { hash: string } | undefined)?.hash;
-  if (!hash) return '';
-  try {
-    return blobs.read(hash);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
-    throw error;
-  }
+/** The paths a subfolder check's output names, from the repository root: `src/a.ts` printed in `game` is `game/src/a.ts`. */
+const rootedPaths = ({ check, output }: { check: ProjectCheck; output: string }): string[] =>
+  (check.cwd === '.' ? [] : pathsIn(output).filter((path) => !path.startsWith(`${check.cwd}/`)).map((path) => `${check.cwd}/${path}`));
+
+/** The full output of each of dispatch `dispatchId`'s failed checks, in order; none when it ran none or their blobs are gone (the error's tail then stands alone). */
+function failedCheckOutputs(conn: SqlConnection, blobs: Pick<BlobStore, 'read'>, dispatchId: string): { check: ProjectCheck; output: string }[] {
+  const rows = conn.prepare(FAILED_CHECK_OUTPUTS).all(dispatchId) as { cwd: string; command: string; hash: string }[];
+  return rows.flatMap(({ cwd, command, hash }) => {
+    try {
+      return [{ check: { cwd, command }, output: blobs.read(hash) }];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  });
 }
 
-/** The distinct failing lines of `output` that `shown` (the error's tail) does not already hold, up to `EXCERPT_MAX_CHARS`. */
-function failingExcerpt(output: string, shown: string): string {
+/** The failing lines of each check's output that `shown` (the error's tail) does not already hold, within `EXCERPT_MAX_CHARS` in all; a check is named when it is not the lone root one. */
+function failingExcerpts(outputs: readonly { check: ProjectCheck; output: string }[], shown: string): string {
+  const room = Math.floor(EXCERPT_MAX_CHARS / Math.max(1, outputs.length));
+  const named = outputs.length > 1 || outputs.some(({ check }) => check.cwd !== '.');
+  return outputs.flatMap(({ check, output }) => {
+    const lines = failingExcerpt(output, shown, room);
+    return lines === '' ? [] : [named ? `[${check.cwd}] ${check.command}\n${lines}` : lines];
+  }).join('\n');
+}
+
+/** The distinct failing lines of `output` that `shown` (the error's tail) does not already hold, up to `room` characters. */
+function failingExcerpt(output: string, shown: string, room: number): string {
   const lines: string[] = [];
   let size = 0;
   for (const line of new Set(output.split('\n').map((each) => each.trimEnd()))) {
     if (!FAILING_LINE.test(line) || shown.includes(line)) continue;
     size += line.length + 1;
-    if (size > EXCERPT_MAX_CHARS) break;
+    if (size > room) break;
     lines.push(line);
   }
   return lines.join('\n');

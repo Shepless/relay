@@ -1,7 +1,7 @@
 // The project's workflow triggers as the owner's window and Lead see them: the live `triggers` view, the `triggers.*`
 // procedures, and the facts a failed baseline commit carries into the runs it starts. Each goes through the engine's one
 // `TriggerEngine`; this file only shapes its items to the contract.
-import type { RpcHandlerMap, RpcOutput, RunId, TriggerEventKind, TriggerId } from '@relay-v3/contract';
+import { formatCheckLabel, type RpcHandlerMap, type RpcOutput, type RunId, type TriggerEventKind, type TriggerId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 
@@ -32,7 +32,7 @@ export interface Triggers {
   close(): void;
 }
 
-const BASELINE = `SELECT b.outcome, b.commit_id AS commitId, c.command, c.exit_code AS exitCode
+const BASELINE = `SELECT b.outcome, b.commit_id AS commitId, c.command, c.cwd, c.exit_code AS exitCode
   FROM baselines b LEFT JOIN check_runs c ON c.id = b.check_run_id WHERE b.id = ?`;
 
 const shown = (item: TriggerItem): Listed => ({
@@ -90,7 +90,7 @@ export function triggerHandlers(triggers: Triggers): TriggerHandlers {
 
 /** What baseline `baselineId` tells the `baseline_failed` triggers: its commit, command and exit code; null when it did not fail. */
 export function baselineFailure(conn: SqlConnection, baselineId: string | number): EventFacts | null {
-  const row = conn.prepare(BASELINE).get(baselineId) as { outcome: string; commitId: string; command: string | null; exitCode: number | null } | undefined;
+  const row = conn.prepare(BASELINE).get(baselineId) as { outcome: string; commitId: string; command: string | null; cwd: string | null; exitCode: number | null } | undefined;
   if (row?.outcome !== 'failed') return null;
-  return { commit: row.commitId, command: row.command, exitCode: row.exitCode };
+  return { commit: row.commitId, command: row.command === null ? null : formatCheckLabel({ cwd: row.cwd ?? '.', command: row.command }), exitCode: row.exitCode };
 }
