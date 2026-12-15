@@ -149,10 +149,15 @@ export async function fetchHealth(port: number, fetchFn: typeof fetch = fetch): 
   }
 }
 
-/** Opens `url` in the default browser; never throws. Returns false without spawning on CI, SSH sessions and headless Linux, where nothing would show it. */
+/** True on CI, in SSH sessions and on Linux without a display: nothing there would show a browser window. */
+function headless(platform: NodeJS.Platform, env: Env): boolean {
+  if (env['CI'] || env['SSH_CONNECTION'] || env['SSH_TTY']) return true;
+  return platform === 'linux' && !env['DISPLAY'] && !env['WAYLAND_DISPLAY'];
+}
+
+/** Opens `url` in the default browser; never throws. Returns false without spawning on headless hosts. */
 export function openBrowser(url: string, platform: NodeJS.Platform = process.platform, launch: typeof spawn = spawn, env: Env = process.env): boolean {
-  if (env['CI'] || env['SSH_CONNECTION'] || env['SSH_TTY']) return false;
-  if (platform === 'linux' && !env['DISPLAY'] && !env['WAYLAND_DISPLAY']) return false;
+  if (headless(platform, env)) return false;
   const opener = platform === 'darwin' ? 'open' : platform === 'linux' ? 'xdg-open' : null;
   if (!opener) return false;
   try {
