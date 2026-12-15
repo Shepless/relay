@@ -42,6 +42,27 @@ test('the latest release is read from GitHub, compared by semver, and ignored wi
   await expect(latestRelease((async () => json({}, 403)) as typeof fetch, '3.32.0')).rejects.toThrow(/403/);
 });
 
+test('an unauthenticated latest lookup follows the github.com redirect and never touches the rate-limited API', async () => {
+  const seen: string[] = [];
+  const answer = (missing: string | null) => (async (url: string | URL | Request, init?: RequestInit) => {
+    seen.push(`${init?.method} ${String(url)}`);
+    if (String(url).endsWith('/releases/latest')) return new Response(null, { status: 302, headers: { location: 'https://github.com/o/r/releases/tag/v3.33.0' } });
+    return new Response(null, { status: String(url).endsWith(missing ?? '\0') ? 404 : 302 });
+  }) as typeof fetch;
+  const base = 'https://github.com/o/r/releases/download/v3.33.0';
+  expect(await latestRelease(answer(null), '3.32.0', undefined, 'o/r', undefined)).toEqual({ release: { version: '3.33.0', tarballUrl: `${base}/relay-v3.33.0.tar.gz`, sumsUrl: `${base}/SHA256SUMS.txt` }, newer: true });
+  expect(seen.every((line) => line.startsWith('HEAD https://github.com/'))).toBe(true);
+  expect(await latestRelease(answer('SHA256SUMS.txt'), '3.32.0', undefined, 'o/r', undefined)).toBeNull();
+});
+
+test('a redirect that names no release, or fails, falls back to the API', async () => {
+  const api = { tag_name: 'v3.33.0', assets: [{ name: 'relay-v3.33.0.tar.gz', browser_download_url: 'https://dl/tar' }, { name: 'SHA256SUMS.txt', browser_download_url: 'https://dl/sums' }] };
+  const viaApi = (redirect: () => Response) => (async (url: string | URL | Request) => (String(url).startsWith('https://api.github.com/') ? json(api) : redirect())) as typeof fetch;
+  const expected = { release: { version: '3.33.0', tarballUrl: 'https://dl/tar', sumsUrl: 'https://dl/sums' }, newer: true };
+  expect(await latestRelease(viaApi(() => new Response(null, { status: 302, headers: { location: 'https://github.com/o/r/releases' } })), '3.32.0', undefined, 'o/r', undefined)).toEqual(expected);
+  expect(await latestRelease(viaApi(() => { throw new TypeError('fetch failed'); }), '3.32.0', undefined, 'o/r', undefined)).toEqual(expected);
+});
+
 test('with a token, GitHub is asked with a bearer header and the asset API URLs are used; downloads send it with octet-stream', async () => {
   const assets = [
     { name: 'relay-v3.33.0.tar.gz', url: 'https://api/asset/1', browser_download_url: 'https://dl/tar' },

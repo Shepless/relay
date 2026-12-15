@@ -32,8 +32,13 @@ fi
 if [ -n "${RELAY_VERSION:-}" ]; then
   VERSION="${RELAY_VERSION#v}"
 else
-  VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)"
+  # github.com's /releases/latest redirect is not rate limited per IP like api.github.com (a shared office NAT exhausts that 60/hour quota)
+  VERSION="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null \
+    | sed -n 's|.*/releases/tag/v\{0,1\}\([^/?#]*\)$|\1|p' | head -n 1)" || VERSION=""
+  if [ -z "$VERSION" ]; then
+    VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
+      | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)" || VERSION=""
+  fi
   [ -n "$VERSION" ] || die "could not find the latest release of $REPO."
 fi
 

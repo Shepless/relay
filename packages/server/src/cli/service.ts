@@ -32,6 +32,8 @@ export interface ServiceContext {
   readonly user: string;
   readonly uid: number;
   readonly nodePath: string;
+  /** The `PATH` of the process installing the service; baked into the unit so the service finds the user's tools. */
+  readonly envPath: string;
   /** The `relay-cli.mjs` the service runs `serve` from; the `current` symlink path so an update takes effect on restart. */
   readonly entry: string;
   readonly run: RunCommand;
@@ -52,7 +54,7 @@ interface ServiceStatus {
 /** The context for the installed user service; services run `current/` so an update takes effect on restart, a run outside an install uses `script` itself. */
 export function serviceContextOf(layout: Layout, script: string): ServiceContext {
   const current = join(layout.currentLink, 'dist', 'relay-cli.mjs');
-  return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, entry: existsSync(current) ? current : script, run: execRun, sleep: realClock.sleep };
+  return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, envPath: process.env.PATH ?? '', entry: existsSync(current) ? current : script, run: execRun, sleep: realClock.sleep };
 }
 
 const guiTarget = (ctx: ServiceContext): string => `gui/${ctx.uid}/${LAUNCHD_LABEL}`;
@@ -60,7 +62,28 @@ const logDir = (home: string): string => join(home, 'Library', 'Logs', 'Relay');
 const xml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const quoteUnit = (text: string): string => `"${text.replace(/(["\\])/g, '\\$1')}"`;
 
-export function renderSystemdUnit(nodePath: string, entry: string): string {
+/**
+ * The `PATH` a service runs with. launchd and systemd start units with a minimal one, so `gh` (Homebrew), Docker Desktop and
+ * the AI CLIs would be missing; this keeps the installer's own `PATH`, node's directory and the usual tool directories, once each.
+ */
+function servicePathOf(platform: NodeJS.Platform, home: string, nodePath: string, envPath: string): string {
+  const standard = [
+    ...(platform === 'darwin' ? ['/opt/homebrew/bin', '/opt/homebrew/sbin'] : []),
+    '/usr/local/bin',
+    join(home, '.local', 'bin'),
+    join(home, '.npm-global', 'bin'),
+    join(home, '.relay', 'bin'),
+    ...(platform === 'darwin' ? ['/Applications/Docker.app/Contents/Resources/bin'] : []),
+    '/usr/local/sbin',
+    '/usr/bin',
+    '/bin',
+    '/usr/sbin',
+    '/sbin',
+  ];
+  return [...new Set([...envPath.split(':'), dirname(nodePath), ...standard].filter(Boolean))].join(':');
+}
+
+export function renderSystemdUnit(nodePath: string, entry: string, path: string): string {
   return `[Unit]
 Description=Relay
 After=network-online.target
@@ -70,13 +93,14 @@ ExecStart=${quoteUnit(nodePath)} ${quoteUnit(entry)} serve
 Restart=on-failure
 RestartSec=3
 Environment=NODE_ENV=production
+Environment=${quoteUnit(`PATH=${path}`)}
 
 [Install]
 WantedBy=default.target
 `;
 }
 
-export function renderLaunchdPlist(nodePath: string, entry: string, home: string): string {
+export function renderLaunchdPlist(nodePath: string, entry: string, home: string, path: string): string {
   const args = [nodePath, entry, 'serve'].map((arg) => `    <string>${xml(arg)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -92,6 +116,8 @@ ${args}
   <dict>
     <key>NODE_ENV</key>
     <string>production</string>
+    <key>PATH</key>
+    <string>${xml(path)}</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -122,7 +148,7 @@ async function mustRun(ctx: ServiceContext, cmd: string, args: readonly string[]
 export async function installService(ctx: ServiceContext): Promise<string | null> {
   if (ctx.platform === 'linux') {
     await mkdir(dirname(unitPath(ctx.home)), { recursive: true });
-    await writeFile(unitPath(ctx.home), renderSystemdUnit(ctx.nodePath, ctx.entry));
+    await writeFile(unitPath(ctx.home), renderSystemdUnit(ctx.nodePath, ctx.entry, servicePathOf(ctx.platform, ctx.home, ctx.nodePath, ctx.envPath)));
     await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
     await mustRun(ctx, 'systemctl', ['--user', 'enable', '--now', SERVICE_UNIT]);
     // linger keeps the user service running after logout; polkit may refuse it, which only costs that
@@ -132,7 +158,7 @@ export async function installService(ctx: ServiceContext): Promise<string | null
   if (ctx.platform === 'darwin') {
     await mkdir(dirname(plistPath(ctx.home)), { recursive: true });
     await mkdir(logDir(ctx.home), { recursive: true });
-    await writeFile(plistPath(ctx.home), renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home));
+    await writeFile(plistPath(ctx.home), renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home, servicePathOf(ctx.platform, ctx.home, ctx.nodePath, ctx.envPath)));
     await ctx.run('launchctl', ['bootout', guiTarget(ctx)]); // not loaded yet is fine
     await mustRun(ctx, 'launchctl', ['bootstrap', `gui/${ctx.uid}`, plistPath(ctx.home)]);
     return null;

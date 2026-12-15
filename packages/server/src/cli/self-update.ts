@@ -44,9 +44,29 @@ interface GithubRelease {
 /** The optional GitHub token for private release repos; unset keeps the unauthenticated public flow. */
 const githubToken = (): string | undefined => process.env.RELAY_GITHUB_TOKEN || process.env.GITHUB_TOKEN || undefined;
 
-/** The newest GitHub Release (or `version`'s) and whether it beats `running`; null when it has no tarball and checksum file for its tag. */
-export async function latestRelease(fetchFn: typeof fetch, running: string, version?: string, repo: string = RELEASES_REPO, token: string | undefined = githubToken()): Promise<LatestRelease | null> {
-  const which = version ? `tags/v${version.replace(/^v/, '')}` : 'latest';
+/** Whether `url` answers (a redirect to the asset CDN counts); unauthenticated downloads are not API-rate-limited. */
+async function assetExists(fetchFn: typeof fetch, url: string): Promise<boolean> {
+  const answer = await fetchFn(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+  return answer.status < 400;
+}
+
+/**
+ * The public `latest` release via github.com's `/releases/latest` redirect, which unlike api.github.com is not rate limited
+ * per IP (a shared office NAT exhausts the 60/hour API quota). Undefined when the redirect does not name a release tag, so
+ * the caller falls back to the API; null when that release lacks its tarball or checksum file.
+ */
+async function latestViaRedirect(fetchFn: typeof fetch, repo: string): Promise<ReleaseInfo | null | undefined> {
+  const answer = await fetchFn(`https://github.com/${repo}/releases/latest`, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+  const found = /\/releases\/tag\/v?([^/?#]+)$/.exec(answer.headers.get('location') ?? '')?.[1];
+  if (!found || !parseSemver(found)) return undefined;
+  const base = `https://github.com/${repo}/releases/download/v${found}`;
+  const tarballUrl = `${base}/relay-v${found}.tar.gz`;
+  const sumsUrl = `${base}/SHA256SUMS.txt`;
+  const present = await Promise.all([assetExists(fetchFn, tarballUrl), assetExists(fetchFn, sumsUrl)]);
+  return present.every(Boolean) ? { version: found, tarballUrl, sumsUrl } : null;
+}
+
+async function releaseViaApi(fetchFn: typeof fetch, which: string, repo: string, token: string | undefined): Promise<ReleaseInfo | null> {
   const answer = await fetchFn(`https://api.github.com/repos/${repo}/releases/${which}`, {
     headers: { accept: 'application/vnd.github+json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     signal: AbortSignal.timeout(10_000),
@@ -64,8 +84,15 @@ export async function latestRelease(fetchFn: typeof fetch, running: string, vers
   };
   const tarballUrl = urlOf(`relay-v${found}.tar.gz`);
   const sumsUrl = urlOf('SHA256SUMS.txt');
-  if (!tarballUrl || !sumsUrl) return null;
-  return { release: { version: found, tarballUrl, sumsUrl }, newer: isNewerVersion(found, running, false) };
+  return tarballUrl && sumsUrl ? { version: found, tarballUrl, sumsUrl } : null;
+}
+
+/** The newest GitHub Release (or `version`'s) and whether it beats `running`; null when it has no tarball and checksum file for its tag. */
+export async function latestRelease(fetchFn: typeof fetch, running: string, version?: string, repo: string = RELEASES_REPO, token: string | undefined = githubToken()): Promise<LatestRelease | null> {
+  // a token means a private repo (the redirect would need a web session) and a pinned version has no redirect: both use the API
+  const viaRedirect = version || token ? undefined : await latestViaRedirect(fetchFn, repo).catch(() => undefined);
+  const release = viaRedirect === undefined ? await releaseViaApi(fetchFn, version ? `tags/v${version.replace(/^v/, '')}` : 'latest', repo, token) : viaRedirect;
+  return release ? { release, newer: isNewerVersion(release.version, running, false) } : null;
 }
 
 /** The hex digest `SHA256SUMS.txt` lists for `file` (`<hex>  <file>` lines, `*` marking binary mode). */

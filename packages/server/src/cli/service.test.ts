@@ -5,7 +5,7 @@ import { expect, test } from 'vitest';
 import { plistPath, unitPath } from './runtime';
 import { installService, renderLaunchdPlist, renderSystemdUnit, restartService, serviceStatus, startService, stopService, uninstallService, type ServiceContext } from './service';
 
-function context(platform: NodeJS.Platform, fail: (line: string) => boolean = () => false) {
+function context(platform: NodeJS.Platform, fail: (line: string) => boolean = () => false, overrides: Partial<ServiceContext> = {}) {
   const calls: string[] = [];
   const ctx: ServiceContext = {
     platform,
@@ -13,6 +13,7 @@ function context(platform: NodeJS.Platform, fail: (line: string) => boolean = ()
     user: 'me',
     uid: 501,
     nodePath: '/usr/bin/node',
+    envPath: '/custom/bin:/usr/bin',
     entry: '/home/me/.relay/current/dist/relay-cli.mjs',
     sleep: async () => undefined,
     run: async (cmd, args) => {
@@ -20,23 +21,42 @@ function context(platform: NodeJS.Platform, fail: (line: string) => boolean = ()
       calls.push(line);
       return { code: fail(line) ? 1 : 0, stdout: '' };
     },
+    ...overrides,
   };
   return { ctx, calls };
 }
 
 test('the systemd unit runs `serve` under the user manager and restarts on failure', () => {
-  const unit = renderSystemdUnit('/usr/bin/node', '/home/me/.relay/current/dist/relay-cli.mjs');
+  const unit = renderSystemdUnit('/usr/bin/node', '/home/me/.relay/current/dist/relay-cli.mjs', '/a:/b');
   expect(unit).toContain('ExecStart="/usr/bin/node" "/home/me/.relay/current/dist/relay-cli.mjs" serve');
-  expect(unit).toContain('Restart=on-failure\nRestartSec=3\nEnvironment=NODE_ENV=production');
+  expect(unit).toContain('Restart=on-failure\nRestartSec=3\nEnvironment=NODE_ENV=production\nEnvironment="PATH=/a:/b"');
   expect(unit).toContain('WantedBy=default.target');
 });
 
 test('the launchd plist escapes its paths and keeps Relay alive unless it exits cleanly', () => {
-  const plist = renderLaunchdPlist('/usr/bin/node', '/Users/a&b/relay-cli.mjs', '/Users/a&b');
+  const plist = renderLaunchdPlist('/usr/bin/node', '/Users/a&b/relay-cli.mjs', '/Users/a&b', '/a:/b&c');
   expect(plist).toContain('<string>dev.relay.server</string>');
   expect(plist).toContain('<string>/Users/a&amp;b/relay-cli.mjs</string>\n    <string>serve</string>');
   expect(plist).toMatch(/<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>/);
   expect(plist).toContain('/Users/a&amp;b/Library/Logs/Relay/relay.err.log');
+  expect(plist).toContain('<key>PATH</key>\n    <string>/a:/b&amp;c</string>');
+});
+
+test('installed units bake a deduplicated PATH so Homebrew, Docker Desktop and user-installed CLIs resolve', async () => {
+  const mac = context('darwin', () => false, { nodePath: '/Users/me/.nvm/bin/node', envPath: '/opt/homebrew/bin:/custom/bin::/usr/bin' });
+  await installService(mac.ctx);
+  const macPath = /<key>PATH<\/key>\s*<string>([^<]*)<\/string>/.exec(readFileSync(plistPath(mac.ctx.home), 'utf8'))?.[1]?.split(':');
+  expect(macPath?.slice(0, 4)).toEqual(['/opt/homebrew/bin', '/custom/bin', '/usr/bin', '/Users/me/.nvm/bin']);
+  expect(macPath).toEqual(expect.arrayContaining(['/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, '/Applications/Docker.app/Contents/Resources/bin']));
+  expect(new Set(macPath).size).toBe(macPath?.length);
+
+  const linux = context('linux');
+  await installService(linux.ctx);
+  const unit = readFileSync(unitPath(linux.ctx.home), 'utf8');
+  expect(unit).toContain('Environment="PATH=/custom/bin:/usr/bin:/usr/local/bin:'); // node's /usr/bin is already listed
+  expect(unit).toContain(`${linux.ctx.home}/.relay/bin`);
+  expect(unit).not.toContain('/opt/homebrew');
+  expect(unit).not.toContain('Docker.app');
 });
 
 test('systemd install writes the unit, enables it, and only warns when linger is refused', async () => {

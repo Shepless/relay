@@ -83,7 +83,7 @@ test('an AI CLI that is not signed in is taken out again, so nothing half-set-up
 
 test('the service is reported for a native user service and as not installed for any other way of running', async () => {
   const run = vi.fn(async () => ({ code: 0, stdout: '' }));
-  const ctx = { platform: 'linux', home: '/nowhere', user: 'u', uid: 1, nodePath: '/node', entry: '/cli', run, sleep: async () => undefined } as const;
+  const ctx = { platform: 'linux', home: '/nowhere', user: 'u', uid: 1, nodePath: '/node', envPath: '/bin', entry: '/cli', run, sleep: async () => undefined } as const;
   expect(await serviceStateOf('docker', ctx)).toEqual({ mode: 'docker', installed: false, enabled: false, running: false, unitName: null });
   expect(await serviceStateOf('native-systemd', { ...ctx, platform: 'win32' })).toMatchObject({ mode: 'native-systemd', installed: false, unitName: null });
   expect(await serviceStateOf('native-systemd', ctx)).toMatchObject({ enabled: true, running: true, unitName: 'relay.service' });
