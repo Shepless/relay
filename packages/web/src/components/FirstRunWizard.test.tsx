@@ -8,6 +8,7 @@ import { RelaySocket } from '../transport/ws';
 import { FirstRunWizard } from './FirstRunWizard';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
 
 type Sent = { readonly callId?: number; readonly subId?: number; readonly view?: { readonly name: string }; readonly call?: { readonly name: string; readonly input: Record<string, unknown> } };
 const roots: Root[] = [];
@@ -110,39 +111,81 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
 const NONE = { ...CAPABILITIES, claude: tool('missing'), agy: tool('missing') };
 const lines = () => Array.from(document.querySelectorAll('[class*="divide-y"] > div')).map((row) => row.textContent ?? '');
 
-test('Step 1 lists only the AI CLIs it found and marks none as required', async () => {
+const AGENT = { id: 'goose', name: 'Goose', description: '', website: null, launch: { command: 'goose', args: ['acp'], env: {} }, version: '1.0.0', packageName: null, updateKind: 'own' };
+const REGISTRY = { presets: [], registry: [AGENT, { ...AGENT, id: 'broken', name: 'Broken', launch: null }], fetchedAt: 1 };
+const subscription = (id: string, providerKey: string, label: string, status = 'auth_required') => ({ id, label, providerKey, launch: { command: id, args: [], env: {} }, status, lastError: null, lastProbedAt: null, auth: { signedIn: status === 'ready', account: null, signInCommand: null, authMethods: [], secretHints: [], authFlow: null }, capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [] });
+const options = () => Array.from(document.querySelectorAll('[role="option"]')).map((option) => option.textContent);
+const openDropdown = () => act(() => void document.querySelector<HTMLElement>('[aria-label="AI CLI to install"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+const pick = (label: string) => act(() => (Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent === label) as HTMLElement).click());
+/** Step 1 with the scan and the Registry answered. */
+async function ready(capabilities: object = CAPABILITIES) {
   const app = render(null);
-  await app.answer('global.host.environment', environment(1));
+  await app.answer('global.host.environment', environment(1, null, capabilities));
+  await app.answer('global.subscriptions.registry', REGISTRY);
+  return app;
+}
+
+test('Step 1 lists the AI CLIs it found and one dropdown of every other runnable one', async () => {
+  await ready();
   const aiRows = lines().filter((row) => /Claude Code|Antigravity|Codex|GitHub Copilot/.test(row));
   expect(aiRows).toHaveLength(2);
-  expect(text()).not.toContain('Codex');
   expect(aiRows.join()).not.toContain('Optional');
-  expect(text()).not.toContain('Install an AI CLI');
-  expect(text()).toContain('Install another AI CLI');
+  openDropdown();
+  expect(options()).toEqual(['GitHub Copilot', 'Codex', 'Goose']);
 });
 
-test('with no AI CLI found, the installer installs the chosen ones, shows failures and refreshes the list from the answer', async () => {
-  const app = render(null);
-  await app.answer('global.host.environment', environment(1, null, NONE));
-  expect(text()).toContain('Install an AI CLI');
-  expect(text()).toContain('Antigravity is installed');
-  expect(button('Install selected').disabled).toBe(true);
-  act(() => document.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')[0]?.click());
-  act(() => document.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')[1]?.click());
-  click('Install selected');
-  expect(inputOf(app.calls('global.host.environment').at(-1))).toEqual({ op: 'installCli', clis: ['claude', 'copilot'] });
-  expect(text()).toContain('Installing…');
-  await app.answer('global.host.environment', environment(2, null, { ...NONE, claude: tool('ready') }, { installResults: [{ cli: 'claude', ok: true, error: null }, { cli: 'copilot', ok: false, error: 'npm exploded' }] }));
-  expect(text()).toContain('GitHub Copilot: npm exploded');
+test('Install & connect on a built-in installs it and opens the sign-in sheet only when it needs one', async () => {
+  const app = await ready(NONE);
+  expect(button('Install & connect').disabled).toBe(true);
+  openDropdown();
+  pick('Claude Code');
+  click('Install & connect');
+  expect(inputOf(app.calls('global.host.environment').at(-1))).toEqual({ op: 'installCli', clis: ['claude'] });
+  await app.answer('global.host.environment', environment(2, null, { ...NONE, claude: tool('ready') }, { installResults: [{ cli: 'claude', ok: true, error: null }] }));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(lines().some((row) => row.startsWith('Claude Code'))).toBe(true);
+
+  openDropdown();
+  pick('Codex');
+  click('Install & connect');
+  await app.answer('global.host.environment', environment(3, null, { ...NONE, codex: tool('needs_auth') }, { installResults: [{ cli: 'codex', ok: true, error: null }] }));
+  expect(inputOf(app.calls('global.subscriptions.change')[0])).toEqual({ op: 'add', label: 'Codex', providerKey: 'codex' });
+  await app.subscriptions([subscription('codex', 'codex', 'Codex')]);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Codex');
 });
 
-test('with an AI CLI found, the installer sits behind the Install another AI CLI toggle', async () => {
-  const app = render(null);
-  await app.answer('global.host.environment', environment(1));
-  click('Install another AI CLI');
-  expect(text()).toContain('Install an AI CLI');
-  expect(document.body.textContent).toContain('Codex');
+test('a failed install shows its reason inline', async () => {
+  const app = await ready(NONE);
+  openDropdown();
+  pick('GitHub Copilot');
+  click('Install & connect');
+  await app.answer('global.host.environment', environment(2, null, NONE, { installResults: [{ cli: 'copilot', ok: false, error: 'npm exploded' }] }));
+  expect(text()).toContain('GitHub Copilot: npm exploded');
+});
+
+test('a Registry agent is added, probed and opens the sign-in sheet when it needs one', async () => {
+  const app = await ready();
+  openDropdown();
+  expect(options()).not.toContain('Broken');
+  pick('Goose');
+  click('Install & connect');
+  expect(inputOf(app.calls('global.subscriptions.change')[0])).toEqual({ op: 'add', id: 'goose', label: 'Goose', providerKey: 'acp', launch: AGENT.launch });
+  await app.answer('global.subscriptions.change', { ok: true });
+  expect(inputOf(app.calls('global.subscriptions.probe')[0])).toEqual({ id: 'goose' });
+  await app.answer('global.subscriptions.probe', { models: [], subscriptions: [subscription('goose', 'acp', 'Goose')] });
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('goose');
+});
+
+test('an added agent is listed with its own Sign in, and native Antigravity points to its own site', async () => {
+  const app = await ready({ ...CAPABILITIES, agy: tool('missing') });
+  await app.subscriptions([subscription('goose', 'acp', 'Goose')]);
+  expect(lines().some((row) => row.startsWith('Goose') && row.includes('Needs sign-in'))).toBe(true);
+  openDropdown();
+  pick('Antigravity');
+  expect(text()).toContain('Antigravity is installed from its own site');
+  expect(document.body.textContent).not.toContain('Install & connect');
+  click('Check again');
+  expect(inputOf(app.calls('global.host.environment').at(-1))).toEqual({ op: 'probe', refresh: true, autoAdd: true });
 });
 
 test('Sign in on a needs-sign-in AI CLI adds its subscription, opens the sheet and re-probes when closed', async () => {

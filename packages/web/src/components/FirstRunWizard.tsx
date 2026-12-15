@@ -13,37 +13,21 @@ import { Badge, Monogram } from './relay/Badge';
 import { BrandIcon } from './relay/BrandIcon';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
-import { Checkbox, Field, Input } from './relay/Form';
+import { Field, Input } from './relay/Form';
 import { Icon } from './relay/Icon';
 import { Column, Row, Text } from './relay/Layout';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusBadge, type StatusTone } from './relay/Status';
-import { SubscriptionAuthSheet } from './SubscriptionAuthSheet';
+import { foundAiClis, ToolRow, WizardAiClis, type Tool } from './WizardAiClis';
 
 type Environment = RpcOutput<'global.host.environment'>;
 type Capabilities = Environment['capabilities'];
-type Tool = Capabilities['claude'];
 type Step = 1 | 2 | 3;
 type Source = 'folder' | 'clone';
 
 const INSPECT_DELAY_MS = 300;
 const STEPS = ['This machine', 'First project', 'Connections'] as const;
 const SOURCES = [{ value: 'folder', label: 'Local folder' }, { value: 'clone', label: 'Clone URL' }] as const;
-const TONE: Record<Tool['state'], { readonly tone: StatusTone; readonly word: string }> = {
-  ready: { tone: 'completed', word: 'Ready' },
-  needs_auth: { tone: 'needs_user', word: 'Needs sign-in' },
-  not_running: { tone: 'held', word: 'Not running' },
-  missing: { tone: 'planned', word: 'Not found' },
-};
-/** Every AI CLI Relay can drive; only the detected ones are listed. `install` marks those the in-wizard installer can fetch. */
-const AI_CLIS = [
-  { key: 'claude', label: 'Claude Code', install: true },
-  { key: 'copilot', label: 'GitHub Copilot', install: true },
-  { key: 'codex', label: 'Codex', install: true },
-  { key: 'agy', label: 'Antigravity', install: false },
-] as const;
-type AiCliKey = (typeof AI_CLIS)[number]['key'];
-const INSTALLABLE = AI_CLIS.filter((cli) => cli.install);
 const GROUPS = [
   {
     title: 'Git & pull requests',
@@ -55,7 +39,6 @@ const GROUPS = [
   { title: 'Container runtime', tools: [{ key: 'docker', label: 'Docker', optional: true, hint: 'Only needed for Docker Compose previews and image builds. Install Docker Desktop or OrbStack.' }] },
 ] as const;
 const REGISTRY_KEY = 'docker-registry';
-const SUBSCRIPTIONS_VIEW = { name: 'subscriptions' } as const;
 const INTEGRATIONS_VIEW = { name: 'integrations' } as const;
 /** `target` is an `MCP_PRESETS` id, or the Docker registry connection. */
 const TEASERS = [
@@ -175,29 +158,6 @@ function useProbe() {
   return { probe, setProbe, recheck: () => setRound((count) => count + 1) };
 }
 
-/** Inline sign-in: the built-in subscription of an AI CLI that never signed in is not auto-added, so it is created first; the sheet opens once the `subscriptions` view carries it. */
-function useInlineSignIn(recheck: () => void) {
-  const socket = useTransport();
-  const [signingIn, setSigningIn] = useState<AiCliKey | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const subscriptions = useLastReady(useView(SUBSCRIPTIONS_VIEW))?.subscriptions ?? null;
-  const subscriptionOf = (key: AiCliKey) => subscriptions?.find((subscription) => subscription.providerKey === key);
-  const start = (key: AiCliKey, label: string) => {
-    setError(null);
-    setSigningIn(key);
-    if (subscriptionOf(key) !== undefined) return;
-    socket.call('global.subscriptions.change', { op: 'add', label, providerKey: key }).catch((failure: unknown) => {
-      setSigningIn(null);
-      setError(messageOf(failure));
-    });
-  };
-  const close = () => {
-    setSigningIn(null);
-    recheck();
-  };
-  return { signingIn, error, start, close, target: signingIn === null ? undefined : subscriptionOf(signingIn) };
-}
-
 function Summary({ tools, onRecheck }: { readonly tools: readonly Tool[]; readonly onRecheck: () => void }) {
   const needsAuth = tools.filter((tool) => tool.state === 'needs_auth').length;
   return (
@@ -210,38 +170,10 @@ function Summary({ tools, onRecheck }: { readonly tools: readonly Tool[]; readon
   );
 }
 
-interface AiCliSectionProps {
-  readonly capabilities: Capabilities;
-  readonly found: readonly { readonly key: AiCliKey; readonly label: string; readonly tool: Tool }[];
-  readonly signIn: ReturnType<typeof useInlineSignIn>;
-  readonly onResult: (capabilities: Capabilities) => void;
-}
-
-/** Only the AI CLIs Relay detected, each with its own sign-in, plus the installer for the rest. */
-function AiCliSection({ capabilities, found, signIn, onResult }: AiCliSectionProps) {
-  return (
-    <Column gap={2}>
-      <Text variant="overline">AI CLIs</Text>
-      {found.length > 0 && (
-        <div className="flex flex-col divide-y divide-border rounded-md border border-border">
-          {found.map((cli) => (
-            <ToolRow key={cli.key} label={cli.label} optional={false} hint="" tool={cli.tool} onSignIn={() => signIn.start(cli.key, cli.label)} signInBusy={signIn.signingIn === cli.key} />
-          ))}
-        </div>
-      )}
-      <CliInstaller capabilities={capabilities} foundCount={found.length} onResult={onResult} />
-    </Column>
-  );
-}
-
 function MachineStep({ onNext }: { readonly onNext: () => void }) {
   const { probe, setProbe, recheck } = useProbe();
-  const signIn = useInlineSignIn(recheck);
   const capabilities = probe !== null && 'capabilities' in probe ? probe.capabilities : null;
-  const foundClis = capabilities === null ? [] : AI_CLIS.flatMap((cli) => {
-    const found = capabilities[cli.key];
-    return found?.installed === true ? [{ ...cli, tool: found }] : [];
-  });
+  const foundClis = capabilities === null ? [] : foundAiClis(capabilities);
   const tools = capabilities === null ? [] : [...foundClis.map((cli) => cli.tool), capabilities.git, capabilities.gh, capabilities.docker];
   return (
     <Column gap={4}>
@@ -254,10 +186,9 @@ function MachineStep({ onNext }: { readonly onNext: () => void }) {
         {capabilities !== null && <Summary tools={tools} onRecheck={recheck} />}
       </Row>
       {probe !== null && 'error' in probe && <Callout tone="attention" icon="triangle-alert" title="Relay could not check this machine" description={probe.error} actions={<Button size="sm" onClick={() => recheck()}>Check again</Button>} />}
-      {signIn.error !== null && <Callout tone="attention" icon="triangle-alert" title="Could not start sign-in" description={signIn.error} />}
       {capabilities !== null && (
         <>
-          <AiCliSection capabilities={capabilities} found={foundClis} signIn={signIn} onResult={(next) => setProbe({ capabilities: next })} />
+          <WizardAiClis capabilities={capabilities} recheck={recheck} onResult={(next) => setProbe({ capabilities: next })} />
           {GROUPS.map((group) => (
             <Column key={group.title} gap={2}>
               <Text variant="overline">{group.title}</Text>
@@ -271,101 +202,11 @@ function MachineStep({ onNext }: { readonly onNext: () => void }) {
           ))}
         </>
       )}
-      {signIn.target !== undefined && <SubscriptionAuthSheet key={signIn.target.id} subscription={signIn.target} onClose={signIn.close} />}
       <Footer>
         <span className="flex-1" />
         <Button variant="primary" iconRight="arrow-right" onClick={onNext}>Continue</Button>
       </Footer>
     </Column>
-  );
-}
-
-interface CliInstallerProps {
-  readonly capabilities: Capabilities;
-  readonly foundCount: number;
-  readonly onResult: (capabilities: Capabilities) => void;
-}
-
-/** Multi-select installer for the AI CLIs Relay can fetch itself: open when none was found, behind a toggle otherwise. */
-function CliInstaller({ capabilities, foundCount, onResult }: CliInstallerProps) {
-  const socket = useTransport();
-  const [open, setOpen] = useState(false);
-  const [chosen, setChosen] = useState<readonly AiCliKey[]>([]);
-  const [installing, setInstalling] = useState(false);
-  const [errors, setErrors] = useState<readonly string[]>([]);
-  const missing = INSTALLABLE.filter((cli) => capabilities[cli.key]?.installed !== true);
-  if (missing.length === 0) return null;
-  const install = () => {
-    const clis = missing.filter((cli) => chosen.includes(cli.key)).map((cli) => cli.key);
-    if (clis.length === 0) return;
-    setInstalling(true);
-    setErrors([]);
-    socket.call('global.host.environment', { op: 'installCli', clis }).then(
-      (environment) => {
-        setInstalling(false);
-        setChosen([]);
-        setErrors((environment.installResults ?? []).filter((result) => !result.ok).map((result) => `${INSTALLABLE.find((cli) => cli.key === result.cli)?.label ?? result.cli}: ${result.error ?? 'install failed'}`));
-        onResult(environment.capabilities);
-      },
-      (error: unknown) => {
-        setInstalling(false);
-        setErrors([messageOf(error)]);
-      },
-    );
-  };
-  const panel = (
-    <Column gap={2} className="rounded-md border border-border p-3">
-      <Text variant="label">Install an AI CLI</Text>
-      <Text variant="small" muted>Relay installs these into its own tools folder.</Text>
-      {missing.map((cli) => (
-        <Checkbox key={cli.key} checked={chosen.includes(cli.key)} disabled={installing} onCheckedChange={(on) => setChosen((now) => (on ? [...now, cli.key] : now.filter((key) => key !== cli.key)))}>
-          {cli.label}
-        </Checkbox>
-      ))}
-      <Text variant="small" muted>Antigravity is installed from its own site, then Check again.</Text>
-      {errors.map((error) => <Text key={error} variant="small" className="text-destructive">{error}</Text>)}
-      <Row gap={2}>
-        <Button variant="primary" size="sm" icon="plus" loading={installing} disabled={chosen.length === 0} onClick={install}>{installing ? 'Installing…' : 'Install selected'}</Button>
-      </Row>
-    </Column>
-  );
-  // One tree for both layouts, so the install outcome survives the list gaining its first AI CLI.
-  return (
-    <Column gap={2}>
-      {foundCount > 0 && (
-        <Row>
-          <Button size="sm" variant="ghost" icon={open ? 'chevron-up' : 'plus'} aria-expanded={open} onClick={() => setOpen((now) => !now)}>Install another AI CLI</Button>
-        </Row>
-      )}
-      {(foundCount === 0 || open || errors.length > 0) && panel}
-    </Column>
-  );
-}
-
-interface ToolRowProps {
-  readonly label: string;
-  readonly optional: boolean;
-  readonly hint: string;
-  readonly tool: Tool;
-  readonly onSignIn?: () => void;
-  readonly signInBusy?: boolean;
-}
-
-function ToolRow({ label, optional, hint, tool, onSignIn, signInBusy }: ToolRowProps) {
-  const { tone, word } = TONE[tool.state];
-  const added = tool.autoAdded === true;
-  return (
-    <div className="flex items-start gap-3 px-3 py-2.5">
-      <Column gap={0} className="min-w-0 flex-1">
-        <Row gap={2}>
-          <Text variant="label">{label}</Text>
-          {optional && <Badge variant="outline">Optional</Badge>}
-        </Row>
-        <Text variant="small" muted>{tool.state === 'ready' ? (added ? 'Added as a subscription automatically' : (tool.version ?? tool.detail ?? 'Ready')) : (tool.detail ?? hint)}</Text>
-      </Column>
-      {tool.state === 'needs_auth' && onSignIn !== undefined && <Button size="sm" loading={signInBusy === true} onClick={onSignIn}>Sign in</Button>}
-      <StatusBadge tone={tone}>{added ? 'Connected · auto-added' : word}</StatusBadge>
-    </div>
   );
 }
 
