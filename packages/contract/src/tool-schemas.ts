@@ -12,6 +12,7 @@ import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
+import { TOOL_BRIDGES } from './subscriptions';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
 
@@ -489,13 +490,15 @@ const ACTION_SETS = {
   subscription: {
     fields: {
       subscriptionId: text('The subscription; none for every one, where that is allowed.'), label: str('Its display name.'),
-      providerKey: str('The runner it is a subscription of.'), launch, force: bool('Even when the last reading or probe is fresh.'),
+      providerKey: str('The runner it is a subscription of.'), launch,
+      toolBridge: choice(TOOL_BRIDGES, 'How its agents reach Relay\'s tools: "mcp" (default) or "cli" (a relay-tool command on PATH).'),
+      force: bool('Even when the last reading or probe is fresh.'),
       targetVersion: str('The version to update to; none takes the latest.'), methodId: str('The sign-in method.'),
       envKey: text('The stored credential env variable name to clear ("clear_secret"), e.g. CLAUDE_CODE_OAUTH_TOKEN.'),
     },
     actions: {
-      add: { does: 'Add a subscription.', needs: ['label', 'providerKey'], takes: ['subscriptionId', 'launch'] },
-      edit: { does: 'Change a subscription.', needs: ['subscriptionId'], takes: ['label', 'providerKey', 'launch'] },
+      add: { does: 'Add a subscription.', needs: ['label', 'providerKey'], takes: ['subscriptionId', 'launch', 'toolBridge'] },
+      edit: { does: 'Change a subscription.', needs: ['subscriptionId'], takes: ['label', 'providerKey', 'launch', 'toolBridge'] },
       remove: { does: 'Remove a subscription.', needs: ['subscriptionId'] },
       refresh_usage: { does: 'Refresh its usage.', takes: ['subscriptionId', 'force'] },
       check_updates: { does: 'Check its tool for updates.', takes: ['subscriptionId'] },

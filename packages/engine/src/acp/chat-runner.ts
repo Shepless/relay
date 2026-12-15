@@ -415,7 +415,7 @@ export class ChatRunner {
       await this.retireLive(sessionId);
       const { conn, blobs, spawn, cwd, tools } = this.options;
       const acp = await AcpSession.start({
-        conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, deferThreadSave, env: runner.launch.env, externalMcp: external.servers,
+        conn, blobs, spawn, cwd, tools, route, toolBridge: runner.toolBridge, now: this.now, resume: chat.thread, deferThreadSave, env: runner.launch.env, externalMcp: external.servers,
         dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
         caller: { role, sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
@@ -446,13 +446,13 @@ export class ChatRunner {
   }
 }
 
-/** What a chat's live runner is keyed on: its route, launch and plaintext env, with its secrets and external MCP servers by fingerprint, so a change to any restarts it. */
-function routeKey(route: StepSlotConfig, { launch, providerKey }: RunnerLaunch, secretEnv: Readonly<Record<string, string>> | undefined, externalFingerprint: string): string {
+/** What a chat's live runner is keyed on: its route, launch and plaintext env, with its secrets and external MCP servers by fingerprint, so a change to any restarts it (including how it reaches Relay's tools). */
+function routeKey(route: StepSlotConfig, { launch, providerKey, toolBridge }: RunnerLaunch, secretEnv: Readonly<Record<string, string>> | undefined, externalFingerprint: string): string {
   // Omit secret keys from the plaintext env portion of the route key; secret rotation is detected via SHA-256 fingerprint.
   const baseEnv = Object.entries(launch.env)
     .filter(([envKey]) => !(secretEnv && Object.hasOwn(secretEnv, envKey)))
     .sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), externalFingerprint]);
+  return JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, toolBridge, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), externalFingerprint]);
 }
 
 /** SHA-256 fingerprint of a runner's secret env, so route keys detect secret rotation without holding plaintext. */

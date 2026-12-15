@@ -485,7 +485,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   const sessionId = randomUUID();
   const external = await externalFor(deps.externalMcp, 'delivery');
   const acp = await AcpSession.start({
-    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env, externalMcp: external.servers,
+    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: launch.launch.env, externalMcp: external.servers,
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
@@ -859,7 +859,7 @@ async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { 
   try {
     return await withLease(deps.leases, 'agent', context.releaseId, async ({ budget }) => {
       const acp = await AcpSession.start({
-        conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: deps.worktrees.project.repoDir, env: launch.launch.env,
+        conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: deps.worktrees.project.repoDir, env: launch.launch.env,
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId: context.dispatchId as DispatchId }, ...(budget ? { budget } : {}),
         ...sessionHooks(deps),

@@ -3,7 +3,7 @@
 // else fetched with `npx -y`). Always a program and its arguments, never through a shell, in the chat's folder with
 // stdout and stdin piped to the session and stderr left on the engine's own; and the relay-mcp bridge every runner
 // is given, the program built beside the engine's own.
-import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription } from '@relay-v3/contract';
+import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -21,6 +21,8 @@ const BUILT_IN_LAUNCHES: Readonly<Partial<Record<RunnerKind, { readonly installe
 export interface RunnerLaunch {
   readonly launch: LaunchConfig;
   readonly providerKey: RunnerKind;
+  /** How its sessions reach Relay's tools (`AcpSession`); `mcp` for a tool whose subscription the host has not sent. */
+  readonly toolBridge: ToolBridge;
 }
 
 /** Whether `file` is an executable regular file. */
@@ -55,6 +57,10 @@ export function secretEnvFor(
   return secrets && Object.hasOwn(secrets, runner) ? secrets[runner] : undefined;
 }
 
+/** The provider and tool bridge of `runner`'s subscription; before the host has sent one, the runner's own provider and `mcp`. */
+const providerAndBridge = (runner: RunnerKind, subscription: Subscription | undefined): Pick<RunnerLaunch, 'providerKey' | 'toolBridge'> =>
+  ({ providerKey: subscription?.providerKey ?? runner, toolBridge: subscription?.toolBridge ?? 'mcp' });
+
 /**
  * How `runner` is started: its subscription's launch and provider when the host has sent its subscriptions, else its
  * built-in default, with any decrypted `secretEnv` merged over `launch.env` and checked through `launchConfigProblems`.
@@ -73,7 +79,7 @@ export function runnerLaunch(
   const launch = secretEnv && Object.keys(secretEnv).length > 0 ? { ...base, env: { ...base.env, ...secretEnv } } : base;
   const problems = launchConfigProblems(launch);
   if (problems.length > 0) return `The AI tool "${runner}" cannot be started safely: ${problems.join('; ')}`;
-  return { launch, providerKey: subscription?.providerKey ?? runner };
+  return { launch, ...providerAndBridge(runner, subscription) };
 }
 
 /** How long a runner process group gets after SIGTERM before SIGKILL escalation. */

@@ -445,7 +445,7 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'subscription',
     calls: () => [
-      { action: 'add', subscriptionId: 'work', label: 'Work', providerKey: 'claude' }, { action: 'edit', subscriptionId: 'work', label: 'Job', providerKey: 'claude' },
+      { action: 'add', subscriptionId: 'work', label: 'Work', providerKey: 'claude', toolBridge: 'cli' }, { action: 'edit', subscriptionId: 'work', label: 'Job', providerKey: 'claude', toolBridge: 'mcp' },
       { action: 'refresh_usage', subscriptionId: 'work', force: true }, { action: 'check_updates', subscriptionId: 'work' },
       { action: 'update', subscriptionId: 'work', targetVersion: '2.0.0' }, { action: 'carry_on', subscriptionId: 'work' }, { action: 'remove', subscriptionId: 'work' },
       { action: 'sign_in', subscriptionId: 'claude', methodId: 'oauth' }, { action: 'cancel_sign_in', subscriptionId: 'claude' },

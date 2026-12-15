@@ -9,6 +9,10 @@ type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
 export const SUBSCRIPTION_AUTH_PHASES = ['starting', 'waiting', 'verifying', 'succeeded', 'failed', 'cancelled'] as const;
 export type SubscriptionAuthPhase = (typeof SUBSCRIPTION_AUTH_PHASES)[number];
 
+/** How a subscription's agents reach Relay's tools: `mcp` registers relay-mcp with the runner, `cli` gives it a `relay-tool` command instead. */
+export const TOOL_BRIDGES = ['mcp', 'cli'] as const;
+export type ToolBridge = (typeof TOOL_BRIDGES)[number];
+
 /** The ACP config option categories Relay understands; any other category the runner reports is `other`. */
 export const ACP_OPTION_CATEGORIES = ['model', 'thought_level', 'mode', 'other'] as const;
 type AcpOptionCategory = (typeof ACP_OPTION_CATEGORIES)[number];
@@ -188,6 +192,8 @@ export interface Subscription {
   readonly models: readonly AcpOptionValue[];
   readonly version: SubscriptionVersion;
   readonly quotaWindows: readonly QuotaWindow[];
+  /** How its agents reach Relay's tools; left out (as from an older host) it is `mcp`. */
+  readonly toolBridge?: ToolBridge;
 }
 
 /** A built-in way to add a tool, with whether its program is installed on this host. */

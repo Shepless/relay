@@ -1,6 +1,6 @@
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Schema } from '../schema';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
-import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
+import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
 
 export const USAGE_ROLES = ['lead', 'delivery', 'playbook', 'other'] as const;
 const INSTALLABLE_AI_CLIS = ['claude', 'codex', 'copilot'] as const;
@@ -301,8 +301,8 @@ export const GLOBAL_PROCEDURES = {
   'global.subscriptions.change': procedure(
     discriminated(
       'op',
-      object({ op: literal('add'), id: optional(runner), label: name, providerKey: runner, launch: optional(launchConfigSchema) }),
-      object({ op: literal('edit'), id: name, label: optional(name), providerKey: optional(runner), launch: optional(launchConfigSchema) }),
+      object({ op: literal('add'), id: optional(runner), label: name, providerKey: runner, launch: optional(launchConfigSchema), toolBridge: optional(toolBridgeSchema) }),
+      object({ op: literal('edit'), id: name, label: optional(name), providerKey: optional(runner), launch: optional(launchConfigSchema), toolBridge: optional(toolBridgeSchema) }),
       object({ op: literal('remove'), id: name }),
       object({ op: literal('refreshUsage'), id: optional(name), force: optional(boolean()) }),
       object({ op: literal('checkUpdates'), id: optional(name) }),

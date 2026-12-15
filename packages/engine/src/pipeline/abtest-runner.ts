@@ -558,7 +558,7 @@ export class AbTestRunner {
     const agent = stepIdentity(step);
     const sessionId = randomUUID();
     const acp = await AcpSession.start({
-      conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env,
+      conn, blobs, spawn: this.options.spawn, tools: this.options.tools, toolBridge: launch.toolBridge, route, now: this.now, cwd, env: launch.launch.env,
       dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
       caller: { role: 'worker', sessionId, dispatchId }, ...(budget ? { budget } : {}),
       ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),

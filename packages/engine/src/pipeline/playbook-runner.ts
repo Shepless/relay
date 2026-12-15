@@ -627,7 +627,7 @@ export class PlaybookRunner {
     try {
       const external = await externalFor(this.options.externalMcp, 'playbook');
       const acp = await AcpSession.start({
-        conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env, externalMcp: external.servers,
+        conn, blobs, spawn: this.options.spawn, tools: this.options.tools, toolBridge: launch.toolBridge, route, now: this.now, cwd, env: launch.launch.env, externalMcp: external.servers,
         dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
         caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),

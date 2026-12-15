@@ -44,6 +44,9 @@ test('a Subscription and its child QuotaWindows pass the schema only with every 
   expect(missing.map((key) => list.safeParse({ subscriptions: [without(subscription, key)] }).ok)).toEqual(missing.map(() => false));
   expect(list.safeParse({ subscriptions: [{ ...subscription, quotaWindows: [without(window('w', 1, null), 'polledAt')] }] }).ok).toBe(false);
   expect(list.safeParse({ subscriptions: [{ ...subscription, status: 'stuck' }] }).ok).toBe(false);
+  // the tool bridge is optional (an older host sends none), and only mcp or cli
+  expect(list.safeParse({ subscriptions: [{ ...subscription, toolBridge: 'cli' }] }).ok).toBe(true);
+  expect(list.safeParse({ subscriptions: [{ ...subscription, toolBridge: 'http' }] }).ok).toBe(false);
 
   expect(launchConfigProblems(subscription.launch)).toEqual([]);
   const launch = { command: 'opencode', args: [], env: {} };

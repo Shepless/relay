@@ -6,6 +6,7 @@ import {
   type QuotaWindow,
   type Subscription,
   type SubscriptionSecretHint,
+  type ToolBridge,
 } from '@relay-v3/contract';
 import { groupBy } from '../group-by';
 import type { SqlConnection } from '../migrations/runner';
@@ -13,7 +14,7 @@ import { flag, writeOne } from './write';
 
 const TABLE = 'subscriptions';
 
-/** What adding or editing a subscription sets; a sign-in command or version detail left out keeps what is stored. */
+/** What adding or editing a subscription sets; a sign-in command, version detail or tool bridge left out keeps what is stored (`mcp` for a new one). */
 export interface SubscriptionInput {
   readonly id: string;
   readonly label: string;
@@ -21,6 +22,7 @@ export interface SubscriptionInput {
   readonly launch: LaunchConfig;
   readonly signInCommand?: string;
   readonly version?: Pick<Subscription['version'], 'packageName' | 'updateKind'>;
+  readonly toolBridge?: ToolBridge;
 }
 
 /** What one probe of a subscription's tool found out. */
@@ -107,6 +109,7 @@ interface SubscriptionRow {
   updateKind: Subscription['version']['updateKind'];
   trying: string | null;
   noteJson: string | null;
+  toolBridge: ToolBridge;
 }
 
 interface WindowRow extends Omit<Required<QuotaWindow>, 'unlimited'> {
@@ -123,7 +126,7 @@ const SELECT = `SELECT id, label, provider_key AS providerKey, launch_command AS
   account_json AS accountJson, sign_in_command AS signInCommand, auth_methods_json AS authMethodsJson,
   capabilities_json AS capabilitiesJson, options_json AS optionsJson, version_current AS versionCurrent,
   version_available AS versionAvailable, version_package_name AS packageName, version_update_kind AS updateKind,
-  version_trying AS trying, version_note_json AS noteJson FROM subscriptions`;
+  version_trying AS trying, version_note_json AS noteJson, tool_bridge AS toolBridge FROM subscriptions`;
 
 const SELECT_WINDOWS = `SELECT subscription_id AS subscriptionId, window_key AS id, label, scope, used_percent AS usedPercent,
   resets_at AS resetsAt, status, polled_at AS polledAt, used_value AS usedValue, limit_value AS limitValue, unit,
@@ -196,6 +199,7 @@ function subscriptionOf(row: SubscriptionRow, windows: readonly WindowRow[], sec
       note: row.noteJson === null ? null : parse(row.noteJson),
     },
     quotaWindows: quotaWindowsFor(row.providerKey, windows).map(windowOf),
+    toolBridge: row.toolBridge,
   };
 }
 
@@ -242,11 +246,11 @@ export class SubscriptionsStore {
     const { id, label, providerKey, launch } = input;
     this.conn.transaction(() => {
       this.conn.prepare(`INSERT INTO subscriptions (id, label, provider_key, launch_command, launch_args_json, launch_env_json, sign_in_command,
-        version_package_name, version_update_kind, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9, 'own'), ?10, ?10)
+        version_package_name, version_update_kind, tool_bridge, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9, 'own'), COALESCE(?12, 'mcp'), ?10, ?10)
       ON CONFLICT (id) DO UPDATE SET label = ?2, provider_key = ?3, launch_command = ?4, launch_args_json = ?5,
         launch_env_json = ?6, sign_in_command = COALESCE(?7, sign_in_command),
         version_package_name = CASE WHEN ?11 = 1 THEN ?8 ELSE version_package_name END,
-        version_update_kind = COALESCE(?9, version_update_kind), updated_at = ?10`).run(
+        version_update_kind = COALESCE(?9, version_update_kind), tool_bridge = COALESCE(?12, tool_bridge), updated_at = ?10`).run(
         id,
         label,
         providerKey,
@@ -258,6 +262,7 @@ export class SubscriptionsStore {
         input.version?.updateKind ?? null,
         this.now(),
         flag(input.version !== undefined),
+        input.toolBridge ?? null,
       );
       this.dropUncounted(id, providerKey);
       this.conn.changed(TABLE, id);

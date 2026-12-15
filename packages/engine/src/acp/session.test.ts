@@ -243,16 +243,18 @@ test('a runner starts on its subscription launch, or before the host sends any, 
   const bin = mkdtempSync(join(tmpdir(), 'bin-'));
   writeFileSync(join(bin, 'claude-agent-acp'), '');
   chmodSync(join(bin, 'claude-agent-acp'), 0o755);
-  expect(runnerLaunch('claude', null, undefined, bin)).toEqual({ launch: { command: 'claude-agent-acp', args: [], env: {} }, providerKey: 'claude' });
+  expect(runnerLaunch('claude', null, undefined, bin)).toEqual({ launch: { command: 'claude-agent-acp', args: [], env: {} }, providerKey: 'claude', toolBridge: 'mcp' });
   expect(runnerLaunch('codex', null, undefined, bin)).toMatchObject({ launch: { command: 'npx', args: ['-y', '@zed-industries/codex-acp'] } });
   expect(runnerLaunch('opencode', null, undefined, bin)).toMatch(/not set up/);
 
   const launch = { command: 'opencode', args: ['acp'], env: { OPENCODE_PROFILE: 'work', KEEP: '1' } };
   const subscriptions = [subscription('opencode', 'acp', launch), subscription('evil', 'acp', { ...launch, env: { LD_PRELOAD: '/x.so' } })];
-  expect(runnerLaunch('opencode', subscriptions)).toEqual({ launch, providerKey: 'acp' });
+  expect(runnerLaunch('opencode', subscriptions)).toEqual({ launch, providerKey: 'acp', toolBridge: 'mcp' });
+  expect(runnerLaunch('opencode', [{ ...subscriptions[0]!, toolBridge: 'cli' }])).toMatchObject({ toolBridge: 'cli' });
   expect(runnerLaunch('opencode', subscriptions, { OPENCODE_PROFILE: 'secret', API_KEY: 'sk-live' })).toEqual({
     launch: { ...launch, env: { OPENCODE_PROFILE: 'secret', KEEP: '1', API_KEY: 'sk-live' } },
     providerKey: 'acp',
+    toolBridge: 'mcp',
   });
   expect(runnerLaunch('opencode', subscriptions, { LD_PRELOAD: '/evil.so' })).toMatch(/cannot be started safely: environment variable LD_PRELOAD/);
   expect(runnerLaunch('opencode', subscriptions, { NODE_OPTIONS: '--require /evil.js' })).toMatch(/cannot be started safely: environment variable NODE_OPTIONS/);
@@ -582,6 +584,74 @@ test('a Copilot session starts from an owner-only MCP config file, sends session
     await expect(start(() => { throw new Error('no such program'); })).rejects.toThrow('no such program');
     expect(readdirSync(tmp)).toEqual([]);
     expect(revoke).toHaveBeenCalledTimes(2);
+    expect(revoke).toHaveBeenLastCalledWith(grant.mock.results[1]!.value);
+  } finally {
+    if (previousTmp === undefined) delete process.env['TMPDIR'];
+    else process.env['TMPDIR'] = previousTmp;
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('a cli tool bridge registers no relay-mcp, puts a relay-tool shim on the runner\'s PATH with an owner-only session file (never the token in env or argv), guides the first prompt only, and cleans up on exit or a failed start', async () => {
+  const conn = dispatchProject();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-cli-'));
+  const tmp = mkdtempSync(join(tmpdir(), 'relay-cli-tmp-'));
+  const previousTmp = process.env['TMPDIR'];
+  process.env['TMPDIR'] = tmp;
+  const server = new ToolServer({ ai_tools: () => ({}) });
+  const grant = vi.spyOn(server, 'grant');
+  const revoke = vi.spyOn(server, 'revoke');
+  const seen: { args: readonly string[]; env: Readonly<Record<string, string>>; mcpServers: unknown; prompts: string[] } = { args: [], env: {}, mcpServers: null, prompts: [] };
+  const files: { dirMode: number; sessionMode: number; shimMode: number; session: unknown; shim: string } = { dirMode: 0, sessionMode: 0, shimMode: 0, session: null, shim: '' };
+  const start = (spawn: AcpSessionOptions['spawn']): Promise<AcpSession> => AcpSession.start({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('copilot'), route: { runner: 'copilot', model: 'gpt' }, agentName: 'lead', cwd: dir,
+    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 's-cli', dispatchId: null }, toolBridge: 'cli', env: { KEEP: '1', PATH: '/usr/bin' },
+    tools: { server, url: 'http://127.0.0.1:7', mcpCommand: ['/node', '/it\'s/relay-mcp.mjs'] }, spawn,
+  });
+  try {
+    const session = await start((_command, args, _cwd, env = {}) => {
+      seen.args = args;
+      seen.env = env;
+      const path = env['RELAY_TOOL_SESSION']!;
+      files.dirMode = statSync(dirname(path)).mode & 0o777;
+      files.sessionMode = statSync(path).mode & 0o777;
+      files.shimMode = statSync(join(dirname(path), 'relay-tool')).mode & 0o777;
+      files.session = JSON.parse(readFileSync(path, 'utf8'));
+      files.shim = readFileSync(join(dirname(path), 'relay-tool'), 'utf8');
+      return mockRunner(13, {
+        notification: () => undefined,
+        request: (method, params) => {
+          if (method === 'session/new') seen.mcpServers = (params as { mcpServers: unknown }).mcpServers;
+          if (method === 'session/prompt') seen.prompts.push((params as { prompt: { text: string }[] }).prompt[0]!.text);
+          return Promise.resolve(method === 'session/new' ? { sessionId: 'thread', configOptions: [{ id: 'model', category: 'model' }] } : {});
+        },
+      }).child;
+    });
+    const token = (files.session as { token: string }).token;
+    expect(files.session).toEqual({ url: 'http://127.0.0.1:7', token });
+    expect([files.dirMode, files.sessionMode, files.shimMode]).toEqual([0o700, 0o600, 0o700]);
+    expect(files.shim).toBe('#!/bin/sh\nexec \'/node\' \'/it\'\\\'\'s/relay-mcp.mjs\' "$@"\n');
+    expect(seen.env['PATH']).toBe(`${dirname(seen.env['RELAY_TOOL_SESSION']!)}:/usr/bin`);
+    expect(seen.env['KEEP']).toBe('1');
+    expect(JSON.stringify([seen.args, seen.env])).not.toContain(token);
+    expect(seen.args).toEqual(['--acp']); // no --additional-mcp-config: nothing but relay-mcp would have been in it
+    expect(seen.mcpServers).toEqual([]);
+    expect(readdirSync(tmp)).toHaveLength(1);
+
+    await session.prompt('Build it', 'step');
+    await session.prompt('Again', 'step');
+    expect(seen.prompts[0]).toMatch(/^# Relay tools \(command line\)[\s\S]*never through MCP[\s\S]*relay-tool call[\s\S]*- ai_tools: [\s\S]*\n\nBuild it$/);
+    expect(seen.prompts[1]).toBe('Again');
+
+    session.kill();
+    await session.exited;
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(revoke).toHaveBeenCalledWith(token);
+
+    await expect(start(() => { throw new Error('no such program'); })).rejects.toThrow('no such program');
+    expect(readdirSync(tmp)).toEqual([]);
     expect(revoke).toHaveBeenLastCalledWith(grant.mock.results[1]!.value);
   } finally {
     if (previousTmp === undefined) delete process.env['TMPDIR'];

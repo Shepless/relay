@@ -430,12 +430,19 @@ test('a chat on any configured ACP tool starts it with its subscription\'s launc
   expect(live.calls[1]).toEqual(['initialize', 'session/load', 'session/set_config_option', 'session/prompt']);
   expect(live.ended).toEqual(new Set([1]));
 
+  // the host moves the tool to the CLI tool bridge: its sessions were started with relay-mcp, so the runner is ended and started anew
+  await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [{ ...opencode, launch: relaunched, toolBridge: 'cli' }] } });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Bridged' });
+  await engine.runner.sent(lead);
+  expect(live.ended).toEqual(new Set([1, 2]));
+  expect(live.launched).toHaveLength(3);
+
   // the host no longer lists the tool: its live runner is ended and the chat says why
   await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [] } });
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Once more' });
   await engine.runner.sent(lead);
-  expect(live.ended).toEqual(new Set([1, 2]));
-  expect(live.launched).toHaveLength(2);
+  expect(live.ended).toEqual(new Set([1, 2, 3]));
+  expect(live.launched).toHaveLength(3);
   expect(engine.conn.prepare("SELECT payload_json AS payload FROM items WHERE session_id = ? AND kind = 'notice'").all(lead))
     .toEqual([{ payload: expect.stringContaining('The AI tool \\"opencode\\" is not set up') }]);
 });

@@ -80,7 +80,8 @@ test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool,
   const { store, engines, rpc } = plane(['p-a'], tools);
 
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'agy', label: 'Antigravity' });
-  await rpc['global.subscriptions.change']({ op: 'add', id: 'open-code', providerKey: 'acp', label: 'OpenCode', launch: customTool });
+  await rpc['global.subscriptions.change']({ op: 'add', id: 'open-code', providerKey: 'acp', label: 'OpenCode', launch: customTool, toolBridge: 'cli' });
+  expect(store.subscriptions.list().map((s) => [s.id, s.toolBridge])).toEqual([['agy', 'mcp'], ['open-code', 'cli']]);
   await expect(rpc['global.subscriptions.change']({ op: 'add', providerKey: 'acp', label: 'Bad', launch: { ...customTool, env: { NODE_OPTIONS: '-r x' } } })).rejects.toThrow('NODE_OPTIONS');
   await expect(rpc['global.subscriptions.change']({ op: 'add', id: 'open-code', providerKey: 'acp', label: 'Again', launch: customTool })).rejects.toThrow('already exists');
   await expect(rpc['global.subscriptions.change']({ op: 'add', providerKey: 'acp', label: 'No launch' })).rejects.toThrow('needs a launch command');
@@ -95,7 +96,9 @@ test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool,
   // a new launch is a new tool: what the old one offered is not served as fresh, and it is asked again at once
   tools.probe.mockResolvedValueOnce(probeAnswer(['big-pickle']));
   await rpc['global.subscriptions.change']({ op: 'edit', id: 'open-code', label: 'Open Code', launch: { command: 'npx', args: ['-y', 'opencode-ai@1.0.0', 'acp'], env: {} } });
-  expect(store.subscriptions.get('open-code')).toMatchObject({ label: 'Open Code', version: { packageName: 'opencode-ai', updateKind: 'npm' } });
+  expect(store.subscriptions.get('open-code')).toMatchObject({ label: 'Open Code', toolBridge: 'cli', version: { packageName: 'opencode-ai', updateKind: 'npm' } });
+  await rpc['global.subscriptions.change']({ op: 'edit', id: 'open-code', toolBridge: 'mcp' });
+  expect(store.subscriptions.get('open-code')?.toolBridge).toBe('mcp');
   expect((await rpc['global.subscriptions.probe']({ id: 'open-code' })).models).toEqual(['big-pickle']);
   expect(tools.probe.mock.lastCall?.[0]).toEqual({ command: 'npx', args: ['-y', 'opencode-ai@1.0.0', 'acp'], env: {} });
   engines.sent.length = 0;

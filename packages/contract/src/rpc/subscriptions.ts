@@ -5,6 +5,7 @@ import {
   QUOTA_UNITS,
   SUBSCRIPTION_AUTH_PHASES,
   SUBSCRIPTION_STATUSES,
+  TOOL_BRIDGES,
   UPDATE_KINDS,
   type LaunchConfig,
   type RegistryAgent,
@@ -22,6 +23,7 @@ export const launchConfigSchema: Schema<LaunchConfig> = object({ command: name, 
 
 const optionValue = object({ id: name, label: string() });
 const updateKind = oneOf(UPDATE_KINDS);
+export const toolBridgeSchema = oneOf(TOOL_BRIDGES);
 
 const quotaWindow = object({
   id: name,
@@ -96,6 +98,7 @@ export const subscriptionSchema: Schema<Subscription> = object({
     note: nullable(object({ text: string(), bad: boolean(), undo: text })),
   }),
   quotaWindows: array(quotaWindow),
+  toolBridge: optional(toolBridgeSchema),
 });
 
 export const subscriptionPresetSchema: Schema<SubscriptionPreset> = object({

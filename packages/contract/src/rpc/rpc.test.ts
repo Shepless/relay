@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -813,6 +813,16 @@ test('global.host.environment takes a probe or the wizard dismissal and answers 
   expect(output.safeParse(answer)).toMatchObject({ ok: true });
   expect(output.safeParse({ ...answer, installMode: 'snap' })).toMatchObject({ ok: false });
   expect(output.safeParse({ ...answer, installResults: [{ cli: 'codex', ok: false, error: 'EACCES' }] })).toMatchObject({ ok: true });
+});
+
+test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit', () => {
+  const { input } = RPC_CATALOG['global.subscriptions.change'];
+  for (const toolBridge of TOOL_BRIDGES) {
+    expect(input.parse({ op: 'add', label: 'Claude', providerKey: 'claude', toolBridge })).toMatchObject({ toolBridge });
+    expect(input.parse({ op: 'edit', id: 'claude', toolBridge })).toMatchObject({ toolBridge });
+  }
+  expect(input.parse({ op: 'add', label: 'Claude', providerKey: 'claude' })).not.toHaveProperty('toolBridge');
+  expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
 test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 97, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {

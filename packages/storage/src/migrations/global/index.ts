@@ -27,6 +27,7 @@ import themeTintsAndAccent from './025_theme_tints_and_accent';
 import hostAccessAndOnboarding from './026_host_access_and_onboarding';
 import tokenUsageLedger from './027_token_usage_ledger';
 import quotaWindowUnits from './028_quota_window_units';
+import subscriptionToolBridge from './029_subscription_tool_bridge';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -58,4 +59,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 26, name: 'host_access_and_onboarding', sql: hostAccessAndOnboarding },
   { version: 27, name: 'token_usage_ledger', sql: tokenUsageLedger },
   { version: 28, name: 'quota_window_units', sql: quotaWindowUnits },
+  { version: 29, name: 'subscription_tool_bridge', sql: subscriptionToolBridge },
 ];

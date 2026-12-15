@@ -379,8 +379,8 @@ function subscriptionActions(bridge: HostBridge): Record<string, ToolHandler> {
   const id = (args: Args): string | undefined => args.subscriptionId as string | undefined;
   const named = (args: Args): string => text(args, 'subscriptionId');
   return {
-    add: (args) => change({ op: 'add', id: id(args), label: text(args, 'label'), providerKey: text(args, 'providerKey'), launch: launchOf(args) }),
-    edit: (args) => change({ op: 'edit', id: named(args), label: args.label, providerKey: args.providerKey, launch: launchOf(args) }),
+    add: (args) => change({ op: 'add', id: id(args), label: text(args, 'label'), providerKey: text(args, 'providerKey'), launch: launchOf(args), toolBridge: args.toolBridge }),
+    edit: (args) => change({ op: 'edit', id: named(args), label: args.label, providerKey: args.providerKey, launch: launchOf(args), toolBridge: args.toolBridge }),
     remove: (args) => change({ op: 'remove', id: named(args) }),
     refresh_usage: (args) => change({ op: 'refreshUsage', id: id(args), force: args.force }),
     check_updates: (args) => change({ op: 'checkUpdates', id: id(args) }),

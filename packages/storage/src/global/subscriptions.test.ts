@@ -185,3 +185,18 @@ test('a metered, uncapped quota window keeps its raw figures and unit while a pe
   ]);
   expect(store.subscriptions.builtIn('copilot')).toMatchObject({ label: 'GitHub Copilot', launch: { command: 'npx', args: ['-y', '@github/copilot', '--acp'] } });
 });
+
+test('a subscription\'s tool bridge defaults to mcp, is set on add or edit, and an edit that leaves it out keeps it', () => {
+  const store = storeAt(migratedGlobalDb(), { now: 1_000 });
+  store.subscriptions.save({ id: 'claude', label: 'Claude', providerKey: 'claude', launch: launch('claude') });
+  expect(store.subscriptions.get('claude')?.toolBridge).toBe('mcp');
+
+  store.subscriptions.save({ id: 'claude', label: 'Claude', providerKey: 'claude', launch: launch('claude'), toolBridge: 'cli' });
+  store.subscriptions.save({ id: 'claude', label: 'Claude 2', providerKey: 'claude', launch: launch('claude') });
+  expect(store.subscriptions.get('claude')).toMatchObject({ label: 'Claude 2', toolBridge: 'cli' });
+
+  store.subscriptions.save({ id: 'codex', label: 'Codex', providerKey: 'codex', launch: launch('codex'), toolBridge: 'cli' });
+  expect(store.subscriptions.list().map(({ id, toolBridge }) => [id, toolBridge])).toEqual([['claude', 'cli'], ['codex', 'cli']]);
+  store.subscriptions.save({ id: 'claude', label: 'Claude 2', providerKey: 'claude', launch: launch('claude'), toolBridge: 'mcp' });
+  expect(store.subscriptions.get('claude')?.toolBridge).toBe('mcp');
+});

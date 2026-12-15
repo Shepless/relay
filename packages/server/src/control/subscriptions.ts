@@ -1,7 +1,7 @@
 // The host's one subscription service: it serves every `global.subscriptions.*` procedure, probes tools and reads their
 // usage (one run per subscription at a time, at most 4 tool processes at once), updates connectors safely, and pushes
 // what changed to the engines that are running. `global.db` holds every fact, so a restart loses nothing.
-import { quotaWindowsFor, subscriptionSecretKeyProblems, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+import { quotaWindowsFor, subscriptionSecretKeyProblems, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from '../providers/json';
 import { validateLaunch, withSecretEnv } from '../providers/launch';
@@ -52,6 +52,9 @@ function limitTools(tools: ProviderTools, max: number): ProviderTools {
     run: (...args) => gated(() => tools.run(...args)),
   };
 }
+
+/** `change`'s tool bridge when it sets one: left out, a new subscription is `mcp` and an edited one keeps its own. */
+const bridgeOf = ({ toolBridge }: Change<'add'> | Change<'edit'>): { toolBridge?: ToolBridge } => (toolBridge === undefined ? {} : { toolBridge });
 
 /** The version facts a launch implies: its package's, else the built-in's when it runs the built-in's program, else the owner's. */
 function versionFor(launch: LaunchConfig, builtIn: BuiltIn): { packageName: string | null; updateKind: Subscription['version']['updateKind'] } {
@@ -158,7 +161,7 @@ export class SubscriptionService {
     if (input.id !== undefined && this.store.subscriptions.get(input.id)) throw new Error(`A subscription ${input.id} already exists`);
     const id = input.id ?? this.freeId(input.providerKey);
     const signInCommand = builtIn?.signInCommand;
-    this.store.subscriptions.save({ id, label: input.label, providerKey: input.providerKey, launch, version: versionFor(launch, builtIn), ...(signInCommand ? { signInCommand } : {}) });
+    this.store.subscriptions.save({ id, label: input.label, providerKey: input.providerKey, launch, version: versionFor(launch, builtIn), ...(signInCommand ? { signInCommand } : {}), ...bridgeOf(input) });
     this.publish();
   }
 
@@ -169,7 +172,7 @@ export class SubscriptionService {
     const launch = input.launch ?? existing.launch;
     const newTool = !sameTool(existing, { ...existing, providerKey, launch });
     const version = newTool ? { version: versionFor(launch, this.store.subscriptions.builtIn(providerKey)) } : {};
-    this.store.subscriptions.save({ id: existing.id, label: input.label ?? existing.label, providerKey, launch, ...version });
+    this.store.subscriptions.save({ id: existing.id, label: input.label ?? existing.label, providerKey, launch, ...version, ...bridgeOf(input) });
     this.publish();
     // what the old tool offered says nothing of the new one: it is asked at once, after any probe of the old one
     if (!newTool) return;

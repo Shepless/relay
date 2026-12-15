@@ -1,6 +1,6 @@
 // One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as they stream.
 // Beats its dispatch heartbeat, renews its lease, and keeps its `active_processes` row and ToolServer token for its lifetime.
-import { acpMcpEntries, parseAcpCapabilities, parseAcpMcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type AcpMcpCapabilities, type EngineToServer, type ResolvedMcpServer, type RelayMcpLaunch, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
+import { acpMcpEntries, parseAcpCapabilities, parseAcpMcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type AcpMcpCapabilities, type EngineToServer, type ResolvedMcpServer, type RelayMcpLaunch, type RunnerDialect, type StepSlotConfig, type ToolBridge } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import type { Readable, Writable } from 'node:stream';
 import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
+import { cliToolGuide, writeCliBridge } from './cli-bridge';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
 import { SessionRecords, type TurnContext, type TurnEnd, type TurnUsage } from './records';
 import { TurnStream } from './stream';
@@ -55,6 +56,11 @@ export interface AcpSessionOptions {
    * can call no Relay tool (a `/btw` side question).
    */
   readonly tools?: RelayMcp;
+  /**
+   * How the session reaches Relay's tools (default `mcp`): `cli` registers no relay-mcp with the runner and gives it a
+   * `relay-tool` command on its PATH instead, with a guide to it prepended to the first prompt. Needs `tools`.
+   */
+  readonly toolBridge?: ToolBridge;
   /** Owner-configured MCP servers (secrets unsealed) appended after relay-mcp, each only if the runner accepts its transport. */
   readonly externalMcp?: readonly ResolvedMcpServer[];
   /** The runner's own id of a conversation to carry on (`sessions.external_thread_id`), loaded when the runner can. */
@@ -125,6 +131,10 @@ export class AcpSession {
   private readonly token: string | null;
   /** The temp directory holding the runner's MCP config file (it carries the tool token), until the session ends. */
   private configDir: string | null = null;
+  /** The temp directory holding the `relay-tool` shim and its session file (it carries the tool token), until the session ends. */
+  private cliDir: string | null = null;
+  /** The CLI tool guide still to be given to the runner: it goes in front of the session's first prompt. */
+  private guide: string | null = null;
   /** Stops the runner; `exited` resolves once it is gone. */
   readonly kill: () => void;
   private threadId: string | null = null;
@@ -156,7 +166,7 @@ export class AcpSession {
     let child: RunnerProcess;
     let done = false;
     try {
-      child = options.spawn(program, [...args, ...this.writeMcpConfig()], options.cwd, options.env, options.budget);
+      child = options.spawn(program, [...args, ...this.writeMcpConfig()], options.cwd, this.writeCliBridge() ?? options.env, options.budget);
     } catch (error) {
       this.releaseLaunch();
       throw error;
@@ -207,7 +217,8 @@ export class AcpSession {
       // Engine logs show every runner was given relay-mcp and which tools it may call (by name: never its token).
       const { caller, route } = options;
       const names = session.token === null ? null : options.tools?.server.list(session.token)?.map((tool) => tool.name).join(', ') || 'none';
-      console.info(`relay-engine: ${caller.role} session ${caller.sessionId} started on ${route.runner} ${names === null ? 'without relay-mcp' : `with relay-mcp tools: ${names}`}`);
+      const via = options.toolBridge === 'cli' ? 'relay-tool' : 'relay-mcp';
+      console.info(`relay-engine: ${caller.role} session ${caller.sessionId} started on ${route.runner} ${names === null ? `without ${via}` : `with ${via} tools: ${names}`}`);
     } catch (error) {
       session.kill();
       await session.exited;
@@ -233,6 +244,8 @@ export class AcpSession {
    */
   async prompt(text: string, source: string, opened?: number): Promise<TurnEnd> {
     if (this.stream) throw new Error('a turn is already running in this session');
+    const given = this.guide === null ? text : `${this.guide}\n\n${text}`;
+    this.guide = null;
     const turnId = opened ?? this.records.startTurn(source);
     if (opened !== undefined) this.records.runTurn(opened);
     const stream = new TurnStream(this.records, turnId, this.now);
@@ -243,7 +256,7 @@ export class AcpSession {
     let end: TurnEnd = { state: 'failed', stopReason: null, usage: null };
     const promptStartedAt = this.now();
     try {
-      const result = (await this.peer.request('session/prompt', { sessionId: this.threadId, prompt: [{ type: 'text', text }] })) as
+      const result = (await this.peer.request('session/prompt', { sessionId: this.threadId, prompt: [{ type: 'text', text: given }] })) as
         { stopReason?: unknown; usage?: unknown } | null;
       const raw = result?.usage;
       end = { state: 'done', stopReason: String(result?.stopReason ?? 'end_turn'), usage: raw === undefined ? null : this.options.dialect.normalizeUsage(raw) };
@@ -384,7 +397,7 @@ export class AcpSession {
   /** relay-mcp as the runner starts it, or null when the session has no tools. */
   private relayMcp(): RelayMcpLaunch | null {
     const { tools } = this.options;
-    if (!tools || this.token === null) return null;
+    if (!tools || this.token === null || this.options.toolBridge === 'cli') return null;
     const [command = '', ...args] = tools.mcpCommand;
     return {
       // One name per role: runners that cache a server's tools by name (agy) would otherwise let a worker overwrite Lead's.
@@ -411,11 +424,26 @@ export class AcpSession {
     return args(path);
   }
 
-  /** Ends what the launch held: the tool token and the MCP config file. */
+  /**
+   * For a `cli` tool bridge: writes the `relay-tool` shim and its session file (`cli-bridge.ts`), queues the guide for the first
+   * prompt, and returns the environment to start the runner with (the shim's directory on its PATH, `RELAY_TOOL_SESSION` set;
+   * never the token); null for any other session.
+   */
+  private writeCliBridge(): Readonly<Record<string, string>> | null {
+    const { tools, toolBridge } = this.options;
+    if (toolBridge !== 'cli' || !tools || this.token === null) return null;
+    const bridge = writeCliBridge(tools.mcpCommand, tools.url, this.token, this.options.env);
+    this.cliDir = bridge.dir;
+    this.guide = cliToolGuide(tools.server.instructions(this.token), tools.server.list(this.token) ?? []);
+    return bridge.env;
+  }
+
+  /** Ends what the launch held: the tool token, the MCP config file and the `relay-tool` directory. */
   private releaseLaunch(): void {
     if (this.token !== null) this.options.tools?.server.revoke(this.token);
-    if (this.configDir !== null) rmSync(this.configDir, { recursive: true, force: true });
+    for (const dir of [this.configDir, this.cliDir]) if (dir !== null) rmSync(dir, { recursive: true, force: true });
     this.configDir = null;
+    this.cliDir = null;
   }
 
   /**
