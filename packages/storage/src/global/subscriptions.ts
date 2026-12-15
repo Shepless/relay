@@ -67,6 +67,11 @@ const BUILT_IN_SUBSCRIPTIONS: Readonly<Record<string, Omit<SubscriptionInput, 'i
     launch: { command: 'agy', args: ['acp'], env: {} },
     version: { packageName: 'agy', updateKind: 'cli' },
   },
+  copilot: {
+    label: 'GitHub Copilot', providerKey: 'copilot', signInCommand: 'gh auth login',
+    launch: { command: 'npx', args: ['-y', '@github/copilot', '--acp'], env: {} },
+    version: { packageName: '@github/copilot', updateKind: 'npm' },
+  },
   codex: {
     label: 'Codex', providerKey: 'codex', signInCommand: 'codex login --device-auth',
     launch: { command: 'npx', args: ['-y', '@zed-industries/codex-acp'], env: {} },
@@ -104,8 +109,9 @@ interface SubscriptionRow {
   noteJson: string | null;
 }
 
-interface WindowRow extends QuotaWindow {
+interface WindowRow extends Omit<Required<QuotaWindow>, 'unlimited'> {
   subscriptionId: string;
+  unlimited: number;
 }
 
 interface SecretHintRow extends SubscriptionSecretHint {
@@ -120,7 +126,8 @@ const SELECT = `SELECT id, label, provider_key AS providerKey, launch_command AS
   version_trying AS trying, version_note_json AS noteJson FROM subscriptions`;
 
 const SELECT_WINDOWS = `SELECT subscription_id AS subscriptionId, window_key AS id, label, scope, used_percent AS usedPercent,
-  resets_at AS resetsAt, status, polled_at AS polledAt FROM subscription_quota_windows`;
+  resets_at AS resetsAt, status, polled_at AS polledAt, used_value AS usedValue, limit_value AS limitValue, unit,
+  unlimited, note FROM subscription_quota_windows`;
 
 // Never selects `secret_blob`: readers learn only which keys are stored and their masked hints.
 const SELECT_SECRET_HINTS = `SELECT subscription_id AS subscriptionId, env_key AS envKey, secret_hint AS hint,
@@ -136,20 +143,23 @@ const UPSERT_SECRET = `INSERT INTO subscription_secrets
     secret_hint = excluded.secret_hint, key_version = excluded.key_version, updated_at = excluded.updated_at`;
 
 const INSERT_WINDOW = `INSERT INTO subscription_quota_windows
-  (subscription_id, window_key, label, scope, used_percent, resets_at, status, polled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+  (subscription_id, window_key, label, scope, used_percent, resets_at, status, polled_at, used_value, limit_value, unit, unlimited, note)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
 // The SELECT's WHERE refuses a window of no subscription (and lets SQLite tell the upsert's ON CONFLICT from a join).
 const UPSERT_WINDOW = `INSERT INTO subscription_quota_windows
-  (subscription_id, window_key, label, scope, used_percent, resets_at, status, polled_at)
-  SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM subscriptions WHERE id = ?)
+  (subscription_id, window_key, label, scope, used_percent, resets_at, status, polled_at, used_value, limit_value, unit, unlimited, note)
+  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM subscriptions WHERE id = ?)
   ON CONFLICT (subscription_id, window_key) DO UPDATE SET label = excluded.label, scope = excluded.scope,
-    used_percent = excluded.used_percent, resets_at = excluded.resets_at, status = excluded.status, polled_at = excluded.polled_at`;
+    used_percent = excluded.used_percent, resets_at = excluded.resets_at, status = excluded.status, polled_at = excluded.polled_at,
+    used_value = excluded.used_value, limit_value = excluded.limit_value, unit = excluded.unit, unlimited = excluded.unlimited,
+    note = excluded.note`;
 
 const parse = <T>(json: string): T => JSON.parse(json) as T;
 
 function windowOf(row: WindowRow): QuotaWindow {
-  const { id, label, scope, usedPercent, resetsAt, status, polledAt } = row;
-  return { id, label, scope, usedPercent, resetsAt, status, polledAt };
+  const { id, label, scope, usedPercent, resetsAt, status, polledAt, usedValue, limitValue, unit, note } = row;
+  return { id, label, scope, usedPercent, resetsAt, status, polledAt, usedValue, limitValue, unit, unlimited: row.unlimited === 1, note };
 }
 
 function secretHintOf(row: SecretHintRow): SubscriptionSecretHint {
@@ -190,7 +200,8 @@ function subscriptionOf(row: SubscriptionRow, windows: readonly WindowRow[], sec
 }
 
 const windowValues = (id: string, window: QuotaWindowInput, polledAt: number) =>
-  [id, window.id, window.label, window.scope, window.usedPercent, window.resetsAt, window.status, window.polledAt ?? polledAt] as const;
+  [id, window.id, window.label, window.scope, window.usedPercent, window.resetsAt, window.status, window.polledAt ?? polledAt,
+    window.usedValue ?? null, window.limitValue ?? null, window.unit ?? 'percent', window.unlimited === true ? 1 : 0, window.note ?? null] as const;
 
 /** The `subscriptions` table and each subscription's child `subscription_quota_windows`. */
 export class SubscriptionsStore {

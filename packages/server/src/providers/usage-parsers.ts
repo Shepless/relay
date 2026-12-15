@@ -184,3 +184,70 @@ export function parseCodexRateLimits(jsonl: string): Window[] {
   }
   return [];
 }
+
+const COPILOT_UNITS: Readonly<Record<string, { unit: 'credits' | 'requests'; label: string }>> = {
+  credit: { unit: 'credits', label: 'AI credits' },
+  request: { unit: 'requests', label: 'Premium requests' },
+};
+const copilotUnitOf = (text: string) => COPILOT_UNITS[/credit/i.test(text) ? 'credit' : 'request']!;
+
+/** A metered Copilot window; a capped one carries its percent, an uncapped one never limits anything. */
+function meteredWindow(id: string, unit: 'credits' | 'requests', label: string, used: number, limit: number | null, resetsAt: number | null, note: string | null): Window {
+  const capped = limit !== null && limit > 0;
+  return {
+    id, label, scope: null, usedPercent: capped ? Math.min(100, (used / limit) * 100) : 0, resetsAt, status: null,
+    usedValue: used, limitValue: capped ? limit : null, unit, unlimited: !capped, note,
+  };
+}
+
+/** The quota snapshots `chat` and `completions` report are unmetered features, not a quota to show. */
+const COPILOT_FEATURE_SNAPSHOTS = new Set(['chat', 'completions']);
+
+/**
+ * The windows of GitHub's `copilot_internal/user` answer: each metered `quota_snapshots` entry (AI credits, or the legacy
+ * `premium_interactions`), capped by its entitlement or uncapped by the organization; `quota_reset_date_utc` is the reset.
+ */
+export function parseCopilotUserUsage(body: unknown): Window[] {
+  const user = asObject(body);
+  const snapshots = asObject(user?.['quota_snapshots']);
+  if (!user || !snapshots) return [];
+  const parsedReset = Date.parse(String(user['quota_reset_date_utc'] ?? user['quota_reset_date'] ?? ''));
+  const resetsAt = Number.isFinite(parsedReset) ? parsedReset : null;
+  return Object.entries(snapshots).flatMap(([key, value]) => {
+    const snapshot = asObject(value);
+    if (!snapshot || COPILOT_FEATURE_SNAPSHOTS.has(key)) return [];
+    const { unit, label } = copilotUnitOf(key);
+    const entitlement = asNumber(snapshot['entitlement']);
+    const remaining = asNumber(snapshot['remaining']) ?? asNumber(snapshot['quota_remaining']);
+    const unlimited = snapshot['unlimited'] === true;
+    const used = asNumber(snapshot['used']) ?? (entitlement !== null && remaining !== null ? Math.max(0, entitlement - remaining) : null);
+    if (unlimited) {
+      return used === null ? [] : [meteredWindow(slug(key), unit, label, used, null, resetsAt, 'No monthly limit set by your organization')];
+    }
+    return entitlement !== null && used !== null ? [meteredWindow(slug(key), unit, label, used, entitlement, resetsAt, null)] : [];
+  });
+}
+
+const COPILOT_UNCAPPED = /([\d,]+(?:\.\d+)?)\s+(ai credits?|premium (?:requests?|interactions?))\s+used\b.*\bno\b[^·]*\blimit\b(.*)/i;
+const COPILOT_CAPPED = /([\d,]+(?:\.\d+)?)\s*(?:\/|of)\s*([\d,]+(?:\.\d+)?)\s+(ai credits?|premium (?:requests?|interactions?))\s+used\b(.*)/i;
+const COPILOT_RESET = /resets?\s+(?:on\s+)?(\d{4}-\d{2}-\d{2})/i;
+const number = (text: string): number => Number(text.replace(/,/g, ''));
+
+/** The windows Copilot CLI's `/usage` transcript prints, e.g. `62,056 AI credits used · No monthly limit set by your organization`. */
+export function parseCopilotCliUsage(text: string): Window[] {
+  return text.split('\n').flatMap((raw) => {
+    const line = raw.replace(/[*_`]/g, '').trim();
+    const reset = COPILOT_RESET.exec(line)?.[1];
+    const resetsAt = reset === undefined ? null : Date.parse(`${reset}T00:00:00Z`);
+    const capped = COPILOT_CAPPED.exec(line);
+    if (capped) {
+      const { unit, label } = copilotUnitOf(capped[3]!);
+      return [meteredWindow(unit, unit, label, number(capped[1]!), number(capped[2]!), resetsAt, null)];
+    }
+    const uncapped = COPILOT_UNCAPPED.exec(line);
+    if (!uncapped) return [];
+    const { unit, label } = copilotUnitOf(uncapped[2]!);
+    const note = line.slice(line.search(/\bno\b/i)).split('·')[0]!.trim();
+    return [meteredWindow(unit, unit, label, number(uncapped[1]!), null, resetsAt, note)];
+  });
+}

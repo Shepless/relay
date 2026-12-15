@@ -2,6 +2,7 @@
 // `../subscriptions` so the two can never drift.
 import {
   ACP_OPTION_CATEGORIES,
+  QUOTA_UNITS,
   SUBSCRIPTION_AUTH_PHASES,
   SUBSCRIPTION_STATUSES,
   UPDATE_KINDS,
@@ -30,6 +31,11 @@ const quotaWindow = object({
   resetsAt: nullable(timestamp),
   status: text,
   polledAt: timestamp,
+  usedValue: optional(nullable(number({ min: 0 }))),
+  limitValue: optional(nullable(number({ min: 0 }))),
+  unit: optional(oneOf(QUOTA_UNITS)),
+  unlimited: optional(boolean()),
+  note: optional(text),
 });
 
 const subscriptionSecretHint = object({

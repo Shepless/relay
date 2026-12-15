@@ -297,7 +297,7 @@ export class SubscriptionService {
       ...(methodId === undefined ? {} : { methodId }),
       env: { ...subscription.launch.env, ...this.resolveSecrets(subscription.id) },
       runProgram: this.tools.run,
-      signInCommand: this.providers.get(subscription.providerKey).signInCommand(subscription),
+      signInCommand: this.providers.serving(subscription).signInCommand(subscription),
       probeAcp: (authMethodId?: string) => this.probeForAuth(subscription.id, authMethodId),
     };
   }
@@ -307,7 +307,7 @@ export class SubscriptionService {
     const probe = await this.serialised(id, async () => {
       const current = this.store.subscriptions.get(id);
       if (!current) throw new Error(`Subscription ${id} was removed.`);
-      const launch = withSecretEnv(this.providers.get(current.providerKey).resolveLaunch(current), this.resolveSecrets(current.id));
+      const launch = withSecretEnv(this.providers.serving(current).resolveLaunch(current), this.resolveSecrets(current.id));
       const result = await this.tools.probe(launch, methodId === undefined ? {} : { methodId });
       this.recordProbe(current, result);
       if (result.signedIn) this.recentlyAuthedAt.set(id, this.now());
@@ -419,7 +419,7 @@ export class SubscriptionService {
     const secretEnv = this.resolveSecrets(id);
     const subscription = this.store.subscriptions.get(id);
     if (!subscription) return; // removed meanwhile
-    const plugin = this.providers.get(subscription.providerKey);
+    const plugin = this.providers.serving(subscription);
     this.store.subscriptions.setStatus(id, 'probing', subscription.lastError);
     let outcome: { probe: AcpProbe } | { error: unknown };
     try {
@@ -438,7 +438,7 @@ export class SubscriptionService {
     if (probe.signedIn && (!subscription.auth.signedIn || subscription.status === 'auth_required')) {
       this.recentlyAuthedAt.set(subscription.id, this.now());
     }
-    this.store.subscriptions.recordProbe(subscription.id, probeRecord(subscription, this.providers.get(subscription.providerKey), probe));
+    this.store.subscriptions.recordProbe(subscription.id, probeRecord(subscription, this.providers.serving(subscription), probe));
     const first = this.store.subscriptions.get(subscription.id)?.models[0];
     if (first) seedEmptySlots(this.store, { runner: subscription.id, model: first.id });
   }
@@ -456,7 +456,7 @@ export class SubscriptionService {
     const secretEnv = this.resolveSecrets(subscription.id);
     const launch = withSecretEnv(subscription.launch, secretEnv);
     const merged = launch === subscription.launch ? subscription : { ...subscription, launch };
-    const usage = await this.providers.get(subscription.providerKey).readUsage(merged, merged.launch.env);
+    const usage = await this.providers.serving(subscription).readUsage(merged, merged.launch.env);
     if (!usage.supported) return;
     this.store.subscriptions.replaceQuotaWindows(subscription.id, quotaWindowsFor(subscription.providerKey, usage.windows), this.now(), usage.signedIn);
   }

@@ -9,7 +9,8 @@ import { controlStore, fakeEngines, fakeTools, probeAnswer } from '../control/fi
 import { probeAcp } from './acp-probe';
 import { sanitizeEnv } from './launch';
 import { ProviderRegistry } from './registry';
-import { parseAntigravityUsage, parseClaudeUsage } from './usage-parsers';
+import { HttpStatusError } from './types';
+import { parseAntigravityUsage, parseClaudeUsage, parseCopilotCliUsage, parseCopilotUserUsage } from './usage-parsers';
 
 // A fake ACP tool: writes what it was started with to its first argument, then answers as its second says: `ok`,
 // `auth` (session/new needs sign-in) or `hang` (never answers). Stray log lines and its own requests come first.
@@ -248,4 +249,70 @@ test('sanitizeEnv strips loader overrides and the sidecar token under any name o
   const env = sanitizeEnv(base, { UPDATER_TOKEN: 't4', OPENAI_API_KEY: 'k' });
   expect(env).toEqual({ PATH: '/usr/bin', OPENAI_API_KEY: 'k' });
   expect(base.DOCKER_TOKEN).toBe('t2');
+});
+
+test('Copilot quota snapshots give capped credits, uncapped org credits and legacy premium requests, ignoring unmetered chat', () => {
+  const body = {
+    quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+    quota_snapshots: {
+      chat: { unlimited: true, entitlement: 0, remaining: 0 },
+      premium_interactions: { entitlement: 300, remaining: 120, unlimited: false },
+      ai_credits: { unlimited: true, used: 62_056 },
+    },
+  };
+  const reset = Date.parse('2027-01-01T00:00:00Z');
+  expect(parseCopilotUserUsage(body)).toEqual([
+    { id: 'premium-interactions', label: 'Premium requests', scope: null, usedPercent: 60, resetsAt: reset, status: null, usedValue: 180, limitValue: 300, unit: 'requests', unlimited: false, note: null },
+    { id: 'ai-credits', label: 'AI credits', scope: null, usedPercent: 0, resetsAt: reset, status: null, usedValue: 62_056, limitValue: null, unit: 'credits', unlimited: true, note: 'No monthly limit set by your organization' },
+  ]);
+  expect(parseCopilotUserUsage({ login: 'x' })).toEqual([]);
+});
+
+test('Copilot /usage text gives uncapped and capped credits with their reset', () => {
+  expect(parseCopilotCliUsage('**62,056 AI credits used** · No monthly limit set by your organization')).toEqual([
+    { id: 'credits', label: 'AI credits', scope: null, usedPercent: 0, resetsAt: null, status: null, usedValue: 62_056, limitValue: null, unit: 'credits', unlimited: true, note: 'No monthly limit set by your organization' },
+  ]);
+  expect(parseCopilotCliUsage('1,500 of 3,000 AI credits used · resets 2027-01-01\nnothing here')).toMatchObject([
+    { usedPercent: 50, usedValue: 1_500, limitValue: 3_000, unlimited: false, resetsAt: Date.parse('2027-01-01T00:00:00Z') },
+  ]);
+});
+
+test('the copilot plugin prefers the installed CLI, reads usage with the gh token, falls back to /usage, and serves an acp subscription that launches Copilot', async () => {
+  const bin = join(dir, 'copilot-bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'copilot'), '', { mode: 0o755 });
+  const fetchJson = vi.fn(async (): Promise<unknown> => ({ quota_snapshots: { ai_credits: { unlimited: true, used: 5 } } }));
+  const tools = fakeTools({ pathEnv: bin, fetchJson });
+  tools.run.mockResolvedValue({ code: 0, stdout: 'gho_token\n' });
+  const registry = new ProviderRegistry(tools);
+  const npx: LaunchConfig = { command: 'npx', args: ['-y', '@github/copilot', '--acp'], env: {} };
+  const copilot = subscription('copilot', npx);
+
+  expect(registry.presets((key) => (key === 'copilot' ? { id: key, label: 'GitHub Copilot', providerKey: key, launch: npx } : undefined)).map(({ id }) => id)).toEqual(['copilot']);
+  expect(registry.get('copilot').resolveLaunch(copilot)).toEqual({ command: 'copilot', args: ['--acp'], env: {} });
+  const generic = subscription('acp', { command: 'copilot', args: ['--acp'], env: {} });
+  expect(registry.serving(generic).key).toBe('copilot');
+  expect(registry.serving(subscription('acp', npx)).key).toBe('copilot');
+  expect(registry.serving(subscription('acp', { command: 'opencode', args: [], env: {} })).key).toBe('acp');
+
+  await expect(registry.serving(copilot).readUsage(copilot)).resolves.toMatchObject({ supported: true, signedIn: true, windows: [{ unlimited: true, usedValue: 5, unit: 'credits' }] });
+  expect(fetchJson).toHaveBeenCalledWith('https://api.github.com/copilot_internal/user', expect.any(Number), expect.objectContaining({ authorization: 'Bearer gho_token' }));
+  // a token in the environment is used without asking gh
+  tools.run.mockClear();
+  await registry.get('copilot').readUsage(copilot, { GH_TOKEN: 'env_token' });
+  expect(tools.run).not.toHaveBeenCalled();
+
+  fetchJson.mockRejectedValueOnce(new HttpStatusError('u', 401));
+  await expect(registry.get('copilot').readUsage(copilot)).resolves.toEqual({ supported: true, signedIn: false, windows: [] });
+
+  // GitHub's endpoint down: the CLI's own /usage answer is read instead
+  fetchJson.mockRejectedValueOnce(new HttpStatusError('u', 500));
+  tools.probe.mockResolvedValueOnce(probeAnswer([], { transcript: '62,056 AI credits used · No monthly limit set by your organization' }));
+  await expect(registry.get('copilot').readUsage(copilot)).resolves.toMatchObject({ supported: true, signedIn: true, windows: [{ usedValue: 62_056, unlimited: true }] });
+  expect(tools.probe).toHaveBeenLastCalledWith(expect.objectContaining({ command: 'copilot' }), expect.objectContaining({ prompt: '/usage' }));
+
+  // no gh at all, and a transcript saying nothing: usage is simply unsupported
+  tools.run.mockRejectedValueOnce(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
+  tools.probe.mockResolvedValueOnce(probeAnswer([], { transcript: 'hello' }));
+  await expect(registry.get('copilot').readUsage(copilot)).resolves.toEqual({ supported: false, windows: [] });
 });

@@ -142,4 +142,10 @@ test('runner ids accept built-in and custom slugs only, and quota math ignores r
   expect(earliestQuotaReset(windows, now, 'gpt-5', 90)).toBe(30_000);
   expect(earliestQuotaReset(windows, now)).toBeNull(); // the full window has already reset
   expect(earliestQuotaReset([...windows, window('sonnet', 100, 12_000, 'Sonnet')], now, 'claude-sonnet-4')).toBe(12_000);
+
+  // an uncapped org plan reports its spend but never limits anything
+  const uncapped = { ...window('credits', 100, 50_000), unlimited: true, usedValue: 62_056, unit: 'credits' as const, note: 'No monthly limit' };
+  expect(effectiveUsagePercent([uncapped], now)).toBeNull();
+  expect(effectiveUsagePercent([uncapped, window('weekly', 60, 20_000)], now)).toBe(60);
+  expect(earliestQuotaReset([uncapped], now)).toBeNull();
 });

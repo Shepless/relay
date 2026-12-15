@@ -172,3 +172,16 @@ test('subscription secrets store sealed blobs, project masked hints only, reject
 
   expect(announced.filter(([table]) => table === 'subscriptions').length).toBeGreaterThan(0);
 });
+
+test('a metered, uncapped quota window keeps its raw figures and unit while a percent one reads back as plain percent', () => {
+  // A metered, uncapped window keeps its raw figures and unit; a percent one reads back as plain percent.
+  const store = storeAt(migratedGlobalDb(), { now: 1_000 });
+  store.subscriptions.save({ id: 'copilot', label: 'GitHub Copilot', providerKey: 'copilot', launch: launch('copilot') });
+  const metered = { id: 'credits', label: 'AI credits', scope: null, usedPercent: 0, resetsAt: null, status: null, usedValue: 62_056, limitValue: null, unit: 'credits', unlimited: true, note: 'No monthly limit' } as const;
+  expect(store.subscriptions.replaceQuotaWindows('copilot', [metered, window('plain', 5, null)], 1_900)).toBe(true);
+  expect(store.subscriptions.get('copilot')?.quotaWindows).toMatchObject([
+    metered,
+    { id: 'plain', usedValue: null, limitValue: null, unit: 'percent', unlimited: false, note: null },
+  ]);
+  expect(store.subscriptions.builtIn('copilot')).toMatchObject({ label: 'GitHub Copilot', launch: { command: 'npx', args: ['-y', '@github/copilot', '--acp'] } });
+});

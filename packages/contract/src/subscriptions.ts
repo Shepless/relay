@@ -149,7 +149,15 @@ export interface SubscriptionVersion {
   readonly note: VersionNote | null;
 }
 
-/** One usage window a provider reports, such as a 5-hour or weekly limit; `scope` names the models it limits (null: all). */
+/** What a window's `usedValue` / `limitValue` count; a percent-only window is `percent`. */
+export const QUOTA_UNITS = ['percent', 'credits', 'requests', 'usd'] as const;
+export type QuotaUnit = (typeof QUOTA_UNITS)[number];
+
+/**
+ * One usage window a provider reports, such as a 5-hour or weekly limit; `scope` names the models it limits (null: all).
+ * A metered window also carries its raw `usedValue` / `limitValue` in `unit`; an `unlimited` one (an org plan with no
+ * cap) never counts toward quota decisions, and says why in `note`.
+ */
 export interface QuotaWindow {
   readonly id: string;
   readonly label: string;
@@ -158,6 +166,11 @@ export interface QuotaWindow {
   readonly resetsAt: number | null;
   readonly status: string | null;
   readonly polledAt: number;
+  readonly usedValue?: number | null;
+  readonly limitValue?: number | null;
+  readonly unit?: QuotaUnit;
+  readonly unlimited?: boolean;
+  readonly note?: string | null;
 }
 
 export interface Subscription {
@@ -361,7 +374,7 @@ function windowAppliesToModel(window: Pick<QuotaWindow, 'scope'>, model?: string
 /** How full a subscription is for `model` now: its fullest applicable window, a reset one counting as empty; null when none applies. */
 export function effectiveUsagePercent(windows: readonly QuotaWindow[], now: number, model?: string): number | null {
   const active = windows
-    .filter((window) => windowAppliesToModel(window, model))
+    .filter((window) => window.unlimited !== true && windowAppliesToModel(window, model))
     .map((window) => (window.resetsAt !== null && window.resetsAt <= now ? 0 : window.usedPercent));
   return active.length === 0 ? null : Math.max(...active);
 }
@@ -369,7 +382,7 @@ export function effectiveUsagePercent(windows: readonly QuotaWindow[], now: numb
 /** The soonest future reset of an applicable window at or above `threshold` percent; null when none waits on one. */
 export function earliestQuotaReset(windows: readonly QuotaWindow[], now: number, model?: string, threshold = 100): number | null {
   const resets = windows
-    .filter((window) => windowAppliesToModel(window, model) && window.usedPercent >= threshold)
+    .filter((window) => window.unlimited !== true && windowAppliesToModel(window, model) && window.usedPercent >= threshold)
     .flatMap((window) => (window.resetsAt !== null && window.resetsAt > now ? [window.resetsAt] : []));
   return resets.length === 0 ? null : Math.min(...resets);
 }

@@ -124,7 +124,7 @@ test('registry answers the presets and the listed agents, asks again only after 
   const { rpc } = plane([], fakeTools({ fetchJson }), () => clock.now);
 
   const first = await rpc['global.subscriptions.registry']({});
-  expect(first.presets.map((preset) => [preset.id, preset.installed])).toEqual([['claude', false], ['agy', false], ['codex', false]]);
+  expect(first.presets.map((preset) => [preset.id, preset.installed])).toEqual([['claude', false], ['agy', false], ['codex', false], ['copilot', false]]);
   expect(first.registry).toMatchObject([{ id: 'oc', launch: { command: 'npx', args: ['-y', 'opencode-ai@1.4.0'] }, version: '1.4.0', packageName: 'opencode-ai', updateKind: 'npm' }, { id: 'bin-only', launch: null, updateKind: 'own' }]);
 
   clock.now += 4 * 60_000;

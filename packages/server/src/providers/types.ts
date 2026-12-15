@@ -35,9 +35,17 @@ export interface RunResult {
 export interface ProviderTools {
   probe(launch: LaunchConfig, options?: ProbeOptions): Promise<AcpProbe>;
   run(command: string, args: readonly string[], timeoutMs: number, env?: Readonly<Record<string, string>>, stdin?: string): Promise<RunResult>;
-  fetchJson(url: string, timeoutMs: number): Promise<unknown>;
+  /** GETs JSON, with optional extra request headers; a non-2xx answer throws an `HttpStatusError`. */
+  fetchJson(url: string, timeoutMs: number, headers?: Readonly<Record<string, string>>): Promise<unknown>;
   readonly pathEnv: string;
   readonly homeDir: string;
+}
+
+/** A non-2xx HTTP answer, so a caller can tell a refused sign-in (401/403) from a broken service. */
+export class HttpStatusError extends Error {
+  constructor(readonly url: string, readonly status: number) {
+    super(`${url} answered ${status}`);
+  }
 }
 
 export interface UsageReadResult {

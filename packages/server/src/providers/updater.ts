@@ -44,7 +44,7 @@ export class ConnectorUpdater {
    * finished, or it was edited or removed): what was read then no longer describes it.
    */
   async check(subscription: Subscription, listed: ReadonlyMap<string, string>): Promise<void> {
-    const checked = await this.providers.get(subscription.providerKey).checkUpdate(subscription, listed);
+    const checked = await this.providers.serving(subscription).checkUpdate(subscription, listed);
     const latest = this.store.get(subscription.id);
     if (!latest || changedSince(subscription, latest)) return;
     const available = checked.available !== null && isLaterVersion(checked.available, checked.current) ? checked.available : null;
@@ -61,7 +61,7 @@ export class ConnectorUpdater {
     if (!isValidVersion(target)) throw new Error(`${JSON.stringify(target)} is not a version`);
     const spec = parsePackageSpec(subscription.launch);
     if (spec) return this.switchPackage(subscription, spec, target, secretEnv);
-    const plugin = this.providers.get(subscription.providerKey);
+    const plugin = this.providers.serving(subscription);
     const command = plugin.cliUpdateCommand?.(subscription) ?? this.adapterInstallCommand(subscription, target);
     if (command) return this.selfUpdate(subscription, plugin, command, target, secretEnv);
     throw new Error(`${subscription.label} runs its own program (${subscription.launch.command}): update it yourself, then probe it`);
@@ -91,7 +91,7 @@ export class ConnectorUpdater {
     // the launch switches in the same write as the version: an engine never sees one without the other
     this.store.recordVersion(subscription.id, { current, available: null, packageName: spec.packageName, updateKind: spec.kind, trying: null, note }, candidate);
     const switched = { ...subscription, launch: candidate };
-    this.store.recordProbe(subscription.id, probeRecord(switched, this.providers.get(subscription.providerKey), probe));
+    this.store.recordProbe(subscription.id, probeRecord(switched, this.providers.serving(subscription), probe));
   }
 
   private async selfUpdate(subscription: Subscription, plugin: ProviderPlugin, command: StaticCommand, target: string, secretEnv: Readonly<Record<string, string>>): Promise<void> {
