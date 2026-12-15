@@ -1,12 +1,12 @@
-// Visual QA: Chromium discovery, request validation (SSRF, traversal, capture cap), the capture loop over a fake
-// BrowserDriver, guaranteed teardown, the 1-slot mutex, the CDP client over a fake WebSocket, and (when Chromium is
-// installed) one real-browser smoke run.
+// Visual QA: request validation (SSRF, traversal, capture cap), the capture loop over a fake BrowserDriver, guaranteed
+// teardown, the 1-slot mutex, and (when Chromium is installed) one real-browser smoke run.
+import { findChromiumBinary } from '@relay-v3/storage/cdp';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AUDIT_SCRIPT } from './audit-script';
-import { CdpClient, allowHostOf, cdpBrowserDriver, chromiumFlags, findChromiumBinary } from './cdp';
+import { allowHostOf, cdpBrowserDriver, chromiumFlags } from './cdp';
 import { runVisualQa } from './runner';
 import type { BrowserDriver, BrowserPage, PageSource } from './types';
 
@@ -68,40 +68,6 @@ test('the runner grants the browser a host only for URL targets, never for proje
   const url = driverFor(fakePage().page);
   await runVisualQa({ target: 'http://127.0.0.1:4321/board', root, outDir: out }, url);
   expect(url.open).toHaveBeenCalledWith(expect.anything(), { allowHost: '127.0.0.1:4321' });
-});
-
-test('findChromiumBinary honours RELAY_CHROMIUM_PATH (blank disables), then CHROME_PATH, then PATH', () => {
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  const chromium = join(bin, 'chromium');
-  writeFileSync(chromium, '#!/bin/sh\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'plain'), '', { mode: 0o644 });
-
-  expect(findChromiumBinary({ RELAY_CHROMIUM_PATH: '  ', CHROME_PATH: chromium, PATH: bin })).toEqual({
-    path: null, reason: 'Visual QA is turned off: RELAY_CHROMIUM_PATH is blank',
-  });
-  expect(findChromiumBinary({ RELAY_CHROMIUM_PATH: join(bin, 'plain') }).path).toBeNull();
-  expect(findChromiumBinary({ RELAY_CHROMIUM_PATH: chromium }).path).toBe(chromium);
-  expect(findChromiumBinary({ CHROME_PATH: chromium, PATH: '' }).path).toBe(chromium);
-  expect(findChromiumBinary({ PATH: bin }).path).toBe(chromium);
-});
-
-test('findChromiumBinary on macOS falls back to .app bundles: /Applications before ~/Applications, never on Linux, never over explicit config', () => {
-  const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-  const brave = '/Users/me/Applications/Brave Browser.app/Contents/MacOS/Brave Browser';
-  const arc = '/Applications/Arc.app/Contents/MacOS/Arc';
-  const lookup = (installed: string[], env: NodeJS.ProcessEnv = { PATH: '' }, platform: NodeJS.Platform = 'darwin') =>
-    findChromiumBinary(env, platform, '/Users/me', (path) => installed.includes(path));
-
-  expect(lookup([brave, arc, chrome])).toEqual({ path: chrome, reason: 'found in Applications' });
-  expect(lookup([brave]).path).toBe(brave);
-  expect(lookup([arc]).path).toBe(arc);
-  expect(lookup([chrome], { PATH: '/opt/bin' }).path).toBe(chrome);
-  expect(lookup(['/opt/bin/chromium', chrome], { PATH: '/opt/bin' }).path).toBe('/opt/bin/chromium');
-  expect(lookup([chrome], { CHROME_PATH: '/x/chrome' }).path).toBeNull();
-  expect(lookup([chrome, '/x/chrome'], { CHROME_PATH: '/x/chrome' }).path).toBe('/x/chrome');
-  expect(lookup([chrome], { RELAY_CHROMIUM_PATH: '' }).reason).toBe('Visual QA is turned off: RELAY_CHROMIUM_PATH is blank');
-  expect(lookup([chrome], { PATH: '' }, 'linux').path).toBeNull();
 });
 
 test('a missing browser is a typed browser_unavailable result, not a throw', async () => {
@@ -204,42 +170,6 @@ test('runs are serialised one browser at a time, FIFO', async () => {
   release();
   await Promise.all(runs);
   expect(order).toEqual(['open first', 'close first', 'open second']);
-});
-
-/** The slice of a WebSocket CdpClient uses, driven by hand. */
-class FakeSocket extends EventTarget {
-  readonly sent: { id: number; method: string; sessionId?: string }[] = [];
-  send(data: string) { this.sent.push(JSON.parse(data)); }
-  close() { this.dispatchEvent(new Event('close')); }
-  emit(message: object) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(message) })); }
-}
-
-test('CdpClient correlates replies, filters session events, and fails everything in flight on abort', async () => {
-  const socket = new FakeSocket();
-  const controller = new AbortController();
-  const connecting = CdpClient.connect('ws://127.0.0.1:1/devtools', controller.signal, () => socket as unknown as WebSocket);
-  socket.dispatchEvent(new Event('open'));
-  const client = await connecting;
-
-  const ok = client.send('Page.enable', {}, 'S1');
-  const bad = client.send('Page.navigate', { url: 'x' });
-  expect(socket.sent.map(({ id, method, sessionId }) => [id, method, sessionId])).toEqual([[1, 'Page.enable', 'S1'], [2, 'Page.navigate', undefined]]);
-  socket.emit({ id: 2, error: { message: 'Invalid URL' } });
-  socket.emit({ id: 1, result: { done: true } });
-  await expect(ok).resolves.toEqual({ done: true });
-  await expect(bad).rejects.toThrow('Page.navigate: Invalid URL');
-
-  const loaded = client.waitFor('Page.loadEventFired', 'S1');
-  socket.emit({ method: 'Page.loadEventFired', sessionId: 'S2', params: { timestamp: 1 } });
-  socket.emit({ method: 'Page.loadEventFired', sessionId: 'S1', params: { timestamp: 2 } });
-  await expect(loaded).resolves.toEqual({ timestamp: 2 });
-
-  const pending = client.send('Runtime.evaluate');
-  const waiting = client.waitFor('Page.loadEventFired', 'S1');
-  controller.abort();
-  await expect(pending).rejects.toThrow(/closed/);
-  await expect(waiting).rejects.toThrow(/closed/);
-  await expect(client.send('Page.enable')).rejects.toThrow(/closed/);
 });
 
 /** The temp profiles Chromium runs leave behind (there should be none). */

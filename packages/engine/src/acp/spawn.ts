@@ -4,8 +4,8 @@
 // stdout and stdin piped to the session and stderr left on the engine's own; and the relay-mcp bridge every runner
 // is given, the program built beside the engine's own.
 import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge } from '@relay-v3/contract';
+import { isExecutableFile, signalProcessGroup } from '@relay-v3/storage/cdp';
 import { spawn } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { contain, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
 import type { RunnerProcess } from './session';
@@ -23,16 +23,6 @@ export interface RunnerLaunch {
   readonly providerKey: RunnerKind;
   /** How its sessions reach Relay's tools (`AcpSession`); `mcp` for a tool whose subscription the host has not sent. */
   readonly toolBridge: ToolBridge;
-}
-
-/** Whether `file` is an executable regular file. */
-export function isExecutableFile(file: string): boolean {
-  try {
-    accessSync(file, constants.X_OK);
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
 }
 
 /** Whether `program` is an executable file in one of `path`'s folders. */
@@ -84,22 +74,6 @@ export function runnerLaunch(
 
 /** How long a runner process group gets after SIGTERM before SIGKILL escalation. */
 const KILL_GRACE_MS = 2_000;
-
-/** Signals process group `-pid` (falling back to single `pid` on ESRCH unless `fallbackToPid` is false); false when gone or inaccessible. */
-export function signalProcessGroup(pid: number, signal: NodeJS.Signals | 0, fallbackToPid = true): boolean {
-  try {
-    process.kill(-pid, signal);
-    return true;
-  } catch (error) {
-    if (!fallbackToPid || (error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
-    try {
-      process.kill(pid, signal);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
 
 /**
  * Starts `command` with `args` in `cwd`, never through a shell, in its own detached process group so `kill()` can

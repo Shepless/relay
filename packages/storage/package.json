@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": { "migrate-v2-to-v3": "node ../../dist/relay-migrate-v2-to-v3.mjs" },
-  "exports": { ".": "./src/index.ts", "./testing": "./src/testing/index.ts" },
+  "exports": { ".": "./src/index.ts", "./cdp": "./src/cdp/index.ts", "./testing": "./src/testing/index.ts" },
   "dependencies": { "@relay-v3/contract": "*" }
 }

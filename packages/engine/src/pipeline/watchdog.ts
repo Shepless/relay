@@ -2,10 +2,10 @@
 // A running dispatch is reaped when it outlives its step's wall timeout, or when it has shown no sign of life for its
 // step's idle timeout (falling back to default limits when a dispatch omits them).
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
+import { signalProcessGroup } from '@relay-v3/storage/cdp';
 import { randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { signalProcessGroup } from '../acp/spawn';
 import { RuntimeStore, type DispatchDeadlines } from './runtime';
 
 /** A dispatch the watchdog ended, and which timeout it broke. */
