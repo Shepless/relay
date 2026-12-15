@@ -320,7 +320,11 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       projectOf(input.projectId);
       if (input.op === 'list') return { backups: await backups.list(input.projectId) };
       if (input.op === 'create') return { backups: await backups.create(input.projectId) };
-      return { backups: await backups.restore(input.projectId, input.backupId, (install) => engines.whileStopped(input.projectId, install)) };
+      return { backups: await backups.restore(input.projectId, input.backupId, (install) => engines.whileStopped(input.projectId, async () => {
+        await install();
+        // the restored turns' ids no longer follow the ledger's watermark; the engine stays down until this is reset
+        store.tokenUsage.resetWatermark(input.projectId);
+      })) };
     },
   };
 }

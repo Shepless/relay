@@ -33,6 +33,10 @@ interface LinkEvents {
 /** The hot frames the server only passes on to browsers, which check them again; the rest the server acts on itself. */
 const RELAYED: ReadonlySet<EngineToServer['type']> = new Set(['rpc.answer', 'rpc.error', 'view.patch', 'stream.delta']);
 
+/** The live-turn report `TokenUsageStore.recordTurn` takes. */
+type UsageTurn = Parameters<GlobalStore['tokenUsage']['recordTurn']>[1];
+const MAX_HELD_TURNS = 256;
+
 type Handlers = { readonly [T in Handled['type']]: (message: Extract<Handled, { type: T }>) => void };
 
 /**
@@ -45,6 +49,12 @@ export class EngineLink {
   private readonly held = new Set<string>();
   /** Renewals awaiting an answer, by request: a refused one means that lease has lapsed. */
   private readonly renewals = new Map<string, string>();
+  /**
+   * Live turns held back until the engine's wake backfill ends (`null` once it has). A live turn counted first would
+   * move the watermark past turns the backfill has yet to count; held ones are re-offered after it, and those it
+   * counted are then below the watermark. Held only in memory: a crash loses them, and the next backfill finds them.
+   */
+  private heldTurns: UsageTurn[] | null = [];
 
   constructor(
     private readonly projectId: string,
@@ -87,8 +97,11 @@ export class EngineLink {
     'lifecycle.drained': () => undefined,
     'sync.summary': ({ summary }) => writeSummary(this.options.store, this.projectId, summary),
     // fire-and-forget: a repeat of either is counted once by the ledger's watermark
-    'usage.turn': ({ turnId, minActiveTurnId, bucket }) => void this.options.store.tokenUsage.recordTurn(this.projectId, { turnId, minActiveTurnId, bucket }),
-    'usage.backfill': ({ upToTurnId, buckets, final }) => void this.options.store.tokenUsage.applyBackfill(this.projectId, { upToTurnId, buckets, final }),
+    'usage.turn': ({ turnId, minActiveTurnId, bucket }) => this.recordTurn({ turnId, minActiveTurnId, bucket }),
+    'usage.backfill': ({ upToTurnId, buckets, final }) => {
+      this.options.store.tokenUsage.applyBackfill(this.projectId, { upToTurnId, buckets });
+      if (final) this.endBackfill();
+    },
     'lease.request': (message) => this.options.leases.receive(this.projectId, message),
     'lease.renew': (message) => {
       this.renewals.set(message.requestId, message.leaseId);
@@ -119,6 +132,21 @@ export class EngineLink {
     }
   }
 
+  private recordTurn(turn: UsageTurn): void {
+    if (this.heldTurns === null) {
+      this.options.store.tokenUsage.recordTurn(this.projectId, turn);
+      return;
+    }
+    this.heldTurns.push(turn);
+    if (this.heldTurns.length >= MAX_HELD_TURNS) this.endBackfill(); // a backfill this slow is not coming: count them as they are
+  }
+
+  private endBackfill(): void {
+    const turns = this.heldTurns ?? [];
+    this.heldTurns = null;
+    for (const turn of turns) this.options.store.tokenUsage.recordTurn(this.projectId, turn);
+  }
+
   private granted(requestId: string, leaseId: string): void {
     this.renewals.delete(requestId);
     this.held.add(leaseId);
@@ -145,7 +173,7 @@ function writeSummary(store: GlobalStore, projectId: string, summary: Extract<En
   store.projects.setSummary(projectId, { ...summary, title });
 }
 
-/** Sends one engine the host's snapshots it needs before work: config, its effective workflows, secrets, quota and attachable MCP servers, then its token-ledger watermark. */
+/** Sends one engine the host's snapshots it needs before work: config, its effective workflows, secrets, quota and attachable MCP servers, and its token-ledger watermark. */
 export function pushSnapshots(
   store: GlobalStore,
   catalog: Catalog,
@@ -160,7 +188,8 @@ export function pushSnapshots(
   pushSecrets(secrets, only, projectId);
   // before quota: a quota snapshot resumes queued chats and pipelines, which must already know their MCP servers
   pushMcp(store, only, projectId);
-  pushQuota(store, only);
-  // last: the engine backfills the turns this ledger missed once everything else is in place
+  // before quota: quota resumes queued work, whose first turns must not outrun the engine's backfill of the turns the ledger missed
+  // (the engine runs that backfill when the quota snapshot, which names the providers its buckets carry, arrives)
   send({ type: 'lifecycle.wake', projectId, usageWatermark: store.tokenUsage.watermark(projectId) });
+  pushQuota(store, only);
 }

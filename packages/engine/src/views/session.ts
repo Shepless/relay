@@ -193,6 +193,8 @@ const SUMMARY = `SELECT
 
 export class EngineSession {
   readonly snapshots: Snapshots = { workflows: null, quota: null, config: null, secrets: {}, mcp: [] };
+  /** The ledger watermark of a `lifecycle.wake` whose backfill waits for the quota snapshot. */
+  private wakeWatermark: UsageWatermark | null = null;
   private readonly hub: ViewHub;
   private readonly streams: ChatStreams;
   /** Settles the chats' approval cards whose targets were settled elsewhere. */
@@ -282,6 +284,7 @@ export class EngineSession {
     // Once the host's tools are known, chats a restart left with queued messages run them.
     'snapshot.quota': ({ quota }) => {
       this.snapshots.quota = quota;
+      this.backfillPending(); // before anything resumes: a turn that starts now must not be taken for one the ledger missed
       this.options.runner?.resume();
       this.options.pipeline?.resume();
       this.options.onQuota?.();
@@ -298,7 +301,11 @@ export class EngineSession {
     'lifecycle.drain': () => this.drain(),
     'lifecycle.shutdown': () => this.drain(),
     // Already awake; the host's token ledger is told of any finished turn it missed (after `recover()` closed stale running ones).
-    'lifecycle.wake': ({ usageWatermark }) => usageWatermark && this.backfillUsage(usageWatermark),
+    // The host sends this before its quota snapshot, which names the providers the backfill's buckets carry: it waits for it.
+    'lifecycle.wake': ({ usageWatermark }) => {
+      this.wakeWatermark = usageWatermark ?? null;
+      if (this.snapshots.quota) this.backfillPending();
+    },
     'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
     'stream.sub': ({ subId, stream }) => (this.streams.serves(stream) ? this.streams.subscribe(subId, stream) : undefined),
@@ -310,12 +317,24 @@ export class EngineSession {
     'host.error': (reply) => this.options.bridge?.receive(reply),
   };
 
+  private backfillPending(): void {
+    const watermark = this.wakeWatermark;
+    this.wakeWatermark = null;
+    if (watermark) this.backfillUsage(watermark);
+  }
+
   private backfillUsage(watermark: UsageWatermark): void {
     const providers = new Map((this.snapshots.quota?.subscriptions ?? []).map((subscription) => [subscription.id, subscription.providerKey]));
     try {
       backfillTurnUsage(this.options.conn, watermark, this.now(), this.options.send, (subscriptionId) => providers.get(subscriptionId) ?? subscriptionId);
     } catch (error) {
       console.error('relay-engine: backfilling token usage failed', error);
+      // a final chunk that counts nothing still ends the backfill, which the host holds live turns back for
+      try {
+        this.options.send({ type: 'usage.backfill', upToTurnId: 0, buckets: [], final: true });
+      } catch (sendError) {
+        console.error('relay-engine: ending the token usage backfill failed', sendError);
+      }
     }
   }
 

@@ -132,13 +132,28 @@ export class TokenUsageStore {
     });
   }
 
-  /** Adds a crash-recovery backfill chunk; the watermark moves, and the inflight turns it covers clear, on the `final` chunk. */
-  applyBackfill(projectId: string, input: { upToTurnId: number; buckets: readonly UsageBucket[]; final: boolean }): boolean {
+  /**
+   * Adds one crash-recovery backfill chunk, a range of turn ids ending at `upToTurnId`, and moves the watermark there in
+   * the same transaction: a backfill cut short resumes after its last whole chunk, so no turn is counted twice.
+   */
+  applyBackfill(projectId: string, input: { upToTurnId: number; buckets: readonly UsageBucket[] }): boolean {
     return this.conn.transaction(() => {
       if (input.upToTurnId <= this.lastTurnId(projectId)) return false;
       for (const bucket of input.buckets) this.upsert(projectId, bucket);
-      if (input.final) this.advance(projectId, input.upToTurnId);
+      this.advance(projectId, input.upToTurnId);
       return true;
+    });
+  }
+
+  /**
+   * Forgets everything counted for `projectId`: its watermark, its inflight turns and its ledger days. For a restored
+   * `project.db`, whose turn ids no longer follow the watermark's: the next wake backfills the restored turns afresh.
+   */
+  resetWatermark(projectId: string): void {
+    this.conn.transaction(() => {
+      this.conn.prepare('DELETE FROM token_usage_daily WHERE project_id = ?').run(projectId);
+      this.conn.prepare('DELETE FROM token_usage_inflight_turns WHERE project_id = ?').run(projectId);
+      this.conn.prepare('DELETE FROM token_usage_watermarks WHERE project_id = ?').run(projectId);
     });
   }
 

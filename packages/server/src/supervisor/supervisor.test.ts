@@ -87,7 +87,8 @@ test('an engine\'s usage turns and backfills reach the ledger once and a malform
   const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   store.tokenUsage.recordTurn('p-a', { turnId: 7, minActiveTurnId: null, bucket });
   await holdReady('p-a');
-  expect(engine('p-a').sent.at(-1)).toEqual({ type: 'lifecycle.wake', projectId: 'p-a', usageWatermark: { lastTurnId: 7, alreadyCountedTurnIds: [] } });
+  expect(engine('p-a').sent.find((message) => message.type === 'lifecycle.wake')).toEqual({ type: 'lifecycle.wake', projectId: 'p-a', usageWatermark: { lastTurnId: 7, alreadyCountedTurnIds: [] } });
+  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 7, buckets: [], final: true });
 
   engine('p-a').say({ type: 'usage.turn', turnId: 8, minActiveTurnId: null, bucket });
   engine('p-a').say({ type: 'usage.turn', turnId: 8, minActiveTurnId: null, bucket });
@@ -106,6 +107,22 @@ test('an engine\'s usage turns and backfills reach the ledger once and a malform
   refused.mockRestore();
 });
 
+test('live turns wait for the wake backfill to end, so none buries what it is to count, and those it counted are not counted twice', async () => {
+  const { store, engine, holdReady } = host();
+  await holdReady('p-a');
+  engine('p-a').say({ type: 'usage.turn', turnId: 20, minActiveTurnId: null, bucket });
+  expect(store.tokenUsage.watermark('p-a')).toEqual({ lastTurnId: 0, alreadyCountedTurnIds: [] });
+
+  // the backfill counted turns 1-20 (turn 20 among them) in two chunks; its first chunk alone already moves the watermark
+  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 10, buckets: [{ ...bucket, turns: 10 }], final: false });
+  expect(store.tokenUsage.watermark('p-a').lastTurnId).toBe(10);
+  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 20, buckets: [{ ...bucket, turns: 10 }], final: true });
+  engine('p-a').say({ type: 'usage.turn', turnId: 21, minActiveTurnId: null, bucket });
+
+  expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 21 });
+  expect(store.tokenUsage.watermark('p-a').lastTurnId).toBe(21);
+});
+
 test('concurrent wakes spawn one engine, which gets every snapshot on wake and again on a mutation', async () => {
   const { store, spawn, supervisor, engine } = host(true, () => ({ claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } }));
   const holds = [supervisor.hold('p-a'), supervisor.hold('p-a'), supervisor.wake('p-a')];
@@ -115,7 +132,7 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
 
   expect(spawn).toHaveBeenCalledTimes(1);
   const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
-  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.mcp', 'snapshot.quota', 'lifecycle.wake']);
+  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.mcp', 'lifecycle.wake', 'snapshot.quota']);
   expect(engine('p-a').sent[2]).toEqual({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } } });
 
   const subscriptions = new SubscriptionService(store, supervisor, fakeTools());

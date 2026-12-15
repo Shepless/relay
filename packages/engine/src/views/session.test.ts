@@ -44,6 +44,17 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
   await expect(session.receive({ type: 'snapshot.quota' } as never)).rejects.toThrow();
 });
 
+test('a wake\'s token backfill waits for the quota snapshot that names its providers, and ends the backfill even when empty', async () => {
+  const { session, sent } = engine();
+  const backfills = () => sent.filter((message) => message.type === 'usage.backfill');
+  await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
+  expect(backfills()).toEqual([]);
+  await session.receive({ type: 'snapshot.quota', quota: { subscriptions: [] } });
+  expect(backfills()).toEqual([{ type: 'usage.backfill', upToTurnId: 0, buckets: [], final: true }]);
+  await session.receive({ type: 'snapshot.quota', quota: { subscriptions: [] } });
+  expect(backfills()).toHaveLength(1);
+});
+
 test('files.* serve the project\'s files over IPC, and a deletion settles the chat card that asked for it', async () => {
   const e = engine();
   const saved = await rpc(e, 'files.saveDoc', { title: 'House rules', summary: 'How we work', alwaysInclude: true, body: 'Be plain' });

@@ -9,7 +9,7 @@ import type { ToolCaller, ToolServer } from '../tools/server';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
 import { SessionRecords, type TurnContext, type TurnEnd, type TurnUsage } from './records';
 import { TurnStream } from './stream';
-import { minActiveTurnId } from './usage-sync';
+import { holdTurnActive, minActiveTurnId } from './usage-sync';
 
 /** The runner child process, as much of it as a session uses (a `ChildProcess` is one). */
 export interface RunnerProcess {
@@ -224,6 +224,8 @@ export class AcpSession {
     const turnId = opened ?? this.records.startTurn(source);
     if (opened !== undefined) this.records.runTurn(opened);
     const stream = new TurnStream(this.records, turnId, this.now);
+    // an owner's stop marks the turn terminal at once, but its usage is only known once the runner answers
+    const release = holdTurnActive(this.options.conn, turnId);
     this.stream = stream;
     this.context = null;
     let end: TurnEnd = { state: 'failed', stopReason: null, usage: null };
@@ -240,8 +242,10 @@ export class AcpSession {
       try {
         stream.flush();
         const usage = this.records.finishTurn(turnId, end, { promptStartedAt, context: this.context });
+        release();
         this.reportUsage(usage);
       } finally {
+        release();
         this.stream = null;
         this.options.onIdle?.(this.options.caller.sessionId);
       }

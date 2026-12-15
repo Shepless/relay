@@ -1,7 +1,7 @@
 import type { EngineToServer } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { addSlice, testProject } from '../pipeline/fixture';
-import { backfillTurnUsage, MIN_ACTIVE_TURN_SQL, minActiveTurnId } from './usage-sync';
+import { backfillTurnUsage, holdTurnActive, MIN_ACTIVE_TURN_SQL, minActiveTurnId } from './usage-sync';
 
 const DAY = 86_400_000;
 const NOW = Date.UTC(2026, 11, 14, 12);
@@ -54,12 +54,12 @@ test('a backfill buckets recent uncounted turns by day, subscription, model and 
   expect(by['codex/lead']).toMatchObject({ turns: 1, cacheDenomTokens: 0, partialTurns: 1 });
 });
 
-test('a backfill past the watermark only, moves it even with nothing recent, and sends nothing when no turn is new', () => {
+test('a backfill past the watermark only, moves it even with nothing recent, and ends with an empty final chunk when no turn is new', () => {
   const { conn, turn } = project();
   const a = turn('lead', NOW - 200 * DAY);
   const b = turn('lead', NOW - 100 * DAY);
   expect(backfill(conn, a)).toEqual([{ type: 'usage.backfill', upToTurnId: b, buckets: [], final: true }]);
-  expect(backfill(conn, b)).toEqual([]);
+  expect(backfill(conn, b)).toEqual([{ type: 'usage.backfill', upToTurnId: b, buckets: [], final: true }]);
 });
 
 test('a backfill stops short of a running turn, which reports itself, and sends at most 500 buckets a chunk', () => {
@@ -76,7 +76,23 @@ test('a backfill stops short of a running turn, which reports itself, and sends 
   many.conn.db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, model_id, created_at, ended_at) VALUES ${rows}`);
   const chunks = backfill(many.conn, 0);
   expect(chunks.map((c) => [c.buckets.length, c.final])).toEqual([[500, false], [500, false], [1, true]]);
-  expect(new Set(chunks.map((c) => c.upToTurnId))).toEqual(new Set([1001]));
+  // each chunk is a range of turn ids ending where the host's watermark may move to, so a cut-short backfill resumes after it
+  expect(chunks.map((c) => c.upToTurnId)).toEqual([500, 1000, 1001]);
+});
+
+test('queued and unwinding turns hold the ledger back like running ones, until released', () => {
+  const { conn, turn } = project();
+  const first = turn('lead', NOW - DAY);
+  const queued = turn('lead', null, 'queued');
+  const stopped = turn('lead', NOW - DAY, 'stopped'); // the owner stopped it; its runner has not answered yet
+  turn('lead', NOW - DAY);
+  expect(minActiveTurnId(conn)).toBe(queued);
+  const release = holdTurnActive(conn, stopped);
+  conn.prepare("UPDATE turns SET state = 'done' WHERE id = ?").run(queued);
+  expect(minActiveTurnId(conn)).toBe(stopped);
+  expect(backfill(conn, 0)).toMatchObject([{ upToTurnId: first, final: true }]);
+  release();
+  expect(minActiveTurnId(conn)).toBeNull();
 });
 
 test('the oldest running turn is read through the partial index turns_active', () => {

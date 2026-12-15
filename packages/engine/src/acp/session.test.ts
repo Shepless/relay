@@ -11,6 +11,7 @@ import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 import { RpcError } from './rpc';
 import { isAcpAuthError } from './session';
+import { minActiveTurnId } from './usage-sync';
 
 const PID = 4242;
 
@@ -501,4 +502,34 @@ test('external MCP servers follow relay-mcp on session/new and session/load, gat
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a turn the owner stopped keeps the ledger\'s watermark behind it until its runner has answered', async () => {
+  const conn = dispatchProject();
+  const during: (number | null)[] = [];
+  const reported: (number | null)[] = [];
+  const runner = mockRunner(PID, {
+    notification: () => undefined,
+    request: async (method) => {
+      if (method === 'session/new') return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }, { id: 'effort', category: 'thought_level' }] };
+      if (method !== 'session/prompt') return {};
+      conn.prepare("UPDATE turns SET state = 'stopped', ended_at = 1 WHERE session_id = 'w1'").run();
+      during.push(minActiveTurnId(conn));
+      return CAPTURED.claude.promptResult;
+    },
+  });
+  const session = await AcpSession.start({
+    conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
+    route: { runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' }, agentName: 'Coder',
+    caller: { role: 'worker', sessionId: 'w1', dispatchId: DISPATCH }, cwd: '/wt/1', command: ['claude-acp', '--stdio'],
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    lease: { leaseId: 'lease-1', kind: 'agent', send: () => undefined }, now: testClock().now,
+    onTurnUsage: (event) => reported.push(event.minActiveTurnId),
+  });
+  await session.prompt('Build it', 'step');
+
+  expect(during).toEqual([1]);
+  expect(reported).toEqual([null]);
+  runner.exit();
+  await session.exited;
 });

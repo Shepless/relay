@@ -289,7 +289,7 @@ export const engineToServer = discriminated(
     minActiveTurnId: nullable(number({ integer: true, min: 1 })),
     bucket: usageBucket,
   }),
-  /** Turns the ledger missed (a crash), in chunks; the `final` chunk moves the watermark to `upToTurnId`. */
+  /** Turns the ledger missed (a crash), in chunks of turn-id ranges; each chunk moves the watermark to its `upToTurnId`, and `final` ends the backfill. */
   object({
     type: literal('usage.backfill'),
     upToTurnId: count,

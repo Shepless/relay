@@ -396,6 +396,8 @@ test('backups are listed, taken and restored with the engine kept stopped during
   db.exec("UPDATE notes SET text = 'after'");
   db.close();
   await h.supervisor.hold('p-a');
+  const bucket = { dayUtc: '1970-01-01', subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'lead', turns: 1, inputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, cacheDenomTokens: 0, outputTokens: 1, costUsd: 0, partialTurns: 0 } as const;
+  h.store.tokenUsage.recordTurn('p-a', { turnId: 90, minActiveTurnId: null, bucket });
 
   const restored = h.rpc['global.projects.backups']({ op: 'restore', projectId: 'p-a', backupId: taken!.id });
   // a tab wakes the engine the moment the restore has stopped it: the new engine waits for the swap to finish
@@ -404,6 +406,8 @@ test('backups are listed, taken and restored with the engine kept stopped during
   const { backups } = await restored;
   await woken;
 
+  // the restored database's turn ids restart below the old watermark, so the ledger starts afresh for the project
+  expect(h.store.tokenUsage.watermark('p-a')).toEqual({ lastTurnId: 0, alreadyCountedTurnIds: [] });
   expect(backups).toHaveLength(2); // the one restored and the safety snapshot taken before it
   expect(h.spawned.map(({ saw }) => saw)).toEqual([['after'], ['before']]);
   expect(h.supervisor.state('p-a')).toBe('active');

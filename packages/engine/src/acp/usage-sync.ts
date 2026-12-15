@@ -1,5 +1,5 @@
-// What the engine tells the host's token ledger (`global.db`): the oldest turn still running (the ledger's watermark
-// may never pass it), the role a session's turns count under, and the backfill of terminal turns the ledger missed
+// What the engine tells the host's token ledger (`global.db`): the oldest turn still queued, running or unwinding (the
+// ledger's watermark may never pass it), the role a session's turns count under, and the backfill of terminal turns the ledger missed
 // (a crash, an upgrade). Live turns and the backfill classify with the one SQL expression below.
 import type { EngineToServer } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
@@ -24,13 +24,30 @@ export const usageRoleSql = `CASE
 /** Joins a session `s` to the run `r` its dispatch belongs to, for `usageRoleSql`. */
 export const USAGE_ROLE_JOINS = `LEFT JOIN step_dispatches AS d ON d.id = s.dispatch_id LEFT JOIN runs AS r ON r.id = d.run_id`;
 
-/** Named explicitly: unforced, SQLite walks `turns` by rowid from the oldest finished turn instead of the few active ones. */
-export const MIN_ACTIVE_TURN_SQL = `SELECT min(id) AS id FROM turns INDEXED BY turns_active WHERE state = 'running'`;
+/** Named explicitly (and worded as the index's own WHERE, which SQLite matches textually): unforced, SQLite walks `turns` by rowid from the oldest finished turn instead of the few active ones. */
+export const MIN_ACTIVE_TURN_SQL = `SELECT min(id) AS id FROM turns INDEXED BY turns_active WHERE state = 'queued' OR state = 'running'`;
 
-/** The oldest turn still running, through the partial index `turns_active`; null when none. */
+/**
+ * Turns whose prompt is still in flight, by database. The owner's stop marks a turn `stopped` (terminal, with no tokens
+ * yet) before its runner answers, so the table alone would let a newer turn's report move the ledger's watermark past
+ * one whose usage is still to come.
+ */
+const unwinding = new WeakMap<SqlConnection, Set<number>>();
+
+/** Holds `turnId` as active until the returned release is called, whatever state its row is in. */
+export function holdTurnActive(conn: SqlConnection, turnId: number): () => void {
+  const held = unwinding.get(conn) ?? new Set<number>();
+  unwinding.set(conn, held);
+  held.add(turnId);
+  return () => void held.delete(turnId);
+}
+
+/** The oldest turn still queued, running or unwinding, through the partial index `turns_active`; null when none. */
 export function minActiveTurnId(conn: SqlConnection): number | null {
   const row = conn.prepare(MIN_ACTIVE_TURN_SQL).get() as { id: number | null };
-  return row.id === null ? null : Number(row.id);
+  const ids = [...(unwinding.get(conn) ?? [])];
+  if (row.id !== null) ids.push(Number(row.id));
+  return ids.length === 0 ? null : Math.min(...ids);
 }
 
 const NEWEST_TERMINAL = `SELECT max(id) AS id FROM turns WHERE id > ? AND id <= ? AND state IN ('done', 'failed', 'stopped') AND ended_at IS NOT NULL`;
@@ -52,11 +69,17 @@ export interface UsageWatermark {
   readonly alreadyCountedTurnIds: readonly number[];
 }
 
+/** The last turn of the next page of at most `CHUNK` recent terminal turns past `cursor` (and how many it holds). */
+const PAGE_END = `SELECT max(id) AS id, count(*) AS n FROM (SELECT id FROM turns WHERE id > ? AND id <= ? AND state IN ('done', 'failed', 'stopped') AND ended_at >= ? ORDER BY id LIMIT ${CHUNK})`;
+
 /**
- * Sends the host the terminal turns its ledger missed, as `usage.backfill` chunks of at most 500 buckets, the last one
- * `final`. Only turns older than the oldest running one are taken (a running turn reports itself live and the watermark
- * may not pass it); the watermark still moves up to the newest of them when none is recent enough to count, so old
- * turns are never scanned twice. `providerOf` names the provider of a subscription (its bucket's `runner`).
+ * Sends the host the terminal turns its ledger missed, as `usage.backfill` chunks, the last one `final`. Each chunk is
+ * a range of turn ids (at most 500 turns, so at most 500 buckets) and carries the id its range ends at: the host counts
+ * and moves its watermark per chunk, so a backfill cut short resumes after the last chunk and never counts one twice.
+ * Only turns older than the oldest active one are taken (an active turn reports itself live and the watermark may not
+ * pass it); the watermark still moves up to the newest of them when none is recent enough to count, so old turns are
+ * never scanned twice. A `final` chunk is always sent, even when empty: it tells the host the backfill is over.
+ * `providerOf` names the provider of a subscription (its bucket's `runner`).
  */
 export function backfillTurnUsage(
   conn: SqlConnection, watermark: UsageWatermark, now: number, send: (message: EngineToServer) => void, providerOf: (subscriptionId: string) => string,
@@ -64,12 +87,19 @@ export function backfillTurnUsage(
   const active = minActiveTurnId(conn);
   const ceiling = active === null ? Number.MAX_SAFE_INTEGER : active - 1;
   const newest = (conn.prepare(NEWEST_TERMINAL).get(watermark.lastTurnId, ceiling) as { id: number | null }).id;
-  if (newest === null) return;
-  const upToTurnId = Number(newest);
-  const rows = conn.prepare(BUCKETS).all(watermark.lastTurnId, upToTurnId, now - BACKFILL_DAYS * DAY_MS, JSON.stringify(watermark.alreadyCountedTurnIds)) as
-    Omit<UsageBucket, 'runner'>[];
-  const buckets = rows.map((row): UsageBucket => ({ ...row, runner: providerOf(row.subscriptionId) }));
-  for (let at = 0; at === 0 || at < buckets.length; at += CHUNK) {
-    send({ type: 'usage.backfill', upToTurnId, buckets: buckets.slice(at, at + CHUNK), final: at + CHUNK >= buckets.length });
+  if (newest === null) {
+    send({ type: 'usage.backfill', upToTurnId: watermark.lastTurnId, buckets: [], final: true });
+    return;
+  }
+  const since = now - BACKFILL_DAYS * DAY_MS;
+  const counted = JSON.stringify(watermark.alreadyCountedTurnIds);
+  let cursor = watermark.lastTurnId;
+  for (let final = false; !final; ) {
+    const page = conn.prepare(PAGE_END).get(cursor, Number(newest), since) as { id: number | null; n: number };
+    final = page.n < CHUNK;
+    const upToTurnId = final || page.id === null ? Number(newest) : Number(page.id);
+    const rows = conn.prepare(BUCKETS).all(cursor, upToTurnId, since, counted) as Omit<UsageBucket, 'runner'>[];
+    send({ type: 'usage.backfill', upToTurnId, buckets: rows.map((row): UsageBucket => ({ ...row, runner: providerOf(row.subscriptionId) })), final });
+    cursor = upToTurnId;
   }
 }

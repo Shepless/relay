@@ -29,15 +29,30 @@ test('out-of-order, replayed and backfilled turns are each counted exactly once 
   expect(store.tokenUsage.watermark('p1')).toEqual({ lastTurnId: 102, alreadyCountedTurnIds: [] });
   expect(store.tokenUsage.recordTurn('p1', { turnId: 101, minActiveTurnId: null, bucket: bucket() })).toBe(false);
 
-  // A crash-recovery backfill: a chunk below the watermark is ignored, a newer one lands once and moves it only when final.
-  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 102, buckets: [bucket()], final: true })).toBe(false);
-  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 110, buckets: [bucket({ turns: 3 })], final: false })).toBe(true);
-  expect(store.tokenUsage.watermark('p1').lastTurnId).toBe(102);
-  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 110, buckets: [], final: true })).toBe(true);
-  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 110, buckets: [bucket()], final: true })).toBe(false);
+  // A crash-recovery backfill: a chunk below the watermark is ignored, each newer one lands once and moves it.
+  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 102, buckets: [bucket()] })).toBe(false);
+  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 105, buckets: [bucket({ turns: 2 })] })).toBe(true);
+  expect(store.tokenUsage.watermark('p1').lastTurnId).toBe(105);
+  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 110, buckets: [bucket()] })).toBe(true);
+  // the same chunks again, as after a backfill cut short and sent anew from its start
+  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 105, buckets: [bucket({ turns: 2 })] })).toBe(false);
+  expect(store.tokenUsage.applyBackfill('p1', { upToTurnId: 110, buckets: [bucket()] })).toBe(false);
 
-  expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 5, inputTokens: 300, outputTokens: 150, costUsd: 1.5 });
+  expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 5, inputTokens: 400, outputTokens: 200, costUsd: 2 });
   expect(inflight(db)).toEqual({ n: 0 });
+});
+
+test('resetWatermark forgets a project\'s ledger, watermark and inflight turns, and only its own', () => {
+  const { db, store } = setup();
+  db.prepare("INSERT INTO projects (id, name, title, path, position, created_at, updated_at) VALUES ('p2', 'Beta', 'Beta', '/w/b', 2, 1, 1)").run();
+  store.tokenUsage.recordTurn('p1', { turnId: 5, minActiveTurnId: 3, bucket: bucket() });
+  store.tokenUsage.recordTurn('p2', { turnId: 5, minActiveTurnId: null, bucket: bucket() });
+  store.tokenUsage.resetWatermark('p1');
+  expect(store.tokenUsage.watermark('p1')).toEqual({ lastTurnId: 0, alreadyCountedTurnIds: [] });
+  expect(store.tokenUsage.summary(7).byProject).toMatchObject([{ projectId: 'p2', turns: 1 }]);
+  expect(store.tokenUsage.watermark('p2').lastTurnId).toBe(5);
+  // a restored database whose turn ids restart below the old watermark is counted again from the start
+  expect(store.tokenUsage.recordTurn('p1', { turnId: 2, minActiveTurnId: null, bucket: bucket() })).toBe(true);
 });
 
 test('summary groups by subscription, model, project, role and zero-filled day, with an honest cache hit rate', async () => {
