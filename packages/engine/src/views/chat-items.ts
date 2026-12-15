@@ -341,7 +341,8 @@ export function handoffSummaryWithMeta(conn: Pick<SqlConnection, 'prepare'>, rea
 /** `countTurns` false skips finding where the session began, for a caller that only reads the text (`carriedTurns` is then 0). */
 function summarise(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null, countTurns: boolean): { text: string; carriedTurns: number } {
   const rows = conn.prepare(RECENT_MESSAGES).all(sessionId, exceptTurn) as unknown as { ordinal: number; turnId: number | null; turnState: string | null; kind: string; payload: string | null; hash: string | null }[];
-  const since = countTurns ? epochStart(conn, sessionId) : 0;
+  // Not counting: no ordinal is past +∞, so no turn is counted and the epoch seek is skipped.
+  const since = countTurns ? epochStart(conn, sessionId) : Number.POSITIVE_INFINITY;
   const lines: string[] = [];
   const turns = new Set<number>();
   let budget = HANDOFF_BYTES - Buffer.byteLength(HANDOFF_HEADER, 'utf8');
@@ -353,7 +354,7 @@ function summarise(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, ses
     const line = clip(`${who}: ${said}`, budget);
     lines.unshift(line);
     // A failed or stopped turn, or one an earlier session already left, is not one the dropped count was taken from.
-    if (countTurns && row.turnId !== null && row.turnState === 'done' && row.ordinal > since) turns.add(row.turnId);
+    if (row.turnId !== null && row.turnState === 'done' && row.ordinal > since) turns.add(row.turnId);
     budget -= Buffer.byteLength(line, 'utf8') + 2;
     if (budget < 4) break; // room for no more than the mark of a cut
   }
