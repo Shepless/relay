@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { isDirectLocal } from '../auth/token';
+import { isDirectLocal } from '../auth/provider';
 
 /** The RFC 6455 key suffix a server hashes with the client's key to accept an upgrade. */
 const ACCEPT_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';

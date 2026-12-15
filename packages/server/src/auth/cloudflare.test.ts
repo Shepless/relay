@@ -55,6 +55,11 @@ test('an empty or absent allowlist admits any verified identity, with or without
   }
 });
 
+test.each(['127.0.0.1', '10.0.0.5', 'printer.local', 'db.internal'])('keys are never fetched from a team domain of %j: the provider cannot decide, so nobody is let in', async (teamDomain) => {
+  const provider = cloudflareAccessProvider({ teamDomain, audience: 'aud-main', now: () => NOW });
+  await expect(provider.authenticate({ headers: { 'cf-access-jwt-assertion': jwt(claims) }, remoteAddress: '203.0.113.9' })).rejects.toThrow(/public team domain/);
+});
+
 describe('testCloudflareCerts', () => {
   const publicIp = async (): Promise<string[]> => ['104.16.0.1'];
   const certs = async () => ({ status: 200, body: { keys: [{ kty: 'RSA', kid: 'a' }, { kty: 'EC', kid: 'b' }] } });

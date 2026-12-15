@@ -113,6 +113,8 @@ test('/api/health answers from this machine without a credential, and from elsew
 test('the provider is pluggable: local lets in this machine only, and a bearer edge asks its own verifier', async () => {
   expect((await call(localProvider(), '/probe', '127.0.0.1')).status).toBe(200);
   expect((await call(localProvider(), '/probe', '203.0.113.9')).status).toBe(401);
+  // a reverse proxy on this machine forwards remote users: loopback with proxy headers is not the owner
+  for (const header of ['x-forwarded-for', 'forwarded', 'cf-connecting-ip']) expect((await call(localProvider(), '/probe', '127.0.0.1', { [header]: '203.0.113.9' })).status).toBe(401);
 
   const oidc = bearerProvider(async (token) => (token === 'good' ? { subject: 'oidc-user' } : null));
   expect((await call(oidc, '/probe', '203.0.113.9', { authorization: 'Bearer good' })).status).toBe(200);

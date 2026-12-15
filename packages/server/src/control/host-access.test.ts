@@ -160,3 +160,36 @@ test('a preview domain change reaches the preview manager, and Cloudflare certs 
   await expect(service.testCertificates('t.cloudflareaccess.com')).resolves.toMatchObject({ ok: true, keyCount: 2 });
   expect(testCerts).toHaveBeenCalledWith('t.cloudflareaccess.com');
 });
+
+test('boot fails closed: an environment network host without sign-in, or an unsafe Cloudflare team domain, never starts listening', async () => {
+  const exposed = setup({ ...NO_ENV, host: { value: '0.0.0.0', name: 'RELAY_HOST' } });
+  await expect(exposed.service.listen()).rejects.toThrow(/needs token or Cloudflare/);
+  expect(exposed.live.listen).not.toHaveBeenCalled();
+
+  const cloudflare = (teamDomain: string): EnvOverrides => ({ ...NO_ENV, cloudflare: { value: { teamDomain, audience: ['aud'], allowedEmails: [] }, name: 'RELAY_CF_TEAM_DOMAIN' } });
+  const unsafe = setup(cloudflare('10.0.0.5'));
+  await expect(unsafe.service.listen()).rejects.toThrow(/team domain/);
+  expect(unsafe.live.listen).not.toHaveBeenCalled();
+});
+
+test.each(['10.0.0.5', '[::1]', 'printer.local', 'db.internal', 'localhost', 'https://team.example.com', 'team.example.com/path', 'single'])('a Cloudflare team domain of %j is refused', async (cfTeamDomain) => {
+  const { service, store } = setup();
+  await expect(service.set({ listenMode: 'network', authMode: 'cloudflare', cfTeamDomain, cfAudience: ['aud'] })).rejects.toThrow(/team domain/);
+  expect(store.get().cfTeamDomain).toBeNull();
+});
+
+test('editing who Cloudflare admits (allowed emails, audience) signs remote tabs out; a save that changes nothing there does not', async () => {
+  const { service, mux } = setup();
+  await service.set({ listenMode: 'network', authMode: 'cloudflare', cfTeamDomain: 'team.example.com', cfAudience: ['aud-1'] });
+  mux.disconnectRemote.mockClear();
+
+  await service.set({ previewDomain: 'p.example.com' });
+  expect(mux.disconnectRemote).not.toHaveBeenCalled();
+
+  await service.set({ cfAllowedEmails: ['owner@example.com'] });
+  expect(mux.disconnectRemote).toHaveBeenCalledTimes(1);
+  expect(mux.disconnectRemote).toHaveBeenLastCalledWith(4401, 'Sign-in method changed');
+
+  await service.set({ cfAudience: ['aud-1', 'aud-2'] });
+  expect(mux.disconnectRemote).toHaveBeenCalledTimes(2);
+});

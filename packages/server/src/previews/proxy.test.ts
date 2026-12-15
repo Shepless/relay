@@ -117,7 +117,7 @@ test('a signed-in upgrade to a preview host or path is proxied both ways, withou
   await host.manager.control('p-a', { action: 'start' });
   await host.manager.control('p-b', { action: 'start' });
   host.clock.now += IDLE_MS - 1;
-  const signIn = { 'cf-access-jwt-assertion': 'jwt', 'cf-access-authenticated-user-email': 'me@example.test', cookie: 'CF_Authorization=secret; theme=dark' };
+  const signIn = { 'cf-access-jwt-assertion': 'jwt', 'cf-access-authenticated-user-email': 'me@example.test', cookie: 'CF_Authorization=secret; relay_session=abc.def; theme=dark' };
 
   const byHost = await upgrade(port, '/hmr?token=1', { host: 'PREVIEW-P-A.example.test:443', ...signIn });
   expect(byHost.status).toBe(101);

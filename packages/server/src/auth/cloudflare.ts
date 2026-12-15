@@ -3,6 +3,7 @@
 import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { boundedFetch, guardedFetch } from '../mcp/bounded-fetch';
 import type { AuthProvider, AuthRequest, Identity } from './provider';
 
 interface CloudflareAccessOptions {
@@ -25,6 +26,8 @@ interface CloudflareAccessOptions {
 const REFETCH_MS = 60_000;
 /** A certs URL that has not answered by then fails the load, so a hanging one never pins requests open. */
 const FETCH_TIMEOUT_MS = 10_000;
+/** A team's key set is a few kilobytes; anything near this is not one, so a hostile host cannot stream memory away. */
+const MAX_CERTS_BYTES = 256 * 1024;
 /** Verified tokens kept, so a page's many requests verify one RS256 signature, not one each; the least recently used goes. */
 const VERIFIED_CAPACITY = 64;
 
@@ -43,7 +46,7 @@ export function cloudflareAccessProvider(options: CloudflareAccessOptions): Auth
   if (audiences.size === 0) throw new Error('Cloudflare Access needs at least one audience tag');
   const allowedEmails = new Set((options.allowedEmails ?? []).map((email) => email.trim().toLowerCase()).filter((email) => email !== ''));
   const now = options.now ?? Date.now;
-  const keys = new KeyCache(options.loadKeys ?? (() => fetchKeys(`${issuer}/cdn-cgi/access/certs`)), now);
+  const keys = new KeyCache(options.loadKeys ?? (() => fetchKeys(options.teamDomain)), now);
   const verified = new VerifiedTokens(VERIFIED_CAPACITY);
   return {
     async authenticate(request: AuthRequest): Promise<Identity | null> {
@@ -109,10 +112,13 @@ const identityOf = (claims: Claims): Identity => ({
   ...(typeof claims.email === 'string' ? { email: claims.email } : {}),
 });
 
-async function fetchKeys(url: string): Promise<readonly JsonWebKey[]> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  if (!response.ok) throw new Error(`Cloudflare Access keys at ${url} answered ${response.status}`);
-  const { keys } = (await response.json()) as { keys?: JsonWebKey[] };
+async function fetchKeys(teamDomain: string): Promise<readonly JsonWebKey[]> {
+  const host = normalizeHost(teamDomain);
+  if (host === null) throw new Error('Cloudflare Access needs a public team domain such as myteam.cloudflareaccess.com');
+  const url = certsUrl(host);
+  const { status, body } = await fetchCerts(url);
+  if (status !== 200) throw new Error(`Cloudflare Access keys at ${url} answered ${status}`);
+  const { keys } = body as { keys?: JsonWebKey[] };
   return keys ?? [];
 }
 
@@ -189,7 +195,7 @@ interface CertTestDeps {
 const RESERVED_SUFFIXES = ['.localhost', '.local', '.internal'];
 
 /** A bare DNS name with at least two labels, never a literal address or a name that is local by convention. */
-function normalizeHost(input: string): string | null {
+export function normalizeHost(input: string): string | null {
   const host = input.trim().toLowerCase().replace(/^https:\/\//, '').replace(/\/$/, '');
   if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host) || isIP(host) !== 0) return null;
   return host === 'localhost' || RESERVED_SUFFIXES.some((suffix) => host.endsWith(suffix)) ? null : host;
@@ -231,10 +237,16 @@ function isInternalV6(ip: string): boolean {
 
 const resolveAll = async (host: string): Promise<readonly string[]> => (await lookup(host, { all: true })).map((entry) => entry.address);
 
-async function fetchJson(url: string): Promise<{ status: number; body: unknown }> {
-  // redirects are errors: a 3xx must not carry the request to an address that was never checked
-  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-  return { status: response.status, body: response.ok ? await response.json() : null };
+const certsUrl = (host: string): string => `https://${host}/cdn-cgi/access/certs`;
+
+/** Every address is checked at connect time (so a rebinding answer cannot slip in), a redirect is an error, and the body is capped. */
+async function fetchCerts(url: string): Promise<{ status: number; body: unknown }> {
+  const response = await boundedFetch(guardedFetch({ allowLoopback: false }), url, {}, { timeoutMs: FETCH_TIMEOUT_MS, maxBytes: MAX_CERTS_BYTES });
+  if (response.status !== 200) {
+    response.close();
+    return { status: response.status, body: null };
+  }
+  return { status: response.status, body: JSON.parse(await response.read()) as unknown };
 }
 
 function signingKeyCount(body: unknown): number {
@@ -247,11 +259,11 @@ function signingKeyCount(body: unknown): number {
 export async function testCloudflareCerts(input: string, deps: CertTestDeps = {}): Promise<CertTest> {
   const host = normalizeHost(input);
   if (host === null) return { ok: false, url: input.trim(), error: 'Enter a public team domain such as myteam.cloudflareaccess.com' };
-  const url = `https://${host}/cdn-cgi/access/certs`;
+  const url = certsUrl(host);
   try {
     const addresses = await (deps.resolve ?? resolveAll)(host);
     if (addresses.length === 0 || addresses.some(isInternalAddress)) return { ok: false, url, error: `${host} resolves to a private or local address` };
-    const { status, body } = await (deps.fetchJson ?? fetchJson)(url);
+    const { status, body } = await (deps.fetchJson ?? fetchCerts)(url);
     if (status !== 200) return { ok: false, url, error: `The certs URL answered ${status}` };
     const keyCount = signingKeyCount(body);
     return keyCount > 0 ? { ok: true, url, keyCount } : { ok: false, url, error: 'The certs URL answered, but holds no signing keys' };

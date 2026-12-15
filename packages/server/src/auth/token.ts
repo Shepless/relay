@@ -2,7 +2,7 @@
 // browser (no proxy headers) is always let in, so a lost token never locks the owner out.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
-import { isLoopback, type AuthProvider, type AuthRequest } from './provider';
+import { isDirectLocal, type AuthProvider } from './provider';
 
 interface TokenOptions {
   /** The plaintext access token the owner types into the unlock page. */
@@ -29,10 +29,6 @@ const MAX_RATE_IPS = 1024;
 const RATE_LIMIT = 10;
 const RATE_WINDOW_MS = 60_000;
 const MAX_BODY_BYTES = 4096;
-const FORWARD_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip'] as const;
-
-/** Loopback without proxy headers: a reverse proxy on this machine forwards remote users and must not pass as local. */
-export const isDirectLocal = ({ headers, remoteAddress }: AuthRequest): boolean => isLoopback(remoteAddress) && FORWARD_HEADERS.every((name) => headers[name] === undefined);
 
 const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
 const safeEqual = (a: Buffer, b: Buffer): boolean => a.length === b.length && timingSafeEqual(a, b);

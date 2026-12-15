@@ -24,9 +24,14 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 export const isLoopback = (address: string | undefined): boolean => address !== undefined && LOOPBACK.has(address);
 
-/** Local development: whoever reaches the server from this machine is the owner, and nobody else is let in. */
+const FORWARD_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip'] as const;
+
+/** Loopback without proxy headers: a reverse proxy on this machine forwards remote users and must not pass as local. */
+export const isDirectLocal = ({ headers, remoteAddress }: AuthRequest): boolean => isLoopback(remoteAddress) && FORWARD_HEADERS.every((name) => headers[name] === undefined);
+
+/** Local development: whoever reaches the server directly from this machine is the owner, and nobody else is let in. */
 export function localProvider(): AuthProvider {
-  return { authenticate: async ({ remoteAddress }) => (isLoopback(remoteAddress) ? { subject: 'local' } : null) };
+  return { authenticate: async (request) => (isDirectLocal(request) ? { subject: 'local' } : null) };
 }
 
 /** An OIDC (or any bearer-token) edge: the token from `Authorization: Bearer …` goes to `verify`, which says who it is. */

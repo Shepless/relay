@@ -7,7 +7,8 @@ import { BRIDGE_PATH, BRIDGE_SCRIPT, MAX_BRIDGE_HTML_BYTES, decodeBody, injectBr
 
 /** Relay's own sign-in (`cf-access-jwt-assertion`, `cf-access-authenticated-user-email`, …), which a preview app must never be handed. */
 const SIGN_IN_HEADER = /^cf-access-/i;
-const SIGN_IN_COOKIE = /^CF_Authorization=/;
+/** Cloudflare's session and Relay's own host-wide `HttpOnly` one: a path-mode preview app shares Relay's origin, so it would otherwise be sent both. */
+const SIGN_IN_COOKIE = /^(?:CF_Authorization|relay_session)=/;
 /** How long an upgrade waits for its upstream to answer. */
 const UPGRADE_MS = 10_000;
 /** How long a socket that has finished sending waits for its peer to close before both are destroyed. */

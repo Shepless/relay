@@ -75,7 +75,7 @@ test('a project whose host label would pass 63 characters, or a host with no dom
   expect(await visit(host.url, '/', 'preview-p-a.example.test')).toMatch(/^A /);
 });
 
-test('the preview app is never handed Relay’s Cloudflare sign-in, header or cookie, but keeps its own cookies', async () => {
+test('the preview app is never handed Relay’s Cloudflare or session sign-in, header or cookie, but keeps its own cookies', async () => {
   host = await previewHost();
   const app = createServer((req, res) => res.end(JSON.stringify(req.headers)));
   await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
@@ -84,7 +84,7 @@ test('the preview app is never handed Relay’s Cloudflare sign-in, header or co
     await host.manager.control('p-a', { action: 'start' });
     const headers = {
       host: 'preview-p-a.example.test', 'cf-access-jwt-assertion': 'jwt', 'cf-access-authenticated-user-email': 'me@example.test',
-      cookie: 'CF_Authorization=secret; theme=dark',
+      cookie: 'CF_Authorization=secret; relay_session=abc.def; theme=dark',
     };
     const seen = await new Promise<Record<string, string>>((resolve, reject) => {
       request(host.url, { headers }, (res) => {

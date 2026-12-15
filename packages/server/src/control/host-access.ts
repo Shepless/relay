@@ -3,7 +3,7 @@
 // preview domain, and signs remote tabs out, all without a restart.
 import type { GlobalStore, HostAccess, HostAccessPatch } from '@relay-v3/storage';
 import { randomBytes } from 'node:crypto';
-import { cloudflareAccessProvider, testCloudflareCerts } from '../auth/cloudflare';
+import { cloudflareAccessProvider, normalizeHost, testCloudflareCerts } from '../auth/cloudflare';
 import { localProvider, type AuthProvider, type AuthRequest, type Identity } from '../auth/provider';
 import { tokenProvider, type TokenGate } from '../auth/token';
 import type { LiveHttpServer } from '../http/live-server';
@@ -167,6 +167,8 @@ export class HostAccessService {
   async listen(): Promise<void> {
     const row = this.deps.store.get();
     const now = effectiveAccess(row, this.deps.env);
+    // the same refusal a change gets: an environment-fixed or stored setup must not boot a listener that fails open
+    this.assertSafe(now);
     this.applyAuth(row, now);
     await this.deps.live.listen(now.bindHost, now.port);
   }
@@ -292,7 +294,8 @@ export class HostAccessService {
   private assertSafe(now: Effective): void {
     if (!Number.isInteger(now.port) || now.port < 1 || now.port > 65_535) throw new CodedError('invalid', 'The port must be a whole number from 1 to 65535');
     if (now.previewDomain !== null && !HOSTNAME.test(now.previewDomain)) throw new CodedError('invalid', 'The preview domain must be a hostname such as relay.example.com');
-    if (now.authMode === 'cloudflare' && (!now.cloudflare || !HOSTNAME.test(now.cloudflare.teamDomain) || !now.cloudflare.teamDomain.includes('.'))) {
+    // a bare public DNS name: the certs fetch and the token issuer are built from it, so a URL, IP literal or `.local`/`.internal` name is refused
+    if (now.authMode === 'cloudflare' && (!now.cloudflare || normalizeHost(now.cloudflare.teamDomain) !== now.cloudflare.teamDomain)) {
       throw new CodedError('invalid', 'Cloudflare Access needs a team domain such as myteam.cloudflareaccess.com and at least one audience tag');
     }
     if (now.listenMode === 'network' && now.authMode === 'local') throw new CodedError('invalid', 'A network listener needs token or Cloudflare authentication');
@@ -313,7 +316,8 @@ export class HostAccessService {
       throw error;
     }
     if (after.previewDomain !== before.previewDomain) this.deps.previews.setDomain(after.previewDomain);
-    if (after.authMode !== before.authMode || (before.listenMode === 'network' && after.listenMode === 'local')) {
+    // any change to who is let in (mode, team domain, audience, allowed emails) drops tabs the old rules admitted
+    if (!sameAuth(before, after, patch) || (before.listenMode === 'network' && after.listenMode === 'local')) {
       this.deps.mux.disconnectRemote(SIGNED_OUT, after.listenMode === 'local' ? 'Server switched to local-only mode' : 'Sign-in method changed');
     }
   }
