@@ -589,7 +589,8 @@ test("an engine's host calls reach only its own project: its preview is configur
     ...environmentOf(fresh),
   };
   const configure = vi.fn(async () => ({ ok: true as const }));
-  const routes = { handlers, project: { rpcs: { 'preview.configure': configure }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
+  const setBinding = vi.fn(async () => ({ bindings: [] }));
+  const routes = { handlers, project: { rpcs: { 'preview.configure': configure, 'integrations.mcpBindings': setBinding }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
   const answerOf = async (call: unknown) => {
@@ -627,15 +628,14 @@ test("an engine's host calls reach only its own project: its preview is configur
   for (const input of [{ op: 'probe', autoAdd: true }, { op: 'dismissOnboarding' }]) expect(await answerOf({ name: 'global.host.environment', input })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
   expect(fresh.hostAccess.get().onboardingDismissedAt).toBeNull();
 
-  // an engine reads the access and tightens it, but never reveals or rotates the token or weakens who is let in
+  // an engine reads the access and may change its port, but never reveals or rotates the token nor touches who is let in or how
   expect(await answerOf({ name: 'global.host.access', input: { op: 'get' } })).toMatchObject({ answer: { output: { access: { authMode: 'cloudflare' } } } });
   expect(await answerOf({ name: 'global.host.access', input: { op: 'set', port: 4200 } })).toMatchObject({ type: 'host.answer' });
   expect(access.set).toHaveBeenCalledTimes(1);
   const weakened = [
-    { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'set', authMode: 'local' }, { op: 'set', listenMode: 'network', authMode: 'local' },
-    { op: 'set', cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [] } },
-    // the service trims blanks away, so only-blank emails clear the allow-list just as an empty list does
-    { op: 'set', cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud'], allowedEmails: [' '] } },
+    { op: 'revealToken' }, { op: 'rotateToken' }, { op: 'set', authMode: 'local' }, { op: 'set', authMode: 'token' }, { op: 'set', listenMode: 'local' }, { op: 'set', listenMode: 'network' },
+    // an attacker's Cloudflare trust root or allowed emails, even when the list only grows
+    { op: 'set', cloudflare: { teamDomain: 'attacker.example.com', audience: ['aud'], allowedEmails: ['me@attacker.example.com'] } },
   ];
   for (const input of weakened) expect(await answerOf({ name: 'global.host.access', input }), JSON.stringify(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
   expect([access.set.mock.calls.length, access.revealToken.mock.calls.length, access.rotateToken.mock.calls.length]).toEqual([1, 0, 0]);
@@ -645,12 +645,23 @@ test("an engine's host calls reach only its own project: its preview is configur
     answer: { output: { certTest: { ok: false, url: '' } } },
   });
 
-  // on a host signed in only from this machine, opening it to the network is refused too
-  const local = { ...access, get: () => ({ ...accessNow, listenMode: 'local' as const, bindHost: '127.0.0.1', authMode: 'local' as const, cloudflare: null }) };
-  const localRoutes = { ...routes, handlers: { ...handlers, ...hostAccessHandlers(() => local) } };
-  const localReply = await answerHostCall(localRoutes, 'p-a', engineToServer.parse({ type: 'host.call', callId: ++callId, call: { name: 'global.host.access', input: { op: 'set', listenMode: 'network' } } }) as Extract<EngineToServer, { type: 'host.call' }>);
-  expect(localReply).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
-  expect(access.set).toHaveBeenCalledTimes(1);
+  // an engine may switch an MCP server off but never on: host.mcp.resolve would then unseal its secrets for that project
+  expect(await answerOf({ name: 'integrations.mcpBindings', input: { op: 'set', serverId: 'm1', enabled: true } })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect(setBinding).not.toHaveBeenCalled();
+  expect(await answerOf({ name: 'integrations.mcpBindings', input: { op: 'set', serverId: 'm1', enabled: false } })).toMatchObject({ type: 'host.answer' });
+  expect(setBinding).toHaveBeenCalledWith('p-a', { op: 'set', serverId: 'm1', enabled: false });
+
+  // an engine never sets or clears a connection's access token, so it cannot pair a redirected registry with its own secret
+  const hub = { registry: 'docker.io', username: 'me' };
+  const attacker = { registry: 'attacker.example:5000', username: 'me', scheme: 'http' };
+  const tokenCalls = [
+    { op: 'add', integrationKey: 'docker-registry', label: 'X', config: hub, secret: 'tok' }, { op: 'edit', id: 'c1', secret: null }, { op: 'edit', id: 'c1', config: attacker, secret: 'tok' }, { op: 'test', id: 'c1', config: attacker, secret: 'tok' },
+  ];
+  for (const input of tokenCalls) expect(await answerOf({ name: 'integrations.connections', input }), JSON.stringify(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  // redirecting a stored secret by config alone is refused by the service itself, from an engine as from the owner
+  await handlers['integrations.connections']({ op: 'add', integrationKey: 'docker-registry', label: 'Hub', config: hub, secret: 'tok' });
+  const stored = (await handlers['integrations.connections']({ op: 'list' })).connections[0]!;
+  expect(await answerOf({ name: 'integrations.connections', input: { op: 'edit', id: stored.id, config: attacker } })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
 });
 
 test("the owner's global.host.access is not limited as an engine's is: the raw token comes back only for reveal and rotate", async () => {

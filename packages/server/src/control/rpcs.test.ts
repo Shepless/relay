@@ -116,7 +116,9 @@ test('an engine reaches integrations.mcp and integrations.mcpBindings, refused e
     { op: 'test', id },
     { op: 'oauthDisconnect', id },
   ]) expect(await mcp(input)).toMatchObject({ type: 'host.answer' });
-  expect(await callAs('p1', 'integrations.mcpBindings', { op: 'set', serverId: id, enabled: true })).toMatchObject({ answer: { output: { bindings: [{ serverId: id }] } } });
+  // switching a server on is the owner's alone: an engine is refused, while the owner's own call binds it
+  expect(await callAs('p1', 'integrations.mcpBindings', { op: 'set', serverId: id, enabled: true })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect(await mcpBindingServices(service)['integrations.mcpBindings']('p1', { op: 'set', serverId: id, enabled: true })).toMatchObject({ bindings: [{ serverId: id }] });
   expect(await callAs('p1', 'integrations.mcpBindings', { op: 'get' })).toMatchObject({ answer: { output: { bindings: [{ serverId: id }] } } });
   expect(await callAs('p2', 'integrations.mcpBindings', { op: 'get' })).toMatchObject({ answer: { output: { bindings: [] } } });
 

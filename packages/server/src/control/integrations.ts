@@ -72,6 +72,11 @@ function registryConfig(config: { readonly [K in keyof RegistryConfig]?: unknown
   return { registry, username, ...(scheme === undefined ? {} : { scheme: scheme as RegistryScheme }) };
 }
 
+/** Whether two configs sign in at the exact same endpoint (host and scheme): the only place a stored secret may be sent. */
+function sameEndpoint(a: RegistryConfig, b: RegistryConfig): boolean {
+  return registryEndpoint(a.registry, a.scheme).apiBase === registryEndpoint(b.registry, b.scheme).apiBase;
+}
+
 /** Sealed secret rows the service reads: the store's own shape. */
 type SecretRow = NonNullable<ReturnType<GlobalStore['integrations']['secretRow']>>;
 
@@ -100,11 +105,16 @@ export class IntegrationsService {
   edit(input: EditInput): IntegrationConnection {
     const stored = this.connection(input.id);
     const secret = input.secret === undefined ? undefined : input.secret === null ? null : this.box.seal(input.id, secretOf(input.secret));
+    const config = registryConfig(input.config ?? stored.config);
+    // the kept token was saved for the old endpoint: moving it elsewhere would let any caller of `edit` + `test` read it off the wire
+    if (stored.hasSecret && input.secret === undefined && !sameEndpoint(registryConfig(stored.config), config)) {
+      throw new CodedError('invalid', `Enter the access token for ${config.registry}, or clear the saved one: it is only sent to ${registryConfig(stored.config).registry}`);
+    }
     this.store.integrations.save({
       id: input.id,
       integrationKey: stored.integrationKey,
       label: input.label === undefined ? stored.label : field(input.label, 'Label'),
-      config: { ...registryConfig(input.config ?? stored.config) },
+      config: { ...config },
       ...(secret === undefined ? {} : { secret }),
     });
     return this.connection(input.id);
@@ -141,7 +151,7 @@ export class IntegrationsService {
     if (input.secret !== undefined) return secretOf(input.secret);
     if (!row?.secretBlob) return undefined;
     const saved = registryConfig(row.config);
-    if (registryEndpoint(saved.registry, saved.scheme).apiBase !== registryEndpoint(config.registry, config.scheme).apiBase) {
+    if (!sameEndpoint(saved, config)) {
       throw new CodedError('invalid', `Enter the access token to test ${config.registry}: the saved one is only sent to ${saved.registry}`);
     }
     return this.open(row, row.secretBlob);

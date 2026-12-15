@@ -625,27 +625,30 @@ function assertEngineMcpOp(input: RpcInput<'integrations.mcp'>): void {
 }
 
 /**
- * An engine (and so Lead) reads the access and may tighten or widen it behind a sign-in, but never reveals or rotates
- * the token, nor weakens who is let in: those stay the owner's alone, whatever the engine sends.
+ * An engine (and so Lead) reads the access and may change its port and preview domain, but never who is let in or how:
+ * the token, the sign-in mode, where the host listens and Cloudflare's trust root and allowed emails stay the owner's
+ * alone. A compromised engine could otherwise install its own JWT trust root, whatever the change looks like.
  */
-function assertEngineAccessOp(input: RpcInput<'global.host.access'>, current: HostAccessView): void {
+function assertEngineAccessOp(input: RpcInput<'global.host.access'>): void {
   const refuse = (what: string): never => {
     throw new CodedError('invalid', `${what} may only be done by the owner in System Settings → Server & Updates`);
   };
   if (input.op === 'revealToken' || input.op === 'rotateToken') refuse('Revealing or rotating the access token');
-  const weakening = input.op === 'set' ? accessWeakening(input, current) : null;
-  if (weakening !== null) refuse(weakening);
+  if (input.op === 'set' && (input.authMode !== undefined || input.listenMode !== undefined || input.cloudflare !== undefined)) {
+    refuse('Changing who is let in, how the host signs people in or where it listens');
+  }
 }
 
-/** What a `set` would weaken in who is let in, or null when it weakens nothing. */
-function accessWeakening(change: Extract<RpcInput<'global.host.access'>, { op: 'set' }>, current: HostAccessView): string | null {
-  const authMode = change.authMode ?? current.authMode;
-  if (change.authMode === 'local' && current.authMode !== 'local') return 'Switching sign-in to this machine only';
-  if (change.listenMode === 'network' && authMode === 'local') return 'Listening on the network without sign-in';
-  // The service trims each email and drops blanks, so a list of only blanks clears the allow-list just as `[]` does.
-  const clearsEmails = change.cloudflare !== undefined && !change.cloudflare.allowedEmails.some((email) => email.trim() !== '');
-  if (clearsEmails && (current.cloudflare?.allowedEmails.length ?? 0) > 0) return 'Clearing the allowed emails';
-  return null;
+/** An engine may switch a project's MCP server off, never on: enabling one lets `host.mcp.resolve` unseal its secrets for that project. */
+function assertEngineBindingOp(input: RpcInput<'integrations.mcpBindings'>): void {
+  if (input.op === 'set' && input.enabled) throw new CodedError('invalid', 'Switching on an MCP server for a project may only be done by the owner in Project Settings → Pipeline');
+}
+
+/** An engine (and so Lead) manages a connection's name and registry, never its access token: that stays the owner's alone. */
+function assertEngineConnectionOp(input: RpcInput<'integrations.connections'>): void {
+  if ((input.op === 'add' || input.op === 'edit' || input.op === 'test') && input.secret !== undefined) {
+    throw new CodedError('invalid', 'A connection\'s access token may only be set or cleared by the owner in System Settings → Integrations');
+  }
 }
 
 /** An engine (and so Lead) reads the environment, but signing up AI CLIs and ending the wizard stay the owner's, in the browser. */
@@ -666,13 +669,14 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
     case 'preview.detect':
       return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'integrations.mcpBindings':
+      assertEngineBindingOp(call.input);
       return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'global.projects.remove':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.server.status':
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
     case 'global.host.access':
-      assertEngineAccessOp(call.input, (await routes.handlers[call.name]({ op: 'get' })).access);
+      assertEngineAccessOp(call.input);
       return { name: call.name, output: await routes.handlers[call.name](call.input) };
     case 'global.usage.summary':
       return { name: call.name, output: ownUsageSummary(projectId, await routes.handlers[call.name](call.input)) };
@@ -690,6 +694,8 @@ function assertEngineGlobalCall(projectId: string, call: Extract<HostCall, { nam
       return assertOwnWorkflowScope(projectId, call.input.projectId);
     case 'integrations.mcp':
       return assertEngineMcpOp(call.input);
+    case 'integrations.connections':
+      return assertEngineConnectionOp(call.input);
     case 'global.subscriptions.change':
       return assertEngineSubscriptionOp(call.input);
     case 'global.subscriptions.signIn':

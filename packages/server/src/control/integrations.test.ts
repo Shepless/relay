@@ -64,6 +64,23 @@ test('only a test of a stored connection as stored records its outcome; clearing
   expect(store.integrations.get('conn-1')).toMatchObject({ status: 'error', lastError: 'The registry needs credentials' });
 });
 
+test('an edit cannot move a kept secret to another endpoint: it needs a new secret or the old one cleared', () => {
+  const { store, integrations } = service();
+  integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
+  expect(() => integrations.edit({ id: 'conn-1', config: { registry: 'attacker.example:5000', username: 'me', scheme: 'http' } })).toThrow('only sent to docker.io');
+  // a downgrade of the same host to plain HTTP is a move too (Docker Hub alone ignores the scheme)
+  integrations.add({ integrationKey: 'docker-registry', label: 'GHCR', config: { registry: 'ghcr.io', username: 'me' }, secret: SECRET });
+  expect(() => integrations.edit({ id: 'conn-2', config: { registry: 'ghcr.io', username: 'me', scheme: 'http' } })).toThrow('only sent to ghcr.io');
+  expect(store.integrations.get('conn-1')?.config).toEqual(HUB);
+  // the same endpoint, a new username and a new label keep the secret
+  expect(integrations.edit({ id: 'conn-1', label: 'Hub 2', config: { ...HUB, username: 'you' } })).toMatchObject({ hasSecret: true });
+  // a new secret or a cleared one moves the connection
+  expect(integrations.edit({ id: 'conn-1', config: { registry: 'quay.io', username: 'me' }, secret: 'fresh-token' })).toMatchObject({ config: { registry: 'quay.io' }, hasSecret: true });
+  expect(integrations.edit({ id: 'conn-1', config: HUB, secret: null })).toMatchObject({ config: HUB, hasSecret: false });
+  // with no secret kept there is nothing to redirect
+  expect(integrations.edit({ id: 'conn-1', config: { registry: 'quay.io', username: 'me' } })).toMatchObject({ config: { registry: 'quay.io' } });
+});
+
 test('release credentials resolve only for the host the connection was saved for, and never for a removed or unreadable one', async () => {
   const { store, key, integrations } = service();
   integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
