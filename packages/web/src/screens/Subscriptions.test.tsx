@@ -274,7 +274,25 @@ test('a tool is added from a preset, the ACP Registry or a command of the ownerâ
   expect(buttonIn(drawer(), 'Save').disabled).toBe(true); // a launch Relay would refuse is never sent
   fill('Command', 'opencode');
   click(drawer(), 'Save');
-  expect(screen.calls('global.subscriptions.change').at(-1)).toEqual({ op: 'edit', id: 'work', label: 'OpenCode Team', launch: { command: 'opencode', args: ['-y', 'work-acp'], env: {} } });
+  expect(screen.calls('global.subscriptions.change').at(-1)).toEqual({ op: 'edit', id: 'work', label: 'OpenCode Team', launch: { command: 'opencode', args: ['-y', 'work-acp'], env: {} }, toolBridge: 'mcp' });
+  act(() => screen.root.unmount());
+});
+
+test('the Tool bridge is chosen in the editor and a card on the CLI bridge says so', async () => {
+  const screen = renderSubscriptions();
+  screen.show([subscription('work', 'Copilot Work'), subscription('plain', 'Claude Plain', { toolBridge: 'mcp' })]);
+  expect(card('Copilot Work').textContent).not.toContain('CLI bridge');
+  await pick('Copilot Work actions', 'Edit');
+  click(drawer(), 'CLI bridge (no MCP)');
+  click(drawer(), 'Save');
+  expect(screen.calls('global.subscriptions.change').at(-1)).toMatchObject({ op: 'edit', id: 'work', toolBridge: 'cli' });
+  await screen.answer('global.subscriptions.change', { ok: true });
+
+  screen.show([subscription('work', 'Copilot Work', { toolBridge: 'cli' }), subscription('plain', 'Claude Plain', { toolBridge: 'mcp' })]);
+  expect(card('Copilot Work').textContent).toContain('CLI bridge');
+  expect(card('Claude Plain').textContent).not.toContain('CLI bridge');
+  await pick('Copilot Work actions', 'Edit');
+  expect(drawer().querySelector('[data-state="on"]')?.textContent).toBe('CLI bridge (no MCP)'); // the editor opens on what the card runs
   act(() => screen.root.unmount());
 });
 

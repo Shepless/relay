@@ -1,4 +1,4 @@
-import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RegistryAgent, type RpcInput, type RpcOutput, type Subscription } from '@relay-v3/contract';
+import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RegistryAgent, type RpcInput, type RpcOutput, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -188,10 +188,27 @@ function CatalogRow({ entry, pending, onAdd }: { readonly entry: CatalogEntry; r
 
 const EDIT_FORM = 'subscription-edit-form';
 
-/** Edits a subscription's name and how its tool starts. */
+const TOOL_BRIDGE_ITEMS: readonly { readonly value: ToolBridge; readonly label: string }[] = [
+  { value: 'mcp', label: 'MCP (default)' },
+  { value: 'cli', label: 'CLI bridge (no MCP)' },
+];
+
+/** How a tool's agents reach Relay's tools. Not a `Field`: that wraps its control in a <label>, which would forward a click on the hint to the first segment. */
+function ToolBridgeControl({ value, onChange }: { readonly value: ToolBridge; readonly onChange: (next: ToolBridge) => void }) {
+  return (
+    <Column gap={2}>
+      <Text variant="small" muted>Tool bridge</Text>
+      <SegmentedControl aria-label="Tool bridge" items={TOOL_BRIDGE_ITEMS} value={value} onValueChange={(next) => onChange(next as ToolBridge)} />
+      <Text variant="small" muted as="p">For tools or organisations that disable MCP: agents reach Relay through a relay-tool command instead.</Text>
+    </Column>
+  );
+}
+
+/** Edits a subscription's name, how its tool starts and how its agents reach Relay's tools. */
 export function EditSubscriptionSheet({ subscription, onClose }: { readonly subscription: Subscription; readonly onClose: () => void }) {
   const change = useChange(onClose);
   const form = useLaunchForm({ label: subscription.label, launch: subscription.launch }, undefined);
+  const [toolBridge, setToolBridge] = useState<ToolBridge>(subscription.toolBridge ?? 'mcp');
   return (
     <Sheet
       open
@@ -211,7 +228,8 @@ export function EditSubscriptionSheet({ subscription, onClose }: { readonly subs
           <Text variant="small" muted truncate>{subscription.id} · its name and how its tool starts</Text>
         </Row>
         {change.error !== null && <div role="alert"><Text variant="small" as="p" className="break-words text-destructive">{change.error}</Text></div>}
-        <LaunchFields form={form} formId={EDIT_FORM} onSubmit={() => change.send({ op: 'edit', id: subscription.id, label: form.value.label, launch: form.value.launch })} />
+        <LaunchFields form={form} formId={EDIT_FORM} onSubmit={() => change.send({ op: 'edit', id: subscription.id, label: form.value.label, launch: form.value.launch, toolBridge })} />
+        <ToolBridgeControl value={toolBridge} onChange={setToolBridge} />
       </Column>
     </Sheet>
   );

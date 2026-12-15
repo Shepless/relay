@@ -166,6 +166,7 @@ function Body({ subscription, busy, onAction }: { readonly subscription: Subscri
       )}
       {auth.signedIn && <QuotaWindows windows={quotaWindowsFor(subscription.providerKey, subscription.quotaWindows)} busy={busy} onCarryOn={() => onAction({ op: 'carryOn' })} />}
       <CapabilityChips capabilities={subscription.capabilities} />
+      {subscription.toolBridge === 'cli' && <div><Badge variant="outline">CLI bridge</Badge></div>}
       {version.note !== null && <Text variant="small" className={version.note.bad ? 'break-words text-destructive' : 'break-words text-muted-foreground'}>{version.note.text}</Text>}
     </Column>
   );
