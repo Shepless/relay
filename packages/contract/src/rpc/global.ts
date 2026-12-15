@@ -3,6 +3,7 @@ import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConf
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
 
 export const USAGE_ROLES = ['lead', 'delivery', 'playbook', 'other'] as const;
+const INSTALLABLE_AI_CLIS = ['claude', 'codex', 'copilot'] as const;
 const usageRole = oneOf(USAGE_ROLES);
 // `oneOf` takes strings only, so the three windows are checked by value.
 const usageDays = refine(
@@ -266,15 +267,24 @@ export const GLOBAL_PROCEDURES = {
   /**
    * What this host has installed (the three AI CLIs, git, gh, Docker), how Relay is installed and run, and whether the
    * first-run wizard is due. `probe` answers a cached scan (`refresh` scans again); `autoAdd` signs a fresh install's
-   * ready AI CLIs up as subscriptions, and `dismissOnboarding` ends the wizard: both are the owner's alone.
+   * ready AI CLIs up as subscriptions, and `dismissOnboarding` ends the wizard: both are the owner's alone, as is
+   * `installCli`, which installs the chosen AI CLIs into Relay's own tools folder and answers each one's outcome.
    */
   'global.host.environment': procedure(
     discriminated(
       'op',
       object({ op: literal('probe'), refresh: optional(boolean()), autoAdd: optional(boolean()) }),
       object({ op: literal('dismissOnboarding') }),
+      object({ op: literal('installCli'), clis: refine(array(oneOf(INSTALLABLE_AI_CLIS)), (clis) => (clis.length > 0 ? null : 'expected at least one CLI')) }),
     ),
-    object({ probedAt: timestamp, capabilities: hostCapabilities, installMode, service: serviceStatus, onboarding: onboardingState }),
+    object({
+      probedAt: timestamp,
+      capabilities: hostCapabilities,
+      installMode,
+      service: serviceStatus,
+      onboarding: onboardingState,
+      installResults: optional(array(object({ cli: oneOf(INSTALLABLE_AI_CLIS), ok: boolean(), error: nullable(string()) }))),
+    }),
   ),
   /** Host-wide token and cache burn over the last 7, 30 or 90 UTC days (default 30), read from the host's ledger so no project engine wakes. */
   'global.usage.summary': procedure(object({ days: optional(usageDays) }), usageSummary),

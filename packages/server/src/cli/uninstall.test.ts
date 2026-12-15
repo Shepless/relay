@@ -41,7 +41,7 @@ test('uninstall removes the service, stops a running pid and app files, and keep
   const h = harness({ serviceInstalled: true, pid: 77 });
   expect(await uninstallRelay(h.deps, { purge: false, yes: false })).toBe(0);
   expect(h.events).toEqual(['removeService', 'kill 77']);
-  expect(h.removed).toEqual([layout.versionsDir, layout.currentLink, `${layout.currentLink}.next`, join(layout.installDir, 'bin', 'relay'), layout.pidFile, layout.stateFile, layout.lockFile]);
+  expect(h.removed).toEqual([layout.versionsDir, layout.toolsDir, layout.currentLink, `${layout.currentLink}.next`, join(layout.installDir, 'bin', 'relay'), layout.pidFile, layout.stateFile, layout.lockFile]);
   expect(h.emptied).toEqual([join(layout.installDir, 'bin'), layout.installDir]);
   expect(h.lines.join('\n')).toContain(`Kept your data in ${layout.dataHome}`);
 });

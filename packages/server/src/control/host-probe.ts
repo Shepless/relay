@@ -17,6 +17,9 @@ const AI_CLIS = ['claude', 'codex', 'agy', 'copilot'] as const;
 type AiCli = (typeof AI_CLIS)[number];
 const CACHE_MS = 60_000;
 const QUICK_MS = 3_000;
+// a cold macOS AI CLI (Gatekeeper scan, first node start) can take several seconds to answer `--version`
+const AI_CLI_MS = 10_000;
+const PROBE_ENV_KEYS = ['PATH', 'HOME', 'USER', 'TMPDIR', 'DOCKER_HOST', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'] as const;
 const DAEMON_DOWN = "Docker is installed, but the daemon isn't running. Start Docker Desktop or the docker service.";
 const SLOW_MS = 5_000;
 const MAX_DETAIL = 200;
@@ -45,6 +48,13 @@ export interface HostProbeDeps {
   readonly sidecarConfigured: boolean;
   readonly service: () => Promise<ServiceState>;
   readonly now: () => number;
+}
+
+/** The environment probed tools see: `env` less everything but {@link PROBE_ENV_KEYS}, so `RELAY_*` secrets never reach them. */
+export function probeEnvOf(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const safe: NodeJS.ProcessEnv = {};
+  for (const key of PROBE_ENV_KEYS) if (env[key] !== undefined) safe[key] = env[key];
+  return safe;
 }
 
 const firstLine = (output: string): string | null => output.trim().split('\n')[0]?.trim().slice(0, MAX_DETAIL) || null;
@@ -91,13 +101,13 @@ export class HostProbe {
 
   private async scan(): Promise<Scan> {
     const [claude, codex, agy, copilot, git, gh, docker, service] = await Promise.all([
-      this.version('claude'), this.version('codex'), this.version('agy'), this.version('copilot'), this.version('git'), this.gh(), this.docker(), this.deps.service(),
+      this.version('claude', AI_CLI_MS), this.version('codex', AI_CLI_MS), this.version('agy', AI_CLI_MS), this.version('copilot', AI_CLI_MS), this.version('git'), this.gh(), this.docker(), this.deps.service(),
     ]);
     return { at: this.deps.now(), aiClis: { claude, codex, agy, copilot }, git, gh, docker, service };
   }
 
-  private async version(command: string): Promise<Found> {
-    const { code, output } = await this.deps.run(command, ['--version'], QUICK_MS);
+  private async version(command: string, timeoutMs = QUICK_MS): Promise<Found> {
+    const { code, output } = await this.deps.run(command, ['--version'], timeoutMs);
     return code === 0 ? { installed: true, version: firstLine(output) } : { installed: false, version: null };
   }
 

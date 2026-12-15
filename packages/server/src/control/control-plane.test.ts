@@ -11,7 +11,9 @@ import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
 import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
+import type { RunCommand } from '../updater/commands';
 import { AuthFlowManager } from './auth-flows';
+import { installAiClis } from './cli-installer';
 import { engineArgs, pushMcp } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from './fixture';
 import { IntegrationsService } from './integrations';
@@ -577,7 +579,7 @@ const probe = vi.fn(async () => ({
 /** A host with no project or subscription yet, as a fresh install is. */
 const freshStore = () => openGlobalStore(':memory:', () => 0).store;
 const environmentOf = (store: ReturnType<typeof freshStore>) =>
-  hostEnvironmentHandlers({ probe: { probe }, store, installMode: 'native-direct', initialPath: null, now: () => 7, changed: () => undefined }).handlers;
+  hostEnvironmentHandlers({ probe: { probe }, store, installMode: 'native-direct', initialPath: null, installCli: async () => [], now: () => 7, changed: () => undefined }).handlers;
 
 test("an engine's host calls reach only its own project: its preview is configured, another project's workflows are refused", async () => {
   const h = host();
@@ -629,7 +631,7 @@ test("an engine's host calls reach only its own project: its preview is configur
   // an engine reads the environment, but neither signs up AI CLIs on first run nor ends the owner's wizard
   expect(await answerOf({ name: 'global.host.environment', input: { op: 'probe', refresh: true } })).toMatchObject({ type: 'host.answer', answer: { output: { installMode: 'native-direct', onboarding: { required: true } } } });
   expect(probe).toHaveBeenLastCalledWith({ op: 'probe', refresh: true });
-  for (const input of [{ op: 'probe', autoAdd: true }, { op: 'dismissOnboarding' }]) expect(await answerOf({ name: 'global.host.environment', input })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  for (const input of [{ op: 'probe', autoAdd: true }, { op: 'dismissOnboarding' }, { op: 'installCli', clis: ['claude'] }]) expect(await answerOf({ name: 'global.host.environment', input })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
   expect(fresh.hostAccess.get().onboardingDismissedAt).toBeNull();
 
   // an engine reads the access and may change its port, but never reveals or rotates the token nor touches who is let in or how
@@ -685,7 +687,7 @@ test("the owner's global.host.access is not limited as an engine's is: the raw t
 test("the owner's global.host.environment keeps the wizard due through its own project and subscription adds, and ends it once", async () => {
   const changed = vi.fn();
   const store = freshStore();
-  const { handlers, facts } = hostEnvironmentHandlers({ probe: { probe }, store, installMode: 'native-systemd', initialPath: '/work', now: () => 7, changed });
+  const { handlers, facts } = hostEnvironmentHandlers({ probe: { probe }, store, installMode: 'native-systemd', initialPath: '/work', installCli: async () => [], now: () => 7, changed });
   const environment = handlers['global.host.environment'];
   expect(await environment({ op: 'probe', autoAdd: true })).toMatchObject({ installMode: 'native-systemd', onboarding: { required: true, dismissedAt: null, initialPath: '/work' } });
   expect(probe).toHaveBeenLastCalledWith({ op: 'probe', autoAdd: true });
@@ -698,6 +700,22 @@ test("the owner's global.host.environment keeps the wizard due through its own p
   expect(await handlers['global.host.environment']({ op: 'dismissOnboarding' })).toMatchObject({ onboarding: { dismissedAt: 7 } });
   // the `host` view and status carry only the part they show
   expect(Object.keys((await facts()).capabilities)).toEqual(['gh', 'docker']);
+});
+
+test("the owner's installCli installs each CLI into the tools prefix one after another, reports each outcome and rescans with auto-connect", async () => {
+  const changed = vi.fn();
+  const run = vi.fn<RunCommand>(async (_cmd, args) => (args.includes('@openai/codex') ? { code: 1, output: 'EACCES' } : { code: 0, output: '' }));
+  const mkdir = vi.fn(async () => undefined);
+  const plane = { probe: { probe }, store: freshStore(), installMode: 'native-direct', initialPath: null, installCli: (clis: Parameters<typeof installAiClis>[1]) => installAiClis({ run, toolsDir: '/t/tools', mkdir }, clis), now: () => 7, changed } as const;
+  const environment = hostEnvironmentHandlers(plane).handlers['global.host.environment'];
+  const answer = await environment({ op: 'installCli', clis: ['claude', 'codex', 'copilot'] });
+  expect(answer.installResults).toEqual([{ cli: 'claude', ok: true, error: null }, { cli: 'codex', ok: false, error: 'EACCES' }, { cli: 'copilot', ok: true, error: null }]);
+  expect(mkdir).toHaveBeenCalledWith('/t/tools');
+  expect(run.mock.calls.map(([cmd, args, ms]) => [cmd, args.join(' '), ms])).toEqual(
+    ['@anthropic-ai/claude-code', '@openai/codex', '@github/copilot'].map((pkg) => ['npm', `install --global --prefix /t/tools --no-audit --no-fund ${pkg}`, 120_000]),
+  );
+  expect(probe).toHaveBeenLastCalledWith({ refresh: true, autoAdd: true });
+  expect(changed).toHaveBeenCalledTimes(1);
 });
 
 test('global.rules reads none as empty and saves atomically through a temp file it never leaves behind', async () => {

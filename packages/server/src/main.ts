@@ -5,14 +5,17 @@ import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { commandRunner } from './updater/commands';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AuthFlowManager } from './control/auth-flows';
 import { engineArgs, pushMcp } from './control/engines';
 import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { effectiveAccess, HostAccessService, MutableAuthProvider, type EnvOverrides } from './control/host-access';
-import { HostProbe, serviceStateOf } from './control/host-probe';
+import { HostProbe, probeEnvOf, serviceStateOf } from './control/host-probe';
+import { installAiClis } from './control/cli-installer';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
@@ -280,6 +283,8 @@ const worktreesRoot = (projectId: string): string => join(projectDataDir(home, p
 const cliPath = join(dirname(fileURLToPath(import.meta.url)), 'relay-cli.mjs');
 const installMode = detectInstallMode(realProbe(cliPath));
 const installLayout = layoutOf(process.env, homedir());
+// before any runner below copies the environment, so every child (probes, engines, workers) finds the CLIs Relay installs
+process.env['PATH'] = [installLayout.toolsBinDir, process.env['PATH']].filter(Boolean).join(delimiter);
 const updater: HostUpdater =
   sidecar ??
   new NativeSelfUpdater({
@@ -417,8 +422,9 @@ let notifySubscriptions = (): void => undefined;
 const authFlows = new AuthFlowManager({ now: Date.now, onChange: () => notifySubscriptions() });
 const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets, authFlows);
 /** One shared, cached scan of the host's tools: the `host` view, `global.server.status` and `global.host.environment` all read it. */
+const probeRun = commandRunner(probeEnvOf(process.env));
 const hostProbe = new HostProbe({
-  run: dockerRun,
+  run: probeRun,
   subscriptions,
   labelOf: (providerKey) => store.subscriptions.builtIn(providerKey)?.label,
   sidecarConfigured: sidecar !== null,
@@ -430,6 +436,7 @@ const environment = hostEnvironmentHandlers({
   store,
   installMode,
   initialPath: process.env['RELAY_INITIAL_PROJECT_PATH'] || null,
+  installCli: (clis) => installAiClis({ run: probeRun, toolsDir: installLayout.toolsDir, mkdir: (dir) => mkdir(dir, { recursive: true }) }, clis),
   now: Date.now,
   changed: () => {
     hostView.changed();

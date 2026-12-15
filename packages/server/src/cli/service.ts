@@ -73,6 +73,7 @@ function servicePathOf(platform: NodeJS.Platform, home: string, nodePath: string
     join(home, '.local', 'bin'),
     join(home, '.npm-global', 'bin'),
     join(home, '.relay', 'bin'),
+    join(home, '.relay', 'tools', 'bin'),
     ...(platform === 'darwin' ? ['/Applications/Docker.app/Contents/Resources/bin'] : []),
     '/usr/local/sbin',
     '/usr/bin',

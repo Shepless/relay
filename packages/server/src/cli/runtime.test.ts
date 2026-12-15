@@ -34,7 +34,7 @@ test('each of the five install modes is detected, in precedence order', () => {
 });
 
 test('layout and port follow the server\'s own variables', () => {
-  expect(layoutOf({}, '/h')).toMatchObject({ installDir: '/h/.relay', currentLink: '/h/.relay/current', lockFile: '/h/.relay/update.lock', dataHome: '/h/.relay-v3' });
+  expect(layoutOf({}, '/h')).toMatchObject({ installDir: '/h/.relay', currentLink: '/h/.relay/current', toolsDir: '/h/.relay/tools', toolsBinDir: '/h/.relay/tools/bin', lockFile: '/h/.relay/update.lock', dataHome: '/h/.relay-v3' });
   expect(layoutOf({ RELAY_INSTALL_DIR: '/opt/r', RELAY_GLOBAL_DB: '/data/global.db' }, '/h')).toMatchObject({ installDir: '/opt/r', dataHome: '/data' });
   const none = () => null;
   expect([portOf({}, none), portOf({ PORT: '8080' }, none), portOf({ RELAY_SERVER_PORT: '9000' }, none), portOf({ PORT: 'abc' }, none), portOf({ PORT: '70000' }, none)]).toEqual([4170, 8080, 9000, 4170, 4170]);

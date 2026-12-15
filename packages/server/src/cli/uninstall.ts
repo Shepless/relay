@@ -72,7 +72,7 @@ async function stopDirect(deps: UninstallDeps): Promise<void> {
 
 async function removeAppFiles(deps: UninstallDeps): Promise<void> {
   const { layout, home, platform } = deps;
-  const entries = [layout.versionsDir, layout.currentLink, `${layout.currentLink}.next`, join(layout.installDir, 'bin', 'relay'), layout.pidFile, layout.stateFile, layout.lockFile];
+  const entries = [layout.versionsDir, layout.toolsDir, layout.currentLink, `${layout.currentLink}.next`, join(layout.installDir, 'bin', 'relay'), layout.pidFile, layout.stateFile, layout.lockFile];
   for (const entry of entries) await deps.remove(entry);
   await deps.removeIfEmpty(join(layout.installDir, 'bin'));
   await deps.removeIfEmpty(layout.installDir);

@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import type { RunCommand } from '../updater/commands';
-import { HostProbe, serviceStateOf, type HostProbeDeps } from './host-probe';
+import { HostProbe, probeEnvOf, serviceStateOf, type HostProbeDeps } from './host-probe';
 
 const service = { mode: 'native-direct', installed: false, enabled: false, running: false, unitName: null } as const;
 
@@ -41,6 +41,16 @@ test('a scan asks the seven tools at once, is shared by concurrent callers and k
   expect(run.mock.calls.length).toBe(asked * 2);
   await probe.probe({ refresh: true });
   expect(run.mock.calls.length).toBe(asked * 3);
+});
+
+test('AI CLI version probes get 10s for a cold start while git and gh keep 3s, and probed tools see no RELAY_* secrets', async () => {
+  const { probe, run } = probeOf();
+  await probe.probe();
+  const timeoutOf = (cmd: string) => run.mock.calls.find(([name, args]) => name === cmd && args[0] === '--version')?.[2];
+  expect(['claude', 'codex', 'agy', 'copilot'].map(timeoutOf)).toEqual([10_000, 10_000, 10_000, 10_000]);
+  expect([timeoutOf('git'), timeoutOf('docker')]).toEqual([3_000, 3_000]);
+  const env = { PATH: '/bin', HOME: '/h', USER: 'u', TMPDIR: '/t', DOCKER_HOST: 'd', RELAY_ACCESS_TOKEN: 's', NODE_OPTIONS: 'x' };
+  expect(probeEnvOf(env)).toEqual({ PATH: '/bin', HOME: '/h', USER: 'u', TMPDIR: '/t', DOCKER_HOST: 'd' });
 });
 
 test('each tool reads as missing, needing sign-in or ready from what it answered', async () => {

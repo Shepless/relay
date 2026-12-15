@@ -34,6 +34,9 @@ export interface Layout {
   readonly stateFile: string;
   readonly pidFile: string;
   readonly backupsDir: string;
+  /** The npm prefix Relay installs AI CLIs into, so no `sudo` or Node-version-specific global path is involved. */
+  readonly toolsDir: string;
+  readonly toolsBinDir: string;
   /** Relay's data home: `global.db`, `integrations.key` and `projects/`. */
   readonly dataHome: string;
 }
@@ -50,6 +53,8 @@ export function layoutOf(env: Env, home: string = homedir()): Layout {
     stateFile: join(installDir, 'update-state.json'),
     pidFile: join(installDir, 'relay.pid'),
     backupsDir: join(installDir, 'backups'),
+    toolsDir: join(installDir, 'tools'),
+    toolsBinDir: join(installDir, 'tools', 'bin'),
     dataHome,
   };
 }

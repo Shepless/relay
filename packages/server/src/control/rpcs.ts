@@ -10,6 +10,7 @@ import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './gove
 import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import type { InstallMode } from '../cli/runtime';
 import type { HostAccessService } from './host-access';
+import type { InstallableCli, InstallResult } from './cli-installer';
 import type { HostProbe } from './host-probe';
 import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
@@ -339,6 +340,8 @@ interface EnvironmentPlane {
   readonly installMode: InstallMode;
   /** `RELAY_INITIAL_PROJECT_PATH`: the folder `relay start <path>` was given, which the wizard offers first. */
   readonly initialPath: string | null;
+  /** Installs the chosen AI CLIs into Relay's tools folder, one outcome each. */
+  readonly installCli: (clis: readonly InstallableCli[]) => Promise<InstallResult[]>;
   readonly now: () => number;
   /** Tells open tabs the `host` view moved on: a fresh scan, or the wizard dismissed. */
   readonly changed: () => void;
@@ -369,6 +372,13 @@ export function hostEnvironmentHandlers(plane: EnvironmentPlane): {
           if (plane.store.hostAccess.get().onboardingDismissedAt === null) plane.store.hostAccess.dismissOnboarding(plane.now());
           plane.changed();
           return read({});
+        }
+        if (input.op === 'installCli') {
+          const installResults = await plane.installCli(input.clis);
+          // the fresh scan finds what was just installed and signs up the ones already signed in
+          const environment = await read({ refresh: true, autoAdd: true });
+          plane.changed();
+          return { ...environment, installResults };
         }
         const environment = await read(input);
         if (input.refresh === true || input.autoAdd === true) plane.changed();
@@ -655,10 +665,10 @@ function assertEngineConnectionOp(input: RpcInput<'integrations.connections'>): 
   }
 }
 
-/** An engine (and so Lead) reads the environment, but signing up AI CLIs and ending the wizard stay the owner's, in the browser. */
+/** An engine (and so Lead) reads the environment, but installing and signing up AI CLIs and ending the wizard stay the owner's, in the browser. */
 function assertEngineEnvironmentOp(input: RpcInput<'global.host.environment'>): void {
-  if (input.op === 'dismissOnboarding' || input.autoAdd === true) {
-    throw new CodedError('invalid', 'Setting up AI tools on first run and dismissing the setup wizard may only be done by the owner in the browser');
+  if (input.op === 'installCli' || input.op === 'dismissOnboarding' || input.autoAdd === true) {
+    throw new CodedError('invalid', 'Installing AI tools, setting them up on first run and dismissing the setup wizard may only be done by the owner in the browser');
   }
 }
 

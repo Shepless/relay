@@ -47,14 +47,14 @@ test('installed units bake a deduplicated PATH so Homebrew, Docker Desktop and u
   await installService(mac.ctx);
   const macPath = /<key>PATH<\/key>\s*<string>([^<]*)<\/string>/.exec(readFileSync(plistPath(mac.ctx.home), 'utf8'))?.[1]?.split(':');
   expect(macPath?.slice(0, 4)).toEqual(['/opt/homebrew/bin', '/custom/bin', '/usr/bin', '/Users/me/.nvm/bin']);
-  expect(macPath).toEqual(expect.arrayContaining(['/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, '/Applications/Docker.app/Contents/Resources/bin']));
+  expect(macPath).toEqual(expect.arrayContaining(['/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, `${mac.ctx.home}/.relay/tools/bin`, '/Applications/Docker.app/Contents/Resources/bin']));
   expect(new Set(macPath).size).toBe(macPath?.length);
 
   const linux = context('linux');
   await installService(linux.ctx);
   const unit = readFileSync(unitPath(linux.ctx.home), 'utf8');
   expect(unit).toContain('Environment="PATH=/custom/bin:/usr/bin:/usr/local/bin:'); // node's /usr/bin is already listed
-  expect(unit).toContain(`${linux.ctx.home}/.relay/bin`);
+  expect(unit).toContain(`${linux.ctx.home}/.relay/tools/bin`);
   expect(unit).not.toContain('/opt/homebrew');
   expect(unit).not.toContain('Docker.app');
 });
