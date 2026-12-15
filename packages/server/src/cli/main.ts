@@ -15,7 +15,7 @@ import { commandOf, installRelayService, launchArgsOf, startRelay } from './laun
 import { releasePidFile } from './pid-file';
 import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, pidAlive, portOf, detectInstallMode, realProbe, type InstallMode } from './runtime';
 import { applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type DirectOps } from './self-update';
-import { uninstallRelay } from './uninstall';
+import { uninstallFlagsOf, uninstallRelay } from './uninstall';
 import { execRun, installService, restartService, serviceContextOf, serviceStatus, startService, uninstallService } from './service';
 
 /** Replaced by esbuild's `define` in scripts/build.mjs. */
@@ -101,7 +101,7 @@ async function service(action: string | undefined, rest: readonly string[]): Pro
 }
 
 async function uninstall(argv: readonly string[]): Promise<number> {
-  const { values } = parseArgs({ args: [...argv], options: { purge: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' } } });
+  const flags = uninstallFlagsOf(argv);
   const ctx = serviceContext();
   const direct = directOps();
   const supported = ctx.platform === 'linux' || ctx.platform === 'darwin';
@@ -132,7 +132,7 @@ async function uninstall(argv: readonly string[]): Promise<number> {
         }
       },
     },
-    { purge: values.purge === true, yes: values.yes === true },
+    flags,
   );
 }
 

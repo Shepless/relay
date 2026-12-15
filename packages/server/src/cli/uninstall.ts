@@ -1,6 +1,7 @@
 // `relay uninstall [--purge] [--yes]`: stops Relay, removes its service and app files, and keeps the data home and backups
 // unless `--purge` is confirmed. Every read and write of the machine is injected so the teardown is provable without one.
 import { join, resolve, sep } from 'node:path';
+import { parseArgs } from 'node:util';
 import type { InstallMode, Layout } from './runtime';
 
 export interface UninstallDeps {
@@ -29,6 +30,12 @@ export interface UninstallFlags {
   readonly yes: boolean;
 }
 
+/** Parses `relay uninstall`'s arguments; unknown options throw so a typo never runs a different teardown. */
+export function uninstallFlagsOf(argv: readonly string[]): UninstallFlags {
+  const { values } = parseArgs({ args: [...argv], options: { purge: { type: 'boolean' }, yes: { type: 'boolean', short: 'y' } } });
+  return { purge: values.purge === true, yes: values.yes === true };
+}
+
 const STOP_POLLS = 20;
 const STOP_POLL_MS = 250;
 
@@ -40,10 +47,25 @@ function dangerousPath(path: string, home: string): boolean {
   return target === root || target === base || base.startsWith(target + sep);
 }
 
+/** Sends the stop signal; the pid may exit after the liveness probe (ESRCH) or be a reused pid of another user (EPERM). */
+function signalStop(deps: UninstallDeps, pid: number): 'sent' | 'gone' | 'denied' {
+  try {
+    deps.kill(pid);
+    return 'sent';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return 'gone';
+    if (code === 'EPERM') return 'denied';
+    throw error;
+  }
+}
+
 async function stopDirect(deps: UninstallDeps): Promise<void> {
   const pid = await deps.readPid();
   if (pid === null || !deps.alive(pid)) return;
-  deps.kill(pid);
+  const signal = signalStop(deps, pid);
+  if (signal === 'gone') return;
+  if (signal === 'denied') return deps.out(`Not allowed to stop pid ${pid} (another user's process, or not Relay); stop it yourself if it is Relay.`);
   for (let poll = 0; poll < STOP_POLLS && deps.alive(pid); poll++) await deps.sleep(STOP_POLL_MS);
   deps.out(deps.alive(pid) ? `Relay (pid ${pid}) did not stop; stop it yourself.` : `Stopped Relay (pid ${pid}).`);
 }
@@ -78,15 +100,16 @@ export async function uninstallRelay(deps: UninstallDeps, flags: UninstallFlags)
     await deps.removeService();
     out('Relay service removed.');
   }
-  if (deps.mode === 'homebrew') {
-    out('Relay files are managed by Homebrew: run `brew uninstall relay` to remove them.');
-  } else {
-    await stopDirect(deps);
+  const homebrew = deps.mode === 'homebrew';
+  if (homebrew) out('Relay files are managed by Homebrew: run `brew uninstall relay` to remove them.');
+  else await stopDirect(deps);
+  // Backups live inside installDir, so they must go before an emptied installDir can be removed.
+  if (flags.purge) await deps.remove(layout.backupsDir);
+  if (!homebrew) {
     await removeAppFiles(deps);
     out(`Relay removed from ${layout.installDir}.`);
   }
   if (flags.purge) {
-    await deps.remove(layout.backupsDir);
     await deps.remove(layout.dataHome);
     out(`Purged ${layout.dataHome} and ${layout.backupsDir}.`);
   } else {
