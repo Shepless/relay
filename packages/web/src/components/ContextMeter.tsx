@@ -5,13 +5,14 @@ import { Button as UiButton } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import type { TurnMeta } from './chat-exchanges';
+import { compactTokens, exactTokens } from './format-tokens';
 import { Button } from './relay/Button';
 
 /** How full a chat's context window is, as its runtime last reported it. */
 export type ContextUse = NonNullable<RpcOutput<'chat.item'>['context']>;
+/** A chat's cumulative usage across every model it has run on. */
+export type ThreadUsage = NonNullable<RpcOutput<'chat.item'>['threadUsage']>;
 
-const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
-const EXACT = new Intl.NumberFormat('en');
 const WARNING_PERCENT = 70;
 const DESTRUCTIVE_PERCENT = 90;
 const RADIUS = 7;
@@ -41,6 +42,39 @@ interface ContextMeterProps {
   /** Lead is replying: Compact waits until it is done. */
   readonly running: boolean;
   readonly onCompact: () => Promise<unknown>;
+  /** Totals across every model the thread ran on; shown in the popover only once it has run on more than one. */
+  readonly threadUsage?: ThreadUsage;
+  /** Opens the usage summary; the action shows only with `threadUsage`. */
+  readonly onOpenUsage?: () => void;
+}
+
+const modelLabel = (entry: ThreadUsage['byModel'][number]): string => entry.model ?? entry.runner;
+
+/** The thread's token totals, one line per model: what the popover adds beside the current window's use. */
+function ThreadTotals({ usage, onOpenUsage }: { readonly usage: ThreadUsage; readonly onOpenUsage: (() => void) | undefined }) {
+  const approx = usage.hasPartialTelemetry ? ' · approx.' : '';
+  return (
+    <div data-thread-usage className="flex w-full flex-col gap-1 border-t pt-1.5">
+      <span className="caption text-muted-foreground">
+        Thread total · {compactTokens(usage.totalInputTokens)} in / {compactTokens(usage.totalOutputTokens)} out{approx}
+      </span>
+      <ul className="caption flex flex-col gap-0.5">
+        {usage.byModel.map((entry) => (
+          <li key={`${entry.runner}/${entry.model ?? ''}`} className="flex min-w-0 justify-between gap-3">
+            <span className="min-w-0 truncate">{modelLabel(entry)}</span>
+            <span className="whitespace-nowrap tabular-nums text-muted-foreground">
+              {compactTokens(entry.inputTokens)} in / {compactTokens(entry.outputTokens)} out
+            </span>
+          </li>
+        ))}
+      </ul>
+      {onOpenUsage !== undefined && (
+        <Button size="sm" variant="ghost" onClick={onOpenUsage}>
+          View usage
+        </Button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -48,7 +82,7 @@ interface ContextMeterProps {
  * destructive from 90%. Hovering shows the exact tokens and a Compact action; a tap pins them open (Compact focused)
  * until tapped again, Escape or a tap elsewhere. Nothing shows when the runtime reported no context window: it is never guessed.
  */
-export function ContextMeter({ context, running, onCompact }: ContextMeterProps) {
+export function ContextMeter({ context, running, onCompact, threadUsage, onOpenUsage }: ContextMeterProps) {
   const popover = useHoverPopover();
   const phone = useMediaQuery(BELOW_MD);
   const [compacting, setCompacting] = useState(false);
@@ -82,14 +116,15 @@ export function ContextMeter({ context, running, onCompact }: ContextMeterProps)
       </PopoverTrigger>
       <PopoverContent side="top" className="small flex flex-col items-start gap-1.5" {...popover.content}>
         <span data-context-summary>
-          {COMPACT.format(context.used).toLowerCase()} of {COMPACT.format(context.size).toLowerCase()} tokens ({percent}%){approx}
+          {compactTokens(context.used)} of {compactTokens(context.size)} tokens ({percent}%){approx}
         </span>
         <span className="caption text-muted-foreground">
-          {EXACT.format(context.used)} of {EXACT.format(context.size)}
+          {exactTokens(context.used)} of {exactTokens(context.size)}
         </span>
         <Button size={phone ? 'touch' : 'sm'} disabled={running || compacting} onClick={compact}>
           <Minimize2 size={14} /> {compacting ? 'Compacting…' : 'Compact'}
         </Button>
+        {threadUsage !== undefined && threadUsage.byModel.length > 1 && <ThreadTotals usage={threadUsage} onOpenUsage={onOpenUsage} />}
       </PopoverContent>
     </Popover>
   );

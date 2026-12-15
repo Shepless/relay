@@ -723,7 +723,7 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
     case 'work':
       return <WorkGroup items={entry.items} live={live} loadOutput={context.actions.loadItemBlob} />;
     case 'switch':
-      return <ModelSwitchDivider item={entry.item} />;
+      return <ModelSwitchDivider item={entry.item} loadItemBlob={context.actions.loadItemBlob} />;
     case 'activity':
       return <ActivityDivider item={entry.item} />;
     case 'artifacts':

@@ -1,14 +1,11 @@
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import type { TurnMeta } from './chat-exchanges';
+import { compactTokens, exactTokens } from './format-tokens';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 
-const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
-const EXACT = new Intl.NumberFormat('en');
 /** A wait shorter than this is not worth saying. */
 const SHOWN_WAIT_MS = 500;
-
-const compact = (count: number): string => COMPACT.format(count).toLowerCase();
 
 /** A duration as a reader says it: `0.4s`, `12s`, `2m 05s`. */
 function duration(ms: number): string {
@@ -47,7 +44,7 @@ export function ReplyFooter({ meta }: { readonly meta: TurnMeta | undefined }) {
   const parts = [
     [meta.model || meta.runner || 'Unknown model', meta.effort].filter(Boolean).join(' · '),
     duration(meta.activeMs) + (meta.waitMs >= SHOWN_WAIT_MS ? ` + ${duration(meta.waitMs)} wait` : ''),
-    `${compact(meta.inputTokens)} in / ${compact(meta.outputTokens)} out`,
+    `${compactTokens(meta.inputTokens)} in / ${compactTokens(meta.outputTokens)} out`,
     cache === null ? null : `${cache}% cache`,
     approx ? 'approx.' : null,
   ].filter((part): part is string => part !== null);
@@ -82,13 +79,13 @@ function Breakdown({ meta }: { readonly meta: TurnMeta }) {
     ['Model', [meta.runner, meta.model, meta.effort].filter(Boolean).join(' · ') || 'Unknown'],
     ['Active', duration(meta.activeMs)],
     ['Waiting', duration(meta.waitMs)],
-    ['Input tokens', EXACT.format(meta.inputTokens)],
-    ['Output tokens', EXACT.format(meta.outputTokens)],
-    ['Cache read', EXACT.format(meta.cacheReadTokens)],
-    ['Cache write', EXACT.format(meta.cacheWriteTokens)],
-    ['Thinking tokens', EXACT.format(meta.thoughtTokens)],
+    ['Input tokens', exactTokens(meta.inputTokens)],
+    ['Output tokens', exactTokens(meta.outputTokens)],
+    ['Cache read', exactTokens(meta.cacheReadTokens)],
+    ['Cache write', exactTokens(meta.cacheWriteTokens)],
+    ['Thinking tokens', exactTokens(meta.thoughtTokens)],
   ];
-  if (meta.contextUsed !== null && meta.contextSize !== null) rows.push(['Context', `${EXACT.format(meta.contextUsed)} of ${EXACT.format(meta.contextSize)}`]);
+  if (meta.contextUsed !== null && meta.contextSize !== null) rows.push(['Context', `${exactTokens(meta.contextUsed)} of ${exactTokens(meta.contextSize)}`]);
   if (meta.telemetryQuality === 'partial') rows.push(['Telemetry', 'partial (approx.)']);
   return (
     <dl data-reply-breakdown className="small grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5">

@@ -1,3 +1,8 @@
+const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+
+/** A count as a reader says it (`48.2k`, `1.2m`): the one compact token figure every chat and timeline line shares. */
+export const compactTokens = (count: number): string => COMPACT.format(count).toLowerCase();
+
 /** A whole count with thousands separators (`48,213`): what the hover breakdown shows beside the compact figure. */
 export const exactTokens = (count: number): string => Math.round(count).toLocaleString('en-US');
 
