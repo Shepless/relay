@@ -130,7 +130,7 @@ const toolState = oneOf(['ready', 'needs_auth', 'not_running', 'missing']);
 /** One probed command-line tool: whether it runs, what it said, and (an AI CLI on a fresh install) that Relay added its subscription. */
 const hostToolStatus = object({ installed: boolean(), state: toolState, version: nullable(string()), detail: nullable(string()), autoAdded: optional(boolean()) });
 const dockerStatus = object({ installed: boolean(), state: toolState, version: nullable(string()), daemonRunning: boolean(), composeAvailable: boolean(), viaSidecar: boolean(), detail: nullable(string()) });
-const hostCapabilities = object({ claude: hostToolStatus, codex: hostToolStatus, agy: hostToolStatus, git: hostToolStatus, gh: hostToolStatus, docker: dockerStatus });
+const hostCapabilities = object({ claude: hostToolStatus, codex: hostToolStatus, agy: hostToolStatus, copilot: optional(hostToolStatus), git: hostToolStatus, gh: hostToolStatus, docker: dockerStatus });
 const serviceStatus = object({ mode: installMode, installed: boolean(), enabled: boolean(), running: boolean(), unitName: nullable(name) });
 const onboardingState = object({ required: boolean(), dismissedAt: nullable(timestamp), initialPath: nullable(string()) });
 

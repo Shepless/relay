@@ -41,6 +41,7 @@ const GROUPS = [
       { key: 'claude', label: 'Claude Code', optional: false, hint: 'Install Claude Code, then Check again.' },
       { key: 'codex', label: 'Codex', optional: true, hint: 'Install with npm i -g @openai/codex, then Check again.' },
       { key: 'agy', label: 'Antigravity', optional: true, hint: 'Install Antigravity, then Check again.' },
+      { key: 'copilot', label: 'GitHub Copilot', optional: true, hint: 'Install with npm i -g @github/copilot and sign in via gh auth login, then Check again.' },
     ],
   },
   {
@@ -168,7 +169,7 @@ function MachineStep({ onNext }: { readonly onNext: () => void }) {
     };
   }, [socket, round]);
   const capabilities = probe !== null && 'capabilities' in probe ? probe.capabilities : null;
-  const tools = capabilities === null ? [] : Object.values(capabilities);
+  const tools = capabilities === null ? [] : Object.values(capabilities).filter((tool) => tool !== undefined);
   return (
     <Column gap={4}>
       <Column gap={1}>
@@ -192,9 +193,10 @@ function MachineStep({ onNext }: { readonly onNext: () => void }) {
           <Column key={group.title} gap={2}>
             <Text variant="overline">{group.title}</Text>
             <div className="flex flex-col divide-y divide-border rounded-md border border-border">
-              {group.tools.map((entry) => (
-                <ToolRow key={entry.key} label={entry.label} optional={entry.optional} hint={entry.hint} tool={capabilities[entry.key]} />
-              ))}
+              {group.tools.map((entry) => {
+                const tool = capabilities[entry.key];
+                return tool === undefined ? null : <ToolRow key={entry.key} label={entry.label} optional={entry.optional} hint={entry.hint} tool={tool} />;
+              })}
             </div>
           </Column>
         ))}

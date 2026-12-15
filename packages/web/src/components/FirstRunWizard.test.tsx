@@ -16,6 +16,7 @@ const CAPABILITIES = {
   claude: tool('ready', { autoAdded: true }),
   codex: tool('missing'),
   agy: tool('ready', { version: '1.0.0' }),
+  copilot: tool('missing'),
   git: tool('ready', { version: 'git version 2.47.1' }),
   gh: tool('needs_auth'),
   docker: { ...tool('missing'), daemonRunning: false, composeAvailable: false, viaSidecar: false },
@@ -73,7 +74,9 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   expect(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Skip setup')).toHaveLength(1);
   expect(text()).toContain('Checking this machine');
   await app.answer('global.host.environment', environment(1));
-  expect(text()).toContain('3 of 6 ready');
+  expect(text()).toContain('3 of 7 ready');
+  expect(text()).toContain('GitHub Copilot');
+  expect(text()).toContain('npm i -g @github/copilot');
   expect(text()).toContain('1 needs sign-in');
   expect(text()).toContain('Connected · auto-added');
   click('Check again');

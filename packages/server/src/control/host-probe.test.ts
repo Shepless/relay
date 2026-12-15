@@ -27,12 +27,12 @@ function probeOf(options: { missing?: string[]; failing?: string[]; sidecar?: bo
   return { probe: new HostProbe(deps), run, subscriptions: service$, tick: (ms: number) => (now += ms) };
 }
 
-test('a scan asks the six tools at once, is shared by concurrent callers and kept for a minute unless refreshed', async () => {
+test('a scan asks the seven tools at once, is shared by concurrent callers and kept for a minute unless refreshed', async () => {
   const { probe, run, tick } = probeOf();
   const [first, second] = await Promise.all([probe.probe(), probe.probe()]);
   expect(second).toStrictEqual(first);
   const asked = run.mock.calls.length;
-  expect(run.mock.calls.filter(([, args]) => args[0] === '--version').map(([cmd]) => cmd).sort()).toEqual(['agy', 'claude', 'codex', 'docker', 'gh', 'git']);
+  expect(run.mock.calls.filter(([, args]) => args[0] === '--version').map(([cmd]) => cmd).sort()).toEqual(['agy', 'claude', 'codex', 'copilot', 'docker', 'gh', 'git']);
   tick(59_999);
   await probe.probe();
   expect(run).toHaveBeenCalledTimes(asked);
@@ -61,21 +61,22 @@ test('a configured sidecar stands for Docker without asking this host', async ()
 });
 
 test('autoAdd signs up only installed, signed-in AI CLIs without a subscription, and a repeat adds nothing', async () => {
-  const { probe, subscriptions } = probeOf({ missing: ['agy'], signedIn: ['claude'], existing: ['codex'] });
+  const { probe, subscriptions } = probeOf({ missing: ['agy'], signedIn: ['claude', 'copilot'], existing: ['codex'] });
   const { capabilities } = await probe.probe({ autoAdd: true });
   // claude signed in and kept; codex already had one; agy is not installed
-  expect(subscriptions.add).toHaveBeenCalledTimes(1);
+  expect(subscriptions.add).toHaveBeenCalledTimes(2);
   expect(capabilities.claude).toMatchObject({ state: 'ready', autoAdded: true });
+  expect(capabilities.copilot).toMatchObject({ state: 'ready', autoAdded: true });
   expect(capabilities.codex).toMatchObject({ state: 'ready' });
   expect(capabilities.codex).not.toHaveProperty('autoAdded');
   expect((await probe.probe({ autoAdd: true })).capabilities.claude).not.toHaveProperty('autoAdded');
-  expect(subscriptions.add).toHaveBeenCalledTimes(1);
+  expect(subscriptions.add).toHaveBeenCalledTimes(2);
 });
 
 test('an AI CLI that is not signed in is taken out again, so nothing half-set-up is left behind', async () => {
   const { probe, subscriptions } = probeOf({ signedIn: [] });
   const { capabilities } = await probe.probe({ autoAdd: true });
-  expect(subscriptions.add).toHaveBeenCalledTimes(3);
+  expect(subscriptions.add).toHaveBeenCalledTimes(4);
   expect(subscriptions.list()).toEqual([]);
   expect(capabilities.claude).toMatchObject({ state: 'needs_auth' });
 });

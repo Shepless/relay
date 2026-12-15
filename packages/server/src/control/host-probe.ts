@@ -13,7 +13,7 @@ type ToolStatus = Capabilities['git'];
 type DockerStatus = Capabilities['docker'];
 export type ServiceState = Environment['service'];
 
-const AI_CLIS = ['claude', 'codex', 'agy'] as const;
+const AI_CLIS = ['claude', 'codex', 'agy', 'copilot'] as const;
 type AiCli = (typeof AI_CLIS)[number];
 const CACHE_MS = 60_000;
 const QUICK_MS = 3_000;
@@ -90,10 +90,10 @@ export class HostProbe {
   }
 
   private async scan(): Promise<Scan> {
-    const [claude, codex, agy, git, gh, docker, service] = await Promise.all([
-      this.version('claude'), this.version('codex'), this.version('agy'), this.version('git'), this.gh(), this.docker(), this.deps.service(),
+    const [claude, codex, agy, copilot, git, gh, docker, service] = await Promise.all([
+      this.version('claude'), this.version('codex'), this.version('agy'), this.version('copilot'), this.version('git'), this.gh(), this.docker(), this.deps.service(),
     ]);
-    return { at: this.deps.now(), aiClis: { claude, codex, agy }, git, gh, docker, service };
+    return { at: this.deps.now(), aiClis: { claude, codex, agy, copilot }, git, gh, docker, service };
   }
 
   private async version(command: string): Promise<Found> {
@@ -134,7 +134,7 @@ export class HostProbe {
     };
     const { git } = scan;
     return {
-      claude: aiCli('claude'), codex: aiCli('codex'), agy: aiCli('agy'),
+      claude: aiCli('claude'), codex: aiCli('codex'), agy: aiCli('agy'), copilot: aiCli('copilot'),
       git: { ...git, state: git.installed ? 'ready' : 'missing', detail: null },
       gh: scan.gh,
       docker: scan.docker,
