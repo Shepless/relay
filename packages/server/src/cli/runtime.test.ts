@@ -11,9 +11,9 @@ const probe = (over: Partial<Probe> & { files?: readonly string[]; real?: string
   ...over,
 });
 
-test('Node 22.13 is the floor', () => {
-  expect(['22.13.0', '22.14.1', '23.0.0', '24.1.0'].map(nodeVersionOk)).toEqual([true, true, true, true]);
-  expect(['22.12.9', '20.18.0', '22.5.0'].map(nodeVersionOk)).toEqual([false, false, false]);
+test('Node 22.20 is the floor', () => {
+  expect(['22.20.0', '22.21.1', '23.0.0', '24.1.0'].map(nodeVersionOk)).toEqual([true, true, true, true]);
+  expect(['22.19.0', '22.13.0', '20.18.0'].map(nodeVersionOk)).toEqual([false, false, false]);
 });
 
 test('each of the five install modes is detected, in precedence order', () => {
@@ -59,9 +59,19 @@ test('health is read from the loopback answer, and nothing answering is null', a
 test('the browser opener picks the platform command and never throws', () => {
   const calls: string[][] = [];
   const launch = ((cmd: string, args: string[]) => (calls.push([cmd, ...args]), { on: () => undefined, unref: () => undefined })) as never;
-  expect(openBrowser('http://x', 'darwin', launch)).toBe(true);
-  expect(openBrowser('http://x', 'linux', launch)).toBe(true);
-  expect(openBrowser('http://x', 'win32', launch)).toBe(false);
-  expect(calls).toEqual([['open', 'http://x'], ['xdg-open', 'http://x']]);
-  expect(openBrowser('http://x', 'linux', (() => { throw new Error('ENOENT'); }) as never)).toBe(false);
+  const display = { DISPLAY: ':0' };
+  expect(openBrowser('http://x', 'darwin', launch, {})).toBe(true);
+  expect(openBrowser('http://x', 'linux', launch, display)).toBe(true);
+  expect(openBrowser('http://x', 'linux', launch, { WAYLAND_DISPLAY: 'wayland-0' })).toBe(true);
+  expect(openBrowser('http://x', 'win32', launch, display)).toBe(false);
+  expect(calls).toEqual([['open', 'http://x'], ['xdg-open', 'http://x'], ['xdg-open', 'http://x']]);
+  expect(openBrowser('http://x', 'linux', (() => { throw new Error('ENOENT'); }) as never, display)).toBe(false);
+});
+
+test('the browser opener stays closed on headless Linux, SSH sessions and CI', () => {
+  const launch = (() => { throw new Error('must not spawn'); }) as never;
+  expect(openBrowser('http://x', 'linux', launch, {})).toBe(false);
+  expect(openBrowser('http://x', 'linux', launch, { DISPLAY: ':0', SSH_CONNECTION: '1 2 3 4' })).toBe(false);
+  expect(openBrowser('http://x', 'darwin', launch, { SSH_TTY: '/dev/pts/0' })).toBe(false);
+  expect(openBrowser('http://x', 'darwin', launch, { CI: 'true' })).toBe(false);
 });

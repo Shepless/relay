@@ -28,7 +28,7 @@ export function packRelease({ dist, out, version }) {
       type: 'module',
       bin: { relay: './dist/relay-cli.mjs' },
       files: ['dist'],
-      engines: { node: '>=22.13' },
+      engines: { node: '>=22.20' },
     };
     writeFileSync(join(staging, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     mkdirSync(out, { recursive: true });

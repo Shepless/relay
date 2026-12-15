@@ -5,7 +5,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const MIN_NODE = [22, 13, 0] as const;
+export const MIN_NODE = [22, 20, 0] as const;
 const INSTALL_MODES = ['native-systemd', 'native-launchd', 'native-direct', 'homebrew', 'docker'] as const;
 export type InstallMode = (typeof INSTALL_MODES)[number];
 export const SERVICE_UNIT = 'relay.service';
@@ -149,8 +149,10 @@ export async function fetchHealth(port: number, fetchFn: typeof fetch = fetch): 
   }
 }
 
-/** Opens `url` in the default browser; never throws, because a headless host has none. Returns whether one was launched. */
-export function openBrowser(url: string, platform: NodeJS.Platform = process.platform, launch: typeof spawn = spawn): boolean {
+/** Opens `url` in the default browser; never throws. Returns false without spawning on CI, SSH sessions and headless Linux, where nothing would show it. */
+export function openBrowser(url: string, platform: NodeJS.Platform = process.platform, launch: typeof spawn = spawn, env: Env = process.env): boolean {
+  if (env['CI'] || env['SSH_CONNECTION'] || env['SSH_TTY']) return false;
+  if (platform === 'linux' && !env['DISPLAY'] && !env['WAYLAND_DISPLAY']) return false;
   const opener = platform === 'darwin' ? 'open' : platform === 'linux' ? 'xdg-open' : null;
   if (!opener) return false;
   try {

@@ -57,7 +57,7 @@ Anything you can do in the UI, Lead Chat can do through the Relay tools.
 
 ## Local development
 
-You need Node 22.13 or newer and git.
+You need Node 22.20 or newer and git.
 
 ```bash
 npm ci

@@ -35,3 +35,13 @@ test('install.sh falls back to the API when the redirect names no release tag', 
   expect(calls).toContain('api.github.com');
   expect(out).toContain('Downloading Relay v9.9.9...');
 });
+
+test('install.sh rejects Node older than 22.20 and accepts --no-open', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const node = join(dir, 'node');
+  writeFileSync(node, `#!/bin/sh\nif [ "$1" = "-v" ]; then echo v22.19.0; else exit 1; fi\n`);
+  chmodSync(node, 0o755);
+  const run = spawnSync('sh', [INSTALL_SH, '--no-open'], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  expect(run.status).toBe(1);
+  expect(run.stderr).toContain('Node.js >= 22.20 is required');
+});

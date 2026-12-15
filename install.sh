@@ -1,23 +1,25 @@
 #!/bin/sh
 # Relay installer: curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/install.sh | sh
-# Flags: --no-service (skip `relay service install`). Env: RELAY_REPO (owner/repo), RELAY_INSTALL_DIR (default ~/.relay), RELAY_VERSION.
+# Flags: --no-service (skip `relay service install`), --no-open (do not open the browser). Env: RELAY_REPO (owner/repo), RELAY_INSTALL_DIR (default ~/.relay), RELAY_VERSION.
 set -eu
 
 REPO="${RELAY_REPO:-Shepless/relay}"
 HOME_DIR="${RELAY_INSTALL_DIR:-$HOME/.relay}"
 INSTALL_SERVICE=1
+OPEN_ARG=""
 for arg in "$@"; do
   case "$arg" in
     --no-service) INSTALL_SERVICE=0 ;;
+    --no-open) OPEN_ARG="--no-open" ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
 
 die() { echo "relay install: $*" >&2; exit 1; }
 
-command -v node >/dev/null 2>&1 || die "Node.js >= 22.13 is required (https://nodejs.org)."
-node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)' \
-  || die "Node.js >= 22.13 is required (found $(node -v))."
+command -v node >/dev/null 2>&1 || die "Node.js >= 22.20 is required (https://nodejs.org)."
+node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=20)?0:1)' \
+  || die "Node.js >= 22.20 is required (found $(node -v))."
 command -v curl >/dev/null 2>&1 || die "curl is required."
 command -v tar >/dev/null 2>&1 || die "tar is required."
 
@@ -72,5 +74,5 @@ ln -sfn "$HOME_DIR/current/dist/relay-cli.mjs" "$HOME_DIR/bin/relay"
 
 echo "Installed Relay v$VERSION to $HOME_DIR. Add $HOME_DIR/bin to your PATH to run \`relay\`."
 if [ "$INSTALL_SERVICE" = 1 ]; then
-  RELAY_INSTALL_DIR="$HOME_DIR" "$HOME_DIR/bin/relay" service install || echo "Service install failed; run \`relay service install\` later or start with \`relay\`." >&2
+  RELAY_INSTALL_DIR="$HOME_DIR" "$HOME_DIR/bin/relay" service install $OPEN_ARG || echo "Service install failed; run \`relay service install\` later or start with \`relay\`." >&2
 fi
