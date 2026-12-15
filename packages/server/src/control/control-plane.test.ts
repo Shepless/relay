@@ -332,13 +332,14 @@ function host(localRegistry?: string) {
   const restart = vi.fn(async () => undefined);
   const announce = vi.fn();
   const onUpdateChecked = vi.fn();
+  const onProjectRemoved = vi.fn(async () => undefined);
   const cpu = { idleMs: 300, totalMs: 400, cores: 4, load1m: 1.5 };
   const mediaTools = vi.fn(async () => ({ ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' as string | null }));
   const rpc = serverHandlers({
     store, engines: supervisor, updater, updateAuth, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
     version: '3.0.0', bootId: 'boot-1', now: () => 1234, announce, uptimeMs: () => 42, restart, cpu: () => cpu,
     memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
-    mediaTools, governor: () => leases.status(), localRegistry, onUpdateChecked,
+    mediaTools, governor: () => leases.status(), localRegistry, onUpdateChecked, onProjectRemoved,
   });
   const dataDir = join(home, 'projects', 'p-a');
   mkdirSync(dataDir, { recursive: true });
@@ -353,7 +354,7 @@ function host(localRegistry?: string) {
       live.close();
     }
   };
-  return { store, home, dataDir, hooks, spawned, supervisor, updater, updateAuth, restart, announce, onUpdateChecked, rpc, notes, cpu, leases };
+  return { store, home, dataDir, hooks, spawned, supervisor, updater, updateAuth, restart, announce, onUpdateChecked, onProjectRemoved, rpc, notes, cpu, leases };
 }
 
 test('restartEngine drains the running engine and resolves once a fresh one is active; the projects view carries each path', async () => {
@@ -387,6 +388,8 @@ test('removing a project whose engine is active stops the engine first, then unr
 
   expect(h.spawned[0]!.sent.at(-1)).toEqual({ type: 'lifecycle.drain', reason: 'restart' });
   expect(h.supervisor.state('p-a')).toBe('cold');
+  // the preview manager is told while the project is still registered, so it can stop what it runs
+  expect(h.onProjectRemoved.mock.calls).toEqual([['p-a'], ['p-c']]);
   expect(h.store.projects.list().map(({ id }) => id)).toEqual(['p-b']);
   expect([existsSync(h.dataDir), existsSync(join(h.home, 'project-backups', 'p-a')), existsSync(files)]).toEqual([false, false, false]);
   // a tab still holding it cannot bring a removed project back

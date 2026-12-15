@@ -389,6 +389,9 @@ function watchEngine(projectId: string, child: ChildProcess): void {
  */
 const webProcesses = new WebProcessAdapter();
 const consoles = new ConsoleAdapter();
+const bootAccess = effectiveAccess(store.hostAccess.get(), env.access);
+// the listener is not bound yet: `HostAccessService.listen` tells the manager the port it actually got
+const previewNetwork = { domain: bootAccess.previewDomain, listenMode: bootAccess.listenMode, relayPort: bootAccess.port, bindHost: bootAccess.bindHost };
 const previews = new PreviewManager({
   store,
   adapters: [
@@ -401,7 +404,7 @@ const previews = new PreviewManager({
   ],
   targets: gitWorktrees,
   headCommit,
-  domain: effectiveAccess(store.hostAccess.get(), env.access).previewDomain,
+  ...previewNetwork,
   idleMs: env.previewIdleMs,
   now: Date.now,
   onUnhealthy: (projectId, detail) => {
@@ -470,6 +473,7 @@ const handlers = {
     bootId,
     now: Date.now,
     announce: announceStop,
+    onProjectRemoved: (projectId) => previews.removeProject(projectId),
     uptimeMs: () => Math.floor(process.uptime() * 1000),
     cpu: cpuTimes,
     memory: () => ({ totalBytes: totalmem(), freeBytes: freemem(), rssBytes: process.memoryUsage.rss() }),
@@ -608,7 +612,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   stopUpdateChecks();
   await server.close();
   // one teardown failing never keeps the others, or the database, from being closed
-  for (const result of await Promise.allSettled([supervisor.shutdown(), subscriptions.close(), webProcesses.stopAll(), consoles.stopAll()])) {
+  for (const result of await Promise.allSettled([supervisor.shutdown(), subscriptions.close(), webProcesses.stopAll(), consoles.stopAll(), previews.closeAll()])) {
     if (result.status === 'rejected') console.error('relay-server: shutdown step failed:', result.reason);
   }
   conn.db.close();

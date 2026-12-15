@@ -11,6 +11,7 @@ import { detectProjectStack } from './detect';
 import { PreviewError } from './errors';
 import { externalAvailable } from './external';
 import { placeholderPage, wantsHtml } from './placeholder';
+import { LoopbackProxyPool, localRelayOrigins } from './loopback-proxy';
 import { forward, forwardUpgrade, refuseUpgrade, relayOriginsOf } from './proxy';
 import { labelsOf } from './slug';
 
@@ -56,6 +57,16 @@ interface Before {
   readonly url: string | null;
 }
 
+/** How previews are reached: which transport serves them follows from the host's listen mode and preview domain. */
+interface PreviewNetworkConfig {
+  readonly listenMode: 'local' | 'network';
+  readonly previewDomain: string | null;
+  /** The port Relay itself listens on: not given to a preview proxy, and part of the origins that may frame one. */
+  readonly relayPort: number;
+  /** The address Relay is bound to; `::1` also admits `http://[::1]:<relayPort>` as Relay's origin. */
+  readonly bindHost?: string;
+}
+
 interface PreviewManagerOptions {
   readonly store: GlobalStore;
   /** One adapter per kind, picked by the kind of the project's saved config. */
@@ -66,6 +77,11 @@ interface PreviewManagerOptions {
   readonly headCommit: (folder: string) => Promise<string | null>;
   /** The host's domain: previews are served on `preview-<project>.<domain>`, one label under it so a wildcard certificate covers them. Null serves them only at `/preview/<project>/`. */
   readonly domain: string | null;
+  /** Whether this host listens on loopback only (`local`) or beyond it; with no domain, `local` serves each web preview on a loopback port of its own. Defaults to `network`. */
+  readonly listenMode?: PreviewNetworkConfig['listenMode'];
+  /** The port Relay listens on; defaults to 4170. */
+  readonly relayPort?: number;
+  readonly bindHost?: string;
   /** How long a preview may go unvisited before it is stopped, unless pinned. */
   readonly idleMs: number;
   readonly now: () => number;
@@ -83,11 +99,15 @@ const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_PREFIX = '/preview/';
 /** At most this many hostnames are kept as Relay's own (the domain itself and the sibling hosts it is reached at). */
 const MAX_RELAY_HOSTS = 8;
+const DEFAULT_RELAY_PORT = 4170;
 /** The adapter kind a config runs on; with none saved yet, a plain local `web-process`, so such a project never asks the sidecar. */
 const kindOf = (config: PreviewConfig | null): PreviewAdapterKind => config?.kind ?? 'web-process';
 
 export class PreviewManager {
   private hostSuffix: string | null = null;
+  private network: PreviewNetworkConfig;
+  /** The loopback proxy ports, one per running web preview while previews are served on them. */
+  private readonly loopback: LoopbackProxyPool;
   private readonly adapters = new Map<PreviewAdapterKind, ServedAdapter>();
   /** Each started preview's adapter and target. In memory: a server restart starts previews afresh with the defaults. */
   private readonly shown = new Map<string, Shown>();
@@ -116,15 +136,25 @@ export class PreviewManager {
    */
   private readonly relayHosts = new Set<string>();
 
-  /** Serves previews under `domain` from now on (null: only at `/preview/<project>/`); hosts noted under the old domain are forgotten. */
-  setDomain(domain: string | null): void {
+  /** Previews are served under `domain` (null: none); hosts noted under the old domain are forgotten. */
+  private applyDomain(domain: string | null): void {
     this.hostSuffix = domain === null ? null : `.${domain.toLowerCase()}`;
     this.relayHosts.clear();
     if (domain !== null) this.relayHosts.add(domain.toLowerCase());
   }
 
   constructor(private readonly options: PreviewManagerOptions) {
-    this.setDomain(options.domain);
+    this.network = {
+      listenMode: options.listenMode ?? 'network',
+      previewDomain: options.domain,
+      relayPort: options.relayPort ?? DEFAULT_RELAY_PORT,
+      ...(options.bindHost === undefined ? {} : { bindHost: options.bindHost }),
+    };
+    this.applyDomain(options.domain);
+    this.loopback = new LoopbackProxyPool({
+      onRequest: (projectId, req, res) => this.proxy(projectId, req, res, req.url ?? '/', '', this.localOrigins()),
+      onUpgrade: (projectId, req, socket, head) => this.upgradeTo(projectId, req, socket, head, req.url ?? '/'),
+    });
     this.touchEveryMs = Math.min(TOUCH_EVERY_MS, options.idleMs / 2);
     for (const adapter of options.adapters) {
       if (this.adapters.has(adapter.kind)) throw new Error(`Two preview adapters are registered as ${adapter.kind}`);
@@ -145,6 +175,7 @@ export class PreviewManager {
     const [status, targets] = await Promise.all([adapter.status(projectId), this.options.targets(this.folderOf(projectId))]);
     if ((this.stateWrites.get(projectId) ?? 0) !== writes) return this.status(projectId);
     const { state, pinned, config } = this.settle(projectId, status);
+    await this.syncLoopback(projectId, adapter, state);
     const shown = this.shown.get(projectId);
     const startedAt = startedAtOf(status, shown, adapter, state);
     const sourceUpdated = state === 'running' && (await this.sourceMoved(projectId, shown, adapter));
@@ -324,9 +355,10 @@ export class PreviewManager {
       if (this.options.store.previews.get(projectId)?.state !== 'running') continue;
       const writes = this.stateWrites.get(projectId) ?? 0;
       try {
-        const read = await this.adapterOf(projectId).status(projectId);
+        const adapter = this.adapterOf(projectId);
+        const read = await adapter.status(projectId);
         // a start, stop or refresh that overtook the read is newer than it
-        if ((this.stateWrites.get(projectId) ?? 0) === writes) this.settle(projectId, read);
+        if ((this.stateWrites.get(projectId) ?? 0) === writes) await this.syncLoopback(projectId, adapter, this.settle(projectId, read).state);
         await this.noticeSource(projectId);
       } catch (error) {
         console.error(`relay-server: the preview of ${projectId} could not be checked:`, error);
@@ -382,7 +414,7 @@ export class PreviewManager {
   serve(next: (req: IncomingMessage, res: ServerResponse) => Promise<void>) {
     return (req: IncomingMessage, res: ServerResponse): Promise<void> => {
       const projectId = this.projectOfHost(req.headers.host);
-      if (projectId !== null) return this.proxy(projectId, req, res, req.url ?? '/', '');
+      if (projectId !== null) return this.proxy(projectId, req, res, req.url ?? '/', '', relayOriginsOf(req, this.relayHosts));
       this.noteRelayHost(req.headers.host);
       return next(req, res);
     };
@@ -390,7 +422,7 @@ export class PreviewManager {
 
   /** The `/preview/:id/*` route: the path fallback for a host without a preview domain. */
   readonly pathRoute = (ctx: RouteContext): Promise<void> =>
-    this.proxy(ctx.id, ctx.req, ctx.res, pathRouteOf(ctx.req.url ?? '/')?.path ?? '/', `${PATH_PREFIX}${encodeURIComponent(ctx.id)}`);
+    this.proxy(ctx.id, ctx.req, ctx.res, pathRouteOf(ctx.req.url ?? '/')?.path ?? '/', `${PATH_PREFIX}${encodeURIComponent(ctx.id)}`, relayOriginsOf(ctx.req, null));
 
   /** Upgrades for previews: matched before the server's own `/ws`, since an app behind a preview host has its own sockets. */
   readonly upgrades: PreviewUpgrade = {
@@ -398,12 +430,97 @@ export class PreviewManager {
     handle: async (req, socket, head) => {
       const route = this.upgradeOf(req);
       if (route === null) return refuseUpgrade(socket, 404);
-      const reached = await this.reach(route.projectId);
-      if ('status' in reached) return refuseUpgrade(socket, reached.status);
-      if (socket.destroyed) return;
-      forwardUpgrade(req, socket, head, reached.upstream, route.path);
+      return this.upgradeTo(route.projectId, req, socket, head, route.path);
     },
   };
+
+  /** Proxies an upgrade to the project's preview at `path`; one that is not running is refused. */
+  private async upgradeTo(projectId: string, req: IncomingMessage, socket: Duplex, head: Buffer, path: string): Promise<void> {
+    const reached = await this.reach(projectId);
+    if ('status' in reached) return refuseUpgrade(socket, reached.status);
+    if (socket.destroyed) return;
+    forwardUpgrade(req, socket, head, reached.upstream, path);
+  }
+
+  /**
+   * Serves previews as `config` says from now on: under the domain, else (for a local-only host) each on a loopback port
+   * of its own, else at `/preview/<project>/`. Ports of a mode left are closed with their open sockets, those of one
+   * entered are bound for the previews running now, and each running row's address is brought up to date.
+   */
+  async setNetwork(config: PreviewNetworkConfig): Promise<void> {
+    const domainChanged = config.previewDomain !== this.network.previewDomain;
+    this.network = config;
+    if (domainChanged) this.applyDomain(config.previewDomain);
+    if (this.loopbackMode) await this.bindRunning();
+    else await this.loopback.closeAll();
+    this.refreshUrls();
+  }
+
+  /** Releases the proxy port `port` if a preview holds it, for Relay to bind it; whether one did. */
+  vacatePort(port: number): boolean {
+    return this.loopback.vacatePort(port) !== null;
+  }
+
+  /** Stops a removed project's preview, if any, and forgets everything held for it. */
+  async removeProject(projectId: string): Promise<void> {
+    const row = this.options.store.previews.get(projectId);
+    if (this.shown.get(projectId)?.live === true || (row !== undefined && isActive(row.state))) {
+      await this.stop(projectId).catch((error: unknown) => console.error(`relay-server: the preview of removed project ${projectId} could not be stopped:`, error));
+    }
+    this.loopback.release(projectId);
+    for (const held of [this.shown, this.visited, this.starting, this.lastStartedAt, this.turns, this.stateWrites, this.sourceNoticed]) held.delete(projectId);
+  }
+
+  /** Closes every proxy port and its open sockets, for the server's shutdown. */
+  closeAll(): Promise<void> {
+    return this.loopback.closeAll();
+  }
+
+  /** Whether previews are served on loopback ports: a local-only host with no preview domain. */
+  private get loopbackMode(): boolean {
+    return this.network.previewDomain === null && this.network.listenMode === 'local';
+  }
+
+  private localOrigins(): readonly string[] {
+    return localRelayOrigins(this.network.relayPort, this.network.bindHost);
+  }
+
+  /**
+   * Binds the project's proxy port when previews are served on them and `adapter` serves a web page. Never fails: a
+   * port that cannot be had leaves the preview at its path.
+   */
+  private async bindLoopback(projectId: string, adapter: PreviewAdapter): Promise<void> {
+    if (!this.loopbackMode || !adapter.capabilities.httpProxy) return;
+    // a service that pins a port keeps it, as does Relay itself
+    const reserved = new Set([this.network.relayPort, ...pinnedPorts(this.options.store.previews.get(projectId)?.config ?? null)]);
+    try {
+      await this.loopback.ensure(projectId, reserved);
+    } catch (error) {
+      console.error(`relay-server: the preview of ${projectId} has no proxy port of its own:`, error);
+    }
+  }
+
+  /** Holds the project's proxy port while its preview is `state` active, and gives it up once it is not. */
+  private async syncLoopback(projectId: string, adapter: PreviewAdapter, state: Status['state']): Promise<void> {
+    if (isActive(state)) await this.bindLoopback(projectId, adapter);
+    else this.loopback.release(projectId);
+  }
+
+  /** Gives every preview this server started (and that still runs) its proxy port, after the host moved to serving them there. */
+  private async bindRunning(): Promise<void> {
+    this.loopback.vacatePort(this.network.relayPort);
+    await Promise.all([...this.shown].map(([projectId, { adapter }]) => this.syncLoopback(projectId, adapter, this.options.store.previews.get(projectId)?.state ?? 'stopped')));
+  }
+
+  /** Writes the new address of each running preview whose address changed, so open tabs reload it there. */
+  private refreshUrls(): void {
+    for (const projectId of this.shown.keys()) {
+      const row = this.options.store.previews.get(projectId);
+      if (row === undefined || !isActive(row.state)) continue;
+      const url = this.rowUrl(projectId, row, row.url);
+      if (url !== row.url) this.save(projectId, { url });
+    }
+  }
 
   private async run(projectId: string, command: Command['command']): Promise<Answer> {
     const adapter = this.adapterOf(projectId);
@@ -439,8 +556,10 @@ export class PreviewManager {
     const { adapter, target } = await this.chosen(projectId, options, config);
     const previous = this.shown.get(projectId);
     // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
-    if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter);
+    // a restart keeps the proxy port bound, so an open tab sees the "starting" page rather than a refused connection
+    if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter, true);
     const startedCommit = await this.commitOf(projectId, adapter, target);
+    await this.bindLoopback(projectId, adapter);
     const before = this.beforeStart(projectId);
     this.nextTurn(projectId);
     const number = ++this.startCount;
@@ -492,9 +611,11 @@ export class PreviewManager {
     if (error instanceof PreviewError && error.code !== 'failed') {
       if (before.shown) this.shown.set(projectId, before.shown);
       else this.shown.delete(projectId);
+      if (!isActive(before.state)) this.loopback.release(projectId);
       this.save(projectId, { state: before.state, url: before.url });
       return;
     }
+    this.loopback.release(projectId);
     const shown = this.shown.get(projectId);
     if (shown) this.shown.set(projectId, { ...shown, live: false });
     this.save(projectId, { state: 'failed' }, reasonOf(error));
@@ -520,8 +641,8 @@ export class PreviewManager {
     return { adapter, target };
   }
 
-  /** Stops the preview on `adapter`, by default the one it runs on. */
-  private async stop(projectId: string, adapter = this.adapterOf(projectId)): Promise<void> {
+  /** Stops the preview on `adapter`, by default the one it runs on; `restarting` keeps its proxy port, which the start that follows reuses. */
+  private async stop(projectId: string, adapter = this.adapterOf(projectId), restarting = false): Promise<void> {
     const shown = this.shown.get(projectId);
     // a start under way is stopped with it: its own outcome is no longer recorded
     this.starting.delete(projectId);
@@ -530,6 +651,7 @@ export class PreviewManager {
     // a start begun while the adapter stopped is newer than this stop, and its state is the one to keep
     if (this.shown.get(projectId) !== shown) return;
     this.record(projectId, stopped);
+    if (!restarting) this.loopback.release(projectId);
     if (shown) this.shown.set(projectId, { ...shown, live: false });
     this.sourceNoticed.delete(projectId);
     this.visited.delete(projectId);
@@ -574,12 +696,10 @@ export class PreviewManager {
   }
 
   /** Proxies to a started preview; one with no row (no such project) or not started is refused without asking the sidecar. */
-  private async proxy(projectId: string, req: IncomingMessage, res: ServerResponse, path: string, mount: string): Promise<void> {
+  private async proxy(projectId: string, req: IncomingMessage, res: ServerResponse, path: string, mount: string, relayOrigins: readonly string[]): Promise<void> {
     const reached = await this.reach(projectId);
     if ('status' in reached) return this.refuse(projectId, req, res, reached);
     const unreachable = (error: string): void => this.refuse(projectId, req, res, { status: 502, error, state: 'failed' });
-    // on its own host the preview's parent is one of Relay's own hosts under the domain; under `/preview/<id>` it is this very host
-    const relayOrigins = relayOriginsOf(req, mount === '' ? this.relayHosts : null);
     await forward(req, res, reached.upstream, path, { devBridge: reached.devBridge, mount, relayOrigins, unreachable });
   }
 
@@ -648,10 +768,18 @@ export class PreviewManager {
     return route === null || route.projectId === '' ? null : route;
   }
 
-  /** The preview's own origin when its project's slug (else its ID) makes a DNS label under the domain, else its path on this server. */
+  /**
+   * The preview's own origin: a host under the domain when its project's slug (else its ID) makes a DNS label there,
+   * else (with no domain) its loopback proxy port when it holds one, else its path on this server.
+   */
   private urlOf(projectId: string): string {
-    const label = this.hostSuffix === null ? projectId : (this.labels().get(projectId) ?? projectId);
-    if (this.hostSuffix !== null && DNS_LABEL.test(HOST_PREFIX + label)) return `https://${HOST_PREFIX}${label}${this.hostSuffix}/`;
+    if (this.hostSuffix !== null) {
+      const label = this.labels().get(projectId) ?? projectId;
+      if (DNS_LABEL.test(HOST_PREFIX + label)) return `https://${HOST_PREFIX}${label}${this.hostSuffix}/`;
+    } else {
+      const port = this.loopback.portOf(projectId);
+      if (port !== null) return `http://127.0.0.1:${port}/`;
+    }
     return `${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
   }
 
@@ -698,6 +826,10 @@ export class PreviewManager {
     if (change.state === 'failed' && isActive(before?.state ?? 'stopped')) this.options.onUnhealthy?.(projectId, failure);
   }
 }
+
+/** The ports a web-process config's services name, which a preview proxy never takes. */
+const pinnedPorts = (config: PreviewConfig | null): number[] =>
+  config?.kind === 'web-process' ? config.services.flatMap((service) => (typeof service.port === 'number' ? [service.port] : [])) : [];
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

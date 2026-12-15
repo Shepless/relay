@@ -160,17 +160,20 @@ test('a browser at a preview that is not running gets an escaped dark placeholde
   expect(JSON.parse(downApi.body)).toMatchObject({ error: expect.stringContaining('The preview did not answer') });
 });
 
-test('setDomain moves previews to another domain at once, and null serves them only at their path', async () => {
+test('setNetwork moves previews to another domain at once, and a network host with none serves them only at their path', async () => {
   host = await previewHost();
-  const { manager, url } = host;
+  const { manager, store, url } = host;
   await manager.control('p-a', { action: 'start' });
 
-  manager.setDomain('other.test');
+  await manager.setNetwork({ listenMode: 'network', previewDomain: 'other.test', relayPort: 4170 });
   expect(await visit(url, '/x', 'preview-p-a.other.test')).toMatch(/^A \/x /);
   expect(await visit(url, '/x', 'preview-p-a.example.test')).not.toMatch(/^A /);
   expect((await manager.status('p-a')).url).toBe('https://preview-a.other.test/');
+  expect(store.previews.get('p-a')?.url).toBe('https://preview-a.other.test/');
 
-  manager.setDomain(null);
+  await manager.setNetwork({ listenMode: 'network', previewDomain: null, relayPort: 4170 });
   expect(await visit(url, '/x', 'preview-p-a.other.test')).not.toMatch(/^A /);
   expect(await visit(url, '/preview/p-a/x', 'relay.other.test')).toMatch(/^A \/x /);
+  expect((await manager.status('p-a')).url).toBe('/preview/p-a/');
+  expect(store.previews.get('p-a')?.url).toBe('/preview/p-a/');
 });

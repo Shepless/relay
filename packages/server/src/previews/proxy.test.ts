@@ -48,6 +48,10 @@ beforeEach(async () => {
         return void res.writeHead(302, { location: '/preview/p-a/login' }).end();
       case '/to-external':
         return void res.writeHead(302, { location: 'https://other.example/login' }).end();
+      case '/set-cookies':
+        return void res.writeHead(200, { 'set-cookie': ['relay_session=x; Path=/', 'theme=dark; Path=/', 'CF_Authorization=y; Path=/'] }).end();
+      case '/set-sign-in-only':
+        return void res.writeHead(200, { 'set-cookie': ['relay_session=; Max-Age=0; Path=/'] }).end();
       case '/to-protocol-relative':
         return void res.writeHead(302, { location: '//other.example/login' }).end();
       default:
@@ -212,6 +216,14 @@ test('an upstream redirect to its own address, or a root-relative one in path mo
     const location = (await get(port, `/preview/p-a/${external}`, path)).headers.location;
     expect(location).toBe(external === 'to-external' ? 'https://other.example/login' : '//other.example/login');
   }
+});
+
+test('a preview cannot set or clear Relay’s own sign-in cookies, but keeps its own', async () => {
+  const port = await relay();
+  await host.manager.control('p-a', { action: 'start' });
+  const subdomain = { host: 'preview-p-a.example.test' };
+  expect((await get(port, '/set-cookies', subdomain)).headers['set-cookie']).toEqual(['theme=dark; Path=/']);
+  expect((await get(port, '/preview/p-a/set-sign-in-only', { host: 'relay.example.test' })).headers['set-cookie']).toBeUndefined();
 });
 
 test('a bridged page is asked for unconditionally and answered without a validator, so a 304 never serves it bridgeless', async () => {

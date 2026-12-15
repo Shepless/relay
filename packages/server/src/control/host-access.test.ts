@@ -25,7 +25,7 @@ function setup(env: EnvOverrides = NO_ENV) {
       Object.assign(bound, { host, port });
     }),
   };
-  const previews = { setDomain: vi.fn() };
+  const previews = { setNetwork: vi.fn(async () => undefined), vacatePort: vi.fn(() => false) };
   const mux = { disconnectRemote: vi.fn() };
   const testCerts = vi.fn(async (url: string) => ({ ok: true as const, url, keyCount: 2 }));
   const service = new HostAccessService({ store: store.hostAccess, box, env, auth, live, previews, mux, testCerts });
@@ -150,15 +150,49 @@ test('a failed bind keeps the stored choice, the sign-in and the preview domain 
   await expect(service.set({ listenMode: 'network', authMode: 'token', port: 1, previewDomain: 'x.example.com' })).rejects.toThrow(/EACCES/);
   expect(store.get()).toMatchObject({ listenMode: 'local', authMode: 'local', port: 4170, tokenBlob: null, previewDomain: null });
   expect(auth.gate()).toBeUndefined();
-  expect(previews.setDomain).not.toHaveBeenCalled();
+  expect(previews.setNetwork).not.toHaveBeenCalled();
 });
 
 test('a preview domain change reaches the preview manager, and Cloudflare certs are tested through the SSRF-safe check', async () => {
   const { service, previews, testCerts } = setup();
   await service.set({ previewDomain: ' Preview.Example.com ' });
-  expect(previews.setDomain).toHaveBeenCalledWith('preview.example.com');
+  expect(previews.setNetwork).toHaveBeenCalledWith({ listenMode: 'local', previewDomain: 'preview.example.com', relayPort: 4170, bindHost: '127.0.0.1' });
   await expect(service.testCertificates('t.cloudflareaccess.com')).resolves.toMatchObject({ ok: true, keyCount: 2 });
   expect(testCerts).toHaveBeenCalledWith('t.cloudflareaccess.com');
+});
+
+test('previews are told how they are reached at boot with the bound port, and again only when that changes', async () => {
+  const { service, previews, live } = setup();
+  await service.listen();
+  expect(previews.setNetwork).toHaveBeenCalledTimes(1);
+  expect(previews.setNetwork).toHaveBeenLastCalledWith({ listenMode: 'local', previewDomain: null, relayPort: 4170, bindHost: '127.0.0.1' });
+
+  // sign-in changes alone leave them where they are
+  await service.set({ authMode: 'token' });
+  expect(previews.setNetwork).toHaveBeenCalledTimes(1);
+
+  await service.set({ listenMode: 'network' });
+  expect(previews.setNetwork).toHaveBeenLastCalledWith({ listenMode: 'network', previewDomain: null, relayPort: 4170, bindHost: '0.0.0.0' });
+  await service.set({ listenMode: 'local' });
+  expect(previews.setNetwork).toHaveBeenLastCalledWith({ listenMode: 'local', previewDomain: null, relayPort: 4170, bindHost: '127.0.0.1' });
+  expect(previews.vacatePort).not.toHaveBeenCalled();
+  expect(live.rebind).toHaveBeenCalledTimes(2);
+});
+
+test('a port move gives up a preview proxy on the new port before the rebind, and puts it back when the rebind fails', async () => {
+  const { service, previews, live, store } = setup();
+  previews.vacatePort.mockReturnValue(true);
+
+  await service.set({ port: 4171 });
+  expect(previews.vacatePort).toHaveBeenCalledWith(4171);
+  expect(Math.max(...previews.vacatePort.mock.invocationCallOrder)).toBeLessThan(Math.min(...live.rebind.mock.invocationCallOrder));
+  expect(previews.setNetwork).toHaveBeenLastCalledWith({ listenMode: 'local', previewDomain: null, relayPort: 4171, bindHost: '127.0.0.1' });
+
+  previews.setNetwork.mockClear();
+  await expect(service.set({ port: 1 })).rejects.toThrow(/EACCES/);
+  expect(previews.setNetwork).toHaveBeenCalledOnce();
+  expect(previews.setNetwork).toHaveBeenCalledWith({ listenMode: 'local', previewDomain: null, relayPort: 4171, bindHost: '127.0.0.1' });
+  expect(store.get().port).toBe(4171);
 });
 
 test('boot fails closed: an environment network host without sign-in, or an unsafe Cloudflare team domain, never starts listening', async () => {

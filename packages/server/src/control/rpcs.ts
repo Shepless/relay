@@ -94,6 +94,8 @@ interface ServerPlane {
   readonly governor?: () => GovernorStatus;
   /** Restarts this server: through the sidecar when there is one, else by stopping (its supervisor starts it again). */
   readonly restart: () => Promise<void>;
+  /** Stops what the server holds for a project about to be unregistered (its running preview and that preview's proxy port). */
+  readonly onProjectRemoved?: (projectId: string) => Promise<void>;
 }
 
 /** Every `global.*` handler over one control plane. A change pushes the matching snapshot to the engines it affects. */
@@ -304,7 +306,10 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
     /** The engine is stopped and kept stopped while the project is unregistered, so nothing wakes it half-removed. */
     'global.projects.remove': async ({ projectId, deleteFiles }: RpcInput<'global.projects.remove'>) => {
       const project = projectOf(projectId);
-      await engines.whileStopped(projectId, async () => store.projects.remove(projectId));
+      await engines.whileStopped(projectId, async () => {
+        await plane.onProjectRemoved?.(projectId);
+        store.projects.remove(projectId);
+      });
       await Promise.all([
         rm(projectDataDir(home, projectId), { recursive: true, force: true }),
         rm(join(home, 'project-backups', projectId), { recursive: true, force: true }),

@@ -100,6 +100,9 @@ function envManagedOf(env: EnvOverrides) {
 const sameAuth = (before: Effective, after: Effective, patch: HostAccessPatch): boolean =>
   before.authMode === after.authMode && JSON.stringify(before.cloudflare) === JSON.stringify(after.cloudflare) && patch.tokenBlob === undefined;
 
+/** What decides how previews are reached; a change to any of it moves them. */
+const reaches = (access: Effective): string => JSON.stringify([access.listenMode, access.previewDomain, access.port, access.bindHost]);
+
 const trimmedCsv = (items: readonly string[]): string | null => joinCsv(items.map((item) => item.trim()).filter((item) => item !== ''));
 const hostnameOrNull = (value: string | null): string | null => value?.trim().toLowerCase() || null;
 
@@ -146,7 +149,7 @@ interface HostAccessDeps {
   readonly env: EnvOverrides;
   readonly auth: MutableAuthProvider;
   readonly live: Pick<LiveHttpServer, 'listen' | 'rebind' | 'address'>;
-  readonly previews: Pick<PreviewManager, 'setDomain'>;
+  readonly previews: Pick<PreviewManager, 'setNetwork' | 'vacatePort'>;
   readonly mux: Pick<Multiplexer, 'disconnectRemote'>;
   readonly testCerts?: typeof testCloudflareCerts;
 }
@@ -171,6 +174,12 @@ export class HostAccessService {
     this.assertSafe(now);
     this.applyAuth(row, now);
     await this.deps.live.listen(now.bindHost, now.port);
+    await this.deps.previews.setNetwork(this.networkOf(now));
+  }
+
+  /** How previews are reached under `access`, with the port Relay actually listens on. */
+  private networkOf(access: Effective): Parameters<PreviewManager['setNetwork']>[0] {
+    return { listenMode: access.listenMode, previewDomain: access.previewDomain, relayPort: this.deps.live.address()?.port ?? access.port, bindHost: access.bindHost };
   }
 
   /** What the Access panel shows; never the token itself, which {@link revealToken} gives on request. */
@@ -306,6 +315,8 @@ export class HostAccessService {
     const address = this.deps.live.address();
     const moved = address === null || address.host !== after.bindHost || address.port !== after.port;
     const commit = (): void => void this.deps.store.save(patch);
+    // a preview's proxy port on the port Relay is moving to is given up first, so the rebind cannot collide with it
+    const vacated = moved && after.port !== before.port && this.deps.previews.vacatePort(after.port);
     // the sign-in is in place before a wider listener opens, and put back if the bind or the save fails
     if (!sameAuth(before, after, patch)) this.applyAuth(next, after);
     try {
@@ -313,9 +324,15 @@ export class HostAccessService {
       else commit();
     } catch (error) {
       restoreAuth();
+      if (vacated) await this.deps.previews.setNetwork(this.networkOf(before));
       throw error;
     }
-    if (after.previewDomain !== before.previewDomain) this.deps.previews.setDomain(after.previewDomain);
+    await this.followChange(before, after, patch, vacated);
+  }
+
+  /** Once a change is in place: previews move to how they are now reached, and tabs the old rules admitted are dropped. */
+  private async followChange(before: Effective, after: Effective, patch: HostAccessPatch, vacated: boolean): Promise<void> {
+    if (vacated || reaches(before) !== reaches(after)) await this.deps.previews.setNetwork(this.networkOf(after));
     // any change to who is let in (mode, team domain, audience, allowed emails) drops tabs the old rules admitted
     if (!sameAuth(before, after, patch) || (before.listenMode === 'network' && after.listenMode === 'local')) {
       this.deps.mux.disconnectRemote(SIGNED_OUT, after.listenMode === 'local' ? 'Server switched to local-only mode' : 'Sign-in method changed');

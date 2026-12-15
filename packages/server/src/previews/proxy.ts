@@ -7,7 +7,7 @@ import { BRIDGE_PATH, BRIDGE_SCRIPT, MAX_BRIDGE_HTML_BYTES, decodeBody, injectBr
 
 /** Relay's own sign-in (`cf-access-jwt-assertion`, `cf-access-authenticated-user-email`, …), which a preview app must never be handed. */
 const SIGN_IN_HEADER = /^cf-access-/i;
-/** Cloudflare's session and Relay's own host-wide `HttpOnly` one: a path-mode preview app shares Relay's origin, so it would otherwise be sent both. */
+/** Cloudflare's session and Relay's own host-wide `HttpOnly` one: a preview app on Relay's origin (or its host, cookies ignoring ports) would otherwise be sent both, or set them. */
 const SIGN_IN_COOKIE = /^(?:CF_Authorization|relay_session)=/;
 /** How long an upgrade waits for its upstream to answer. */
 const UPGRADE_MS = 10_000;
@@ -224,6 +224,12 @@ function shown(headers: IncomingHttpHeaders, devBridge: boolean, target: URL, mo
   const out: OutgoingHttpHeaders = { ...headers };
   delete out['x-frame-options'];
   if (headers.location !== undefined) out.location = relocated(headers.location, target, mount);
+  if (headers['set-cookie'] !== undefined) {
+    // a preview must never overwrite or clear Relay's own sign-in, which cookies share across ports of one host
+    const cookies = headers['set-cookie'].filter((cookie) => !SIGN_IN_COOKIE.test(cookie.trim()));
+    if (cookies.length > 0) out['set-cookie'] = cookies;
+    else delete out['set-cookie'];
+  }
   out['content-security-policy'] = relaxCsp([headers['content-security-policy'] ?? []].flat().join(', '), devBridge, ancestors);
   return out;
 }
