@@ -882,6 +882,23 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
   });
 
+  test('release.landMilestone is single-flight per milestone', async () => {
+    const dir = project({ s1: 'docs' });
+    const e = await engine(dir, {}, NO_DEPLOYMENT);
+    e.conn.prepare("UPDATE project_settings SET check_command = 'test -f m.txt -a -f other.txt' WHERE id = 1").run();
+    await e.connect();
+    const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
+    const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
+    commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    commit(e.repo, { 'other.txt': 'o' }, 'main moved');
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+
+    // Without the guard the second call would find the branch already landed and tidied away, and be refused.
+    const both = await Promise.all([1, 2].map(() => rpc(e, 'release.landMilestone', { milestoneId: M1 as never })));
+    expect(both).toEqual([{ mode: 'direct', prUrl: null, prNumber: null }, { mode: 'direct', prUrl: null, prNumber: null }]);
+    expect(sh(e.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nmain moved');
+  });
+
   test('put back and drain end a live step\'s runner before its worktree is removed or the database closed', async () => {
     const events: string[] = [];
     const e = await engine(project({ s1: 'bugfix', s2: 'bugfix' }), {}, NO_DEPLOYMENT, events);

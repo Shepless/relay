@@ -340,3 +340,17 @@ test('recover drops a milestone worktree a crash left in creating, but keeps its
   expect(sh(repo.repo, 'rev-parse', 'relay/milestone-m1')).toBe(landed);
   expect(conn.prepare("SELECT state FROM worktrees WHERE id = 'milestone-m1'").get()).toEqual({ state: 'removed' });
 });
+
+test('recover puts a ready milestone worktree an interrupted landing left detached back on its branch', async () => {
+  const { worktrees } = setup();
+  const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', sh(repo.repo, 'rev-parse', 'main'));
+  const landed = commit(made.path, { 'milestone.txt': 'work' });
+  sh(made.path, 'checkout', '--quiet', '--detach');
+  commit(made.path, { 'rebased.txt': 'half' }); // an unfinished rebase's detached commit
+
+  await worktrees.recover();
+
+  expect(sh(made.path, 'symbolic-ref', 'HEAD')).toBe('refs/heads/relay/milestone-m1');
+  expect(sh(repo.repo, 'rev-parse', 'relay/milestone-m1')).toBe(landed);
+  expect(existsSync(join(made.path, 'rebased.txt'))).toBe(false);
+});

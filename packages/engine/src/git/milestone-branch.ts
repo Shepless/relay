@@ -2,10 +2,8 @@
 // and the milestone then lands on the target branch whole, directly or as one combined pull request. Also settles the
 // open pull requests Relay raised once GitHub reports them merged or closed.
 import type { SqlConnection } from '@relay-v3/storage';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { writeLanded, type LandedRange } from '../pipeline/revert';
-import { changedPaths, currentBranch, gitStatus, gitTest, isAncestor, refOf, revParse, runGit } from './git';
+import { backToBranch, changedPaths, currentBranch, gitStatus, gitTest, isAncestor, refOf, revParse, runGit } from './git';
 import { listPullRequestsForSync, probeGitHub, pushBranch, upsertPullRequest, type PullRequestRef, type RunCommand } from './github';
 import type { Worktree, Worktrees } from './worktrees';
 
@@ -152,6 +150,8 @@ async function rebaseAndRetest(
   deps: MilestoneLandingDeps, worktree: Worktree, branch: string, main: string, signal: AbortSignal,
 ): Promise<{ readonly ok: true; readonly tip: string } | { readonly ok: false; readonly reason: string }> {
   const target = deps.worktrees.project.mainBranch;
+  const repo = deps.worktrees.project.repoDir;
+  const before = await revParse(repo, `refs/heads/${branch}`);
   try {
     await runGit(worktree.path, ['checkout', '--detach', '--quiet'], signal);
     if (!(await gitTest(worktree.path, ['rebase', '--quiet', main], signal))) {
@@ -163,6 +163,12 @@ async function rebaseAndRetest(
       await backToBranch(worktree.path, branch);
       return { ok: false, reason: `Tests failed after rebasing ${branch} onto ${target}: ${retest.summary}` };
     }
+    // A slice may have landed on the branch while the retest ran: `-B` would overwrite its commits, so start again on them.
+    const now = await revParse(repo, `refs/heads/${branch}`);
+    if (now !== before) {
+      await backToBranch(worktree.path, branch);
+      return { ok: false, reason: `${branch} moved to ${now.slice(0, 12)} while landing: the landing runs again on it` };
+    }
     await runGit(worktree.path, ['reset', '--hard', '--quiet'], signal);
     await runGit(worktree.path, ['clean', '-fd', '--quiet'], signal);
     await runGit(worktree.path, ['checkout', '--quiet', '-B', branch], signal);
@@ -171,17 +177,6 @@ async function rebaseAndRetest(
     if ((await currentBranch(worktree.path)) !== `refs/heads/${branch}`) await backToBranch(worktree.path, branch);
     throw error;
   }
-}
-
-/**
- * Drops a rebase in progress and checks `branch` out again exactly, keeping ignored installs. Takes no signal: it is the
- * recovery that must still run after the landing was aborted.
- */
-async function backToBranch(cwd: string, branch: string): Promise<void> {
-  const rebaseDir = (await runGit(cwd, ['rev-parse', '--git-path', 'rebase-merge'])).trim();
-  if (existsSync(resolve(cwd, rebaseDir))) await runGit(cwd, ['rebase', '--quit']);
-  await runGit(cwd, ['checkout', '--force', '--quiet', branch]);
-  await runGit(cwd, ['clean', '-fd', '--quiet']);
 }
 
 type LandingRange = Omit<LandedRange, 'sliceId'>;

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { changedPaths, clearResolutionRefs, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
+import { backToBranch, changedPaths, clearResolutionRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
 import { prepareWorktree, readBuildRecipe, type InstallOptions } from './worktree-setup';
 
 /**
@@ -295,7 +295,7 @@ export class Worktrees {
   /**
    * Run once when the engine starts: a worktree a crash left half made, or a clone left half pruned, is removed (a
    * milestone worktree's branch is kept, as it may hold the milestone's commits), and a look clone the dead engine had
-   * lent out is idle again (it is reset before anyone reads it), a detached build worktree (a replay, or a release's clean
+   * lent out is idle again (it is reset before anyone reads it), a milestone worktree left detached by an interrupted landing is put back on its branch, a detached build worktree (a replay, or a release's clean
    * tree) the dead engine never removed is removed, and a folder no live row owns is deleted.
    */
   async recover(): Promise<void> {
@@ -306,8 +306,18 @@ export class Worktrees {
     }
     for (const clone of this.live('look', 'removing')) await this.remove(clone);
     for (const detached of this.conn.prepare(LIVE_DETACHED).all() as unknown as Worktree[]) await this.remove(detached);
+    for (const milestone of this.live('build', 'ready').filter((each) => each.id.startsWith(MILESTONE_PREFIX))) await this.reattachMilestone(milestone);
     this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
     await this.sweepOrphans();
+  }
+
+  /**
+   * A milestone landing interrupted while its worktree was detached leaves it off its branch, which fails every later
+   * slice merge into the milestone: put it back on the branch. A lost folder is left to `ensureMilestoneWorktree`.
+   */
+  private async reattachMilestone({ path, branch }: Worktree): Promise<void> {
+    if (!branch || !existsSync(path)) return;
+    if ((await currentBranch(path)) !== `refs/heads/${branch}`) await backToBranch(path, branch);
   }
 
   /** Deletes every folder under the build and look roots whose name is not a live worktree's id; if any went, prunes git's list. */

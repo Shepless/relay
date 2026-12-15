@@ -9,7 +9,7 @@ import { commandRunner, commandSpawner, TAIL_BYTES, type RunCommand } from './co
 import { fakeClock, relayHome, scratch, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
 import { listenApi } from './http';
 import { Previews } from './previews';
-import { MAX_JOBS, releaseJobId, ReleaseJobs, tagsToRemove } from './release-jobs';
+import { MAX_JOBS, recipeDigest, releaseJobId, ReleaseJobs, tagsToRemove } from './release-jobs';
 
 const REQUEST = {
   phase: 'build',
@@ -155,7 +155,7 @@ describe('build', () => {
       'docker build', `-f ${join(src, 'Dockerfile')}`,
       '--build-arg RELAY_VERSION=1.4.0', '--build-arg BUILDKIT_INLINE_CACHE=1',
       '--cache-from localhost:5000/relay/app:latest',
-      '--label relay.release.key=release-1.4.0', '--label relay.release.commit=abc1234def',
+      '--label relay.release.key=release-1.4.0', '--label relay.release.commit=abc1234def', `--label relay.release.recipe=${recipeDigest()}`,
       '-t localhost:5000/relay/app:1.4.0', '-t localhost:5000/relay/app:latest', src,
     ].join(' ')]);
     expect(spawn.processes[0]?.extraEnv).toEqual({ DOCKER_BUILDKIT: '1' });
@@ -175,7 +175,7 @@ describe('build', () => {
   });
 
   test('an image already labelled with this key and commit is not rebuilt (as after a sidecar restart)', async () => {
-    const labels = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } };
+    const labels = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } };
     const scripted = docker({ labels });
     const { releases, spawn } = jobs(checkout(), scripted.run);
     const { job } = await releases.start('p-a', REQUEST);
@@ -188,6 +188,17 @@ describe('build', () => {
     const other = jobs(checkout(), docker({ labels }).run);
     await other.releases.start('p-a', { ...REQUEST, commitId: 'fff0000' });
     await spawned(other.spawn);
+  });
+
+  test('an image built from another Dockerfile or context is rebuilt even at the same key and commit', async () => {
+    const labels = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } };
+    for (const change of [{ dockerfile: 'Other.Dockerfile' }, { context: 'app' }]) {
+      const checkoutDir = checkout();
+      writeFileSync(join(checkoutDir, 'Other.Dockerfile'), 'FROM scratch\n');
+      const { releases, spawn } = jobs(checkoutDir, docker({ labels }).run);
+      await releases.start('p-a', { ...REQUEST, ...change });
+      await spawned(spawn);
+    }
   });
 
   test('a second start of the same job attaches to it instead of building again', async () => {
@@ -337,7 +348,7 @@ describe('clean source', () => {
 });
 
 describe('push', () => {
-  const built = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } };
+  const built = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } };
 
   test('pushes :version and :latest, answers the pushed digest, and keeps only the newest 3 semver tags', async () => {
     const run = docker({ labels: built, tags: ['latest', '1.0.0', '1.4.0', '1.3.9', '1.10.0-rc.1', '1.2.0', '<none>', 'dev'] });
@@ -363,7 +374,7 @@ describe('push', () => {
   test('a Docker Hub push answers its bare RepoDigest, which Docker records without the registry host', async () => {
     const hub = { ...REQUEST, registry: 'docker.io', image: 'shepless/relay', phase: 'push' } as const;
     const digest = `shepless/relay@sha256:${'e'.repeat(64)}`;
-    const base = docker({ labels: { 'docker.io/shepless/relay:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } } });
+    const base = docker({ labels: { 'docker.io/shepless/relay:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } } });
     const run: typeof base.run = (cmd, args, ms) => (args[3]?.includes('RepoDigests') ? Promise.resolve({ code: 0, output: JSON.stringify(['other/repo@sha256:0', digest]) }) : base.run(cmd, args, ms));
     const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: '' })));
     const { job } = await releases.start('p-a', hub);
@@ -413,7 +424,7 @@ describe('registry credentials', () => {
   const AUTH = { username: 'robot', password: 'sentinel-s3cret' };
   const BASIC = Buffer.from('robot:sentinel-s3cret').toString('base64');
   const LEAKY = `denied for sentinel-s3cret (Basic ${BASIC})\n`;
-  const built = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } };
+  const built = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } };
 
   /** The private DOCKER_CONFIG folder a started command was given, read while the command is still running. */
   const configOf = (extraEnv: Readonly<Record<string, string>> | undefined): string => extraEnv?.['DOCKER_CONFIG'] ?? '';

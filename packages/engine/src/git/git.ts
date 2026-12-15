@@ -7,6 +7,7 @@
 // once that file is proven to point at a worktree git itself made, owned by this user, whose back-link names this very
 // folder. A planted `.git` folder, missing `.git`, or replaced `.git` pointing anywhere else is refused.
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -171,6 +172,17 @@ export async function currentBranch(cwd: string, signal?: AbortSignal): Promise<
   if (result.code === 0) return result.stdout.trim();
   if (result.code === 1) return null;
   throw failure(['symbolic-ref', 'HEAD'], result);
+}
+
+/**
+ * Drops a rebase in progress and checks `branch` out again exactly, keeping ignored installs. Takes no signal: it is the
+ * recovery that must still run after a landing was aborted, or when a crashed one is found on restart.
+ */
+export async function backToBranch(cwd: string, branch: string): Promise<void> {
+  const rebaseDir = (await runGit(cwd, ['rev-parse', '--git-path', 'rebase-merge'])).trim();
+  if (existsSync(resolve(cwd, rebaseDir))) await runGit(cwd, ['rebase', '--quit']);
+  await runGit(cwd, ['checkout', '--force', '--quiet', branch]);
+  await runGit(cwd, ['clean', '-fd', '--quiet']);
 }
 
 /** The commit `ref` names in `cwd`. */

@@ -68,6 +68,7 @@ function restartMove(from: string | null, plan: RestartPlan | null): { event: st
 type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve'
   | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.landMilestone'>;
 
+type Landed = Awaited<ReturnType<PipelineHandlers['release.landMilestone']>>;
 const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_settings WHERE id = 1';
 /** A completed slice of a just-landed milestone still on no release: syncing it gives `auto_on_milestone` its milestone release. */
 const LANDED_UNPINNED = "SELECT id FROM slices WHERE milestone_id = ? AND state = 'completed' AND release_id IS NULL LIMIT 1";
@@ -199,6 +200,8 @@ export class PipelineCoordinator {
   private closed = false;
   /** Aborted on close, so a milestone landing in flight stops with the engine. */
   private readonly landing = new AbortController();
+  /** One landing per milestone at a time: a second call shares it, and `close` awaits them so none leaves a worktree detached. */
+  private readonly landings = new Map<string, Promise<Landed>>();
 
   constructor(private readonly options: CoordinatorOptions) {
     const { conn } = options;
@@ -271,16 +274,26 @@ export class PipelineCoordinator {
         return Promise.resolve({ releaseId });
       },
       'release.editNotes': ({ releaseId, notes }) => (this.releases.editNotes(releaseId, notes), Promise.resolve(DONE)),
-      'release.landMilestone': async ({ milestoneId, mode }) => {
-        if (!options.milestoneLanding) throw new Error('This engine cannot land milestone branches');
-        const how = mode ?? (conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: 'direct' | 'pull_request' }).mode;
-        const landed = await landMilestoneBranch(options.milestoneLanding, milestoneId, how, this.landing.signal);
-        if (!landed.ok) throw new Error(landed.reason);
-        if (landed.mode === 'direct') this.milestoneLanded(milestoneId);
-        const pr = landed.mode === 'pull_request' ? landed.pullRequest : null;
-        return { mode: how, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null };
+      'release.landMilestone': ({ milestoneId, mode }) => {
+        if (!options.milestoneLanding) return Promise.reject(new Error('This engine cannot land milestone branches'));
+        const running = this.landings.get(milestoneId);
+        if (running) return running;
+        const landing = this.landMilestone(options.milestoneLanding, milestoneId, mode).finally(() => this.landings.delete(milestoneId));
+        this.landings.set(milestoneId, landing);
+        return landing;
       },
     };
+  }
+
+  private async landMilestone(
+    landing: NonNullable<CoordinatorOptions['milestoneLanding']>, milestoneId: string, mode: 'direct' | 'pull_request' | undefined,
+  ): Promise<Landed> {
+    const how = mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: 'direct' | 'pull_request' }).mode;
+    const landed = await landMilestoneBranch(landing, milestoneId, how, this.landing.signal);
+    if (!landed.ok) throw new Error(landed.reason);
+    if (landed.mode === 'direct') this.milestoneLanded(milestoneId);
+    const pr = landed.mode === 'pull_request' ? landed.pullRequest : null;
+    return { mode: how, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null };
   }
 
   /** Once, when the engine starts and before anything is driven: surviving runner groups are reaped, interrupted dispatches/turns reconciled, legacy coordinated runs closed, and worktrees tidied. */
@@ -339,6 +352,8 @@ export class PipelineCoordinator {
       this.releases.interrupt(id, 'The engine stopped while this step ran');
     }
     await Promise.all(this.sideRuns.map((side) => side.close()));
+    // Aborted above, so each landing puts its worktree back on its branch and ends; waiting here is what guarantees that.
+    await Promise.allSettled([...this.landings.values()]);
     while (this.driving.size > 0) await Promise.allSettled([...this.driving.values()]);
     await this.options.settled();
   }

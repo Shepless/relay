@@ -83,6 +83,7 @@ const QUERY_MS = 30_000;
 const GIT_MS = 120_000;
 const KEY_LABEL = 'relay.release.key';
 const COMMIT_LABEL = 'relay.release.commit';
+const RECIPE_LABEL = 'relay.release.recipe';
 const DEFAULT_DOCKERFILE = 'Dockerfile';
 const DEFAULT_CONTEXT = '.';
 
@@ -129,6 +130,13 @@ function releaseRequestOf(body: Record<string, unknown>): ReleaseRequest {
     worktreePath: body['worktreePath'] === undefined ? null : field(body, 'worktreePath', PATH_ARG, 1024),
   };
 }
+
+/**
+ * Digest of what the build reads besides the commit: a retry that changes the Dockerfile or context path must not
+ * reuse an image built from the old recipe, even at the same commit.
+ */
+export const recipeDigest = (dockerfile: string = DEFAULT_DOCKERFILE, context: string = DEFAULT_CONTEXT): string =>
+  createHash('sha256').update(JSON.stringify([dockerfile, context])).digest('hex').slice(0, 24);
 
 /**
  * The job id: the same project, key, phase, commit and build recipe (registry, image, version, Dockerfile, context)
@@ -382,7 +390,7 @@ export class ReleaseJobs {
   }
 
   private matches(labels: Record<string, string> | null, request: ReleaseRequest): boolean {
-    return labels?.[KEY_LABEL] === request.idempotencyKey && labels[COMMIT_LABEL] === request.commitId;
+    return labels?.[KEY_LABEL] === request.idempotencyKey && labels[COMMIT_LABEL] === request.commitId && labels[RECIPE_LABEL] === recipeDigest(request.dockerfile, request.context);
   }
 
   private async build(job: Job, paths: { dockerfile: string; context: string }, env: Readonly<Record<string, string>>): Promise<{ skipped: boolean }> {
@@ -401,6 +409,7 @@ export class ReleaseJobs {
       '--cache-from', `${base}:latest`,
       '--label', `${KEY_LABEL}=${request.idempotencyKey}`,
       '--label', `${COMMIT_LABEL}=${request.commitId}`,
+      '--label', `${RECIPE_LABEL}=${recipeDigest(request.dockerfile, request.context)}`,
       '-t', `${base}:${request.version}`,
       '-t', `${base}:latest`,
       paths.context,

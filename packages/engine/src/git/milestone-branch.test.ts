@@ -91,6 +91,23 @@ test('landing directly rebases onto a moved target and tests again; a failing te
   expect(sh(repo.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nsomeone else');
 });
 
+test('landing refuses, keeping what landed on the branch meanwhile, when the branch moved during the retest', async () => {
+  const moved = await milestone(fakeGitHub(() => undefined).run);
+  commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
+  let slice = '';
+  const racing = {
+    ...moved.deps,
+    retest: () => {
+      // A slice lands on the branch ref while the milestone worktree sits detached for the rebase.
+      slice = sh(repo.repo, 'commit-tree', `${BRANCH}^{tree}`, '-p', BRANCH, '-m', 'late slice');
+      sh(repo.repo, 'update-ref', `refs/heads/${BRANCH}`, slice);
+      return Promise.resolve({ passed: true, summary: 'passed' });
+    },
+  };
+  expect(await landMilestoneBranch(racing, 'm1', 'direct', never)).toMatchObject({ ok: false, reason: expect.stringContaining('moved to') });
+  expect([sh(repo.repo, 'rev-parse', BRANCH), sh(moved.preview, 'symbolic-ref', 'HEAD')]).toEqual([slice, `refs/heads/${BRANCH}`]);
+});
+
 test('a conflicting milestone branch is refused and left as it was', async () => {
   const conn = testProject();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
