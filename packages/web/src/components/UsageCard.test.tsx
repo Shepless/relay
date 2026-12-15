@@ -70,6 +70,27 @@ test('shows loading, then an empty note, then each subscription with its windows
   expect(card().querySelector('[aria-label="Codex"]')?.textContent).toContain('Signed out');
 });
 
+test('metered windows show counters; only a capped one draws a bar', () => {
+  const { feed } = renderCard();
+  const base = { scope: null, resetsAt: null, status: null, polledAt: 0, unit: 'credits' as const };
+  feed([
+    subscription('copilot', 'GitHub Copilot', {
+      providerKey: 'copilot',
+      quotaWindows: [
+        { ...base, id: 'u', label: 'Monthly', usedPercent: 0, usedValue: 62056, limitValue: null, unlimited: true, note: 'No monthly limit set by your organization' },
+        { ...base, id: 'c', label: 'Premium', usedPercent: 23.7, usedValue: 450, limitValue: 1900 },
+        { ...base, id: 'r', label: 'Chat', unit: 'requests', usedPercent: 50, usedValue: 150, limitValue: 300 },
+      ],
+    }),
+  ]);
+  const copilot = card().querySelector('[aria-label="GitHub Copilot"]')!;
+  expect(copilot.textContent).toContain('62,056 AI credits used');
+  expect(copilot.textContent).toContain('No monthly limit set by your organization');
+  expect(copilot.textContent).toContain('450 / 1,900 AI credits · 24%');
+  expect(copilot.textContent).toContain('150 / 300 requests · 50%');
+  expect(Array.from(copilot.querySelectorAll('[role="progressbar"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['24', '50']);
+});
+
 test('Refresh polls every subscription again; Esc and the X dismiss', () => {
   const onDismiss = vi.fn();
   const { sent } = renderCard({ onDismiss });

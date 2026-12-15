@@ -1,6 +1,7 @@
 import { effectiveUsagePercent, quotaWindowsFor, type AcpCapabilities, type QuotaWindow, type Subscription } from '@relay-v3/contract';
 import { useState, type ComponentProps } from 'react';
 import { Modal } from '../ui/modal';
+import { formatQuotaWindow } from './format-tokens';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Badge } from './relay/Badge';
@@ -179,17 +180,21 @@ const resetNote = (window: QuotaWindow, now: number): string | null => (window.r
 function QuotaWindows({ windows, busy, onCarryOn }: { readonly windows: readonly QuotaWindow[]; readonly busy: boolean; readonly onCarryOn: () => void }) {
   if (windows.length === 0) return <Text variant="small" muted>No usage reported yet</Text>;
   const now = Date.now();
-  const shown = windows.map((window) => ({ window, percent: effectiveUsagePercent([window], now) ?? 0, reset: resetNote(window, now) }));
+  const shown = windows.map((window) => {
+    const percent = effectiveUsagePercent([window], now) ?? 0;
+    return { window, percent, quota: formatQuotaWindow(window, percent), reset: resetNote(window, now) };
+  });
   const full = shown.some(({ percent }) => percent >= 100);
   return (
     <ul aria-label="Usage" className="m-0 flex list-none flex-col gap-3 p-0">
-      {shown.map(({ window, percent, reset }) => (
+      {shown.map(({ window, quota, reset }) => (
         <li key={window.id} className="flex flex-col gap-1">
           <Row justify="between" gap={2}>
             <Text variant="small" truncate>{window.scope === null ? window.label : `${window.label} · ${window.scope}`}</Text>
-            <Text variant="small" muted className="shrink-0 tabular-nums">{Math.round(percent)}%</Text>
+            <Text variant="small" muted className="shrink-0 tabular-nums">{quota.text}</Text>
           </Row>
-          <Progress variant="meter" warnAt={80} value={Math.min(100, Math.round(percent))} />
+          {quota.percent !== null && <Progress variant="meter" warnAt={80} value={quota.percent} />}
+          {quota.detail !== null && <Text variant="caption" muted className="break-words">{quota.detail}</Text>}
           {reset !== null && <Text variant="caption" muted className="break-words">{reset}</Text>}
         </li>
       ))}

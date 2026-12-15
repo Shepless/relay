@@ -72,6 +72,6 @@ test('every Antigravity mark is the transparent multi-colour swoosh with its own
 });
 
 test('a provider key or a model name picks the brand whose mark it wears, a model by its own family first', () => {
-  expect(['claude-work', 'antigravity', 'agy', 'openai', 'codex', 'opencode'].map(brandOfProvider)).toEqual(['claude', 'agy', 'agy', 'codex', 'codex', 'acp']);
+  expect(['claude-work', 'antigravity', 'agy', 'openai', 'codex', 'copilot', 'github-copilot-cli', 'opencode'].map(brandOfProvider)).toEqual(['claude', 'agy', 'agy', 'codex', 'codex', 'github', 'github', 'acp']);
   expect([modelBrandOf('Claude Opus 5.5', 'agy'), modelBrandOf('GPT-5.5', 'work'), modelBrandOf('Gemini 3 Pro', 'work'), modelBrandOf('Mystery', 'agy'), modelBrandOf('Mystery', 'work')]).toEqual(['claude', 'codex', 'agy', 'agy', 'acp']);
 });

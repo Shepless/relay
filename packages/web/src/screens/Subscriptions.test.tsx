@@ -74,6 +74,25 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+test('metered windows read as counters: a capped one keeps its bar, an uncapped one has no bar', () => {
+  const screen = renderSubscriptions();
+  const metered = { ...window5h, resetsAt: null, status: null, unit: 'credits' as const };
+  screen.show([
+    subscription('copilot', 'GitHub Copilot', {
+      providerKey: 'copilot',
+      quotaWindows: [
+        { ...metered, id: 'free', label: 'Monthly AI credits', usedPercent: 0, usedValue: 62056, limitValue: null, unlimited: true, note: 'No monthly limit set by your organization' },
+        { ...metered, id: 'cap', label: 'Premium credits', usedPercent: 23.7, usedValue: 450, limitValue: 1900 },
+      ],
+    }),
+  ]);
+  const copilot = card('GitHub Copilot');
+  expect(copilot.textContent).toContain('62,056 AI credits used');
+  expect(copilot.textContent).toContain('No monthly limit set by your organization');
+  expect(copilot.textContent).toContain('450 / 1,900 AI credits · 24%');
+  expect(Array.from(copilot.querySelectorAll('[role="progressbar"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['24']);
+});
+
 test('each subscription is a card with its usage, state, sign-in, capabilities, models and connector, and its actions call the server', async () => {
   const screen = renderSubscriptions();
   expect(document.body.textContent).toContain('Applies to all projects on this host');

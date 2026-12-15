@@ -73,7 +73,7 @@ export const isStackBrand = (name: BrandName): name is StackBrandName => name in
 export const brandLabel = (name: BrandName): string => (isStackBrand(name) ? STACK_BRANDS[name].label : BRANDS[name]);
 
 /** The brands a model subscription (a provider key or a runner id) can wear. */
-type ProviderBrand = 'claude' | 'agy' | 'codex' | 'acp';
+type ProviderBrand = 'claude' | 'agy' | 'codex' | 'github' | 'acp';
 
 /** Which brand a provider key or runner id draws: a built-in runner by its id or an id it prefixes (`claude-work`), else the generic ACP glyph. */
 export function brandOfProvider(provider: string): ProviderBrand {
@@ -81,6 +81,7 @@ export function brandOfProvider(provider: string): ProviderBrand {
   if (key.startsWith('claude')) return 'claude';
   if (key.startsWith('agy') || key.startsWith('antigravity')) return 'agy';
   if (key.startsWith('codex') || key.startsWith('openai')) return 'codex';
+  if (key.startsWith('copilot') || key.startsWith('github-copilot')) return 'github';
   return 'acp';
 }
 

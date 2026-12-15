@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
 import type { ThreadUsage } from './ContextMeter';
-import { compactTokens, promptTokens } from './format-tokens';
+import { compactTokens, formatQuotaWindow, promptTokens } from './format-tokens';
 import { useUsageSummary } from './UsageBurnPanel';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
@@ -146,14 +146,15 @@ function SubscriptionUsage({ subscription, now }: { readonly subscription: Subsc
       {subscription.auth.signedIn && windows.length === 0 && <p className="caption text-muted-foreground">No usage reported yet</p>}
       {subscription.auth.signedIn &&
         windows.map((window) => {
-          const percent = Math.min(100, Math.round(effectiveUsagePercent([window], now) ?? 0));
+          const quota = formatQuotaWindow(window, effectiveUsagePercent([window], now) ?? 0);
           return (
             <div key={window.id} className="flex flex-col gap-1">
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <span className="min-w-0 truncate">{window.scope === null ? window.label : `${window.label} · ${window.scope}`}</span>
-                <span className="shrink-0 tabular-nums">{percent}%</span>
+                <span className="shrink-0 tabular-nums">{quota.text}</span>
               </div>
-              <Progress variant="meter" warnAt={80} value={percent} />
+              {quota.percent !== null && <Progress variant="meter" warnAt={80} value={quota.percent} />}
+              {quota.detail !== null && <span className="caption text-muted-foreground">{quota.detail}</span>}
               {window.resetsAt !== null && window.resetsAt > now && <span className="caption text-muted-foreground">{resetText(window.resetsAt)}</span>}
             </div>
           );
