@@ -2,6 +2,7 @@
 // HTML pages, which reports the page's route, console errors, failed requests and element picks to Relay's own page
 // (the iframe's parent) with `postMessage`. Only a preview whose config has `devBridge: true` gets it.
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
+import { ANNOTATOR_SCRIPT } from './dev-bridge-annotator';
 
 export const BRIDGE_PATH = '/__relay_dev_bridge.js';
 /** Where a preview opened in a tab of its own posts the owner's annotation, same-origin. */
@@ -17,7 +18,7 @@ export const MAX_BRIDGE_HTML_BYTES = 4 * 1024 * 1024;
  * one the proxy checked against Relay's own origins and wrote on the script tag (or kept from an earlier page of the
  * tab); the browser's `ancestorOrigins`, where it has them, can only confirm it, never name a parent of their own.
  * A page opened in a tab of its own (no parent window) talks to no one: it keeps its latest errors and shows a floating
- * Shadow-DOM pill, which posts the owner's pins and a live capture to the preview's own origin (`BRIDGE_ANNOTATE_PATH`).
+ * Shadow-DOM pill (`ANNOTATOR_SCRIPT`), which posts the owner's pins and a live capture to the preview's own origin (`BRIDGE_ANNOTATE_PATH`).
  */
 export const BRIDGE_SCRIPT = `(function () {
   'use strict';
@@ -182,7 +183,7 @@ export const BRIDGE_SCRIPT = `(function () {
     if (ownUi(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (standalone) return draftPin(event.target);
+    if (standalone) return draftPin({ element: event.target });
     var rect = event.target.getBoundingClientRect();
     send({
       type: 'pick', selector: selectorOf(event.target), text: clip((event.target.textContent || '').trim()),
@@ -214,7 +215,36 @@ export const BRIDGE_SCRIPT = `(function () {
     while (clone.firstChild) inner.appendChild(clone.firstChild);
     clone.appendChild(inner);
   }
+  // A canvas's pixels as a PNG data URL: '' when it has none to draw, null when they cannot be read or are blank, which is
+  // what a cross-origin-tainted canvas and a WebGL canvas without a preserved drawing buffer give.
+  function canvasPixels(canvas) {
+    if (!canvas.width || !canvas.height) return '';
+    try {
+      var url = canvas.toDataURL('image/png');
+      var blank = document.createElement('canvas');
+      blank.width = canvas.width;
+      blank.height = canvas.height;
+      return url === blank.toDataURL('image/png') ? null : url;
+    } catch (e) { return null; }
+  }
+  // An iframe, and a canvas whose pixels cannot be read, are blank in an SVG capture: the engine's own browser draws those.
+  function hasUnrenderableMedia() {
+    if (document.documentElement.querySelector('iframe')) return true;
+    var canvases = document.documentElement.querySelectorAll('canvas');
+    for (var i = 0; i < canvases.length; i++) if (canvasPixels(canvases[i]) === null) return true;
+    return false;
+  }
+  function canvasImage(live, clone, url) {
+    var rect = live.getBoundingClientRect();
+    var image = document.createElement('img');
+    image.setAttribute('src', url);
+    if (clone.getAttribute('class')) image.setAttribute('class', clone.getAttribute('class'));
+    image.setAttribute('style', (clone.getAttribute('style') || '') + ';width:' + rect.width + 'px;height:' + rect.height + 'px');
+    return image;
+  }
+  // The page as markup, or null when it holds media this cannot draw.
   function snapshot() {
+    if (hasUnrenderableMedia()) return null;
     var clone = document.documentElement.cloneNode(true);
     var live = document.documentElement.querySelectorAll('*');
     var copy = clone.querySelectorAll('*');
@@ -226,13 +256,16 @@ export const BRIDGE_SCRIPT = `(function () {
         if (String(from.type).toLowerCase() === 'password') to.removeAttribute('value');
         else if (from.type === 'checkbox' || from.type === 'radio') { if (from.checked) to.setAttribute('checked', ''); else to.removeAttribute('checked'); }
         else to.setAttribute('value', from.value);
+      } else if (from.tagName === 'CANVAS') {
+        var pixels = canvasPixels(from);
+        if (pixels) to.parentNode.replaceChild(canvasImage(from, to, pixels), to);
       } else if (from.tagName === 'TEXTAREA') to.textContent = from.value;
       else if (from.tagName === 'OPTION') { if (from.selected) to.setAttribute('selected', ''); else to.removeAttribute('selected'); }
       // form controls hold no element children (a void input, a text-only textarea): their scroll is left as drawn
       var formControl = from.tagName === 'INPUT' || from.tagName === 'TEXTAREA' || from.tagName === 'SELECT';
       if ((from.scrollTop || from.scrollLeft) && from !== document.body && !formControl) wrapScrolled(to, from.scrollLeft, from.scrollTop);
     }
-    var drop = clone.querySelectorAll('script,link[rel~="stylesheet"],iframe,[data-relay-bridge-ui]');
+    var drop = clone.querySelectorAll('script,link[rel~="stylesheet"],[data-relay-bridge-ui]');
     for (var k = 0; k < drop.length; k++) drop[k].remove();
     var style = document.createElement('style');
     style.textContent = cssOf();
@@ -266,13 +299,22 @@ export const BRIDGE_SCRIPT = `(function () {
       ctx.fillText(String(pin.n), r.x, r.y + 4.5);
     });
   }
+  function encode(canvas) {
+    var url = canvas.toDataURL('image/png');
+    // a busy, high-resolution page can outgrow the bound as PNG yet fit as JPEG, which the engine also accepts
+    if (url.length > MAX_CAPTURE_CHARS) url = canvas.toDataURL('image/jpeg', 0.85);
+    return url.length <= MAX_CAPTURE_CHARS ? url : null;
+  }
+  // answers null for a page that cannot be drawn faithfully: the engine then takes the picture, callouts on, in its own browser
   function capture(pins, done) {
     var finished = false;
     function finish(url) { if (!finished) { finished = true; done(url); } }
     try {
       var width = window.innerWidth;
       var height = window.innerHeight;
-      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '"><foreignObject width="100%" height="100%">' + snapshot() + '</foreignObject></svg>';
+      var markup = snapshot();
+      if (markup === null) return finish(null);
+      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '"><foreignObject width="100%" height="100%">' + markup + '</foreignObject></svg>';
       var image = new Image();
       image.onload = function () {
         try {
@@ -282,10 +324,7 @@ export const BRIDGE_SCRIPT = `(function () {
           var ctx = canvas.getContext('2d');
           ctx.drawImage(image, 0, 0);
           drawPins(ctx, pins);
-          var url = canvas.toDataURL('image/png');
-          // a busy, high-resolution page can outgrow the bound as PNG yet fit as JPEG, which the engine also accepts
-          if (url.length > MAX_CAPTURE_CHARS) url = canvas.toDataURL('image/jpeg', 0.85);
-          finish(url.length <= MAX_CAPTURE_CHARS ? url : null);
+          finish(encode(canvas));
         } catch (e) { finish(null); }
       };
       image.onerror = function () { finish(null); };
@@ -298,173 +337,7 @@ export const BRIDGE_SCRIPT = `(function () {
     });
   }
 
-  // Standalone tab: a Shadow-DOM pill (marked, so a live capture leaves it out) to pick elements, pin notes on them, and send
-  // the lot to Lead Chat through the proxy that served this script, same-origin.
-  var CATEGORIES = ['layout', 'bug', 'performance', 'copy'];
-  var MAX_PINS = 20;
-  var ANNOTATE_PATH = '/__relay_dev_bridge/annotate';
-  var CONTROL = 'font:13px/1.4 system-ui,sans-serif;color:#ececf1;background:#26262d;border:1px solid #3d3d48;border-radius:6px;padding:6px 10px;margin:0;cursor:pointer';
-  var src = (tag && tag.getAttribute('src')) || '';
-  var endpoint = (/^\\/[^?#]*$/.test(src) ? src.replace(/\\/__relay_dev_bridge\\.js$/, '') : '') + ANNOTATE_PATH;
-  var ui = null;
-  var annotating = false;
-  var busy = false;
-  var notice = '';
-  var pins = [];
-  var draft = null;
-
-  function ownUi(node) { return ui !== null && node === ui.host; }
-  function make(name, css, text) {
-    var node = document.createElement(name);
-    if (css) node.style.cssText = css;
-    if (text) node.textContent = text;
-    return node;
-  }
-  function control(label, onClick) {
-    var node = make('button', CONTROL, label);
-    node.addEventListener('click', onClick);
-    return node;
-  }
-  function empty(node) { while (node.firstChild) node.removeChild(node.firstChild); }
-  function rectOf(element) {
-    var r = element.getBoundingClientRect();
-    return { x: Math.max(0, Math.round(r.left)), y: Math.max(0, Math.round(r.top)), width: Math.round(r.width), height: Math.round(r.height) };
-  }
-  function pinPayload() {
-    return pins.map(function (pin, index) {
-      return { n: index + 1, mode: 'element', category: pin.category, note: pin.note, selector: pin.selector, text: pin.text, rect: rectOf(pin.element) };
-    });
-  }
-  function say(text) {
-    notice = text;
-    render();
-  }
-
-  function render() {
-    empty(ui.panel);
-    if (notice) ui.panel.appendChild(make('div', 'margin-bottom:6px', notice));
-    if (!annotating) {
-      if (!busy) ui.panel.appendChild(control('Relay · Annotate', start));
-      return;
-    }
-    if (!notice) ui.panel.appendChild(make('div', 'margin-bottom:6px', pins.length ? pins.length + ' pinned. Click another element, or send.' : 'Click an element to pin a note on it.'));
-    var row = make('div', 'display:flex;gap:6px');
-    if (pins.length && !busy) row.appendChild(control('Send ' + pins.length, sendAnnotation));
-    if (!busy) row.appendChild(control('Cancel', cancel));
-    ui.panel.appendChild(row);
-  }
-  function renderMarkers() {
-    empty(ui.markers);
-    pins.forEach(function (pin, index) {
-      var r = rectOf(pin.element);
-      ui.markers.appendChild(make('div', 'position:fixed;left:' + (r.x - 12) + 'px;top:' + (r.y - 12) + 'px;width:24px;height:24px;border-radius:12px;background:#9b85d0;color:#191919;font:700 13px/24px sans-serif;text-align:center', String(index + 1)));
-    });
-  }
-
-  function start() {
-    annotating = true;
-    notice = '';
-    setPicker(true);
-    document.addEventListener('keydown', onKey, true);
-    window.addEventListener('scroll', renderMarkers, true);
-    window.addEventListener('resize', renderMarkers);
-    render();
-  }
-  function stop() {
-    annotating = false;
-    pins = [];
-    closeDraft();
-    setPicker(false);
-    document.removeEventListener('keydown', onKey, true);
-    window.removeEventListener('scroll', renderMarkers, true);
-    window.removeEventListener('resize', renderMarkers);
-    renderMarkers();
-  }
-  function cancel() {
-    stop();
-    say('');
-  }
-  function onKey(event) {
-    if (event.key !== 'Escape' || busy) return;
-    if (draft) closeDraft();
-    else cancel();
-  }
-
-  function closeDraft() {
-    draft = null;
-    empty(ui.popover);
-    ui.popover.style.display = 'none';
-  }
-  function draftPin(element) {
-    if (busy) return;
-    if (pins.length >= MAX_PINS) return say('At most ' + MAX_PINS + ' pins: send these first.');
-    draft = element;
-    empty(ui.popover);
-    ui.popover.style.display = 'block';
-    var category = make('select', CONTROL);
-    CATEGORIES.forEach(function (name) { category.appendChild(make('option', '', name)); });
-    var note = make('textarea', CONTROL + ';width:220px;height:64px;resize:none;cursor:text');
-    note.setAttribute('placeholder', 'What should change here?');
-    var row = make('div', 'display:flex;gap:6px');
-    row.appendChild(control('Add pin', function () { addPin(element, category.value, note.value); }));
-    row.appendChild(control('Discard', closeDraft));
-    [category, note, row].forEach(function (part) { part.style.marginBottom = '6px'; ui.popover.appendChild(part); });
-    note.focus();
-  }
-  function addPin(element, category, note) {
-    pins.push({ element: element, category: category, note: clip(note), selector: selectorOf(element), text: clip((element.textContent || '').trim()) });
-    closeDraft();
-    renderMarkers();
-    say('');
-  }
-
-  function finish(text, sent) {
-    busy = false;
-    if (sent) stop();
-    say(text);
-    if (sent) setTimeout(function () { if (notice === text) say(''); }, 4000);
-  }
-  function post(body) {
-    if (typeof realFetch !== 'function') return finish('Not sent: this browser cannot send it.', false);
-    realFetch.call(window, endpoint, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-relay-bridge': '1' }, body: JSON.stringify(body) }).then(
-      function (response) {
-        return response.json().then(function (data) { return data; }, function () { return {}; }).then(function (data) {
-          finish(response.ok ? 'Sent to Lead Chat.' : 'Not sent: ' + clip(data.error || 'HTTP ' + response.status), response.ok);
-        });
-      },
-      function (error) { finish('Not sent: ' + clip(describe(error)), false); }
-    );
-  }
-  function sendAnnotation() {
-    if (busy || pins.length === 0) return;
-    busy = true;
-    say('Sending…');
-    var payload = pinPayload();
-    // the callouts are drawn on the capture; one that cannot be taken is left to the engine's own screenshot
-    capture(payload, function (dataUrl) {
-      var body = {
-        kind: 'web', route: route(), viewport: { width: Math.min(4096, Math.max(200, window.innerWidth)), height: Math.min(4096, Math.max(200, window.innerHeight)) },
-        scrollY: Math.max(0, Math.round(window.scrollY)), pins: payload, consoleErrors: recent.console.slice(), networkErrors: recent.network.slice()
-      };
-      if (dataUrl) body.screenshotDataUrl = dataUrl;
-      post(body);
-    });
-  }
-
-  function mountPill() {
-    var host = document.createElement('div');
-    host.setAttribute('data-relay-bridge-ui', '');
-    host.style.cssText = 'all:initial;display:block;position:fixed;right:16px;bottom:16px;z-index:2147483647';
-    var root = host.attachShadow({ mode: 'closed' });
-    var card = 'font:13px/1.4 system-ui,sans-serif;color:#ececf1;background:#191920;border:1px solid #3d3d48;border-radius:8px;padding:8px;margin-top:8px;box-shadow:0 4px 16px rgba(0,0,0,.4)';
-    ui = { host: host, markers: make('div'), popover: make('div'), panel: make('div') };
-    ui.popover.style.cssText = card + ';display:none';
-    ui.panel.style.cssText = card;
-    ['keydown', 'keyup', 'keypress'].forEach(function (type) { root.addEventListener(type, function (event) { event.stopPropagation(); }); });
-    [ui.markers, ui.popover, ui.panel].forEach(function (part) { root.appendChild(part); });
-    document.documentElement.appendChild(host);
-    render();
-  }
+  ${ANNOTATOR_SCRIPT}
 
   if (standalone) {
     mountPill();

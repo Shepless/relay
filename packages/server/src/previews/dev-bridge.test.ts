@@ -172,6 +172,13 @@ function el(tag: string, props: Partial<FakeNode> = {}, children: FakeNode[] = [
   const node: FakeNode = {
     attrs: {}, style: {}, textContent: '', parent: null, scrollTop: 0, scrollLeft: 0, ...props, tagName: tag.toUpperCase(), children: [],
     get firstChild() { return node.children[0] ?? null; },
+    get parentNode() { return node.parent; },
+    getAttribute: (name: string) => node.attrs[name] ?? null,
+    replaceChild: (next: FakeNode, prev: FakeNode) => {
+      node.children[node.children.indexOf(prev)] = next;
+      next.parent = node;
+      prev.parent = null;
+    },
     setAttribute: (name: string, value: string) => void (node.attrs[name] = value),
     removeAttribute: (name: string) => void delete node.attrs[name],
     appendChild: (child: FakeNode) => {
@@ -187,7 +194,7 @@ function el(tag: string, props: Partial<FakeNode> = {}, children: FakeNode[] = [
     attachShadow: () => (node['shadow'] = el('#shadow-root')),
     listeners: {},
     querySelectorAll: (selector: string) => descendants(node).filter((each) => selector.split(',').some((part) => matches(each, part.trim()))),
-    querySelector: (selector: string) => descendants(node).find((each) => matches(each, selector)) ?? null,
+    querySelector: (selector: string) => descendants(node).find((each) => selector.split(',').some((part) => matches(each, part.trim()))) ?? null,
     cloneNode: () => cloneOf(node),
   };
   children.forEach((child) => (node['appendChild'] as (c: FakeNode) => void)(child));
@@ -238,7 +245,7 @@ async function framedBridge({ origin = 'https://relay.example.test' as string | 
   const ctx = new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => void drawn.push(`${name}${args.length > 0 && name === 'fillText' ? `:${String(args[0])}` : ''}`), set: () => true });
   const canvas = { getContext: () => ctx, toDataURL };
   const sandbox: Record<string, unknown> = {
-    parent, innerWidth: 800, innerHeight: 600, scrollY: 12, history: { pushState: () => undefined, replaceState: () => undefined },
+    parent, innerWidth: 800, innerHeight: 600, scrollX: 0, scrollY: 12, history: { pushState: () => undefined, replaceState: () => undefined },
     location: { pathname: '/p', search: '?x=1', hash: '#h' }, requestAnimationFrame: (fn: () => void) => fn(), setTimeout,
     console: { error: (...args: unknown[]) => void errors.push(args), warn: () => undefined }, performance: { getEntriesByType: () => [] },
     document: {
@@ -424,49 +431,77 @@ test('an annotation the engine refuses answers the sender’s fault as 400, and 
   expect(await post(ANNOTATE, ANNOTATION)).toMatchObject({ status: 502, body: JSON.stringify({ error: 'The project engine stopped' }) });
 });
 
-const click = (node: FakeNode, event: Record<string, unknown> = {}): void => (node['listeners'] as Record<string, ((event: unknown) => void)[]>)['click']?.forEach((fn) => fn(event));
+type Listener = (event: unknown) => void;
+const fire = (node: FakeNode, type: string, event: Record<string, unknown> = {}): void => (node['listeners'] as Record<string, Listener[]>)[type]?.forEach((fn) => fn(event));
+const click = (node: FakeNode, event: Record<string, unknown> = {}): void => fire(node, 'click', event);
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
-const textsOf = (root: FakeNode): string[] => descendants(root).map((node) => node.textContent).filter((text) => text !== '');
-const buttonOf = (root: FakeNode, label: RegExp): FakeNode => descendants(root).find((node) => node.tagName === 'BUTTON' && label.test(node.textContent))!;
+const shown = (root: FakeNode): FakeNode[] => descendants(root).filter((node) => node.tagName !== 'STYLE');
+const textsOf = (root: FakeNode): string[] => shown(root).map((node) => node.textContent).filter((text) => text !== '');
+const buttonOf = (root: FakeNode, label: RegExp): FakeNode => shown(root).find((node) => node.tagName === 'BUTTON' && label.test(node.textContent))!;
+const pressed = (root: FakeNode, label: RegExp): string | undefined => buttonOf(root, label).attrs['aria-pressed'];
+const ui = (page: FakeNode): FakeNode => page.children.find((child) => 'shadow' in child)!;
+const shadowOf = (page: FakeNode): FakeNode => ui(page)['shadow'] as FakeNode;
+const overlayOf = (page: FakeNode): FakeNode | undefined => page.children.find((child) => child.style.cssText?.includes('z-index:2147483646'));
 
-test('a page in a tab of its own gets a floating pill, kept out of captures, to pin notes and send them with its recent errors and a live capture; Relay’s iframe gets none', async () => {
+const READABLE = 'data:image/png;base64,PIXELS';
+/** A page canvas, which a browser reads as `pixels`; the stand-in canvas the bridge draws on reads as an empty `iVBORw0KGgo=` one. */
+const canvasEl = (pixels: string | (() => string) = READABLE): FakeNode =>
+  el('canvas', { attrs: { class: 'game', style: 'border:0' }, width: 300, height: 150, toDataURL: typeof pixels === 'function' ? pixels : () => pixels, getBoundingClientRect: () => ({ width: 300, height: 150 }) });
+const tab = (...media: FakeNode[]): FakeNode => el('html', {}, [el('head'), el('body', {}, media)]);
+const target = { nodeType: 1, tagName: 'BUTTON', id: 'save', textContent: ' Save ', parentElement: null, previousElementSibling: null, getBoundingClientRect: () => ({ left: 1, top: 2, width: 3, height: 4 }) };
+const okAnswer = { ok: true, status: 200, json: async () => ({ sessionId: SESSION, screenshotPath: null, messageSent: true }) };
+/** The owner draws on the Box overlay with a mouse (or a finger): press, move, release. */
+const sweep = (overlay: FakeNode, from: [number, number], to: [number, number]): void => {
+  const at = ([clientX, clientY]: [number, number]) => ({ clientX, clientY, button: 0, pointerType: 'mouse', pointerId: 1, preventDefault: () => undefined });
+  fire(overlay, 'pointerdown', at(from));
+  fire(overlay, 'pointermove', at(to));
+  fire(overlay, 'pointerup', at(to));
+};
+const addNote = (shadow: FakeNode, category: RegExp, text: string): void => {
+  click(buttonOf(shadow, category));
+  shown(shadow).find((node) => node.tagName === 'TEXTAREA')!['value'] = text;
+  click(buttonOf(shadow, /Add pin/));
+};
+
+test('a page in a tab of its own gets a floating pill, kept out of captures, to pin elements and send them with its recent errors and a live capture; Relay’s iframe gets none', async () => {
   const requests: { url: string; init: RequestInit }[] = [];
-  const answer: { ok: boolean; status: number; json: () => Promise<unknown> } = { ok: true, status: 200, json: async () => ({ sessionId: SESSION, screenshotPath: null, messageSent: true }) };
   const fetch = async (url: string, init: RequestInit) => {
     requests.push({ url, init });
-    return url === '/api/x' ? { ok: false, status: 500, json: async () => ({}) } : answer;
+    return url === '/api/x' ? { ok: false, status: 500, json: async () => ({}) } : okAnswer;
   };
-  const page = el('html', {}, [el('head'), el('body')]);
+  const page = tab();
   const bridge = await framedBridge({ setup: standalonePage(fetch), page });
-  const ui = page.children.find((child) => 'data-relay-bridge-ui' in child.attrs)!;
-  const shadow = ui['shadow'] as FakeNode;
+  const shadow = shadowOf(page);
   expect(bridge.posted).toEqual([]);
-  expect(textsOf(shadow)).toEqual(['Relay · Annotate']);
+  expect(textsOf(shadow)).toEqual(['Relay · Annotate', '↑']);
 
   // what the page logs and fails to load meanwhile travels with the annotation
   bridge.console.error('boom');
   await (bridge.sandbox['fetch'] as (url: string) => Promise<unknown>)('/api/x');
   click(buttonOf(shadow, /Annotate/));
-  expect(textsOf(shadow)).toEqual(['Click an element to pin a note on it.', 'Cancel']);
+  // a page without canvas or iframe picks elements
+  expect(textsOf(shadow)).toEqual(['Tap an element to pin a note on it.', 'Box', 'Element', '↑', 'Cancel']);
+  expect([pressed(shadow, /^Box/), pressed(shadow, /^Element/)]).toEqual(['false', 'true']);
 
-  // a click in the pill itself is the pill's; one on the page picks the element and opens the note popover
+  // a click in the pill itself is the pill's; one on the page picks the element, and drafting hides the picking bar and the hover highlight
   let prevented = 0;
-  const pick = (target: unknown) => bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => void prevented++, stopPropagation: () => undefined }));
-  pick(ui);
+  const pick = (node: unknown) => bridge.documentHandlers['click']?.forEach((fn) => fn({ target: node, preventDefault: () => void prevented++, stopPropagation: () => undefined }));
+  bridge.documentHandlers['mouseover']?.forEach((fn) => fn({ target }));
+  expect(page.children.filter((child) => 'data-relay-bridge-ui' in child.attrs)).toHaveLength(2);
+  pick(ui(page));
   expect(prevented).toBe(0);
-  pick({ nodeType: 1, tagName: 'BUTTON', id: 'save', textContent: ' Save ', parentElement: null, previousElementSibling: null, getBoundingClientRect: () => ({ left: 1, top: 2, width: 3, height: 4 }) });
+  pick(target);
   expect(prevented).toBe(1);
-  const select = descendants(shadow).find((node) => node.tagName === 'SELECT')!;
-  const note = descendants(shadow).find((node) => node.tagName === 'TEXTAREA')!;
-  expect(textsOf(select)).toEqual(['layout', 'bug', 'performance', 'copy']);
-  select['value'] = 'bug';
-  note['value'] = 'Too tight';
-  click(buttonOf(shadow, /Add pin/));
-  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['1', '1 pinned. Click another element, or send.', 'Send 1']));
+  expect(page.children.filter((child) => 'data-relay-bridge-ui' in child.attrs)).toHaveLength(1);
+  expect(textsOf(shadow)).toEqual(['layout', 'bug', 'performance', 'copy', 'Add pin', 'Discard']);
+  expect(shown(shadow).filter((node) => node.tagName === 'SELECT')).toEqual([]);
+  click(buttonOf(shadow, /bug/));
+  expect(['layout', 'bug'].map((name) => pressed(shadow, new RegExp(`^${name}`)))).toEqual(['false', 'true']);
+  addNote(shadow, /bug/, 'Too tight');
+  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['1', '1 pinned. Tap an element to pin a note on it.', 'Send 1']));
 
   click(buttonOf(shadow, /Send 1/));
   expect(textsOf(shadow)).toEqual(['1', 'Sending…']);
-  await flush();
   await flush();
   expect(requests.at(-1)?.url).toBe('/preview/p-a/__relay_dev_bridge/annotate');
   expect(requests.at(-1)?.init).toMatchObject({ method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-relay-bridge': '1' } });
@@ -475,35 +510,154 @@ test('a page in a tab of its own gets a floating pill, kept out of captures, to 
   expect(() => RPC_CATALOG['preview.annotate'].input.parse(sent)).not.toThrow();
   expect(bridge.drawn).toContain('fillText:1');
   expect(bridge.drawnSvg[0]).not.toMatch(/Annotate|data-relay-bridge-ui/);
-  expect(textsOf(shadow)).toEqual(['Sent to Lead Chat.', 'Relay · Annotate']);
+  expect(textsOf(shadow)).toEqual(['Sent to Lead Chat.', 'Relay · Annotate', '↑']);
 });
 
-test('a standalone annotation the proxy refuses is shown and kept, Escape closes the note popover and then cancels, and an iframe has no pill', async () => {
-  const fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: 'Forbidden' }) });
-  const page = el('html', {}, [el('head'), el('body')]);
+test('the note sheet is a stacked mobile sheet with 16px input and the pill docks top or bottom, kept for the tab', async () => {
+  const stored: Record<string, string> = { __relayDevBridgeDock: 'top' };
+  const sessionStorage = { getItem: (key: string) => stored[key] ?? null, setItem: (key: string, value: string) => void (stored[key] = value) };
+  const page = tab();
+  await framedBridge({ setup: (sandbox) => { standalonePage(async () => okAnswer)(sandbox); sandbox['sessionStorage'] = sessionStorage; }, page });
+  const shadow = shadowOf(page);
+  const style = descendants(shadow).find((node) => node.tagName === 'STYLE')!.textContent;
+  expect(style).toMatch(/textarea\{[^}]*font:16px/);
+  expect(style).toMatch(/@media \(max-width:600px\)\{\.sheet\{position:fixed;left:0;right:0;bottom:0;width:auto/);
+
+  // the choice made on an earlier page of the tab holds, and flips with the button
+  expect(ui(page).style.cssText).toMatch(/right:16px;top:calc\(16px/);
+  click(buttonOf(shadow, /↓/));
+  expect(ui(page).style.cssText).toMatch(/right:16px;bottom:calc\(16px/);
+  expect(stored['__relayDevBridgeDock']).toBe('bottom');
+  expect(buttonOf(shadow, /↑/).attrs['aria-label']).toBe('Dock at the top');
+});
+
+test('a page with a canvas or iframe annotates with a Box overlay above it: a drag or a tap pins a box, and Element mode is one toggle away', async () => {
+  const requests: RequestInit[] = [];
+  const fetch = async (_url: string, init: RequestInit) => (requests.push(init), okAnswer);
+  const page = tab(canvasEl());
   const bridge = await framedBridge({ setup: standalonePage(fetch), page });
-  const shadow = page.children.find((child) => 'data-relay-bridge-ui' in child.attrs)!['shadow'] as FakeNode;
-  const target = { nodeType: 1, tagName: 'P', id: 'p', textContent: 'Hi', parentElement: null, previousElementSibling: null, getBoundingClientRect: () => ({ left: 5, top: 6, width: 7, height: 8 }) };
+  const shadow = shadowOf(page);
+  click(buttonOf(shadow, /Annotate/));
+  expect([pressed(shadow, /^Box/), pressed(shadow, /^Element/)]).toEqual(['true', 'false']);
+  expect(textsOf(shadow)).toContain('Drag a box, or tap, to pin a note.');
+  // the overlay, not the page's own click handlers, takes the gesture
+  const overlay = overlayOf(page)!;
+  expect(overlay.attrs).toHaveProperty('data-relay-bridge-ui');
+  expect(overlay.style['display']).toBe('block');
+  expect(bridge.documentHandlers['click']).toBeUndefined();
+
+  // a drag in page coordinates (scrolled 12px), then a tap, each opening the sheet while the overlay steps aside
+  sweep(overlay, [10, 20], [110, 80]);
+  expect(overlay.style['display']).toBe('none');
+  expect(textsOf(shadow)).toEqual(['layout', 'bug', 'performance', 'copy', 'Add pin', 'Discard']);
+  addNote(shadow, /copy/, 'Wrong label');
+  expect(overlay.style['display']).toBe('block');
+  sweep(overlay, [100, 100], [102, 101]);
+  addNote(shadow, /layout/, 'Off by one');
+  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['1', '2', '2 pinned. Drag a box, or tap, to pin a note.']));
+
+  click(buttonOf(shadow, /^Element/));
+  expect(overlay.style['display']).toBe('none');
+  expect(bridge.documentHandlers['click']).toHaveLength(1);
+
+  click(buttonOf(shadow, /Send 2/));
+  await flush();
+  const sent = JSON.parse(requests[0]!.body as string) as { pins: unknown[]; screenshotDataUrl?: string };
+  expect(sent.pins).toEqual([
+    { n: 1, mode: 'box', selector: null, category: 'copy', note: 'Wrong label', rect: { x: 10, y: 20, width: 100, height: 60 } },
+    { n: 2, mode: 'box', selector: null, category: 'layout', note: 'Off by one', rect: { x: 80, y: 79, width: 44, height: 44 } },
+  ]);
+  expect(() => RPC_CATALOG['preview.annotate'].input.parse(sent)).not.toThrow();
+  expect(sent.screenshotDataUrl).toBe('data:image/png;base64,iVBORw0KGgo=');
+});
+
+test('a standalone annotation the proxy refuses is shown and kept, Escape closes the note sheet and then cancels, and an iframe has no pill', async () => {
+  const fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: 'Forbidden' }) });
+  const page = tab();
+  const bridge = await framedBridge({ setup: standalonePage(fetch), page });
+  const shadow = shadowOf(page);
   const escape = () => bridge.documentHandlers['keydown']?.forEach((fn) => fn({ key: 'Escape' }));
+  const pick = () => bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => undefined, stopPropagation: () => undefined }));
 
   click(buttonOf(shadow, /Annotate/));
-  bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => undefined, stopPropagation: () => undefined }));
-  expect(descendants(shadow).some((node) => node.tagName === 'TEXTAREA')).toBe(true);
+  pick();
+  expect(shown(shadow).some((node) => node.tagName === 'TEXTAREA')).toBe(true);
   escape();
-  expect(descendants(shadow).some((node) => node.tagName === 'TEXTAREA')).toBe(false);
+  expect(shown(shadow).some((node) => node.tagName === 'TEXTAREA')).toBe(false);
   expect(textsOf(shadow)).toContain('Cancel');
 
-  bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => undefined, stopPropagation: () => undefined }));
+  pick();
   click(buttonOf(shadow, /Add pin/));
   click(buttonOf(shadow, /Send 1/));
-  await flush();
   await flush();
   expect(textsOf(shadow)).toEqual(expect.arrayContaining(['Not sent: Forbidden', 'Send 1', 'Cancel']));
 
   escape();
-  expect(textsOf(shadow)).toEqual(['Relay · Annotate']);
+  expect(textsOf(shadow)).toEqual(['Relay · Annotate', '↑']);
 
-  const framedPage = el('html', {}, [el('head'), el('body')]);
+  const framedPage = tab();
   await framedBridge({ page: framedPage });
   expect(framedPage.children.some((child) => 'data-relay-bridge-ui' in child.attrs)).toBe(false);
+});
+
+test('a capture inlines a readable canvas as an image, and answers null for an iframe or a canvas it cannot read so the engine’s own browser takes the picture', async () => {
+  const request = async (page: FakeNode): Promise<Record<string, unknown> | undefined> => {
+    const bridge = await framedBridge({ page });
+    bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'capture', id: 'm', pins: [] });
+    await flush();
+    expect(bridge.posted.at(-1)?.message).toMatchObject({ type: 'captured', id: 'm' });
+    return bridge.drawnSvg.length === 0 ? undefined : { svg: bridge.drawnSvg[0], dataUrl: bridge.posted.at(-1)?.message['dataUrl'] };
+  };
+  const drawn = await request(tab(canvasEl()));
+  expect(drawn?.['svg']).toContain('<img src="data:image/png;base64,PIXELS" class="game" style="border:0;width:300px;height:150px"></img>');
+  expect(drawn?.['svg']).not.toContain('<canvas');
+  expect(drawn?.['dataUrl']).toBe('data:image/png;base64,iVBORw0KGgo=');
+
+  const unreadable = [
+    tab(el('iframe', { attrs: { src: '/game' } })),
+    // a WebGL canvas reads as the blank one, a tainted canvas throws
+    tab(canvasEl('data:image/png;base64,iVBORw0KGgo=')),
+    tab(canvasEl(() => { throw new Error('SecurityError: tainted canvas'); })),
+  ];
+  for (const page of unreadable) expect(await request(page)).toBeUndefined();
+});
+
+test('a standalone tab on an iframe page offers live tab capture, taken only when switched on, with the pill out of the frame', async () => {
+  const stopped = vi.fn();
+  const getDisplayMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopped }] }));
+  const requests: RequestInit[] = [];
+  const page = tab(el('iframe'));
+  const bridge = await framedBridge({
+    page,
+    setup: (sandbox) => {
+      standalonePage(async (_url, init) => (requests.push(init), okAnswer))(sandbox);
+      sandbox['navigator'] = { mediaDevices: { getDisplayMedia } };
+      sandbox['matchMedia'] = () => ({ matches: false });
+      const document = sandbox['document'] as { createElement: (tag: string) => unknown };
+      const create = document.createElement;
+      document.createElement = (name) => (name === 'video' ? { play: async () => undefined } : create(name));
+    },
+  });
+  const shadow = shadowOf(page);
+  const annotate = async (live: boolean) => {
+    click(buttonOf(shadow, /Annotate/));
+    expect(pressed(shadow, /^Box/)).toBe('true');
+    if (live) click(buttonOf(shadow, /Live tab capture/));
+    sweep(overlayOf(page)!, [10, 20], [110, 80]);
+    addNote(shadow, /bug/, 'Wrong sprite');
+    click(buttonOf(shadow, /Send 1/));
+    await flush();
+    return JSON.parse(requests.at(-1)!.body as string) as { screenshotDataUrl?: string };
+  };
+
+  // off: the page's iframe cannot be drawn in an SVG, so no screenshot is sent and the engine takes its own
+  expect(await annotate(false)).not.toHaveProperty('screenshotDataUrl');
+  expect(getDisplayMedia).not.toHaveBeenCalled();
+  // on: the browser's picture of this tab, with the callouts drawn on
+  expect((await annotate(true)).screenshotDataUrl).toBe('data:image/png;base64,iVBORw0KGgo=');
+  expect(getDisplayMedia).toHaveBeenCalledWith({ video: true, preferCurrentTab: true });
+  expect(stopped).toHaveBeenCalledOnce();
+  expect(bridge.drawn).toEqual(expect.arrayContaining(['drawImage', 'strokeRect', 'fillText:1']));
+  expect(bridge.drawnSvg).toEqual([]);
+  expect(ui(page).style['visibility']).toBe('');
 });
