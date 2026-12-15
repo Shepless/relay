@@ -44,6 +44,7 @@ import { spaFallback, spaRoutes } from './http/spa';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
 import { LocalComposeBackend, dockerRunner } from './previews/local-compose';
+import { PreviewBrowserManager } from './previews/browser';
 import { ConsoleAdapter } from './previews/console';
 import { ExternalAdapter } from './previews/external';
 import { PreviewManager } from './previews/manager';
@@ -393,8 +394,14 @@ const consoles = new ConsoleAdapter();
 const bootAccess = effectiveAccess(store.hostAccess.get(), env.access);
 // the listener is not bound yet: `HostAccessService.listen` tells the manager the port it actually got
 const previewNetwork = { domain: bootAccess.previewDomain, listenMode: bootAccess.listenMode, relayPort: bootAccess.port, bindHost: bootAccess.bindHost };
+// the Preview Browser lives here, not in an engine: it outlives an engine's hibernation, and each tab's capture is answered while the POST waits
+const previewBrowsers = new PreviewBrowserManager({
+  profileDirOf: (projectId) => join(projectDataDir(home, projectId), 'preview-browser'),
+  onChange: (projectId) => mux.projectChanged('preview', projectId),
+});
 const previews = new PreviewManager({
   store,
+  browser: previewBrowsers,
   adapters: [
     sidecar
       ? new WebComposeAdapter({ baseUrl: updaterUrl, token: updaterToken })

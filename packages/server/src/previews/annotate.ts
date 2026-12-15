@@ -11,17 +11,23 @@ import { isOwnOrigin } from './proxy';
 /** Sends one annotation to the project's engine and answers what it did. */
 export type Annotate = (projectId: string, input: RpcInput<'preview.annotate'>) => Promise<RpcOutput<'preview.annotate'>>;
 
+/** Adds what the project's Preview Browser saw (its screenshot, the tab's errors) to an annotation; `nonce` is the sending tab's `X-Relay-Capture-Nonce`, when it sent one. */
+export type Enrich = (projectId: string, input: RpcInput<'preview.annotate'>, nonce: string | undefined) => Promise<RpcInput<'preview.annotate'>>;
+
 /**
  * Answers an annotate POST for `projectId`: refused (403) unless it names the bridge by `X-Relay-Bridge: 1` and comes
  * from the preview's own origin (a custom header alone already needs a CORS preflight, which is never granted), then
- * (400) a JSON body that is a `preview.annotate` input, at most `MAX_ANNOTATE_BYTES` (413).
+ * (400) a JSON body that is a `preview.annotate` input, at most `MAX_ANNOTATE_BYTES` (413). A web annotation is then `enrich`ed.
  */
-export async function serveAnnotate(projectId: string, req: IncomingMessage, res: ServerResponse, annotate: Annotate): Promise<void> {
+export async function serveAnnotate(projectId: string, req: IncomingMessage, res: ServerResponse, annotate: Annotate, enrich?: Enrich): Promise<void> {
   if (!fromOwnPage(req)) return json(res, 403, { error: 'Forbidden' });
   if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return json(res, 400, { error: 'The body must be sent as application/json' });
   try {
     const body = await readBody(req, MAX_ANNOTATE_BYTES);
-    json(res, 200, await annotate(projectId, RPC_CATALOG['preview.annotate'].input.parse(parsed(body))));
+    const input = RPC_CATALOG['preview.annotate'].input.parse(parsed(body));
+    const header = req.headers['x-relay-capture-nonce'];
+    const nonce = typeof header === 'string' ? header : undefined;
+    json(res, 200, await annotate(projectId, input.kind === 'web' && enrich !== undefined ? await enrich(projectId, input, nonce) : input));
   } catch (error) {
     const { status, message } = failureOf(error);
     if (status === 502) console.error(`relay-server: the annotation of ${projectId}'s preview failed:`, error);

@@ -72,7 +72,9 @@ test('a config needs an adapter registered for its kind, a start needs a config,
   const invalid = { code: 'invalid' };
 
   await expect(manager.control('p-c', { action: 'start' })).rejects.toMatchObject({ ...invalid, message: expect.stringContaining('Nothing is configured') });
-  for (const action of ['openBrowser', 'closeBrowser'] as const) await expect(manager.control('p-c', { action })).rejects.toMatchObject({ ...invalid, message: 'Preview Browser is not available on this host' });
+  // without a Preview Browser on the host there is nothing to open, and nothing to close
+  await expect(manager.control('p-c', { action: 'openBrowser' })).rejects.toMatchObject({ ...invalid, message: 'Preview Browser is not available on this host' });
+  await expect(manager.control('p-c', { action: 'closeBrowser' })).resolves.toBeUndefined();
   const bare = controlStore({ now: 1 });
   const web = new PreviewManager({ store: bare, adapters: [], targets: async () => [], headCommit: async () => null, domain: null, idleMs: 1, now: () => 1 });
   expect(() => web.configure('p-a', { kind: 'console', name: 'job', command: 'node' })).toThrow('No console preview adapter is registered');

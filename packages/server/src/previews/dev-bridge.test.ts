@@ -6,12 +6,16 @@ import { RPC_CATALOG, type SessionId } from '@relay-v3/contract';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { CodedError } from '../ws/project-served';
 import type { Annotate } from './annotate';
+import { PreviewBrowserManager } from './browser';
+import type { Capture } from './browser-session';
 import { MAX_ANNOTATE_BYTES } from './dev-bridge';
 import { previewHost } from './fixture';
 
 let host: Awaited<ReturnType<typeof previewHost>>;
 let app: Server;
 /** Stands in for the engine's `preview.annotate`: what the preview proxy dispatched, answered as the engine would. */
+/** A Preview Browser on a host that cannot show one: its answers are stubbed per test, and it never starts a process. */
+const previewBrowser = new PreviewBrowserManager({ profileDirOf: () => '/unused', onChange: () => undefined, deps: { platform: 'win32' } });
 const annotate = vi.fn<Annotate>(async () => ({ sessionId: SESSION, screenshotPath: null, messageSent: true }));
 /** The `accept-encoding` the app saw on each request, by path. */
 const encodings = new Map<string, string | undefined>();
@@ -49,7 +53,8 @@ beforeEach(async () => {
   });
   await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
   annotate.mockClear();
-  host = await previewHost(undefined, undefined, annotate);
+  vi.restoreAllMocks();
+  host = await previewHost(undefined, undefined, annotate, previewBrowser);
   const upstream = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
   for (const id of ['p-a', 'p-b']) host.sidecar.upstreams.set(id, upstream);
   host.manager.configure('p-a', { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: true });
@@ -429,6 +434,51 @@ test('an annotation the engine refuses answers the sender’s fault as 400, and 
   vi.spyOn(console, 'error').mockImplementationOnce(() => undefined);
   annotate.mockRejectedValueOnce(new Error('The project engine stopped'));
   expect(await post(ANNOTATE, ANNOTATION)).toMatchObject({ status: 502, body: JSON.stringify({ error: 'The project engine stopped' }) });
+});
+
+const NONCE = 'a1b2c3d4e5f60718a1b2c3d4e5f60718';
+const SHOT = 'data:image/png;base64,iVBORw0KGgo=';
+const captured = (over: Partial<Capture> = {}): Capture => ({ screenshotDataUrl: SHOT, consoleErrors: [], networkErrors: [], ...over });
+
+test('an annotation sent with a capture nonce gains the Preview Browser tab’s screenshot and errors, merged without repeats and never over a screenshot the page sent', async () => {
+  const capture = vi.spyOn(previewBrowser, 'captureForAnnotation').mockResolvedValue(captured({ consoleErrors: ['error: boom', '[iframe] console: x'], networkErrors: ['GET /api/x -> 500', '[iframe] GET /f -> 404'] }));
+  const sent = { headers: { 'x-relay-capture-nonce': NONCE } };
+  expect(await post(ANNOTATE, ANNOTATION, sent)).toMatchObject({ status: 200 });
+  expect(capture).toHaveBeenCalledWith('p-a', NONCE);
+  expect(annotate.mock.calls[0]?.[1]).toEqual({
+    ...ANNOTATION, consoleErrors: ['error: boom', '[iframe] console: x'], networkErrors: ['GET /api/x -> 500', '[iframe] GET /f -> 404'], screenshotDataUrl: SHOT,
+  });
+  const theirs = 'data:image/jpeg;base64,/9j/';
+  await post(ANNOTATE, { ...ANNOTATION, screenshotDataUrl: theirs }, sent);
+  expect(annotate.mock.calls[1]?.[1]).toMatchObject({ screenshotDataUrl: theirs });
+});
+
+test('an annotation reaches Lead as sent when no nonce came with it, the browser knows no such tab, or it is a console annotation', async () => {
+  const capture = vi.spyOn(previewBrowser, 'captureForAnnotation').mockResolvedValueOnce(null);
+  await post(ANNOTATE, ANNOTATION);
+  expect(capture).not.toHaveBeenCalled();
+  await post(ANNOTATE, ANNOTATION, { headers: { 'x-relay-capture-nonce': NONCE } });
+  const consoleNote = { kind: 'console', fromLine: 1, toLine: 2, lines: ['a'], tag: 'bug', note: 'n' };
+  await post(ANNOTATE, consoleNote, { headers: { 'x-relay-capture-nonce': NONCE } });
+  expect(capture).toHaveBeenCalledTimes(1);
+  expect(annotate.mock.calls.map(([, input]) => input)).toEqual([ANNOTATION, ANNOTATION, consoleNote]);
+});
+
+test('the Preview Browser opens on a running preview’s address, closes with its stop, and stays open across its restart', async () => {
+  const open = vi.spyOn(previewBrowser, 'open').mockResolvedValue();
+  const close = vi.spyOn(previewBrowser, 'close').mockResolvedValue();
+  expect((await host.manager.status('p-a')).browser).toEqual({ state: 'unavailable', reason: 'Preview Browser is supported on macOS and Linux desktops' });
+  await host.manager.control('p-a', { action: 'openBrowser' });
+  expect(open).toHaveBeenCalledWith('p-a', 'https://preview-a.example.test/');
+  await host.manager.control('p-a', { action: 'restart' });
+  expect(close).not.toHaveBeenCalled();
+  await host.manager.control('p-a', { action: 'closeBrowser' });
+  expect(close).toHaveBeenCalledTimes(1);
+  await host.manager.control('p-a', { action: 'stop' });
+  expect(close).toHaveBeenCalledTimes(2);
+  await expect(host.manager.control('p-a', { action: 'openBrowser' })).rejects.toMatchObject({ code: 'invalid' });
+  await host.manager.removeProject('p-a');
+  expect(close).toHaveBeenLastCalledWith('p-a');
 });
 
 type Listener = (event: unknown) => void;

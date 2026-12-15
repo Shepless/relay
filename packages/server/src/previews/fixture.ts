@@ -7,6 +7,7 @@ import { json, router } from '../http/router';
 import { INTEGRATION_CATALOG, legacyRecipeToConfig, type PreviewTarget } from '@relay-v3/contract';
 import { ConsoleAdapter, ExternalAdapter, PreviewManager, WebComposeAdapter, WebProcessAdapter } from '../index';
 import type { Annotate } from './annotate';
+import type { PreviewBrowserManager } from './browser';
 
 export const TOKEN = 'updater-secret';
 export const IDLE_MS = 30 * 60_000;
@@ -107,7 +108,7 @@ export const saveRecipe = (manager: PreviewManager, projectId: string, recipe: s
  * Projects `p-a` and `p-b` with saved recipes and web apps `A` and `B`, a manager on `example.test`, served at `url`.
  * Web/Compose (the sidecar) is the default adapter; `worktrees` holds each project folder's branches/worktrees.
  */
-export async function previewHost(onUnhealthy?: (projectId: string, detail: string) => void, onSourceChanged?: (projectId: string) => void, annotate?: Annotate) {
+export async function previewHost(onUnhealthy?: (projectId: string, detail: string) => void, onSourceChanged?: (projectId: string) => void, annotate?: Annotate, browser?: PreviewBrowserManager) {
   const opened: Server[] = [];
   const clock = { now: 1_000_000 };
   const store = controlStore(clock);
@@ -129,6 +130,7 @@ export async function previewHost(onUnhealthy?: (projectId: string, detail: stri
     ...(onUnhealthy ? { onUnhealthy } : {}),
     ...(onSourceChanged ? { onSourceChanged } : {}),
     ...(annotate ? { annotate } : {}),
+    ...(browser ? { browser } : {}),
   });
   saveRecipe(manager, 'p-a', 'docker-compose.yml');
   saveRecipe(manager, 'p-b', 'docker-compose.yml');

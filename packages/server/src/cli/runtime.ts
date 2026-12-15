@@ -155,7 +155,7 @@ export async function fetchHealth(port: number, fetchFn: typeof fetch = fetch): 
 }
 
 /** True on CI, in SSH sessions and on Linux without a display: nothing there would show a browser window. */
-function headless(platform: NodeJS.Platform, env: Env): boolean {
+export function headless(platform: NodeJS.Platform, env: Env): boolean {
   if (env['CI'] || env['SSH_CONNECTION'] || env['SSH_TTY']) return true;
   return platform === 'linux' && !env['DISPLAY'] && !env['WAYLAND_DISPLAY'];
 }

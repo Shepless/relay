@@ -8,7 +8,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { json, type RouteContext } from '../http/router';
 import { detectProjectStack } from './detect';
-import { serveAnnotate, type Annotate } from './annotate';
+import { serveAnnotate, type Annotate, type Enrich } from './annotate';
+import type { PreviewBrowserManager } from './browser';
+import { annotationWithCapture } from './browser-session';
 import { BRIDGE_ANNOTATE_PATH } from './dev-bridge';
 import { PreviewError } from './errors';
 import { externalAvailable } from './external';
@@ -91,6 +93,8 @@ interface PreviewManagerOptions {
   readonly onUnhealthy?: (projectId: string, detail: string) => void;
   /** Sends the owner's annotation, made in a preview opened in a tab of its own, to the project's engine; without it that endpoint is not served. */
   readonly annotate?: Annotate;
+  /** The host's Preview Browser, when it can have one: opened on a running web preview, closed with it, and the source of an annotation's screenshot. */
+  readonly browser?: PreviewBrowserManager;
   /** Told when the health check finds a running preview's checkout moved off (or back to) the commit it was started at, so open tabs re-read its status. */
   readonly onSourceChanged?: (projectId: string) => void;
 }
@@ -199,7 +203,14 @@ export class PreviewManager {
       ...(startedAt === undefined ? {} : { startedAt }),
       externalAvailable: externalAvailable(this.options.store),
       ...(sourceUpdated ? { sourceUpdated } : {}),
+      ...this.browserOf(projectId, adapter),
     };
+  }
+
+  /** The Preview Browser's state, only for a web preview the proxy serves (the one a browser can open) on a host given one. */
+  private browserOf(projectId: string, adapter: PreviewAdapter): Pick<Status, 'browser'> {
+    const { browser } = this.options;
+    return browser !== undefined && adapter.surface === 'web' && adapter.capabilities.httpProxy ? { browser: browser.status(projectId) } : {};
   }
 
   /** Whether the checkout the live preview on `adapter` was started on has a `HEAD` other than the one it started at. */
@@ -219,6 +230,12 @@ export class PreviewManager {
 
   async control(projectId: string, input: Control): Promise<void> {
     this.row(projectId);
+    if (input.action === 'openBrowser') return this.openBrowser(projectId);
+    if (input.action === 'closeBrowser') return this.options.browser?.close(projectId);
+    return this.controlPreview(projectId, input);
+  }
+
+  private async controlPreview(projectId: string, input: Exclude<Control, { action: 'openBrowser' | 'closeBrowser' }>): Promise<void> {
     switch (input.action) {
       case 'start':
       case 'restart':
@@ -236,9 +253,26 @@ export class PreviewManager {
         return this.writeStdin(projectId, input.data);
       case 'clearLogs':
         return this.adapterOf(projectId).clearLogs?.(projectId);
-      default:
-        // openBrowser / closeBrowser: no Preview Browser is wired into the manager yet
-        throw new PreviewError('invalid', 'Preview Browser is not available on this host');
+    }
+  }
+
+  /** Opens the running web preview in the host's Preview Browser (or brings its tab forward). */
+  private async openBrowser(projectId: string): Promise<void> {
+    const { browser } = this.options;
+    if (browser === undefined) throw new PreviewError('invalid', 'Preview Browser is not available on this host');
+    const status = await this.status(projectId);
+    if (status.surface !== 'web' || !status.capabilities.httpProxy || status.state !== 'running' || status.url === null) {
+      throw new PreviewError('invalid', 'The Preview Browser opens a running web preview');
+    }
+    await browser.open(projectId, this.browserUrlOf(projectId));
+  }
+
+  /** Closes the project's Preview Browser; a failure is logged, never in the way of what closed it. */
+  private async closeBrowser(projectId: string): Promise<void> {
+    try {
+      await this.options.browser?.close(projectId);
+    } catch (error) {
+      console.error(`relay-server: the Preview Browser of ${projectId} could not be closed:`, error);
     }
   }
 
@@ -481,12 +515,13 @@ export class PreviewManager {
       await this.stop(projectId).catch((error: unknown) => console.error(`relay-server: the preview of removed project ${projectId} could not be stopped:`, error));
     }
     this.loopback.release(projectId);
+    await this.closeBrowser(projectId);
     for (const held of [this.shown, this.visited, this.starting, this.lastStartedAt, this.turns, this.stateWrites, this.sourceNoticed]) held.delete(projectId);
   }
 
-  /** Closes every proxy port and its open sockets, for the server's shutdown. */
-  closeAll(): Promise<void> {
-    return this.loopback.closeAll();
+  /** Closes every proxy port and its open sockets, and every Preview Browser, for the server's shutdown. */
+  async closeAll(): Promise<void> {
+    await Promise.all([this.loopback.closeAll(), this.options.browser?.closeAll()]);
   }
 
   /** Whether previews are served on loopback ports: a local-only host with no preview domain. */
@@ -670,7 +705,10 @@ export class PreviewManager {
     // a start under way is stopped with it: its own outcome is no longer recorded
     this.starting.delete(projectId);
     this.nextTurn(projectId);
+    // a restart keeps the browser: it reopens on the same origin, and the owner stays logged in
+    const closing = restarting ? undefined : this.closeBrowser(projectId);
     const stopped = await adapter.stop(projectId);
+    await closing;
     // a start begun while the adapter stopped is newer than this stop, and its state is the one to keep
     if (this.shown.get(projectId) !== shown) return;
     this.record(projectId, stopped, restarting);
@@ -730,7 +768,17 @@ export class PreviewManager {
   private annotated(projectId: string, req: IncomingMessage, res: ServerResponse, devBridge: boolean): Promise<void> {
     const { annotate } = this.options;
     if (!devBridge || annotate === undefined) return Promise.resolve(json(res, 404, { error: 'Not found' }));
-    return serveAnnotate(projectId, req, res, annotate);
+    return serveAnnotate(projectId, req, res, annotate, this.enricher());
+  }
+
+  /** What an annotation gains from the Preview Browser: the tab that sent it, by its nonce, adds its screenshot and errors; none without a browser. */
+  private enricher(): Enrich | undefined {
+    const { browser } = this.options;
+    if (browser === undefined) return undefined;
+    return async (projectId, input, nonce) => {
+      const capture = nonce === undefined ? null : await browser.captureForAnnotation(projectId, nonce);
+      return capture === null ? input : annotationWithCapture(input, capture);
+    };
   }
 
   /** Answers a preview that cannot be shown: a browser's page request gets the placeholder page, anything else the JSON error. */
@@ -811,6 +859,15 @@ export class PreviewManager {
       if (port !== null) return `http://127.0.0.1:${port}/`;
     }
     return `${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
+  }
+
+  /** Where the Preview Browser (on this machine) opens the preview: its loopback proxy port, else its path on Relay's own loopback address, else its host under the domain. */
+  private browserUrlOf(projectId: string): string {
+    const port = this.loopback.portOf(projectId);
+    if (port !== null) return `http://127.0.0.1:${port}/`;
+    if (this.network.previewDomain !== null) return this.urlOf(projectId);
+    const host = this.network.bindHost === '::1' ? '[::1]' : '127.0.0.1';
+    return `http://${host}:${this.network.relayPort}${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
   }
 
   /** Where the preview is shown: its own origin when the adapter's page is proxied, else the address the adapter reports (if any). */
