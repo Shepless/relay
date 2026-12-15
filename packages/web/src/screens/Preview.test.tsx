@@ -796,6 +796,8 @@ test('?target= starts the matching worktree once, is stripped in place, and a mi
 
 test('Preview Browser control: hidden when unavailable or omitted; Browser, Opening… and open states in the toolbar, fullscreen bar, ⋯ menu and phone sheet', async () => {
   const screen = renderPreview();
+  // Each patch needs a newer rev: RelaySocket drops patches whose rev is not past the last one.
+  let rev = 0;
   const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
   const names = (root: ParentNode) => Array.from(root.querySelectorAll('button'), (each) => each.getAttribute('aria-label') ?? each.textContent.trim());
   const hasMenuItem = (item: string) => {
@@ -806,26 +808,26 @@ test('Preview Browser control: hidden when unavailable or omitted; Browser, Open
   };
 
   for (const browser of [undefined, { state: 'unavailable', reason: 'no Chromium on this host' }]) {
-    screen.show(web('running', { browser }), 1);
+    screen.show(web('running', { browser }), ++rev);
     expect([names(document.body).includes('Browser'), hasMenuItem('Close Preview Browser')]).toEqual([false, false]);
     click(control('Fullscreen'));
     expect(names(find('[role="dialog"]'))).not.toContain('Browser');
     press(document.body, 'Escape');
   }
 
-  screen.show(web('stopped', { browser: { state: 'closed', reason: null } }), 2);
+  screen.show(web('stopped', { browser: { state: 'closed', reason: null } }), ++rev);
   expect(control('Browser').hasAttribute('disabled')).toBe(true);
 
-  screen.show(web('running', { browser: { state: 'closed', reason: null } }), 3);
+  screen.show(web('running', { browser: { state: 'closed', reason: null } }), ++rev);
   click(control('Browser'));
   expect(controls().at(-1)).toEqual({ action: 'openBrowser' });
   await screen.answer('preview.control', { ok: true });
   expect(hasMenuItem('Close Preview Browser')).toBe(false);
 
-  screen.show(web('running', { browser: { state: 'launching', reason: null } }), 4);
+  screen.show(web('running', { browser: { state: 'launching', reason: null } }), ++rev);
   expect(control('Opening…').hasAttribute('disabled')).toBe(true);
 
-  screen.show(web('running', { browser: { state: 'open', reason: null } }), 5);
+  screen.show(web('running', { browser: { state: 'open', reason: null } }), ++rev);
   expect(control('Browser').getAttribute('aria-pressed')).toBe('true');
   expect(control('Browser').querySelector('[data-tone="completed"]')).not.toBeNull();
   click(control('Browser'));

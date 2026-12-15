@@ -508,7 +508,7 @@ function BrowserButton({ status, busy, control }: Pick<Tools, 'status' | 'busy' 
   if (state === 'launching') return <Button variant="ghost" size="sm" loading>Opening…</Button>;
   const running = status.state === 'running';
   const open = state === 'open';
-  const title = open ? 'Focus Preview Browser' : running ? 'Open in Preview Browser' : 'Preview Browser (preview not running)';
+  const title = !running ? 'Preview Browser (preview not running)' : open ? 'Focus Preview Browser' : 'Open in Preview Browser';
   return (
     <Button variant="ghost" size="sm" icon="app-window" aria-pressed={open || undefined} disabled={busy || !running} title={title} onClick={() => control({ action: 'openBrowser' })}>
       Browser{open ? <StatusDot tone="completed" /> : null}
