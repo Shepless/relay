@@ -53,45 +53,40 @@ function listenOn(server: Server, port: number): Promise<void> {
 
 export class LoopbackProxyPool {
   private readonly entries = new Map<string, Entry>();
-  /** Binds under way, so concurrent callers of one project share a single listener. */
-  private readonly pending = new Map<string, Promise<number>>();
-  /** Projects released while their bind was under way: that bind closes what it bound instead of keeping it. */
-  private readonly cancelled = new Set<string>();
+  /** Binds under way, so concurrent callers of one project share a single listener; the token tells a bind whether a release has since cancelled it. */
+  private readonly pending = new Map<string, { readonly token: symbol; readonly promise: Promise<number> }>();
   /** Listeners released but not yet closed, which `closeAll` waits for. */
   private readonly closing = new Set<Promise<void>>();
 
   constructor(private readonly handlers: LoopbackHandlers) {}
 
-  /** The project's proxy port, bound now if it was not (idempotent). `excludePorts` are never taken. */
+  /** The project's proxy port, bound now if it was not (idempotent). `excludePorts` are never taken, a port already held among them is given up. */
   ensure(projectId: string, excludePorts: ReadonlySet<number> = new Set()): Promise<number> {
     const bound = this.entries.get(projectId);
-    if (bound) return Promise.resolve(bound.port);
-    let pending = this.pending.get(projectId);
-    if (!pending) {
-      pending = this.bind(projectId, excludePorts).finally(() => {
-        this.pending.delete(projectId);
-        this.cancelled.delete(projectId);
-      });
-      this.pending.set(projectId, pending);
-    }
-    return pending;
+    if (bound && !excludePorts.has(bound.port)) return Promise.resolve(bound.port);
+    if (bound) this.release(projectId);
+    const joined = this.pending.get(projectId);
+    if (joined) return joined.promise;
+    const token = Symbol(projectId);
+    const promise = this.bind(projectId, excludePorts, () => this.pending.get(projectId)?.token === token).finally(() => {
+      if (this.pending.get(projectId)?.token === token) this.pending.delete(projectId);
+    });
+    this.pending.set(projectId, { token, promise });
+    return promise;
   }
 
   portOf(projectId: string): number | null {
     return this.entries.get(projectId)?.port ?? null;
   }
 
-  /** Closes the project's listener and every socket it upgraded. */
+  /** Closes the project's listener and every socket it upgraded, and cancels a bind still under way. */
   release(projectId: string): void {
-    if (this.pending.has(projectId)) this.cancelled.add(projectId);
+    this.pending.delete(projectId);
     const entry = this.entries.get(projectId);
     if (!entry) return;
     this.entries.delete(projectId);
     for (const socket of entry.sockets) socket.destroy();
-    const closed = new Promise<void>((resolve) => entry.server.close(() => resolve()));
-    entry.server.closeAllConnections();
-    this.closing.add(closed);
-    void closed.then(() => this.closing.delete(closed));
+    this.close(entry.server);
   }
 
   /** Releases the project holding `port`, for Relay itself to bind it; the project it was, or null when none held it. */
@@ -106,21 +101,28 @@ export class LoopbackProxyPool {
 
   /** Releases every listener and resolves once all of them have closed, including binds still under way. */
   async closeAll(): Promise<void> {
-    const projects = new Set([...this.entries.keys(), ...this.pending.keys()]);
-    for (const projectId of projects) this.release(projectId);
-    await Promise.allSettled([...this.pending.values()]);
+    const binding = [...this.pending.values()].map((bind) => bind.promise);
+    for (const projectId of new Set([...this.entries.keys(), ...this.pending.keys()])) this.release(projectId);
+    await Promise.allSettled(binding);
     await Promise.all([...this.closing]);
   }
 
-  private async bind(projectId: string, excludePorts: ReadonlySet<number>): Promise<number> {
+  private close(server: Server): void {
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    server.closeAllConnections();
+    this.closing.add(closed);
+    void closed.then(() => this.closing.delete(closed));
+  }
+
+  private async bind(projectId: string, excludePorts: ReadonlySet<number>, wanted: () => boolean): Promise<number> {
     const taken = new Set([...excludePorts, ...[...this.entries.values()].map((entry) => entry.port)]);
     const preferred = preferredPort(projectId);
     const candidates = Array.from({ length: MAX_PROBE_ATTEMPTS }, (_, step) => PROXY_PORT_MIN + ((preferred - PROXY_PORT_MIN + step) % PROXY_PORT_SPAN));
     for (const port of [...candidates.filter((candidate) => !taken.has(candidate)), 0]) {
       const entry = await this.tryBind(projectId, port);
       if (entry === null) continue;
-      if (this.cancelled.has(projectId)) {
-        entry.server.close();
+      if (!wanted()) {
+        this.close(entry.server);
         throw new PreviewError('failed', 'The local preview proxy was released while it was binding');
       }
       this.entries.set(projectId, entry);

@@ -176,6 +176,8 @@ export class PreviewManager {
     if ((this.stateWrites.get(projectId) ?? 0) !== writes) return this.status(projectId);
     const { state, pinned, config } = this.settle(projectId, status);
     await this.syncLoopback(projectId, adapter, state);
+    // `settle` may have recorded the path address before the port was bound
+    this.refreshUrl(projectId);
     const shown = this.shown.get(projectId);
     const startedAt = startedAtOf(status, shown, adapter, state);
     const sourceUpdated = state === 'running' && (await this.sourceMoved(projectId, shown, adapter));
@@ -282,6 +284,7 @@ export class PreviewManager {
       if (current() && (!(error instanceof PreviewError) || error.code === 'failed')) {
         const shown = this.shown.get(projectId);
         if (shown && shown.adapter === halting) this.shown.set(projectId, { ...shown, live: false });
+        this.loopback.release(projectId);
         this.save(projectId, { state: 'failed' }, reasonOf(error));
       }
       throw error;
@@ -358,7 +361,10 @@ export class PreviewManager {
         const adapter = this.adapterOf(projectId);
         const read = await adapter.status(projectId);
         // a start, stop or refresh that overtook the read is newer than it
-        if ((this.stateWrites.get(projectId) ?? 0) === writes) await this.syncLoopback(projectId, adapter, this.settle(projectId, read).state);
+        if ((this.stateWrites.get(projectId) ?? 0) === writes) {
+          await this.syncLoopback(projectId, adapter, this.settle(projectId, read).state);
+          this.refreshUrl(projectId);
+        }
         await this.noticeSource(projectId);
       } catch (error) {
         console.error(`relay-server: the preview of ${projectId} could not be checked:`, error);
@@ -509,17 +515,26 @@ export class PreviewManager {
   /** Gives every preview this server started (and that still runs) its proxy port, after the host moved to serving them there. */
   private async bindRunning(): Promise<void> {
     this.loopback.vacatePort(this.network.relayPort);
-    await Promise.all([...this.shown].map(([projectId, { adapter }]) => this.syncLoopback(projectId, adapter, this.options.store.previews.get(projectId)?.state ?? 'stopped')));
+    await Promise.all(this.activeProjects().map((projectId) => this.syncLoopback(projectId, this.adapterOf(projectId), 'running')));
+  }
+
+  /** The previews recorded as running: those this server started and those that outlived a restart of it (Compose). */
+  private activeProjects(): string[] {
+    const known = new Set([...this.shown.keys(), ...this.options.store.projects.list().map((project) => project.id)]);
+    return [...known].filter((projectId) => isActive(this.options.store.previews.get(projectId)?.state ?? 'stopped'));
   }
 
   /** Writes the new address of each running preview whose address changed, so open tabs reload it there. */
   private refreshUrls(): void {
-    for (const projectId of this.shown.keys()) {
-      const row = this.options.store.previews.get(projectId);
-      if (row === undefined || !isActive(row.state)) continue;
-      const url = this.rowUrl(projectId, row, row.url);
-      if (url !== row.url) this.save(projectId, { url });
-    }
+    for (const projectId of this.activeProjects()) this.refreshUrl(projectId);
+  }
+
+  /** Writes the running preview's address when it is no longer the one recorded. */
+  private refreshUrl(projectId: string): void {
+    const row = this.options.store.previews.get(projectId);
+    if (row === undefined || !isActive(row.state)) return;
+    const url = this.rowUrl(projectId, row, row.url);
+    if (url !== row.url) this.save(projectId, { url });
   }
 
   private async run(projectId: string, command: Command['command']): Promise<Answer> {
@@ -557,7 +572,8 @@ export class PreviewManager {
     const previous = this.shown.get(projectId);
     // A stopped preview on another adapter has nothing left to stop (and its adapter may no longer be reachable).
     // a restart keeps the proxy port bound, so an open tab sees the "starting" page rather than a refused connection
-    if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter, true);
+    // (only to an adapter whose page is proxied: another has no use for the port)
+    if (mode !== 'start' || (previous?.live === true && previous.adapter !== adapter)) await this.stop(projectId, previous?.adapter ?? adapter, adapter.capabilities.httpProxy);
     const startedCommit = await this.commitOf(projectId, adapter, target);
     await this.bindLoopback(projectId, adapter);
     const before = this.beforeStart(projectId);
@@ -650,8 +666,7 @@ export class PreviewManager {
     const stopped = await adapter.stop(projectId);
     // a start begun while the adapter stopped is newer than this stop, and its state is the one to keep
     if (this.shown.get(projectId) !== shown) return;
-    this.record(projectId, stopped);
-    if (!restarting) this.loopback.release(projectId);
+    this.record(projectId, stopped, restarting);
     if (shown) this.shown.set(projectId, { ...shown, live: false });
     this.sourceNoticed.delete(projectId);
     this.visited.delete(projectId);
@@ -788,7 +803,9 @@ export class PreviewManager {
     return adapter?.capabilities.httpProxy === false ? (reported ?? null) : this.urlOf(projectId);
   }
 
-  private record(projectId: string, status: AdapterStatus): void {
+  /** Records what an adapter left; a preview no longer running gives up its proxy port, unless `keepPort` (a restart reuses it). */
+  private record(projectId: string, status: AdapterStatus, keepPort = false): void {
+    if (!isActive(status.state) && !keepPort) this.loopback.release(projectId);
     this.save(projectId, { state: status.state, url: status.url ?? null }, failureOf(status));
   }
 

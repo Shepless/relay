@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { APP, IDLE_MS, NODE, SILENT, previewHost } from './fixture';
+import { APP, IDLE_MS, NODE, SILENT, TOKEN, previewHost } from './fixture';
+import { PreviewError } from './errors';
 import { LoopbackProxyPool, localRelayOrigins } from './loopback-proxy';
+import { WebComposeAdapter } from './web-compose';
 
 type Answer = { status: number; headers: IncomingHttpHeaders; body: string };
 
@@ -110,6 +112,31 @@ describe('the pool', () => {
     await expect(next).rejects.toThrow('released');
     await all;
     expect(pool.portOf('p-b')).toBeNull();
+  });
+
+  test('a held port that is now excluded is given up for another', async () => {
+    const held = await pool.ensure('p-a');
+    const moved = await pool.ensure('p-a', new Set([held]));
+    expect(moved).not.toBe(held);
+    expect(pool.portOf('p-a')).toBe(moved);
+    expect(await refused(held)).toBe('ECONNREFUSED');
+  });
+
+  test('an ensure after a release that overtook a bind starts a fresh bind, and closeAll waits for the cancelled one to close', async () => {
+    const doomed = pool.ensure('p-a');
+    pool.release('p-a');
+    const fresh = pool.ensure('p-a');
+    await expect(doomed).rejects.toThrow('released');
+    const port = await fresh;
+    expect(pool.portOf('p-a')).toBe(port);
+    expect((await get(port, '/')).body).toBe('ok p-a');
+
+    const cancelled = pool.ensure('p-b');
+    pool.release('p-b');
+    const all = pool.closeAll();
+    await expect(cancelled).rejects.toThrow('released');
+    await all;
+    expect(pool.portOf('p-a')).toBeNull();
   });
 
   test('a request is admitted only for this machine reached by the proxy’s own address, with no forwarding in front', async () => {
@@ -270,6 +297,39 @@ describe('the manager', () => {
     await host.manager.checkActive();
     expect(await refused(port)).toBe('ECONNREFUSED');
     expect(host.store.previews.get('p-a')).toMatchObject({ state: 'failed', url: null });
+  });
+
+  test('a preview moved to an adapter that serves no page gives up its port', async () => {
+    host.store.projects.add({ id: 'w1', name: 'Web', path: folder, position: 6 });
+    host.manager.configure('w1', { kind: 'web-process', services: [{ name: 'web', command: APP, port: 'auto', entry: true }] });
+    await host.manager.control('w1', { action: 'start' });
+    const port = portOf(await urlOf('w1'));
+    expect(inRange(port)).toBe(true);
+
+    host.manager.configure('w1', { kind: 'console', name: 'job', command: SILENT });
+    await host.manager.control('w1', { action: 'start' });
+    expect(await refused(port)).toBe('ECONNREFUSED');
+  });
+
+  test('a running preview whose refresh crashes gives up its port', async () => {
+    await host.manager.control('p-a', { action: 'start' });
+    const port = portOf(await urlOf());
+    vi.spyOn(WebComposeAdapter.prototype, 'refresh').mockRejectedValue(new PreviewError('failed', 'the reload crashed'));
+    await expect(host.manager.control('p-a', { action: 'refresh' })).rejects.toMatchObject({ code: 'failed' });
+    expect(host.store.previews.get('p-a')).toMatchObject({ state: 'failed', url: null });
+    expect(await refused(port)).toBe('ECONNREFUSED');
+  });
+
+  test('a preview that outlived a restart of the server is bound and re-addressed when the host enters local mode', async () => {
+    await host.manager.setNetwork({ ...LOCAL, listenMode: 'network' });
+    // the sidecar runs p-b, which this manager never started
+    await fetch(`${host.sidecar.url}/previews/p-b/start`, { method: 'POST', headers: { 'x-docker-token': TOKEN } });
+    host.store.previews.save({ projectId: 'p-b', state: 'running', pinned: false, config: host.store.previews.get('p-b')?.config ?? null, lastActiveAt: host.clock.now, url: '/preview/p-b/' });
+
+    await host.manager.setNetwork(LOCAL);
+    const url = host.store.previews.get('p-b')?.url ?? null;
+    expect(inRange(portOf(url))).toBe(true);
+    expect((await get(portOf(url), '/')).status).toBe(200);
   });
 
   test('a start that fails leaves no port bound', async () => {
