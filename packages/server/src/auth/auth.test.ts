@@ -142,6 +142,8 @@ test('in token mode a browser without a session gets the sign-in page, an API ca
   expect(page.headers).toMatchObject({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
   expect(page.headers['content-security-policy']).toMatch(/default-src 'none'; style-src 'sha256-.*script-src 'sha256-/);
   expect(page.body).toContain('Sign in to Relay');
+  expect(page.body).toContain('<link rel="icon" href="/favicon.ico" />');
+  expect(page.body).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />');
   expect((await run('GET', '/api/projects', { accept: 'text/html' })).body).toBe('{"error":"Not signed in"}');
   expect(JSON.parse((await run('GET', '/x.js', { accept: '*/*' })).body)).toEqual({ error: 'Not signed in' });
 
