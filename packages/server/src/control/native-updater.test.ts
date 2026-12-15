@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -57,6 +57,25 @@ test('a second apply while one is staging is refused, and a failed one frees the
   await expect(native.apply()).rejects.toThrow('An update is already in progress.');
   await expect(first).rejects.toBeDefined();
   await expect(native.apply()).rejects.not.toThrow('already in progress');
+});
+
+test('busy comes from update.lock: a live holder blocks an update, a dead one never deadlocks it', async () => {
+  const alive = new Set([4242]);
+  const { native } = updater({ pidAlive: (pid) => alive.has(pid) });
+  mkdirSync(join(dir, 'install', 'current'), { recursive: true });
+  writeFileSync(join(dir, 'install', 'update.lock'), '4242');
+  expect((await native.status())?.busy).toBe(true);
+  await expect(native.apply()).rejects.toThrow('An update is already in progress.');
+  alive.clear(); // the detached apply exited early, leaving its lock behind
+  expect((await native.status())?.busy).toBe(false);
+  await expect(native.apply()).rejects.not.toThrow('already in progress');
+});
+
+test('the version already running is refused cleanly and frees the next attempt', async () => {
+  const { native } = updater({}, 'v3.32.0');
+  mkdirSync(join(dir, 'install', 'current'), { recursive: true });
+  await expect(native.apply()).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('already running') });
+  await expect(native.apply()).rejects.toThrow('already running');
 });
 
 test('dockerPrune says plainly when Docker is not usable', async () => {

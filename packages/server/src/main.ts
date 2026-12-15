@@ -5,7 +5,7 @@ import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
-import { cpus, freemem, homedir, loadavg, totalmem, userInfo } from 'node:os';
+import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AuthFlowManager } from './control/auth-flows';
@@ -27,8 +27,8 @@ import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
 import { TriggerWake } from './control/trigger-wake';
 import { updateStatusWatch } from './control/update-status-watch';
-import { detectInstallMode, layoutOf, portOf, realProbe } from './cli/runtime';
-import { execRun } from './cli/service';
+import { detectInstallMode, layoutOf, portOf, realProbe, type InstallMode } from './cli/runtime';
+import { execRun, restartService, serviceContextOf } from './cli/service';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { LiveHttpServer } from './http/live-server';
@@ -242,6 +242,21 @@ function openStoreOrExit(globalDbPath: string, home: string) {
   }
 }
 
+/**
+ * Restarts a native install from inside. A user service is restarted through its manager: a clean exit would read as an
+ * intentional stop to `Restart=on-failure` and `SuccessfulExit: false`, leaving Relay down for good. If the manager
+ * refuses, exiting non-zero makes it revive Relay; a run no manager owns has nothing to revive it and simply stops.
+ */
+export async function restartNative(mode: InstallMode, restart: () => Promise<void>, stop: (exitCode: number) => Promise<void>): Promise<void> {
+  if (mode !== 'native-systemd' && mode !== 'native-launchd') return stop(0);
+  try {
+    await restart();
+  } catch (error) {
+    console.error(`relay-server: the service manager could not restart Relay, exiting for it to: ${error instanceof Error ? error.message : String(error)}`);
+    await stop(1);
+  }
+}
+
 async function startServer(): Promise<void> {
 const env = serverEnv();
 const { home, webDir, updaterUrl, updaterToken } = env;
@@ -264,10 +279,11 @@ const projectPath = (projectId: string): string | null => store.projects.get(pro
 const worktreesRoot = (projectId: string): string => join(projectDataDir(home, projectId), 'worktrees');
 const cliPath = join(dirname(fileURLToPath(import.meta.url)), 'relay-cli.mjs');
 const installMode = detectInstallMode(realProbe(cliPath));
+const installLayout = layoutOf(process.env, homedir());
 const updater: HostUpdater =
   sidecar ??
   new NativeSelfUpdater({
-    layout: layoutOf(process.env, homedir()),
+    layout: installLayout,
     mode: installMode,
     version: env.version,
     cliPath,
@@ -406,7 +422,7 @@ const hostProbe = new HostProbe({
   subscriptions,
   labelOf: (providerKey) => store.subscriptions.builtIn(providerKey)?.label,
   sidecarConfigured: sidecar !== null,
-  service: () => serviceStateOf(installMode, { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, entry: cliPath, run: execRun }),
+  service: () => serviceStateOf(installMode, serviceContextOf(installLayout, cliPath)),
   now: Date.now,
 });
 const environment = hostEnvironmentHandlers({
@@ -452,8 +468,11 @@ const handlers = {
     memory: () => ({ totalBytes: totalmem(), freeBytes: freemem(), rssBytes: process.memoryUsage.rss() }),
     disk: diskSpace,
     governor: () => leases.status(),
-    // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
-    restart: async () => (sidecar ? sidecar.restart() : void setImmediate(() => void stop())),
+    // without the sidecar, this process restarts itself once this answer is sent (the service manager is asked to, since a clean exit would leave Relay stopped)
+    restart: async () =>
+      sidecar
+        ? sidecar.restart()
+        : void setImmediate(() => void restartNative(installMode, () => restartService(serviceContextOf(installLayout, cliPath)), stop)),
     // the views are made below, once the handlers they read exist; this runs only on a later request
     onUpdateChecked: () => {
       hostView.changed();
@@ -575,7 +594,7 @@ process.stdout.write(`relay-server listening on ${server.address()?.host}:${serv
 bootRecover(conn, store, supervisor);
 
 let stopping = false;
-const stop = async (): Promise<void> => {
+const stop = async (exitCode = 0): Promise<void> => {
   if (stopping) return;
   stopping = true;
   clearInterval(previewSweep);
@@ -586,7 +605,7 @@ const stop = async (): Promise<void> => {
     if (result.status === 'rejected') console.error('relay-server: shutdown step failed:', result.reason);
   }
   conn.db.close();
-  process.exit(0);
+  process.exit(exitCode);
 };
 process.on('SIGTERM', () => {
   // a stop nobody asked the server for through its own update or restart (an operator, the sidecar's swap) still tells the tabs

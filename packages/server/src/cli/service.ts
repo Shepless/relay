@@ -1,9 +1,12 @@
 // The `relay service` commands: a `systemd --user` unit on Linux and a `launchd` LaunchAgent on macOS, each written
 // from a pure renderer and driven through an injected command runner so tests never touch the real service manager.
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
-import { LAUNCHD_LABEL, SERVICE_UNIT, plistPath, unitPath } from './runtime';
+import { realClock } from '../updater/health';
+import { LAUNCHD_LABEL, SERVICE_UNIT, plistPath, unitPath, type Layout } from './runtime';
 
 export interface CommandResult {
   readonly code: number;
@@ -32,12 +35,24 @@ export interface ServiceContext {
   /** The `relay-cli.mjs` the service runs `serve` from; the `current` symlink path so an update takes effect on restart. */
   readonly entry: string;
   readonly run: RunCommand;
+  /** Injected so waiting for launchd to finish a boot-out costs no real time in tests. */
+  readonly sleep: (ms: number) => Promise<void>;
 }
+
+/** How long {@link stopService} waits for launchd to drop the agent after `bootout`. */
+const BOOTOUT_POLLS = 20;
+const BOOTOUT_POLL_MS = 500;
 
 interface ServiceStatus {
   readonly installed: boolean;
   readonly enabled: boolean;
   readonly active: boolean;
+}
+
+/** The context for the installed user service; services run `current/` so an update takes effect on restart, a run outside an install uses `script` itself. */
+export function serviceContextOf(layout: Layout, script: string): ServiceContext {
+  const current = join(layout.currentLink, 'dist', 'relay-cli.mjs');
+  return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, entry: existsSync(current) ? current : script, run: execRun, sleep: realClock.sleep };
 }
 
 const guiTarget = (ctx: ServiceContext): string => `gui/${ctx.uid}/${LAUNCHD_LABEL}`;
@@ -170,7 +185,12 @@ export async function stopService(ctx: ServiceContext): Promise<void> {
   if (ctx.platform === 'linux') return mustRun(ctx, 'systemctl', ['--user', 'stop', SERVICE_UNIT]);
   if (ctx.platform === 'darwin') {
     await ctx.run('launchctl', ['bootout', guiTarget(ctx)]); // not loaded is already stopped
-    return;
+    // `bootout` can return while the job is still being torn down; callers restore databases next, so wait until it is gone
+    for (let poll = 0; poll < BOOTOUT_POLLS; poll++) {
+      if ((await ctx.run('launchctl', ['print', guiTarget(ctx)])).code !== 0) return;
+      await ctx.sleep(BOOTOUT_POLL_MS);
+    }
+    throw new Error(`launchd still lists ${LAUNCHD_LABEL} ${(BOOTOUT_POLLS * BOOTOUT_POLL_MS) / 1000}s after bootout`);
   }
   throw unsupported(ctx);
 }

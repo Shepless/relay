@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,6 +65,18 @@ test('a verified release is extracted into versions/<ver> and leaves no staging 
   expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
 });
 
+test('a download that outgrows its byte cap is cut off, and the version being run is never staged over', async () => {
+  const layout = installDir(['3.32.0'], '3.32.0');
+  const { release, fetchFn } = releaseFiles('3.33.0');
+  await expect(stageRelease({ fetchFn, run, layout, maxTarballBytes: 16 }, release)).rejects.toThrow(/exceeded the 16-byte limit/);
+  // a lying or absent Content-Length cannot get past the cap either
+  const chunked = (async () => new Response(new ReadableStream({ start: (c) => (c.enqueue(new Uint8Array(32)), c.close()) }))) as typeof fetch;
+  await expect(stageRelease({ fetchFn: chunked, run, layout, maxTarballBytes: 16 }, release)).rejects.toThrow(/exceeded the 16-byte limit/);
+  expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+  await expect(stageRelease({ fetchFn, run, layout }, { ...release, version: '3.32.0' })).rejects.toThrow(/running version/);
+  expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+});
+
 test('a SHA-256 mismatch aborts before anything is extracted', async () => {
   const layout = installDir(['3.32.0'], '3.32.0');
   const { release, fetchFn } = releaseFiles('3.33.0', 'a'.repeat(64));
@@ -118,6 +131,17 @@ test('a new version that never reports healthy is stopped before the databases a
   expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
 });
 
+test('a rollback whose previous version never turns healthy is failed, not rolled back', async () => {
+  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+  const { deps } = applyHarness(layout, '3.32.0');
+  let boots = 0;
+  // the new release answers as the old version (soak fails), and after the rollback nothing answers at all
+  const health = async (): Promise<HealthSample | null> => (boots < 2 ? { ok: true, version: '3.32.0', bootId: `boot-${boots}` } : null);
+  const server = { ...deps.server, start: async () => void (boots += 1) };
+  expect(await applyUpdate({ ...deps, health, server }, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('failed');
+  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'failed', error: expect.stringMatching(/health soak.*rollback failed:.*v3\.32\.0 did not pass the health soak after the rollback/) });
+});
+
 test('a rollback that itself fails is recorded as failed with both errors and frees the lock', async () => {
   const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
   const { deps } = applyHarness(layout, '3.32.0');
@@ -141,15 +165,27 @@ test('a failed backup changes nothing, and a live lock refuses a second update w
   expect(await applyUpdate(deps, plan)).toBe('succeeded');
 });
 
-test('the apply plan survives the command line and is spawned detached from the running CLI', () => {
+test('the apply plan survives the command line and is spawned detached from the running CLI', async () => {
   const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-systemd' } as const;
   expect(parseApplyArgs(applyArgs(plan).slice(1))).toEqual(plan);
   for (const bad of [['3.32.0'], ['3.32.0', '3.33.0', '', 'native-direct'], ['3.32.0', '3.33.0', '70000', 'native-direct'], ['3.32.0', '3.33.0', '4170', 'nonsense']]) {
     expect(() => parseApplyArgs(bad)).toThrow(/usage/);
   }
   const spawned: unknown[][] = [];
-  spawnApply('/node', '/old/dist/relay-cli.mjs', plan, ((...args: unknown[]) => (spawned.push(args), { unref: () => undefined })) as never);
+  const child = Object.assign(new EventEmitter(), { unref: () => undefined });
+  const launch = ((...args: unknown[]) => (spawned.push(args), queueMicrotask(() => child.emit('spawn')), child)) as never;
+  let exited = 0;
+  await spawnApply('/node', '/old/dist/relay-cli.mjs', plan, () => void (exited += 1), launch);
   expect(spawned).toEqual([['/node', ['/old/dist/relay-cli.mjs', '_apply-update', '3.32.0', '3.33.0', '4170', 'native-systemd'], { detached: true, stdio: 'ignore' }]]);
+  child.emit('exit', 1);
+  expect(exited).toBe(1);
+});
+
+test('a helper that cannot start is reported to the caller instead of crashing the server', async () => {
+  const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-direct' } as const;
+  const child = Object.assign(new EventEmitter(), { unref: () => undefined });
+  const launch = (() => (queueMicrotask(() => child.emit('error', new Error('spawn /node ENOENT'))), child)) as never;
+  await expect(spawnApply('/node', '/cli.mjs', plan, undefined, launch)).rejects.toThrow('ENOENT');
 });
 
 test('a service install stops and starts through the service manager; a direct one stops the old pid and starts the new server', async () => {
@@ -162,18 +198,22 @@ test('a service install stops and starts through the service manager; a direct o
     alive: () => up,
     spawnServer: () => (log.push('spawn'), 88),
     writePid: async (pid) => void log.push(`pid ${pid}`),
+    releasePid: async (pid) => void log.push(`release ${pid}`),
   };
   const clock = { now: fakeClock().now, sleep: async () => void (up = false) };
+  up = false; // the service manager has stopped it by the time `systemctl stop` returns
   const systemd = serverControlFor('native-systemd', service, direct, fakeClock());
   await systemd.stop();
   await systemd.start();
-  expect(log).toEqual(['systemctl --user stop relay.service', 'systemctl --user start relay.service']);
+  expect(log).toEqual(['systemctl --user stop relay.service', 'release 77', 'systemctl --user start relay.service']);
+  up = true;
+  await expect(systemd.stop()).rejects.toThrow(/did not stop/); // a manager that returns before the process is gone is not trusted
   log.length = 0;
   const plain = serverControlFor('native-direct', service, direct, clock);
   await plain.stop();
-  await plain.stop(); // already stopped: nothing to kill
+  await plain.stop(); // already stopped: nothing to kill, the stale pid file is cleared
   await plain.start();
-  expect(log).toEqual(['kill 77', 'spawn', 'pid 88']);
+  expect(log).toEqual(['kill 77', 'release 77', 'release 77', 'spawn', 'pid 88']);
   up = true;
   await expect(serverControlFor('native-direct', service, direct, fakeClock()).stop()).rejects.toThrow(/did not stop/);
 });

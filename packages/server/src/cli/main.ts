@@ -2,17 +2,17 @@
 // is running and opens it; the rest manage the service, updates and the host's sign-in.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { homedir, userInfo } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { backupRelay, restoreDatabases } from '../updater/backup';
 import { realClock } from '../updater/health';
 import { noDataMessage, readToken, resetAccess, storedPort } from './auth-cli';
-import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, portOf, detectInstallMode, realProbe, type InstallMode } from './runtime';
+import { releasePidFile } from './pid-file';
+import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, pidAlive, portOf, detectInstallMode, realProbe, type InstallMode } from './runtime';
 import { applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type DirectOps } from './self-update';
-import { execRun, installService, restartService, serviceStatus, startService, uninstallService, type ServiceContext } from './service';
+import { execRun, installService, restartService, serviceContextOf, serviceStatus, startService, uninstallService } from './service';
 
 /** Replaced by esbuild's `define` in scripts/build.mjs. */
 declare const __RELAY_BUILD_VERSION__: string | undefined;
@@ -27,20 +27,7 @@ const mode = (): InstallMode => detectInstallMode(realProbe(SCRIPT));
 /** Read when a command needs it, not at load: the UI can move the port (saved in `global.db`) at any time. */
 const localPort = (): number => portOf(env, () => storedPort(layout.dataHome));
 
-/** Services run `current/` so an update takes effect on restart; a run outside an install uses the script itself. */
-function serviceContext(): ServiceContext {
-  const current = join(layout.currentLink, 'dist', 'relay-cli.mjs');
-  return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, entry: existsSync(current) ? current : SCRIPT, run: execRun };
-}
-
-const pidAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
+const serviceContext = () => serviceContextOf(layout, SCRIPT);
 
 const serverEntry = (): string => join(dirname(SCRIPT), 'relay-server.mjs');
 const isNativeService = (m: InstallMode): boolean => m === 'native-systemd' || m === 'native-launchd';
@@ -70,9 +57,9 @@ async function serve(extraEnv: Readonly<Record<string, string>>, onListening?: (
   return new Promise((done) => {
     child.on('exit', (code) => {
       // `_apply-update` may already have recorded the server that replaces this one; only our own pid is ours to clear
-      void readFile(layout.pidFile, 'utf8')
-        .then((pid) => (pid.trim() === String(child.pid) ? rm(layout.pidFile, { force: true }) : undefined))
-        .catch(() => undefined) // no pidfile left: nothing to clear
+      const release = child.pid ? releasePidFile(layout.pidFile, child.pid) : Promise.resolve();
+      release
+        .catch((error: unknown) => void process.stderr.write(`relay: could not clear ${layout.pidFile}: ${error instanceof Error ? error.message : String(error)}\n`))
         .then(() => done(code ?? 1));
     });
   });
@@ -122,7 +109,7 @@ async function update(argv: readonly string[]): Promise<number> {
   if (release.version === VERSION || (!found.newer && !values.version)) return out(`Relay v${VERSION} is up to date.`), 0;
   if (!existsSync(layout.currentLink)) return out(`Relay is not installed under ${layout.installDir}; reinstall with install.sh to enable updates.`), 1;
   await stageRelease({ fetchFn: fetch, run: execRun, layout }, release);
-  spawnApply(process.execPath, SCRIPT, { from: VERSION, to: release.version, port: localPort(), mode: current });
+  await spawnApply(process.execPath, SCRIPT, { from: VERSION, to: release.version, port: localPort(), mode: current });
   out(`Updating to v${release.version} in the background; it backs up first and rolls back if the new version is unhealthy. See ${layout.stateFile}.`);
   return 0;
 }
@@ -138,6 +125,7 @@ function directOps(): DirectOps {
       return child.pid ?? null;
     },
     writePid: (pid) => writeFile(layout.pidFile, String(pid)),
+    releasePid: (pid) => releasePidFile(layout.pidFile, pid),
   };
 }
 

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { accessOverrides, bootRecover, createSweepRunner, engineEnv, parseCsv, resolveServerEnv } from './main';
+import { accessOverrides, bootRecover, createSweepRunner, engineEnv, parseCsv, resolveServerEnv, restartNative } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -140,4 +140,23 @@ test('the environment fixes the port, host, preview domain and Cloudflare Access
   expect(accessOverrides({ RELAY_CF_TEAM_DOMAIN: 't.example', RELAY_CF_AUDIENCE: ' , ' }).cloudflare).toBeNull();
   expect(accessOverrides({ RELAY_CF_TEAM_DOMAIN: 'T.Example', RELAY_CF_AUDIENCE: 'a1,a2', RELAY_CF_ALLOWED_EMAILS: 'me@x.test' }).cloudflare?.value)
     .toEqual({ teamDomain: 't.example', audience: ['a1', 'a2'], allowedEmails: ['me@x.test'] });
+});
+
+test('a native service is restarted through its manager, falling back to a non-zero exit; a run no manager owns just stops', async () => {
+  for (const mode of ['native-systemd', 'native-launchd'] as const) {
+    const restart = vi.fn(async () => undefined);
+    const stop = vi.fn(async () => undefined);
+    await restartNative(mode, restart, stop);
+    expect([restart.mock.calls.length, stop.mock.calls.length]).toEqual([1, 0]); // never a clean exit the manager would read as a stop
+
+    const refused = vi.fn(async () => Promise.reject(new Error('systemctl failed')));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await restartNative(mode, refused, stop);
+    expect(stop).toHaveBeenCalledWith(1);
+    error.mockRestore();
+  }
+  const restart = vi.fn(async () => undefined);
+  const stop = vi.fn(async () => undefined);
+  await restartNative('native-direct', restart, stop);
+  expect([restart.mock.calls.length, stop.mock.calls]).toEqual([0, [[0]]]);
 });

@@ -117,6 +117,16 @@ export function detectInstallMode(probe: Probe): InstallMode {
   return 'native-direct';
 }
 
+/** Whether a process with `pid` exists (signal 0 only probes; a pid owned by another user still counts as alive). */
+export function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /** What one look at `/api/health` showed. */
 export interface HealthSample {
   readonly ok: boolean;

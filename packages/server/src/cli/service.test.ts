@@ -14,6 +14,7 @@ function context(platform: NodeJS.Platform, fail: (line: string) => boolean = ()
     uid: 501,
     nodePath: '/usr/bin/node',
     entry: '/home/me/.relay/current/dist/relay-cli.mjs',
+    sleep: async () => undefined,
     run: async (cmd, args) => {
       const line = [cmd, ...args].join(' ');
       calls.push(line);
@@ -60,19 +61,31 @@ test('systemd status, start, stop, restart and uninstall drive systemctl and rem
 });
 
 test('launchd install boots out any old agent, bootstraps the new one, and uninstall removes the plist', async () => {
-  const { ctx, calls } = context('darwin', (line) => line.startsWith('launchctl bootout'));
+  // `print` fails once the agent is gone, which is what stopService waits for
+  const { ctx, calls } = context('darwin', (line) => line.startsWith('launchctl bootout') || (line.startsWith('launchctl print') && calls.some((call) => call.startsWith('launchctl bootout'))));
   expect(await installService(ctx)).toBeNull(); // "not loaded" from bootout is ignored
   expect(existsSync(plistPath(ctx.home))).toBe(true);
   expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`]);
-  expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: true });
+  expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: false }); // booted out above, so `print` fails
   await restartService(ctx);
   expect(calls.at(-1)).toBe('launchctl kickstart -k gui/501/dev.relay.server');
   calls.length = 0;
   await stopService(ctx); // booted out, so KeepAlive cannot revive it mid-restore
   await startService(ctx); // bootstrapped again, then kicked
-  expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`, 'launchctl kickstart gui/501/dev.relay.server']);
+  expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', 'launchctl print gui/501/dev.relay.server', `launchctl bootstrap gui/501 ${plistPath(ctx.home)}`, 'launchctl kickstart gui/501/dev.relay.server']);
   await uninstallService(ctx);
   expect(existsSync(plistPath(ctx.home))).toBe(false);
+});
+
+test('launchd stop waits for the agent to be gone and fails loudly when it never is', async () => {
+  const slept: number[] = [];
+  const stuck = context('darwin');
+  await expect(stopService({ ...stuck.ctx, sleep: async (ms) => void slept.push(ms) })).rejects.toThrow(/still lists dev.relay.server/);
+  expect(slept).toHaveLength(20);
+  let polls = 0;
+  const draining = context('darwin', (line) => line.startsWith('launchctl print') && ++polls > 2);
+  await stopService(draining.ctx);
+  expect(draining.calls.filter((line) => line.startsWith('launchctl print'))).toHaveLength(3);
 });
 
 test('a failing enable aborts the install and other platforms are refused', async () => {

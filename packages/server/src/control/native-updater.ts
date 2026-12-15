@@ -4,8 +4,8 @@
 import { existsSync } from 'node:fs';
 import { backupRelay } from '../updater/backup';
 import { must } from '../updater/commands';
-import { latestRelease, spawnApply, stageRelease } from '../cli/self-update';
-import type { InstallMode, Layout } from '../cli/runtime';
+import { latestRelease, spawnApply, stageRelease, updateLockHeld } from '../cli/self-update';
+import { pidAlive, type InstallMode, type Layout } from '../cli/runtime';
 import type { RunCommand as ExecRun } from '../cli/service';
 import { dockerRunner } from '../previews/local-compose';
 import { CodedError } from '../ws/project-served';
@@ -34,13 +34,18 @@ export interface NativeSelfUpdaterDeps {
   readonly now: () => number;
   /** Runs Docker with the minimal environment; defaults to {@link dockerRunner}. */
   readonly docker?: ReturnType<typeof dockerRunner>;
+  /** Whether the pid in `update.lock` still runs; defaults to a signal-0 probe. */
+  readonly pidAlive?: (pid: number) => boolean;
 }
 
 type Status = Awaited<ReturnType<UpdaterClient['status']>>;
 
 export class NativeSelfUpdater implements HostUpdater {
   private cached: { readonly at: number; readonly value: NonNullable<Status> } | null = null;
-  /** Set from staging until the detached apply is started: a second apply would race on the same staged folder. */
+  /**
+   * Set while this process stages a release and until the detached apply it started exits: a second apply would race on
+   * the same staged folder. Once that apply holds `update.lock` the lock says so, across the server restart it causes.
+   */
   private applying = false;
 
   constructor(private readonly deps: NativeSelfUpdaterDeps) {}
@@ -50,17 +55,21 @@ export class NativeSelfUpdater implements HostUpdater {
    * of. Null when GitHub cannot be asked or holds no installable release; such an answer is never cached.
    */
   async status(_source?: unknown, { fresh = false }: { readonly fresh?: boolean } = {}): Promise<Status> {
-    if (!fresh && this.cached && this.deps.now() - this.cached.at < STATUS_TTL_MS) return { ...this.cached.value, busy: this.applying };
+    if (!fresh && this.cached && this.deps.now() - this.cached.at < STATUS_TTL_MS) return { ...this.cached.value, busy: await this.busy() };
     if (this.deps.mode === 'homebrew' || this.deps.mode === 'docker') return null;
     try {
       const found = await latestRelease(this.deps.fetchFn, this.deps.version);
       if (!found) return null;
       const value = { image: '', latestDigest: `v${found.release.version}`, latestVersion: found.release.version, updateAvailable: found.newer, busy: false };
       this.cached = { at: this.deps.now(), value };
-      return { ...value, busy: this.applying };
+      return { ...value, busy: await this.busy() };
     } catch {
       return null;
     }
+  }
+
+  private async busy(): Promise<boolean> {
+    return this.applying || (await updateLockHeld(this.deps.layout.lockFile, this.deps.pidAlive ?? pidAlive));
   }
 
   invalidateStatusCache(): void {
@@ -78,14 +87,18 @@ export class NativeSelfUpdater implements HostUpdater {
   async apply(): Promise<void> {
     this.assertCanApply();
     if (this.applying) throw new CodedError('conflict', 'An update is already in progress.');
-    this.applying = true;
+    this.applying = true; // before any await, so two concurrent calls cannot both pass
     try {
+      if (await updateLockHeld(this.deps.layout.lockFile, this.deps.pidAlive ?? pidAlive)) throw new CodedError('conflict', 'An update is already in progress.');
       const found = await latestRelease(this.deps.fetchFn, this.deps.version);
       if (!found) throw new CodedError('failed', 'No installable Relay release was found.');
-      await stageRelease({ fetchFn: this.deps.fetchFn, run: this.deps.exec, layout: this.deps.layout }, found.release);
-      spawnApply(this.deps.nodePath, this.deps.cliPath, { from: this.deps.version, to: found.release.version, port: this.deps.port(), mode: this.deps.mode });
+      const { release } = found;
+      if (release.version === this.deps.version) throw new CodedError('conflict', `Relay v${release.version} is already running.`);
+      await stageRelease({ fetchFn: this.deps.fetchFn, run: this.deps.exec, layout: this.deps.layout }, release);
+      await spawnApply(this.deps.nodePath, this.deps.cliPath, { from: this.deps.version, to: release.version, port: this.deps.port(), mode: this.deps.mode }, () => {
+        this.applying = false;
+      });
     } catch (error) {
-      // only a failed apply clears the flag: a started one stays busy until it restarts this server
       this.applying = false;
       throw error;
     }

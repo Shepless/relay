@@ -4,8 +4,12 @@
 import { compareSemver, isNewerVersion, parseSemver } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
 import { mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { BackupResult } from '../updater/backup';
 import type { SoakConfig } from '../updater/config';
 import { soakHealthy, type Clock } from '../updater/health';
@@ -16,6 +20,8 @@ const RELEASES_REPO = 'Shepless/relay';
 const KEEP_VERSIONS = 3;
 const BACKUPS_KEPT = 10;
 const DOWNLOAD_TIMEOUT_MS = 300_000;
+const MAX_TARBALL_BYTES = 512 * 1024 * 1024;
+const MAX_SUMS_BYTES = 1024 * 1024;
 const STOP_WAIT_MS = 10_000;
 const SOAK: SoakConfig = { timeoutMs: 30_000, soakMs: 2_000, pollMs: 1_000, needed: 2 };
 
@@ -70,12 +76,29 @@ interface StageDeps {
   readonly fetchFn: typeof fetch;
   readonly run: RunCommand;
   readonly layout: Layout;
+  /** Cap on the tarball; an answer that outgrows it is cut off. Defaults to {@link MAX_TARBALL_BYTES}. */
+  readonly maxTarballBytes?: number;
 }
 
-async function download(fetchFn: typeof fetch, url: string): Promise<Buffer> {
+/** Streams `url` into `file`, hashing as it goes, and aborts the moment more than `maxBytes` arrive; returns the SHA-256 hex. */
+async function download(fetchFn: typeof fetch, url: string, file: string, maxBytes: number): Promise<string> {
   const answer = await fetchFn(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!answer.ok) throw new Error(`Downloading ${url} answered ${answer.status}`);
-  return Buffer.from(await answer.arrayBuffer());
+  if (!answer.body) throw new Error(`Downloading ${url} answered without a body`);
+  const tooBig = () => new Error(`Downloading ${url} exceeded the ${maxBytes}-byte limit`);
+  if (Number(answer.headers.get('content-length')) > maxBytes) throw tooBig();
+  const hash = createHash('sha256');
+  let received = 0;
+  const counted = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      received += chunk.length;
+      if (received > maxBytes) return done(tooBig());
+      hash.update(chunk);
+      done(null, chunk);
+    },
+  });
+  await pipeline(Readable.fromWeb(answer.body as WebReadableStream), counted, createWriteStream(file));
+  return hash.digest('hex');
 }
 
 const exists = (path: string): Promise<boolean> => readFile(path).then(() => true, () => false);
@@ -84,16 +107,20 @@ const exists = (path: string): Promise<boolean> => readFile(path).then(() => tru
 export async function stageRelease(deps: StageDeps, release: ReleaseInfo): Promise<string> {
   const { layout } = deps;
   const final = join(layout.versionsDir, release.version);
+  // replacing the version directory the server is executing from would pull its files out from under it
+  if (basename(await readlink(layout.currentLink).catch(() => '')) === release.version) throw new Error(`Relay v${release.version} is the running version and cannot be staged again`);
   const staging = join(layout.versionsDir, `.staging-${release.version}-${randomBytes(4).toString('hex')}`);
   await mkdir(staging, { recursive: true });
   try {
-    const [tarball, sums] = await Promise.all([download(deps.fetchFn, release.tarballUrl), download(deps.fetchFn, release.sumsUrl)]);
-    const expected = checksumFor(sums.toString('utf8'), `relay-v${release.version}.tar.gz`);
-    if (!expected) throw new Error(`SHA256SUMS.txt has no entry for relay-v${release.version}.tar.gz`);
-    const actual = createHash('sha256').update(tarball).digest('hex');
-    if (actual !== expected) throw new Error(`SHA-256 mismatch for relay-v${release.version}.tar.gz: expected ${expected}, got ${actual}`);
     const archive = join(staging, 'release.tar.gz');
-    await writeFile(archive, tarball);
+    const sumsFile = join(staging, 'SHA256SUMS.txt');
+    const [actual] = await Promise.all([
+      download(deps.fetchFn, release.tarballUrl, archive, deps.maxTarballBytes ?? MAX_TARBALL_BYTES),
+      download(deps.fetchFn, release.sumsUrl, sumsFile, MAX_SUMS_BYTES),
+    ]);
+    const expected = checksumFor(await readFile(sumsFile, 'utf8'), `relay-v${release.version}.tar.gz`);
+    if (!expected) throw new Error(`SHA256SUMS.txt has no entry for relay-v${release.version}.tar.gz`);
+    if (actual !== expected) throw new Error(`SHA-256 mismatch for relay-v${release.version}.tar.gz: expected ${expected}, got ${actual}`);
     const unpacked = join(staging, 'unpacked');
     await mkdir(unpacked);
     const tar = await deps.run('tar', ['-xzf', archive, '-C', unpacked]);
@@ -126,9 +153,19 @@ export function parseApplyArgs(args: readonly string[]): ApplyPlan {
   return { from, to, port, mode };
 }
 
-/** Starts `_apply-update` from the running (old) CLI, detached so restarting the server cannot take it down. */
-export function spawnApply(nodePath: string, cli: string, plan: ApplyPlan, launch: typeof spawn = spawn): void {
-  launch(nodePath, [cli, ...applyArgs(plan)], { detached: true, stdio: 'ignore' }).unref();
+/**
+ * Starts `_apply-update` from the running (old) CLI, detached so restarting the server cannot take it down. Resolves once
+ * it has started and rejects when it cannot start; `onExit` runs if it later exits, so a caller never waits on a helper
+ * that is gone.
+ */
+export function spawnApply(nodePath: string, cli: string, plan: ApplyPlan, onExit?: () => void, launch: typeof spawn = spawn): Promise<void> {
+  return new Promise((started, failed) => {
+    const child = launch(nodePath, [cli, ...applyArgs(plan)], { detached: true, stdio: 'ignore' });
+    child.once('error', failed);
+    child.once('spawn', () => started());
+    child.once('exit', () => onExit?.());
+    child.unref();
+  });
 }
 
 type UpdateStatus = 'succeeded' | 'rolled_back' | 'failed';
@@ -149,6 +186,12 @@ export interface ApplyDeps {
   readonly pidAlive: (pid: number) => boolean;
 }
 
+/** Whether a live process holds the update lock `file`; a lock left by a dead one does not count. */
+export async function updateLockHeld(file: string, pidAlive: (pid: number) => boolean): Promise<boolean> {
+  const holder = Number(await readFile(file, 'utf8').catch(() => '0'));
+  return holder > 0 && pidAlive(holder);
+}
+
 async function acquireLock(file: string, deps: ApplyDeps): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -156,8 +199,7 @@ async function acquireLock(file: string, deps: ApplyDeps): Promise<void> {
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const holder = Number(await readFile(file, 'utf8').catch(() => '0'));
-      if (attempt > 0 || (holder > 0 && deps.pidAlive(holder))) throw new Error('Another Relay update is already running');
+      if (attempt > 0 || (await updateLockHeld(file, deps.pidAlive))) throw new Error('Another Relay update is already running');
       await rm(file, { force: true }); // its owner is gone: a stale lock
     }
   }
@@ -187,8 +229,10 @@ async function rollback(deps: ApplyDeps, plan: ApplyPlan, prevTarget: string, ba
   await swapCurrent(deps.layout, prevTarget);
   await deps.restore(backup, deps.layout.dataHome);
   await deps.server.start();
-  // the previous version answering is what shows the rollback to the UI
-  await soakHealthy(async () => (await deps.health(plan.port))?.ok === true, SOAK, deps.clock);
+  // the previous version answering is what shows the rollback to the UI; one that never does is a failed update, not a rolled-back one
+  if (!(await soakHealthy(async () => (await deps.health(plan.port))?.ok === true, SOAK, deps.clock))) {
+    throw new Error(`Relay v${plan.from} did not pass the health soak after the rollback`);
+  }
 }
 
 /**
@@ -243,23 +287,33 @@ export interface DirectOps {
   readonly alive: (pid: number) => boolean;
   readonly spawnServer: () => number | null;
   readonly writePid: (pid: number) => Promise<void>;
+  /** Clears the pid file when it still records `pid`; the server's own `serve` wrapper may already have. */
+  readonly releasePid: (pid: number) => Promise<void>;
 }
 
-/** Controls Relay for `mode`: the user service when there is one, else SIGTERM the recorded pid and start `relay-server.mjs` detached. */
+/**
+ * Controls Relay for `mode`: the user service when there is one, else SIGTERM the recorded pid and start `relay-server.mjs`
+ * detached. Either way `stop` returns only once the recorded server process is gone and its pid file released, because the
+ * databases are restored next and overwriting a WAL database a live process holds open would corrupt it.
+ */
 export function serverControlFor(mode: InstallMode, service: ServiceContext, direct: DirectOps, clock: Clock): ServerControl {
-  if (mode === 'native-systemd' || mode === 'native-launchd') return { stop: () => stopService(service), start: () => startService(service) };
+  const supervised = mode === 'native-systemd' || mode === 'native-launchd';
   return {
     stop: async () => {
       const pid = await direct.readPid();
-      if (pid === null || !direct.alive(pid)) return;
-      direct.kill(pid);
+      if (supervised) await stopService(service);
+      else if (pid !== null && direct.alive(pid)) direct.kill(pid);
+      if (pid === null) return;
       const deadline = clock.now() + STOP_WAIT_MS;
       while (direct.alive(pid) && clock.now() < deadline) await clock.sleep(200);
       if (direct.alive(pid)) throw new Error(`Relay (pid ${pid}) did not stop within ${STOP_WAIT_MS / 1000}s`);
+      await direct.releasePid(pid);
     },
-    start: async () => {
-      const started = direct.spawnServer();
-      if (started !== null) await direct.writePid(started);
-    },
+    start: supervised
+      ? () => startService(service)
+      : async () => {
+          const started = direct.spawnServer();
+          if (started !== null) await direct.writePid(started);
+        },
   };
 }
