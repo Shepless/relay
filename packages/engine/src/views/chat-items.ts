@@ -330,13 +330,18 @@ const RECENT_MESSAGES = `SELECT i.ordinal AS ordinal, i.turn_id AS turnId, t.sta
  * HANDOFF_BYTES. Empty when the chat has none.
  */
 export function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null): string {
-  return handoffSummaryWithMeta(conn, readBlob, sessionId, exceptTurn).text;
+  return summarise(conn, readBlob, sessionId, exceptTurn, false).text;
 }
 
 /** `handoffSummary`, and how many distinct finished turns of the current session its messages came from (what a handoff records as carried of the turns it could drop). */
 export function handoffSummaryWithMeta(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null): { text: string; carriedTurns: number } {
+  return summarise(conn, readBlob, sessionId, exceptTurn, true);
+}
+
+/** `countTurns` false skips finding where the session began, for a caller that only reads the text (`carriedTurns` is then 0). */
+function summarise(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null, countTurns: boolean): { text: string; carriedTurns: number } {
   const rows = conn.prepare(RECENT_MESSAGES).all(sessionId, exceptTurn) as unknown as { ordinal: number; turnId: number | null; turnState: string | null; kind: string; payload: string | null; hash: string | null }[];
-  const since = epochStart(conn, sessionId);
+  const since = countTurns ? epochStart(conn, sessionId) : 0;
   const lines: string[] = [];
   const turns = new Set<number>();
   let budget = HANDOFF_BYTES - Buffer.byteLength(HANDOFF_HEADER, 'utf8');
@@ -348,7 +353,7 @@ export function handoffSummaryWithMeta(conn: Pick<SqlConnection, 'prepare'>, rea
     const line = clip(`${who}: ${said}`, budget);
     lines.unshift(line);
     // A failed or stopped turn, or one an earlier session already left, is not one the dropped count was taken from.
-    if (row.turnId !== null && row.turnState === 'done' && row.ordinal > since) turns.add(row.turnId);
+    if (countTurns && row.turnId !== null && row.turnState === 'done' && row.ordinal > since) turns.add(row.turnId);
     budget -= Buffer.byteLength(line, 'utf8') + 2;
     if (budget < 4) break; // room for no more than the mark of a cut
   }
@@ -361,9 +366,10 @@ const PRIOR_CONTEXT = `SELECT coalesce(context_used, input_tokens + cache_read_t
   WHERE session_id = ?1 AND state = 'done' AND ordinal < (SELECT ordinal FROM turns WHERE id = ?2) ORDER BY ordinal DESC LIMIT 1`;
 /**
  * Where chat `?1`'s current session began: the ordinal of its latest move that started one afresh (a summary told to a fresh
- * session, or a `/compact`), 0 when none has. One reverse seek of the chat's items, as long as the session it bounds.
+ * session, or a `/compact`), 0 when none has. Reads only the chat's `model_switch:` keys: the range `['model_switch:', 'model_switch;')`
+ * (';' follows ':') is a prefix seek of `UNIQUE (session_id, item_key)`, so the cost grows with the moves made, never with the chat's length.
  */
-const EPOCH_START = `SELECT ordinal FROM items WHERE session_id = ?1 AND kind = 'model_switch'
+const EPOCH_START = `SELECT ordinal FROM items WHERE session_id = ?1 AND item_key >= 'model_switch:' AND item_key < 'model_switch;' AND kind = 'model_switch'
   AND json_extract(payload_json, '$.handoff.strategy') IN ('fresh_handoff', 'native_compact') ORDER BY ordinal DESC LIMIT 1`;
 /** The finished turns before turn `?2` of the current session (`?3`, from EPOCH_START): those with an item past its start, through `items_turn`. */
 const PRIOR_TURNS = `SELECT count(*) AS n FROM turns AS t WHERE t.session_id = ?1 AND t.state = 'done' AND t.id < ?2

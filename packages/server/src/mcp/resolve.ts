@@ -5,15 +5,16 @@ import type { GlobalStore } from '@relay-v3/storage';
 import type { SecretBox } from '../control/secret-box';
 import { UNREADABLE } from '../control/mcp-servers';
 
-const MIN_HEADROOM_MS = 5 * 60_000;
+/** Headroom asked for a token whose lifetime is unknown. */
+const DEFAULT_HEADROOM_MS = 5 * 60_000;
 const MAX_HEADROOM_MS = 30 * 60_000;
 
 type Resolvable = ReturnType<GlobalStore['mcpServers']['resolvable']>[number];
 
-/** A session lasts long, so it asks for half the token's lifetime as headroom: at least 5 minutes, at most 30. */
+/** A session lasts long, so it asks for half the token's lifetime as headroom, at most 30 minutes: more than half would make a short-lived token look stale the moment it is issued. */
 export function sessionMinTtlMs(meta: { obtainedAt: number | null; expiresAt: number | null }): number {
-  if (meta.expiresAt === null || meta.obtainedAt === null) return MIN_HEADROOM_MS;
-  return Math.max(MIN_HEADROOM_MS, Math.min(MAX_HEADROOM_MS, (meta.expiresAt - meta.obtainedAt) / 2));
+  if (meta.expiresAt === null || meta.obtainedAt === null) return DEFAULT_HEADROOM_MS;
+  return Math.max(0, Math.min(MAX_HEADROOM_MS, (meta.expiresAt - meta.obtainedAt) / 2));
 }
 
 export type EnsureFresh = (serverId: string, minTtlMs: number) => Promise<string | null>;

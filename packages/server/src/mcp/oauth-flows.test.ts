@@ -230,6 +230,20 @@ describe('ensureFresh', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('a sign-in with no refresh token keeps serving its unexpired token and only needs a new sign-in once it expires', async () => {
+    const { oauth, addServer, signIn, clock, calls, state, store } = setup();
+    state.token = () => json({ access_token: 'at-solo', token_type: 'Bearer', expires_in: 3600 });
+    addServer('s1');
+    await signIn('s1');
+    clock.now += 3_500_000;
+    expect(await oauth.ensureFresh('s1', MIN)).toBe('at-solo');
+    expect(store.mcpServers.get('s1')!.oauth!.status).toBe('connected');
+    clock.now += 200_000;
+    expect(await oauth.ensureFresh('s1', MIN)).toBeNull();
+    expect(store.mcpServers.get('s1')!.oauth!.status).toBe('auth_required');
+    expect(calls).toHaveLength(0);
+  });
+
   it('a 503 keeps a still-valid token untouched, but marks an expired one as error and recovers on success', async () => {
     const { oauth, addServer, signIn, clock, state, store } = setup();
     addServer('s1');

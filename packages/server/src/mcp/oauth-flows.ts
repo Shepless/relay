@@ -153,7 +153,11 @@ export class McpOAuth {
 
   private async refreshToken(serverId: string, meta: Meta, current: string | null, isActive: () => boolean): Promise<string | null> {
     const input = this.refreshInput(serverId, meta);
-    if (input === null) return this.reject(serverId, meta, 'Sign in again: the stored sign-in cannot be refreshed');
+    if (input === null) {
+      // A sign-in with no refresh token (or none this host can open) is still good until it expires.
+      if (current !== null && (meta.expiresAt === null || meta.expiresAt > this.deps.now())) return current;
+      return this.reject(serverId, meta, 'Sign in again: the stored sign-in cannot be refreshed');
+    }
     const outcome = await refresh(this.fetchDeps(input.serverUrl), input.endpoints, input.client, input.refreshToken);
     if (!this.stillCurrent(serverId, meta, input.serverUrl, isActive)) return null;
     const now = this.deps.now();

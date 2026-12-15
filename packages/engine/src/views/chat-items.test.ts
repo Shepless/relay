@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type EngineToServer, type SessionId } from '@relay-v3/contract';
 import { afterEach, expect, test, vi } from 'vitest';
-import { addModelSwitch, handoffBlob, handoffSummaryWithMeta, prepareHandoff, type HandoffSource } from './chat-items';
+import { addModelSwitch, handoffBlob, handoffSummary, handoffSummaryWithMeta, prepareHandoff, type HandoffSource } from './chat-items';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
@@ -214,7 +214,7 @@ test('a second compaction or switch counts only what its own session dropped, ne
       (10, '${sessionId}', 1, 'owner', 'done', 1, 500), (11, '${sessionId}', 2, 'owner', 'done', 1, 100), (12, '${sessionId}', 3, 'owner', 'done', 1, 300), (13, '${sessionId}', 4, 'owner', 'running', 1, 150);
     INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES
       ('${sessionId}', 10, 'a', 1, 'user_message', '{"text":"first"}', 1, 1), ('${sessionId}', 10, 'b', 2, 'tool_call', '{}', 1, 1),
-      ('${sessionId}', 11, 'c', 3, 'user_message', '{"text":"/compact"}', 1, 1), ('${sessionId}', 11, 'd', 4, 'model_switch', '${JSON.stringify(compacted)}', 1, 1),
+      ('${sessionId}', 11, 'c', 3, 'user_message', '{"text":"/compact"}', 1, 1), ('${sessionId}', 11, 'model_switch:d', 4, 'model_switch', '${JSON.stringify(compacted)}', 1, 1),
       ('${sessionId}', 12, 'e', 5, 'user_message', '{"text":"second"}', 1, 1), ('${sessionId}', 12, 'f', 6, 'tool_call', '{}', 1, 1)`);
 
   expect(prepareHandoff(engine.conn, sessionId, { strategy: 'native_compact', turnId: 13 }).handoff)
@@ -223,6 +223,25 @@ test('a second compaction or switch counts only what its own session dropped, ne
   expect(summary.carriedTurns).toBe(1); // turn 12's message; turn 10's, though still told, was dropped by the earlier compaction
   expect(prepareHandoff(engine.conn, sessionId, { strategy: 'fresh_handoff', turnId: 13, ...summary, attachedDocs: [] }).handoff)
     .toMatchObject({ droppedTurns: 0, droppedToolCalls: 1 });
+});
+
+test('a plain summary never looks for where the session began, and the lookup seeks only the chat\'s model_switch keys', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Researcher' });
+  engine.conn.db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (10, '${sessionId}', 1, 'owner', 'done', 1);
+    INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('${sessionId}', 10, 'a', 1, 'user_message', '{"text":"hello"}', 1, 1)`);
+  const prepared: string[] = [];
+  const spy = { prepare: (sql: string) => { prepared.push(sql); return engine.conn.prepare(sql); } };
+  const read = (hash: string) => engine.blobs.read(hash);
+  expect(handoffSummary(spy, read, sessionId, null)).toContain('Owner: hello');
+  expect(prepared.some((sql) => sql.includes("kind = 'model_switch'"))).toBe(false);
+  expect(handoffSummaryWithMeta(spy, read, sessionId, null).carriedTurns).toBe(1);
+  const lookup = prepared.find((sql) => sql.includes("kind = 'model_switch'"))!;
+  const plan = (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${lookup}`).all(sessionId) as { detail: string }[]).map((row) => row.detail).join('\n');
+  expect(plan).toContain('sqlite_autoindex_items_2');
+  expect(plan).toMatch(/item_key>\?/);
+  expect(plan).not.toMatch(/SCAN items/);
 });
 
 test('chat.item totals what each runner and model used over ended turns (failed, stopped and v2 ones too), a turn with no runner as the chat\'s, noting turns that reported none', async () => {

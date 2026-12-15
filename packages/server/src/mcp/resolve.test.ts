@@ -78,7 +78,8 @@ describe('resolveForProject', () => {
 describe('sessionMinTtlMs', () => {
   it.each([
     [{ obtainedAt: 0, expiresAt: 60 * MIN }, 30 * MIN],
-    [{ obtainedAt: 0, expiresAt: 8 * MIN }, 5 * MIN],
+    [{ obtainedAt: 0, expiresAt: 8 * MIN }, 4 * MIN],
+    [{ obtainedAt: 0, expiresAt: 2 * MIN }, 1 * MIN],
     [{ obtainedAt: 0, expiresAt: 20 * MIN }, 10 * MIN],
     [{ obtainedAt: 0, expiresAt: null }, 5 * MIN],
   ])('%j → %d', (meta, expected) => {
