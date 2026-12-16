@@ -68,7 +68,7 @@ function renderLeadChat(inShell = false) {
           <TooltipProvider>
             <SlideOverProvider>
               {inShell ? (
-                <AppShell location={parseHash('#/p/p-a/lead')} sidebarHeader={<div>Context switcher</div>} version={null} updateTo={null} settingsCloseHref="#/home">
+                <AppShell location={parseHash('#/p/p-a/lead')} sidebarHeader={<div>Context switcher</div>} version={null} updateTo={null}>
                   <LeadChat projectId="p-a" />
                 </AppShell>
               ) : (

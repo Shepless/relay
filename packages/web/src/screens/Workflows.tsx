@@ -3,10 +3,9 @@ import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Di
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { EmptyState } from '../components/relay/Panel';
-import { PageHeader } from '../components/relay/Shell';
-import { withHostScope } from '../components/SettingsPanel';
 import { StatusDot } from '../components/relay/Status';
 import { CanvasPage } from '../components/relay/Templates';
+import { SettingsModalChrome } from '../layouts/SettingsModal';
 import { WorkflowCanvas } from '../components/workflow-canvas/WorkflowCanvas';
 import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from '../components/workflow-canvas/WorkflowDialogs';
 import { WorkflowDrawer } from '../components/workflow-canvas/WorkflowDrawer';
@@ -23,7 +22,7 @@ import { UndoToast } from '../ui/undo-toast';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 /**
- * Workflows (`#/workflows`): the host's workflows, edited one at a time on a canvas. Every edit is a draft kept per
+ * Workflows (`?settings=workflows`): the host's workflows, edited one at a time on a canvas. Every edit is a draft kept per
  * workflow until Save; a removal can be undone once. Global scope edits the host's workflows; This Project scope edits the
  * overrides the chosen project runs (`projectWorkflows`), and every call then names that project.
  */
@@ -184,7 +183,7 @@ function ScopedWorkflows({ scope, projectId, onScope, draftState, providers }: S
     if (slug !== null && rows !== null && chosen === undefined) setSlug(null);
   }, [slug, rows, chosen]);
   const current = chosen ?? drafts.entries[0];
-  if (rows === null) return <><PageHeader title="Workflows" /><EmptyState icon="workflow" title="Loading workflows…" description="The workflows show here once they have been read." /></>;
+  if (rows === null) return <EmptyState icon="workflow" title="Loading workflows…" description="The workflows show here once they have been read." />;
   if (current === undefined) return <NoWorkflows onCreate={(created) => (drafts.put(created), setSlug(created.slug))} />;
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
@@ -201,7 +200,7 @@ function NoWorkflows({ onCreate }: { readonly onCreate: (workflow: WorkflowDefin
   const [creating, setCreating] = useState(false);
   return (
     <>
-      <PageHeader title="Workflows" actions={<NewButton phone={phone} onNew={() => setCreating(true)} />} />
+      <SettingsModalChrome header={<NewButton phone={phone} onNew={() => setCreating(true)} />} />
       <EmptyState icon="workflow" title="No workflows yet" description="Create one with New, or ask Lead to." />
       <NewWorkflowDialog open={creating} onOpenChange={setCreating} workflows={[]} onCreate={onCreate} />
     </>
@@ -285,7 +284,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
   return (
     <>
       <EditorHeader
-        phone={phone} unsaved={current.unsaved} hostScope={scope === 'global'} canSave={!busy && current.unsaved && problems.length === 0}
+        phone={phone} unsaved={current.unsaved} canSave={!busy && current.unsaved && problems.length === 0}
         onSave={() => change({ op: 'save', ...target, workflow: definitionOf(workflow) })} onNew={() => setDialog('new')}
       />
       <CanvasPage
@@ -340,28 +339,27 @@ function WorkflowEditor(props: WorkflowEditorProps) {
 interface EditorHeaderProps {
   readonly phone: boolean;
   readonly unsaved: boolean;
-  /** Editing the host's own workflows, which every project shares. */
-  readonly hostScope: boolean;
   readonly canSave: boolean;
   readonly onSave: () => void;
   readonly onNew: () => void;
 }
 
-/** New, in the top bar: an icon on a phone. */
+/** New, in the modal's header: an icon on a phone. */
 const NewButton = ({ phone, onNew }: { readonly phone: boolean; readonly onNew: () => void }) =>
-  (phone ? <IconButton icon="plus" label="New workflow" size="touch" onClick={onNew} /> : <Button icon="plus" onClick={onNew}>New</Button>);
+  (phone ? <IconButton icon="plus" label="New workflow" size="touch" onClick={onNew} /> : <Button icon="plus" size="sm" onClick={onNew}>New</Button>);
 
-/** The top bar's part: the title, the Unsaved meta, and Save and New (New is an icon on a phone). */
-function EditorHeader({ phone, unsaved, hostScope, canSave, onSave, onNew }: EditorHeaderProps) {
+/** The modal header's part: the Unsaved status, and Save and New (New is an icon on a phone). */
+function EditorHeader({ phone, unsaved, canSave, onSave, onNew }: EditorHeaderProps) {
   return (
-    <PageHeader
-      title="Workflows"
-      meta={unsaved ? <><StatusDot tone="needs_user" /><span className="max-md:sr-only">Unsaved</span></> : hostScope && !phone && withHostScope()}
-      actions={
-        <ButtonGroup className="gap-1 md:gap-2">
-          <Button variant="primary" size={phone ? 'touch' : 'md'} disabled={!canSave} onClick={onSave}>Save</Button>
-          <NewButton phone={phone} onNew={onNew} />
-        </ButtonGroup>
+    <SettingsModalChrome
+      header={
+        <>
+          {unsaved && <span className="small flex items-center gap-1.5 whitespace-nowrap text-muted-foreground"><StatusDot tone="needs_user" /><span className="max-md:sr-only">Unsaved</span></span>}
+          <ButtonGroup className="gap-1 md:gap-2">
+            <Button variant="primary" size={phone ? 'md' : 'sm'} disabled={!canSave} onClick={onSave}>Save</Button>
+            <NewButton phone={phone} onNew={onNew} />
+          </ButtonGroup>
+        </>
       }
     />
   );

@@ -5,8 +5,8 @@ import { ContextSwitcher, ProjectSwitcherSheet } from './components/ContextSwitc
 import { QuickSwitcher } from './components/QuickSwitcher';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
-import { homeHref, navigate, projectHref, settingsHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
-import { SettingsShell } from './layouts/SettingsShell';
+import { homeHref, navigate, projectHref, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
+import { SettingsModal } from './layouts/SettingsModal';
 import { SlideOverProvider } from './layouts/slide-over';
 // Not lazy: it shows while the server is going away, when no chunk can be fetched.
 import { UpdateSplash } from './components/UpdateSplash';
@@ -62,7 +62,7 @@ export function App({ socket, themePreference, reload = reloadPage }: AppProps) 
     <TransportProvider socket={socket}>
       <TooltipProvider>
         <SlideOverProvider>
-          <Workspace themePreference={themePreference} />
+          <Workspace themePreference={themePreference} offline={connection !== 'open'} />
         </SlideOverProvider>
       </TooltipProvider>
     </TransportProvider>
@@ -74,20 +74,22 @@ const HOST_VIEW = { name: 'host' } as const;
 const NONE_UNREAD: ReadonlySet<ProjectScreen> = new Set();
 const whole = <T,>(state: T): T => state;
 
+/** Home with `location`'s settings still open over it: where a page that is gone leaves the owner. */
+const homeKeeping = (location: AppLocation): string =>
+  location.settings === null ? homeHref() : settingsOverlayHref({ kind: 'home', params: new URLSearchParams(), settings: null }, location.settings.section, location.settings.tab);
+
 /**
  * Where the location must be replaced to, if anywhere: an alias by its canonical hash; once the projects are known,
- * an old project-less link by the same page of the only project (else Home), a project that is gone by Home, and on a desktop the Settings root by General.
+ * an old project-less link by the same page of the only project (else Home) and a project that is gone by Home (its open settings kept).
  */
-function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | null, phone: boolean): string | null {
+function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | null): string | null {
   if (location.kind !== 'legacyProject' && location.canonical !== undefined) return location.canonical;
-  // The bare Settings root is a phone's section list; a desktop has the rail, so it opens General.
-  if (location.kind === 'settings' && location.section === null && !phone) return settingsHref('general', location.fromProjectId);
   if (projectIds === null) return null;
   if (location.kind === 'legacyProject') {
     const [only, ...others] = projectIds;
-    return only !== undefined && others.length === 0 ? projectHref(only, location.screen, Object.fromEntries(location.params)) : homeHref();
+    return only !== undefined && others.length === 0 ? projectHref(only, location.screen, Object.fromEntries(location.params)) : homeKeeping(location);
   }
-  return location.kind === 'project' && !projectIds.has(location.projectId) ? homeHref() : null;
+  return location.kind === 'project' && !projectIds.has(location.projectId) ? homeKeeping(location) : null;
 }
 
 /** The title of the project `projectId` in the host's list (its id while it has none), or null while either is unknown. */
@@ -107,24 +109,20 @@ function usePhoneSwitcher(): readonly [(selected: string | null) => ReactNode, (
 }
 
 /** The shell and its page, both read from the location hash alone. */
-function Workspace({ themePreference }: { readonly themePreference: ThemePreference }) {
+function Workspace({ themePreference, offline }: { readonly themePreference: ThemePreference; readonly offline: boolean }) {
   const location = useLocation();
   const projects = useLastReady(useView(PROJECTS_VIEW));
   const host = useLastReady(useView(HOST_VIEW));
   const projectIds = projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
-  const phone = useMediaQuery(BELOW_MD);
-  const target = redirectOf(location, projectIds, phone);
+  const target = redirectOf(location, projectIds);
   useEffect(() => {
     if (target !== null) navigate(target, { replace: true });
   }, [target]);
   // Only a project the host knows is opened: an unknown one is never subscribed to, so no engine wakes for it.
   const known = (projectId: string | null) => (projectId !== null && projectIds?.has(projectId) === true ? projectId : null);
   const projectId = known(location.kind === 'project' ? location.projectId : null);
-  const fromProjectId = known(location.kind === 'settings' ? location.fromProjectId : null);
   const [unreadScreens, markUnread] = useUnreadScreens();
-  const settingsCloseHref = useSettingsCloseHref(location, projectId, fromProjectId);
   const [switcher, openSwitcher] = usePhoneSwitcher();
-  const contextId = projectId ?? fromProjectId;
   // Nothing of the app paints before the host answers: on a fresh install the first thing seen is the wizard, never Home.
   if (host === null) return <div className="min-h-dvh bg-background" />;
   const updateTo = host.updateAvailable;
@@ -134,18 +132,22 @@ function Workspace({ themePreference }: { readonly themePreference: ThemePrefere
       {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} onChange={markUnread} />}
       <AppShell
         location={location}
-        sidebarHeader={<ContextSwitcher selected={contextId} />}
-        projectTitle={projectTitleOf(projects, contextId)}
+        sidebarHeader={<ContextSwitcher selected={projectId} />}
+        projectTitle={projectTitleOf(projects, projectId)}
         onOpenProjectSwitcher={openSwitcher}
         unreadScreens={unreadScreens}
         version={version}
         updateTo={updateTo}
-        settingsCloseHref={settingsCloseHref}
+        offline={offline}
       >
-        <Page location={location} projectId={projectId} fromProjectId={fromProjectId} version={version} updateTo={updateTo} themePreference={themePreference} />
+        <Page location={location} projectId={projectId} themePreference={themePreference} />
       </AppShell>
-      {switcher(contextId)}
-      <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} settingsFromId={contextId} updateTo={updateTo} />
+      {/* Beside the shell, not in it: the page beneath stays mounted whatever settings do, and no screen's header can portal into its bar. */}
+      <SettingsModal location={location} updateTo={updateTo}>
+        {location.settings !== null && SETTINGS_PAGES[location.settings.section]({ projectId, themePreference })}
+      </SettingsModal>
+      {switcher(projectId)}
+      <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} settingsFromId={projectId} updateTo={updateTo} />
     </FirstRunGate>
   );
 }
@@ -170,28 +172,6 @@ function FirstRunGate({ host, children }: FirstRunGateProps) {
     setDismissed(true);
   };
   return <FirstRunWizard initialPath={host.onboarding?.initialPath ?? null} projectsDir={host.projectsDir} dockerInstalled={host.capabilities?.docker.installed ?? false} onClose={close} />;
-}
-
-interface OpenedFrom {
-  readonly hash: string;
-  readonly projectId: string | null;
-}
-
-/**
- * Where the Settings gear closes Settings to: the exact page (and tab) it was opened from, remembered while the owner is
- * on a settled non-settings page. After a reload, or when that page belongs to another project, it is the project's Lead
- * chat, else Home.
- */
-function useSettingsCloseHref(location: AppLocation, projectId: string | null, fromProjectId: string | null): string {
-  const [openedFrom, setOpenedFrom] = useState<OpenedFrom | null>(null);
-  const hash = window.location.hash;
-  // A page still waiting on its redirect (an alias, an unknown project) is not somewhere the owner can return to.
-  const settled = location.kind === 'home' ? location.canonical === undefined : location.kind === 'project' && projectId !== null && location.canonical === undefined;
-  useEffect(() => {
-    if (settled) setOpenedFrom({ hash, projectId });
-  }, [settled, hash, projectId]);
-  if (openedFrom !== null && openedFrom.projectId === fromProjectId) return openedFrom.hash;
-  return fromProjectId === null ? homeHref() : projectHref(fromProjectId, 'lead');
 }
 
 type MarkUnread = (screen: ProjectScreen, unread: boolean) => void;
@@ -255,23 +235,14 @@ interface PageProps {
   readonly location: AppLocation;
   /** The project the location names, once the host is known to have it. */
   readonly projectId: string | null;
-  readonly fromProjectId: string | null;
-  readonly version: string | null;
-  readonly updateTo: string | null;
   readonly themePreference: ThemePreference;
 }
 
 /** The page the location names; nothing while an old link or an unknown project waits on its redirect. */
-function Page({ location, projectId, fromProjectId, version, updateTo, themePreference }: PageProps) {
+function Page({ location, projectId, themePreference }: PageProps) {
   if (location.kind === 'home') return <Suspense fallback={null}><Home /></Suspense>;
   if (location.kind === 'project') return projectId === null ? null : <Suspense fallback={null}>{PROJECT_PAGES[location.screen]({ projectId, themePreference })}</Suspense>;
-  if (location.kind === 'legacyProject') return null;
-  // Not under a Suspense of its own here: the shell holds its rail on screen while only the chosen section's chunk loads.
-  return (
-    <SettingsShell section={location.section} fromProjectId={fromProjectId} version={version} updateTo={updateTo}>
-      {location.section !== null && SETTINGS_PAGES[location.section]({ fromProjectId, themePreference })}
-    </SettingsShell>
-  );
+  return null;
 }
 
 interface ProjectPageProps {
@@ -292,15 +263,16 @@ const PROJECT_PAGES: Record<ProjectScreen, (props: ProjectPageProps) => ReactNod
 };
 
 interface SettingsPageProps {
-  readonly fromProjectId: string | null;
+  /** The project the page under the overlay is in, if the host knows it. */
+  readonly projectId: string | null;
   readonly themePreference: ThemePreference;
 }
 
-/** Each Settings section; Workflows offers the project Settings was opened from its overrides. */
+/** Each Settings section; Workflows offers the project the owner is in its overrides. */
 const SETTINGS_PAGES: Record<SettingsSection, (props: SettingsPageProps) => ReactNode> = {
   general: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
   subscriptions: () => <Subscriptions />,
   connections: () => <Integrations />,
-  workflows: ({ fromProjectId }) => <Workflows key={fromProjectId ?? 'none'} projectId={fromProjectId} />,
+  workflows: ({ projectId }) => <Workflows key={projectId ?? 'none'} projectId={projectId} />,
   server: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
 };

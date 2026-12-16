@@ -95,7 +95,6 @@ test('metered windows read as counters: a capped one keeps its bar, an uncapped 
 
 test('each subscription is a card with its usage, state, sign-in, capabilities, models and connector, and its actions call the server', async () => {
   const screen = renderSubscriptions();
-  expect(document.body.textContent).toContain('Applies to all projects on this host');
   screen.show([
     subscription('work', 'OpenCode Work', {
       quotaWindows: [window5h],
@@ -324,8 +323,8 @@ test('a custom own binary offers no Update action even when a newer version is k
   act(() => screen.root.unmount());
 });
 
-test('?tab=usage opens Usage & Burn and the tabs switch between it and the cards, keeping the Add action to the cards', () => {
-  window.location.hash = '#/settings/subscriptions?tab=usage';
+test('?settings=subscriptions.usage opens Usage & Burn and the tabs switch between it and the cards, keeping the Add action to the cards', () => {
+  window.location.hash = '#/p/p1/work?tab=board&settings=subscriptions.usage';
   const screen = renderSubscriptions();
   const tabs = () => Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'));
   expect(tabs().map((tab) => tab.textContent)).toEqual(['Subscriptions', 'Usage & Burn']);
@@ -333,7 +332,7 @@ test('?tab=usage opens Usage & Burn and the tabs switch between it and the cards
   expect(screen.calls('global.usage.summary')).toEqual([{ days: 30 }]);
   expect(document.body.textContent).not.toContain('Add subscription');
   act(() => void tabs()[0]?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
-  expect(window.location.hash).toBe('#/settings/subscriptions');
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=subscriptions');
   act(() => screen.root.unmount());
   window.location.hash = '';
 });

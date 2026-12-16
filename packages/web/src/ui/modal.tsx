@@ -1,62 +1,91 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { XIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { Button } from './button';
 import { cn } from './cn';
 
-/** `full` fills the viewport (file, HTML and image previews); `dialog` is a centred card for forms and confirmations. */
-type ModalSize = 'full' | 'dialog';
+/**
+ * `full` fills the viewport (file, HTML and image previews); `dialog` is a centred card for forms and confirmations;
+ * `settings` and `settings-wide` are System settings' card, centred on the page column beside the sidebar from `md` up
+ * (and full-viewport below it).
+ */
+type ModalSize = 'full' | 'dialog' | 'settings' | 'settings-wide';
+
+const SETTINGS_CARD =
+  'inset-0 overflow-hidden bg-popover text-popover-foreground md:inset-auto md:top-1/2 md:left-[calc(var(--container-rail-nav)+(100%-var(--container-rail-nav))/2)] md:h-[calc(100%-3rem)] md:w-[calc(100%-var(--container-rail-nav)-3rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-xl md:border md:shadow-2xl';
 
 const CONTENT: Readonly<Record<ModalSize, string>> = {
   full: 'inset-0 bg-background',
   dialog: 'top-1/2 left-1/2 max-h-[85vh] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-2xl',
+  settings: `${SETTINGS_CARD} md:max-w-[55rem]`,
+  'settings-wide': `${SETTINGS_CARD} md:max-w-[75rem]`,
 };
+
+export function ModalTitle(props: ComponentProps<typeof DialogPrimitive.Title>) {
+  return <DialogPrimitive.Title {...props} />;
+}
+
+export function ModalDescription(props: ComponentProps<typeof DialogPrimitive.Description>) {
+  return <DialogPrimitive.Description {...props} />;
+}
+
+export function ModalClose(props: ComponentProps<typeof DialogPrimitive.Close>) {
+  return <DialogPrimitive.Close {...props} />;
+}
+
+/** The standard header (a title, a screen-reader description, the caller's controls and Close), or the caller's own, which then renders the title, description and Close itself. */
+type ModalHeading =
+  | { readonly title: string; readonly description: string; readonly actions?: ReactNode; readonly header?: undefined }
+  | { readonly header: Exclude<ReactNode, undefined>; readonly title?: undefined; readonly description?: undefined; readonly actions?: undefined };
+
+type ModalProps = ModalHeading & {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly children: ReactNode;
+  readonly size?: ModalSize;
+  /** Merged onto the scrim: System settings narrows it to the page column so the sidebar's dock stays in reach. */
+  readonly overlayClassName?: string;
+  readonly onPointerDownOutside?: ComponentProps<typeof DialogPrimitive.Content>['onPointerDownOutside'];
+  readonly onCloseAutoFocus?: ComponentProps<typeof DialogPrimitive.Content>['onCloseAutoFocus'];
+};
+
+function StandardHeader({ title, description, actions }: { readonly title: string; readonly description: string; readonly actions: ReactNode }) {
+  return (
+    <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5">
+      <ModalTitle className="text-sm font-semibold text-foreground">{title}</ModalTitle>
+      <ModalDescription className="sr-only">{description}</ModalDescription>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{actions}</div>
+      <ModalClose className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+        <XIcon className="size-4" />
+        <span className="sr-only">Close</span>
+      </ModalClose>
+    </header>
+  );
+}
 
 /**
  * A modal: a compact header (title, a screen-reader description, the caller's controls and Close) over a body that
  * fills the rest. Esc or Close dismisses it; it fades in and out with the shared opacity-only `motion-fade`.
  */
-export function Modal({
-  open,
-  onOpenChange,
-  title,
-  description,
-  actions,
-  children,
-  size = 'full',
-}: {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly title: string;
-  readonly description: string;
-  readonly actions?: ReactNode;
-  readonly children: ReactNode;
-  readonly size?: ModalSize;
-}) {
+export function Modal({ open, onOpenChange, children, size = 'full', overlayClassName, onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay
           data-slot="modal-overlay"
-          className="motion-fade fixed inset-0 z-50 bg-black/50"
+          className={cn('motion-fade fixed inset-0 z-50 bg-black/50', overlayClassName)}
         />
         <DialogPrimitive.Content
           data-slot="modal"
           data-size={size}
+          onPointerDownOutside={onPointerDownOutside}
+          onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             'motion-fade fixed z-50 flex flex-col outline-none',
             CONTENT[size],
           )}
         >
-          <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5">
-            <DialogPrimitive.Title className="text-sm font-semibold text-foreground">{title}</DialogPrimitive.Title>
-            <DialogPrimitive.Description className="sr-only">{description}</DialogPrimitive.Description>
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{actions}</div>
-            <DialogPrimitive.Close className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
-              <XIcon className="size-4" />
-              <span className="sr-only">Close</span>
-            </DialogPrimitive.Close>
-          </header>
+          {heading.header === undefined ? <StandardHeader title={heading.title} description={heading.description} actions={heading.actions} /> : heading.header}
           <div className={cn('flex min-h-0 flex-1 flex-col', size === 'dialog' && 'overflow-y-auto')}>{children}</div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

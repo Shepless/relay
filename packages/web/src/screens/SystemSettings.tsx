@@ -8,13 +8,12 @@ import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
 import { Callout, Skeleton, Stat, StatGrid } from '../components/relay/Extras';
-import { Text } from '../components/relay/Layout';
 import { Checkbox, Input, Select, Switch, Textarea } from '../components/relay/Form';
 import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
 import { Page } from '../components/relay/Templates';
-import { HOST_SCOPE_NOTE, useDraft, useRemote, withHostScope } from '../components/SettingsPanel';
+import { useDraft, useRemote } from '../components/SettingsPanel';
 import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
 import { useLocation } from '../layouts/nav';
@@ -58,13 +57,11 @@ const clampPercent = (value: number): number => Math.min(100, Math.max(1, Math.r
  */
 export function SystemSettings({ themePreference, section }: { readonly themePreference: ThemePreference; readonly section?: Section }) {
   const location = useLocation();
-  const shown: Section = section ?? (location.kind === 'settings' && location.section === 'server' ? 'server' : 'general');
+  const shown: Section = section ?? (location.settings?.section === 'server' ? 'server' : 'general');
   const settings = useSettings();
-  const phone = useMediaQuery(BELOW_MD);
   return (
     <Page width="narrow" gap={4}>
       {settings.loadError !== null && <p role="alert" className="text-sm text-destructive">Settings could not be read: {settings.loadError}</p>}
-      {phone && <Text variant="small" muted>{HOST_SCOPE_NOTE}</Text>}
       {shown === 'general' ? <General themePreference={themePreference} settings={settings} /> : <Server settings={settings} />}
     </Page>
   );
@@ -139,11 +136,10 @@ function General({ themePreference, settings: state }: { readonly themePreferenc
     state.save({ leadDefault: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }) } });
   };
   const watermark = state.settings?.spillWatermarkPercent;
-  const phone = useMediaQuery(BELOW_MD);
   const unsaved = Object.values(state.failures).some((failure) => failure !== undefined);
   return (
     <>
-      <PageHeader title="General" meta={phone ? (unsaved ? 'Not saved' : 'Saved') : withHostScope(unsaved ? 'Not saved' : 'Saved')} />
+      <PageHeader title="General" meta={unsaved ? 'Not saved' : 'Saved'} />
       <Panel title="Appearance">
         <ThemeControls preference={themePreference} />
       </Panel>
@@ -389,10 +385,7 @@ function useServerStatus(): ServerStatus | 'loading' | 'unreachable' {
 /** The words for an update's state, in the page header and the Updates panel alike. */
 const updateText = (version: string | null): string => (version === null ? 'Up to date' : `Update available · v${version.replace(/^v/, '')}`);
 const isUpdateAction = (action: ServerAction | null): action is 'checkUpdates' | 'update' => action === 'checkUpdates' || action === 'update';
-const serverHeaderMeta = (known: ServerStatus | null, phone: boolean): ReactNode => {
-  const text = known === null ? undefined : updateText(known.updateAvailable);
-  return phone ? text : withHostScope(text);
-};
+const serverHeaderMeta = (known: ServerStatus | null): string | undefined => (known === null ? undefined : updateText(known.updateAvailable));
 
 /** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-docker`; risky actions ask first. */
 function Server({ settings }: { readonly settings: SettingsState }) {
@@ -415,12 +408,11 @@ function Server({ settings }: { readonly settings: SettingsState }) {
   };
   const known = typeof status === 'object' ? status : null;
   const idle = known !== null && busy === null;
-  const phone = useMediaQuery(BELOW_MD);
   // Each outcome is said in the panel whose button asked for it.
   const updateOutcome = outcome !== null && isUpdateAction(outcome.action) ? outcome : null;
   return (
     <>
-      <PageHeader title="Server & Updates" meta={serverHeaderMeta(known, phone)} />
+      <PageHeader title="Server & Updates" meta={serverHeaderMeta(known)} />
       <HostPanel status={status} />
       <HostAccessPanel />
       <UpdatesAndServicePanel status={known} busy={isUpdateAction(busy) ? busy : null} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />

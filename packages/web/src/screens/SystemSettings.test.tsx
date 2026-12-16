@@ -97,7 +97,6 @@ test('General shows Appearance, Lead, Notifications and Global house rules, and 
   expect(document.body.textContent).not.toMatch(/From the logo|Calm/);
   expect([region('Appearance'), region('Lead'), region('Notifications'), region('Global house rules'), region('Host')].map(Boolean)).toEqual([true, true, true, true, false]);
   expect(document.body.textContent).toContain('Saved');
-  expect(document.body.textContent).toContain('Applies to all projects on this host');
 
   pick('Carbon');
   expect(radios('Surface tint')).toContain('CarbonOLED black*');
@@ -267,7 +266,6 @@ test('Server & Updates shows status, takes a backup at once, and asks before an 
   expect(['Host', 'Updates & Service', 'Upkeep'].map((title) => region(title) !== null)).toEqual([true, true, true]);
   expect(region('Updates & Service')?.textContent).toContain('v3.1.0 is available');
   expect(document.body.textContent).toContain('Update available · v3.1.0'); // and in the header's meta
-  expect(document.body.textContent).toContain('Applies to all projects on this host');
 
   click('Take backup');
   expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }]);

@@ -2,8 +2,9 @@ import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useMemo, useSyncExternalStore } from 'react';
 
 /**
- * The location hash is the one source of truth for where the owner is: `#/home`, `#/p/<projectId>/<screen>[?…]` and
- * `#/settings[/<section>][?from=<projectId>]`. Nothing else (no state, no storage) remembers the project or the page.
+ * The location hash is the one source of truth for where the owner is: `#/home` or `#/p/<projectId>/<screen>[?…]`, with
+ * System settings an overlay on either: `?settings=<section>[.<tab>]`. Nothing else (no state, no storage) remembers the
+ * project, the page or the open settings. The old `#/settings…` pages are only ever read, then replaced by the overlay.
  */
 
 interface NavItem<Id extends string> {
@@ -25,7 +26,7 @@ export const PROJECT_NAV = [
   { id: 'settings', label: 'Project settings', group: 2 },
 ] as const satisfies readonly NavItem<string>[];
 
-/** Relay's host-wide settings, in the Settings rail's order. */
+/** Relay's host-wide settings, in the Settings dock's order. */
 export const SETTINGS_NAV = [
   { id: 'general', label: 'General' },
   { id: 'subscriptions', label: 'Subscriptions' },
@@ -37,27 +38,41 @@ export const SETTINGS_NAV = [
 export type ProjectScreen = (typeof PROJECT_NAV)[number]['id'];
 export type SettingsSection = (typeof SETTINGS_NAV)[number]['id'];
 
+/** Each section's tabs in display order: the first is the default, and none means one panel with no tab bar. */
+export const SETTINGS_TABS: Readonly<Record<SettingsSection, readonly string[]>> = {
+  general: ['appearance', 'lead', 'notifications', 'rules'],
+  subscriptions: ['accounts', 'usage'],
+  connections: ['registries', 'tools'],
+  workflows: [],
+  server: ['host', 'access', 'updates', 'resources', 'upkeep'],
+};
+
+/** The open System settings: a section and, unless it is the section's default, its tab. */
+export interface SettingsOverlay {
+  readonly section: SettingsSection;
+  readonly tab: string | null;
+}
+
 /**
- * Where a hash points. `canonical` is set when the hash named the place by an alias, so the app can replace it with
- * the one true spelling. `legacyProject` is an old project-less link (`#/work`) the app resolves once it knows the
- * projects.
+ * Where a hash points. `params` are the underlying page's alone (never `settings`); `settings` is the overlay open on it.
+ * `canonical` is set when the hash named the place by an alias, so the app can replace it with the one true spelling.
+ * `legacyProject` is an old project-less link (`#/work`) the app resolves once it knows the projects.
  */
 export type AppLocation =
-  | { readonly kind: 'home'; readonly params: URLSearchParams; readonly canonical?: string }
-  | { readonly kind: 'project'; readonly projectId: string; readonly screen: ProjectScreen; readonly params: URLSearchParams; readonly canonical?: string }
-  | { readonly kind: 'settings'; /** null is the Settings root: a phone's list of sections. */ readonly section: SettingsSection | null; readonly fromProjectId: string | null; readonly params: URLSearchParams; readonly canonical?: string }
-  | { readonly kind: 'legacyProject'; readonly screen: ProjectScreen; readonly params: URLSearchParams };
+  | { readonly kind: 'home'; readonly params: URLSearchParams; readonly settings: SettingsOverlay | null; readonly canonical?: string }
+  | { readonly kind: 'project'; readonly projectId: string; readonly screen: ProjectScreen; readonly params: URLSearchParams; readonly settings: SettingsOverlay | null; readonly canonical?: string }
+  | { readonly kind: 'legacyProject'; readonly screen: ProjectScreen; readonly params: URLSearchParams; readonly settings: SettingsOverlay | null };
 
 const SCREENS = new Set<string>(PROJECT_NAV.map((item) => item.id));
 const SECTIONS = new Set<string>(SETTINGS_NAV.map((item) => item.id));
 /** Old screen names, still in bookmarks and delivered notifications. */
 const SCREEN_ALIASES: Readonly<Record<string, ProjectScreen>> = { knowledge: 'documents', 'project-settings': 'settings' };
-/** The old flat project-less pages; `#/settings` is not one of them (it is the Settings root). */
+/** The old flat project-less pages. */
 const LEGACY_SCREENS = new Set<string>(['lead', 'work', 'releases', 'preview', 'triggers', 'documents', 'efficiency', 'knowledge', 'project-settings']);
 /** The old flat host-wide pages (and the retired Agents page, now part of Workflows) and the Settings section each became. */
-const LEGACY_SECTIONS: Readonly<Record<string, SettingsSection>> = {
-  'system-settings': 'general', subscriptions: 'subscriptions', integrations: 'connections', connections: 'connections', workflows: 'workflows', agents: 'workflows',
-};
+const LEGACY_SECTIONS: ReadonlyMap<string, SettingsSection> = new Map<string, SettingsSection>([
+  ['system-settings', 'general'], ['subscriptions', 'subscriptions'], ['integrations', 'connections'], ['connections', 'connections'], ['workflows', 'workflows'], ['agents', 'workflows'],
+]);
 
 const isScreen = (value: string): value is ProjectScreen => SCREENS.has(value);
 const isSection = (value: string): value is SettingsSection => SECTIONS.has(value);
@@ -77,11 +92,9 @@ export const homeHref = (params?: Readonly<Record<string, string | undefined>>):
 export const projectHref = (projectId: string, screen: ProjectScreen, params?: Readonly<Record<string, string | undefined>>): string =>
   withQuery(projectPath(projectId, screen), paramsOf(params));
 
+/** The old spelling of a settings link, `#/settings/<section>?from=<project>`, which the app replaces by the overlay on that project's Lead. */
 export const settingsHref = (section: SettingsSection, fromProjectId?: string | null): string =>
   withQuery(`#/settings/${section}`, paramsOf({ from: fromProjectId ?? undefined }));
-
-/** The Settings root: a phone's list of sections (a desktop redirects it to General). */
-export const settingsRootHref = (fromProjectId?: string | null): string => withQuery('#/settings', paramsOf({ from: fromProjectId ?? undefined }));
 
 /** A screen name as written, its alias resolved; `#/…/work?tab=releases` is the old spelling of Releases. */
 function screenOf(name: string, params: URLSearchParams): { readonly screen: ProjectScreen; readonly params: URLSearchParams } | null {
@@ -97,44 +110,74 @@ function screenOf(name: string, params: URLSearchParams): { readonly screen: Pro
 type Place = Exclude<AppLocation, { readonly kind: 'legacyProject' }>;
 
 /** A project's page; an unknown or missing page is its Lead chat. */
-function projectPlace(id: string, name: string | undefined, params: URLSearchParams): Place {
+function projectPlace(projectId: string, name: string | undefined, params: URLSearchParams, settings: SettingsOverlay | null): Place {
   const resolved = (name === undefined ? null : screenOf(name, params)) ?? { screen: 'lead' as const, params };
-  return { kind: 'project', projectId: safeDecode(id), ...resolved };
+  return { kind: 'project', projectId, ...resolved, settings };
 }
 
-/** A Settings section, by its name or its old page's (`agents` is now Workflows); an unknown one is General, and none is the root. */
-function settingsPlace(named: string | undefined, params: URLSearchParams): Place {
-  const section = named === undefined ? null : isSection(named) ? named : (LEGACY_SECTIONS[named] ?? 'general');
-  return { kind: 'settings', section, fromProjectId: params.get('from'), params };
+/** A section by its name or its old page's (`agents` is now Workflows); an unknown one is General. */
+const sectionOf = (name: string): SettingsSection => (isSection(name) ? name : (LEGACY_SECTIONS.get(name) ?? 'general'));
+
+/** A tab only when it is one of the section's own and not its default, which is the section alone. */
+const tabOf = (section: SettingsSection, tab: string | null): string | null => (tab !== null && SETTINGS_TABS[section].indexOf(tab) > 0 ? tab : null);
+
+/** `server.updates`, `general`, an old section's name: whatever `?settings=` holds, as the overlay it means. */
+function overlayOf(raw: string): SettingsOverlay {
+  const dot = raw.indexOf('.');
+  const section = sectionOf(dot === -1 ? raw : raw.slice(0, dot));
+  return { section, tab: tabOf(section, dot === -1 ? null : raw.slice(dot + 1)) };
 }
 
-function placeOf(segments: readonly string[], params: URLSearchParams): AppLocation {
+const overlayParam = ({ section, tab }: SettingsOverlay): string => (tab === null ? section : `${section}.${tab}`);
+
+/** An old `#/settings[/<section>][?from=<project>]` page (or flat page), as its overlay on that project's Lead, else on Home. */
+function legacySettingsPlace(named: string | undefined, params: URLSearchParams): Place {
+  const section = named === undefined ? 'general' : sectionOf(named);
+  const settings = { section, tab: tabOf(section, params.get('tab')) };
+  const from = params.get('from') ?? '';
+  return from === '' ? { kind: 'home', params: new URLSearchParams(), settings } : projectPlace(from, undefined, new URLSearchParams(), settings);
+}
+
+function placeOf(segments: readonly string[], params: URLSearchParams, settings: SettingsOverlay | null): AppLocation {
   const [first = 'home', second, third] = segments;
-  if (first === 'p' && second !== undefined) return projectPlace(second, third, params);
-  if (first === 'settings') return settingsPlace(second, params);
-  const legacySection = LEGACY_SECTIONS[first];
-  if (legacySection !== undefined) return settingsPlace(legacySection, params);
+  if (first === 'p' && second !== undefined) return projectPlace(safeDecode(second), third, params, settings);
+  if (first === 'settings') return legacySettingsPlace(second, params);
+  const legacySection = LEGACY_SECTIONS.get(first);
+  if (legacySection !== undefined) return legacySettingsPlace(legacySection, params);
   const legacy = LEGACY_SCREENS.has(first) && segments.length === 1 ? screenOf(first, params) : null;
-  if (legacy !== null) return { kind: 'legacyProject', ...legacy };
-  return { kind: 'home', params: first === 'home' && segments.length <= 1 ? params : new URLSearchParams() };
+  if (legacy !== null) return { kind: 'legacyProject', ...legacy, settings };
+  return { kind: 'home', params: first === 'home' && segments.length <= 1 ? params : new URLSearchParams(), settings };
 }
 
-/** The one true spelling of a place. */
-function canonicalHref(place: Place): string {
-  if (place.kind === 'project') return withQuery(projectPath(place.projectId, place.screen), place.params);
-  if (place.kind === 'settings') return withQuery(place.section === null ? '#/settings' : `#/settings/${place.section}`, place.params);
-  return withQuery('#/home', place.params);
+/** A place's hash with `settings` as the overlay on it: the page's own parameters first, so the page never sees the overlay's. */
+function placeHref(place: Place, settings: SettingsOverlay | null): string {
+  const params = new URLSearchParams(place.params);
+  if (settings !== null) params.set('settings', overlayParam(settings));
+  return withQuery(place.kind === 'project' ? projectPath(place.projectId, place.screen) : '#/home', params);
 }
+
+/** The page under the overlay; an old project-less link has none yet, so Home. */
+const underlying = (location: AppLocation): Place => (location.kind === 'legacyProject' ? { kind: 'home', params: new URLSearchParams(), settings: null } : location);
+
+/** `location`'s page with `section` (opened on `tab`, unless that is not one of its tabs or is its default) over it. */
+export const settingsOverlayHref = (location: AppLocation, section: SettingsSection, tab: string | null = null): string =>
+  placeHref(underlying(location), { section, tab: tabOf(section, tab) });
+
+/** `location`'s page with no settings over it. */
+export const settingsCloseHref = (location: AppLocation): string => placeHref(underlying(location), null);
 
 /** Where a location hash points; anything it cannot read is Home. */
 export function parseHash(hash: string): AppLocation {
   const shown = hash.replace(/^#/, '');
   const at = shown.indexOf('?');
   const path = at === -1 ? shown : shown.slice(0, at);
-  const place = placeOf(path.split('/').filter((segment) => segment !== ''), new URLSearchParams(at === -1 ? '' : shown.slice(at + 1)));
+  const query = new URLSearchParams(at === -1 ? '' : shown.slice(at + 1));
+  const raw = query.get('settings') ?? '';
+  query.delete('settings');
+  const place = placeOf(path.split('/').filter((segment) => segment !== ''), query, raw === '' ? null : overlayOf(raw));
   if (place.kind === 'legacyProject') return place;
   // Set only when the hash differs from the place's one true spelling, so replacing it never loops.
-  const canonical = canonicalHref(place);
+  const canonical = placeHref(place, place.settings);
   return canonical === `#${shown}` ? place : { ...place, canonical };
 }
 

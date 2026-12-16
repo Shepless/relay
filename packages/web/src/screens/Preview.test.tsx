@@ -53,7 +53,7 @@ function renderPreview(phone = false) {
     act(() =>
       root.render(
       <TransportProvider socket={socket}>
-        <AppShell location={parseHash(`#/p/${projectId}/preview`)} sidebarHeader={null} version={null} updateTo={null} settingsCloseHref="#/home">
+        <AppShell location={parseHash(`#/p/${projectId}/preview`)} sidebarHeader={null} version={null} updateTo={null}>
           <Preview projectId={projectId} />
         </AppShell>
       </TransportProvider>,

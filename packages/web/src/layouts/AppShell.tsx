@@ -1,21 +1,21 @@
 import { formatSemver, parseSemver } from '@relay-v3/contract';
-import { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
-import { IconButton } from '../components/relay/Button';
+import { Fragment, useState, type ComponentProps, type ReactNode } from 'react';
 import { Icon, type IconName } from '../components/relay/Icon';
 import { ContextSwitcher as ContextButton } from '../components/relay/Extras';
 import { Monogram } from '../components/relay/Badge';
 import { NavDrawer, NavRail, TopBar } from '../components/relay/Shell';
 import { AppShell as ShellFrame } from '../components/relay/Templates';
 import { cn } from '../ui/cn';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet } from './header-slot';
-import { navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsHref, settingsRootHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
+import { navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
 
 interface AppShellProps {
   readonly location: AppLocation;
   /** The desktop sidebar's top row (the project switcher), given by the app so the shell stays free of data. */
   readonly sidebarHeader: ReactNode;
-  /** The name of the project the location is in (or Settings was opened from), for the phone's chip and Back; given by the app, like the switcher. */
+  /** The name of the project the location is in, for the phone's chip; given by the app, like the switcher. */
   readonly projectTitle?: string | null;
   /** Opens the phone's project switcher sheet, which the app owns. */
   readonly onOpenProjectSwitcher?: (() => void) | undefined;
@@ -25,8 +25,8 @@ interface AppShellProps {
   readonly version: string | null;
   /** The newer version the owner can update to, if any. */
   readonly updateTo: string | null;
-  /** Where Settings' Back and Esc return to; given by the app, which knows where Settings was opened from. */
-  readonly settingsCloseHref: string;
+  /** Whether the socket to the server is down: System settings cannot be opened then. */
+  readonly offline?: boolean;
   readonly children: ReactNode;
 }
 
@@ -46,37 +46,11 @@ export const shownVersion = (version: string): string => {
   return semver === null ? version : formatSemver(semver);
 };
 
-/** The project the place is in, or the one Settings was opened from. */
-const projectIdOf = (location: AppLocation): string | null => (location.kind === 'project' ? location.projectId : location.kind === 'settings' ? location.fromProjectId : null);
-
 /** The project pages as the sidebar's three space-separated groups. */
 const projectGroups = (unreadScreens: ReadonlySet<ProjectScreen>): NavItem[][] =>
   [0, 1, 2].map((group) => PROJECT_NAV.filter((item) => item.group === group).map((item): NavItem => ({ id: item.id, label: item.label, icon: NAV_ICON[item.id], unread: unreadScreens.has(item.id) })));
 
-const settingsGroup = (updateTo: string | null): NavItem[] =>
-  SETTINGS_NAV.map((item): NavItem => ({ id: item.id, label: item.label, icon: NAV_ICON[item.id], unread: item.id === 'server' && updateTo !== null, unreadLabel: 'Update available' }));
-
-/** Whether Escape belongs to something else: a field being typed in, or an open dialog, menu, list or popover. */
-const escapeIsTaken = (event: KeyboardEvent): boolean => {
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return true;
-  const active = document.activeElement;
-  const typing = (element: Element | null) => element instanceof HTMLElement && (element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName));
-  return typing(event.target instanceof Element ? event.target : null) || typing(active) || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-state="open"][data-slot="popover-content"]') !== null;
-};
-
-/** Bare Escape leaves desktop Settings for `closeHref`, unless it is closing something else. */
-function useSettingsEscape(active: boolean, closeHref: string): void {
-  useEffect(() => {
-    if (!active) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !escapeIsTaken(event)) navigate(closeHref);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, closeHref]);
-}
-
-/** Whether the phone's drawer is open. Its unmounting (widening past `md`, entering Settings) never reports a close, so losing `available` closes it; else it would reopen on return. */
+/** Whether the phone's drawer is open. Its unmounting (widening past `md`) never reports a close, so losing `available` closes it; else it would reopen on return. */
 function useDrawerOpen(available: boolean): readonly [boolean, (open: boolean) => void] {
   const [open, setOpen] = useState(false);
   if (open && !available) setOpen(false);
@@ -84,78 +58,118 @@ function useDrawerOpen(available: boolean): readonly [boolean, (open: boolean) =
 }
 
 /**
- * Relay's frame: one fixed sidebar on a desktop (the project switcher, the pages of Home's hint, a project or Settings,
- * and System settings with the version pinned below), beside a page-level top bar that holds only the screens' headers.
- * Below `md` the sidebar is a drawer from the left, opened from the bar's menu button beside the project chip; Settings
- * has the bar's Back instead. The page column never sets a width of its own, so at 390 px nothing scrolls sideways.
+ * Relay's frame: one fixed sidebar on a desktop (the project switcher, the pages of Home's hint or a project,
+ * and the System settings dock with the version pinned below), beside a page-level top bar that holds only the screens' headers.
+ * Below `md` the sidebar is a drawer from the left, opened from the bar's menu button beside the project chip. System
+ * settings are an overlay the app mounts beside the shell, never a page of it. The page column never sets a width of its
+ * own, so at 390 px nothing scrolls sideways.
  */
-export function AppShell({ location, sidebarHeader, projectTitle = null, onOpenProjectSwitcher, unreadScreens = NONE, version, updateTo, settingsCloseHref, children }: AppShellProps) {
+export function AppShell({ location, sidebarHeader, projectTitle = null, onOpenProjectSwitcher, unreadScreens = NONE, version, updateTo, offline = false, children }: AppShellProps) {
   const phone = useMediaQuery(BELOW_MD);
-  const inSettings = location.kind === 'settings';
-  const fromProjectId = projectIdOf(location);
-  const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone && !inSettings);
-  useSettingsEscape(inSettings && !phone, settingsCloseHref);
-  const backLabel = backLabelOf(fromProjectId, projectTitle);
-  const footer = <SidebarFooter inSettings={inSettings} touch={phone} version={version} updateTo={updateTo} projectId={fromProjectId} onNavigate={() => setDrawerOpen(false)} />;
-  const leading = !phone ? undefined : inSettings ? (location.section === null ? (
-    <IconButton icon="arrow-left" label={backLabel} size="touch" onClick={() => navigate(settingsCloseHref)} />
-  ) : undefined) : (
+  const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone);
+  const footer = <SidebarFooter location={location} touch={phone} offline={offline} version={version} updateTo={updateTo} onNavigate={() => setDrawerOpen(false)} />;
+  const leading = phone ? (
     <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} projectTitle={location.kind === 'project' ? projectTitle : null} onMenu={() => setDrawerOpen(true)} onProject={() => onOpenProjectSwitcher?.()} />
-  );
+  ) : undefined;
   return (
     <HeaderSlotProvider>
       <ShellFrame
         className="h-full"
         aside={<RightRailSlotOutlet />}
         topBar={<TopBar leading={leading}><HeaderSlotOutlet /></TopBar>}
-        nav={phone ? undefined : <DesktopRail location={location} sidebarHeader={sidebarHeader} unreadScreens={unreadScreens} updateTo={updateTo} backLabel={backLabel} settingsCloseHref={settingsCloseHref} footer={footer} />}
+        nav={phone ? undefined : <DesktopRail location={location} sidebarHeader={sidebarHeader} unreadScreens={unreadScreens} footer={footer} />}
       >
         {/* Until every screen lays out its own scrolling (a template's page), this keeps a tall one reachable. */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">{children}</div>
       </ShellFrame>
-      {phone && !inSettings && (
+      {phone && (
         <PhoneDrawer open={drawerOpen} onOpenChange={setDrawerOpen} location={location} projectTitle={projectTitle} unreadScreens={unreadScreens} onOpenProjectSwitcher={onOpenProjectSwitcher} footer={footer} />
       )}
     </HeaderSlotProvider>
   );
 }
 
-/** Settings' Back names where it returns: the project it was opened from, else Home. */
-const backLabelOf = (fromProjectId: string | null, projectTitle: string | null): string => `Back to ${fromProjectId !== null && projectTitle !== null ? projectTitle : 'Home'}`;
-
 /** Whether anything outside the open page wants the owner: an update, or news on another project page. */
 const hasNews = (location: AppLocation, unreadScreens: ReadonlySet<ProjectScreen>, updateTo: string | null): boolean =>
   updateTo !== null || [...unreadScreens].some((screen) => !(location.kind === 'project' && location.screen === screen));
 
 interface SidebarFooterProps {
-  readonly inSettings: boolean;
+  readonly location: AppLocation;
   readonly touch: boolean;
+  readonly offline: boolean;
   readonly version: string | null;
   readonly updateTo: string | null;
-  readonly projectId: string | null;
   readonly onNavigate: () => void;
 }
 
-/** What the sidebar and drawer pin below their pages: System settings, and the running version. */
-function SidebarFooter({ inSettings, touch, version, updateTo, projectId, onNavigate }: SidebarFooterProps) {
+/** What the sidebar and drawer pin below their pages: the System settings dock, and the running version. */
+function SidebarFooter({ location, touch, offline, version, updateTo, onNavigate }: SidebarFooterProps) {
+  const activeSection = location.settings?.section ?? null;
+  // Another section replaces the open one in place, so Back still closes Settings in one step.
+  const go = (href: string) => {
+    onNavigate();
+    navigate(href, { replace: activeSection !== null });
+  };
   return (
-    <div className="flex flex-col gap-1">
-      <SystemSettingsRow
-        active={inSettings}
-        updateAvailable={updateTo !== null}
-        touch={touch}
-        onClick={() => {
-          onNavigate();
-          if (!inSettings) navigate(touch ? settingsRootHref(projectId) : settingsHref('general', projectId));
-        }}
-      />
+    <div data-settings-dock className={cn('flex flex-col gap-1.5', !touch && 'pointer-events-auto')}>
+      <SettingsDock activeSection={activeSection} touch={touch} offline={offline} updateAvailable={updateTo !== null} onPick={(id) => go(activeSection === id ? settingsCloseHref(location) : settingsOverlayHref(location, id))} />
       {version !== null && (
-        <div className="px-2.5 pb-1 text-xs text-muted-foreground">
-          <VersionLine version={version} updateTo={updateTo} projectId={projectId} onNavigate={onNavigate} />
+        <div className="px-1 text-xs text-muted-foreground">
+          <VersionLine version={version} updateTo={updateTo} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} />
         </div>
       )}
     </div>
   );
+}
+
+interface SettingsDockProps {
+  readonly activeSection: SettingsSection | null;
+  readonly touch: boolean;
+  readonly offline: boolean;
+  readonly updateAvailable: boolean;
+  readonly onPick: (id: SettingsSection) => void;
+}
+
+const dockLabel = (id: SettingsSection, name: string, offline: boolean, updateAvailable: boolean): string =>
+  offline ? `${name}, unavailable while offline` : id === 'server' && updateAvailable ? `${name}, update available` : name;
+
+/** One icon per System settings area, in `SETTINGS_NAV`'s order; the open one is underlined, and Server & Updates is dotted while an update waits. Phones get 44 px targets and no tooltips. */
+function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }: SettingsDockProps) {
+  const toolbar = (
+    <div role="toolbar" aria-label="System settings" className="flex items-center justify-between gap-0.5">
+      {SETTINGS_NAV.map((item) => {
+        const active = activeSection === item.id;
+        const button = (
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={active}
+            aria-label={dockLabel(item.id, item.label, offline, updateAvailable)}
+            data-settings-section={item.id}
+            disabled={offline}
+            onClick={() => onPick(item.id)}
+            className={cn(
+              'relative grid place-items-center rounded-md text-muted-foreground transition-colors duration-100 hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
+              touch ? 'size-11' : 'size-9',
+              active && 'bg-secondary text-primary after:pointer-events-none after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-primary',
+            )}
+          >
+            <Icon name={NAV_ICON[item.id]} size={touch ? 18 : 16} />
+            {item.id === 'server' && updateAvailable && !offline && <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary ring-2 ring-sidebar" />}
+          </button>
+        );
+        return touch ? (
+          <Fragment key={item.id}>{button}</Fragment>
+        ) : (
+          <Tooltip key={item.id}>
+            <TooltipTrigger asChild>{button}</TooltipTrigger>
+            <TooltipContent side="top">{item.label}</TooltipContent>
+          </Tooltip>
+        );
+      })}
+    </div>
+  );
+  return touch ? toolbar : <TooltipProvider>{toolbar}</TooltipProvider>;
 }
 
 interface PhoneDrawerProps {
@@ -243,62 +257,15 @@ function PhoneLeading({ menuDot, drawerOpen, projectTitle, onMenu, onProject }: 
   );
 }
 
-interface SystemSettingsRowProps {
-  readonly active: boolean;
-  readonly updateAvailable: boolean;
-  readonly touch: boolean;
-  readonly onClick: () => void;
-}
-
-/** The pinned System settings entry: the gear, with a dot while an update waits. */
-function SystemSettingsRow({ active, updateAvailable, touch, onClick }: SystemSettingsRowProps) {
-  return (
-    <button
-      type="button"
-      aria-current={active ? 'page' : undefined}
-      onClick={onClick}
-      className={cn('flex items-center gap-2.5 rounded-md px-2.5 text-left text-sm font-medium transition-colors duration-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', touch ? 'min-h-12' : 'h-9', active ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-secondary hover:text-foreground')}
-    >
-      <Icon name="settings" className={active ? 'text-primary' : undefined} />
-      <span className="min-w-0 flex-1 truncate">System settings</span>
-      {updateAvailable && <span role="img" aria-label="Update available" className="size-1.5 shrink-0 rounded-full bg-primary" />}
-      {touch && <Icon name="chevron-right" className="text-muted-foreground" />}
-    </button>
-  );
-}
-
 interface DesktopRailProps {
   readonly location: AppLocation;
   readonly sidebarHeader: ReactNode;
   readonly unreadScreens: ReadonlySet<ProjectScreen>;
-  readonly updateTo: string | null;
-  readonly backLabel: string;
-  readonly settingsCloseHref: string;
   readonly footer: ReactNode;
 }
 
-/** The fixed sidebar beside the page: a project's pages, Settings' sections with a Back, or Home's hint. */
-function DesktopRail({ location, sidebarHeader, unreadScreens, updateTo, backLabel, settingsCloseHref, footer }: DesktopRailProps) {
-  if (location.kind === 'settings') {
-    const { section, fromProjectId } = location;
-    return (
-      <NavRail
-        header={sidebarHeader}
-        label="Settings"
-        backAction={
-          <button type="button" onClick={() => navigate(settingsCloseHref)} className="flex h-9 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm font-medium text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
-            <Icon name="arrow-left" />
-            <span className="min-w-0 flex-1 truncate">{backLabel}</span>
-            <kbd className="rounded-sm border border-border px-1 text-[11px] leading-4">Esc</kbd>
-          </button>
-        }
-        groups={[settingsGroup(updateTo)]}
-        activeId={section ?? 'general'}
-        onSelect={(id) => goTo(SETTINGS_NAV, id, (next) => settingsHref(next, fromProjectId))}
-        footer={footer}
-      />
-    );
-  }
+/** The fixed sidebar beside the page: a project's pages, or Home's hint. */
+function DesktopRail({ location, sidebarHeader, unreadScreens, footer }: DesktopRailProps) {
   if (location.kind === 'project') {
     const { projectId, screen } = location;
     return <NavRail header={sidebarHeader} groups={projectGroups(unreadScreens)} activeId={screen} onSelect={(id) => goTo(PROJECT_NAV, id, (next) => projectHref(projectId, next))} footer={footer} />;
@@ -315,20 +282,31 @@ function goTo<Id extends string>(items: readonly { readonly id: Id }[], id: stri
 interface VersionLineProps {
   readonly version: string;
   readonly updateTo: string | null;
-  readonly projectId: string | null;
-  readonly onNavigate: () => void;
+  readonly offline: boolean;
+  /** Server & Updates' Updates tab, over the page the owner is on. */
+  readonly href: string;
+  readonly onOpen: (href: string) => void;
 }
 
-/** The running version and, when there is one, the update to take. */
-export function VersionLine({ version, updateTo, projectId, onNavigate }: VersionLineProps) {
+/** The running version and, when there is one, the update to take (not while offline, when settings cannot open). */
+function VersionLine({ version, updateTo, offline, href, onOpen }: VersionLineProps) {
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className="tabular-nums">{shownVersion(version)}</span>
-      {updateTo !== null && (
-        <a href={settingsHref('server', projectId)} onClick={onNavigate} className="font-medium text-primary underline-offset-4 hover:underline">
+      {updateTo !== null && (offline ? (
+        <span aria-disabled="true">Update to {shownVersion(updateTo)}</span>
+      ) : (
+        <a
+          href={href}
+          onClick={(event) => {
+            event.preventDefault();
+            onOpen(href);
+          }}
+          className="font-medium text-primary underline-offset-4 hover:underline"
+        >
           Update to {shownVersion(updateTo)}
         </a>
-      )}
+      ))}
     </span>
   );
 }

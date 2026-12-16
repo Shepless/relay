@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
 import { parseHash, type ProjectScreen } from './nav';
-import { SettingsShell } from './SettingsShell';
 import { SlideOverProvider, useSlideOver } from './slide-over';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// jsdom has no layout: the tooltip's arrow only needs the observer to exist.
+beforeAll(() => {
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+});
 
 function OpensSlideOver() {
   const slideOver = useSlideOver();
@@ -19,7 +23,7 @@ interface ShellOptions {
   readonly unread?: ReadonlySet<ProjectScreen>;
   readonly updateTo?: string | null;
   readonly children?: ReactNode;
-  readonly closeHref?: string;
+  readonly offline?: boolean;
   readonly onOpenSwitcher?: () => void;
 }
 
@@ -42,10 +46,10 @@ const stubPhone = () => {
 };
 
 /** The shell at `hash`, running v3.20.0, with a page that opens the slide-over. */
-function shellAt(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver />, closeHref = '#/home', onOpenSwitcher }: ShellOptions = {}) {
+function shellAt(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver />, offline = false, onOpenSwitcher }: ShellOptions = {}) {
   return (
     <SlideOverProvider>
-      <AppShell location={parseHash(hash)} sidebarHeader={<div>Context switcher</div>} projectTitle="Relay" onOpenProjectSwitcher={onOpenSwitcher} unreadScreens={unread} version="3.20.0" updateTo={updateTo} settingsCloseHref={closeHref}>
+      <AppShell location={parseHash(hash)} sidebarHeader={<div>Context switcher</div>} projectTitle="Relay" onOpenProjectSwitcher={onOpenSwitcher} unreadScreens={unread} version="3.20.0" updateTo={updateTo} offline={offline}>
         {children}
       </AppShell>
     </SlideOverProvider>
@@ -75,28 +79,78 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test('the desktop sidebar is fixed on Home, a project and Settings: switcher on top, System settings and the version pinned below, and the top bar holds only the screens\' slot', () => {
-  for (const hash of ['#/home', '#/p/p1/work', '#/settings/workflows?from=p1']) {
-    const root = renderShell(hash, { closeHref: '#/p/p1/lead' });
+const DOCK = ['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates'];
+const dock = (within: ParentNode = document) => buttons(find('[role="toolbar"][aria-label="System settings"]', within));
+
+test('the desktop sidebar is fixed on Home and a project: switcher on top, the five-icon dock and the version pinned below, and the top bar holds only the screens\' slot', () => {
+  for (const [hash, updateHref] of [['#/home', '#/home?settings=server.updates'], ['#/p/p1/work?tab=board', '#/p/p1/work?tab=board&settings=server.updates']] as const) {
+    const root = renderShell(hash);
     const sidebar = find('aside[aria-label="Sidebar"]');
     expect(sidebar.className).toContain('w-rail-nav');
     expect(sidebar.firstElementChild?.textContent).toBe('Context switcher');
     expect(find('header').textContent).not.toMatch(/Context switcher|v3\.2[01]\.0|Update/);
     expect(document.querySelector('header button[aria-label="Settings"]')).toBeNull();
-    const system = buttons(sidebar).find((button) => button.textContent === 'System settings') as HTMLButtonElement;
-    expect(system.querySelector('svg.lucide-settings')).not.toBeNull();
-    expect(dots(system, 'Update available')).toBe(1);
-    expect(system.getAttribute('aria-current')).toBe(hash.startsWith('#/settings') ? 'page' : null);
+    expect(buttons(sidebar).some((button) => button.textContent === 'System settings')).toBe(false);
+    const icons = dock(sidebar);
+    expect(icons.map((button) => button.getAttribute('aria-label'))).toEqual([...DOCK.slice(0, 4), 'Server & Updates, update available']);
+    expect(icons.map((button) => button.dataset.settingsSection)).toEqual(['general', 'subscriptions', 'connections', 'workflows', 'server']);
+    for (const button of icons) {
+      expect(button.className).toContain('size-9');
+      expect(button.hasAttribute('title')).toBe(false);
+      expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(button.querySelector('svg')).not.toBeNull();
+    }
+    expect(icons.map((button) => button.querySelector('[aria-hidden="true"].bg-primary') !== null)).toEqual([false, false, false, false, true]);
+    expect(find('[data-settings-dock]', sidebar).className).toContain('pointer-events-auto');
     expect(sidebar.lastElementChild?.textContent).toContain('v3.20.0');
-    expect(links(sidebar).find((link) => link.textContent === 'Update to v3.21.0')?.getAttribute('href')).toBe(hash === '#/home' ? '#/settings/server' : '#/settings/server?from=p1');
+    expect(links(sidebar).find((link) => link.textContent === 'Update to v3.21.0')?.getAttribute('href')).toBe(updateHref);
     act(() => root.unmount());
     document.body.innerHTML = '';
   }
   const root = renderShell('#/p/p1/lead', { updateTo: null });
-  expect(dots(document.body, 'Update available')).toBe(0);
-  click(buttons(find('aside')).find((button) => button.textContent === 'System settings') as HTMLElement);
-  expect(window.location.hash).toBe('#/settings/general?from=p1');
+  expect(dock().map((button) => button.getAttribute('aria-label'))).toEqual(DOCK);
+  expect(find('[data-settings-dock]').querySelector('.bg-primary')).toBeNull();
+  expect(links(document.body)).toHaveLength(0);
   act(() => root.unmount());
+});
+
+test('a dock icon is named by a tooltip on focus, opens its area over the page keeping its parameters, and another icon switches in place while the open one toggles closed', () => {
+  const root = renderShell('#/p/p1/lead?chat=c1');
+  act(() => dock()[0]?.focus());
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('General');
+  const length = window.history.length;
+  click(dock()[3] as HTMLElement);
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1&settings=workflows');
+  expect(window.history.length).toBe(length + 1);
+  act(() => root.unmount());
+  document.body.innerHTML = '';
+
+  const open = renderShell('#/p/p1/lead?chat=c1&settings=server.updates');
+  expect(dock().map((button) => button.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false', 'false', 'true']);
+  expect(dock()[4]?.className).toContain('after:bg-primary');
+  const opened = window.history.length;
+  click(dock()[1] as HTMLElement);
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1&settings=subscriptions');
+  click(dock()[4] as HTMLElement);
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
+  expect(window.history.length).toBe(opened);
+  act(() => open.unmount());
+});
+
+test('the version line opens Updates in place when Settings is already open; offline the dock is disabled, named so, undotted, and the update is no link', () => {
+  const root = renderShell('#/home?settings=general');
+  click(links(document.body)[0] as HTMLElement);
+  expect(window.location.hash).toBe('#/home?settings=server.updates');
+  act(() => root.unmount());
+  document.body.innerHTML = '';
+
+  const offline = renderShell('#/home', { offline: true });
+  expect(dock().map((button) => [button.disabled, button.getAttribute('aria-label')])).toEqual(DOCK.map((name) => [true, `${name}, unavailable while offline`]));
+  expect(find('[data-settings-dock]').querySelector('.bg-primary')).toBeNull();
+  expect(links(document.body)).toHaveLength(0);
+  expect(find('[aria-disabled="true"]').textContent).toBe('Update to v3.21.0');
+  act(() => offline.unmount());
 });
 
 test('a desktop project has three space-separated page groups with a wrench for Project settings, and a contextual slide-over', () => {
@@ -117,67 +171,10 @@ test('a desktop project has three space-separated page groups with a wrench for 
   act(() => root.unmount());
 });
 
-test('desktop Settings has a Back to the project (or Home) and the five sections, keeping the project it was opened from; Home shows a hint', () => {
-  const root = renderShell('#/settings/workflows?from=p1', { closeHref: '#/p/p1/work' });
-  const rail = find('nav[aria-label="Settings"]');
-  const [back, ...sections] = buttons(rail);
-  expect(back?.textContent).toBe('Back to RelayEsc');
-  expect(sections.map((button) => button.textContent)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
-  expect(find('[aria-current="page"]', rail).textContent).toBe('Workflows');
-  expect(dots(rail, 'Update available')).toBe(1);
-  click(sections[4] as HTMLElement);
-  expect(window.location.hash).toBe('#/settings/server?from=p1');
-  click(back as HTMLElement);
-  expect(window.location.hash).toBe('#/p/p1/work');
-  act(() => root.unmount());
-  document.body.innerHTML = '';
-
-  const fromHome = renderShell('#/settings/general');
-  expect(buttons(find('nav[aria-label="Settings"]'))[0]?.textContent).toBe('Back to HomeEsc');
-  act(() => fromHome.unmount());
-  document.body.innerHTML = '';
-
+test('Home shows a hint in place of project pages', () => {
   const home = renderShell('#/home');
   expect(find('nav[aria-label="Navigation"]').textContent).toContain('Pick a project');
   act(() => home.unmount());
-});
-
-test('bare Escape leaves desktop Settings, but not from a field, with a dialog open, with a modifier, or outside Settings', () => {
-  const press = (init: KeyboardEventInit = {}, target: EventTarget = document.body) => act(() => void target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, ...init })));
-  const root = renderShell('#/settings/general?from=p1', { closeHref: '#/p/p1/work', children: <input aria-label="Field" /> });
-  window.location.hash = '#/settings/general?from=p1';
-  press({ ctrlKey: true });
-  press({}, find('input'));
-  const dialog = document.body.appendChild(document.createElement('div'));
-  dialog.setAttribute('role', 'dialog');
-  press();
-  dialog.remove();
-  expect(window.location.hash).toBe('#/settings/general?from=p1');
-  press();
-  expect(window.location.hash).toBe('#/p/p1/work');
-  act(() => root.unmount());
-  document.body.innerHTML = '';
-
-  const project = renderShell('#/p/p1/work');
-  press();
-  expect(window.location.hash).toBe('#/p/p1/work');
-  act(() => project.unmount());
-});
-
-test('Settings\' page is its chosen section alone, with no frame, gutter or rail of its own', () => {
-  const root = renderShell('#/settings/workflows?from=p1', {
-    children: (
-      <SettingsShell section="workflows" fromProjectId="p1" version="3.20.0" updateTo="3.21.0">
-        <p>Workflows page</p>
-      </SettingsShell>
-    ),
-  });
-  const section = find('section[aria-label="Workflows"]');
-  expect(section.textContent).toBe('Workflows page');
-  expect(section.parentElement?.className).not.toMatch(/rounded|border|(^| )p[xy]?-/);
-  expect(document.querySelectorAll('nav[aria-label="Settings"]')).toHaveLength(1);
-  expect(document.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
-  act(() => root.unmount());
 });
 
 test('on a phone a project has a menu button and project chip, no tab bar, and a left drawer with the same groups, System settings and the version', () => {
@@ -209,12 +206,20 @@ test('on a phone a project has a menu button and project chip, no tab bar, and a
   expect(opened).toHaveBeenCalledTimes(2);
 
   click(menu);
-  click(buttons(find('[role="dialog"]')).find((button) => button.textContent === 'System settings') as HTMLElement);
-  expect(window.location.hash).toBe('#/settings?from=p1');
+  const reopened = find('[role="dialog"]');
+  const phoneDock = dock(reopened);
+  expect(phoneDock.map((button) => button.getAttribute('aria-label'))).toEqual([...DOCK.slice(0, 4), 'Server & Updates, update available']);
+  expect(phoneDock.every((button) => button.className.includes('size-11'))).toBe(true);
+  expect(find('[data-settings-dock]', reopened).className).not.toContain('pointer-events-auto');
+  act(() => phoneDock[4]?.focus());
+  expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  click(phoneDock[2] as HTMLElement);
+  expect(window.location.hash).toBe('#/p/p1/work?settings=connections');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
 });
 
-test('on a phone Home has the menu button and no chip, with a hint in the drawer; Settings has a Back instead of a menu', () => {
+test('on a phone Home has the menu button and no chip, with a hint in the drawer', () => {
   stubPhone();
   const root = renderShell('#/home', { updateTo: null });
   const header = find('header');
@@ -224,36 +229,6 @@ test('on a phone Home has the menu button and no chip, with a hint in the drawer
   expect(find('[role="dialog"]').textContent).toContain('All projects');
   expect(find('[role="dialog"]').textContent).toContain('Pick a project');
   act(() => root.unmount());
-});
-
-test('on a phone the Settings root lists the five sections, a tap pushes one under a DrillBar, and its back returns to the list', () => {
-  stubPhone();
-  const root = renderShell('#/settings?from=p1', {
-    closeHref: '#/p/p1/work',
-    children: <SettingsShell section={null} fromProjectId="p1" version="3.20.0" updateTo="3.21.0"><p>Page</p></SettingsShell>,
-  });
-  expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
-  expect(find('header').textContent).not.toContain('Applies to all projects on this host');
-  expect(document.body.textContent).toContain('Applies to all projects on this host');
-  const list = find('nav[aria-label="Settings sections"]');
-  const rows = buttons(list);
-  expect(rows.map((button) => button.textContent)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
-  expect(dots(list, 'Update available')).toBe(1);
-  expect(document.body.textContent).toContain('v3.20.0');
-  click(buttons(find('header')).find((button) => button.getAttribute('aria-label') === 'Back to Relay') as HTMLElement);
-  expect(window.location.hash).toBe('#/p/p1/work');
-  click(rows[4] as HTMLElement);
-  expect(window.location.hash).toBe('#/settings/server?from=p1');
-  act(() => root.unmount());
-  document.body.innerHTML = '';
-
-  const drilled = renderShell('#/settings/server?from=p1', {
-    children: <SettingsShell section="server" fromProjectId="p1" version="3.20.0" updateTo={null}><p>Server page</p></SettingsShell>,
-  });
-  expect(find('section[aria-label="Server & Updates"]').textContent).toBe('Server page');
-  click(find('button[aria-label="Back to System settings"]'));
-  expect(window.location.hash).toBe('#/settings?from=p1');
-  act(() => drilled.unmount());
 });
 
 test('the drawer does not reopen after closing via navigation or widening past md', () => {

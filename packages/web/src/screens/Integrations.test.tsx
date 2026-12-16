@@ -85,7 +85,6 @@ afterEach(() => {
 test('registry cards render in their state; loading, empty and error states each say so', async () => {
   const screen = renderIntegrations();
   expect(find('[role="status"]').textContent).toBe('Loading connections…');
-  expect(document.body.textContent).toContain('Applies to all projects on this host');
   expect(find('h1').textContent).toContain('Connections');
 
   await screen.show([

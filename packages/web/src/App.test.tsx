@@ -14,7 +14,7 @@ vi.mock('./screens/Home', () => ({ Home: () => <p>Home page</p> }));
 vi.mock('./screens/LeadChat', () => ({ LeadChat: ({ projectId }: { projectId: string }) => <p>Lead of {projectId}</p> }));
 vi.mock('./screens/Efficiency', () => ({ Efficiency: () => null }));
 vi.mock('./screens/SystemSettings', () => ({ SystemSettings: () => <p>General page</p> }));
-// The Workflows chunk stays pending until the test lets it load, to watch the Settings shell meanwhile.
+// The Workflows chunk stays pending until the test lets it load, to watch the Settings modal meanwhile.
 const workflowsChunk = vi.hoisted(() => ({ release: () => undefined as void, loaded: undefined as unknown as Promise<void> }));
 workflowsChunk.loaded = new Promise<void>((resolve) => (workflowsChunk.release = resolve));
 vi.mock('./screens/Workflows', async () => {
@@ -128,8 +128,8 @@ test('nothing of the app paints until the host view arrives, and a fresh install
   act(() => app.root.unmount());
 });
 
-test('the Theme sandbox, route placeholder and project selector are gone', () => {
-  expect(['./screens/ThemeSandbox.tsx', './components/RoutePlaceholder.tsx', './components/ProjectSelector.tsx'].map((path) => existsSync(new URL(path, import.meta.url)))).toEqual([false, false, false]);
+test('the Theme sandbox, route placeholder, project selector and Settings shell are gone', () => {
+  expect(['./screens/ThemeSandbox.tsx', './components/RoutePlaceholder.tsx', './components/ProjectSelector.tsx', './layouts/SettingsShell.tsx'].map((path) => existsSync(new URL(path, import.meta.url)))).toEqual([false, false, false, false]);
 });
 
 test('the project nav is dotted while triggers are unread or a release awaits the owner, and clear live', async () => {
@@ -177,66 +177,64 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   act(() => app.root.unmount());
 });
 
-test('System settings opens Settings, and its Back returns to the exact page it was opened from, else the project Lead or Home after a reload', async () => {
-  const sidebarButton = (text: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('aside button')).find((button) => button.textContent?.startsWith(text));
-  const press = async (text: string) => {
-    act(() => sidebarButton(text)?.click());
-    await settle();
-  };
-  let app = renderApp('#/p/p1/lead?chat=c1');
+const dockIcon = (section: string) => document.querySelector<HTMLButtonElement>(`[data-settings-dock] button[data-settings-section="${section}"]`);
+const modalTitle = () => document.querySelector('[data-slot="modal"] h2')?.textContent;
+
+test('Settings overlay the page: the Lead chat stays mounted through open, switch and close, the dock switches and Back closes, and the modal paints before a lazy section loads', async () => {
+  const app = renderApp('#/p/p1/lead?chat=c1');
   await app.projects('p1');
   await settle();
-  expect(document.querySelector('header button[aria-label="Settings"]')).toBeNull();
-  await press('System settings');
-  expect(window.location.hash).toBe('#/settings/general?from=p1');
-  expect(sidebarButton('System settings')?.getAttribute('aria-current')).toBe('page');
-  await press('Back to');
-  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
-  act(() => app.root.unmount());
+  const lead = Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Lead of p1');
+  expect(lead).toBeDefined();
+  expect(document.querySelector('[data-slot="modal"]')).toBeNull();
 
-  app = renderApp('#/settings/workflows?from=p1');
-  await app.projects('p1');
+  act(() => dockIcon('general')?.click());
   await settle();
-  await press('Back to');
-  expect(window.location.hash).toBe('#/p/p1/lead');
-  act(() => app.root.unmount());
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1&settings=general');
+  expect(modalTitle()).toBe('General');
+  expect(document.querySelector('[data-slot="modal"]')?.textContent).toContain('General page');
+  // the modal is a sibling of the shell, so no screen's header can land in the page's top bar
+  expect(document.querySelector('header')?.contains(document.querySelector('[data-slot="modal"]'))).toBe(false);
 
-  app = renderApp('#/settings/workflows');
-  await app.projects('p1');
+  act(() => dockIcon('workflows')?.click());
   await settle();
-  await press('Back to');
-  expect(window.location.hash).toBe('#/home');
-  act(() => app.root.unmount());
-});
-
-test('switching Settings sections keeps the rail mounted while the next section loads in the right pane', async () => {
-  const app = renderApp('#/settings/general');
-  await app.projects('p1');
-  await settle();
-  const rail = document.querySelector('nav[aria-label="Settings"]');
-  expect(rail).not.toBeNull();
-  expect(document.body.textContent).toContain('General page');
-
-  act(() => {
-    window.location.hash = '#/settings/workflows';
-  });
-  await settle();
-  expect(document.querySelector('nav[aria-label="Settings"]')).toBe(rail);
-  expect(document.querySelector('section[aria-label="Workflows"]')).not.toBeNull();
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1&settings=workflows');
+  expect(modalTitle()).toBe('Workflows');
   expect(document.body.textContent).not.toContain('Workflows page');
-
   workflowsChunk.release();
   await settle();
-  expect(document.querySelector('nav[aria-label="Settings"]')).toBe(rail);
   expect(document.body.textContent).toContain('Workflows page');
+
+  act(() => window.history.back());
+  await settle();
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
+  expect(document.querySelector('[data-slot="modal"]')).toBeNull();
+  expect(Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Lead of p1')).toBe(lead);
   act(() => app.root.unmount());
 });
 
-test('on a desktop the Settings root opens General, keeping the project it was opened from', async () => {
-  const app = renderApp('#/settings?from=p1');
+test('old settings links become the overlay on the project they came from, an unknown project leaves it open over Home, and the dock is disabled offline', async () => {
+  let app = renderApp('#/settings/workflows?from=p1');
   await app.projects('p1');
   await settle();
-  expect(window.location.hash).toBe('#/settings/general?from=p1');
+  expect(window.location.hash).toBe('#/p/p1/lead?settings=workflows');
+  expect(modalTitle()).toBe('Workflows');
+  act(() => app.root.unmount());
+
+  app = renderApp('#/settings');
+  await settle();
+  expect(window.location.hash).toBe('#/home?settings=general');
+  act(() => app.root.unmount());
+
+  app = renderApp('#/p/gone/lead?settings=server');
+  await app.projects('p1');
+  await settle();
+  expect(window.location.hash).toBe('#/home?settings=server');
+  expect(modalTitle()).toBe('Server & Updates');
+
+  expect(dockIcon('server')?.disabled).toBe(false);
+  act(() => app.events?.closed());
+  expect(dockIcon('server')?.disabled).toBe(true);
   act(() => app.root.unmount());
 });
 
@@ -252,19 +250,6 @@ test('Cmd+K opens the quick switcher over the views already followed: opening it
   act(() => option?.click());
   await settle();
   expect(window.location.hash).toBe('#/p/p2/lead');
-  act(() => app.root.unmount());
-});
-
-test('in Settings opened from a project the quick switcher offers no project screens, yet Settings picks keep that project', async () => {
-  const app = renderApp('#/settings/general?from=p1');
-  await app.projects('p1');
-  await settle();
-  act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })));
-  const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
-  expect(options.some((each) => each.textContent === 'Efficiency')).toBe(false);
-  act(() => options.find((each) => each.textContent === 'Workflows')?.click());
-  await settle();
-  expect(window.location.hash).toBe('#/settings/workflows?from=p1');
   act(() => app.root.unmount());
 });
 

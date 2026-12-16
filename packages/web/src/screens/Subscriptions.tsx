@@ -4,12 +4,11 @@ import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Banner, Skeleton } from '../components/relay/Extras';
 import { Tabs } from '../components/relay/Tabs';
 import { UsageBurnPanel } from '../components/UsageBurnPanel';
-import { navigate, useLocation } from '../layouts/nav';
+import { navigate, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { Grid } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
-import { withHostScope } from '../components/SettingsPanel';
 import { Page } from '../components/relay/Templates';
 import { SubscriptionAuthSheet, type AuthSheetTab } from '../components/SubscriptionAuthSheet';
 import { SubscriptionCard, type SubscriptionAction } from '../components/SubscriptionCard';
@@ -75,17 +74,11 @@ type Sheet =
 
 const TABS = [{ value: 'subscriptions', label: 'Subscriptions' }, { value: 'usage', label: 'Usage & Burn' }] as const;
 
-/** The tab the hash names (`?tab=usage`); a switch rewrites only that parameter, keeping `from`. */
+/** The tab the settings overlay names (`?settings=subscriptions.usage`); a switch rewrites only that, keeping the page under it. */
 function useTab(): { readonly tab: 'subscriptions' | 'usage'; readonly choose: (value: string) => void } {
   const location = useLocation();
-  const tab = location.params.get('tab') === 'usage' ? 'usage' : 'subscriptions';
-  const choose = (value: string) => {
-    const params = new URLSearchParams(location.params);
-    if (value === 'usage') params.set('tab', 'usage');
-    else params.delete('tab');
-    const query = params.toString();
-    navigate(`#/settings/subscriptions${query === '' ? '' : `?${query}`}`, { replace: true });
-  };
+  const tab = location.settings?.tab === 'usage' ? 'usage' : 'subscriptions';
+  const choose = (value: string) => navigate(settingsOverlayHref(location, 'subscriptions', value === 'usage' ? 'usage' : null), { replace: true });
   return { tab, choose };
 }
 
@@ -109,7 +102,6 @@ export function Subscriptions() {
     <>
       <PageHeader
         title="Subscriptions"
-        meta={phone ? undefined : withHostScope()}
         tabs={<Tabs variant={phone ? 'equal' : 'bar'} items={TABS} value={tab} onValueChange={choose} />}
         actions={tab !== 'subscriptions' ? undefined : (
           <ButtonGroup>
