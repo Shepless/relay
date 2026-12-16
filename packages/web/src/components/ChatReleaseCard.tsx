@@ -8,6 +8,7 @@ import { CardActions, CardError, cardHead, InlineCard, pastOutcome, useCardActio
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
+import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { StatusBadge, StatusIcon, WorkTypeLabel, type StatusTone } from './relay/Status';
 import { NoteForm, RELEASE_STATUS, ReleaseNotices, StepBar, milestoneName, useReleaseAction, type Release } from './release-parts';
 
@@ -87,7 +88,7 @@ function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer
     case 'open':
       return <OpenRelease release={shown.release} actions={releases} />;
     case 'shipped':
-      return <ShippedRelease release={shown.release} openReleases={releases.openReleases} />;
+      return <ShippedRelease projectId={releases.projectId} release={shown.release} openReleases={releases.openReleases} />;
     default:
       return <SettledRelease shown={shown} title={title} stats={stats} settledAnswer={settledAnswer ?? null} />;
   }
@@ -123,6 +124,7 @@ function OpenRelease({ release, actions }: { readonly release: Release; readonly
       <div className="small flex min-w-0 flex-col gap-1 break-words">
         <ReleaseNotices release={release} />
       </div>
+      <ReleasePublishPlan projectId={actions.projectId} release={release} />
       <Notes notes={release.notes} />
       {!releasing && <GateActions key={release.state} release={release} actions={actions} />}
     </InlineCard>
@@ -140,25 +142,31 @@ function Progress({ release }: { readonly release: Release }) {
           <StepBar steps={release.steps} />
         </>
       )}
-      {release.state === 'running' && release.publishPhase != null && <PublishPhaseTrack phase={release.publishPhase} />}
+      {release.state === 'running' && release.publishPhase != null && <PublishPhaseTrack release={release} phase={release.publishPhase} />}
     </div>
   );
 }
 
 const PHASES = [
   { phase: 'build', label: 'Build' },
+  { phase: 'verify', label: 'Verify' },
   { phase: 'git', label: 'Git' },
   { phase: 'push', label: 'Push' },
 ] as const satisfies readonly { readonly phase: NonNullable<Release['publishPhase']>; readonly label: string }[];
 
+/** Verify is a phase only for a release whose images have a verify command (or that is verifying now); a single-image release keeps Build → Git → Push. */
+const phasesOf = (release: Release, phase: NonNullable<Release['publishPhase']>) =>
+  PHASES.filter((each) => each.phase !== 'verify' || phase === 'verify' || release.publishPlan?.items.some((item) => item.hasVerify) === true);
+
 const phaseTone = (at: number, current: number): StatusTone => (at < current ? 'completed' : at === current ? 'building' : 'planned');
 
-/** Build → Git → Push: phases before the current one done, the current one live, the rest still to come. */
-function PublishPhaseTrack({ phase }: { readonly phase: NonNullable<Release['publishPhase']> }) {
-  const current = PHASES.findIndex((each) => each.phase === phase);
+/** Build → (Verify →) Git → Push: phases before the current one done, the current one live, the rest still to come. */
+function PublishPhaseTrack({ release, phase }: { readonly release: Release; readonly phase: NonNullable<Release['publishPhase']> }) {
+  const phases = phasesOf(release, phase);
+  const current = phases.findIndex((each) => each.phase === phase);
   return (
     <ol aria-label="Publish phases" className="caption flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      {PHASES.map((each, at) => (
+      {phases.map((each, at) => (
         <li key={each.phase} data-phase={each.phase} data-tone={phaseTone(at, current)} className="flex items-center gap-1.5">
           {at > 0 && <Icon name="chevron-right" size={12} className="text-muted-foreground" />}
           <StatusIcon tone={phaseTone(at, current)} size={14} />
@@ -219,7 +227,7 @@ function Notes({ notes }: { readonly notes: string }) {
   );
 }
 
-function ShippedRelease({ release, openReleases }: { readonly release: Release; readonly openReleases: () => void }) {
+function ShippedRelease({ projectId, release, openReleases }: { readonly projectId: string; readonly release: Release; readonly openReleases: () => void }) {
   const word = release.version === null ? 'Released' : `Released ${release.version}`;
   return (
     <InlineCard
@@ -238,6 +246,7 @@ function ShippedRelease({ release, openReleases }: { readonly release: Release; 
       }
     >
       <span className="body min-w-0 font-semibold break-words">{milestoneName(release)}</span>
+      <ReleasePublishPlan projectId={projectId} release={release} />
       <Notes notes={release.notes} />
     </InlineCard>
   );

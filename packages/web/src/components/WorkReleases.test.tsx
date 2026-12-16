@@ -350,3 +350,41 @@ test('Changes on a release reads its combined diff once opened, and closes again
   click(button('Changes'));
   expect(document.body.textContent).not.toContain('Reading the diff');
 });
+
+const planItem = (over: Partial<NonNullable<Release['publishPlan']>['items'][number]> = {}): NonNullable<Release['publishPlan']>['items'][number] => ({
+  id: 'primary', label: 'App', image: 'acme/app', tags: ['3.6.0'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary',
+  locked: true, hasVerify: false, probeStatus: 'exists', probeError: null, ...over,
+});
+
+test('a gate with companion images lists the plan, toggles a companion and retries a failed registry probe; a shipped release lists digests and skipped reasons; a single-image one shows neither', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release()] });
+  expect(document.body.textContent).not.toContain('Images to publish');
+
+  const worker = planItem({ id: 'worker', label: 'Worker', image: 'acme/worker', reason: 'unchanged', defaultReason: 'unchanged', locked: false, included: false, defaultIncluded: false, probeStatus: 'error', probeError: 'registry timed out' });
+  await screen.show('releases', { releases: [release({ publishPlan: { computedAt: 1, baseCommitId: null, headCommitId: 'abcdef1', items: [planItem(), worker] } })] });
+  const switches = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
+  expect(switches.map((each) => each.disabled)).toEqual([true, false]);
+  expect(document.body.textContent).toContain('could not be checked for Worker: registry timed out');
+  await click(switches[1] as Element);
+  await screen.answer('release.decide', { ok: true });
+  await click(button('Retry probe'));
+  expect(screen.calls('release.decide')).toEqual([
+    { releaseId: 'rel-6', decision: 'set_images', imageOverrides: { worker: true } },
+    { releaseId: 'rel-6', decision: 'reprobe' },
+  ]);
+
+  const shipped = release({
+    releaseId: 'rel-5', state: 'released', releasedAt: Date.now(), commitId: null,
+    publishedImages: [
+      { id: 'primary', label: 'App', image: 'acme/app', tags: ['3.5.0'], status: 'pushed', reason: 'primary', digest: `sha256:${'b2'.repeat(32)}`, verified: true },
+      { id: 'worker', label: 'Worker', image: 'acme/worker', tags: ['3.5.0'], status: 'skipped', reason: 'unchanged', digest: null, verified: false },
+    ],
+  });
+  await screen.show('releases', { releases: [shipped] });
+  await click(rows()[0] as Element);
+  expect(document.body.textContent).toContain('acme/app:3.5.0');
+  expect(document.body.textContent).toContain('sha256:b2b2b2b2b2b2');
+  expect(document.body.textContent).toContain('Skipped · Unchanged');
+  expect(button('Copy digest')).toBeDefined();
+});

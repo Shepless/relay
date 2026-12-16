@@ -16,6 +16,7 @@ import { ChatMarkdown } from './ChatMarkdown';
 import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
+import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { ReleaseNotesEditor, TrainCard, milestoneLabel, slicesWord, type Train } from './release-train';
 import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
@@ -210,6 +211,9 @@ function ChangesToggle({ open, size, onToggle }: { readonly open: boolean; reado
 /** Once git tagging or the push has started, the cut can no longer be aborted or dismissed. */
 const pastPublishPoint = (release: Release): boolean => release.publishPhase === 'git' || release.publishPhase === 'push';
 
+/** Whether the release has a publish plan or shipped images to show; a single-image release has neither. */
+const hasPublishImages = (release: Release): boolean => (release.publishPlan?.items.length ?? 0) > 0 || (release.publishedImages?.length ?? 0) > 0;
+
 /** Still in the pre-publish verify phase (not yet building, tagging, or pushing). */
 const isVerifying = (release: Release): boolean => (release.state === 'pending' || release.state === 'running') && release.publishPhase == null;
 
@@ -260,6 +264,7 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
       >
         <Column gap={3}>
           {release.steps.length > 0 && <div className="overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>}
+          <ReleasePublishPlan projectId={projectId} release={release} />
           <ReleaseNotesEditor projectId={projectId} release={release} />
         </Column>
       </Callout>
@@ -271,9 +276,21 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
         }} />
       )}
       {error !== null && <Failure message={error} />}
-      {open && <Panel><PanelRow top><ReleaseDetails release={release} slices={slices} pulls={pulls} inCard /></PanelRow></Panel>}
+      {open && <Panel><PanelRow top><ReleaseDetails projectId={projectId} release={release} slices={slices} pulls={pulls} inCard /></PanelRow></Panel>}
       {changes && <Panel><PanelRow top><ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} /></PanelRow></Panel>}
     </Column>
+  );
+}
+
+/** What a release in flight says about itself under its track: why it failed, its notices, or the clean-worktree check it is on. */
+function FlightNotices({ release, phone }: { readonly release: Release; readonly phone: boolean }) {
+  return (
+    <>
+      {release.state === 'held'
+        ? <PanelRow top><ReleaseFailed release={release} phone={phone} /></PanelRow>
+        : hasReleaseNotice(release) && <PanelRow top className="flex-col items-start gap-1 text-[13px]"><ReleaseNotices release={release} /></PanelRow>}
+      {isVerifying(release) && <PanelRow top className="text-xs text-muted-foreground">{verifyingLine(release)}</PanelRow>}
+    </>
   );
 }
 
@@ -299,14 +316,12 @@ function FlightCard({ projectId, release, slices, pulls, open, phone, onToggle }
           <div className="min-w-0 flex-1 overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>
         </PanelRow>
       )}
-      {release.state === 'held'
-        ? <PanelRow top><ReleaseFailed release={release} phone={phone} /></PanelRow>
-        : hasReleaseNotice(release) && <PanelRow top className="flex-col items-start gap-1 text-[13px]"><ReleaseNotices release={release} /></PanelRow>}
-      {isVerifying(release) && <PanelRow top className="text-xs text-muted-foreground">{verifyingLine(release)}</PanelRow>}
+      <FlightNotices release={release} phone={phone} />
+      {hasPublishImages(release) && <PanelRow top><ReleasePublishPlan projectId={projectId} release={release} /></PanelRow>}
       <PanelRow top><ReleaseNotesEditor projectId={projectId} release={release} /></PanelRow>
       <FlightActions release={release} busy={busy} size={size} open={open} onRetry={retry} onGo={() => decide('go')} onDismiss={() => decide('dismiss')} onAbort={() => decide('abort')} onToggle={onToggle} changes={changes} onChanges={() => setChanges((now) => !now)} />
       {error !== null && <PanelRow top><Failure message={error} /></PanelRow>}
-      {open && <PanelRow top><ReleaseDetails release={release} slices={slices} pulls={pulls} inCard /></PanelRow>}
+      {open && <PanelRow top><ReleaseDetails projectId={projectId} release={release} slices={slices} pulls={pulls} inCard /></PanelRow>}
       {changes && <PanelRow top><ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} /></PanelRow>}
     </Panel>
   );
@@ -383,7 +398,7 @@ function ShippedRow({ projectId, release, slices, pulls, open, phone, onToggle }
       />
       {open && (
         <PanelRow top className="flex-col items-stretch gap-3 border-t border-border">
-          <ReleaseDetails release={release} slices={slices} pulls={pulls} />
+          <ReleaseDetails projectId={projectId} release={release} slices={slices} pulls={pulls} />
           <div><ChangesToggle open={changes} size={phone ? 'touch' : 'sm'} onToggle={() => setChanges((now) => !now)} /></div>
           {changes && <ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} />}
         </PanelRow>
@@ -393,6 +408,7 @@ function ShippedRow({ projectId, release, slices, pulls, open, phone, onToggle }
 }
 
 interface ReleaseDetailsProps {
+  readonly projectId: string;
   readonly release: Release;
   readonly slices: readonly PlanSlice[] | null;
   readonly pulls: Pulls;
@@ -422,16 +438,18 @@ function PullRequests({ pulls }: { readonly pulls: Pulls }) {
 }
 
 /** Everything the summary leaves out: the commit, the step track, the included slices, the full notes and any open pull requests. */
-function ReleaseDetails({ release, slices, pulls, inCard = false }: ReleaseDetailsProps) {
+function ReleaseDetails({ projectId, release, slices, pulls, inCard = false }: ReleaseDetailsProps) {
   const notes = inCard ? '' : release.notes.trim();
   const track = !inCard && release.steps.length > 0;
   const included = slices !== null && slices.length > 0;
-  const parts = [release.commitId !== null, track, included, notes !== '', pulls.error !== null, pulls.open.length > 0];
+  const images = !inCard && hasPublishImages(release);
+  const parts = [release.commitId !== null, images, track, included, notes !== '', pulls.error !== null, pulls.open.length > 0];
   return (
     <div id={detailsId(release)} role="region" aria-label={`${milestoneName(release)} details`} className="flex min-w-0 flex-1 flex-col gap-4 text-[13px] animate-in fade-in-0">
       {!parts.includes(true) && <p className="text-muted-foreground">No details recorded.</p>}
       {release.commitId !== null && <CommitLine commitId={release.commitId} />}
       {track && <div className="overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>}
+      {images && <ReleasePublishPlan projectId={projectId} release={release} />}
       {included && <DetailSection title={`Included slices · ${slices.length}`}><IncludedSlices slices={slices} /></DetailSection>}
       {notes !== '' && <DetailSection title="Release notes"><ChatMarkdown text={notes} streaming={false} renderCard={() => null} /></DetailSection>}
       <PullRequests pulls={pulls} />

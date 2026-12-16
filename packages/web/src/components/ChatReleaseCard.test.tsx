@@ -10,7 +10,7 @@ import { ChatReleaseCard, type ReleaseActions } from './ChatReleaseCard';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 type Release = ViewValue<'releases'>['releases'][number];
-type Sent = { readonly type: string; readonly subId?: string; readonly view?: { readonly name: string } };
+type Sent = { readonly type: string; readonly subId?: string; readonly view?: { readonly name: string }; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 
 const MILESTONE = '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b' as MilestoneId;
 const OTHER = '11111111-0000-4000-8000-000000000001' as MilestoneId;
@@ -48,7 +48,9 @@ function mount(props: { readonly cardAt?: number; readonly settledAnswer?: strin
   const sub = sent.find((message) => message.type === 'view.sub');
   const show = (releases: readonly Release[]) =>
     act(async () => events?.message(JSON.stringify({ type: 'view.patch', subId: sub?.subId, rev: (rev += 1), view: { name: 'releases', value: { releases } } })));
-  return { actions, sub, show };
+  const answerLast = (name: string) =>
+    act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: sent.filter((message) => message.call?.name === name).at(-1)?.callId, answer: { name, output: { ok: true } } })));
+  return { actions, sub, show, sent, answerLast };
 }
 
 const text = () => document.body.textContent ?? '';
@@ -142,4 +144,46 @@ test('an open release that vanishes without shipping reads Dismissed; with no re
   expect(text()).toContain('Slices7');
   expect(document.querySelector('[data-slot="settled"]')?.textContent).toBe('Milestone removed');
   expect(buttons()).toEqual([]);
+});
+
+const item = (over: Partial<NonNullable<Release['publishPlan']>['items'][number]>): NonNullable<Release['publishPlan']>['items'][number] => ({
+  id: 'primary', label: 'App', image: 'acme/app', tags: ['1.2.0'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary',
+  locked: true, hasVerify: false, probeStatus: 'exists', probeError: null, ...over,
+});
+const PLAN = (items: ReturnType<typeof item>[]): NonNullable<Release['publishPlan']> => ({ computedAt: CARD_AT, baseCommitId: null, headCommitId: 'abcdef1', items });
+const switches = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
+
+test('a multi-image release shows its publish plan at the gate with companion toggles and Retry probe, a Verify phase while publishing, and shipped digests; a single-image one shows none of it', async () => {
+  const { show, sent, answerLast } = mount({ cardAt: CARD_AT });
+  const calls = () => sent.filter((message) => message.call?.name === 'release.decide').map((message) => message.call?.input);
+  await show([release()]);
+  expect(text()).not.toContain('Images to publish'); // single image: unchanged
+
+  const api = item({ id: 'api', label: 'API', image: 'acme/api', reason: 'unchanged', defaultReason: 'unchanged', locked: false, included: false, defaultIncluded: false, probeStatus: 'error', probeError: 'registry timed out', hasVerify: true });
+  await show([release({ publishPlan: PLAN([item({}), api]) })]);
+  expect(text()).toContain('acme/app:1.2.0');
+  expect(switches().map((each) => each.disabled)).toEqual([true, false]); // the primary is locked in
+  expect(text()).toContain('could not be checked for API: registry timed out');
+  await act(async () => switches()[1]?.click());
+  await answerLast('release.decide');
+  await click('Retry probe');
+  expect(calls()).toEqual([{ releaseId: 'rel-1', decision: 'set_images', imageOverrides: { api: true } }, { releaseId: 'rel-1', decision: 'reprobe' }]);
+
+  // a verify command makes Verify a publish phase between Build and Git
+  await show([release({ state: 'running', publishPhase: 'verify', publishPlan: PLAN([item({}), { ...api, probeStatus: 'exists', probeError: null }]) })]);
+  expect(Array.from(document.querySelectorAll('[data-phase]')).map((phase) => `${phase.textContent}:${phase.getAttribute('data-tone')}`)).toEqual(['Build:completed', 'Verify:building', 'Git:planned', 'Push:planned']);
+  expect(switches().every((each) => each.disabled)).toBe(true);
+
+  await show([release({
+    state: 'released', releasedAt: CARD_AT + 1,
+    publishedImages: [
+      { id: 'primary', label: 'App', image: 'acme/app', tags: ['1.2.0'], status: 'pushed', reason: 'primary', digest: `sha256:${'a1'.repeat(32)}`, verified: true },
+      { id: 'api', label: 'API', image: 'acme/api', tags: ['1.2.0'], status: 'skipped', reason: 'unchanged', digest: null, verified: false },
+    ],
+  })]);
+  expect(text()).toContain('sha256:a1a1a1a1a1a1');
+  expect(text()).not.toContain('a1'.repeat(32));
+  expect(text()).toContain('Verified');
+  expect(text()).toContain('Skipped · Unchanged');
+  expect(document.querySelector('button[aria-label="Copy digest"]')).not.toBeNull();
 });
