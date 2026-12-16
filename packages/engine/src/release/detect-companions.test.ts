@@ -53,13 +53,22 @@ test('a multi-service Compose file suggests each service that builds, skipping t
   expect(detectCompanionCandidates(dir, PRIMARY)).toEqual([
     {
       id: 'updater', label: 'updater', image: 'acme/tiktok-updater', dockerfile: 'updater/Dockerfile.prod', context: 'updater', target: 'runtime',
-      platforms: ['linux/amd64', 'linux/arm64'], tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['updater/'], source: 'compose (service: updater)',
+      platforms: ['linux/amd64', 'linux/arm64'], tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['updater/'], source: 'compose.yml (service: updater)',
     },
     {
       id: 'signer', label: 'signer', image: 'acme/native-signer', dockerfile: 'signer/Dockerfile', context: 'signer',
-      tagMode: 'fixed', fixedTag: '46.2.3', publishPolicy: 'if_missing', source: 'compose (service: signer)',
+      tagMode: 'fixed', fixedTag: '46.2.3', publishPolicy: 'if_missing', source: 'compose.yml (service: signer)',
     },
   ]);
+});
+
+test('a service with long-syntax volumes and ports does not hide the services after it, and an interpolated tag default is no tag', () => {
+  const compose = [
+    'services:', '  app:', '    build: .', '    ports:', '      - target: 80', '        published: 8080', '    volumes:', '      - type: bind',
+    '        source: ./data', '        target: /data', '  updater:', '    build: ./updater', '    image: ghcr.io/acme/updater:${TAG:-latest}', '  last:', '    build: ./last', '',
+  ].join('\n');
+  const dir = repoWith({ 'compose.yml': compose, Dockerfile: 'FROM node', 'updater/Dockerfile': 'FROM node', 'last/Dockerfile': 'FROM node' });
+  expect(detectCompanionCandidates(dir, PRIMARY)).toMatchObject([{ id: 'updater', image: 'acme/updater', tagMode: 'release' }, { id: 'last', image: 'acme/last' }]);
 });
 
 test('the primary is known by its build or by its image, however its service is named', () => {

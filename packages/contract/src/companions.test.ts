@@ -41,6 +41,7 @@ test.each<[string, Partial<CompanionImage>, string]>([
   ['33 watch paths', { watchPaths: Array.from({ length: 33 }, (_, index) => `p${index}`) }, 'watchPaths takes'],
   ['a rooted watch path', { watchPaths: ['/src'] }, 'watch path'],
   ['a watch path that climbs out', { watchPaths: ['a/../b'] }, 'watch path'],
+  ['a backslash watch path that climbs out', { watchPaths: ['a\\..\\b'] }, 'watch path'],
   ['a verify command over 1024 characters', { verifyCommand: 'x'.repeat(1025) }, 'verifyCommand'],
   ['a verify command with a newline', { verifyCommand: 'a\nb' }, 'verifyCommand'],
 ])('refuses %s', (_, change, why) => {

@@ -40,11 +40,17 @@ function linesOf(source: string): Line[] {
     .map((raw) => ({ indent: raw.length - raw.trimStart().length, text: raw.trim() }));
 }
 
+function skipDeeper(lines: readonly Line[], at: { i: number }, indent: number): void {
+  while ((lines[at.i]?.indent ?? 0) > indent) at.i += 1;
+}
+
 function parseList(lines: readonly Line[], at: { i: number }, indent: number): Node {
   const items: Node[] = [];
   for (let line = lines[at.i]; line !== undefined && line.indent === indent && line.text.startsWith('-'); line = lines[at.i]) {
     items.push(scalarOf(line.text.slice(1)));
     at.i += 1;
+    // A list of mappings (Compose long-syntax `- type: bind`) continues on deeper lines; they are not this list's items.
+    skipDeeper(lines, at, indent);
   }
   return items;
 }
@@ -52,10 +58,6 @@ function parseList(lines: readonly Line[], at: { i: number }, indent: number): N
 /** The line a key's value continues on when it is a nested mapping or list, else undefined (the value is the rest of its own line). */
 const nestedStart = (next: Line | undefined, indent: number, rest: string): Line | undefined =>
   rest === '' && next !== undefined && (next.indent > indent || (next.indent === indent && next.text.startsWith('-'))) ? next : undefined;
-
-const skipDeeper = (lines: readonly Line[], at: { i: number }, indent: number): void => {
-  while ((lines[at.i]?.indent ?? 0) > indent) at.i += 1;
-};
 
 /** The mapping at `indent`; the lines of a value it does not understand (a multi-line scalar) are skipped, never mistaken for keys. */
 function parseMap(lines: readonly Line[], at: { i: number }, indent: number): Node {
@@ -65,7 +67,7 @@ function parseMap(lines: readonly Line[], at: { i: number }, indent: number): No
     const [, key, rest = ''] = /^([^:]+?):(?:\s+(.*))?$/.exec(line.text) ?? [];
     const nested = nestedStart(lines[at.i], indent, rest);
     if (key) map.set(unquote(key), nested === undefined ? scalarOf(rest) : parseBlock(lines, at, nested.indent));
-    if (nested === undefined) skipDeeper(lines, at, indent);
+    skipDeeper(lines, at, indent);
   }
   return map;
 }
@@ -81,13 +83,13 @@ const asText = (node: Node | undefined): string | undefined => (typeof node === 
 const asMap = (node: Node | undefined): ReadonlyMap<string, Node> | undefined => (node instanceof Map ? node : undefined);
 const asList = (node: Node | undefined): readonly string[] => (Array.isArray(node) ? (node as readonly Node[]).filter((item): item is string => typeof item === 'string') : []);
 
-/** A Compose file's text when it is a regular file inside the repository of at most 64 KB, else undefined. */
-function readCompose(repoDir: string): string | undefined {
+/** A Compose file's name and text when it is a regular file inside the repository of at most 64 KB, else undefined. */
+function readCompose(repoDir: string): { readonly file: string; readonly text: string } | undefined {
   for (const file of COMPOSE_FILES) {
     try {
       checkInside(repoDir, file, 'file', 'Compose file');
       const full = join(repoDir, file);
-      if (statSync(full).size <= MAX_COMPOSE_BYTES) return readFileSync(full, 'utf8');
+      if (statSync(full).size <= MAX_COMPOSE_BYTES) return { file, text: readFileSync(full, 'utf8') };
     } catch {
       // absent, a link out of the repository or unreadable: try the next name
     }
@@ -105,8 +107,9 @@ function repoPath(raw: string): string | undefined {
 /** An image reference as a repository path and its tag: the registry host and any digest dropped; no tag for an interpolated one (`${TAG}`). */
 function parseImageRef(ref: string): { readonly repo: string; readonly tag?: string } {
   const [named = ''] = ref.split('@');
-  const colon = named.lastIndexOf(':');
-  const hasTag = colon > named.lastIndexOf('/');
+  // The tag's colon is the first one after the last slash, so a `${TAG:-latest}` default stays whole inside the tag.
+  const colon = named.indexOf(':', named.lastIndexOf('/') + 1);
+  const hasTag = colon !== -1;
   const path = (hasTag ? named.slice(0, colon) : named).split('/');
   const [head] = path;
   const repo = (path.length > 1 && head !== undefined && (head.includes('.') || head.includes(':') || head === 'localhost') ? path.slice(1) : path).join('/');
@@ -159,7 +162,7 @@ function platformsOf(service: ReadonlyMap<string, Node> | undefined, build: Read
 }
 
 /** The build one Compose service declares (`build: ./dir`, or `build:` with its context, Dockerfile, stage and platforms), or undefined when it builds nothing usable. */
-function composeBuild(name: string, service: Node): Build | undefined {
+function composeBuild(composeFile: string, name: string, service: Node): Build | undefined {
   const fields = asMap(service);
   const build = fields?.get('build');
   const detail = asMap(build);
@@ -168,14 +171,14 @@ function composeBuild(name: string, service: Node): Build | undefined {
   if (build === undefined || context === undefined || file === undefined) return undefined;
   const platforms = platformsOf(fields, detail);
   return {
-    name, context, dockerfile: posix.join(context, file), source: `compose (service: ${name})`,
+    name, context, dockerfile: posix.join(context, file), source: `${composeFile} (service: ${name})`,
     ...textOf(fields, 'image'), ...textOf(detail, 'target'), ...(platforms.length > 0 ? { platforms } : {}),
   };
 }
 
-function composeBuilds(source: string): Build[] {
-  const services = asMap(asMap(parseBlock(linesOf(source), { i: 0 }, 0))?.get('services'));
-  return [...(services ?? [])].flatMap(([name, service]) => composeBuild(name, service) ?? []);
+function composeBuilds({ file: composeFile, text }: { readonly file: string; readonly text: string }): Build[] {
+  const services = asMap(asMap(parseBlock(linesOf(text), { i: 0 }, 0))?.get('services'));
+  return [...(services ?? [])].flatMap(([name, service]) => composeBuild(composeFile, name, service) ?? []);
 }
 
 /** The secondary Dockerfiles: a root `Dockerfile.<name>`, then `<folder>/Dockerfile` of the first 24 visible folders. */

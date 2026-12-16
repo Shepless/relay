@@ -70,7 +70,7 @@ const isRepoRelative = (path: string): boolean =>
   path.trim() !== '' && !CONTROL.test(path) && !/^[\\/]/.test(path) && !DRIVE.test(path) && !path.split(/[\\/]/).includes('..');
 
 const watchPathProblem = (path: string): string | null =>
-  path.trim() === '' || path.length > MAX_WATCH_PATH_CHARS || CONTROL.test(path) || path.startsWith('/') || path.split('/').includes('..')
+  path.trim() === '' || path.length > MAX_WATCH_PATH_CHARS || CONTROL.test(path) || /^[\\/]/.test(path) || path.split(/[\\/]/).includes('..')
     ? `watch path ${JSON.stringify(path)} must be a repository-relative path of at most ${MAX_WATCH_PATH_CHARS} characters, with no leading "/" or ".." segment` : null;
 
 const firstProblem = (problems: readonly (string | null)[]): string | null => problems.find((problem) => problem !== null) ?? null;
