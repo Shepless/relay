@@ -1,16 +1,18 @@
 // The project's settings procedures (house rules, the project check, the deployment binding, the delivery and release settings, pull
 // requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
 // every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
-import { normalizeProjectChecks, type DeploymentTarget, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { normalizeProjectChecks, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
 import { syncOpenPrStates, type MergedPullRequests } from '../git/milestone-branch';
 import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
 import type { Worktrees } from '../git/worktrees';
 import { retentionDaysOf } from '../files/store';
 import { ProjectIntegrationsStore } from '../integrations/registry';
+import { detectCompanionCandidates } from '../release/detect-companions';
+import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
 import { detectProjectChecks } from '../pipeline/detect-check';
 import { checkCommand, checkRepository, resolveCheckCwd, type CheckBlobs } from '../pipeline/project-check';
@@ -137,15 +139,16 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     'integrations.bindings': async (input) => {
       const store = new ProjectIntegrationsStore(conn);
       if (input.op === 'save') {
-        const { area, integrationKey, dockerfile, context } = input.binding;
-        if (area === 'deployment' && integrationKey !== 'relay') checkBuildPaths(repoDir, { dockerfile, context });
+        const { area, integrationKey } = input.binding;
+        if (area === 'deployment' && integrationKey !== 'relay') checkBuildPaths(repoDir, input.binding);
         conn.transaction(() => store.saveBinding(input.binding, (check?.now ?? Date.now)()));
       } else if (input.op === 'reset') {
         conn.transaction(() => store.reset(input.area));
       }
       const { target, source } = await store.getDeployment(repoDir, env);
+      const suggestedCompanions = suggestionsFor(target, repoDir);
       return {
-        deployment: { target, source, problem: deploymentProblem(target, repoDir) },
+        deployment: { target, source, problem: deploymentProblem(target, repoDir), ...(suggestedCompanions.length > 0 ? { suggestedCompanions } : {}) },
         preview: store.areaBinding('preview'), events: store.areaBinding('events'),
       };
     },
@@ -257,25 +260,30 @@ function problemOf(check: () => void): string | null {
   }
 }
 
-/** Why a registry deployment's Dockerfile or build context cannot be used from the repository as it stands, or null. */
+/** Why a registry deployment's Dockerfile, build context or companions' build paths cannot be used from the repository as it stands, or null. */
 function deploymentProblem(target: DeploymentTarget, repoDir: string | undefined): string | null {
   if (!('registry' in target) || repoDir === undefined) return null;
   return problemOf(() => checkBuildPaths(repoDir, target));
 }
 
-/** A Dockerfile must be a file and a build context a folder, both inside the repository. */
-function checkBuildPaths(repoDir: string | undefined, { dockerfile, context }: { readonly dockerfile?: string | undefined; readonly context?: string | undefined }): void {
-  if (dockerfile !== undefined) checkInside(repoDir, dockerfile, 'file', 'Dockerfile');
-  if (context !== undefined) checkInside(repoDir, context, 'folder', 'build context');
+/** The companions the repository suggests that the registry deployment does not already have (by id or by image). */
+function suggestionsFor(target: DeploymentTarget, repoDir: string | undefined): DetectedCompanion[] {
+  if (!('registry' in target) || repoDir === undefined) return [];
+  const have = target.companions ?? [];
+  return detectCompanionCandidates(repoDir, target)
+    .filter((found) => !have.some((saved) => saved.id === found.id || saved.image === found.image));
 }
 
-/** `path` must be a relative `kind` inside the repository, wherever its links lead. */
-function checkInside(repoDir: string | undefined, path: string, kind: 'file' | 'folder', what: string): void {
-  if (repoDir === undefined) throw new Error(`This engine was not told where the repository is, so the ${what} cannot be checked`);
-  if (isAbsolute(path)) throw new Error(`The ${what} ${path} is not inside the repository`);
-  const full = resolve(repoDir, path);
-  const stat = statSync(full, { throwIfNoEntry: false });
-  if ((kind === 'file' ? stat?.isFile() : stat?.isDirectory()) !== true) throw new Error(`The repository has no ${kind} ${path}`);
-  const inside = relative(realpathSync(repoDir), realpathSync(full));
-  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new Error(`The ${what} ${path} is not inside the repository`);
+/** Each Dockerfile must be a file and each build context a folder, both inside the repository: the primary image's and every companion's. */
+function checkBuildPaths(
+  repoDir: string | undefined,
+  { dockerfile, context, companions = [] }: { readonly dockerfile?: string | undefined; readonly context?: string | undefined; readonly companions?: readonly CompanionImage[] },
+): void {
+  if (dockerfile !== undefined) checkInside(repoDir, dockerfile, 'file', 'Dockerfile');
+  if (context !== undefined) checkInside(repoDir, context, 'folder', 'build context');
+  for (const companion of companions) {
+    // A companion builds from `Dockerfile` and `.` when it names neither, so those must exist too.
+    checkInside(repoDir, companion.dockerfile ?? 'Dockerfile', 'file', `Dockerfile of companion ${companion.id}`);
+    checkInside(repoDir, companion.context ?? '.', 'folder', `build context of companion ${companion.id}`);
+  }
 }

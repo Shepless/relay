@@ -1,3 +1,4 @@
+import { companionImagesSchema, detectedCompanionSchema } from '../companions';
 import { INTEGRATION_AREAS, INTEGRATION_KEYS, integrationConnectionSchema, integrationDefinitionSchema } from '../integrations';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
 import { MCP_AUTH_MODES, MCP_ROLE_SCOPES, mcpServerSchema } from '../mcp';
@@ -36,7 +37,7 @@ const area = oneOf(INTEGRATION_AREAS);
 /**
  * What a deployment is published through, as one flat shape for every integration (`DeploymentTarget` in
  * `../integrations` is its typed form): Relay's `mode` (and `command`), or a registry's `registry` and `image` with an
- * optional `dockerfile` and `context`, plus the stored `connectionId` a `docker-registry` signs in with.
+ * optional `dockerfile`, `context` and `companions`, plus the stored `connectionId` a `docker-registry` signs in with.
  */
 const deploymentTarget = object({
   integrationKey: oneOf(INTEGRATION_KEYS),
@@ -47,6 +48,7 @@ const deploymentTarget = object({
   image: optional(name),
   dockerfile: optional(name),
   context: optional(name),
+  companions: optional(companionImagesSchema),
 });
 
 /** Which integration serves an Area other than deployment: the owner's saved binding, or the first integration that serves it. */
@@ -132,6 +134,8 @@ export const INTEGRATION_PROCEDURES = {
         source: oneOf(['saved', 'detected']),
         /** Why `target` cannot ship as it stands (a missing Dockerfile or build context); null when nothing is wrong. */
         problem: nullable(string()),
+        /** Companion images the repository's Compose file or secondary Dockerfiles suggest; read-only, never saved by themselves. */
+        suggestedCompanions: optional(array(detectedCompanionSchema)),
       }),
       preview: areaBinding,
       events: areaBinding,

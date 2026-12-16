@@ -300,6 +300,37 @@ test('integrations.bindings answers every Area, binds and resets them, and refus
   expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'deployment' })).toMatchObject({ deployment: { source: 'detected' } });
 });
 
+test('integrations.bindings checks every companion\'s build files inside the repository, round-trips the list, and suggests what Compose builds', async () => {
+  const engine = engineOf();
+  const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
+  made.push({ remove: () => rmSync(outside, { recursive: true, force: true }) });
+  writeFileSync(join(outside, 'Dockerfile'), 'FROM node');
+  mkdirSync(join(engine.dir, 'updater'));
+  writeFileSync(join(engine.dir, 'Dockerfile'), 'FROM node');
+  writeFileSync(join(engine.dir, 'updater', 'Dockerfile'), 'FROM node');
+  symlinkSync(join(outside, 'Dockerfile'), join(engine.dir, 'updater', 'Linked'));
+  symlinkSync(outside, join(engine.dir, 'linked-context'));
+  writeFileSync(join(engine.dir, 'compose.yml'), 'services:\n  app:\n    build: .\n    image: team/app\n  updater:\n    build: ./updater\n    image: team/updater\n');
+  const registry = { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app', dockerfile: 'Dockerfile' } as const;
+  const updater = { id: 'updater', label: 'Updater', image: 'team/updater', tagMode: 'release', publishPolicy: 'always', dockerfile: 'updater/Dockerfile', context: 'updater' } as const;
+  const save = (companion: object) => rpc(engine, 'integrations.bindings', { op: 'save', binding: { ...registry, companions: [companion as typeof updater] } });
+
+  const suggested = await rpc(engine, 'integrations.bindings', { op: 'save', binding: registry });
+  expect(suggested.deployment.suggestedCompanions).toMatchObject([{ id: 'updater', image: 'team/updater', dockerfile: 'updater/Dockerfile', context: 'updater', source: 'compose (service: updater)' }]);
+
+  await expect(save({ ...updater, dockerfile: 'updater/Linked' })).rejects.toThrow('Dockerfile of companion updater updater/Linked is not inside the repository');
+  await expect(save({ ...updater, context: 'linked-context' })).rejects.toThrow('build context of companion updater linked-context is not inside the repository');
+  await expect(save({ ...updater, dockerfile: 'updater/Missing' })).rejects.toThrow('has no file updater/Missing');
+  await expect(save({ ...updater, context: '../x' })).rejects.toThrow('inside the repository');
+
+  const bound = await save(updater);
+  expect(bound.deployment).toMatchObject({ target: { companions: [updater] }, source: 'saved', problem: null });
+  expect(bound.deployment.suggestedCompanions).toBeUndefined();
+  // A companion whose Dockerfile has since gone is flagged on read, not refused.
+  rmSync(join(engine.dir, 'updater', 'Dockerfile'));
+  expect((await rpc(engine, 'integrations.bindings', { op: 'get' })).deployment.problem).toBe('The repository has no file updater/Dockerfile');
+});
+
 /** What `git` and `gh` printed, captured verbatim from a repository on GitHub (signed out, then signed in). */
 const CAPTURED = {
   'git remote get-url origin': 'https://github.com/Shepless/relay.git\n',

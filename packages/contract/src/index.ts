@@ -3,7 +3,7 @@ export * from './lifecycle';
 export { isValidCron, matchesCron, nextCronRun, parseCron, type CronSchedule } from './cron';
 export * from './slice-status';
 export { compareSemver, formatSemver, isNewerVersion, parseSemver, type Semver } from './semver';
-export { normalizeRegistry } from './registry';
+export { normalizeImage, normalizeRegistry } from './registry';
 export {
   detectDirectory, DETECTION_MARKER_FILES, DETECTION_TEXT_FILES, formatCheckLabel, IGNORED_SUBFOLDERS, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, normalizeCheckCwd,
   normalizeProjectChecks, selectChecksForDiff, type DirectoryFiles, type ProjectCheck,
@@ -12,6 +12,7 @@ export * from './pipeline';
 export * from './subscriptions';
 export { COPILOT_PACKAGE, effectiveProviderKey, isValidPackageName, parsePackageSpec, programOf, type PackageSpec } from './launch-package';
 export * from './acp-options';
+export { companionImagesSchema, MAX_COMPANION_IMAGES, validateCompanionImages, type CompanionImage, type DetectedCompanion } from './companions';
 export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type IntegrationConnection } from './integrations';
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';

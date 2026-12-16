@@ -166,3 +166,34 @@ test('a project that saved nothing is offered what its repository suggests, mapp
   conn.transaction(() => store.saveDeployment(LOCAL, 1));
   expect(await store.getDeployment(repo.repo, {})).toEqual({ target: LOCAL, source: 'saved' });
 });
+
+const UPDATER = { id: 'updater', label: 'Updater', image: 'team/updater', tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['updater/'] } as const;
+
+test('companions are kept in config_json beside the image, round-trip through a save and a pin, and an image without any stores no key for them', () => {
+  const conn = testProject();
+  const store = new ProjectIntegrationsStore(conn);
+  const save = (next: DeploymentTarget): DeploymentTarget => conn.transaction(() => store.saveDeployment(next, 1));
+  const config = (): string => (conn.prepare("SELECT config_json AS config FROM project_integrations WHERE area = 'deployment'").get() as { config: string }).config;
+  const target: DeploymentTarget = { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app', companions: [{ ...UPDATER, label: ' Updater ', image: '/team/updater/' }] };
+
+  const saved = save(target);
+  expect(saved).toEqual({ ...target, companions: [UPDATER] });
+  expect(store.saved()).toEqual(saved);
+  expect(parsePinnedDeployment(JSON.stringify(saved))).toEqual(saved);
+  expect(JSON.parse(config())).toEqual({ registry: 'ghcr.io', image: 'team/app', companions: [UPDATER] });
+
+  save({ ...target, companions: [] });
+  expect(config()).toBe('{"registry":"ghcr.io","image":"team/app"}');
+  expect(store.saved()).toEqual({ integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' });
+});
+
+test('a save refuses companions that collide with the primary image or each other, and a stored list that is not valid loads as none', () => {
+  const conn = testProject();
+  const store = new ProjectIntegrationsStore(conn);
+  const target: DeploymentTarget = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'team/app' };
+  expect(() => conn.transaction(() => store.saveDeployment({ ...target, companions: [{ ...UPDATER, image: 'team/app' }] }, 1))).toThrow('primary image');
+  expect(() => conn.transaction(() => store.saveDeployment({ ...target, companions: [UPDATER, UPDATER] }, 1))).toThrow('used twice');
+  conn.prepare("INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES ('deployment', 'local-docker', NULL, ?, 1)")
+    .run(JSON.stringify({ registry: 'localhost:5000', image: 'team/app', companions: [{ ...UPDATER, id: 'primary' }] }));
+  expect(store.saved()).toEqual(target);
+});

@@ -298,6 +298,17 @@ test('integration test forwards image and images, and refuses an empty or oversi
   await expect(call('integration', { action: 'test', connectionId: 'c1', images: Array.from({ length: 18 }, (_, n) => `a/${n}`) })).rejects.toThrow('images');
 });
 
+test('integration bind takes companions through the same rules as the settings, and refuses an invalid or oversized list before any is bound', async () => {
+  const { call } = lead();
+  const bind = { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app' };
+  const updater = { id: 'updater', label: 'Updater', image: 'acme/updater', tagMode: 'release', publishPolicy: 'always' };
+  // a valid list reaches the repository check, which this fixture has none to answer
+  await expect(call('integration', { ...bind, companions: [updater] })).rejects.toThrow('not told where the repository is');
+  await expect(call('integration', { ...bind, companions: [{ ...updater, id: 'primary' }] })).rejects.toThrow('primary image');
+  await expect(call('integration', { ...bind, companions: [{ ...updater, tagMode: 'fixed' }] })).rejects.toThrow('fixedTag');
+  await expect(call('integration', { ...bind, companions: Array.from({ length: 17 }, (_, n) => ({ ...updater, id: `c${n}`, image: `acme/c${n}` })) })).rejects.toThrow('companions');
+});
+
 test('workflow remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-workflow-remove-'));
   dirs.push(dir);

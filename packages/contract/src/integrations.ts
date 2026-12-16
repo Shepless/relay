@@ -2,6 +2,7 @@
 // renders from. Built-in integrations (`relay`, `local-docker`) and external ones (`docker-registry`) share the exact
 // same shape, so nothing anywhere special-cases a built-in. A new Area is one more optional key in `IntegrationAreas`:
 // no migration, no change to existing entries. Nothing here imports Node or the DOM.
+import { type CompanionImage } from './companions';
 import { name, timestamp } from './rpc/common';
 import { boolean, nullable, object, oneOf, optional, record, string, type Infer } from './schema';
 
@@ -13,12 +14,13 @@ const INTEGRATION_AUTH_MODES = ['none', 'credentials', 'token'] as const;
 
 export const INTEGRATION_KEYS = ['relay', 'local-docker', 'docker-registry'] as const;
 
-/** An image built from the repository and pushed to a registry. */
+/** An image built from the repository and pushed to a registry, with the companion images one release pushes beside it. */
 interface RegistryImage {
   readonly registry: string;
   readonly image: string;
   readonly dockerfile?: string;
   readonly context?: string;
+  readonly companions?: readonly CompanionImage[];
 }
 
 /**

@@ -2,9 +2,9 @@
 // the owner has saved no recipe (`release_target IS NULL`). Once one is saved, including `{ kind: 'none' }`, nothing
 // here runs. Precedence, first match wins: `.relay/release.json` -> `package.json` `relay.registry` -> `RELAY_REGISTRY`
 // with a standard `Dockerfile` -> a release script or Makefile target -> semver git tags -> none.
-import { normalizeRegistry } from '@relay-v3/contract';
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, join, normalize, sep } from 'node:path';
+import { normalizeImage, normalizeRegistry } from '@relay-v3/contract';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { runGit } from '../git/git';
 
 /** How a repository says it is released, in the `{ kind, ... }` form `.relay/release.json` and pre-M49 releases keep. */
@@ -15,25 +15,27 @@ export type Recipe =
   | { readonly kind: 'registry'; readonly registry: string; readonly image: string; readonly dockerfile?: string; readonly context?: string };
 type RegistryRecipe = Extract<Recipe, { kind: 'registry' }>;
 
-/** A Docker repository path (`team/app`), lower case, with no tag or digest. */
-const IMAGE = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
 const SEMVER_TAG = /^v?\d+\.\d+\.\d+$/;
 /** Where a repository keeps its Dockerfile, in order; a bounded list, never a crawl. */
 const DOCKERFILES = ['Dockerfile', 'deploy/Dockerfile', 'docker/Dockerfile', '.docker/Dockerfile'] as const;
 const SCRIPTS = ['scripts/release.sh', 'release.sh', 'bin/release', 'scripts/release'] as const;
-
-/** The image as a repository path, or why it is not one. */
-export function normalizeImage(raw: string): string {
-  const image = raw.trim().replace(/^\/+|\/+$/g, '');
-  if (!IMAGE.test(image)) throw new Error(`The image must be a lower-case repository path with no :tag or @digest, like team/app, not ${JSON.stringify(raw)}`);
-  return image;
-}
 
 /** A relative path that stays inside the repository on its face (links are checked when a recipe is saved). */
 export const insideRepo = (path: string): boolean => {
   const normal = normalize(path);
   return path.trim() !== '' && !isAbsolute(normal) && normal !== '..' && !normal.startsWith(`..${sep}`);
 };
+
+/** `path` must be a relative `kind` inside the repository, wherever its links lead. */
+export function checkInside(repoDir: string | undefined, path: string, kind: 'file' | 'folder', what: string): void {
+  if (repoDir === undefined) throw new Error(`This engine was not told where the repository is, so the ${what} cannot be checked`);
+  if (isAbsolute(path)) throw new Error(`The ${what} ${path} is not inside the repository`);
+  const full = resolve(repoDir, path);
+  const stat = statSync(full, { throwIfNoEntry: false });
+  if ((kind === 'file' ? stat?.isFile() : stat?.isDirectory()) !== true) throw new Error(`The repository has no ${kind} ${path}`);
+  const inside = relative(realpathSync(repoDir), realpathSync(full));
+  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new Error(`The ${what} ${path} is not inside the repository`);
+}
 
 const readJson = (file: string): unknown => {
   try {

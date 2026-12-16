@@ -7,6 +7,7 @@
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
 import { MAX_PROJECT_CHECKS } from './checks';
+import { COMPANION_PUBLISH_POLICIES, COMPANION_TAG_MODES, MAX_COMPANION_IMAGES } from './companions';
 import { MCP_ROLE_SCOPES } from './mcp';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
@@ -157,6 +158,22 @@ const workflow: JsonSchema = { description: 'The whole workflow saved, every ste
   kind: choice(WORKFLOW_KINDS, 'What the workflow is for.'), usesWorktree: bool('Whether it builds in its own git worktree.'),
   onFailure: choice(FAILURE_POLICIES, 'What happens when a step fails for good.'), steps: { ...list(workflowStep, 'Every step, in order.'), minItems: 1 },
 }) };
+/** One companion image of a registry deployment; `validateCompanionImages` holds the rest of its rules. */
+const companionItem = obj(
+  {
+    id: text('Its id: lower case letters, digits, "-" or "_" (never "primary").'), label: text('Its display name.'),
+    image: text('Its repository path in the same registry, e.g. acme/updater.'),
+    tagMode: choice(COMPANION_TAG_MODES, '"release" pushes :<version> (and :latest); "fixed" pushes only its fixedTag.'),
+    publishPolicy: choice(COMPANION_PUBLISH_POLICIES, 'When a release pushes it: always, only when its watchPaths changed, only when missing from the registry, or only when the owner picks it.'),
+  },
+  {
+    dockerfile: str('Its Dockerfile, a file inside the repository (default Dockerfile).'), context: str('Its build context, a folder inside the repository (default ".").'),
+    target: str('The Docker build stage to build.'), platforms: list({ type: 'string' }, 'The platforms to build, like linux/amd64 (at most 4).', 4),
+    fixedTag: str('The one tag a "fixed" companion pushes.'), alsoLatest: bool('Whether a "release" companion also pushes :latest (default true).'),
+    watchPaths: list({ type: 'string' }, 'Repository paths or globs whose change publishes an "on_change" companion.', 32),
+    verifyCommand: str('A shell command run on the built image before anything is pushed; {{image}} is the built image.'),
+  },
+);
 const envMap: JsonSchema = { type: 'object', description: 'Environment variables it is started with, each a string (default none).' };
 const previewService = obj({ name: text('The service\'s name, unique in the preview.'), command: text('The shell command that serves it on $PORT.') }, {
   cwd: str('The folder it runs in, relative to the checkout (default its root).'),
@@ -535,6 +552,7 @@ const ACTION_SETS = {
       command: text('The shell command that releases ("relay" deployment, mode "command").'),
       dockerfile: text('The Dockerfile, a file inside the repository (deployment through a registry).'),
       context: text('The docker build context, a folder inside the repository (deployment through a registry).'),
+      companions: list(companionItem, `The companion images one release pushes beside the primary one ("bind" through a registry; [] clears them, at most ${MAX_COMPANION_IMAGES}); "bind" replaces the whole binding, so left out means none.`, MAX_COMPANION_IMAGES),
       serverId: text('The external MCP server, as mcp_list answers it.'),
       name: text('The MCP server\'s display name.'),
       url: text('The MCP server\'s https:// (or local http://) endpoint.'),
@@ -551,10 +569,10 @@ const ACTION_SETS = {
       edit: { does: 'Change a connection\'s name or registry settings; its token is left as it is.', needs: ['connectionId'], takes: ['label', 'registry', 'username', 'scheme'] },
       remove: { does: 'Ask the owner to remove a connection.', needs: ['connectionId'] },
       test: { does: 'Sign in to a saved connection\'s registry, checking push access to image and to each of images when given.', needs: ['connectionId'], takes: ['image', 'images'] },
-      bindings: { does: 'Read which integration serves each Area (deployment, preview, events) of this project, and how the deployment publishes.' },
+      bindings: { does: 'Read which integration serves each Area (deployment, preview, events) of this project, how the deployment publishes, and the companion images the repository suggests (suggestedCompanions).' },
       bind: {
         does: 'Bind an Area of this project to an integration. A deployment through "docker-registry" needs its connectionId; through a registry it needs registry and image.',
-        needs: ['area', 'integrationKey'], takes: ['connectionId', 'mode', 'command', 'registry', 'image', 'dockerfile', 'context'],
+        needs: ['area', 'integrationKey'], takes: ['connectionId', 'mode', 'command', 'registry', 'image', 'dockerfile', 'context', 'companions'],
       },
       unbind: { does: 'Drop an Area\'s saved binding: it goes back to the default, and a deployment to what the repository suggests.', needs: ['area'] },
       mcp_list: { does: 'List the host\'s external MCP servers: endpoint, status, tools and how many projects use each (never a secret).' },

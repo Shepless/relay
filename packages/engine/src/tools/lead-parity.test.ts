@@ -165,6 +165,7 @@ const M1 = '00000000-0000-4000-8000-0000000000a1';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
 const [S1, S2] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
 const LEAD = '00000000-0000-4000-8000-00000000000f';
+const COMPANION = { id: 'updater', label: 'Updater', image: 'acme/updater', tagMode: 'release', publishPolicy: 'always' } as const;
 const WORKER = '00000000-0000-4000-8000-00000000000e';
 const CHAT = '00000000-0000-4000-8000-00000000000c';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
@@ -477,6 +478,7 @@ const PLAN: readonly Plan[] = [
         { action: 'bindings' },
         { action: 'bind', area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' },
         { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' },
+        { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', companions: [COMPANION] },
         { action: 'bind', area: 'preview', integrationKey: 'local-docker' },
         { action: 'unbind', area: 'deployment' },
         { action: 'mcp_list' }, { action: 'mcp_add', name: 'Docs', url: 'https://mcp.example.com/mcp', authMode: 'oauth', scope: 'all_agents' },
@@ -502,11 +504,12 @@ const PLAN: readonly Plan[] = [
         { op: 'add', name: 'Docs', config: { transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'oauth' }, defaultScope: 'all_agents' },
       ]);
       expect(sent('integrations.mcpBindings')).toEqual([{ op: 'get' }, { op: 'set', serverId: 'm1', enabled: true, scope: 'all_agents' }]);
-      // `project` `setup` reads the bindings too, so this tool's own calls are the last five
-      expect(sent('integrations.bindings').slice(-5)).toEqual([
+      // `project` `setup` reads the bindings too, so this tool's own calls are the last six
+      expect(sent('integrations.bindings').slice(-6)).toEqual([
         { op: 'get' },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' } },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' } },
+        { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', companions: [COMPANION] } },
         { op: 'save', binding: { area: 'preview', integrationKey: 'local-docker' } },
         { op: 'reset', area: 'deployment' },
       ]);

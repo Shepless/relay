@@ -1,9 +1,9 @@
 // How a release is published through each integration that serves the `deployment` Area: one handler per integration key
 // (`DEPLOYMENT_HANDLERS`), so a release never asks which integration is built in. `ProjectIntegrationsStore` keeps the
 // project's binding in `project_integrations`, falling back to the `release_target` a v2 import or an older save left.
-import { INTEGRATION_AREAS, integrationByKey, integrationsForArea, normalizeRegistry, type DeploymentTarget, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { INTEGRATION_AREAS, integrationByKey, integrationsForArea, normalizeImage, companionImagesSchema, normalizeRegistry, validateCompanionImages, type CompanionImage, type DeploymentTarget, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { detectReleaseRecipe, insideRepo, normalizeImage, type Recipe } from '../release/detect';
+import { detectReleaseRecipe, insideRepo, type Recipe } from '../release/detect';
 import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapter } from '../release/publish';
 import { ReleaseStore } from '../release/store';
 import { runCommand } from '../pipeline/run-command';
@@ -86,13 +86,24 @@ function relayTarget(fields: Fields): DeploymentTarget | undefined {
   return mode === 'command' && command !== undefined ? { integrationKey: 'relay', mode, command } : undefined;
 }
 
+/**
+ * The companions a stored or pinned target carries, or none: a row an older build wrote has no `companions`, and one that
+ * is not a whole valid list (a hand edit, a rule since tightened) must not stop the project's single image shipping.
+ */
+function companionsOf(raw: unknown): readonly CompanionImage[] {
+  if (!Array.isArray(raw)) return [];
+  const checked = companionImagesSchema.safeParse(raw);
+  return checked.ok ? checked.value : [];
+}
+
 function registryTarget(key: 'local-docker' | 'docker-registry', fields: Fields): DeploymentTarget | undefined {
   const registry = text(fields['registry']);
   const image = text(fields['image']);
   if (registry === undefined || image === undefined) return undefined;
   const dockerfile = text(fields['dockerfile']);
   const context = text(fields['context']);
-  const build = { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}) };
+  const companions = companionsOf(fields['companions']);
+  const build = { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(companions.length > 0 ? { companions } : {}) };
   if (key === 'local-docker') return { integrationKey: key, ...build };
   const connectionId = text(fields['connectionId']);
   return connectionId === undefined ? undefined : { integrationKey: key, connectionId, ...build };
@@ -148,7 +159,11 @@ function validDeployment(target: DeploymentTarget): DeploymentTarget {
   for (const path of [target.dockerfile, target.context]) {
     if (path !== undefined && !insideRepo(path)) throw new Error(`${path} is not inside the repository`);
   }
-  return { ...target, registry: normalizeRegistry(target.registry), image: normalizeImage(target.image) };
+  const image = normalizeImage(target.image);
+  const { companions, ...single } = target;
+  const checked = validateCompanionImages(companions ?? [], image);
+  if (!checked.ok) throw new Error(checked.reason);
+  return { ...single, registry: normalizeRegistry(target.registry), image, ...(checked.companions.length > 0 ? { companions: checked.companions } : {}) };
 }
 
 const DEPLOYMENT = 'deployment' satisfies Area;
