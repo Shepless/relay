@@ -817,7 +817,7 @@ function ConnectionDot() {
 
 function LeadEmpty({ loading }: { readonly loading: boolean }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto">
+    <div className="chat-scroll flex min-h-0 flex-1 flex-col justify-center overflow-y-auto">
       <EmptyState icon="sparkles" title={loading ? 'Loading the chat…' : 'Talk to Lead'} description={loading ? '' : 'Plans, decisions and releases show up here as cards.'} />
     </div>
   );

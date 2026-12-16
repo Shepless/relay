@@ -86,7 +86,7 @@ export function Rail({ label, count, action, header, side = 'left', topBarAligne
           </>
         )}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">{children}</div>
+      <div className="chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">{children}</div>
     </aside>
   );
 }

@@ -216,7 +216,7 @@ export function ChatFeed(props: ChatFeedProps) {
       <VirtualList
         ref={list}
         label="Chat"
-        className="min-h-0 flex-1"
+        className="chat-scroll min-h-0 flex-1"
         {...paging.edges}
         items={exchanges}
         estimateSize={160}

@@ -379,6 +379,58 @@
   --color-sidebar-ring: var(--sidebar-ring);
 }
 
+/*
+ * Lead Chat scrollbars: a floating pill thumb and no track, gutter or buttons in any state. Chromium 121+ honours the standard
+ * `scrollbar-*` properties over `::-webkit-scrollbar`, so those are scoped to engines without the pseudo-element (Firefox);
+ * Blink and WebKit keep the pseudo-element styling, which is what removes the native track.
+ */
+.chat-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.chat-scroll::-webkit-scrollbar,
+.chat-scroll::-webkit-scrollbar:hover,
+.chat-scroll::-webkit-scrollbar:window-inactive,
+.chat-scroll::-webkit-scrollbar-track,
+.chat-scroll::-webkit-scrollbar-track:hover,
+.chat-scroll::-webkit-scrollbar-track:active,
+.chat-scroll::-webkit-scrollbar-track:window-inactive,
+.chat-scroll::-webkit-scrollbar-track-piece,
+.chat-scroll::-webkit-scrollbar-track-piece:hover,
+.chat-scroll::-webkit-scrollbar-track-piece:active,
+.chat-scroll::-webkit-scrollbar-track-piece:window-inactive,
+.chat-scroll::-webkit-scrollbar-corner,
+.chat-scroll::-webkit-scrollbar-button,
+.chat-scroll::-webkit-scrollbar-button:hover,
+.chat-scroll::-webkit-scrollbar-button:active {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+.chat-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.chat-scroll::-webkit-scrollbar-thumb,
+.chat-scroll::-webkit-scrollbar-thumb:window-inactive {
+  background-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent);
+  background-clip: content-box;
+  border: 2px solid transparent;
+  border-radius: 9999px;
+  box-shadow: none;
+}
+.chat-scroll::-webkit-scrollbar-thumb:hover,
+.chat-scroll::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .chat-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent) transparent;
+  }
+}
+
 /* ── Type scale ────────────────────────────────────────────────────────────────── */
 @utility display {
   font-size: 20px;

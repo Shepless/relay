@@ -203,3 +203,20 @@ test('the retired per-status, per-work-type and monogram classes are used nowher
   const retired = /(?:status-(?:planned|queued|building|retrying|review|needs_user|held|completed|released|failed|archived)|work-(?:feature|bugfix|docs|spike|revert|release|custom))(?![\w-])|monogram-[\w-]+/;
   expect(offenders(retired, () => true)).toEqual([]);
 });
+
+test('.chat-scroll hides the scrollbar track in every state, tints the thumb from a token, and scopes scrollbar-color to engines without ::-webkit-scrollbar', () => {
+  const rules = css.match(/\.chat-scroll[^{}]*\{[^}]*\}/g) ?? [];
+  const rulesFor = (pseudo: string) => rules.filter((rule) => rule.split('{')[0]!.includes(pseudo));
+  for (const pseudo of ['::-webkit-scrollbar-track:active', '::-webkit-scrollbar-track-piece:hover', '::-webkit-scrollbar-corner', '::-webkit-scrollbar-button:active', '::-webkit-scrollbar:window-inactive']) {
+    expect(rulesFor(pseudo).join(), pseudo).toMatch(/background:\s*transparent;\s*border:\s*none;\s*box-shadow:\s*none/);
+  }
+  const thumb = rulesFor('::-webkit-scrollbar-thumb').join();
+  expect(thumb).toMatch(/var\(--muted-foreground\)/);
+  expect(thumb).toMatch(/border:\s*2px solid transparent/);
+  expect(thumb).toMatch(/background-clip:\s*content-box/);
+  expect(thumb).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  // Outside the @supports block the standard properties would override the pseudo-element styling in Chromium 121+.
+  expect(css.replace(/@supports not selector\(::-webkit-scrollbar\)\s*\{[\s\S]*?\n\}\n/, '')).not.toMatch(/\.chat-scroll[^{]*\{[^}]*scrollbar-(?:color|width)/);
+  expect(css).toMatch(/@supports not selector\(::-webkit-scrollbar\)\s*\{\s*\.chat-scroll\s*\{[^}]*scrollbar-color:[^;]*transparent/);
+  expect(css).not.toMatch(/@utility chat-scroll/);
+});
