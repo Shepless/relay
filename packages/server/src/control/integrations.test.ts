@@ -87,6 +87,16 @@ test('a test naming repositories checks push to each, fails as a whole when one 
   expect(store.integrations.get('conn-1')?.status).toBe('untested');
 });
 
+test('a test naming a traversal, query or tagged image is refused before any request', async () => {
+  const get = vi.fn();
+  const { integrations } = service(randomBytes(32), controlStore({ now: 1_000 }), get as unknown as typeof fetch);
+  integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
+  for (const input of [{ image: '../../api/v2.0/projects#' }, { images: ['acme/app', 'acme/app?x=1'] }, { image: 'acme/app:latest' }]) {
+    await expect(integrations.test({ id: 'conn-1', ...input })).rejects.toMatchObject({ code: 'invalid' });
+  }
+  expect(get).not.toHaveBeenCalled();
+});
+
 test('an edit cannot move a kept secret to another endpoint: it needs a new secret or the old one cleared', () => {
   const { store, integrations } = service();
   integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });

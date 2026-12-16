@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { scratch } from './fixture';
-import { latestDigest, matchesRepoDigest, parseAuthBody, parseSchemeBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection, testRegistryRepositories, testRepositoryPush } from './registry';
+import { assertRepositoryPath, latestDigest, matchesRepoDigest, parseAuthBody, parseSchemeBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection, testRegistryRepositories, testRepositoryPush } from './registry';
 
 interface Seen {
   readonly method: string;
@@ -227,7 +227,7 @@ test('a local registry:2 accepts the upload without auth, and a failed sign-in c
   });
 });
 
-test('a probe never sends credentials to another origin, survives a failed cleanup and redacts secrets', async () => {
+test('a probe never sends credentials to another origin and redacts secrets', async () => {
   const { get, calls } = mockRegistry({
     [upload('https://reg.example', 'a/b')]: ({ authorization }) =>
       authorization === basic(AUTH.username, AUTH.password) ? accepted('https://cdn.example/uploads/u4') : new Response(null, { status: 401, headers: { 'www-authenticate': 'Basic realm="reg"' } }),
@@ -236,6 +236,37 @@ test('a probe never sends credentials to another origin, survives a failed clean
   expect(calls.some((call) => call.method === 'DELETE')).toBe(false);
   expect(await testRepositoryPush(async () => Promise.reject(new Error(`refused ${AUTH.password}`)), 'reg.example', 'a/b', AUTH))
     .toEqual({ image: 'a/b', ok: false, status: null, message: 'Could not reach reg.example: refused ***' });
+});
+
+test('a same-origin upload that cannot be dropped still passes the probe', async () => {
+  for (const drop of [() => new Response(null, { status: 500 }), () => { throw new Error('connection reset'); }]) {
+    const { get, calls } = mockRegistry({
+      [upload('http://localhost:5000', 'a/b')]: () => accepted('/v2/a/b/blobs/uploads/u5'),
+      'http://localhost:5000/v2/a/b/blobs/uploads/u5': drop,
+    });
+    expect(await testRepositoryPush(get, 'localhost:5000', 'a/b')).toEqual({ image: 'a/b', ok: true, status: 202, message: 'Can push to a/b' });
+    expect(calls.map((call) => call.method)).toEqual(['POST', 'DELETE']);
+  }
+});
+
+test('an anonymous probe the registry challenges asks for credentials, and the upload start sends an empty body length', async () => {
+  const headers: Array<Headers> = [];
+  const get = (async (_url: string, init?: RequestInit) => {
+    headers.push(new Headers(init?.headers));
+    return new Response(null, { status: 401 });
+  }) as unknown as typeof fetch;
+  expect(await testRepositoryPush(get, 'reg.example', 'a/b')).toMatchObject({ ok: false, status: 401, message: 'The registry needs credentials' });
+  expect(headers[0]!.get('content-length')).toBe('0');
+});
+
+test('an image that could escape /v2/<repository>/ is refused before any request is sent', async () => {
+  const get = vi.fn();
+  for (const image of ['../../api/v2.0/projects#', 'a/b?x=1', 'a/b#frag', 'a b', 'a/../b', 'a/b:tag', 'a/b@sha256:1', 'A/B', '/a/b', 'a/', 'x'.repeat(201)]) {
+    expect(() => assertRepositoryPath(image), image).toThrow(/lower-case repository path/);
+    expect(await testRepositoryPush(get as unknown as typeof fetch, 'reg.example', image, AUTH)).toMatchObject({ image, ok: false, status: null });
+  }
+  expect(get).not.toHaveBeenCalled();
+  expect(() => assertRepositoryPath('acme/app-web_2.x')).not.toThrow();
 });
 
 test('a RepoDigest names the image bare on Docker Hub (and its aliases) and host-prefixed on every other registry', () => {

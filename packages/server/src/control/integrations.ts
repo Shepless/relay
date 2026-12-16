@@ -3,7 +3,7 @@
 import type { IntegrationConnection } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { registryEndpoint, sameRegistry, testRegistryConnection, testRegistryRepositories, type RegistryScheme, type RegistryTestResult, type RepositoryTestResult } from '../updater/registry';
+import { assertRepositoryPath, registryEndpoint, sameRegistry, testRegistryConnection, testRegistryRepositories, type RegistryScheme, type RegistryTestResult, type RepositoryTestResult } from '../updater/registry';
 import { CodedError } from '../ws/project-served';
 import type { SecretBox } from './secret-box';
 import type { RegistryCredentials, UpdateSource } from './server-ops';
@@ -79,7 +79,17 @@ function sameEndpoint(a: RegistryConfig, b: RegistryConfig): boolean {
 }
 
 /** Every repository a test names, `image` and `images` together, each once. */
-const imagesToTest = ({ image, images = [] }: TestInput): string[] => [...new Set([...(image === undefined ? [] : [image]), ...images])];
+const imagesToTest = ({ image, images = [] }: TestInput): string[] => {
+  const named = [...new Set([...(image === undefined ? [] : [image]), ...images])];
+  for (const each of named) {
+    try {
+      assertRepositoryPath(each);
+    } catch (error) {
+      throw new CodedError('invalid', error instanceof Error ? error.message : String(error));
+    }
+  }
+  return named;
+};
 
 /** Sealed secret rows the service reads: the store's own shape. */
 type SecretRow = NonNullable<ReturnType<GlobalStore['integrations']['secretRow']>>;

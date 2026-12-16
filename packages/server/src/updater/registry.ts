@@ -141,7 +141,8 @@ async function send(get: Fetch, url: string, { method, accept }: Request, author
   let target = url;
   let header = authorization;
   for (let hop = 0; ; hop++) {
-    const headers: Record<string, string> = { accept, ...(header === undefined ? {} : { authorization: header }) };
+    // a bodiless POST says so (OCI Distribution spec: blob upload start), whatever the runtime's default
+    const headers: Record<string, string> = { accept, ...(method === 'POST' ? { 'content-length': '0' } : {}), ...(header === undefined ? {} : { authorization: header }) };
     const answer = await get(target, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
     const location = answer.headers.get('location');
     if (answer.status < 300 || answer.status > 399 || location === null) return answer;
@@ -227,9 +228,22 @@ async function sendChallenged(
   return { answer: await send(get, url, request, fresh), authorization: fresh };
 }
 
+const MAX_REPOSITORY = 200;
+/** The OCI repository-name grammar: lower-case segments joined by `/`, so no `..`, `?`, `#`, `:`, `@` or whitespace. */
+const REPOSITORY = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
+
+/** Throws unless `image` is a plain repository path: it is spliced into an authenticated request's URL path. */
+export function assertRepositoryPath(image: string): void {
+  if (image.length > MAX_REPOSITORY || !REPOSITORY.test(image)) {
+    throw new Refusal(400, `The image must be a lower-case repository path with no :tag or @digest, like team/app, not ${JSON.stringify(image)}`);
+  }
+}
+
 /** The repository path the registry knows `image` by: Docker Hub keeps its official images under `library/`. */
-const repositoryOf = (registry: string, image: string): string =>
-  DOCKER_HUB.has(registry.trim().toLowerCase()) && !image.includes('/') ? `library/${image}` : image;
+const repositoryOf = (registry: string, image: string): string => {
+  assertRepositoryPath(image);
+  return DOCKER_HUB.has(registry.trim().toLowerCase()) && !image.includes('/') ? `library/${image}` : image;
+};
 
 /** Requests for one image's `/v2/<image>/…` paths; the authorization one wins is kept for the next. */
 function imageClient(get: Fetch, registry: string, image: string, auth: RegistryAuth | undefined, scheme: RegistryScheme) {
@@ -326,7 +340,7 @@ export async function testRepositoryPush(get: Fetch, registry: string, image: st
       await cancelUpload(get, url, answer, authorization);
       return { image, ok: true, status: 202, message: `Can push to ${image}` };
     }
-    const message = answer.status === 401 || answer.status === 403 ? `These credentials cannot push to ${image}` : refusal(answer.status, auth === undefined);
+    const message = auth !== undefined && (answer.status === 401 || answer.status === 403) ? `These credentials cannot push to ${image}` : refusal(answer.status, auth === undefined);
     return { image, ok: false, status: answer.status, message };
   } catch (error) {
     return { image, ...failure(registry, error, auth) };
