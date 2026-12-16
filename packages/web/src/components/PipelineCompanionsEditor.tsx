@@ -39,9 +39,12 @@ const fromSuggestion = (suggestion: DetectedCompanion): CompanionImage => omit(s
 
 const withText = (companion: CompanionImage, key: TextKey, text: string): CompanionImage => ({ ...companion, [key]: text });
 
-/** Blank text drops an optional field, so a cleared box reads as unset, never as an empty string the contract refuses. */
+/**
+ * Blank text drops an optional field, so a cleared box reads as unset, never as an empty string the contract refuses.
+ * The typed text is kept as typed (a space between words must survive the controlled box); Save trims it.
+ */
 const withOptionalText = (companion: CompanionImage, key: OptionalTextKey, text: string): CompanionImage =>
-  filled(text) ? { ...omit(companion, key), [key]: text.trim() } : omit(companion, key);
+  filled(text) ? { ...omit(companion, key), [key]: text } : omit(companion, key);
 
 const withList = (companion: CompanionImage, key: ListKey, list: readonly string[]): CompanionImage =>
   list.length > 0 ? { ...omit(companion, key), [key]: list } : omit(companion, key);

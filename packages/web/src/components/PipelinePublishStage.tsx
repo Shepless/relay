@@ -1,7 +1,7 @@
 // Pipeline stage 2, Builds & Releases: how a release is published (the project's `deployment` binding, saved with one
 // Save) and when Relay cuts one (the `release.settings` policy, saved at once).
 import { validateCompanionImages, type CompanionImage, type DetectedCompanion, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { openSettings } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
@@ -58,8 +58,14 @@ const draftOf = (target: Target, localRegistry: string): Draft => ({
 
 const optional = (key: 'dockerfile' | 'context', text: string) => (filled(text) ? { [key]: text.trim() } : {});
 
-/** The companion list as it would save (images normalized), or why it cannot; judged against the primary image so no two push one tag. */
-const checkCompanions = (draft: Draft) => validateCompanionImages(draft.companions, draft.image.trim() === '' ? undefined : draft.image.trim());
+const TRIMMED_TEXT = ['dockerfile', 'context', 'target', 'fixedTag', 'verifyCommand'] as const;
+
+/** A companion with its optional text fields trimmed, as `PublisherFields` trims the primary's: the boxes keep what was typed, the save does not. */
+const trimmedCompanion = (companion: CompanionImage): CompanionImage =>
+  TRIMMED_TEXT.reduce((each, key) => (each[key] === undefined ? each : { ...each, [key]: each[key].trim() }), companion);
+
+/** The companion list as it would save (text trimmed, images normalized), or why it cannot; judged against the primary image so no two push one tag. */
+const checkCompanions = (draft: Draft) => validateCompanionImages(draft.companions.map(trimmedCompanion), draft.image.trim() === '' ? undefined : draft.image.trim());
 
 function dockerBindingOf(draft: Draft, registries: ReadonlyMap<string, string>): Binding | null {
   const local = draft.registry === LOCAL;
@@ -198,7 +204,7 @@ function CompanionStage({ draft, onChange, suggested, connected }: {
   return (
     <>
       <PipelineCompanionsEditor companions={draft.companions} suggested={suggested} problem={checked.ok ? null : checked.reason} onChange={(companions) => onChange({ ...draft, companions })} />
-      {connected && <RegistryAccessTest draft={draft} companionsOk={checked.ok} />}
+      {connected && <RegistryAccessTest registry={draft.registry} image={draft.image.trim()} companions={checked.ok ? checked.companions.map((each) => each.image) : null} />}
     </>
   );
 }
@@ -206,17 +212,18 @@ function CompanionStage({ draft, onChange, suggested, connected }: {
 type Test = RpcOutput<'integrations.connections'>['testResult'];
 type Outcome = { readonly kind: 'testing' } | { readonly kind: 'done'; readonly result: NonNullable<Test> } | { readonly kind: 'failed'; readonly message: string };
 
-/** Checks the saved connection can push every repository this project's releases would, each answered on its own line. */
-function RegistryAccessTest({ draft, companionsOk }: { readonly draft: Draft; readonly companionsOk: boolean }) {
+/** Checks the saved connection can push every repository this project's releases would, each answered on its own line. `companions` are the images as Save would store them, or null while the list cannot be saved. */
+function RegistryAccessTest({ registry, image, companions }: { readonly registry: string; readonly image: string; readonly companions: readonly string[] | null }) {
   const socket = useTransport();
   const [run, setRun] = useState<{ readonly key: string; readonly outcome: Outcome } | null>(null);
-  const image = draft.image.trim();
-  const companions = draft.companions.map((each) => each.image.trim());
-  const key = [draft.registry, image, ...companions].join('\n');
-  const settle = (outcome: Outcome) => setRun((current) => (current === null || current.key === key ? { key, outcome } : current));
+  /** Bumped by every test: only the latest request's answer is shown, whatever images the owner has edited to and back since. */
+  const seq = useRef(0);
+  const key = [registry, image, ...(companions ?? [])].join('\n');
   const test = () => {
+    const id = ++seq.current;
+    const settle = (outcome: Outcome) => id === seq.current && setRun({ key, outcome });
     setRun({ key, outcome: { kind: 'testing' } });
-    socket.call('integrations.connections', { op: 'test', id: draft.registry, image, ...(companions.length > 0 ? { images: companions } : {}) }).then(
+    socket.call('integrations.connections', { op: 'test', id: registry, image, ...(companions !== null && companions.length > 0 ? { images: companions } : {}) }).then(
       ({ testResult }) => settle(testResult === undefined ? { kind: 'failed', message: 'The registry sent no answer.' } : { kind: 'done', result: testResult }),
       (failure: unknown) => settle({ kind: 'failed', message: failure instanceof Error ? failure.message : String(failure) }),
     );
@@ -226,7 +233,7 @@ function RegistryAccessTest({ draft, companionsOk }: { readonly draft: Draft; re
   return (
     <PanelRow top>
       <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
-        <Button size="sm" icon="shield" loading={outcome?.kind === 'testing'} disabled={!filled(image) || !companionsOk || companions.some((each) => each === '')} onClick={test}>Test registry access</Button>
+        <Button size="sm" icon="shield" loading={outcome?.kind === 'testing'} disabled={!filled(image) || companions === null} onClick={test}>Test registry access</Button>
         <TestOutcome outcome={outcome} />
       </div>
     </PanelRow>

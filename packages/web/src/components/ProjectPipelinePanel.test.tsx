@@ -360,6 +360,23 @@ test('Add companion opens a blank row that keeps Save off until it is valid, the
   expect(lastSave(screen)).toEqual({ op: 'save', binding: { area: 'deployment', ...LOCAL_TARGET } });
 });
 
+test('Advanced companion fields keep what is typed, spaces included, and save it trimmed', async () => {
+  const screen = await setup({ target: { ...LOCAL_TARGET, companions: [UPDATER] } });
+  click(labelled('Companion 1: Updater'));
+  expect(document.body.textContent).not.toContain('Verify command'); // folded away until opened
+  click(Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Advanced'));
+  type('Companion 1 Verify command', 'docker run ');
+  expect(field('Companion 1 Verify command').value).toBe('docker run '); // a trailing space is not stripped mid-typing
+  type('Companion 1 Verify command', ' docker run --rm {{image}} --version ');
+  type('Companion 1 Target stage', ' runtime ');
+  type('Companion 1 Platforms', 'linux/amd64, linux/arm64');
+  act(() => save(2).click());
+  expect(lastSave(screen)).toEqual({
+    op: 'save',
+    binding: { area: 'deployment', ...LOCAL_TARGET, companions: [{ ...UPDATER, target: 'runtime', platforms: ['linux/amd64', 'linux/arm64'], verifyCommand: 'docker run --rm {{image}} --version' }] },
+  });
+});
+
 test('a companion that would push the primary image’s tag is refused before Save, and a suggestion adds in one click without its source', async () => {
   const screen = await setup({ target: LOCAL_TARGET, suggested: [SIGNER] });
   const chip = document.querySelector('[aria-label="Suggested companions"] button') as HTMLButtonElement;
