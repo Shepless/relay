@@ -316,7 +316,7 @@ test('integrations.bindings checks every companion\'s build files inside the rep
   const save = (companion: object) => rpc(engine, 'integrations.bindings', { op: 'save', binding: { ...registry, companions: [companion as typeof updater] } });
 
   const suggested = await rpc(engine, 'integrations.bindings', { op: 'save', binding: registry });
-  expect(suggested.deployment.suggestedCompanions).toMatchObject([{ id: 'updater', image: 'team/updater', dockerfile: 'updater/Dockerfile', context: 'updater', source: 'compose (service: updater)' }]);
+  expect(suggested.deployment.suggestedCompanions).toMatchObject([{ id: 'updater', image: 'team/updater', dockerfile: 'updater/Dockerfile', context: 'updater', source: 'compose.yml (service: updater)' }]);
 
   await expect(save({ ...updater, dockerfile: 'updater/Linked' })).rejects.toThrow('Dockerfile of companion updater updater/Linked is not inside the repository');
   await expect(save({ ...updater, context: 'linked-context' })).rejects.toThrow('build context of companion updater linked-context is not inside the repository');
