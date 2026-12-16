@@ -276,7 +276,7 @@ test('the app opens System settings and Project settings at their routes', async
   const app = render((socket) => <App socket={socket} themePreference={new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket })} />);
   await app.show('host', { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: 1, initialPath: null } }); // the app paints once the host answers
   await act(() => import('./SystemSettings'));
-  expect(['Appearance', 'Lead', 'Notifications', 'Host'].map((title) => region(title) !== null)).toEqual([true, true, true, false]); // the route picks General
+  expect(['Appearance', 'Lead', 'Notifications', 'Host'].map((title) => region(title) !== null)).toEqual([true, false, false, false]); // the route picks General, on its Appearance tab
 
   await app.show('projects', { projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] });
   await act(async () => {

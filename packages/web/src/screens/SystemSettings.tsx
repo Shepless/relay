@@ -9,14 +9,14 @@ import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
 import { Callout, Skeleton, Stat, StatGrid } from '../components/relay/Extras';
 import { Checkbox, Input, Select, Switch, Textarea } from '../components/relay/Form';
-import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
-import { PageHeader } from '../components/relay/Shell';
+import { Icon } from '../components/relay/Icon';
+import { EmptyState, Panel, PanelRow, SettingRow } from '../components/relay/Panel';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
-import { Page } from '../components/relay/Templates';
 import { useDraft, useRemote } from '../components/SettingsPanel';
 import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
-import { useLocation } from '../layouts/nav';
+import { SettingsModalChrome } from '../layouts/SettingsModal';
+import { SETTINGS_TABS, useLocation } from '../layouts/nav';
 import { optimistic } from '../transport/rpc';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -51,19 +51,48 @@ const OUTCOME: Readonly<Record<ServerAction, { readonly done: string; readonly n
 
 const clampPercent = (value: number): number => Math.min(100, Math.max(1, Math.round(Number.isFinite(value) ? value : 1)));
 
+/** The tab to show: the caller's, else the overlay's, else the section's first; a name the section does not have is its first. */
+function activeTab(section: Section, named: string | null | undefined): string {
+  const tabs = SETTINGS_TABS[section];
+  return tabs.find((each) => each === named) ?? tabs[0] ?? '';
+}
+
 /**
- * Relay's host-wide settings for the Settings rail's General (theme, Lead, notifications, global house rules) and Server
- * & Updates (status, updates, upkeep) sections. The section is the location's, unless a caller names one.
+ * Relay's host-wide settings for the Settings modal's General (theme, Lead, notifications, global house rules) and Server
+ * & Updates (host, access, updates, resources, upkeep) sections: the screen shows the one tab the location names. The
+ * settings are read here, above the tabs, so switching tabs never reads them again.
  */
-export function SystemSettings({ themePreference, section }: { readonly themePreference: ThemePreference; readonly section?: Section }) {
+export function SystemSettings({ themePreference, section, tab }: { readonly themePreference: ThemePreference; readonly section?: Section; readonly tab?: string }) {
   const location = useLocation();
   const shown: Section = section ?? (location.settings?.section === 'server' ? 'server' : 'general');
   const settings = useSettings();
+  const current = activeTab(shown, tab ?? location.settings?.tab);
   return (
-    <Page width="narrow" gap={4}>
-      {settings.loadError !== null && <p role="alert" className="text-sm text-destructive">Settings could not be read: {settings.loadError}</p>}
-      {shown === 'general' ? <General themePreference={themePreference} settings={settings} /> : <Server settings={settings} />}
-    </Page>
+    <>
+      <SettingsModalChrome header={<SavedStatus settings={settings} />} />
+      {settings.loadError !== null && <SettingsLoadError message={settings.loadError} onRetry={settings.retry} />}
+      {shown === 'general' ? <General tab={current} themePreference={themePreference} settings={settings} /> : <Server tab={current} settings={settings} />}
+    </>
+  );
+}
+
+/** Whether every save so far stuck, said live in the modal's header once the settings are read; a phone's header has no room for it. */
+function SavedStatus({ settings }: { readonly settings: SettingsState }) {
+  if (settings.settings === null) return null;
+  const unsaved = Object.values(settings.failures).some((failure) => failure !== undefined);
+  return (
+    <span className={cn('hidden items-center gap-1.5 text-xs md:inline-flex', unsaved ? 'text-destructive' : 'text-muted-foreground')}>
+      <Icon name={unsaved ? 'circle-alert' : 'check'} size={14} className={unsaved ? undefined : 'text-success'} />
+      {unsaved ? 'Not saved' : 'Saved'}
+    </span>
+  );
+}
+
+function SettingsLoadError({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
+  return (
+    <div role="alert">
+      <Callout tone="destructive" icon="circle-alert" title="Couldn't read settings" description={message} actions={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>} />
+    </div>
   );
 }
 
@@ -73,6 +102,16 @@ const described = (hint: string | undefined, error: string | null): ReactNode =>
 /** A grey bar where a control will be once its value is read. */
 const Pending = () => <Skeleton className="h-6 w-32" />;
 
+/** A panel's rows as grey bars while what they show is read. */
+const Reading = () => (
+  <PanelRow>
+    <div aria-busy="true" className="flex w-full flex-col gap-3">
+      <Skeleton className="h-6 w-full" />
+      <Skeleton className="h-6 w-2/3" />
+    </div>
+  </PanelRow>
+);
+
 interface SettingsState {
   readonly settings: Settings | null;
   readonly loadError: string | null;
@@ -80,6 +119,8 @@ interface SettingsState {
   readonly failures: Readonly<Partial<Record<keyof Changes, string | undefined>>>;
   /** Settles once the save is confirmed or rolled back (never rejects: a failure shows on its row). */
   readonly save: (changes: Changes) => Promise<void>;
+  /** Reads the settings again after a failed read. */
+  readonly retry: () => void;
 }
 
 /**
@@ -91,6 +132,7 @@ function useSettings(): SettingsState {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [failures, setFailures] = useState<SettingsState['failures']>({});
+  const [attempt, setAttempt] = useState(0);
   /** What the server is known to hold: its answer to `get`, then each field's newest confirmed save. */
   const confirmed = useRef<Settings | null>(null);
   const chosenSeq = useRef<Partial<Record<keyof Changes, number>>>({});
@@ -100,7 +142,11 @@ function useSettings(): SettingsState {
     const loaded = (answer: Settings) => live && setSettings((confirmed.current = answer));
     socket.call('global.settings.get', {}).then((answer) => loaded(answer.settings), (error: unknown) => live && setLoadError(messageOf(error)));
     return () => void (live = false);
-  }, [socket]);
+  }, [socket, attempt]);
+  const retry = useCallback(() => {
+    setLoadError(null);
+    setAttempt((count) => count + 1);
+  }, []);
   const save = useCallback(
     (changes: Changes) => {
       const field = Object.keys(changes)[0] as keyof Changes;
@@ -119,12 +165,32 @@ function useSettings(): SettingsState {
     },
     [socket],
   );
-  return { settings, loadError, failures, save };
+  return { settings, loadError, failures, save, retry };
 }
 
 const errorFor = (state: SettingsState, field: keyof Changes) => state.failures[field] ?? null;
 
-function General({ themePreference, settings: state }: { readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
+/** The one General tab shown. The tabs mount only while shown, so the Lead model list and the browser's push state are asked for only when read. */
+function General({ tab, themePreference, settings }: { readonly tab: string; readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
+  if (tab === 'lead') return <LeadPanel state={settings} />;
+  if (tab === 'notifications') return <Notifications settings={settings} />;
+  if (tab === 'rules') return <GlobalHouseRules />;
+  return <AppearancePanel themePreference={themePreference} settings={settings} />;
+}
+
+/** The theme controls, as grey bars until the settings are read (a failed read leaves the controls, which work without them). */
+function AppearancePanel({ themePreference, settings }: { readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
+  const reading = settings.settings === null && settings.loadError === null;
+  return (
+    <Panel title="Appearance">
+      {reading ? (
+        <Reading />
+      ) : <ThemeControls preference={themePreference} />}
+    </Panel>
+  );
+}
+
+function LeadPanel({ state }: { readonly state: SettingsState }) {
   const socket = useTransport();
   const { providers, onOpenChange } = useProviders(socket);
   const slot = state.settings?.leadDefault;
@@ -136,28 +202,19 @@ function General({ themePreference, settings: state }: { readonly themePreferenc
     state.save({ leadDefault: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }) } });
   };
   const watermark = state.settings?.spillWatermarkPercent;
-  const unsaved = Object.values(state.failures).some((failure) => failure !== undefined);
   return (
-    <>
-      <PageHeader title="General" meta={unsaved ? 'Not saved' : 'Saved'} />
-      <Panel title="Appearance">
-        <ThemeControls preference={themePreference} />
-      </Panel>
-      <Panel title="Lead">
-        <SettingRow
-          label="Default model"
-          description={described(undefined, errorFor(state, 'leadDefault'))}
-          control={state.settings === null ? <Pending /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
-        />
-        <SettingRow
-          label="Spill watermark"
-          description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
-          control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
-        />
-      </Panel>
-      <Notifications settings={state} />
-      <GlobalHouseRules />
-    </>
+    <Panel title="Lead">
+      <SettingRow
+        label="Default model"
+        description={described(undefined, errorFor(state, 'leadDefault'))}
+        control={state.settings === null ? <Pending /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
+      />
+      <SettingRow
+        label="Spill watermark"
+        description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
+        control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
+      />
+    </Panel>
   );
 }
 
@@ -382,18 +439,33 @@ function useServerStatus(): ServerStatus | 'loading' | 'unreachable' {
   return useLastReady(view) ?? (view.status === 'error' ? 'unreachable' : 'loading');
 }
 
-/** The words for an update's state, in the page header and the Updates panel alike. */
-const updateText = (version: string | null): string => (version === null ? 'Up to date' : `Update available · v${version.replace(/^v/, '')}`);
 const isUpdateAction = (action: ServerAction | null): action is 'checkUpdates' | 'update' => action === 'checkUpdates' || action === 'update';
-const serverHeaderMeta = (known: ServerStatus | null): string | undefined => (known === null ? undefined : updateText(known.updateAvailable));
 
-/** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-docker`; risky actions ask first. */
-function Server({ settings }: { readonly settings: SettingsState }) {
+interface ActionOutcome {
+  readonly action: ServerAction;
+  readonly ok: boolean;
+  readonly text: string;
+}
+
+interface ServerActions {
+  readonly confirming: keyof typeof CONFIRM | null;
+  readonly setConfirming: (action: keyof typeof CONFIRM | null) => void;
+  /** The action in flight, if any. */
+  readonly busy: ServerAction | null;
+  /** What the last action came to, said in the panel whose button asked for it: the Updates panel's own, or Upkeep's. */
+  readonly updateOutcome: ActionOutcome | null;
+  readonly upkeepOutcome: ActionOutcome | null;
+  /** The in-flight action when it is the Updates panel's. */
+  readonly updateBusy: 'checkUpdates' | 'update' | null;
+  readonly act: (action: ServerAction) => void;
+}
+
+/** The server's upkeep calls, one at a time. Read above the tabs, so a backup or a question survives a tab switch. */
+function useServerActions(): ServerActions {
   const socket = useTransport();
-  const status = useServerStatus();
   const [confirming, setConfirming] = useState<keyof typeof CONFIRM | null>(null);
   const [busy, setBusy] = useState<ServerAction | null>(null);
-  const [outcome, setOutcome] = useState<{ readonly action: ServerAction; readonly ok: boolean; readonly text: string } | null>(null);
+  const [outcome, setOutcome] = useState<ActionOutcome | null>(null);
   const act = (action: ServerAction) => {
     setConfirming(null);
     setBusy(action);
@@ -406,20 +478,48 @@ function Server({ settings }: { readonly settings: SettingsState }) {
       )
       .finally(() => setBusy(null));
   };
+  const updateOutcome = outcome !== null && isUpdateAction(outcome.action) ? outcome : null;
+  return { confirming, setConfirming, busy, updateOutcome, upkeepOutcome: updateOutcome === null ? outcome : null, updateBusy: isUpdateAction(busy) ? busy : null, act };
+}
+
+/** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-docker`; risky actions ask first. */
+function Server({ tab, settings }: { readonly tab: string; readonly settings: SettingsState }) {
+  const status = useServerStatus();
+  const { confirming, setConfirming, busy, updateOutcome, upkeepOutcome, updateBusy, act } = useServerActions();
   const known = typeof status === 'object' ? status : null;
   const idle = known !== null && busy === null;
-  // Each outcome is said in the panel whose button asked for it.
-  const updateOutcome = outcome !== null && isUpdateAction(outcome.action) ? outcome : null;
   return (
     <>
-      <PageHeader title="Server & Updates" meta={serverHeaderMeta(known)} />
-      <HostPanel status={status} />
-      <HostAccessPanel />
-      <UpdatesAndServicePanel status={known} busy={isUpdateAction(busy) ? busy : null} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />
-      {known?.governor !== undefined && <GovernorPanel governor={known.governor} settings={settings} />}
-      {known?.mediaTools !== undefined && <MediaToolsPanel mediaTools={known.mediaTools} />}
-      <UpkeepPanel idle={idle} busy={busy} outcome={updateOutcome === null ? outcome : null} onBackup={() => act('backup')} onAsk={setConfirming} />
+      {tab === 'host' && (status === 'unreachable' ? <HostUnreachable /> : <HostPanel status={status} />)}
+      {tab === 'access' && <HostAccessPanel />}
+      {tab === 'updates' && (
+        <UpdatesAndServicePanel status={known} busy={updateBusy} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />
+      )}
+      {tab === 'resources' && <Resources status={status} settings={settings} />}
+      {tab === 'upkeep' && <UpkeepPanel idle={idle} busy={busy} outcome={upkeepOutcome} onBackup={() => act('backup')} onAsk={setConfirming} />}
       <Confirm action={confirming} onCancel={() => setConfirming(null)} onConfirm={act} />
+    </>
+  );
+}
+
+function HostUnreachable() {
+  return (
+    <div role="alert">
+      <Callout tone="destructive" icon="circle-alert" title="Host status unavailable" description="Could not read live status from the server." />
+    </div>
+  );
+}
+
+/** The governor and the media tools as the server reports them; grey bars while the status is asked, an alert if it never answered. */
+function Resources({ status, settings }: { readonly status: ServerStatus | 'loading' | 'unreachable'; readonly settings: SettingsState }) {
+  if (status === 'unreachable') return <HostUnreachable />;
+  if (status === 'loading') return <Panel title="Resources"><Reading /></Panel>;
+  const { governor, mediaTools } = status;
+  if (governor === undefined && mediaTools === undefined) return <EmptyState size="panel" icon="server" description="Resource telemetry is not reported by this server." />;
+  return (
+    <>
+      {governor !== undefined && <GovernorPanel governor={governor} settings={settings} />}
+      {mediaTools !== undefined && <MediaToolsPanel mediaTools={mediaTools} />}
     </>
   );
 }
@@ -433,7 +533,7 @@ function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
   const size = phone ? 'touch' : 'sm';
   return (
     <Panel title="Upkeep">
-      <SettingRow label="Backup" description="A snapshot of Relay's data" control={<Button size={size} block={phone} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
+      <SettingRow label="Backup" description="A snapshot of Relay's data" control={<Button size={size} block={phone} loading={busy === 'backup'} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
       <SettingRow label="Docker" description="Frees disk from unused containers, images and build cache" control={<Button size={size} block={phone} disabled={!idle} onClick={() => onAsk('dockerPrune')}>Prune Docker</Button>} />
       <SettingRow label="Restart" description="Relay goes offline for a moment" control={<Button size={size} block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
       {outcome !== null && (
@@ -448,7 +548,7 @@ function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
 }
 
 /** Version, uptime and engines, then CPU, memory and disk; a grey bar while asked, a dash when the server could not say. */
-function HostPanel({ status }: { readonly status: ServerStatus | 'loading' | 'unreachable' }) {
+function HostPanel({ status }: { readonly status: ServerStatus | 'loading' }) {
   const known = typeof status === 'object' ? status : null;
   const engines = known?.engines && `${known.engines.active} of ${known.engines.total}`;
   const cells = [['Version', known?.version], ['Uptime', known && uptime(known.uptimeMs)], ['Active engines', engines]] as const;

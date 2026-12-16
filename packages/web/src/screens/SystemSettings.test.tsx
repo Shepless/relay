@@ -23,9 +23,10 @@ const roots: Root[] = [];
 
 /**
  * The screen on a socket over a fake wire: `calls` reads a call's inputs, `answer`/`fail` settle one of them (by
- * default the latest; `nth` counts from the first), `show` pushes a view. `section` is the Settings page shown.
+ * default the latest; `nth` counts from the first), `show` pushes a view and `endView` ends it with an error. `section` is the Settings
+ * page shown and `tab` its tab; `showTab` switches tab on the same mounted screen, as the modal's tab bar does.
  */
-function renderSettings(section: 'general' | 'server' = 'general') {
+function renderSettings(section: 'general' | 'server' = 'general', tab?: string) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -37,24 +38,28 @@ function renderSettings(section: 'general' | 'server' = 'general') {
   const preference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket });
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() =>
-    root.render(
-      <TransportProvider socket={socket}>
-        <TooltipProvider>
-          <SystemSettings themePreference={preference} section={section} />
-        </TooltipProvider>
-      </TransportProvider>,
-    ),
-  );
+  const showTab = (next?: string) =>
+    act(() =>
+      root.render(
+        <TransportProvider socket={socket}>
+          <TooltipProvider>
+            <SystemSettings themePreference={preference} section={section} {...(next === undefined ? {} : { tab: next })} />
+          </TooltipProvider>
+        </TransportProvider>,
+      ),
+    );
+  showTab(tab);
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   const callId = (name: string, nth: number) => named(name).at(nth)?.callId;
   let rev = 0;
   return {
+    showTab,
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object, nth = -1) => say({ type: 'rpc.answer', callId: callId(name, nth), answer: { name, output } }),
     fail: (name: string, message: string, nth = -1) => say({ type: 'rpc.error', callId: callId(name, nth), error: { code: 'failed', message } }),
     show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: ++rev, view: { name, value } }),
+    endView: (name: string, message: string) => say({ type: 'sub.error', subId: sent.find((each) => each.view?.name === name)?.subId, error: { code: 'failed', message } }),
   };
 }
 
@@ -74,6 +79,7 @@ const radios = (group: string) =>
 const region = (title: string) => Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.firstChild?.textContent === title) ?? null;
 /** A Stat's figure, by its label. */
 const stat = (label: string) => Array.from(document.querySelectorAll('span')).find((each) => each.textContent === label)?.nextElementSibling?.textContent;
+const chrome = () => document.querySelector('[data-slot="settings-chrome-fallback"]')?.textContent;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 
 const setValue = (input: HTMLInputElement, text: string) => {
@@ -89,14 +95,18 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'serviceWorker');
 });
 
-test('General shows Appearance, Lead, Notifications and Global house rules, and Appearance offers six tints and one flat list of six highlights', async () => {
+test('General opens on Appearance alone, as grey bars until the settings are read, then six tints and one flat list of six highlights', async () => {
   const screen = renderSettings();
+  expect(document.querySelector('[aria-busy="true"]')).not.toBeNull();
+  expect(radios('Highlight')).toEqual([]);
+  expect(chrome() ?? '').toBe(''); // nothing is "Saved" before the settings are read
   await screen.answer('global.settings.get', { settings: SETTINGS });
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull();
   expect(radios('Highlight')).toEqual(['Violet*', 'Amber', 'Sky', 'Emerald', 'Rose', 'Silver']);
   expect(radios('Surface tint')).toEqual(['OriginalNeutral*', 'GraphiteWarm stone', 'CarbonOLED black', 'MidnightSlate navy', 'ForestDeep pine', 'EspressoDark umber']);
   expect(document.body.textContent).not.toMatch(/From the logo|Calm/);
-  expect([region('Appearance'), region('Lead'), region('Notifications'), region('Global house rules'), region('Host')].map(Boolean)).toEqual([true, true, true, true, false]);
-  expect(document.body.textContent).toContain('Saved');
+  expect(['Appearance', 'Lead', 'Notifications', 'Global house rules', 'Host'].map((title) => region(title) !== null)).toEqual([true, false, false, false, false]);
+  expect(chrome()).toBe('Saved');
 
   pick('Carbon');
   expect(radios('Surface tint')).toContain('CarbonOLED black*');
@@ -109,8 +119,43 @@ test('General shows Appearance, Lead, Notifications and Global house rules, and 
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('disk full');
 });
 
-test('Global house rules load from global.rules, save only once edited, and say why a refused save failed', async () => {
+test('General shows only the tab named, keeps the settings it read across tab switches, and reads the others\' own data only when opened', async () => {
   const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: SETTINGS });
+  const shown = () => ['Appearance', 'Lead', 'Notifications', 'Global house rules'].filter((title) => region(title) !== null);
+  expect(shown()).toEqual(['Appearance']);
+  expect(screen.calls('global.rules')).toEqual([]);
+
+  for (const [tab, title] of [['lead', 'Lead'], ['notifications', 'Notifications'], ['rules', 'Global house rules']] as const) {
+    screen.showTab(tab);
+    expect(shown()).toEqual([title]);
+  }
+  expect(screen.calls('global.rules')).toEqual([{ op: 'get' }]);
+  screen.showTab('bogus'); // a tab the section lacks is its first
+  expect(shown()).toEqual(['Appearance']);
+  expect(screen.calls('global.settings.get')).toHaveLength(1);
+  expect(chrome()).toBe('Saved');
+});
+
+test('General says why the settings could not be read and reads them again on Retry', async () => {
+  const screen = renderSettings();
+  await screen.fail('global.settings.get', 'host down');
+  const alert = document.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain("Couldn't read settings");
+  expect(alert?.textContent).toContain('host down');
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull(); // the theme controls work without the settings
+  expect(radios('Highlight')).toHaveLength(6);
+  expect(chrome() ?? '').toBe('');
+
+  click('Retry');
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(screen.calls('global.settings.get')).toHaveLength(2);
+  await screen.answer('global.settings.get', { settings: SETTINGS });
+  expect(chrome()).toBe('Saved');
+});
+
+test('Global house rules load from global.rules, save only once edited, and say why a refused save failed', async () => {
+  const screen = renderSettings('general', 'rules');
   await screen.answer('global.settings.get', { settings: SETTINGS });
   expect(screen.calls('global.rules')).toEqual([{ op: 'get' }]);
   const rules = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Global house rules"]');
@@ -140,7 +185,7 @@ test('Global house rules load from global.rules, save only once edited, and say 
 });
 
 test('settings save what was chosen: Lead default, spill watermark, push and each event; each refused save puts back its own confirmed value', async () => {
-  const screen = renderSettings();
+  const screen = renderSettings('general', 'lead');
   await screen.answer('global.settings.get', { settings: SETTINGS });
   await screen.show('subscriptions', {
     subscriptions: [{
@@ -173,6 +218,8 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(percent.value).toBe('40');
   expect(alerts(region('Lead'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
 
+  screen.showTab('notifications'); // the failed saves stay with the settings, which live above the tabs
+  expect(chrome()).toBe('Not saved');
   act(() => checkbox('Slice completed').click());
   click('Push notifications');
   expect(screen.calls('global.settings.set').slice(3)).toEqual([
@@ -214,7 +261,7 @@ const pushBadge = () => region('Notifications')?.querySelector('[role="group"][a
 
 test('this browser subscribes to push with the server key and unsubscribes; a dismissed prompt can be asked again, a denied one is blocked', async () => {
   const push = stubPush('default');
-  const screen = renderSettings();
+  const screen = renderSettings('general', 'notifications');
   await screen.answer('global.settings.get', { settings: SETTINGS });
   await act(async () => undefined);
   expect(pushBadge()).toBe('Not subscribed');
@@ -242,7 +289,7 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
 
 test('an unregistered browser gets /sw.js registered, and a localhost VAPID subject shows the Apple push warning on opening, before any Subscribe', async () => {
   const push = stubPush('granted', { registered: false, subjectWarning: true });
-  const screen = renderSettings();
+  const screen = renderSettings('general', 'notifications');
   await screen.answer('global.settings.get', { settings: SETTINGS });
   await act(async () => undefined);
   expect(push.register).toHaveBeenCalledWith('/sw.js');
@@ -252,45 +299,105 @@ test('an unregistered browser gets /sw.js registered, and a localhost VAPID subj
 
 test('a host with a real VAPID subject shows no Apple push warning', async () => {
   stubPush('granted');
-  const screen = renderSettings();
+  const screen = renderSettings('general', 'notifications');
   await screen.answer('global.settings.get', { settings: SETTINGS });
   await act(async () => undefined);
   expect(pushBadge()).toBe('Not subscribed');
   expect(document.body.textContent).not.toContain('RELAY_VAPID_SUBJECT');
 });
 
-test('Server & Updates shows status, takes a backup at once, and asks before an update, a Docker prune or a restart', async () => {
-  const screen = renderSettings('server');
-  await screen.show('server', { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 });
-  expect(['Version', 'Uptime', 'Active engines'].map(stat)).toEqual(['3.0.1', '1d 1h', '—']);
-  expect(['Host', 'Updates & Service', 'Upkeep'].map((title) => region(title) !== null)).toEqual([true, true, true]);
-  expect(region('Updates & Service')?.textContent).toContain('v3.1.0 is available');
-  expect(document.body.textContent).toContain('Update available · v3.1.0'); // and in the header's meta
+const STATUS = { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 };
+const panels = ['Host', 'Access & Network', 'Updates & Service', 'Resource governor', 'Media tools', 'Upkeep'];
+const shownPanels = () => panels.filter((title) => region(title) !== null);
 
-  click('Take backup');
-  expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }]);
-  await screen.answer('global.server.act', { ok: true });
-  expect(document.querySelector('[role="status"]')?.textContent).toBe('Backup taken');
+test('Server & Updates shows only the tab named, each with its own panels, without reading the server again', async () => {
+  const screen = renderSettings('server');
+  await screen.show('server', { ...STATUS, governor: { pressure: 'normal', usableCores: 8, reservedCores: 2, testSlots: 2, leases: [], projects: [] }, mediaTools: { ffmpeg: true, ffprobe: true, transcriber: null } });
+  expect(['Version', 'Uptime', 'Active engines'].map(stat)).toEqual(['3.0.1', '1d 1h', '—']);
+  expect(shownPanels()).toEqual(['Host']);
+  const tabs: readonly [string, readonly string[]][] = [
+    ['access', ['Access & Network']], ['updates', ['Updates & Service']], ['resources', ['Resource governor', 'Media tools']], ['upkeep', ['Upkeep']],
+  ];
+  for (const [tab, titles] of tabs) {
+    screen.showTab(tab);
+    expect(shownPanels()).toEqual(titles);
+  }
+  expect(screen.calls('global.server.status')).toEqual([]);
+});
+
+test('Server & Updates takes a backup at once, with its button busy and every Upkeep button off, and asks before an update, a Docker prune or a restart', async () => {
+  const screen = renderSettings('server', 'updates');
+  await screen.show('server', STATUS);
+  expect(region('Updates & Service')?.textContent).toContain('v3.1.0 is available');
 
   click('Update now');
   expect(dialog()?.textContent).toContain('A failed health check rolls it back');
   click('Cancel', dialog() as HTMLElement);
   expect(dialog()).toBeNull();
-  expect(screen.calls('global.server.act')).toHaveLength(1);
+  expect(screen.calls('global.server.act')).toEqual([]);
 
-  click('Update now');
-  click('Apply update', dialog() as HTMLElement);
+  screen.showTab('upkeep');
+  const upkeep = () => Array.from((region('Upkeep') as HTMLElement).querySelectorAll('button'));
+  expect(upkeep().map((each) => each.disabled)).toEqual([false, false, false]);
+  click('Take backup');
+  expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }]);
+  expect(button('Taking backup…').getAttribute('aria-busy')).toBe('true');
+  expect(button('Taking backup…').querySelector('svg')).not.toBeNull(); // the spinner
+  expect(upkeep().map((each) => each.disabled)).toEqual([true, true, true]);
   await screen.answer('global.server.act', { ok: true });
+  expect(upkeep().map((each) => each.disabled)).toEqual([false, false, false]);
+  expect(document.querySelector('[role="status"]')?.textContent).toBe('Backup taken');
+
   click('Prune Docker');
-  click('Prune', dialog() as HTMLElement);
+  click('Prune', dialog() as HTMLElement); // the same question serves Upkeep as it does Updates
   await screen.answer('global.server.act', { ok: true });
   expect(document.querySelector('[role="status"]')?.textContent).toBe('Docker pruned');
 
+  screen.showTab('updates');
+  click('Update now');
+  click('Apply update', dialog() as HTMLElement);
+  await screen.answer('global.server.act', { ok: true });
+
+  screen.showTab('upkeep');
   click('Restart server');
   click('Restart server', dialog() as HTMLElement);
-  expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }, { action: 'update' }, { action: 'dockerPrune' }, { action: 'restart' }]);
+  expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }, { action: 'dockerPrune' }, { action: 'update' }, { action: 'restart' }]);
   await screen.fail('global.server.act', 'updater offline');
   expect(region('Upkeep')?.querySelector('[role="alert"]')?.textContent).toBe('Restart failed: updater offline');
+});
+
+test('an Upkeep action keeps running while its tab is away, and its outcome is there on return', async () => {
+  const screen = renderSettings('server', 'upkeep');
+  await screen.show('server', STATUS);
+  click('Take backup');
+  screen.showTab('host');
+  screen.showTab('upkeep');
+  expect(button('Taking backup…').getAttribute('aria-busy')).toBe('true');
+  await screen.answer('global.server.act', { ok: true });
+  expect(document.querySelector('[role="status"]')?.textContent).toBe('Backup taken');
+});
+
+test('Server & Updates holds Upkeep until the host answers, and says on Host and Resources when it never did', async () => {
+  const screen = renderSettings('server', 'host');
+  expect(region('Host')?.querySelectorAll('[aria-hidden="true"]')).toHaveLength(3); // grey bars, not figures
+  screen.showTab('resources');
+  expect(region('Resources')?.querySelector('[aria-busy="true"]')).not.toBeNull();
+  screen.showTab('upkeep');
+  expect(Array.from((region('Upkeep') as HTMLElement).querySelectorAll('button')).map((each) => each.disabled)).toEqual([true, true, true]);
+
+  await screen.endView('server', 'host unreachable');
+  for (const tab of ['host', 'resources']) {
+    screen.showTab(tab);
+    expect(alerts(document.body)).toEqual(['Host status unavailableCould not read live status from the server.']);
+    expect(shownPanels()).toEqual([]);
+  }
+});
+
+test('Server & Updates says plainly when the server reports no resource telemetry', async () => {
+  const screen = renderSettings('server', 'resources');
+  await screen.show('server', STATUS);
+  expect(document.body.textContent).toContain('Resource telemetry is not reported by this server.');
+  expect(shownPanels()).toEqual([]);
 });
 
 test('Server & Updates follows the server view live: CPU line and memory and disk donuts, with no polling call of its own', async () => {
@@ -320,7 +427,7 @@ test('Server & Updates follows the server view live: CPU line and memory and dis
 });
 
 test('Server & Updates shows video keyframe (ffmpeg/ffprobe) and audio transcript (whisper) tool availability', async () => {
-  const screen = renderSettings('server');
+  const screen = renderSettings('server', 'resources');
   const mediaText = () => region('Media tools')?.textContent ?? '';
   const mediaBadges = () => Array.from(region('Media tools')?.querySelectorAll('span.inline-flex.h-5') ?? []).map((badge) => badge.textContent);
 
@@ -351,7 +458,7 @@ test('Server & Updates shows video keyframe (ffmpeg/ffprobe) and audio transcrip
 });
 
 test('Server & Updates shows the resource governor: pressure, cores, leases per kind and project load, and leaves it out when the server does not say', async () => {
-  const screen = renderSettings('server');
+  const screen = renderSettings('server', 'resources');
   const governor = () => region('Resource governor');
   await screen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
@@ -378,11 +485,10 @@ test('Server & Updates shows the resource governor: pressure, cores, leases per 
 
   await screen.show('server', { version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9 });
   expect(governor()).toBeNull();
-  expect(region('Updates & Service')?.textContent).toContain('Relay is up to date');
 });
 
 test('the governor\'s partition is tuned in place: a count or Auto saves, re-asks the live status at once, and a refused save says so', async () => {
-  const screen = renderSettings('server');
+  const screen = renderSettings('server', 'resources');
   await screen.answer('global.settings.get', { settings: { ...SETTINGS, governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null } });
   const governorStatus = { pressure: 'normal', usableCores: 20, reservedCores: 2, testSlots: 3, coresPerTestSlot: 6, agentPoolCores: 18, leases: [], projects: [] };
   await screen.show('server', { version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9, governor: governorStatus });
@@ -403,7 +509,7 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
 });
 
 test('Server & Updates picks the registry connection Relay updates through: None or a registry connection, saved at once', async () => {
-  const screen = renderSettings('server');
+  const screen = renderSettings('server', 'updates');
   await screen.answer('global.settings.get', { settings: { ...SETTINGS, updateConnectionId: 'gone' } });
   const picker = () => document.querySelector<HTMLElement>('[role="combobox"][aria-label="Update registry connection"]');
   expect(picker()).toBeNull(); // waits on the connections
