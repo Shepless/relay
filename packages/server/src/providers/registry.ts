@@ -2,6 +2,7 @@
 import { effectiveProviderKey, type Subscription, type SubscriptionPreset } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { homedir } from 'node:os';
+import { layoutOf } from '../cli/runtime';
 import { acpPlugin } from './acp';
 import { probeAcp } from './acp-probe';
 import { agyPlugin } from './agy';
@@ -60,5 +61,5 @@ async function fetchJson(url: string, timeoutMs: number, headers: Readonly<Recor
 
 /** The host's real tools: ACP probes, programs run without a shell, and JSON over HTTPS. */
 export function nodeProviderTools(): ProviderTools {
-  return { probe: probeAcp, run: runProgram, fetchJson, pathEnv: process.env['PATH'] ?? '', homeDir: homedir() };
+  return { probe: probeAcp, run: runProgram, fetchJson, pathEnv: process.env['PATH'] ?? '', homeDir: homedir(), toolsDir: layoutOf(process.env, homedir()).toolsDir };
 }

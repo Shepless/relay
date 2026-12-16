@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from '../control/fixture';
 import { SecretBox } from '../control/secret-box';
@@ -69,25 +72,52 @@ test('a probe checks for updates at once, an installed built-in adapter against 
   await expect(service.update('pinned', '0.9.0')).rejects.toThrow('update it yourself');
 });
 
-test('Copilot\'s CLI updates like an installed adapter when launched by name, and is the owner\'s when path-pinned, so Update never hits an unsupported command', async () => {
-  const tools = fakeTools({ homeDir: '/home/relay', fetchJson: async () => ({ version: '1.0.5' }) });
-  tools.run.mockResolvedValue({ code: 0, stdout: 'GitHub Copilot CLI 1.0.2\n', stderr: '' });
-  tools.probe.mockResolvedValue(probeAnswer(['gpt'], { agentVersion: '1.0.2' }));
-  const { store, service } = updating(tools);
-  service.add({ op: 'add', id: 'cp', providerKey: 'copilot', label: 'Copilot', launch: { command: 'copilot', args: ['--acp'], env: {} } });
-  service.add({ op: 'add', id: 'cp-pinned', providerKey: 'copilot', label: 'Pinned Copilot', launch: { command: '/opt/bin/copilot', args: ['--acp'], env: {} } });
+test('Copilot\'s CLI is updated in place only where Relay installed it (its tools prefix); any other copy is the owner\'s, so Update never hits an unsupported command', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-copilot-'));
+  try {
+    const toolsDir = join(root, 'tools');
+    const otherBin = join(root, 'homebrew-bin');
+    for (const dir of [join(toolsDir, 'bin'), otherBin]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'copilot'), '#!/bin/sh\n', { mode: 0o755 });
+    }
+    const setup = (pathEnv: string) => {
+      const tools = fakeTools({ toolsDir, pathEnv, fetchJson: async () => ({ version: '1.0.5' }) });
+      tools.run.mockResolvedValue({ code: 0, stdout: 'GitHub Copilot CLI 1.0.2\n', stderr: '' });
+      tools.probe.mockResolvedValue(probeAnswer(['gpt'], { agentVersion: '1.0.2' }));
+      const { store, service } = updating(tools);
+      service.add({ op: 'add', id: 'cp', providerKey: 'copilot', label: 'Copilot', launch: { command: 'copilot', args: ['--acp'], env: {} } });
+      return { tools, store, service };
+    };
 
-  await service.checkUpdates('cp');
-  expect(store.subscriptions.get('cp')!.version).toMatchObject({ current: '1.0.2', available: '1.0.5', packageName: 'copilot', updateKind: 'cli' });
-  tools.run.mockClear();
-  tools.probe.mockResolvedValueOnce(probeAnswer(['gpt'], { agentVersion: '1.0.5' }));
-  await service.update('cp', '1.0.5');
-  expect(tools.run.mock.calls).toEqual([['npm', ['install', '-g', '--prefix', '/home/relay/.npm-global', '--no-audit', '--no-fund', '@github/copilot@1.0.5'], 120_000]]);
-  expect(store.subscriptions.get('cp')!.version).toMatchObject({ current: '1.0.5', note: { bad: false } });
+    // Relay's tools/bin leads PATH: the update lands in that prefix, where the probed program lives
+    const managed = setup([join(toolsDir, 'bin'), otherBin].join(delimiter));
+    await managed.service.checkUpdates('cp');
+    expect(managed.store.subscriptions.get('cp')!.version).toMatchObject({ current: '1.0.2', available: '1.0.5', packageName: 'copilot', updateKind: 'cli' });
+    managed.tools.run.mockClear();
+    managed.tools.probe.mockResolvedValueOnce(probeAnswer(['gpt'], { agentVersion: '1.0.5' }));
+    await managed.service.update('cp', '1.0.5');
+    expect(managed.tools.run.mock.calls).toEqual([['npm', ['install', '--global', '--prefix', toolsDir, '--no-audit', '--no-fund', '@github/copilot@1.0.5'], 120_000]]);
+    expect(managed.store.subscriptions.get('cp')!.version).toMatchObject({ current: '1.0.5', note: { bad: false } });
 
-  await service.checkUpdates('cp-pinned');
-  expect(store.subscriptions.get('cp-pinned')!.version).toMatchObject({ available: null, packageName: null, updateKind: 'own' });
-  await expect(service.update('cp-pinned', '1.0.5')).rejects.toThrow('update it yourself');
+    // a copy ahead of Relay's on PATH (Homebrew), or none in it, would shadow an install into the prefix: the owner's
+    for (const pathEnv of [otherBin, '']) {
+      const unmanaged = setup(pathEnv);
+      await unmanaged.service.checkUpdates('cp');
+      expect(unmanaged.store.subscriptions.get('cp')!.version).toMatchObject({ available: null, packageName: null, updateKind: 'own' });
+      await expect(unmanaged.service.update('cp', '1.0.5')).rejects.toThrow('update it yourself');
+      expect(unmanaged.tools.run).not.toHaveBeenCalled();
+    }
+
+    // a path-pinned program bypasses PATH entirely
+    const pinned = setup([join(toolsDir, 'bin')].join(delimiter));
+    pinned.service.add({ op: 'add', id: 'cp-pinned', providerKey: 'copilot', label: 'Pinned Copilot', launch: { command: '/opt/bin/copilot', args: ['--acp'], env: {} } });
+    await pinned.service.checkUpdates('cp-pinned');
+    expect(pinned.store.subscriptions.get('cp-pinned')!.version).toMatchObject({ available: null, packageName: null, updateKind: 'own' });
+    await expect(pinned.service.update('cp-pinned', '1.0.5')).rejects.toThrow('update it yourself');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('a package update switches the launch only after the candidate version answered over ACP, and can be undone the same way', async () => {

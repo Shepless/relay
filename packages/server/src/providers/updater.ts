@@ -1,8 +1,8 @@
 // Connector versions and safe updates. An `npx`/`uvx` connector is updated by probe-before-switch: the candidate
 // version is started over ACP in a temporary folder first, and the launch is switched only when it answered, with the
 // version it came from kept for undo. A CLI runs only its plugin's static self-update, then is probed. A built-in ACP
-// adapter's (or Copilot CLI's) installed program is reinstalled into `~/.npm-global`, which the host's PATH puts ahead of `/usr/local/bin`.
-// Anything else is the owner's own binary, which Relay does not update.
+// adapter's installed program is reinstalled into `~/.npm-global`, which the host's PATH puts ahead of `/usr/local/bin`; Copilot's CLI,
+// when Relay installed it, into Relay's tools prefix (which leads PATH). Anything else is the owner's own binary, which Relay does not update.
 import { join } from 'node:path';
 import { parsePackageSpec, type PackageSpec, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
@@ -62,7 +62,7 @@ export class ConnectorUpdater {
     const spec = parsePackageSpec(subscription.launch);
     if (spec) return this.switchPackage(subscription, spec, target, secretEnv);
     const plugin = this.providers.serving(subscription);
-    const command = plugin.cliUpdateCommand?.(subscription) ?? this.adapterInstallCommand(subscription, target);
+    const command = plugin.cliUpdateCommand?.(subscription, target) ?? this.adapterInstallCommand(subscription, target);
     if (command) return this.selfUpdate(subscription, plugin, command, target, secretEnv);
     throw new Error(`${subscription.label} runs its own program (${subscription.launch.command}): update it yourself, then probe it`);
   }

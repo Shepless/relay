@@ -39,6 +39,8 @@ export interface ProviderTools {
   fetchJson(url: string, timeoutMs: number, headers?: Readonly<Record<string, string>>): Promise<unknown>;
   readonly pathEnv: string;
   readonly homeDir: string;
+  /** The npm prefix Relay installs AI CLIs into (its `bin/` leads PATH), so a CLI it installed is updated in place there. */
+  readonly toolsDir: string;
 }
 
 /** A non-2xx HTTP answer, so a caller can tell a refused sign-in (401/403) from a broken service. */
@@ -74,6 +76,6 @@ export interface ProviderPlugin {
   readUsage(subscription: Subscription, env?: Readonly<Record<string, string>>): Promise<UsageReadResult>;
   /** The current and available connector versions, `listedVersions` being the ACP Registry's (by package and agent id). */
   checkUpdate(subscription: Subscription, listedVersions: ReadonlyMap<string, string>): Promise<UpdateCheckResult>;
-  /** The CLI's own self-update, when it has one Relay may run. */
-  cliUpdateCommand?(subscription: Subscription): StaticCommand | null;
+  /** The CLI's own update to `target`, when it has one Relay may run. */
+  cliUpdateCommand?(subscription: Subscription, target: string): StaticCommand | null;
 }

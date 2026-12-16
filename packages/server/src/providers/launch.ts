@@ -34,19 +34,23 @@ export function sanitizeEnv(base: NodeJS.ProcessEnv, extra: Readonly<Record<stri
   return merged;
 }
 
-/** Whether `program` is an executable file (not a folder) in one of `pathEnv`'s folders. */
-export function resolveBinaryOnPath(program: string, pathEnv: string): boolean {
-  return pathEnv.split(delimiter).some((dir) => {
-    if (!dir) return false;
+/** The first executable file (not a folder) named `program` in `pathEnv`'s folders, else null. */
+export function findBinaryOnPath(program: string, pathEnv: string): string | null {
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
     const file = join(dir, program);
     try {
       accessSync(file, constants.X_OK);
-      return statSync(file).isFile();
+      if (statSync(file).isFile()) return file;
     } catch {
-      return false;
+      // not here: keep looking down PATH
     }
-  });
+  }
+  return null;
 }
+
+/** Whether `program` is an executable file in one of `pathEnv`'s folders. */
+export const resolveBinaryOnPath = (program: string, pathEnv: string): boolean => findBinaryOnPath(program, pathEnv) !== null;
 
 /** `launch` with `secretEnv` overlaid on `launch.env` (secrets win); returns `launch` unchanged when `secretEnv` is empty. */
 export function withSecretEnv(launch: LaunchConfig, secretEnv: Readonly<Record<string, string>>): LaunchConfig {

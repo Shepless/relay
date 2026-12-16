@@ -1,8 +1,10 @@
 // The built-in `copilot` plugin: GitHub Copilot's CLI speaks ACP (`copilot --acp`), preferred from PATH over `npx`. Its
 // quota (capped or pooled AI Credits, or legacy premium requests) is read with the signed-in GitHub token (`gh auth
 // token`, so an Okta SSO login is inherited) from GitHub's own user endpoint; the CLI's `/usage` prints session stats only.
-import { COPILOT_PACKAGE as PACKAGE } from '@relay-v3/contract';
-import { cliUpdateCheck, installedAdapterOf, packageUpdateCheck, preferInstalled, runsProgram } from './acp';
+import { dirname, join } from 'node:path';
+import { COPILOT_PACKAGE as PACKAGE, type Subscription } from '@relay-v3/contract';
+import { cliUpdateCheck, packageUpdateCheck, preferInstalled } from './acp';
+import { findBinaryOnPath } from './launch';
 import { parseCopilotUserUsage } from './usage-parsers';
 import { HttpStatusError, type ProviderPlugin, type ProviderTools, type UsageReadResult } from './types';
 
@@ -28,6 +30,12 @@ async function githubToken(tools: ProviderTools, env: Readonly<Record<string, st
 const signedOut: UsageReadResult = { supported: true, signedIn: false, windows: [] };
 
 export function copilotPlugin(tools: ProviderTools): ProviderPlugin {
+  // Relay updates only the Copilot it installed: its tools prefix leads PATH, so a copy anywhere else (Homebrew, a
+  // path-pinned program) is the owner's, and an install into the prefix would be shadowed by it.
+  const isRelayInstalled = (subscription: Subscription): boolean => {
+    const found = subscription.launch.command === 'copilot' ? findBinaryOnPath('copilot', tools.pathEnv) : null;
+    return found !== null && dirname(found) === join(tools.toolsDir, 'bin');
+  };
   const resolveLaunch: ProviderPlugin['resolveLaunch'] = (subscription) => preferInstalled(tools, subscription, PACKAGE, 'copilot');
 
   return {
@@ -48,10 +56,8 @@ export function copilotPlugin(tools: ProviderTools): ProviderPlugin {
         return { supported: false, windows: [] };
       }
     },
-    // A bare `copilot` is reinstalled into Relay's npm prefix (`ConnectorUpdater`); a path-pinned one is the owner's (`own`), as for any adapter.
-    checkUpdate: (subscription, listed) =>
-      runsProgram(subscription, 'copilot') && installedAdapterOf(subscription.launch) !== null
-        ? cliUpdateCheck(tools, subscription.launch.command, PACKAGE)
-        : packageUpdateCheck(tools, subscription, listed),
+    checkUpdate: (subscription, listed) => (isRelayInstalled(subscription) ? cliUpdateCheck(tools, subscription.launch.command, PACKAGE) : packageUpdateCheck(tools, subscription, listed)),
+    cliUpdateCommand: (subscription, target) =>
+      isRelayInstalled(subscription) ? { command: 'npm', args: ['install', '--global', '--prefix', tools.toolsDir, '--no-audit', '--no-fund', `${PACKAGE}@${target}`] } : null,
   };
 }

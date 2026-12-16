@@ -41,6 +41,7 @@ export function fakeTools(overrides: Partial<ProviderTools> = {}): ProviderTools
     },
     pathEnv: '',
     homeDir: '/nonexistent',
+    toolsDir: '/nonexistent/.relay/tools',
     ...overrides,
   } as ProviderTools & { probe: Mock<ProviderTools['probe']>; run: Mock<ProviderTools['run']> };
 }
