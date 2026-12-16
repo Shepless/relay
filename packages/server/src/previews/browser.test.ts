@@ -172,8 +172,14 @@ async function drive<T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> {
   if (outcome === undefined) throw new Error('did not settle');
   return outcome;
 }
+/** Yields only to the event loop's next turn per step: right after `open` the launch is under way but real file I/O has not yet reached the spawn. */
 async function until(condition: () => boolean): Promise<void> {
   for (let step = 0; step < 100 && !condition(); step++) await new Promise((resolve) => setImmediate(resolve));
+}
+/** Waits for `condition` across real file I/O (a profile directory, a lock check), which a loaded machine can stretch past any fixed number of turns. */
+async function untilSettled(condition: () => boolean): Promise<void> {
+  for (let step = 0; step < 2000 && !condition(); step++) await new Promise((resolve) => realSetTimeout(resolve, 1));
+  if (!condition()) throw new Error('condition never held');
 }
 
 const NOTHING = { screenshotDataUrl: null, consoleErrors: [], networkErrors: [] };
@@ -294,7 +300,7 @@ test('a Chrome that cannot start fails the open with its own words and leaves th
 test('closing while Chrome is still starting stops the start and its process', async () => {
   const h = harness({ plan: ['hang'] });
   const opening = h.manager.open('p', URL_A).catch((error: unknown) => error);
-  await until(() => h.spawned.length === 1);
+  await untilSettled(() => h.spawned.length === 1);
   expect(h.manager.status('p').state).toBe('launching');
   await h.manager.close('p');
   expect(await opening).toBeInstanceOf(Error);
