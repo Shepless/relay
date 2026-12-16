@@ -342,6 +342,24 @@ test('on macOS the browser closes 250 ms after its last tab, unless one came bac
   expect(linux.commands.some((c) => c.method === 'Browser.close')).toBe(false);
 });
 
+test('a close that lands before Chrome is spawned stops the start there: nothing is spawned', async () => {
+  const h = harness();
+  const opening = h.manager.open('p', URL_A).catch((error: unknown) => error);
+  await until(() => h.manager.status('p').state === 'launching');
+  await h.manager.close('p');
+  expect(await opening).toBeInstanceOf(Error);
+  expect(h.spawned).toHaveLength(0);
+});
+
+test('after closeAll a launch still queued fails, and no later open starts a browser', async () => {
+  const h = harness();
+  const queued = h.manager.open('p', URL_A).catch((error: unknown) => error);
+  await h.manager.closeAll();
+  expect(await queued).toMatchObject({ code: 'invalid' });
+  await expect(h.manager.open('q', URL_A)).rejects.toMatchObject({ code: 'invalid' });
+  expect(h.spawned).toHaveLength(0);
+});
+
 test('close sends Browser.close and keeps the profile; a browser that stays is killed as a group after 3 s; closeAll and repeats close once', async () => {
   const h = harness();
   await h.manager.open('p', URL_A);

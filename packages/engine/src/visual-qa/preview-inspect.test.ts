@@ -129,7 +129,9 @@ test('a live capture of the owner\'s page is kept as it is when it is a sound PN
   const saved = await saveClientAnnotatedScreenshot(records, live('png', PNG), { now: () => 7 });
   expect(saved).toEqual({ screenshotPath: 'qa/annotate-7.png', absolutePath: join(records, 'qa', 'annotate-7.png') });
   expect(readFileSync(join(records, 'qa', 'annotate-7.png'))).toEqual(PNG);
-  expect(await saveClientAnnotatedScreenshot(records, live('jpeg', Buffer.from('ffd8ffe0', 'hex')), { now: () => 8 })).toMatchObject({ screenshotPath: 'qa/annotate-8.png' });
+  const jpeg = Buffer.from('ffd8ffe0', 'hex');
+  expect(await saveClientAnnotatedScreenshot(records, live('jpeg', jpeg), { now: () => 8 })).toMatchObject({ screenshotPath: 'qa/annotate-8.jpg' });
+  expect(readFileSync(join(records, 'qa', 'annotate-8.jpg'))).toEqual(jpeg);
 });
 
 test('a live capture that is not an image of the claimed type or is over 2.5 MB is refused', async () => {

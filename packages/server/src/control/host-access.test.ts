@@ -25,7 +25,7 @@ function setup(env: EnvOverrides = NO_ENV) {
       Object.assign(bound, { host, port });
     }),
   };
-  const previews = { setNetwork: vi.fn(async () => undefined), vacatePort: vi.fn(() => false) };
+  const previews = { setNetwork: vi.fn(async () => undefined), vacatePort: vi.fn(async () => false) };
   const mux = { disconnectRemote: vi.fn() };
   const testCerts = vi.fn(async (url: string) => ({ ok: true as const, url, keyCount: 2 }));
   const routeProber = { test: vi.fn(async (domain: string) => ({ ok: true, url: `https://preview-relay-check.${domain}/__relay_preview_ping`, status: 200 })) };
@@ -184,7 +184,7 @@ test('previews are told how they are reached at boot with the bound port, and ag
 
 test('a port move gives up a preview proxy on the new port before the rebind, and puts it back when the rebind fails', async () => {
   const { service, previews, live, store } = setup();
-  previews.vacatePort.mockReturnValue(true);
+  previews.vacatePort.mockResolvedValue(true);
 
   await service.set({ port: 4171 });
   expect(previews.vacatePort).toHaveBeenCalledWith(4171);

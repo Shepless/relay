@@ -7,6 +7,7 @@ import type { Duplex } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { SessionId } from '@relay-v3/contract';
 import type { Annotate } from './annotate';
+import { PreviewBrowserManager } from './browser';
 import { APP, IDLE_MS, NODE, SILENT, TOKEN, previewHost } from './fixture';
 import { PreviewError } from './errors';
 import { LoopbackProxyPool, localRelayOrigins } from './loopback-proxy';
@@ -98,10 +99,24 @@ describe('the pool', () => {
 
   test('vacating a port releases only the project holding it', async () => {
     const port = await pool.ensure('p-a');
-    expect(pool.vacatePort(port + 1)).toBeNull();
+    expect(await pool.vacatePort(port + 1)).toBeNull();
     expect(pool.portOf('p-a')).toBe(port);
-    expect(pool.vacatePort(port)).toBe('p-a');
+    expect(await pool.vacatePort(port)).toBe('p-a');
     expect(pool.portOf('p-a')).toBeNull();
+    // the listener has closed when it resolves: Relay can bind the port at once
+    const relay = createServer();
+    await new Promise<void>((resolve, reject) => relay.once('error', reject).listen(port, '127.0.0.1', resolve));
+    await new Promise((resolve) => relay.close(resolve));
+  });
+
+  test('vacating waits for a bind under way, which may be about to take the port', async () => {
+    let bound: number | null = null;
+    const binding = pool.ensure('p-a').then((port) => (bound = port));
+    expect(bound).toBeNull();
+    // the port a bind lands on is only known once it has, so a vacate of it must see that bind through
+    expect(await pool.vacatePort(4199)).toBeNull();
+    expect(bound).not.toBeNull();
+    expect(await binding).toBe(pool.portOf('p-a'));
   });
 
   test('a bind overtaken by a release closes what it bound instead of keeping it', async () => {
@@ -194,6 +209,8 @@ describe('the manager', () => {
   /** What the stand-in app saw of each request. */
   const seen: IncomingHttpHeaders[] = [];
   const annotate = vi.fn<Annotate>(async () => ({ sessionId: SESSION, screenshotPath: null, messageSent: true }));
+  /** A Preview Browser that is never started: its status and close are stubbed per test. */
+  const previewBrowser = new PreviewBrowserManager({ profileDirOf: () => '/unused', onChange: () => undefined, deps: { platform: 'win32' } });
   const LOCAL = { listenMode: 'local', previewDomain: null, relayPort: 4170, bindHost: '127.0.0.1' } as const;
   const portOf = (url: string | null): number => Number(/^http:\/\/127\.0\.0\.1:(\d+)\/$/.exec(url ?? '')?.[1]);
   const urlOf = async (projectId = 'p-a'): Promise<string | null> => (await host.manager.status(projectId)).url;
@@ -214,7 +231,7 @@ describe('the manager', () => {
     await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
     folder = realpathSync(mkdtempSync(join(tmpdir(), 'relay-loopback-')));
     annotate.mockClear();
-    host = await previewHost(undefined, undefined, annotate);
+    host = await previewHost(undefined, undefined, annotate, previewBrowser);
     host.sidecar.upstreams.set('p-a', `http://127.0.0.1:${(app.address() as AddressInfo).port}`);
     host.manager.configure('p-a', { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: true });
     await host.manager.setNetwork(LOCAL);
@@ -413,12 +430,23 @@ describe('the manager', () => {
     expect((await get(portOf(url), '/')).status).toBe(200);
   });
 
+  test('a Preview Browser is closed when a network change moves its preview’s origin, and left open when it did not', async () => {
+    await host.manager.control('p-a', { action: 'start' });
+    vi.spyOn(previewBrowser, 'status').mockReturnValue({ state: 'open', reason: null });
+    const close = vi.spyOn(previewBrowser, 'close').mockResolvedValue();
+    await host.manager.setNetwork({ ...LOCAL });
+    expect(close).not.toHaveBeenCalled();
+    // out of local mode the preview is at its path on Relay's own address, an origin of its own no more
+    await host.manager.setNetwork({ ...LOCAL, listenMode: 'network' });
+    expect(close).toHaveBeenCalledExactlyOnceWith('p-a');
+  });
+
   test('Relay’s own port is never a preview’s: a port taken from one is given up, and Relay’s port move vacates the preview there', async () => {
     await host.manager.control('p-a', { action: 'start' });
     const port = portOf(await urlOf());
 
-    expect(host.manager.vacatePort(port + 1)).toBe(false);
-    expect(host.manager.vacatePort(port)).toBe(true);
+    expect(await host.manager.vacatePort(port + 1)).toBe(false);
+    expect(await host.manager.vacatePort(port)).toBe(true);
     expect(await refused(port)).toBe('ECONNREFUSED');
 
     await host.manager.setNetwork({ ...LOCAL, relayPort: port });

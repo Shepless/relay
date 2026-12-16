@@ -109,12 +109,12 @@ export async function inspectPreviewSnapshot(
   });
 }
 
-/** Writes `png` into `<recordsDir>/qa/<name>` all at once, so a reader never sees half a file. */
-async function keepPng(recordsDir: string, name: string, png: Buffer): Promise<{ path: string; absolute: string }> {
+/** Writes `image` into `<recordsDir>/qa/<name>` all at once, so a reader never sees half a file. */
+async function keepImage(recordsDir: string, name: string, image: Buffer): Promise<{ path: string; absolute: string }> {
   const folder = join(recordsDir, QA_DIR);
   await mkdir(folder, { recursive: true });
   const absolute = join(folder, name);
-  await writeFile(`${absolute}.tmp`, png);
+  await writeFile(`${absolute}.tmp`, image);
   await rename(`${absolute}.tmp`, absolute);
   return { path: `${QA_DIR}/${name}`, absolute };
 }
@@ -123,6 +123,8 @@ async function keepPng(recordsDir: string, name: string, png: Buffer): Promise<{
 const MAX_CLIENT_SHOT_BYTES = 2_500_000;
 const IMAGE_DATA_URL = /^data:image\/(png|jpeg);base64,/;
 const MAGIC = { png: [0x89, 0x50, 0x4e, 0x47], jpeg: [0xff, 0xd8, 0xff] } as const;
+/** The file extension is the image's real type, so it is served with the matching `Content-Type`. */
+const EXTENSION = { png: 'png', jpeg: 'jpg' } as const;
 
 /** A live capture the owner's browser took (a `data:image/png|jpeg;base64,` URL) kept in `<recordsDir>/qa/`; null when it is not a sound image within the size bound. */
 export async function saveClientAnnotatedScreenshot(
@@ -133,7 +135,7 @@ export async function saveClientAnnotatedScreenshot(
   const bytes = Buffer.from(dataUrl.slice(prefix[0].length), 'base64');
   const kind = prefix[1] === 'png' ? 'png' : 'jpeg';
   if (bytes.length === 0 || bytes.length > MAX_CLIENT_SHOT_BYTES || !MAGIC[kind].every((byte, index) => bytes[index] === byte)) return null;
-  const kept = await keepPng(recordsDir, `annotate-${now()}.png`, bytes);
+  const kept = await keepImage(recordsDir, `annotate-${now()}.${EXTENSION[kind]}`, bytes);
   return { screenshotPath: kept.path, absolutePath: kept.absolute };
 }
 
@@ -148,6 +150,6 @@ export async function capturePreviewScreenshot(
   const shot = await withPage(driver, size, target, async (page) => ({ png: await page.screenshot(input.fullPage === true), ...problemsOf(page) }));
   if ('unavailable' in shot) return shot;
   const { png, ...problems } = shot;
-  const kept = await keepPng(recordsDir, `preview-${slug(input.path ?? '/')}-${viewport}-${now()}.png`, png);
+  const kept = await keepImage(recordsDir, `preview-${slug(input.path ?? '/')}-${viewport}-${now()}.png`, png);
   return { path: kept.path, url: target, viewport, width: size.width, height: size.height, ...problems };
 }

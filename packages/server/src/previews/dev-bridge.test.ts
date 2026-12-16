@@ -399,6 +399,7 @@ const ANNOTATION = {
   pins: [{ n: 1, mode: 'element', category: 'bug', note: 'Too tight', selector: '#save', text: 'Save', rect: { x: 1, y: 2, width: 3, height: 4 } }],
 };
 const ANNOTATE = '/__relay_dev_bridge/annotate';
+const CONSOLE_NOTE = { kind: 'console', fromLine: 1, toLine: 2, lines: ['a'], tag: 'bug', note: 'n' };
 
 test('an annotation posted from the preview’s own origin reaches its project’s engine, on its host and under /preview/<id>/ alike, and never the app', async () => {
   const own = await post(ANNOTATE, ANNOTATION);
@@ -420,12 +421,25 @@ test('an annotation is refused unless it names the bridge, comes from the previe
     ['outside the contract', await post(ANNOTATE, { ...ANNOTATION, pins: 'none' })],
     ['too large', await post(ANNOTATE, { ...ANNOTATION, note: 'x'.repeat(MAX_ANNOTATE_BYTES) })],
     ['no bridge on the preview', await post(ANNOTATE, ANNOTATION, { id: 'p-b' })],
+    ['a console note, which only the owner’s own Relay page sends', await post(ANNOTATE, CONSOLE_NOTE)],
   ];
-  expect(refusals.map(([, answer]) => answer.status)).toEqual([403, 403, 403, 400, 400, 400, 413, 404]);
+  expect(refusals.map(([, answer]) => answer.status)).toEqual([403, 403, 403, 400, 400, 400, 413, 404, 400]);
   expect(annotate).not.toHaveBeenCalled();
   expect(RPC_CATALOG['preview.annotate'].input.parse(ANNOTATION)).toEqual(ANNOTATION);
   // another method reaches the app as ever
   expect((await get(ANNOTATE)).body).toBe(PAGE.replace('</head>', `${BARE}</head>`));
+});
+
+test('annotations are limited to 12 a minute per project, counted on a sliding window', async () => {
+  const statuses = async (n: number): Promise<number[]> => {
+    const out: number[] = [];
+    for (let i = 0; i < n; i += 1) out.push((await post(ANNOTATE, ANNOTATION)).status);
+    return out;
+  };
+  expect(await statuses(13)).toEqual([...Array<number>(12).fill(200), 429]);
+  expect(annotate).toHaveBeenCalledTimes(12);
+  host.clock.now += 60_001;
+  expect(await statuses(1)).toEqual([200]);
 });
 
 test('an annotation the engine refuses answers the sender’s fault as 400, and any other failure as 502', async () => {
@@ -453,15 +467,13 @@ test('an annotation sent with a capture nonce gains the Preview Browser tab’s 
   expect(annotate.mock.calls[1]?.[1]).toMatchObject({ screenshotDataUrl: theirs });
 });
 
-test('an annotation reaches Lead as sent when no nonce came with it, the browser knows no such tab, or it is a console annotation', async () => {
+test('an annotation reaches Lead as sent when no nonce came with it, or the browser knows no such tab', async () => {
   const capture = vi.spyOn(previewBrowser, 'captureForAnnotation').mockResolvedValueOnce(null);
   await post(ANNOTATE, ANNOTATION);
   expect(capture).not.toHaveBeenCalled();
   await post(ANNOTATE, ANNOTATION, { headers: { 'x-relay-capture-nonce': NONCE } });
-  const consoleNote = { kind: 'console', fromLine: 1, toLine: 2, lines: ['a'], tag: 'bug', note: 'n' };
-  await post(ANNOTATE, consoleNote, { headers: { 'x-relay-capture-nonce': NONCE } });
   expect(capture).toHaveBeenCalledTimes(1);
-  expect(annotate.mock.calls.map(([, input]) => input)).toEqual([ANNOTATION, ANNOTATION, consoleNote]);
+  expect(annotate.mock.calls.map(([, input]) => input)).toEqual([ANNOTATION, ANNOTATION]);
 });
 
 test('the Preview Browser opens on a running preview’s address, closes with its stop, and stays open across its restart', async () => {
@@ -479,6 +491,16 @@ test('the Preview Browser opens on a running preview’s address, closes with it
   await expect(host.manager.control('p-a', { action: 'openBrowser' })).rejects.toMatchObject({ code: 'invalid' });
   await host.manager.removeProject('p-a');
   expect(close).toHaveBeenLastCalledWith('p-a');
+});
+
+test('under a domain, a preview whose project has no host label opens in the Preview Browser at its path on Relay’s loopback address, never at a relative path', async () => {
+  host.store.projects.add({ id: 'p_c', name: '!!!', path: '/projects/c', position: 2 });
+  host.sidecar.upstreams.set('p_c', host.sidecar.upstreams.get('p-a') ?? '');
+  host.manager.configure('p_c', { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: true });
+  await host.manager.control('p_c', { action: 'start' });
+  const open = vi.spyOn(previewBrowser, 'open').mockResolvedValue();
+  await host.manager.control('p_c', { action: 'openBrowser' });
+  expect(open).toHaveBeenCalledWith('p_c', 'http://127.0.0.1:4170/preview/p_c/');
 });
 
 type Listener = (event: unknown) => void;

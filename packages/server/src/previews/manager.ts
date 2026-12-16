@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { json, type RouteContext } from '../http/router';
 import { detectProjectStack } from './detect';
-import { serveAnnotate, type Annotate, type Enrich } from './annotate';
+import { AnnotateLimiter, serveAnnotate, type Annotate, type Enrich } from './annotate';
 import type { PreviewBrowserManager } from './browser';
 import { annotationWithCapture } from './browser-session';
 import { BRIDGE_ANNOTATE_PATH } from './dev-bridge';
@@ -143,6 +143,7 @@ export class PreviewManager {
    * Relay's own page is always loaded, and so noted, before it frames a preview.
    */
   private readonly relayHosts = new Set<string>();
+  private readonly annotations: AnnotateLimiter;
 
   /** Previews are served under `domain` (null: none); hosts noted under the old domain are forgotten. */
   private applyDomain(domain: string | null): void {
@@ -159,6 +160,7 @@ export class PreviewManager {
       ...(options.bindHost === undefined ? {} : { bindHost: options.bindHost }),
     };
     this.applyDomain(options.domain);
+    this.annotations = new AnnotateLimiter(options.now);
     this.loopback = new LoopbackProxyPool({
       onRequest: (projectId, req, res) => this.proxy(projectId, req, res, req.url ?? '/', '', this.localOrigins()),
       onUpgrade: (projectId, req, socket, head) => this.upgradeTo(projectId, req, socket, head, req.url ?? '/'),
@@ -495,17 +497,27 @@ export class PreviewManager {
    * entered are bound for the previews running now, and each running row's address is brought up to date.
    */
   async setNetwork(config: PreviewNetworkConfig): Promise<void> {
+    const browsers = this.browserOrigins();
     const domainChanged = config.previewDomain !== this.network.previewDomain;
     this.network = config;
     if (domainChanged) this.applyDomain(config.previewDomain);
     if (this.loopbackMode) await this.bindRunning();
     else await this.loopback.closeAll();
     this.refreshUrls();
+    // a Preview Browser keeps the origin it was opened on (its proxy port, its host): one that moved is closed, to be reopened where the preview now is
+    await Promise.all([...browsers].filter(([projectId, origin]) => origin !== originOf(this.browserUrlOf(projectId))).map(([projectId]) => this.closeBrowser(projectId)));
   }
 
-  /** Releases the proxy port `port` if a preview holds it, for Relay to bind it; whether one did. */
-  vacatePort(port: number): boolean {
-    return this.loopback.vacatePort(port) !== null;
+  /** Releases the proxy port `port` if a preview holds it, for Relay to bind it, once its listener has closed; whether one did. */
+  async vacatePort(port: number): Promise<boolean> {
+    return (await this.loopback.vacatePort(port)) !== null;
+  }
+
+  /** The origin each project's open (or opening) Preview Browser was pointed at, as the current network says. */
+  private browserOrigins(): Map<string, string> {
+    const { browser } = this.options;
+    const open = browser === undefined ? [] : this.activeProjects().filter((projectId) => ['open', 'launching'].includes(browser.status(projectId).state));
+    return new Map(open.map((projectId) => [projectId, originOf(this.browserUrlOf(projectId))]));
   }
 
   /** Stops a removed project's preview, if any, and forgets everything held for it. */
@@ -556,7 +568,7 @@ export class PreviewManager {
 
   /** Gives every preview this server started (and that still runs) its proxy port, after the host moved to serving them there. */
   private async bindRunning(): Promise<void> {
-    this.loopback.vacatePort(this.network.relayPort);
+    await this.loopback.vacatePort(this.network.relayPort);
     await Promise.all(this.activeProjects().map((projectId) => this.syncLoopback(projectId, this.adapterOf(projectId), 'running')));
   }
 
@@ -768,7 +780,7 @@ export class PreviewManager {
   private annotated(projectId: string, req: IncomingMessage, res: ServerResponse, devBridge: boolean): Promise<void> {
     const { annotate } = this.options;
     if (!devBridge || annotate === undefined) return Promise.resolve(json(res, 404, { error: 'Not found' }));
-    return serveAnnotate(projectId, req, res, annotate, this.enricher());
+    return serveAnnotate(projectId, req, res, annotate, this.annotations, this.enricher());
   }
 
   /** What an annotation gains from the Preview Browser: the tab that sent it, by its nonce, adds its screenshot and errors; none without a browser. */
@@ -865,7 +877,9 @@ export class PreviewManager {
   private browserUrlOf(projectId: string): string {
     const port = this.loopback.portOf(projectId);
     if (port !== null) return `http://127.0.0.1:${port}/`;
-    if (this.network.previewDomain !== null) return this.urlOf(projectId);
+    // a project whose label is no DNS name has only a path (relative) under the domain, which the browser cannot open
+    const hosted = this.network.previewDomain === null ? null : this.urlOf(projectId);
+    if (hosted !== null && /^https?:\/\//.test(hosted)) return hosted;
     const host = this.network.bindHost === '::1' ? '[::1]' : '127.0.0.1';
     return `http://${host}:${this.network.relayPort}${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
   }
@@ -932,6 +946,9 @@ const failureOf = ({ lastError, services }: AdapterStatus): string => {
   const failed = services.filter((service) => service.state === 'failed').map((service) => service.name);
   return failed.length === 0 ? 'The preview failed' : `${failed.join(', ')} failed`;
 };
+
+/** The origin of `url`; the text itself when it is not an absolute address. */
+const originOf = (url: string): string => (URL.canParse(url) ? new URL(url).origin : url);
 
 const isActive = (state: Status['state']): boolean => state === 'starting' || state === 'running';
 

@@ -89,11 +89,16 @@ export class LoopbackProxyPool {
     this.close(entry.server);
   }
 
-  /** Releases the project holding `port`, for Relay itself to bind it; the project it was, or null when none held it. */
-  vacatePort(port: number): string | null {
+  /**
+   * Releases the project holding `port`, for Relay itself to bind it, and resolves once its listener has closed: the
+   * project it was, or null when none held it. A bind under way settles first, as it may be about to take `port`.
+   */
+  async vacatePort(port: number): Promise<string | null> {
+    await Promise.allSettled([...this.pending.values()].map((bind) => bind.promise));
     for (const [projectId, entry] of this.entries) {
       if (entry.port !== port) continue;
       this.release(projectId);
+      await Promise.all([...this.closing]);
       return projectId;
     }
     return null;

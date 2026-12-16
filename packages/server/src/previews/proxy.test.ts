@@ -31,7 +31,8 @@ beforeEach(async () => {
     if (req.url?.startsWith('/drop')) return socket.destroy();
     // as SvelteKit, Rails or Relay's own `/ws` do: an `Origin` that is not the `Host` is another site's page
     if (req.url?.startsWith('/strict') && req.headers.origin !== undefined && new URL(req.headers.origin).host !== req.headers.host) return void socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
-    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n');
+    const cookies = req.url?.startsWith('/cookies') ? 'Set-Cookie: relay_session=; Max-Age=0\r\nSet-Cookie: CF_Authorization=x\r\nSet-Cookie: theme=dark\r\n' : '';
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n${cookies}\r\n`);
     socket.on('data', (chunk: Buffer) => socket.write(`hello ${chunk.toString('utf8')}`));
     socket.on('end', () => socket.end());
     socket.on('error', () => socket.destroy());
@@ -90,15 +91,15 @@ function get(port: number, path: string, headers: Record<string, string>): Promi
   });
 }
 
-type Upgraded = { status: number; socket: Duplex | null };
+type Upgraded = { status: number; socket: Duplex | null; setCookie: string[] };
 /** An upgrade request to `path` as `headers.host`: its status, and the open socket when the answer was 101. */
 function upgrade(port: number, path: string, headers: Record<string, string>): Promise<Upgraded> {
   return new Promise((resolve, reject) => {
     const req = request({ port, host: '127.0.0.1', path, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers } });
-    req.on('upgrade', (res, socket) => resolve({ status: res.statusCode ?? 0, socket }));
+    req.on('upgrade', (res, socket) => resolve({ status: res.statusCode ?? 0, socket, setCookie: res.headers['set-cookie'] ?? [] }));
     req.on('response', (res) => {
       res.resume();
-      resolve({ status: res.statusCode ?? 0, socket: null });
+      resolve({ status: res.statusCode ?? 0, socket: null, setCookie: [] });
     });
     req.on('error', reject);
     req.end();
@@ -142,6 +143,15 @@ test('a signed-in upgrade to a preview host or path is proxied both ways, withou
   host.clock.now += IDLE_MS - 1;
   expect(await host.manager.stopIdle()).toEqual([]);
   socket.destroy();
+});
+
+test('an upgrade answer cannot set or clear Relay’s sign-in cookies, only the preview’s own', async () => {
+  const port = await relay();
+  await host.manager.control('p-a', { action: 'start' });
+  const answer = await upgrade(port, '/cookies', { host: 'preview-p-a.example.test' });
+  expect(answer.status).toBe(101);
+  expect(answer.setCookie).toEqual(['theme=dark']);
+  answer.socket?.destroy();
 });
 
 test('an upgrade needs the sign-in and this server’s own page, and only previews take paths other than /ws', async () => {

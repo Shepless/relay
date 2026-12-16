@@ -14,20 +14,43 @@ export type Annotate = (projectId: string, input: RpcInput<'preview.annotate'>) 
 /** Adds what the project's Preview Browser saw (its screenshot, the tab's errors) to an annotation; `nonce` is the sending tab's `X-Relay-Capture-Nonce`, when it sent one. */
 export type Enrich = (projectId: string, input: RpcInput<'preview.annotate'>, nonce: string | undefined) => Promise<RpcInput<'preview.annotate'>>;
 
+const ANNOTATIONS_PER_WINDOW = 12;
+const ANNOTATE_WINDOW_MS = 60_000;
+
+/** A sliding-window limit on annotations per project: `allow` is false once `ANNOTATIONS_PER_WINDOW` were let through within the last `ANNOTATE_WINDOW_MS`. */
+export class AnnotateLimiter {
+  readonly #sent = new Map<string, number[]>();
+  constructor(private readonly now: () => number) {}
+
+  allow(projectId: string): boolean {
+    const at = this.now();
+    const recent = (this.#sent.get(projectId) ?? []).filter((time) => time > at - ANNOTATE_WINDOW_MS);
+    const allowed = recent.length < ANNOTATIONS_PER_WINDOW;
+    if (allowed) recent.push(at);
+    // a project that has gone quiet leaves nothing behind
+    if (recent.length > 0) this.#sent.set(projectId, recent);
+    else this.#sent.delete(projectId);
+    return allowed;
+  }
+}
+
 /**
  * Answers an annotate POST for `projectId`: refused (403) unless it names the bridge by `X-Relay-Bridge: 1` and comes
  * from the preview's own origin (a custom header alone already needs a CORS preflight, which is never granted), then
- * (400) a JSON body that is a `preview.annotate` input, at most `MAX_ANNOTATE_BYTES` (413). A web annotation is then `enrich`ed.
+ * (429) past the project's rate limit, then (400) a JSON body that is a web `preview.annotate` input (the page's own
+ * script could send a console note as if the owner had), at most `MAX_ANNOTATE_BYTES` (413). It is then `enrich`ed.
  */
-export async function serveAnnotate(projectId: string, req: IncomingMessage, res: ServerResponse, annotate: Annotate, enrich?: Enrich): Promise<void> {
+export async function serveAnnotate(projectId: string, req: IncomingMessage, res: ServerResponse, annotate: Annotate, limiter: AnnotateLimiter, enrich?: Enrich): Promise<void> {
   if (!fromOwnPage(req)) return json(res, 403, { error: 'Forbidden' });
   if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') return json(res, 400, { error: 'The body must be sent as application/json' });
+  if (!limiter.allow(projectId)) return json(res, 429, { error: 'Too many annotations; wait a minute and try again' });
   try {
     const body = await readBody(req, MAX_ANNOTATE_BYTES);
     const input = RPC_CATALOG['preview.annotate'].input.parse(parsed(body));
+    if (input.kind !== 'web') throw new HttpError(400, 'Only a web annotation can be sent from the preview');
     const header = req.headers['x-relay-capture-nonce'];
     const nonce = typeof header === 'string' ? header : undefined;
-    json(res, 200, await annotate(projectId, input.kind === 'web' && enrich !== undefined ? await enrich(projectId, input, nonce) : input));
+    json(res, 200, await annotate(projectId, enrich === undefined ? input : await enrich(projectId, input, nonce)));
   } catch (error) {
     const { status, message } = failureOf(error);
     if (status === 502) console.error(`relay-server: the annotation of ${projectId}'s preview failed:`, error);

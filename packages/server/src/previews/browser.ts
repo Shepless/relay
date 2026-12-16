@@ -132,6 +132,8 @@ function webOrigin(url: string): string {
   throw new PreviewError('invalid', 'The preview has no web address to open');
 }
 
+const shuttingDown = (): PreviewError => new PreviewError('invalid', 'Relay is shutting down');
+
 export class PreviewBrowserManager {
   readonly #options: PreviewBrowserOptions;
   readonly #deps: BrowserDeps;
@@ -141,6 +143,8 @@ export class PreviewBrowserManager {
   /** Projects whose browser is starting, each with the way to stop that start. */
   readonly #launching = new Map<string, AbortController>();
   #host: { at: number; availability: BrowserAvailability } | null = null;
+  /** Set once the server is shutting down: a launch still queued then must never start a browser nothing would close. */
+  #closed = false;
 
   constructor(options: PreviewBrowserOptions) {
     this.#options = options;
@@ -163,7 +167,9 @@ export class PreviewBrowserManager {
     const host = this.#availability();
     if (!host.available) throw new PreviewError('invalid', host.reason);
     webOrigin(url);
+    if (this.#closed) throw shuttingDown();
     await this.#lanes.run(projectId, () => {
+      if (this.#closed) throw shuttingDown();
       const running = this.#running.get(projectId);
       return running === undefined ? this.#launch(projectId, url, host.binary) : running.session.show(url);
     });
@@ -175,9 +181,10 @@ export class PreviewBrowserManager {
     return this.#lanes.run(projectId, () => this.#shutdown(projectId));
   }
 
-  /** Closes every browser, for the server's shutdown. */
+  /** Closes every browser, for the server's shutdown; a launch still queued is drained (it fails) and no later `open` starts one. */
   async closeAll(): Promise<void> {
-    const projects = new Set([...this.#running.keys(), ...this.#launching.keys()]);
+    this.#closed = true;
+    const projects = new Set([...this.#running.keys(), ...this.#launching.keys(), ...this.#lanes.busy()]);
     for (const result of await Promise.allSettled([...projects].map((projectId) => this.close(projectId)))) {
       if (result.status === 'rejected') console.error('relay-server: a Preview Browser could not be closed:', result.reason);
     }
@@ -221,7 +228,7 @@ export class PreviewBrowserManager {
     // exit 0 with no address is Chromium handing the URL to a browser already on this profile: with a live holder on
     // this host that is a leftover of an earlier Relay, which is ended once and the start tried again
     if (!launched.ready.ok && launched.ready.exitCode === 0 && orphan !== null && orphan > 1) {
-      await this.#evict(orphan, profileDir);
+      await this.#evict(orphan, profileDir, signal);
       launched = await this.#start(binary, profileDir, url, signal);
     }
     const { child, ready } = launched;
@@ -244,6 +251,7 @@ export class PreviewBrowserManager {
   }
 
   async #start(binary: string, profileDir: string, url: string, signal: AbortSignal) {
+    signal.throwIfAborted();
     const args = ['--remote-debugging-port=0', `--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check', '--hide-crash-restore-bubble', url];
     // the executable itself, never `open -a` (which would hand the URL to the owner's own Chrome)
     const child = this.#deps.spawn(binary, args, { detached: true, shell: false, stdio: ['ignore', 'ignore', 'pipe'], env: browserEnv(this.#deps.env) });
@@ -268,7 +276,8 @@ export class PreviewBrowserManager {
   }
 
   /** Ends the leftover browser `pid` (politely, then by force) and clears the marks it held. */
-  async #evict(pid: number, profileDir: string): Promise<void> {
+  async #evict(pid: number, profileDir: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
     this.#deps.signal(pid, 'SIGTERM');
     if (!(await this.#died(pid, ORPHAN_TERM_WAIT_MS))) {
       this.#deps.signal(pid, 'SIGKILL');

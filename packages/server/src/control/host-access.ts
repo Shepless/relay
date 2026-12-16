@@ -323,7 +323,7 @@ export class HostAccessService {
     const moved = address === null || address.host !== after.bindHost || address.port !== after.port;
     const commit = (): void => void this.deps.store.save(patch);
     // a preview's proxy port on the port Relay is moving to is given up first, so the rebind cannot collide with it
-    const vacated = moved && after.port !== before.port && this.deps.previews.vacatePort(after.port);
+    const vacated = moved && after.port !== before.port && await this.deps.previews.vacatePort(after.port);
     // the sign-in is in place before a wider listener opens, and put back if the bind or the save fails
     if (!sameAuth(before, after, patch)) this.applyAuth(next, after);
     try {

@@ -283,9 +283,12 @@ function buffered(answer: IncomingMessage, res: ServerResponse, headers: Outgoin
   answer.on('end', onEnd);
 }
 
-/** Raw `name: value` header lines, as the upstream wrote them. */
+/** Raw `name: value` header lines, as the upstream wrote them, bar a cookie that would overwrite or clear Relay's own sign-in (as `shown` does for a plain answer). */
 function rawHeaders(raw: readonly string[]): string {
   let lines = '';
-  for (let i = 0; i + 1 < raw.length; i += 2) lines += `${raw[i]}: ${raw[i + 1]}\r\n`;
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    if (raw[i]?.toLowerCase() === 'set-cookie' && SIGN_IN_COOKIE.test(raw[i + 1]?.trim() ?? '')) continue;
+    lines += `${raw[i]}: ${raw[i + 1]}\r\n`;
+  }
   return lines;
 }
