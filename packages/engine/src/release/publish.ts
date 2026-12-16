@@ -226,8 +226,16 @@ function companionSpec(companion: CompanionImage, version: string, reason: Publi
 }
 
 /**
+ * A recipe with companions is published only from a plan: its plan is dropped when the recipe changes, and publishing the
+ * primary image alone would silently leave every companion out.
+ */
+function requirePlanForCompanions(target: RegistryTarget, plan: PublishPlan | null | undefined): void {
+  if (!plan && (target.companions?.length ?? 0) > 0) throw new Error('The release has companion images but no publish plan: probe the registry again before publishing');
+}
+
+/**
  * The images a publish pushes (the primary one, then each companion its plan includes, in plan order) and the companions
- * it leaves out. Without a plan, the primary image alone. A plan naming a companion the recipe no longer has is refused
+ * it leaves out. Without a plan, the primary image alone (refused when the recipe has companions). A plan naming a companion the recipe no longer has is refused
  * rather than published without it.
  */
 function selectImages(target: RegistryTarget, version: string, plan: PublishPlan | null | undefined): { selected: readonly ImageSpec[]; skipped: readonly PublishedImage[] } {
@@ -236,6 +244,7 @@ function selectImages(target: RegistryTarget, version: string, plan: PublishPlan
     id: PRIMARY_ID, label: 'Primary image', image, tags: [version, 'latest'], includeVersionArg: true, reason: 'primary',
     ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}),
   };
+  requirePlanForCompanions(target, plan);
   const selected = [primary];
   const skipped: PublishedImage[] = [];
   for (const item of plan?.items ?? []) {

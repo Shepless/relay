@@ -122,8 +122,13 @@ const MARK_NOT_YET = `UPDATE releases SET data_json = json_set(${DATA}, '$.notYe
 const CLEAR_NOT_YET = `UPDATE releases SET data_json = json_remove(data_json, '$.notYet', '$.notYetNote'), updated_at = ?1
   WHERE id = ?2 AND json_valid(data_json)`;
 
-/** The publish phase a release is in (`$.publishPhase`), or none once it is cleared. */
+/**
+ * The publish phase a release is in (`$.publishPhase`), or none once it is cleared. Past the point of no return it never
+ * moves back: a retry of a release whose tag or first images are already out re-enters `build` without un-freezing it.
+ */
 const SET_PHASE = `UPDATE releases SET data_json = CASE WHEN ?1 IS NULL THEN json_remove(${DATA}, '$.publishPhase')
+    WHEN (json_extract(${DATA}, '$.publishPhase') = 'push' AND ?1 <> 'push')
+      OR (json_extract(${DATA}, '$.publishPhase') = 'git' AND ?1 IN ('build', 'verify')) THEN ${DATA}
     ELSE json_set(${DATA}, '$.publishPhase', ?1) END, updated_at = ?2 WHERE id = ?3`;
 
 /** Pins what the publish ships: its version and its commit, each kept once set unless given anew. */

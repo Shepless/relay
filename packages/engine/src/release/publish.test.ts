@@ -114,6 +114,20 @@ test('a publish with companions builds all, verifies in the same clean checkout,
   }
 });
 
+test('a recipe with companions but no plan (the plan is dropped when the recipe is edited) is refused rather than published as its primary image alone', async () => {
+  const repo = tempRepo();
+  try {
+    const { jobs, started } = sidecar();
+    await expect(registryPublisher(jobs, { repoDir: repo.repo, mainBranch: 'main' }, COMPANION_TARGET, 1).publish({
+      idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal,
+    })).rejects.toThrow('probe the registry again');
+    expect(started).toEqual([]);
+    expect(sh(repo.repo, 'tag', '--list')).toBe('');
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test.each([
   { name: 'a companion build', fails: 'build:updater', phases: ['build'] },
   { name: 'a verify command', fails: 'verify:updater', phases: ['build', 'verify'] },

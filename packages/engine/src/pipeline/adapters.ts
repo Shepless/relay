@@ -222,7 +222,7 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
     release: {
       notes: (context) => calls.track(`release:${context.releaseId}`, release.notes(context)),
       check: (context) => calls.track(`release:${context.releaseId}`, release.check(context)),
-      prepareGate: release.prepareGate,
+      prepareGate: (row, baseCommitId) => calls.track(`release:${row.id}`, release.prepareGate(row, baseCommitId)),
       // A publish holds a `test` lease (it builds and pushes), kept by the dispatch's heartbeats while the sidecar works.
       publish: { publish: (request) => {
         const key = request.releaseId ?? request.idempotencyKey;

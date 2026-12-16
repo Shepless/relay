@@ -490,6 +490,21 @@ test('manual policy makes no release on its own; a cut train pins only the slice
   expect(conn.transaction(() => new ReleaseStore(conn).cutTrain('git-tag', 'Again', 3))).toBeNull();
 });
 
+test('a retry re-entering build or verify never moves the publish phase back from git or push', () => {
+  const conn = trains();
+  const store = new ReleaseStore(conn);
+  const releaseId = conn.transaction(() => store.cutTrain('git-tag', 'Train', 1)) as string;
+  const phase = (): unknown => store.load(releaseId)?.publishPhase;
+  const set = (value: string | null): void => conn.transaction(() => store.setPhase(releaseId, value, 2));
+  // [phase entered, phase recorded afterwards]
+  for (const [entered, recorded] of [['build', 'build'], ['verify', 'verify'], ['git', 'git'], ['build', 'git'], ['verify', 'git'], ['push', 'push'], ['build', 'push'], ['verify', 'push'], ['git', 'push']] as const) {
+    set(entered);
+    expect(phase()).toBe(recorded);
+  }
+  set(null);
+  expect(phase()).toBeNull();
+});
+
 test('aborting before git unpins the slices; at git or push abort and dismiss are refused, and the owner\'s edited notes outlive the notes step', async () => {
   const conn = trains();
   const store = new ReleaseStore(conn);
