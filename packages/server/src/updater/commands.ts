@@ -1,5 +1,5 @@
 // How `relay-docker` runs Docker: one function, swapped for a script in tests. Only `node:*` modules may be imported here.
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 interface CommandResult {
   readonly code: number;
@@ -15,14 +15,75 @@ export type RunCommand = (cmd: string, args: readonly string[], timeoutMs: numbe
 /** The most output a command hands back. */
 const MAX_OUTPUT = 4 * 1024 * 1024;
 
-/** Runs commands with exactly `env` (plus each call's `extraEnv`) as their environment. */
-export function commandRunner(env: NodeJS.ProcessEnv): RunCommand {
+/** How long a cancelled or timed-out command has between `SIGTERM` and `SIGKILL`. */
+const KILL_GRACE_MS = 10_000;
+
+/**
+ * Signals a detached child's whole process group (it leads one), so `npm` or `docker` helpers die with it; relay-docker
+ * imports `node:*` only, so this cannot be `signalProcessGroup` from `@relay-v3/storage`. Falls back to the child alone.
+ */
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+/**
+ * Runs commands with exactly `env` (plus each call's `extraEnv`) as their environment, each in its own process group:
+ * past its timeout the group gets `SIGTERM`, then `SIGKILL` after a grace period, so no grandchild outlives the call.
+ */
+export function commandRunner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GRACE_MS): RunCommand {
   return (cmd, args, timeoutMs, extraEnv) =>
     new Promise((resolve) => {
-      execFile(cmd, [...args], { env: { ...env, ...extraEnv }, timeout: timeoutMs, maxBuffer: MAX_OUTPUT, encoding: 'utf8' }, (error, stdout, stderr) => {
-        const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
-        const output = `${stdout}${stderr}${error && typeof error.code !== 'number' ? error.message : ''}`;
-        resolve({ code, output });
+      // `execFile` drops `detached`, so the group leader is made with `spawn`.
+      const child = spawn(cmd, [...args], { env: { ...env, ...extraEnv }, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let timedOut = false;
+      let overflowed = false;
+      let killer: NodeJS.Timeout | undefined;
+      const stop = (): void => {
+        if (child.pid === undefined || killer) return;
+        const pid = child.pid;
+        signalGroup(pid, 'SIGTERM');
+        killer = setTimeout(() => signalGroup(pid, 'SIGKILL'), graceMs);
+        killer.unref();
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, timeoutMs);
+      timer.unref();
+      const collect = (chunk: Buffer): void => {
+        size += chunk.length;
+        if (size > MAX_OUTPUT) {
+          overflowed = true;
+          stop();
+          return;
+        }
+        chunks.push(chunk);
+      };
+      child.stdout.on('data', collect);
+      child.stderr.on('data', collect);
+      let settled = false;
+      const finish = (code: number, note: string): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearTimeout(killer);
+        if (child.pid !== undefined && (timedOut || overflowed)) signalGroup(child.pid, 'SIGKILL'); // reap anything that outlived the leader
+        resolve({ code, output: `${Buffer.concat(chunks).toString('utf8')}${note}` });
+      };
+      child.once('error', (error) => finish(1, error.message));
+      child.once('close', (code, signal) => {
+        const why = timedOut ? `${cmd} timed out after ${timeoutMs} ms` : overflowed ? `${cmd} output exceeded ${MAX_OUTPUT} bytes` : signal ? `${cmd} stopped by ${signal}` : '';
+        finish(code ?? 1, why);
       });
     });
 }
@@ -39,8 +100,6 @@ export async function must(run: RunCommand, cmd: string, args: readonly string[]
 
 /** How much of a streamed command's output is kept: its last 8 KB. */
 export const TAIL_BYTES = 8 * 1024;
-/** How long a cancelled or timed-out command has between `SIGTERM` and `SIGKILL`. */
-const KILL_GRACE_MS = 10_000;
 
 /** A running command: its outcome, its output so far (the rolling tail), and a way to stop it. */
 export interface SpawnedCommand {

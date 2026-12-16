@@ -13,7 +13,7 @@ import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import type { RunCommand } from '../updater/commands';
 import { AuthFlowManager } from './auth-flows';
-import { installAiClis } from './cli-installer';
+import { cliInstallerOf } from './cli-installer';
 import { engineArgs, pushMcp } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from './fixture';
 import { IntegrationsService } from './integrations';
@@ -715,7 +715,7 @@ test("the owner's installCli installs each CLI into the tools prefix one after a
   const changed = vi.fn();
   const run = vi.fn<RunCommand>(async (_cmd, args) => (args.includes('@openai/codex') ? { code: 1, output: 'EACCES' } : { code: 0, output: '' }));
   const mkdir = vi.fn(async () => undefined);
-  const plane = { probe: { probe }, store: freshStore(), installMode: 'native-direct', initialPath: null, installCli: (clis: Parameters<typeof installAiClis>[1]) => installAiClis({ run, toolsDir: '/t/tools', mkdir }, clis), now: () => 7, changed } as const;
+  const plane = { probe: { probe }, store: freshStore(), installMode: 'native-direct', initialPath: null, installCli: cliInstallerOf({ run, toolsDir: '/t/tools', mkdir }), now: () => 7, changed } as const;
   const environment = hostEnvironmentHandlers(plane).handlers['global.host.environment'];
   const answer = await environment({ op: 'installCli', clis: ['claude', 'codex', 'copilot'] });
   expect(answer.installResults).toEqual([{ cli: 'claude', ok: true, error: null }, { cli: 'codex', ok: false, error: 'EACCES' }, { cli: 'copilot', ok: true, error: null }]);
@@ -725,6 +725,19 @@ test("the owner's installCli installs each CLI into the tools prefix one after a
   );
   expect(probe).toHaveBeenLastCalledWith({ refresh: true, autoAdd: true });
   expect(changed).toHaveBeenCalledTimes(1);
+});
+
+test('a second installCli while one runs is rejected with conflict, and installs are allowed again afterwards', async () => {
+  let finish: (() => void) | undefined;
+  const run = vi.fn<RunCommand>(() => new Promise((resolve) => { finish = () => resolve({ code: 0, output: '' }); }));
+  const install = cliInstallerOf({ run, toolsDir: '/t/tools', mkdir: async () => undefined });
+  const first = install(['claude']);
+  await expect(install(['codex'])).rejects.toMatchObject({ code: 'conflict' });
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  finish?.();
+  expect(await first).toEqual([{ cli: 'claude', ok: true, error: null }]);
+  run.mockResolvedValue({ code: 0, output: '' });
+  expect(await install(['codex'])).toEqual([{ cli: 'codex', ok: true, error: null }]);
 });
 
 test('global.rules reads none as empty and saves atomically through a temp file it never leaves behind', async () => {

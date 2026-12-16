@@ -14,6 +14,7 @@ function context(platform: NodeJS.Platform, fail: (line: string) => boolean = ()
     uid: 501,
     nodePath: '/usr/bin/node',
     envPath: '/custom/bin:/usr/bin',
+    toolsBinDir: '/opt/relay/tools/bin',
     entry: '/home/me/.relay/current/dist/relay-cli.mjs',
     sleep: async () => undefined,
     run: async (cmd, args) => {
@@ -33,6 +34,13 @@ test('the systemd unit runs `serve` under the user manager and restarts on failu
   expect(unit).toContain('WantedBy=default.target');
 });
 
+test('the systemd unit escapes % specifiers and drops newlines so a path cannot inject directives', () => {
+  const unit = renderSystemdUnit('/opt/100%/node', '/home/me/cli.mjs\nExecStartPre=/bin/evil', '/a%h:/b\r\n[Install]');
+  expect(unit).toContain('ExecStart="/opt/100%%/node" "/home/me/cli.mjsExecStartPre=/bin/evil" serve');
+  expect(unit).toContain('Environment="PATH=/a%%h:/b[Install]"');
+  expect(unit.split('\n').filter((line) => line.startsWith('ExecStartPre'))).toEqual([]);
+});
+
 test('the launchd plist escapes its paths and keeps Relay alive unless it exits cleanly', () => {
   const plist = renderLaunchdPlist('/usr/bin/node', '/Users/a&b/relay-cli.mjs', '/Users/a&b', '/a:/b&c');
   expect(plist).toContain('<string>dev.relay.server</string>');
@@ -47,14 +55,15 @@ test('installed units bake a deduplicated PATH so Homebrew, Docker Desktop and u
   await installService(mac.ctx);
   const macPath = /<key>PATH<\/key>\s*<string>([^<]*)<\/string>/.exec(readFileSync(plistPath(mac.ctx.home), 'utf8'))?.[1]?.split(':');
   expect(macPath?.slice(0, 4)).toEqual(['/opt/homebrew/bin', '/custom/bin', '/usr/bin', '/Users/me/.nvm/bin']);
-  expect(macPath).toEqual(expect.arrayContaining(['/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, `${mac.ctx.home}/.relay/tools/bin`, '/Applications/Docker.app/Contents/Resources/bin']));
+  expect(macPath).toEqual(expect.arrayContaining(['/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, '/opt/relay/tools/bin', '/Applications/Docker.app/Contents/Resources/bin']));
   expect(new Set(macPath).size).toBe(macPath?.length);
 
   const linux = context('linux');
   await installService(linux.ctx);
   const unit = readFileSync(unitPath(linux.ctx.home), 'utf8');
   expect(unit).toContain('Environment="PATH=/custom/bin:/usr/bin:/usr/local/bin:'); // node's /usr/bin is already listed
-  expect(unit).toContain(`${linux.ctx.home}/.relay/tools/bin`);
+  expect(unit).toContain(':/opt/relay/tools/bin:');
+  expect(unit).not.toContain('.relay/tools/bin');
   expect(unit).not.toContain('/opt/homebrew');
   expect(unit).not.toContain('Docker.app');
 });
@@ -97,6 +106,15 @@ test('launchd install boots out and waits for any old agent before bootstrapping
   await uninstallService(ctx);
   expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.server', 'launchctl print gui/501/dev.relay.server']);
   expect(existsSync(plistPath(ctx.home))).toBe(false);
+});
+
+test('a launchd job whose plist was deleted by hand is still reported, and uninstall still boots it out', async () => {
+  const { ctx, calls } = context('darwin', (line) => line.startsWith('launchctl print') && calls.some((call) => call.startsWith('launchctl bootout')));
+  expect(existsSync(plistPath(ctx.home))).toBe(false);
+  expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: true });
+  await uninstallService(ctx);
+  expect(calls).toContain('launchctl bootout gui/501/dev.relay.server');
+  expect(await serviceStatus(ctx)).toEqual({ installed: false, enabled: false, active: false });
 });
 
 test('launchd stop waits for the agent to be gone and fails loudly when it never is', async () => {

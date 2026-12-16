@@ -563,6 +563,28 @@ describe('bounds', () => {
   });
 });
 
+describe('commandRunner', () => {
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  test('a timed-out command and the grandchild that ignores SIGTERM are both killed through the process group', async () => {
+    const grandchild = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)';
+    const leader = `const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "inherit" }); console.log("grandchild " + g.pid); setInterval(() => {}, 1000)`;
+    const run = commandRunner({ PATH: process.env['PATH'] }, 50);
+    const result = await run(process.execPath, ['-e', leader], 500);
+    const pid = Number(/grandchild (\d+)/.exec(result.output)?.[1]);
+    expect(result).toMatchObject({ code: 1, output: expect.stringContaining('timed out after 500 ms') });
+    expect(Number.isInteger(pid)).toBe(true);
+    await vi.waitFor(() => expect(alive(pid)).toBe(false));
+  });
+});
+
 describe('HTTP', () => {
   let server: Server | undefined;
   afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));

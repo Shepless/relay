@@ -55,20 +55,38 @@ test('macOS uninstall also clears the launchd logs; Linux does not', async () =>
   expect(linux.removed).not.toContain(join(HOME, 'Library', 'Logs', 'Relay'));
 });
 
-test('a pid that ignores the signal is reported, not hidden', async () => {
-  const h = harness({ pid: 5, stubborn: true });
-  expect(await uninstallRelay(h.deps, { purge: false, yes: false })).toBe(0);
-  expect(h.lines.join('\n')).toContain('did not stop');
+test('a pid that ignores the signal, or that belongs to another user (EPERM), aborts with nothing deleted, even with --purge', async () => {
+  for (const over of [{ stubborn: true }, { killError: 'EPERM' }]) {
+    const h = harness({ pid: 5, ...over });
+    expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(1);
+    expect(h.removed).toEqual([]);
+    expect(h.emptied).toEqual([]);
+    expect(h.lines.join('\n')).toMatch(/did not stop|Not allowed to stop pid 5/);
+  }
 });
 
-test('a pid that exits before the signal (ESRCH) or belongs to another user (EPERM) does not abort the uninstall', async () => {
+test('a pid that exits before the signal (ESRCH) does not abort the uninstall', async () => {
   const gone = harness({ pid: 9, killError: 'ESRCH' });
   expect(await uninstallRelay(gone.deps, { purge: false, yes: false })).toBe(0);
   expect(gone.removed).toContain(layout.versionsDir);
-  const denied = harness({ pid: 9, killError: 'EPERM' });
-  expect(await uninstallRelay(denied.deps, { purge: false, yes: false })).toBe(0);
-  expect(denied.lines.join('\n')).toContain('Not allowed to stop pid 9');
-  expect(denied.removed).toContain(layout.versionsDir);
+});
+
+test('a running Relay is stopped in Homebrew mode too, before --purge deletes its data home', async () => {
+  const h = harness({ mode: 'homebrew', pid: 12 });
+  expect(await uninstallRelay(h.deps, { purge: true, yes: true })).toBe(0);
+  expect(h.events).toEqual(['kill 12']);
+  expect(h.removed).toEqual([layout.backupsDir, layout.dataHome]);
+  const stuck = harness({ mode: 'homebrew', pid: 12, stubborn: true });
+  expect(await uninstallRelay(stuck.deps, { purge: true, yes: true })).toBe(1);
+  expect(stuck.removed).toEqual([]);
+});
+
+test('an install folder that is the root or the home folder is refused before anything is removed', async () => {
+  for (const installDir of ['/', HOME]) {
+    const h = harness({ serviceInstalled: true, layout: { ...layout, installDir } });
+    expect(await uninstallRelay(h.deps, { purge: false, yes: false })).toBe(1);
+    expect([...h.removed, ...h.emptied, ...h.events]).toEqual([]);
+  }
 });
 
 test('--purge --yes deletes backups before the emptied install folder is removed, then the data home', async () => {

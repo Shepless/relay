@@ -15,7 +15,7 @@ import { engineArgs, pushMcp } from './control/engines';
 import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { effectiveAccess, HostAccessService, MutableAuthProvider, type EnvOverrides } from './control/host-access';
 import { HostProbe, probeEnvOf, serviceStateOf } from './control/host-probe';
-import { installAiClis } from './control/cli-installer';
+import { cliInstallerOf } from './control/cli-installer';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
@@ -449,7 +449,7 @@ const environment = hostEnvironmentHandlers({
   store,
   installMode,
   initialPath: process.env['RELAY_INITIAL_PROJECT_PATH'] || null,
-  installCli: (clis) => installAiClis({ run: probeRun, toolsDir: installLayout.toolsDir, mkdir: (dir) => mkdir(dir, { recursive: true }) }, clis),
+  installCli: cliInstallerOf({ run: probeRun, toolsDir: installLayout.toolsDir, mkdir: (dir) => mkdir(dir, { recursive: true }) }),
   now: Date.now,
   changed: () => {
     hostView.changed();

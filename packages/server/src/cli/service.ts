@@ -34,6 +34,8 @@ export interface ServiceContext {
   readonly nodePath: string;
   /** The `PATH` of the process installing the service; baked into the unit so the service finds the user's tools. */
   readonly envPath: string;
+  /** Relay's own tools `bin` (`layout.toolsBinDir`), where `relay` installs the AI CLIs; on the service's `PATH`. */
+  readonly toolsBinDir: string;
   /** The `relay-cli.mjs` the service runs `serve` from; the `current` symlink path so an update takes effect on restart. */
   readonly entry: string;
   readonly run: RunCommand;
@@ -54,26 +56,28 @@ interface ServiceStatus {
 /** The context for the installed user service; services run `current/` so an update takes effect on restart, a run outside an install uses `script` itself. */
 export function serviceContextOf(layout: Layout, script: string): ServiceContext {
   const current = join(layout.currentLink, 'dist', 'relay-cli.mjs');
-  return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, envPath: process.env.PATH ?? '', entry: existsSync(current) ? current : script, run: execRun, sleep: realClock.sleep };
+  return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, envPath: process.env.PATH ?? '', toolsBinDir: layout.toolsBinDir, entry: existsSync(current) ? current : script, run: execRun, sleep: realClock.sleep };
 }
 
 const guiTarget = (ctx: ServiceContext): string => `gui/${ctx.uid}/${LAUNCHD_LABEL}`;
 const logDir = (home: string): string => join(home, 'Library', 'Logs', 'Relay');
 const xml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const quoteUnit = (text: string): string => `"${text.replace(/(["\\])/g, '\\$1')}"`;
+/** Quotes a systemd value: newlines would start a new directive, `%` is a specifier, `"` and `\` need escaping. */
+const quoteUnit = (text: string): string => `"${text.replace(/[\r\n]/g, '').replace(/%/g, '%%').replace(/(["\\])/g, '\\$1')}"`;
 
 /**
  * The `PATH` a service runs with. launchd and systemd start units with a minimal one, so `gh` (Homebrew), Docker Desktop and
  * the AI CLIs would be missing; this keeps the installer's own `PATH`, node's directory and the usual tool directories, once each.
  */
-function servicePathOf(platform: NodeJS.Platform, home: string, nodePath: string, envPath: string): string {
+function servicePathOf(ctx: ServiceContext): string {
+  const { platform, home, nodePath, envPath, toolsBinDir } = ctx;
   const standard = [
     ...(platform === 'darwin' ? ['/opt/homebrew/bin', '/opt/homebrew/sbin'] : []),
     '/usr/local/bin',
     join(home, '.local', 'bin'),
     join(home, '.npm-global', 'bin'),
     join(home, '.relay', 'bin'),
-    join(home, '.relay', 'tools', 'bin'),
+    toolsBinDir,
     ...(platform === 'darwin' ? ['/Applications/Docker.app/Contents/Resources/bin'] : []),
     '/usr/local/sbin',
     '/usr/bin',
@@ -149,7 +153,7 @@ async function mustRun(ctx: ServiceContext, cmd: string, args: readonly string[]
 export async function installService(ctx: ServiceContext): Promise<string | null> {
   if (ctx.platform === 'linux') {
     await mkdir(dirname(unitPath(ctx.home)), { recursive: true });
-    await writeFile(unitPath(ctx.home), renderSystemdUnit(ctx.nodePath, ctx.entry, servicePathOf(ctx.platform, ctx.home, ctx.nodePath, ctx.envPath)));
+    await writeFile(unitPath(ctx.home), renderSystemdUnit(ctx.nodePath, ctx.entry, servicePathOf(ctx)));
     await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
     await mustRun(ctx, 'systemctl', ['--user', 'enable', SERVICE_UNIT]);
     // `enable --now` leaves an already-running unit on the old binary and PATH; `restart` also starts a stopped one
@@ -161,7 +165,7 @@ export async function installService(ctx: ServiceContext): Promise<string | null
   if (ctx.platform === 'darwin') {
     await mkdir(dirname(plistPath(ctx.home)), { recursive: true });
     await mkdir(logDir(ctx.home), { recursive: true });
-    await writeFile(plistPath(ctx.home), renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home, servicePathOf(ctx.platform, ctx.home, ctx.nodePath, ctx.envPath)));
+    await writeFile(plistPath(ctx.home), renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home, servicePathOf(ctx)));
     await stopService(ctx); // bootstrapping while launchd still tears the old job down fails with exit code 5
     await mustRun(ctx, 'launchctl', ['bootstrap', `gui/${ctx.uid}`, plistPath(ctx.home)]);
     return null;
@@ -177,8 +181,9 @@ export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus>
     return { installed, enabled, active };
   }
   if (ctx.platform === 'darwin') {
-    const installed = await readFile(plistPath(ctx.home)).then(() => true, () => false);
-    const active = installed && (await ctx.run('launchctl', ['print', guiTarget(ctx)])).code === 0;
+    // a job can stay loaded after its plist is deleted by hand; it still counts as installed so uninstall boots it out
+    const active = (await ctx.run('launchctl', ['print', guiTarget(ctx)])).code === 0;
+    const installed = active || (await readFile(plistPath(ctx.home)).then(() => true, () => false));
     return { installed, enabled: installed, active };
   }
   throw unsupported(ctx);
