@@ -325,6 +325,7 @@ test('a tag probe on Docker Hub exchanges a Bearer token once, and a refused sig
 test('a tag probe of an image that could escape /v2/<repository>/ answers error without any request', async () => {
   const { get, calls } = mockRegistry({});
   expect(await probeRegistryTag(get, 'localhost:5000', '../admin', 'latest')).toMatchObject({ status: 'error' });
+  for (const tag of ['.', '..', '', '-lead', 'a/b']) expect(await probeRegistryTag(get, 'localhost:5000', 'shepless/relay', tag)).toMatchObject({ status: 'error' });
   expect(calls).toEqual([]);
 });
 

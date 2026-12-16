@@ -159,11 +159,14 @@ export function commandSpawner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GR
     let cancelled = false;
     let timedOut = false;
     let killer: NodeJS.Timeout | undefined;
+    let settled = false;
+    // Gated on `close`, not the leader's exit: a grandchild can hold the pipes open after the leader is gone, and the
+    // group must still be signalled then. A reaped leader's PID may be reused, so it is only signalled directly while alive.
     const stop = (): void => {
-      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null || killer) return;
+      if (child.pid === undefined || settled || killer) return;
       const pid = child.pid;
-      signalGroup(pid, 'SIGTERM');
-      killer = setTimeout(() => signalGroup(pid, 'SIGKILL'), graceMs);
+      signalGroup(pid, 'SIGTERM', child.exitCode === null && child.signalCode === null);
+      killer = setTimeout(() => signalGroup(pid, 'SIGKILL', child.exitCode === null && child.signalCode === null), graceMs);
       killer.unref();
     };
     const timer = setTimeout(() => {
@@ -174,7 +177,6 @@ export function commandSpawner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GR
     child.stdout.on('data', (chunk: Buffer) => tail.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => tail.push(chunk));
     const done = new Promise<CommandResult & { cancelled: boolean; timedOut: boolean }>((resolve) => {
-      let settled = false;
       const finish = (code: number, note: string): void => {
         if (settled) return;
         settled = true;

@@ -781,6 +781,19 @@ describe('commandSpawner', () => {
     await vi.waitFor(() => expect(alive(pid)).toBe(false));
   });
 
+  test('a cancel still signals the group when the leader has already exited but a grandchild holds the output open', async () => {
+    const orphaning = 'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], { stdio: "inherit" }); console.log("grandchild " + g.pid)';
+    const command = commandSpawner({ PATH: process.env['PATH'] }, 50)(process.execPath, ['-e', orphaning], { timeoutMs: 10_000 });
+    let output = '';
+    await vi.waitFor(() => expect(Number.isInteger(pidOf((output = command.tail())))).toBe(true));
+    const pid = pidOf(output);
+    await new Promise((resolve) => setTimeout(resolve, 200)); // the leader exits at once; only the grandchild keeps `close` from firing
+    expect(alive(pid)).toBe(true);
+    command.cancel();
+    expect(await command.done).toMatchObject({ cancelled: true });
+    await vi.waitFor(() => expect(alive(pid)).toBe(false));
+  });
+
   test('runs in the given directory and withholds omitted variables of its own environment, while extraEnv still applies', async () => {
     const dir = realpathSync(scratch());
     const spawn = commandSpawner({ PATH: process.env['PATH'], DOCKER_CONFIG: '/creds', KEPT: 'yes' });

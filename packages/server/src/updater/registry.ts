@@ -376,6 +376,9 @@ export async function latestDigest(get: Fetch, registry: string, image: string, 
   }
 }
 
+/** The OCI distribution spec's tag grammar. */
+const OCI_TAG = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+
 /** What a tag probe found: `error` is a registry that could not say (refused, throttled, down, unreachable), never a missing tag. */
 export interface TagProbe {
   readonly status: 'exists' | 'missing' | 'error';
@@ -398,6 +401,8 @@ export interface TagProbeTarget {
  * say is never mistaken for an unpublished tag.
  */
 export async function probeRegistryTag(get: Fetch, registry: string, image: string, tag: string, auth?: RegistryAuth, scheme: RegistryScheme = 'auto'): Promise<TagProbe> {
+  // `encodeURIComponent` leaves `.` and `..` intact, which would resolve to the repository's own path.
+  if (!OCI_TAG.test(tag)) return { status: 'error', digest: null, error: `"${tag}" is not a valid image tag` };
   try {
     const answer = await imageClient(get, registry, image, auth, scheme)(`manifests/${encodeURIComponent(tag)}`, { method: 'HEAD', accept: MANIFEST_ACCEPT });
     await answer.body?.cancel();
