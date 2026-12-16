@@ -2,7 +2,9 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { SettingsModal } from '../layouts/SettingsModal';
+import { useLocation } from '../layouts/nav';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { Subscriptions } from './Subscriptions';
@@ -11,8 +13,14 @@ import { Subscriptions } from './Subscriptions';
 
 type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
 
+/** The screen as the app mounts it: inside the settings modal the hash names, whose tab bar carries its count and actions. */
+function InModal() {
+  const location = useLocation();
+  return <SettingsModal location={location} updateTo={null}><Subscriptions /></SettingsModal>;
+}
+
 /** The Subscriptions page on a socket over a fake wire: `show` pushes the view, `input` reads a call's input, `answer` answers it. */
-function renderSubscriptions() {
+function renderSubscriptions({ inModal = false, tab }: { readonly inModal?: boolean; readonly tab?: string } = {}) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -23,20 +31,20 @@ function renderSubscriptions() {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() =>
     root.render(
-      <TransportProvider socket={socket}>
-        <Subscriptions />
-      </TransportProvider>,
+      <TransportProvider socket={socket}>{inModal ? <InModal /> : <Subscriptions tab={tab} />}</TransportProvider>,
     ),
   );
   const subId = sent.find((message) => message.view?.name === 'subscriptions')?.subId;
   let rev = 0;
+  const fail = (message: string) => act(() => events?.message(JSON.stringify({ type: 'sub.error', subId, error: { code: 'failed', message } })));
+  const subscribed = () => sent.filter((message) => message.view?.name === 'subscriptions').length;
   const show = (subscriptions: object[]) => act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: ++rev, view: { name: 'subscriptions', value: { subscriptions } } })));
   const calls = (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
   const answer = async (name: string, output: object) => {
     const call = sent.findLast((message) => message.call?.name === name);
     await act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: call?.callId, answer: { name, output } })));
   };
-  return { root, show, calls, answer };
+  return { root, show, fail, subscribed, calls, answer };
 }
 
 const subscription = (id: string, label: string, extra: object = {}) => ({
@@ -72,6 +80,8 @@ const drawer = () => document.querySelector<HTMLElement>('[role="dialog"]') ?? (
 
 afterEach(() => {
   document.body.innerHTML = '';
+  window.location.hash = '';
+  vi.unstubAllGlobals();
 });
 
 test('metered windows read as counters: a capped one keeps its bar, an uncapped one has no bar', () => {
@@ -323,16 +333,56 @@ test('a custom own binary offers no Update action even when a newer version is k
   act(() => screen.root.unmount());
 });
 
-test('?settings=subscriptions.usage opens Usage & Burn and the tabs switch between it and the cards, keeping the Add action to the cards', () => {
-  window.location.hash = '#/p/p1/work?tab=board&settings=subscriptions.usage';
-  const screen = renderSubscriptions();
+test('Accounts is the default tab, counted in the modal\'s tab bar with the Add action and menu at its trailing end; Usage & burn hides them', () => {
+  window.location.hash = '#/home?settings=subscriptions';
+  const screen = renderSubscriptions({ inModal: true });
   const tabs = () => Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'));
-  expect(tabs().map((tab) => tab.textContent)).toEqual(['Subscriptions', 'Usage & Burn']);
+  const trailing = () => document.querySelector('[role="tablist"]')?.parentElement?.nextElementSibling as HTMLElement;
+  expect(tabs().map((tab) => tab.textContent)).toEqual(['Accounts', 'Usage & burn']);
+  screen.show([subscription('work', 'OpenCode Work'), subscription('codex', 'Codex')]);
+  expect(tabs().map((tab) => tab.textContent)).toEqual(['Accounts2', 'Usage & burn']);
+  expect(buttonIn(trailing(), 'Add subscription').textContent).toBe('Add subscription');
+  expect(buttonIn(trailing(), 'Subscription actions')).toBeDefined();
+  click(trailing(), 'Add subscription');
+  expect(drawer().textContent).toContain('Add'); // the sheet opens over the modal
+  click(drawer(), 'Close');
+
+  window.location.hash = '#/home?settings=subscriptions.usage';
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   expect(tabs()[1]?.getAttribute('aria-selected')).toBe('true');
   expect(screen.calls('global.usage.summary')).toEqual([{ days: 30 }]);
   expect(document.body.textContent).not.toContain('Add subscription');
-  act(() => void tabs()[0]?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
-  expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=subscriptions');
+  expect(document.querySelector('[aria-label="Subscription actions"]')).toBeNull();
   act(() => screen.root.unmount());
-  window.location.hash = '';
+});
+
+test('on a phone the Add action is a touch icon button beside a touch menu', () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  const screen = renderSubscriptions();
+  const add = buttonIn(document, 'Add subscription');
+  expect(add.textContent).toBe('');
+  expect(add.className).toContain('size-11');
+  expect(buttonIn(document, 'Subscription actions').className).toContain('size-11');
+  act(() => screen.root.unmount());
+});
+
+test('a view that cannot be read says so with a Retry that subscribes again, and the tab bar keeps no count', () => {
+  const screen = renderSubscriptions();
+  screen.fail('The host did not answer');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn\'t read subscriptions');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('The host did not answer');
+  expect(screen.subscribed()).toBe(1);
+  click(document, 'Retry');
+  expect(screen.subscribed()).toBe(2);
+  act(() => screen.root.unmount());
+});
+
+test('the old tab name `subscriptions` opens Accounts, and `usage` opens Usage & burn, when a screen is given its tab', () => {
+  const screen = renderSubscriptions({ tab: 'subscriptions' });
+  screen.show([subscription('work', 'OpenCode Work')]);
+  expect(card('OpenCode Work')).toBeDefined();
+  act(() => screen.root.unmount());
+  const usage = renderSubscriptions({ tab: 'usage' });
+  expect(usage.calls('global.usage.summary')).toEqual([{ days: 30 }]);
+  act(() => usage.root.unmount());
 });
