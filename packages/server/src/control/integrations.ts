@@ -3,7 +3,7 @@
 import type { IntegrationConnection } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { registryEndpoint, sameRegistry, testRegistryConnection, type RegistryScheme, type RegistryTestResult } from '../updater/registry';
+import { registryEndpoint, sameRegistry, testRegistryConnection, testRegistryRepositories, type RegistryScheme, type RegistryTestResult, type RepositoryTestResult } from '../updater/registry';
 import { CodedError } from '../ws/project-served';
 import type { SecretBox } from './secret-box';
 import type { RegistryCredentials, UpdateSource } from './server-ops';
@@ -38,6 +38,7 @@ interface TestInput {
   readonly config?: RegistryConfig;
   readonly secret?: string;
   readonly image?: string;
+  readonly images?: readonly string[];
 }
 
 const MAX_FIELD = 4_096;
@@ -76,6 +77,9 @@ function registryConfig(config: { readonly [K in keyof RegistryConfig]?: unknown
 function sameEndpoint(a: RegistryConfig, b: RegistryConfig): boolean {
   return registryEndpoint(a.registry, a.scheme).apiBase === registryEndpoint(b.registry, b.scheme).apiBase;
 }
+
+/** Every repository a test names, `image` and `images` together, each once. */
+const imagesToTest = ({ image, images = [] }: TestInput): string[] => [...new Set([...(image === undefined ? [] : [image]), ...images])];
 
 /** Sealed secret rows the service reads: the store's own shape. */
 type SecretRow = NonNullable<ReturnType<GlobalStore['integrations']['secretRow']>>;
@@ -125,21 +129,28 @@ export class IntegrationsService {
   }
 
   /**
-   * Signs in to the registry. Only a test of a stored connection exactly as stored records its outcome: one with
-   * unsaved edits says nothing about what is saved.
+   * Signs in to the registry and, for `image` and `images`, checks push access to each repository. Only a plain
+   * sign-in of a stored connection exactly as stored records its outcome: one with unsaved edits says nothing about
+   * what is saved, and one that names repositories says nothing about the connection as a whole.
    */
-  async test(input: TestInput): Promise<RegistryTestResult & { testedAt: number }> {
+  async test(input: TestInput): Promise<RegistryTestResult & { testedAt: number; repositories?: readonly RepositoryTestResult[] }> {
     const row = input.id === undefined ? undefined : this.secretRow(input.id);
     if (row === undefined && input.config === undefined) throw new CodedError('invalid', 'Test a saved connection by id, or give a config to test');
     const config = registryConfig(input.config ?? row!.config);
     const secret = this.secretToTest(input, row, config);
     if (secret === null) return { ok: false, status: null, message: UNREADABLE, testedAt: this.now() };
     const auth = secret === undefined ? undefined : { username: config.username, password: secret };
-    const result = await testRegistryConnection(this.get, config.registry, auth, input.image, config.scheme);
-    if (row !== undefined && input.config === undefined && input.secret === undefined) {
-      this.store.integrations.recordTest(row.id, { status: result.ok ? 'connected' : 'error', error: result.ok ? null : result.message });
-    }
+    const images = imagesToTest(input);
+    if (images.length > 0) return { ...(await testRegistryRepositories(this.get, config.registry, images, auth, config.scheme)), testedAt: this.now() };
+    const result = await testRegistryConnection(this.get, config.registry, auth, config.scheme);
+    if (row !== undefined) this.recordAsStored(row, input, result);
     return { ...result, testedAt: this.now() };
+  }
+
+  /** Records a sign-in outcome on a stored connection, unless the test used unsaved edits. */
+  private recordAsStored(row: SecretRow, input: TestInput, result: RegistryTestResult): void {
+    if (input.config !== undefined || input.secret !== undefined) return;
+    this.store.integrations.recordTest(row.id, { status: result.ok ? 'connected' : 'error', error: result.ok ? null : result.message });
   }
 
   /**

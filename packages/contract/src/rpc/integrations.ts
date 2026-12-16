@@ -1,5 +1,5 @@
 import { INTEGRATION_AREAS, INTEGRATION_KEYS, integrationConnectionSchema, integrationDefinitionSchema } from '../integrations';
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
 import { MCP_AUTH_MODES, MCP_ROLE_SCOPES, mcpServerSchema } from '../mcp';
 import { count, name, procedure, timestamp } from './common';
 
@@ -52,14 +52,20 @@ const deploymentTarget = object({
 /** Which integration serves an Area other than deployment: the owner's saved binding, or the first integration that serves it. */
 const areaBinding = object({ integrationKey: oneOf(INTEGRATION_KEYS), connectionId: nullable(name), source: oneOf(['saved', 'default']) });
 
-const testResult = object({ ok: boolean(), status: nullable(number({ integer: true, min: 0 })), message: string(), testedAt: timestamp });
+const testStatus = nullable(number({ integer: true, min: 0 }));
+/** One repository's push check, as `images` named it. */
+const repositoryResult = object({ image: string(), ok: boolean(), status: testStatus, message: string() });
+const testResult = object({ ok: boolean(), status: testStatus, message: string(), testedAt: timestamp, repositories: optional(array(repositoryResult)) });
+/** The image repositories one `test` checks push access to at once. */
+export const TEST_IMAGES_MAX = 17;
+const testImages = refine(array(name), (images) => (images.length >= 1 && images.length <= TEST_IMAGES_MAX ? null : `expected 1 to ${TEST_IMAGES_MAX} images`));
 
 /** Integrations: the host's connections to external services, answered by the server from `global.db`. */
 export const INTEGRATION_PROCEDURES = {
   /**
    * Lists, adds, edits, removes or tests a connection; every op answers the listing as it now stands. `secret` is the
    * access token, sealed at once and never answered back: on `edit` left out keeps the stored one, null clears it. A
-   * `test` signs in to a saved connection (`id`) or an unsaved draft (`config`, `secret`), pushing to `image` if given.
+   * `test` signs in to a saved connection (`id`) or an unsaved draft (`config`, `secret`), checking push access to `image` and `images` (1..17) if given.
    */
   'integrations.connections': procedure(
     discriminated(
@@ -70,7 +76,7 @@ export const INTEGRATION_PROCEDURES = {
       object({ op: literal('remove'), id: name }),
       object({
         op: literal('test'), id: optional(name), integrationKey: optional(literal('docker-registry')), config: optional(dockerRegistryConfig),
-        secret: optional(string()), image: optional(name),
+        secret: optional(string()), image: optional(name), images: optional(testImages),
       }),
     ),
     object({ ...integrationsListing.shape, connection: optional(integrationConnectionSchema), testResult: optional(testResult) }),

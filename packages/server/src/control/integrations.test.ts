@@ -15,9 +15,9 @@ const hubFetch = (async (_url: string | URL | Request, init?: RequestInit) =>
     ? Response.json({})
     : new Response(`denied ${SECRET}`, { status: 401, headers: { 'www-authenticate': 'Basic realm="hub"' } })) as typeof fetch;
 
-function service(key = randomBytes(32), store = controlStore({ now: 1_000 })) {
+function service(key = randomBytes(32), store = controlStore({ now: 1_000 }), get: typeof fetch = hubFetch) {
   let id = 0;
-  return { store, key, integrations: new IntegrationsService(store, new SecretBox(key), hubFetch, () => 2_000, () => `conn-${++id}`) };
+  return { store, key, integrations: new IntegrationsService(store, new SecretBox(key), get, () => 2_000, () => `conn-${++id}`) };
 }
 
 /** Whatever `work` returns or throws, as text, so a leaked secret anywhere in it is found. */
@@ -62,6 +62,29 @@ test('only a test of a stored connection as stored records its outcome; clearing
   expect(store.integrations.get('conn-1')).toMatchObject({ hasSecret: false, secretHint: null });
   expect(await integrations.test({ id: 'conn-1' })).toMatchObject({ ok: false, message: 'The registry needs credentials' });
   expect(store.integrations.get('conn-1')).toMatchObject({ status: 'error', lastError: 'The registry needs credentials' });
+});
+
+test('a test naming repositories checks push to each, fails as a whole when one is refused, and leaves the connection status alone', async () => {
+  const pushing = (async (url: string | URL | Request, init?: RequestInit) => {
+    const { pathname } = new URL(String(url));
+    if (pathname === '/v2/') return Response.json({});
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+    return pathname.startsWith('/v2/acme/web/')
+      ? new Response('denied', { status: 403 })
+      : new Response(null, { status: 202, headers: { location: `https://registry-1.docker.io${pathname}u1` } });
+  }) as typeof fetch;
+  const { store, integrations } = service(randomBytes(32), controlStore({ now: 1_000 }), pushing);
+  integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
+  expect(await integrations.test({ id: 'conn-1', image: 'acme/app', images: ['acme/app', 'acme/web'] })).toEqual({
+    ok: false, status: 403, message: 'Cannot push to acme/web', testedAt: 2_000,
+    repositories: [
+      { image: 'acme/app', ok: true, status: 202, message: 'Can push to acme/app' },
+      { image: 'acme/web', ok: false, status: 403, message: 'These credentials cannot push to acme/web' },
+    ],
+  });
+  expect(store.integrations.get('conn-1')?.status).toBe('untested');
+  expect(await integrations.test({ id: 'conn-1', image: 'acme/app' })).toMatchObject({ ok: true, repositories: [{ image: 'acme/app', ok: true }] });
+  expect(store.integrations.get('conn-1')?.status).toBe('untested');
 });
 
 test('an edit cannot move a kept secret to another endpoint: it needs a new secret or the old one cleared', () => {

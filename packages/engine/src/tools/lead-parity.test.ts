@@ -472,7 +472,7 @@ const PLAN: readonly Plan[] = [
       writeFileSync(join(parity.repo, 'Dockerfile'), 'FROM node');
       return [
         { action: 'list' }, { action: 'add', label: 'Hub', registry: 'docker.io', username: 'me', scheme: 'auto' },
-        { action: 'edit', connectionId: 'c1', label: 'Docker Hub', username: 'acme' }, { action: 'test', connectionId: 'c1', image: 'acme/app' },
+        { action: 'edit', connectionId: 'c1', label: 'Docker Hub', username: 'acme' }, { action: 'test', connectionId: 'c1', image: 'acme/app' }, { action: 'test', connectionId: 'c1', images: ['acme/app', 'acme/web'] },
         { action: 'remove', connectionId: 'c1' },
         { action: 'bindings' },
         { action: 'bind', area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' },
@@ -490,6 +490,8 @@ const PLAN: readonly Plan[] = [
       // an edit of one registry setting keeps the saved others; no call ever carries a token
       expect(sent('integrations.connections').filter((input) => (input as { op: string }).op === 'edit'))
         .toEqual([{ op: 'edit', id: 'c1', label: 'Docker Hub', config: { registry: 'docker.io', username: 'acme' } }]);
+      expect(sent('integrations.connections').filter((input) => (input as { op: string }).op === 'test'))
+        .toEqual([{ op: 'test', id: 'c1', image: 'acme/app' }, { op: 'test', id: 'c1', images: ['acme/app', 'acme/web'] }]);
       // an edit re-sends the stored header names without values; nothing Lead sends carries a value, a command or a sign-in
       const mcp = sent('integrations.mcp') as { op: string }[];
       expect(mcp.filter((input) => input.op === 'edit')).toEqual([

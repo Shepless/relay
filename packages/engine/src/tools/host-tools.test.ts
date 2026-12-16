@@ -290,6 +290,14 @@ test('integration mcp_add and mcp_edit name the owner\'s next step, and an edit 
   expect(await configOf('oauth')).toEqual({ transport: 'http', url: 'https://h.example.com', authMode: 'oauth', headers: [{ key: 'X-Team' }] });
 });
 
+test('integration test forwards image and images, and refuses an empty or oversized list', async () => {
+  const { call } = lead();
+  const { sent } = await call('integration', { action: 'test', connectionId: 'c1', image: 'acme/app', images: ['acme/app', 'acme/web'] });
+  expect(sent).toEqual([{ name: 'integrations.connections', input: { op: 'test', id: 'c1', image: 'acme/app', images: ['acme/app', 'acme/web'] } }]);
+  await expect(call('integration', { action: 'test', connectionId: 'c1', images: [] })).rejects.toThrow('images');
+  await expect(call('integration', { action: 'test', connectionId: 'c1', images: Array.from({ length: 18 }, (_, n) => `a/${n}`) })).rejects.toThrow('images');
+});
+
 test('workflow remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-workflow-remove-'));
   dirs.push(dir);

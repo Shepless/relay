@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { scratch } from './fixture';
-import { latestDigest, matchesRepoDigest, parseAuthBody, parseSchemeBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection } from './registry';
+import { latestDigest, matchesRepoDigest, parseAuthBody, parseSchemeBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection, testRegistryRepositories, testRepositoryPush } from './registry';
 
 interface Seen {
   readonly method: string;
@@ -134,13 +134,6 @@ test('the connection test signs in with GET /v2/ (GHCR answers HEAD 405), exchan
   expect(await testRegistryConnection(get, 'ghcr.io', AUTH)).toEqual({ ok: true, status: 200, message: 'Connected to ghcr.io' });
   expect(calls.every((call) => call.method === 'GET')).toBe(true);
   expect(new URL(calls.find((call) => call.url.startsWith(realm))!.url).searchParams.has('scope')).toBe(false);
-  // naming an image asks the token for pull access to it (Docker Hub's official images live under library/)
-  const hub = mockRegistry({
-    'https://auth.docker.io/token': () => Response.json({ token: 'ht' }),
-    'https://registry-1.docker.io/v2/': bearer('ht', 'https://auth.docker.io/token', () => Response.json({})),
-  });
-  expect((await testRegistryConnection(hub.get, 'docker.io', AUTH, 'nginx')).ok).toBe(true);
-  expect(new URL(hub.calls[1]!.url).searchParams.get('scope')).toBe('repository:library/nginx:pull');
 });
 
 test('the connection test answers a Basic challenge once, over plain HTTP to a private registry', async () => {
@@ -176,6 +169,73 @@ test('a failed connection test says what failed in Relay\'s words, never the ups
     [false, null, 'Could not reach reg.example: refused ***'],
   ]);
   expect(JSON.stringify(results)).not.toMatch(/SENTINEL/);
+});
+
+/** What each registry really answers a blob-upload `POST`: the challenge, `202` + `Location`, and a refusal. */
+const upload = (registry: string, repository: string) => `${registry}/v2/${repository}/blobs/uploads/`;
+const pushChallenge = (realm: string, service: string, repository: string): Response =>
+  new Response(null, { status: 401, headers: { 'www-authenticate': `Bearer realm="${realm}",service="${service}",scope="repository:${repository}:pull,push"` } });
+const accepted = (location: string): Response => new Response(null, { status: 202, headers: { location, range: '0-0', 'docker-upload-uuid': 'u1' } });
+const denied = (): Response =>
+  Response.json({ errors: [{ code: 'DENIED', message: 'requested access to the resource is denied' }] }, { status: 403 });
+
+test('a Docker Hub push probe asks a push-scoped token, opens an upload and drops it', async () => {
+  const { get, calls } = mockRegistry({
+    'https://registry-1.docker.io/v2/': bearer('ht', 'https://auth.docker.io/token', () => Response.json({})),
+    'https://auth.docker.io/token': () => Response.json({ token: 'ht', access_token: 'ht', expires_in: 300 }),
+    [upload('https://registry-1.docker.io', 'library/nginx')]: (seen) =>
+      seen.authorization === 'Bearer ht' ? accepted('https://registry-1.docker.io/v2/library/nginx/blobs/uploads/u1?_state=abc') : pushChallenge('https://auth.docker.io/token', 'registry.docker.io', 'library/nginx'),
+    'https://registry-1.docker.io/v2/library/nginx/blobs/uploads/u1': () => new Response(null, { status: 204 }),
+  });
+  expect(await testRepositoryPush(get, 'docker.io', 'nginx', AUTH)).toEqual({ image: 'nginx', ok: true, status: 202, message: 'Can push to nginx' });
+  const probe = calls.filter((call) => call.method === 'POST');
+  expect(probe.map((call) => call.authorization)).toEqual([null, 'Bearer ht']);
+  expect(calls.at(-1)).toMatchObject({ method: 'DELETE', authorization: 'Bearer ht' });
+  expect(new URL(calls.find((call) => call.url.startsWith('https://auth.docker.io/token?') && call.url.includes('library'))!.url).searchParams.get('scope')).toBe('repository:library/nginx:pull,push');
+});
+
+test('a read-only token passes the sign-in but is refused the upload, and a refused repository fails the aggregate', async () => {
+  const { get } = mockRegistry({
+    'https://ghcr.io/v2/': bearer('ro', 'https://ghcr.io/token', () => Response.json({})),
+    'https://ghcr.io/token': () => Response.json({ token: 'ro' }),
+    [upload('https://ghcr.io', 'acme/app')]: (seen) => (seen.authorization === 'Bearer ro' ? accepted('https://ghcr.io/v2/acme/app/blobs/uploads/u2') : pushChallenge('https://ghcr.io/token', 'ghcr.io', 'acme/app')),
+    [upload('https://ghcr.io', 'acme/app-web')]: (seen) => (seen.authorization === 'Bearer ro' ? denied() : pushChallenge('https://ghcr.io/token', 'ghcr.io', 'acme/app-web')),
+    'https://ghcr.io/v2/acme/app/blobs/uploads/u2': () => new Response(null, { status: 204 }),
+  });
+  const result = await testRegistryRepositories(get, 'ghcr.io', ['acme/app', 'acme/app-web'], AUTH);
+  expect(result).toEqual({
+    ok: false, status: 403, message: 'Cannot push to acme/app-web',
+    repositories: [
+      { image: 'acme/app', ok: true, status: 202, message: 'Can push to acme/app' },
+      { image: 'acme/app-web', ok: false, status: 403, message: 'These credentials cannot push to acme/app-web' },
+    ],
+  });
+  expect(JSON.stringify(result)).not.toMatch(/denied|SENTINEL/);
+});
+
+test('a local registry:2 accepts the upload without auth, and a failed sign-in checks no repository', async () => {
+  const { get, calls } = mockRegistry({
+    'http://localhost:5000/v2/': () => Response.json({}),
+    [upload('http://localhost:5000', 'acme/app')]: () => accepted('/v2/acme/app/blobs/uploads/u3?_state=x'),
+    'http://localhost:5000/v2/acme/app/blobs/uploads/u3': () => new Response(null, { status: 204 }),
+  });
+  expect(await testRegistryRepositories(get, 'localhost:5000', ['acme/app'])).toMatchObject({ ok: true, status: 200, message: 'Can push to acme/app', repositories: [{ ok: true }] });
+  expect(calls.map((call) => call.method)).toEqual(['GET', 'POST', 'DELETE']);
+  const refused = mockRegistry({ 'https://reg.example/v2/': () => new Response(UPSTREAM, { status: 403 }) });
+  expect(await testRegistryRepositories(refused.get, 'reg.example', ['a/b'], AUTH)).toEqual({
+    ok: false, status: 403, message: 'These credentials are not allowed to use this registry', repositories: [],
+  });
+});
+
+test('a probe never sends credentials to another origin, survives a failed cleanup and redacts secrets', async () => {
+  const { get, calls } = mockRegistry({
+    [upload('https://reg.example', 'a/b')]: ({ authorization }) =>
+      authorization === basic(AUTH.username, AUTH.password) ? accepted('https://cdn.example/uploads/u4') : new Response(null, { status: 401, headers: { 'www-authenticate': 'Basic realm="reg"' } }),
+  });
+  expect((await testRepositoryPush(get, 'reg.example', 'a/b', AUTH)).ok).toBe(true);
+  expect(calls.some((call) => call.method === 'DELETE')).toBe(false);
+  expect(await testRepositoryPush(async () => Promise.reject(new Error(`refused ${AUTH.password}`)), 'reg.example', 'a/b', AUTH))
+    .toEqual({ image: 'a/b', ok: false, status: null, message: 'Could not reach reg.example: refused ***' });
 });
 
 test('a RepoDigest names the image bare on Docker Hub (and its aliases) and host-prefixed on every other registry', () => {

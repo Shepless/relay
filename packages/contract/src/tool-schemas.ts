@@ -12,6 +12,7 @@ import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
+import { TEST_IMAGES_MAX } from './rpc/integrations';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 import { TOOL_BRIDGES } from './subscriptions';
 
@@ -527,6 +528,7 @@ const ACTION_SETS = {
       registry: text('The registry\'s host[:port], e.g. docker.io or ghcr.io.'), username: text('The user it signs in as.'),
       scheme: choice(['auto', 'https', 'http'], 'How the registry is reached (default auto: HTTPS, plain HTTP only for a local registry).'),
       image: text('An image repository: the one to check push access to ("test") or to publish to ("bind"), e.g. acme/app.'),
+      images: { ...list({ type: 'string', minLength: 1 }, 'Image repositories to check push access to in one call ("test"), e.g. a primary image and its companions.', TEST_IMAGES_MAX), minItems: 1 },
       area: choice(INTEGRATION_AREAS, 'What an integration serves in this project.'),
       integrationKey: choice(INTEGRATION_KEYS, 'The integration that serves it, as integration list answers it.'),
       mode: choice(['none', 'tag', 'command'], 'How Relay itself releases ("relay" deployment): nothing, a git tag, or a shell command.'),
@@ -548,7 +550,7 @@ const ACTION_SETS = {
       },
       edit: { does: 'Change a connection\'s name or registry settings; its token is left as it is.', needs: ['connectionId'], takes: ['label', 'registry', 'username', 'scheme'] },
       remove: { does: 'Ask the owner to remove a connection.', needs: ['connectionId'] },
-      test: { does: 'Sign in to a saved connection\'s registry, checking push access to image when given.', needs: ['connectionId'], takes: ['image'] },
+      test: { does: 'Sign in to a saved connection\'s registry, checking push access to image and to each of images when given.', needs: ['connectionId'], takes: ['image', 'images'] },
       bindings: { does: 'Read which integration serves each Area (deployment, preview, events) of this project, and how the deployment publishes.' },
       bind: {
         does: 'Bind an Area of this project to an integration. A deployment through "docker-registry" needs its connectionId; through a registry it needs registry and image.',

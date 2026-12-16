@@ -129,7 +129,7 @@ export async function sweepDockerConfigs(dir: string = tmpdir()): Promise<number
 }
 
 interface Request {
-  readonly method: 'GET' | 'HEAD';
+  readonly method: 'GET' | 'HEAD' | 'POST' | 'DELETE';
   readonly accept: string;
 }
 
@@ -260,26 +260,92 @@ const REFUSED: Readonly<Record<number, string>> = {
   404: 'No registry API answers at this host',
 };
 
+/** The words for a registry answer that is not a success. */
+function refusal(status: number, anonymous: boolean): string {
+  return status === 401 && anonymous ? 'The registry needs credentials' : (REFUSED[status] ?? `The registry answered HTTP ${status}`);
+}
+
+/** Relay's own words for a failed registry call; `error` text is scrubbed of `auth` before it is shown. */
+function failure(registry: string, error: unknown, auth: RegistryAuth | undefined): RegistryTestResult {
+  if (error instanceof TokenRefused) return { ok: false, status: error.status, message: REFUSED[error.status] ?? error.message };
+  return { ok: false, status: null, message: redactSecret(`Could not reach ${registry}: ${error instanceof Error ? error.message : String(error)}`, auth) };
+}
+
 /**
  * Signs in to `registry` as a client would: `GET /v2/` (never `HEAD`, which GHCR answers 405), answering its Basic
- * or Bearer challenge once. With `image`, the Bearer token is asked for pull access to it. The registry's answer body
- * is never read, so nothing it says reaches the owner.
+ * or Bearer challenge once. The registry's answer body is never read, so nothing it says reaches the owner. Signing in
+ * proves nothing about push access: `testRegistryRepositories` does.
  */
-export async function testRegistryConnection(
-  get: Fetch, registry: string, auth?: RegistryAuth, image?: string, scheme: RegistryScheme = 'auto',
-): Promise<RegistryTestResult> {
+export async function testRegistryConnection(get: Fetch, registry: string, auth?: RegistryAuth, scheme: RegistryScheme = 'auto'): Promise<RegistryTestResult> {
   try {
     const url = `${registryEndpoint(registry, scheme).apiBase}/v2/`;
-    const scopeHint = image === undefined ? '' : `repository:${repositoryOf(registry, image)}:pull`;
-    const { answer } = await sendChallenged(get, url, { method: 'GET', accept: 'application/json' }, auth, scopeHint);
+    const { answer } = await sendChallenged(get, url, { method: 'GET', accept: 'application/json' }, auth, '');
     await answer.body?.cancel();
     if (answer.ok) return { ok: true, status: answer.status, message: `Connected to ${registry}` };
-    const message = answer.status === 401 && auth === undefined ? 'The registry needs credentials' : (REFUSED[answer.status] ?? `The registry answered HTTP ${answer.status}`);
-    return { ok: false, status: answer.status, message };
+    return { ok: false, status: answer.status, message: refusal(answer.status, auth === undefined) };
   } catch (error) {
-    if (error instanceof TokenRefused) return { ok: false, status: error.status, message: REFUSED[error.status] ?? error.message };
-    return { ok: false, status: null, message: redactSecret(`Could not reach ${registry}: ${error instanceof Error ? error.message : String(error)}`, auth) };
+    return failure(registry, error, auth);
   }
+}
+
+/** One repository's push check: `image` as the owner named it. */
+export interface RepositoryTestResult extends RegistryTestResult {
+  readonly image: string;
+}
+
+/** The sign-in outcome plus, when it succeeded, one push check per repository, in the order asked. */
+export interface RegistryRepositoriesResult extends RegistryTestResult {
+  readonly repositories: readonly RepositoryTestResult[];
+}
+
+/** Drops the upload session a successful probe opened. Best effort, and only ever to the registry that opened it. */
+async function cancelUpload(get: Fetch, from: string, answer: Response, authorization: string | undefined): Promise<void> {
+  const location = answer.headers.get('location');
+  if (location === null) return;
+  try {
+    const target = new URL(location, from);
+    if (target.origin !== new URL(from).origin) return;
+    const gone = await send(get, target.href, { method: 'DELETE', accept: 'application/json' }, authorization);
+    await gone.body?.cancel();
+  } catch {
+    // the probe already answered; a session that cannot be dropped expires on the registry by itself
+  }
+}
+
+/**
+ * Whether `image` can be pushed to: starts a blob upload (`POST /v2/<repo>/blobs/uploads/`, no body), which a
+ * read-only token is refused (a `GET /v2/` or a manifest read passes with one), then drops the session it opened.
+ */
+export async function testRepositoryPush(get: Fetch, registry: string, image: string, auth?: RegistryAuth, scheme: RegistryScheme = 'auto'): Promise<RepositoryTestResult> {
+  try {
+    const repository = repositoryOf(registry, image);
+    const url = `${registryEndpoint(registry, scheme).apiBase}/v2/${repository}/blobs/uploads/`;
+    const { answer, authorization } = await sendChallenged(get, url, { method: 'POST', accept: 'application/json' }, auth, `repository:${repository}:pull,push`);
+    await answer.body?.cancel();
+    if (answer.status === 202) {
+      await cancelUpload(get, url, answer, authorization);
+      return { image, ok: true, status: 202, message: `Can push to ${image}` };
+    }
+    const message = answer.status === 401 || answer.status === 403 ? `These credentials cannot push to ${image}` : refusal(answer.status, auth === undefined);
+    return { image, ok: false, status: answer.status, message };
+  } catch (error) {
+    return { image, ...failure(registry, error, auth) };
+  }
+}
+
+/**
+ * Signs in to `registry`, then checks push access to every repository in `images`; ok only when all of them pass. A
+ * failed sign-in answers no repositories: nothing could be checked.
+ */
+export async function testRegistryRepositories(
+  get: Fetch, registry: string, images: readonly string[], auth?: RegistryAuth, scheme: RegistryScheme = 'auto',
+): Promise<RegistryRepositoriesResult> {
+  const signedIn = await testRegistryConnection(get, registry, auth, scheme);
+  if (!signedIn.ok) return { ...signedIn, repositories: [] };
+  const repositories = await Promise.all(images.map((image) => testRepositoryPush(get, registry, image, auth, scheme)));
+  const failed = repositories.filter((each) => !each.ok);
+  if (failed.length === 0) return { ...signedIn, message: `Can push to ${images.length === 1 ? images[0]! : `all ${images.length} repositories`}`, repositories };
+  return { ok: false, status: failed[0]!.status, message: `Cannot push to ${failed.map((each) => each.image).join(', ')}`, repositories };
 }
 
 /** The registry's digest for `image:tag`, or null when the registry cannot say. */

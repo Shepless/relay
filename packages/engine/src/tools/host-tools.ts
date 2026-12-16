@@ -451,7 +451,7 @@ function integrationActions(bridge: HostBridge): Record<string, ToolHandler> {
       return { connection };
     },
     test: async (args) => {
-      const { testResult } = await call({ op: 'test', id: id(args), ...defined({ image: args.image as string | undefined }) });
+      const { testResult } = await call({ op: 'test', id: id(args), ...defined({ image: args.image as string | undefined, images: args.images as string[] | undefined }) });
       return { testResult };
     },
   };
