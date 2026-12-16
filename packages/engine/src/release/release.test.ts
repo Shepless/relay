@@ -8,6 +8,7 @@ import { addSlice, plainConnection, testClock, testProject, workflow } from '../
 import { Releases } from '../pipeline/releases';
 import type { HostInput } from '../tools/preview';
 import { settingsHandlers } from '../views/settings-handlers';
+import { COMPANION_DEPLOYMENT, COMPANION_TARGET } from './images.fixture';
 import { gitTagAndPush, type PublishPhase, type ReleaseJobs } from './publish';
 
 const repos: { cleanup: () => void }[] = [];
@@ -173,20 +174,25 @@ type JobInput = HostInput<'host.release.job'>;
  * A fake `relay-docker`: each started job runs for one poll, then ends as `outcome(phase, starts)` says (succeeded by
  * default; `hang` never ends). Every call is kept in `calls`; `seen` is told each one as it comes.
  */
-function sidecar(seen: (input: JobInput) => unknown = () => undefined, outcome: (phase: ReleaseJobOutput['phase'], starts: number) => ReleaseJobOutput['status'] | 'hang' = () => 'succeeded') {
+function sidecar(
+  seen: (input: JobInput) => unknown = () => undefined,
+  outcome: (phase: ReleaseJobOutput['phase'], starts: number, image: string) => ReleaseJobOutput['status'] | 'hang' = () => 'succeeded',
+) {
   const calls: JobInput[] = [];
-  const jobs = new Map<string, { phase: ReleaseJobOutput['phase']; polls: number; end: ReleaseJobOutput['status'] | 'hang' }>();
+  const jobs = new Map<string, { phase: ReleaseJobOutput['phase']; image: string; polls: number; end: ReleaseJobOutput['status'] | 'hang' }>();
   const starts = { build: 0, verify: 0, push: 0 };
   const view = (jobId: string, status: ReleaseJobOutput['status']): ReleaseJobOutput => ({
-    jobId, phase: jobs.get(jobId)!.phase, status, image: 'relay', digest: null, outputTail: '', error: status === 'failed' ? 'docker said no' : null, durationMs: null,
+    jobId, phase: jobs.get(jobId)!.phase, status, image: 'relay', digest: jobs.get(jobId)!.phase === 'push' ? `sha256:${jobs.get(jobId)!.image}` : null, outputTail: '',
+    error: status === 'failed' ? 'docker said no' : null, durationMs: null,
   });
   const run: ReleaseJobs = (input) => {
     calls.push(input);
     seen(input);
     if (input.op === 'start') {
       starts[input.phase] += 1;
-      const jobId = `${input.phase}:${input.commitId}:${starts[input.phase]}`;
-      jobs.set(jobId, { phase: input.phase, polls: 0, end: outcome(input.phase, starts[input.phase]) });
+      const jobId = `${input.phase}:${input.imageId ?? 'primary'}:${input.commitId}:${starts[input.phase]}`;
+      const image = input.imageId ?? 'primary';
+      jobs.set(jobId, { phase: input.phase, image, polls: 0, end: outcome(input.phase, starts[input.phase], image) });
       return Promise.resolve(view(jobId, 'running'));
     }
     const job = jobs.get(input.jobId)!;
@@ -316,7 +322,7 @@ test('aborting a registry publish cancels its sidecar job, and an already-aborte
     ...request(), signal: controller.signal, heartbeat: () => ((beats += 1) === 3 ? controller.abort(new Error('reaped')) : undefined),
   });
   await expect(publishing).rejects.toThrow('reaped');
-  expect(calls.at(-1)).toEqual({ op: 'cancel', jobId: `build:${sh(repo, 'rev-parse', 'main')}:1` });
+  expect(calls.at(-1)).toEqual({ op: 'cancel', jobId: `build:primary:${sh(repo, 'rev-parse', 'main')}:1` });
   expect(sh(repo, 'tag', '--list')).toBe('');
 
   const aborted = new AbortController();
@@ -566,5 +572,61 @@ test('ready-slice filtering excludes unmerged PRs and milestone-branch slices fr
     { id: 's3', state: 'completed', releaseId: null },
     { id: 's4', state: 'completed', releaseId },
     { id: 's5', state: 'completed', releaseId },
+  ]);
+});
+
+test('a release with companion images ships through its gate: a failed verify holds it with git untouched, a partial push keeps the first digests and the retry resumes from the failed image', async () => {
+  const { repo, remote } = repoWithRemote();
+  const conn = milestone('completed');
+  const clock = testClock();
+  const store = new ReleaseStore(conn);
+  const releaseId = conn.transaction(() => store.sync('s2', 'git-tag', 1));
+  if (releaseId === null) throw new Error('the milestone should be ready to release');
+  const commitId = sh(repo, 'rev-parse', 'main');
+  let failing: string | null = 'verify:updater';
+  const side = sidecar(undefined, (phase, _starts, image) => (`${phase}:${image}` === failing ? 'failed' : 'succeeded'));
+  const publisher = registryPublisher(side.jobs, { repoDir: repo, mainBranch: 'main' }, COMPANION_TARGET, 1);
+  const runner = new ReleaseRunner({ conn, now: clock.now, adapters: {
+    notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
+    check: () => Promise.resolve(),
+    prepareGate: () => Promise.resolve({ target: COMPANION_DEPLOYMENT, headCommitId: commitId, changedFiles: () => Promise.resolve([]), probe: () => Promise.resolve([]) }),
+    // What the live publish does around the publisher: hand it the release's plan and what it already pushed, and keep each image as it is pushed.
+    publish: { publish: (request) => publisher.publish({
+      ...request, commitId, publishPlan: store.publishPlan(releaseId), publishedImages: store.publishedImages(releaseId),
+      onPhase: (phase) => conn.transaction(() => store.setPhase(releaseId, phase, clock.now())),
+      onImagePublished: (image) => conn.transaction(() => store.recordPublishedImage(releaseId, image, clock.now())),
+    }) },
+  } });
+  runner.start(releaseId, workflow('release', {}, { publish: { max_retries: 0 } }));
+  expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
+  expect(store.publishPlan(releaseId)?.items.map(({ id, included }) => [id, included])).toEqual([['primary', true], ['updater', true], ['signer', true], ['docs', false]]);
+  const held = (): unknown => conn.prepare("SELECT state, data_json ->> '$.publishPhase' AS phase FROM releases").get();
+  const started = (phase: string): string[] => side.calls.flatMap((call) => (call.op === 'start' && call.phase === phase ? [call.imageId ?? 'primary'] : []));
+
+  // The updater's verify command fails: nothing is tagged or pushed, and nothing is recorded.
+  runner.decide(releaseId, 'go');
+  expect(await runner.run(releaseId)).toEqual({ status: 'held' });
+  expect(held()).toEqual({ state: 'held', phase: 'verify' });
+  expect(sh(repo, 'tag', '--list')).toBe('');
+  expect(started('push')).toEqual([]);
+  expect(store.publishedImages(releaseId)).toEqual([]);
+
+  // The signer's push fails after the primary and the updater were pushed: both digests are kept, the tag is made.
+  failing = 'push:signer';
+  runner.retry(releaseId);
+  expect(await runner.run(releaseId)).toEqual({ status: 'held' });
+  expect(held()).toEqual({ state: 'held', phase: 'push' });
+  expect(store.publishedImages(releaseId).map(({ id, status, digest }) => [id, status, digest])).toEqual([['docs', 'skipped', null], ['primary', 'pushed', 'sha256:primary'], ['updater', 'pushed', 'sha256:updater']]);
+  expect(sh(remote, 'rev-parse', 'v1.0.0^{commit}')).toBe(commitId);
+
+  // The retry pushes the signer alone, verifies nothing again, and the release ships with every digest.
+  failing = null;
+  runner.retry(releaseId);
+  expect(await runner.run(releaseId)).toEqual({ status: 'done' });
+  expect(started('push')).toEqual(['primary', 'updater', 'signer', 'signer']);
+  expect(started('verify')).toEqual(['updater', 'updater']);
+  expect(conn.prepare("SELECT state, data_json ->> '$.publishPhase' AS phase FROM releases").get()).toEqual({ state: 'released', phase: null });
+  expect(store.publishedImages(releaseId).map(({ id, status, digest, verified }) => [id, status, digest, verified])).toEqual([
+    ['docs', 'skipped', null, false], ['primary', 'pushed', 'sha256:primary', false], ['updater', 'pushed', 'sha256:updater', true], ['signer', 'pushed', 'sha256:signer', false],
   ]);
 });

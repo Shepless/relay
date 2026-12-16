@@ -5,7 +5,7 @@ import { assertTransition, type Workflow, type WorkflowStep } from '@relay-v3/co
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { rollUpTurns } from '../pipeline/runtime';
-import { applyImageOverrides, type ImageOverrides, type PublishPlan } from './publish-plan';
+import { applyImageOverrides, type ImageOverrides, type PublishedImage, type PublishPlan } from './publish-plan';
 
 /** Where a release stands, as its row shows it; which steps are done is read from its run's dispatches. */
 export type ReleaseState = 'pending' | 'running' | 'awaiting_gate' | 'held' | 'released';
@@ -164,6 +164,9 @@ const READ_PLAN = `SELECT CASE WHEN json_valid(data_json) THEN data_json ->> '$.
     CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishOverrides' END AS overrides FROM releases WHERE id = ?`;
 const SAVE_PLAN = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishPlan', json(?1)), updated_at = ?2 WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
 const SAVE_OVERRIDES = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishOverrides', json(?1)), updated_at = ?2 WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+const READ_PUBLISHED = "SELECT CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishedImages' END AS images FROM releases WHERE id = ?";
+/** Unlike the plan, written while the release publishes: an image's record must outlive a crash in the very push phase it is made in. */
+const SAVE_PUBLISHED = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishedImages', json(?1)), updated_at = ?2 WHERE id = ?3 RETURNING id`;
 /** Whether the release's pinned recipe has companion images (which its gate must plan before it can go). */
 const HAS_COMPANIONS = `SELECT json_array_length(CASE WHEN json_valid(target) THEN target ->> '$.companions' END) > 0 AS has FROM releases WHERE id = ?`;
 /** The commit of the newest shipped release: what the next one's changes are measured from. */
@@ -323,6 +326,20 @@ export class ReleaseStore {
   /** The commit of the newest shipped release, null when none has shipped. */
   lastShippedCommit(): string | null {
     return (this.conn.prepare(LAST_SHIPPED).get() as { commitId: string } | undefined)?.commitId ?? null;
+  }
+
+  /** The images the release has pushed or left out so far (`$.publishedImages`), in the order they were recorded. */
+  publishedImages(releaseId: string): readonly PublishedImage[] {
+    const { images } = (this.conn.prepare(READ_PUBLISHED).get(releaseId) as { images: string | null } | undefined) ?? { images: null };
+    return images === null ? [] : JSON.parse(images) as PublishedImage[];
+  }
+
+  /** Keeps `image` among the release's published images, replacing an earlier record of the same image id. Inside a transaction. */
+  recordPublishedImage(releaseId: string, image: PublishedImage, at: number): void {
+    const kept = this.publishedImages(releaseId);
+    const next = kept.some(({ id }) => id === image.id) ? kept.map((held) => (held.id === image.id ? image : held)) : [...kept, image];
+    if (!this.conn.prepare(SAVE_PUBLISHED).get(JSON.stringify(next), at, releaseId)) throw new Error(`No release ${releaseId}`);
+    this.conn.changed('releases', releaseId);
   }
 
   /** Keeps `plan` as the release's publish plan; refused once the release is publishing to git or the registry. Inside a transaction. */

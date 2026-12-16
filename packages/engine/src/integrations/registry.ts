@@ -30,13 +30,13 @@ export interface DeploymentHandler<K extends DeploymentKey = DeploymentKey> {
   readonly publisher: (deps: DeploymentDeps, target: Extract<DeploymentTarget, { integrationKey: K }>) => PublishAdapter;
 }
 
-/** Both registry integrations publish the same way; only a stored connection's id differs, and it travels as an id alone. */
+/** Both registry integrations publish the same way, companion images included; only a stored connection's id differs, and it travels as an id alone. */
 function ociPublisher({ worktrees, bridge, releasePollMs }: DeploymentDeps, target: Extract<DeploymentTarget, { registry: string }>): PublishAdapter {
   if (!bridge) return { publish: () => Promise.reject(new Error('A registry release is built by relay-docker, which this engine cannot reach')) };
-  const { registry, image, dockerfile, context } = target;
+  const { registry, image, dockerfile, context, companions } = target;
   const connectionId = target.integrationKey === 'docker-registry' ? target.connectionId : undefined;
   return registryPublisher((input) => bridge.host('host.release.job', input), { ...worktrees.project, worktrees },
-    { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(connectionId ? { connectionId } : {}) }, releasePollMs);
+    { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(connectionId ? { connectionId } : {}), ...(companions ? { companions } : {}) }, releasePollMs);
 }
 
 export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHandler<K> } = {

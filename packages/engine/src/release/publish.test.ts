@@ -1,19 +1,23 @@
+import type { PublishedImage } from './publish-plan';
 import { expect, test } from 'vitest';
 import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { Worktrees } from '../git/worktrees';
 import { testProject } from '../pipeline/fixture';
 import type { HostInput } from '../tools/preview';
-import { registryPublisher, type ReleaseJobs } from './publish';
+import { COMPANION_TARGET, companionPlan } from './images.fixture';
+import { registryPublisher, type PublishPhase, type ReleaseJobs } from './publish';
 
 type Start = Extract<HostInput<'host.release.job'>, { op: 'start' }>;
 
-/** A sidecar whose every job succeeds at once, keeping each started job. */
-function sidecar(): { jobs: ReleaseJobs; started: Start[] } {
+/** A sidecar whose every job ends at once (succeeded unless `fails` says the started job fails), keeping each started job. */
+function sidecar(fails: (job: Start) => boolean = () => false): { jobs: ReleaseJobs; started: Start[] } {
   const started: Start[] = [];
+  let current: Start | undefined;
   const jobs: ReleaseJobs = (input) => {
-    if (input.op === 'start') started.push(input);
+    if (input.op === 'start') started.push((current = input));
     return Promise.resolve({
-      jobId: 'job', phase: input.op === 'start' ? input.phase : 'build', status: 'succeeded', image: 'relay', digest: null, outputTail: '', error: null, durationMs: null,
+      jobId: 'job', phase: current?.phase ?? 'build', status: current && fails(current) ? 'failed' : 'succeeded', image: 'relay',
+      digest: `sha256:${current?.imageId ?? 'primary'}`, outputTail: '', error: current && fails(current) ? 'docker said no' : null, durationMs: null,
     });
   };
   return { jobs, started };
@@ -67,6 +71,66 @@ test('a registry build runs in a clean detached worktree of the pinned commit (e
     expect(events).toEqual(['replay:null:40:false', 'removed']);
     expect(real.countLive('build')).toBe(0);
     expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+const step = (job: Start): string => `${job.phase}:${job.imageId ?? 'primary'}`;
+const signal = new AbortController().signal;
+
+test('a publish with companions builds all, verifies in the same clean checkout, then tags in git, then pushes each image and records its digest', async () => {
+  const repo = tempRepo();
+  try {
+    const real = testWorktrees(testProject(), repo.root, repo.repo);
+    const { jobs, started } = sidecar();
+    const events: string[] = [];
+    const recorded: PublishedImage[] = [];
+    const wrapped: ReleaseJobs = (input) => { if (input.op === 'start') events.push(step(input)); return jobs(input); };
+    await registryPublisher(wrapped, { repoDir: repo.repo, mainBranch: 'main', worktrees: real }, COMPANION_TARGET, 1).publish({
+      idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal, publishPlan: await companionPlan(),
+      onPhase: (phase) => events.push(`phase:${phase}`), onImagePublished: (image) => recorded.push(image),
+    });
+
+    expect(events).toEqual(['phase:build', 'build:primary', 'build:updater', 'build:signer', 'phase:verify', 'verify:updater', 'phase:git', 'phase:push', 'push:primary', 'push:updater', 'push:signer']);
+    const [build, verify] = [started.find((job) => step(job) === 'build:updater'), started.find((job) => step(job) === 'verify:updater')];
+    expect(build?.worktreePath).toBeTruthy();
+    expect(verify?.worktreePath).toBe(build?.worktreePath);
+    expect(verify?.verifyCommand).toBe('docker run --rm {{image}} --selftest');
+    // The owner's command never meets registry credentials; every other job carries the connection.
+    expect(started.filter((job) => 'connectionId' in job).map(step)).toEqual(['build:primary', 'build:updater', 'build:signer', 'push:primary', 'push:updater', 'push:signer']);
+    // A fixed-tag image is not built from the release's version and pushes only its tag.
+    const signer = started.filter((job) => job.imageId === 'signer');
+    expect(signer.every((job) => job.includeVersionArg === false && job.tags?.join() === '46.2.3' && job.image === 'acme/signer')).toBe(true);
+    expect(started.filter((job) => job.imageId !== 'signer').some((job) => 'includeVersionArg' in job)).toBe(false);
+    expect(recorded.map(({ id, status, tags, digest, verified }) => [id, status, tags.join(), digest, verified])).toEqual([
+      ['docs', 'skipped', 'v1.0.0,latest', null, false],
+      ['primary', 'pushed', 'v1.0.0,latest', 'sha256:primary', false],
+      ['updater', 'pushed', 'v1.0.0,latest', 'sha256:updater', true],
+      ['signer', 'pushed', '46.2.3', 'sha256:signer', false],
+    ]);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test.each([
+  { name: 'a companion build', fails: 'build:updater', phases: ['build'] },
+  { name: 'a verify command', fails: 'verify:updater', phases: ['build', 'verify'] },
+])('$name that fails stops the publish before git is tagged or any image is pushed', async ({ fails, phases }) => {
+  const repo = tempRepo();
+  try {
+    const { jobs, started } = sidecar((job) => step(job) === fails);
+    const seen: PublishPhase[] = [];
+    const recorded: PublishedImage[] = [];
+    await expect(registryPublisher(jobs, { repoDir: repo.repo, mainBranch: 'main' }, COMPANION_TARGET, 1).publish({
+      idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal, publishPlan: await companionPlan(),
+      onPhase: (phase) => seen.push(phase), onImagePublished: (image) => recorded.push(image),
+    })).rejects.toThrow(`The image "Updater" (acme/updater) ${fails.split(':')[0]} failed: docker said no`);
+    expect(seen).toEqual(phases);
+    expect(started.some((job) => job.phase === 'push')).toBe(false);
+    expect(recorded).toEqual([]);
+    expect(sh(repo.repo, 'tag', '--list')).toBe('');
   } finally {
     repo.cleanup();
   }

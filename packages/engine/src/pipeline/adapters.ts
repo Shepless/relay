@@ -22,6 +22,7 @@ import { ensureVersionFree, nextReleaseVersion, suggestedTrainVersions } from '.
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
+import type { GateFacts, PublishedImage } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
 import { withCleanTree } from '../release/clean-tree';
 import { ensureMilestoneBranch, type landMilestoneBranch } from '../git/milestone-branch';
@@ -74,7 +75,7 @@ export interface LiveDeps {
 interface LiveAdapters {
   readonly steps: StepAdapters;
   readonly mergeQueue: MergeQueue;
-  readonly release: ReleaseAdapters;
+  readonly release: Required<ReleaseAdapters>;
   /** Landing a milestone's own branch: its rebase retested with the project check, as a merge's is. */
   readonly milestoneLanding: Parameters<typeof landMilestoneBranch>[0];
   settled(key?: string): Promise<void>;
@@ -221,6 +222,7 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
     release: {
       notes: (context) => calls.track(`release:${context.releaseId}`, release.notes(context)),
       check: (context) => calls.track(`release:${context.releaseId}`, release.check(context)),
+      prepareGate: release.prepareGate,
       // A publish holds a `test` lease (it builds and pushes), kept by the dispatch's heartbeats while the sidecar works.
       publish: { publish: (request) => {
         const key = request.releaseId ?? request.idempotencyKey;
@@ -863,7 +865,7 @@ async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext
 }
 
 /** The release steps: notes from the milestone, the project check on the repository, the publish through the deployment target. */
-function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
+function releaseAdapters(deps: LiveDeps): Required<ReleaseAdapters> {
   const { conn, worktrees } = deps;
   return {
     notes: async (context) => {
@@ -881,6 +883,32 @@ function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
       if (!ran.passed) throw new Error(ran.summary);
     },
     publish: { publish: (request) => publishRelease(deps, request) },
+    prepareGate: (release, baseCommitId) => gateFacts(deps, release.id, baseCommitId),
+  };
+}
+
+/**
+ * What the gate plans a release's images by: the deployment it pinned, its head commit, the files changed since the last
+ * shipped release (`--no-renames`, so a moved file counts at both paths) and the registry's answer over `host.release.probe`
+ * (the host holds the credentials). Null when the deployment has no companion images.
+ */
+async function gateFacts(deps: LiveDeps, releaseId: string, baseCommitId: string | null): Promise<GateFacts | null> {
+  const { conn, worktrees, bridge } = deps;
+  // A held release whose retry unpinned its recipe takes the project's current one again, as its publish would.
+  await pinDeployment(deps, releaseId);
+  const row = conn.prepare('SELECT target, commit_id AS commitId FROM releases WHERE id = ?').get(releaseId) as { target: string; commitId: string | null } | undefined;
+  const target = parsePinnedDeployment(row?.target ?? null);
+  if (!('registry' in target) || !target.companions?.length) return null;
+  const { registry } = target;
+  const connectionId = target.integrationKey === 'docker-registry' ? target.connectionId : undefined;
+  const headCommitId = row?.commitId ?? await worktrees.mainHead();
+  return {
+    target, headCommitId,
+    changedFiles: () => (baseCommitId === null ? Promise.resolve([]) : changedPaths(worktrees.project.repoDir, baseCommitId, headCommitId)),
+    probe: async (targets) => {
+      if (!bridge) throw new Error('The registry is asked through relay-docker, which this engine cannot reach');
+      return (await bridge.host('host.release.probe', { registry, ...(connectionId ? { connectionId } : {}), targets })).results;
+    },
   };
 }
 
@@ -965,7 +993,13 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
   const commitId = handler.pinsCommit(target) ? row.commitId ?? await worktrees.mainHead() : row.commitId;
   conn.transaction(() => store.pin(row.id, { version, ...(commitId ? { commitId } : {}) }, now()));
   const onPhase = (phase: string | null): void => conn.transaction(() => store.setPhase(row.id, phase, now()));
-  const published = await handler.publisher(deps, target).publish({ ...request, version, commitId, releaseId: row.id, onPhase });
+  // A release with companion images keeps each image's digest as it is pushed, so a retry after a partial push resumes from the failed one.
+  const plan = store.publishPlan(row.id);
+  const images = plan === null ? {} : {
+    publishPlan: plan, publishedImages: store.publishedImages(row.id),
+    onImagePublished: (image: PublishedImage): void => conn.transaction(() => store.recordPublishedImage(row.id, image, now())),
+  };
+  const published = await handler.publisher(deps, target).publish({ ...request, version, commitId, releaseId: row.id, onPhase, ...images });
   onPhase(null);
   return published;
 }

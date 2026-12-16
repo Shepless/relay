@@ -1,13 +1,14 @@
 // The swappable ways a release is published. Each one is idempotent by the release's `idempotency_key`: run again
 // after a crash mid-publish, it finds its own earlier publish and answers with it instead of publishing twice.
-import type { ReleaseJobOutput } from '@relay-v3/contract';
+import type { CompanionImage, ReleaseJobOutput } from '@relay-v3/contract';
 import { gitTest, revParse, runGit, type GitProject } from '../git/git';
-import type { Worktrees } from '../git/worktrees';
+import type { Worktree, Worktrees } from '../git/worktrees';
 import { withCleanTree } from './clean-tree';
+import { tagsOf, type PublishedImage, type PublishPlan } from './publish-plan';
 import type { HostInput } from '../tools/preview';
 
-/** Where a registry release's publish stands: building the image, tagging and pushing in git, or pushing the image. */
-export type PublishPhase = 'build' | 'git' | 'push';
+/** Where a registry release's publish stands: building the images, verifying them, tagging and pushing in git, or pushing the images. */
+export type PublishPhase = 'build' | 'verify' | 'git' | 'push';
 
 /** One publish of one release; `version` and `notes` were stored before the publish began, so a resume repeats them. */
 export interface PublishRequest {
@@ -25,6 +26,12 @@ export interface PublishRequest {
   readonly heartbeat?: () => void;
   /** Called as the publish enters each phase. */
   readonly onPhase?: (phase: PublishPhase) => void;
+  /** Which images a release with companions pushes; null or absent, only the primary image. */
+  readonly publishPlan?: PublishPlan | null;
+  /** The images an earlier attempt of this publish already recorded; the ones it pushed are not pushed again. */
+  readonly publishedImages?: readonly PublishedImage[];
+  /** Told as each image is pushed (or left out), so its digest is kept before the next push can fail. */
+  readonly onImagePublished?: (image: PublishedImage) => void;
 }
 
 /** What was published: the version and the commit it was published from (null when the target has no commit). */
@@ -136,8 +143,10 @@ export interface RegistryTarget {
   readonly image: string;
   readonly dockerfile?: string;
   readonly context?: string;
-  /** The stored registry connection whose credentials the host resolves for both jobs; absent for the local registry. */
+  /** The stored registry connection whose credentials the host resolves for the build and push jobs; absent for the local registry. */
   readonly connectionId?: string;
+  /** The companion images the recipe pushes beside the primary one; the release's publish plan says which of them it pushes. */
+  readonly companions?: readonly CompanionImage[];
 }
 
 /** How often a sidecar job is polled (and the dispatch's heartbeat beaten). */
@@ -162,18 +171,21 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 /** Sidecar job statuses that have already settled and need no cancel call on abort. */
 const TERMINAL_JOB_STATUS = new Set<ReleaseJobOutput['status']>(['succeeded', 'failed', 'cancelled']);
 
+type StartJob = Extract<HostInput<'host.release.job'>, { op: 'start' }>;
+
 /**
- * Starts one sidecar job (a repeated start attaches to the same job: it is named by the project, key, phase and commit)
- * and polls it to its end, beating `heartbeat` on each tick. An abort cancels the job on the sidecar.
+ * Starts one sidecar job (a repeated start attaches to the same job: it is named by the project, key, phase, image and commit)
+ * and polls it to its end, beating `heartbeat` on each tick. An abort cancels the job on the sidecar. A failure names
+ * `subject` (the image it was about).
  */
-async function runJob(jobs: ReleaseJobs, start: Extract<HostInput<'host.release.job'>, { op: 'start' }>, signal: AbortSignal, heartbeat: () => void, pollMs: number): Promise<ReleaseJobOutput> {
+async function runJob(jobs: ReleaseJobs, start: StartJob, signal: AbortSignal, heartbeat: () => void, pollMs: number, subject: string): Promise<ReleaseJobOutput> {
   signal.throwIfAborted();
   let job = await jobs(start);
   try {
     for (;;) {
       if (job.status === 'succeeded') return job;
       if (job.status === 'failed' || job.status === 'cancelled') {
-        throw new Error(`The image ${start.phase} ${job.status}: ${job.error ?? job.outputTail.trim().slice(-500)}`);
+        throw new Error(`${subject} ${start.phase} ${job.status}: ${job.error ?? job.outputTail.trim().slice(-500)}`);
       }
       await pause(pollMs, signal);
       heartbeat();
@@ -186,38 +198,140 @@ async function runJob(jobs: ReleaseJobs, start: Extract<HostInput<'host.release.
   }
 }
 
+/** One image a registry release builds, verifies and pushes: the primary one, or a companion the release's plan includes. */
+interface ImageSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly image: string;
+  readonly dockerfile?: string;
+  readonly context?: string;
+  readonly target?: string;
+  readonly platforms?: readonly string[];
+  readonly tags: readonly string[];
+  /** False for an image with a fixed tag, which is not built from the release's version. */
+  readonly includeVersionArg: boolean;
+  readonly verifyCommand?: string;
+  readonly reason: PublishedImage['reason'];
+}
+
+const PRIMARY_ID = 'primary';
+
+function companionSpec(companion: CompanionImage, version: string, reason: PublishedImage['reason']): ImageSpec {
+  const { id, label, image, dockerfile, context, target, platforms, verifyCommand } = companion;
+  return {
+    id, label, image, tags: tagsOf(companion, version), includeVersionArg: companion.tagMode !== 'fixed', reason,
+    ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(target ? { target } : {}), ...(platforms ? { platforms } : {}),
+    ...(verifyCommand ? { verifyCommand } : {}),
+  };
+}
+
 /**
- * Publishes to the local registry in three phases, the engine itself never running Docker: (1) `build`, the image built
- * by `relay-docker` from the pinned commit (a failure leaves git untouched); (2) `git`, the annotated tag made and
- * pushed with the main branch (`gitTagAndPush`); (3) `push`, the image pushed to the registry. Each phase is idempotent
- * by the release's key and commit, so a resume after a crash in any phase repeats nothing already done.
+ * The images a publish pushes (the primary one, then each companion its plan includes, in plan order) and the companions
+ * it leaves out. Without a plan, the primary image alone. A plan naming a companion the recipe no longer has is refused
+ * rather than published without it.
+ */
+function selectImages(target: RegistryTarget, version: string, plan: PublishPlan | null | undefined): { selected: readonly ImageSpec[]; skipped: readonly PublishedImage[] } {
+  const { image, dockerfile, context } = target;
+  const primary: ImageSpec = {
+    id: PRIMARY_ID, label: 'Primary image', image, tags: [version, 'latest'], includeVersionArg: true, reason: 'primary',
+    ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}),
+  };
+  const selected = [primary];
+  const skipped: PublishedImage[] = [];
+  for (const item of plan?.items ?? []) {
+    if (item.id === PRIMARY_ID) continue;
+    if (!item.included) {
+      skipped.push({ id: item.id, label: item.label, image: item.image, tags: item.tags, status: 'skipped', reason: item.reason, digest: null, verified: false });
+      continue;
+    }
+    const companion = target.companions?.find(({ id }) => id === item.id);
+    if (!companion) throw new Error(`The release's plan includes image ${JSON.stringify(item.id)}, which the recipe no longer has`);
+    selected.push(companionSpec(companion, version, item.reason));
+  }
+  return { selected, skipped };
+}
+
+/** The release's own facts every one of its sidecar jobs carries. */
+type JobFacts = Pick<StartJob, 'idempotencyKey' | 'version' | 'commitId'>;
+
+/** The sidecar job of `phase` for `spec`: what to build, and (the primary image apart) which of the release's images it is. */
+function startOf(facts: JobFacts, target: RegistryTarget, spec: ImageSpec, phase: StartJob['phase'], worktreePath: string | undefined): StartJob {
+  return {
+    op: 'start', ...facts, phase, registry: target.registry, image: spec.image,
+    ...(spec.dockerfile ? { dockerfile: spec.dockerfile } : {}), ...(spec.context ? { context: spec.context } : {}),
+    ...(spec.id === PRIMARY_ID ? {} : { imageId: spec.id, tags: spec.tags }),
+    ...(spec.includeVersionArg ? {} : { includeVersionArg: false }),
+    ...(spec.target ? { target: spec.target } : {}), ...(spec.platforms ? { platforms: spec.platforms } : {}),
+    // The owner's verify command never meets registry credentials; the other jobs carry the connection.
+    ...(phase === 'verify' ? (spec.verifyCommand ? { verifyCommand: spec.verifyCommand } : {}) : target.connectionId ? { connectionId: target.connectionId } : {}),
+    ...(worktreePath ? { worktreePath } : {}),
+  };
+}
+
+/** Runs one phase's sidecar job for one image, in the shared clean checkout when there is one. */
+type RunImage = (spec: ImageSpec, phase: StartJob['phase'], worktreePath?: string) => Promise<ReleaseJobOutput>;
+
+/**
+ * Builds every selected image, then verifies each of the `pending` ones that has a verify command, all against the same
+ * checkout so a verify command runs in the very source its image was built from. Any failure ends the publish here:
+ * nothing has reached git or the registry.
+ */
+async function buildAndVerify(run: RunImage, selected: readonly ImageSpec[], pending: readonly ImageSpec[], onPhase: ((phase: PublishPhase) => void) | undefined, tree?: Worktree): Promise<void> {
+  for (const spec of selected) await run(spec, 'build', tree?.path);
+  const verifying = pending.filter((spec) => spec.verifyCommand !== undefined);
+  if (verifying.length > 0) onPhase?.('verify');
+  for (const spec of verifying) await run(spec, 'verify', tree?.path);
+}
+
+/**
+ * Records the companions left out, then pushes each `pending` image in turn, recording its digest the moment it is
+ * pushed: a failure in a later image leaves the earlier ones recorded, and a retry pushes only what is not.
+ */
+async function pushImages(run: RunImage, pending: readonly ImageSpec[], skipped: readonly PublishedImage[], onImagePublished: ((image: PublishedImage) => void) | undefined): Promise<void> {
+  for (const image of skipped) onImagePublished?.(image);
+  for (const spec of pending) {
+    const { digest } = await run(spec, 'push');
+    onImagePublished?.({
+      id: spec.id, label: spec.label, image: spec.image, tags: spec.tags, status: 'pushed', reason: spec.reason, digest, verified: spec.verifyCommand !== undefined,
+    });
+  }
+}
+
+/**
+ * Publishes to a registry in four phases, the engine itself never running Docker: (1) `build`, every selected image built
+ * by the sidecar from one clean checkout of the pinned commit; (2) `verify`, each image's own verify command run against
+ * its build in that same checkout; (3) `git`, the annotated tag made and pushed with the main branch (`gitTagAndPush`);
+ * (4) `push`, each image pushed in turn. A failure before `git` leaves git and the registry untouched. Each phase is
+ * idempotent by the release's key and commit, and images the release already recorded as pushed are not pushed again, so a
+ * resume after a crash in any phase repeats nothing already done.
  */
 export function registryPublisher(
   jobs: ReleaseJobs, project: TagProject & { readonly worktrees?: Pick<Worktrees, 'createReplay' | 'remove'> }, target: RegistryTarget, pollMs = RELEASE_POLL_MS,
 ): PublishAdapter {
   return {
-    async publish({ idempotencyKey, version, notes, signal, commitId, heartbeat, onPhase, runId }) {
+    async publish({ idempotencyKey, version, notes, signal, commitId, heartbeat, onPhase, runId, publishPlan, publishedImages, onImagePublished }) {
       signal.throwIfAborted();
       const commit = await pinned(project, commitId);
       const beat = heartbeat ?? ((): void => undefined);
-      const job = (phase: 'build' | 'push', worktreePath?: string) => ({
-        op: 'start' as const, idempotencyKey, phase, registry: target.registry, image: target.image, version, commitId: commit,
-        ...(target.dockerfile ? { dockerfile: target.dockerfile } : {}), ...(target.context ? { context: target.context } : {}),
-        ...(target.connectionId ? { connectionId: target.connectionId } : {}),
-        ...(worktreePath ? { worktreePath } : {}),
-      });
+      const { selected, skipped } = selectImages(target, version, publishPlan);
+      const pushed = new Set((publishedImages ?? []).filter(({ status }) => status === 'pushed').map(({ id }) => id));
+      const pending = selected.filter(({ id }) => !pushed.has(id));
+      const run: RunImage = (spec, phase, worktreePath) => runJob(
+        jobs, startOf({ idempotencyKey, version, commitId: commit }, target, spec, phase, worktreePath), signal, beat, pollMs,
+        publishPlan ? `The image "${spec.label}" (${spec.image})` : 'The image',
+      );
       onPhase?.('build');
-      // The image is built from a clean checkout of the pinned commit, never from the repository folder's working tree;
+      // The images are built from a clean checkout of the pinned commit, never from the repository folder's working tree;
       // without worktrees to make one, the sidecar builds from a `git archive` of the commit, which is as clean.
       await (project.worktrees
-        ? withCleanTree(project.worktrees, runId ?? null, commit, false, (tree) => runJob(jobs, job('build', tree.path), signal, beat, pollMs))
-        : runJob(jobs, job('build'), signal, beat, pollMs));
+        ? withCleanTree(project.worktrees, runId ?? null, commit, false, (tree) => buildAndVerify(run, selected, pending, onPhase, tree))
+        : buildAndVerify(run, selected, pending, onPhase));
       signal.throwIfAborted();
       onPhase?.('git');
       const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: commit, signal });
       signal.throwIfAborted();
       onPhase?.('push');
-      await runJob(jobs, job('push'), signal, beat, pollMs);
+      await pushImages(run, pending, skipped, onImagePublished);
       return { version, commitId: tagged };
     },
   };

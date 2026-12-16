@@ -4,7 +4,10 @@
 // answer for the few companions whose policy needs to know what the registry holds.
 import { matchesWatchPath, type CompanionImage, type DeploymentTarget, type RpcOutput } from '@relay-v3/contract';
 
-export type PublishPlan = NonNullable<RpcOutput<'release.list'>['releases'][number]['publishPlan']>;
+type ReleaseView = RpcOutput<'release.list'>['releases'][number];
+export type PublishPlan = NonNullable<ReleaseView['publishPlan']>;
+/** An image a release pushed or left out, as kept on the release (`$.publishedImages`) once its push settles. */
+export type PublishedImage = NonNullable<ReleaseView['publishedImages']>[number];
 type PlanItem = PublishPlan['items'][number];
 type DefaultReason = PlanItem['defaultReason'];
 
@@ -52,7 +55,7 @@ const errorText = (failure: unknown): string => {
 };
 
 /** The tags a companion pushes: its release version (and `:latest`), or its fixed tag. */
-function tagsOf(companion: CompanionImage, version: string): readonly string[] {
+export function tagsOf(companion: CompanionImage, version: string): readonly string[] {
   if (companion.tagMode === 'fixed') return [companion.fixedTag ?? ''];
   return companion.alsoLatest === false ? [version] : [version, 'latest'];
 }

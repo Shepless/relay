@@ -15,7 +15,10 @@ import type { DeploymentTarget, ReleaseJobOutput } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { HostBridge, HostInput } from '../tools/preview';
+import { COMPANION_DEPLOYMENT } from '../release/images.fixture';
 import { ReleaseRunner } from '../release/runner';
+import { computePublishPlan } from '../release/publish-plan';
+import { ReleaseStore } from '../release/store';
 import type { SliceId } from '@relay-v3/contract';
 import { liveAdapters, releaseNotes, stepTask, type LiveDeps } from './adapters';
 import { addPlannedSlice, assembleEngine, seedProject, waitUntil, writeIn } from './assembled.fixture';
@@ -320,6 +323,43 @@ test('a live registry publish holds a test lease, beats on every poll, records e
   expect(phaseOf(conn)).toBeNull();
   expect(conn.prepare("SELECT version, commit_id AS commitId FROM releases WHERE id = 'r1'").get()).toEqual({ version: 'v1.0.1', commitId: pinned });
   expect(sh(join(root, 'remote.git'), 'rev-parse', 'v1.0.1^{commit}')).toBe(pinned);
+});
+
+test('the live gate plans companion images by the files changed since the last release and the host\'s registry probe, and a publish records each image it pushes', async () => {
+  const { conn, repo, root } = registryRelease();
+  const base = sh(repo, 'rev-parse', 'main');
+  commit(repo, { 'updater/main.go': 'package main\n' });
+  const head = sh(repo, 'rev-parse', 'main');
+  conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(COMPANION_DEPLOYMENT), 'r1');
+  const asked: unknown[] = [];
+  const adapters = releaseLive(conn, root, repo, (input) => {
+    if ('targets' in input) {
+      asked.push(input);
+      return { results: (input.targets as { id: string; image: string; tag: string }[]).map((target) => ({ ...target, status: 'missing', digest: null, error: null })) } as unknown as ReleaseJobOutput;
+    }
+    const phase = input.op === 'start' ? input.phase : input.jobId as 'build' | 'push';
+    return { jobId: phase, phase, status: input.op === 'start' ? 'running' : 'succeeded', image: 'relay', digest: `sha256:${phase}`, outputTail: '', error: null, durationMs: null };
+  }, []);
+
+  const facts = await adapters.release.prepareGate(new ReleaseStore(conn).load('r1')!, base);
+  expect(facts).toMatchObject({ target: COMPANION_DEPLOYMENT, headCommitId: head });
+  expect(await facts?.changedFiles()).toEqual(['updater/main.go']);
+  await facts?.probe([{ id: 'updater', image: 'acme/updater', tag: 'latest' }]);
+  expect(asked).toEqual([{ registry: 'ghcr.io', connectionId: 'conn-1', targets: [{ id: 'updater', image: 'acme/updater', tag: 'latest' }] }]);
+
+  // Without companions there is nothing to plan.
+  conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify({ ...COMPANION_DEPLOYMENT, companions: undefined }), 'r1');
+  expect(await adapters.release.prepareGate(new ReleaseStore(conn).load('r1')!, base)).toBeNull();
+
+  // A publish of a release holding a plan keeps each image's digest as it is pushed, the companion left out among them.
+  conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(COMPANION_DEPLOYMENT), 'r1');
+  const plan = await computePublishPlan({ target: COMPANION_DEPLOYMENT, version: 'v1.0.0', headCommitId: head, baseCommitId: null, changedFiles: () => Promise.resolve([]), probe: () => Promise.resolve([]), overrides: {}, now: 1 });
+  conn.prepare("UPDATE releases SET state = 'awaiting_gate'").run(); // a plan is only written while the release can still change
+  conn.transaction(() => new ReleaseStore(conn).savePublishPlan('r1', plan!, 1));
+  conn.prepare("UPDATE releases SET state = 'running'").run();
+  await adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' });
+  await adapters.settled('release:r1');
+  expect(new ReleaseStore(conn).publishedImages('r1').map(({ id, status }) => [id, status])).toEqual([['docs', 'skipped'], ['primary', 'pushed'], ['updater', 'pushed'], ['signer', 'pushed']]);
 });
 
 test('an aborted live registry publish cancels its sidecar job, releases its lease and keeps the phase it stopped in', async () => {
