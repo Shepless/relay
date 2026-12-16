@@ -4,6 +4,7 @@
 // when none is usable. Nothing here substitutes a model the owner did not list.
 import {
   earliestQuotaReset,
+  effectiveProviderKey,
   effectiveUsagePercent,
   quotaWindowsFor,
   withoutRepeatedSlots,
@@ -48,9 +49,11 @@ const subscriptionOf = (runner: RunnerKind, subscriptions: readonly Subscription
 const countedWindows = (sub: Subscription | undefined): Subscription['quotaWindows'] =>
   sub ? quotaWindowsFor(sub.providerKey, sub.quotaWindows) : [];
 
-/** The provider `runner` is spoken to as: its subscription's, else the runner id itself (a built-in runner). */
-export const providerOf = (runner: RunnerKind, subscriptions: readonly Subscription[]): RunnerKind =>
-  subscriptionOf(runner, subscriptions)?.providerKey ?? runner;
+/** The provider `runner` is spoken to as: its subscription's (as `runnerLaunch` picks its dialect), else the runner id itself (a built-in runner). */
+export const providerOf = (runner: RunnerKind, subscriptions: readonly Subscription[]): RunnerKind => {
+  const sub = subscriptionOf(runner, subscriptions);
+  return sub ? effectiveProviderKey(sub) : runner;
+};
 
 /**
  * Whether `route` can run: its model must be in the catalog and available, and its runner's subscription must be

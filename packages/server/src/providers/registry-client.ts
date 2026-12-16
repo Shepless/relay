@@ -1,9 +1,9 @@
 // The ACP Registry: the public list of ACP agents and how each is started. Fetched at most every 5 minutes; when it
 // cannot be reached the last list read (or none) is served, so presets and custom commands never depend on it.
-import { launchConfigProblems, type LaunchConfig, type RegistryAgent } from '@relay-v3/contract';
+import { launchConfigProblems, parsePackageSpec, type LaunchConfig, type RegistryAgent } from '@relay-v3/contract';
 import type { ProviderTools } from './types';
 import { asObject, messageOf, type Json } from './json';
-import { isValidVersion, parsePackageSpec } from './version';
+import { isValidVersion } from './version';
 
 const REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json';
 const TTL_MS = 5 * 60_000;

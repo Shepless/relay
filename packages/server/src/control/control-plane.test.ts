@@ -159,6 +159,25 @@ test('a usage read is skipped while a window over all models is full well before
   expect(tools.probe).toHaveBeenCalledTimes(2);
 });
 
+test('a full pooled organization window or one that permits paid overage keeps being read, since it can reopen before its reset', async () => {
+  const tools = fakeTools({ probe: vi.fn(async () => probeAnswer([], { transcript: '' })) });
+  const { store, subscriptions } = plane([], tools);
+  subscriptions.add({ op: 'add', providerKey: 'claude', label: 'Claude Code' });
+  const full = { id: 'all', label: 'AI Credits', scope: null, usedPercent: 100, resetsAt: 1_000 + 86_400_000, status: 'exhausted' };
+
+  store.subscriptions.replaceQuotaWindows('claude', [{ ...full, unit: 'credits', usedValue: 900, limitValue: null, unlimited: false }], 1_000);
+  await subscriptions.refreshUsage();
+  expect(tools.probe).toHaveBeenCalledTimes(1);
+
+  store.subscriptions.replaceQuotaWindows('claude', [{ ...full, unit: 'credits', usedValue: 900, limitValue: 900, note: 'Pro · Additional paid usage allowed' }], 1_000);
+  await subscriptions.refreshUsage();
+  expect(tools.probe).toHaveBeenCalledTimes(2);
+
+  store.subscriptions.replaceQuotaWindows('claude', [{ ...full, unit: 'credits', usedValue: 900, limitValue: 900 }], 1_000);
+  await subscriptions.refreshUsage();
+  expect(tools.probe).toHaveBeenCalledTimes(2);
+});
+
 test('concurrent probes of one subscription join one run, at most 4 tool processes run at once, and a fresh probe is reused', async () => {
   const releases: (() => void)[] = [];
   let running = 0;

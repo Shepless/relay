@@ -1,14 +1,15 @@
 // The generic `acp` plugin: serves any ACP-compliant tool with no assumption about it. It reads no usage, signs in with
 // the tool's own program, and updates only an `npx`/`uvx` package (by probe-before-switch); its own binary is the owner's.
-import type { Subscription } from '@relay-v3/contract';
+import { COPILOT_PACKAGE, parsePackageSpec, programOf, type Subscription } from '@relay-v3/contract';
 import type { ProviderPlugin, ProviderTools, UpdateCheckResult } from './types';
 import { resolveBinaryOnPath } from './launch';
-import { latestPublished, parsePackageSpec, programOf, readCliVersion } from './version';
+import { latestPublished, readCliVersion } from './version';
 
-/** The npm package each built-in ACP adapter's installed program ships as. */
+/** The npm package each ACP program Relay installs and updates by name ships as (an adapter, or Copilot's CLI, which speaks ACP itself). */
 export const ADAPTER_PACKAGES: Readonly<Record<string, string>> = {
   'claude-agent-acp': '@agentclientprotocol/claude-agent-acp',
   'codex-acp': '@zed-industries/codex-acp',
+  copilot: COPILOT_PACKAGE,
 };
 
 /**

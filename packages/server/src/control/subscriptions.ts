@@ -1,15 +1,15 @@
 // The host's one subscription service: it serves every `global.subscriptions.*` procedure, probes tools and reads their
 // usage (one run per subscription at a time, at most 4 tool processes at once), updates connectors safely, and pushes
 // what changed to the engines that are running. `global.db` holds every fact, so a restart loses nothing.
-import { quotaWindowsFor, subscriptionSecretKeyProblems, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription, type ToolBridge } from '@relay-v3/contract';
+import { parsePackageSpec, quotaWindowsFor, subscriptionSecretKeyProblems, type LaunchConfig, type QuotaWindow, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from '../providers/json';
 import { validateLaunch, withSecretEnv } from '../providers/launch';
 import { ProviderRegistry } from '../providers/registry';
 import { RegistryClient } from '../providers/registry-client';
+import { OVERAGE_NOTE } from '../providers/usage-parsers';
 import type { AcpProbe, ProviderTools } from '../providers/types';
 import { ConnectorUpdater, probeRecord } from '../providers/updater';
-import { parsePackageSpec } from '../providers/version';
 import { CodedError } from '../ws/project-served';
 import { AuthFlowManager, redactAuthOutput, type AuthDriverContext } from './auth-flows';
 import { pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from './engines';
@@ -65,12 +65,20 @@ function versionFor(launch: LaunchConfig, builtIn: BuiltIn): { packageName: stri
 }
 
 /**
+ * Whether a full window can open before its reset, so reading its usage again may say something new: a pooled
+ * organization window (metered with no per-seat limit, which a top-up reopens mid-month) or one whose plan permits paid overage.
+ */
+const mayReopen = (window: QuotaWindow): boolean =>
+  ((window.unit ?? 'percent') !== 'percent' && window.limitValue == null) || (window.note?.includes(OVERAGE_NOTE) ?? false);
+
+/**
  * Whether the subscription can do nothing until well after `now`: a window over all models, or every window its provider
- * counts, is full and resets later than that. Reading its usage again would only say so again. A full window of one model is not enough.
+ * counts, is full and resets later than that. Reading its usage again would only say so again, unless a full window may
+ * reopen early (`mayReopen`). A full window of one model is not enough.
  */
 function exhausted(subscription: Subscription, now: number): boolean {
   const windows = quotaWindowsFor(subscription.providerKey, subscription.quotaWindows);
-  const blocked = windows.filter((window) => window.usedPercent >= 100 && window.resetsAt !== null && window.resetsAt - RESET_APPROACH_MS > now);
+  const blocked = windows.filter((window) => window.usedPercent >= 100 && !mayReopen(window) && window.resetsAt !== null && window.resetsAt - RESET_APPROACH_MS > now);
   return blocked.some((window) => window.scope === null) || (windows.length > 0 && blocked.length === windows.length);
 }
 

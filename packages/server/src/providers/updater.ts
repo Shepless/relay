@@ -1,17 +1,17 @@
 // Connector versions and safe updates. An `npx`/`uvx` connector is updated by probe-before-switch: the candidate
 // version is started over ACP in a temporary folder first, and the launch is switched only when it answered, with the
 // version it came from kept for undo. A CLI runs only its plugin's static self-update, then is probed. A built-in ACP
-// adapter's installed program is reinstalled into `~/.npm-global`, which the host's PATH puts ahead of `/usr/local/bin`.
+// adapter's (or Copilot CLI's) installed program is reinstalled into `~/.npm-global`, which the host's PATH puts ahead of `/usr/local/bin`.
 // Anything else is the owner's own binary, which Relay does not update.
 import { join } from 'node:path';
-import type { Subscription } from '@relay-v3/contract';
+import { parsePackageSpec, type PackageSpec, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from './json';
 import { validateLaunch, withSecretEnv } from './launch';
 import type { ProviderRegistry } from './registry';
 import type { AcpProbe, ProviderPlugin, ProviderTools, StaticCommand } from './types';
 import { installedAdapterOf } from './acp';
-import { isLaterVersion, isValidVersion, parsePackageSpec, readCliVersion, withPackageVersion, type PackageSpec } from './version';
+import { isLaterVersion, isValidVersion, readCliVersion, withPackageVersion } from './version';
 
 const CANDIDATE_PROBE_TIMEOUT_MS = 30_000;
 const CLI_UPDATE_TIMEOUT_MS = 120_000;

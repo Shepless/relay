@@ -2,14 +2,14 @@
 // Beats its dispatch heartbeat, renews its lease, and keeps its `active_processes` row and ToolServer token for its lifetime.
 import { acpMcpEntries, parseAcpCapabilities, parseAcpMcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type AcpMcpCapabilities, type EngineToServer, type ResolvedMcpServer, type RelayMcpLaunch, type RunnerDialect, type StepSlotConfig, type ToolBridge } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { cliToolGuide, writeCliBridge } from './cli-bridge';
+import { makeSessionDir } from './runtime-dir';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
 import { SessionRecords, type TurnContext, type TurnEnd, type TurnUsage } from './records';
 import { TurnStream } from './stream';
@@ -33,8 +33,11 @@ type SpawnRunner = (
 /** The MCP server name each role registers relay-mcp under: runners keep a server's tool schemas by name, so roles sharing one would clobber each other's. */
 const MCP_SERVER_NAMES: Readonly<Record<ToolCaller['role'], string>> = { lead: 'relay', chat: 'relay-chat', worker: 'relay-worker' };
 
-/** The ToolServer a session's relay-mcp reaches, at `url`, started as `mcpCommand`. */
-export interface RelayMcp { readonly server: ToolServer; readonly url: string; readonly mcpCommand: readonly string[] }
+/**
+ * The ToolServer a session's relay-mcp reaches, at `url`, started as `mcpCommand`. `runtimeRoot` is the private directory
+ * the session's credential files go under (`sessionRuntimeRoot`); without it they go in the system temp directory.
+ */
+export interface RelayMcp { readonly server: ToolServer; readonly url: string; readonly mcpCommand: readonly string[]; readonly runtimeRoot?: string }
 
 export interface AcpSessionOptions {
   readonly conn: SqlConnection;
@@ -129,10 +132,12 @@ export class AcpSession {
   private readonly runtime: RuntimeStore;
   private readonly now: () => number;
   private readonly token: string | null;
-  /** The temp directory holding the runner's MCP config file (it carries the tool token), until the session ends. */
+  /** The directory holding the runner's MCP config file (it carries the tool token), until the session ends. */
   private configDir: string | null = null;
-  /** The temp directory holding the `relay-tool` shim and its session file (it carries the tool token), until the session ends. */
+  /** The directory holding the `relay-tool` shim and its session file (it carries the tool token), until the session ends. */
   private cliDir: string | null = null;
+  /** Removes both directories if the engine exits with the session still open; withdrawn when the session ends. */
+  private exitHook: (() => void) | null = null;
   /** The CLI tool guide still to be given to the runner: it goes in front of the session's first prompt. */
   private guide: string | null = null;
   /** Stops the runner; `exited` resolves once it is gone. */
@@ -417,8 +422,9 @@ export class AcpSession {
     const relay = this.relayMcp();
     if (!dialect.mcpConfigFile || (relay === null && externalMcp.length === 0)) return [];
     const { content, args } = dialect.mcpConfigFile(relay, externalMcp);
-    const dir = mkdtempSync(join(tmpdir(), 'relay-mcp-'));
+    const dir = makeSessionDir(this.options.tools?.runtimeRoot, 'relay-mcp-');
     this.configDir = dir;
+    this.removeOnExit();
     const path = join(dir, 'mcp.json');
     writeFileSync(path, content, { mode: 0o600 });
     return args(path);
@@ -432,18 +438,32 @@ export class AcpSession {
   private writeCliBridge(): Readonly<Record<string, string>> | null {
     const { tools, toolBridge } = this.options;
     if (toolBridge !== 'cli' || !tools || this.token === null) return null;
-    const bridge = writeCliBridge(tools.mcpCommand, tools.url, this.token, this.options.env);
+    const bridge = writeCliBridge(tools.mcpCommand, tools.url, this.token, this.options.env, undefined, tools.runtimeRoot);
     this.cliDir = bridge.dir;
+    this.removeOnExit();
     this.guide = cliToolGuide(tools.server.instructions(this.token), tools.server.list(this.token) ?? []);
     return bridge.env;
+  }
+
+  /** Registers (once) the engine-exit removal of the session's credential directories: a normal exit never leaves them behind. */
+  private removeOnExit(): void {
+    if (this.exitHook !== null) return;
+    this.exitHook = () => this.removeRuntimeDirs();
+    process.once('exit', this.exitHook);
+  }
+
+  private removeRuntimeDirs(): void {
+    for (const dir of [this.configDir, this.cliDir]) if (dir !== null) rmSync(dir, { recursive: true, force: true });
+    this.configDir = null;
+    this.cliDir = null;
   }
 
   /** Ends what the launch held: the tool token, the MCP config file and the `relay-tool` directory. */
   private releaseLaunch(): void {
     if (this.token !== null) this.options.tools?.server.revoke(this.token);
-    for (const dir of [this.configDir, this.cliDir]) if (dir !== null) rmSync(dir, { recursive: true, force: true });
-    this.configDir = null;
-    this.cliDir = null;
+    this.removeRuntimeDirs();
+    if (this.exitHook !== null) process.off('exit', this.exitHook);
+    this.exitHook = null;
   }
 
   /**

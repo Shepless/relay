@@ -31,16 +31,26 @@ function meteredAmount(unit: 'credits' | 'requests' | 'usd', value: number): str
   return Math.round(value).toLocaleString('en-US');
 }
 
+const resetText = (resetsAt: number): string => `resets ${new Date(resetsAt).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
+
+/** When a window resets, as Settings and `/usage` both say it: its time while still ahead; once past, nothing (its figures are the last poll's); with no reset, what the tool said. */
+export const resetNote = (window: QuotaWindow, now: number): string | null =>
+  window.resetsAt === null ? window.status : window.resetsAt > now ? resetText(window.resetsAt) : null;
+
 /**
- * How a quota window reads, shared by Settings and `/usage`. `percent` is the bar to draw, or null for an uncapped
- * metered window (a bare counter: a 0 % bar would claim a limit that does not exist). `detail` is the provider's note.
+ * How a quota window reads at `now`, shared by Settings and `/usage`. `percent` is the bar to draw, or null for an
+ * uncapped (`unlimited`) metered window: a bare counter, as a 0 % bar would claim a limit that does not exist. A metered
+ * window without a limit that is not `unlimited` is a spent organization pool: its meter is drawn. A window whose reset
+ * has passed counts nothing used, as the router reads it, whatever the last poll said. `detail` is the provider's note.
  */
-export function formatQuotaWindow(window: QuotaWindow, percent: number): { readonly text: string; readonly percent: number | null; readonly detail: string | null } {
+export function formatQuotaWindow(window: QuotaWindow, percent: number, now: number): { readonly text: string; readonly percent: number | null; readonly detail: string | null } {
   const detail = window.note ?? null;
   const unit = window.unit ?? 'percent';
   const rounded = Math.min(100, Math.round(percent));
   if (unit === 'percent' || window.usedValue == null) return { text: `${rounded}%`, percent: rounded, detail };
   const suffix = unit === 'usd' ? '' : ` ${UNIT_LABEL[unit]}`;
-  if (window.unlimited === true || window.limitValue == null) return { text: `${meteredAmount(unit, window.usedValue)}${suffix} used`, percent: null, detail };
-  return { text: `${meteredAmount(unit, window.usedValue)} / ${meteredAmount(unit, window.limitValue)}${suffix} · ${rounded}%`, percent: rounded, detail };
+  const used = meteredAmount(unit, window.resetsAt !== null && window.resetsAt <= now ? 0 : window.usedValue);
+  if (window.unlimited === true) return { text: `${used}${suffix} used`, percent: null, detail };
+  if (window.limitValue == null) return { text: `${used}${suffix} used · ${rounded}%`, percent: rounded, detail };
+  return { text: `${used} / ${meteredAmount(unit, window.limitValue)}${suffix} · ${rounded}%`, percent: rounded, detail };
 }

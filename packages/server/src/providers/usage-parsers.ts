@@ -206,6 +206,9 @@ function copilotAccountNote(user: Json): string[] {
   ];
 }
 
+/** What a Copilot window says when its plan permits paid use past the allowance; `exhausted()` in the subscription service reads it back. */
+export const OVERAGE_NOTE = 'Additional paid usage allowed';
+
 /** A Copilot window; a capped one carries its percent, an uncapped one never limits anything. */
 function copilotWindow(id: string, unit: QuotaUnit, label: string, used: number, limit: number | null, resetsAt: number | null, notes: readonly string[]): Window {
   return {
@@ -248,7 +251,7 @@ export function parseCopilotUserUsage(body: unknown): Window[] {
   const snapshot = asObject(asObject(user['quota_snapshots'])?.[key]);
   if (!snapshot) return [];
   const credits = user['token_based_billing'] === true || snapshot['token_based_billing'] === true;
-  const notes = [...copilotAccountNote(user), ...(snapshot['overage_permitted'] === true ? ['Additional paid usage allowed'] : [])];
+  const notes = [...copilotAccountNote(user), ...(snapshot['overage_permitted'] === true ? [OVERAGE_NOTE] : [])];
   const base = copilotWindow(
     slug(key), credits ? 'credits' : 'requests', credits ? 'AI Credits' : 'Premium requests',
     asNumber(snapshot['credits_used']) ?? 0, null, copilotReset(user), notes,

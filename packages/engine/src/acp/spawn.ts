@@ -3,7 +3,7 @@
 // else fetched with `npx -y`). Always a program and its arguments, never through a shell, in the chat's folder with
 // stdout and stdin piped to the session and stderr left on the engine's own; and the relay-mcp bridge every runner
 // is given, the program built beside the engine's own.
-import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge } from '@relay-v3/contract';
+import { effectiveProviderKey, isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import { isExecutableFile, signalProcessGroup } from '@relay-v3/storage/cdp';
 import { spawn } from 'node:child_process';
 import { delimiter, dirname, join } from 'node:path';
@@ -47,9 +47,9 @@ export function secretEnvFor(
   return secrets && Object.hasOwn(secrets, runner) ? secrets[runner] : undefined;
 }
 
-/** The provider and tool bridge of `runner`'s subscription; before the host has sent one, the runner's own provider and `mcp`. */
+/** The provider (as the host serves it: a generic ACP launch of Copilot is `copilot`) and tool bridge of `runner`'s subscription; before the host has sent one, the runner's own provider and `mcp`. */
 const providerAndBridge = (runner: RunnerKind, subscription: Subscription | undefined): Pick<RunnerLaunch, 'providerKey' | 'toolBridge'> =>
-  ({ providerKey: subscription?.providerKey ?? runner, toolBridge: subscription?.toolBridge ?? 'mcp' });
+  ({ providerKey: subscription ? effectiveProviderKey(subscription) : runner, toolBridge: subscription?.toolBridge ?? 'mcp' });
 
 /**
  * How `runner` is started: its subscription's launch and provider when the host has sent its subscriptions, else its

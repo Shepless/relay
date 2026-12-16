@@ -80,6 +80,7 @@ test('metered windows show counters; only a capped one draws a bar', () => {
         { ...base, id: 'u', label: 'Monthly', usedPercent: 0, usedValue: 62056, limitValue: null, unlimited: true, note: 'No monthly limit set by your organization' },
         { ...base, id: 'c', label: 'Premium', usedPercent: 23.7, usedValue: 450, limitValue: 1900 },
         { ...base, id: 'r', label: 'Chat', unit: 'requests', usedPercent: 50, usedValue: 150, limitValue: 300 },
+        { ...base, id: 'x', label: 'Pool', usedPercent: 100, usedValue: 900, limitValue: null, unlimited: false, status: 'exhausted' },
       ],
     }),
   ]);
@@ -88,7 +89,9 @@ test('metered windows show counters; only a capped one draws a bar', () => {
   expect(copilot.textContent).toContain('No monthly limit set by your organization');
   expect(copilot.textContent).toContain('450 / 1,900 AI credits · 24%');
   expect(copilot.textContent).toContain('150 / 300 requests · 50%');
-  expect(Array.from(copilot.querySelectorAll('[role="progressbar"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['24', '50']);
+  expect(copilot.textContent).toContain('900 AI credits used · 100%');
+  expect(copilot.textContent).toContain('exhausted');
+  expect(Array.from(copilot.querySelectorAll('[role="progressbar"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['24', '50', '100']);
 });
 
 test('Refresh polls every subscription again; Esc and the X dismiss', () => {

@@ -8,6 +8,7 @@ import { dialectFor } from '../dialects/registry';
 import { Cgroup } from '../pipeline/containment';
 import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
+import { sessionRuntimeRoot, sweepSessionRuntime } from './runtime-dir';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 import { RpcError } from './rpc';
 import { isAcpAuthError, type AcpSessionOptions } from './session';
@@ -261,6 +262,13 @@ test('a runner starts on its subscription launch, or before the host sends any, 
   expect(runnerLaunch('claude', subscriptions)).toMatch(/not set up/);
   expect(runnerLaunch('evil', subscriptions)).toMatch(/cannot be started safely: environment variable LD_PRELOAD/);
   expect(runnerLaunch('Bad Id', subscriptions)).toMatch(/not one Relay runs/);
+});
+
+test('an ACP-registry subscription that launches Copilot is spoken to in Copilot\'s dialect, so it keeps its MCP config file', () => {
+  const registry = subscription('copilot-work', 'acp', { command: 'npx', args: ['-y', '@github/copilot', '--acp'], env: {} });
+  const launched = runnerLaunch('copilot-work', [registry]);
+  expect(launched).toMatchObject({ providerKey: 'copilot' });
+  expect(dialectFor((launched as { providerKey: string }).providerKey).mcpConfigFile).toBeDefined();
 });
 
 test('a runner is spawned without a shell, its launch env over the engine\'s own', async () => {
@@ -591,6 +599,42 @@ test('a Copilot session starts from an owner-only MCP config file, sends session
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('a session\'s credential directories live under the private runtime root, are removed with the session or the engine\'s exit, and a startup sweep clears a killed engine\'s leftovers', async () => {
+  const conn = dispatchProject();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-runtime-'));
+  const root = sessionRuntimeRoot(join(dir, 'project'));
+  const server = new ToolServer({});
+  const exitListeners = process.listenerCount('exit');
+  const start = (): Promise<AcpSession> => AcpSession.start({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('copilot'), route: { runner: 'copilot', model: 'gpt' }, agentName: 'lead', cwd: dir,
+    command: ['copilot', '--acp'], caller: { role: 'lead', sessionId: 's-run', dispatchId: null },
+    tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'], runtimeRoot: root },
+    spawn: () => mockRunner(14, {
+      notification: () => undefined,
+      request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 'thread', configOptions: [{ id: 'model', category: 'model' }] } : {}),
+    }).child,
+  });
+  try {
+    mkdirSync(join(root, 'relay-mcp-stale'), { recursive: true });
+    writeFileSync(join(root, 'relay-mcp-stale', 'mcp.json'), '{"token":"left behind"}');
+    sweepSessionRuntime(root);
+    expect(readdirSync(root)).toEqual([]);
+    expect(statSync(root).mode & 0o777).toBe(0o700);
+
+    const session = await start();
+    const [held] = readdirSync(root);
+    expect(held).toMatch(/^relay-mcp-/);
+    expect(process.listenerCount('exit')).toBe(exitListeners + 1);
+    session.kill();
+    await session.exited;
+    expect(readdirSync(root)).toEqual([]);
+    expect(process.listenerCount('exit')).toBe(exitListeners);
+  } finally {
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

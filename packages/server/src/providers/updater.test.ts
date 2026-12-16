@@ -69,6 +69,27 @@ test('a probe checks for updates at once, an installed built-in adapter against 
   await expect(service.update('pinned', '0.9.0')).rejects.toThrow('update it yourself');
 });
 
+test('Copilot\'s CLI updates like an installed adapter when launched by name, and is the owner\'s when path-pinned, so Update never hits an unsupported command', async () => {
+  const tools = fakeTools({ homeDir: '/home/relay', fetchJson: async () => ({ version: '1.0.5' }) });
+  tools.run.mockResolvedValue({ code: 0, stdout: 'GitHub Copilot CLI 1.0.2\n', stderr: '' });
+  tools.probe.mockResolvedValue(probeAnswer(['gpt'], { agentVersion: '1.0.2' }));
+  const { store, service } = updating(tools);
+  service.add({ op: 'add', id: 'cp', providerKey: 'copilot', label: 'Copilot', launch: { command: 'copilot', args: ['--acp'], env: {} } });
+  service.add({ op: 'add', id: 'cp-pinned', providerKey: 'copilot', label: 'Pinned Copilot', launch: { command: '/opt/bin/copilot', args: ['--acp'], env: {} } });
+
+  await service.checkUpdates('cp');
+  expect(store.subscriptions.get('cp')!.version).toMatchObject({ current: '1.0.2', available: '1.0.5', packageName: 'copilot', updateKind: 'cli' });
+  tools.run.mockClear();
+  tools.probe.mockResolvedValueOnce(probeAnswer(['gpt'], { agentVersion: '1.0.5' }));
+  await service.update('cp', '1.0.5');
+  expect(tools.run.mock.calls).toEqual([['npm', ['install', '-g', '--prefix', '/home/relay/.npm-global', '--no-audit', '--no-fund', '@github/copilot@1.0.5'], 120_000]]);
+  expect(store.subscriptions.get('cp')!.version).toMatchObject({ current: '1.0.5', note: { bad: false } });
+
+  await service.checkUpdates('cp-pinned');
+  expect(store.subscriptions.get('cp-pinned')!.version).toMatchObject({ available: null, packageName: null, updateKind: 'own' });
+  await expect(service.update('cp-pinned', '1.0.5')).rejects.toThrow('update it yourself');
+});
+
 test('a package update switches the launch only after the candidate version answered over ACP, and can be undone the same way', async () => {
   const { store, service, tools } = updating();
   const launchOf = () => store.subscriptions.get('oc')!.launch.args;

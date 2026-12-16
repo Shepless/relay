@@ -1,5 +1,5 @@
 // The provider plugins by key: a built-in provider's own plugin, else the generic `acp` one, so any ACP tool is served.
-import type { Subscription, SubscriptionPreset } from '@relay-v3/contract';
+import { effectiveProviderKey, type Subscription, type SubscriptionPreset } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { homedir } from 'node:os';
 import { acpPlugin } from './acp';
@@ -7,7 +7,7 @@ import { probeAcp } from './acp-probe';
 import { agyPlugin } from './agy';
 import { claudePlugin } from './claude';
 import { codexPlugin } from './codex';
-import { copilotPlugin, runsCopilot } from './copilot';
+import { copilotPlugin } from './copilot';
 import { resolveBinaryOnPath, runProgram } from './launch';
 import { HttpStatusError, type ProviderPlugin, type ProviderTools } from './types';
 
@@ -30,7 +30,7 @@ export class ProviderRegistry {
 
   /** The plugin serving `subscription`: by its provider key, and a generic `acp` one that launches Copilot is served as Copilot. */
   serving(subscription: Pick<Subscription, 'providerKey' | 'launch'>): ProviderPlugin {
-    return subscription.providerKey === 'acp' && runsCopilot(subscription.launch) ? this.get('copilot') : this.get(subscription.providerKey);
+    return this.get(effectiveProviderKey(subscription));
   }
 
   /** A preset per built-in provider, launched as storage defines it, with whether its program is on this host's PATH. */

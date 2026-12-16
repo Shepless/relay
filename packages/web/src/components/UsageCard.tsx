@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
 import type { ThreadUsage } from './ContextMeter';
-import { compactTokens, formatQuotaWindow, promptTokens } from './format-tokens';
+import { compactTokens, formatQuotaWindow, promptTokens, resetNote } from './format-tokens';
 import { useUsageSummary } from './UsageBurnPanel';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
@@ -14,8 +14,6 @@ import { Icon } from './relay/Icon';
 import { Panel, PanelRow } from './relay/Panel';
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
-
-const resetText = (resetsAt: number): string => `resets ${new Date(resetsAt).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
 
 /**
  * Above the composer, from `/usage`: this thread's cumulative tokens per model (`threadUsage`, already merged with live
@@ -146,7 +144,8 @@ function SubscriptionUsage({ subscription, now }: { readonly subscription: Subsc
       {subscription.auth.signedIn && windows.length === 0 && <p className="caption text-muted-foreground">No usage reported yet</p>}
       {subscription.auth.signedIn &&
         windows.map((window) => {
-          const quota = formatQuotaWindow(window, effectiveUsagePercent([window], now) ?? 0);
+          const quota = formatQuotaWindow(window, effectiveUsagePercent([window], now) ?? 0, now);
+          const reset = resetNote(window, now);
           return (
             <div key={window.id} className="flex flex-col gap-1">
               <div className="flex min-w-0 items-center justify-between gap-2">
@@ -155,7 +154,7 @@ function SubscriptionUsage({ subscription, now }: { readonly subscription: Subsc
               </div>
               {quota.percent !== null && <Progress variant="meter" warnAt={80} value={quota.percent} />}
               {quota.detail !== null && <span className="caption text-muted-foreground">{quota.detail}</span>}
-              {window.resetsAt !== null && window.resetsAt > now && <span className="caption text-muted-foreground">{resetText(window.resetsAt)}</span>}
+              {reset !== null && <span className="caption text-muted-foreground">{reset}</span>}
             </div>
           );
         })}

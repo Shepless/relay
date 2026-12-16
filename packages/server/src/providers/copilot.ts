@@ -1,22 +1,16 @@
 // The built-in `copilot` plugin: GitHub Copilot's CLI speaks ACP (`copilot --acp`), preferred from PATH over `npx`. Its
 // quota (capped or pooled AI Credits, or legacy premium requests) is read with the signed-in GitHub token (`gh auth
 // token`, so an Okta SSO login is inherited) from GitHub's own user endpoint; the CLI's `/usage` prints session stats only.
-import type { LaunchConfig } from '@relay-v3/contract';
-import { cliUpdateCheck, packageUpdateCheck, preferInstalled, runsProgram } from './acp';
+import { COPILOT_PACKAGE as PACKAGE } from '@relay-v3/contract';
+import { cliUpdateCheck, installedAdapterOf, packageUpdateCheck, preferInstalled, runsProgram } from './acp';
 import { parseCopilotUserUsage } from './usage-parsers';
 import { HttpStatusError, type ProviderPlugin, type ProviderTools, type UsageReadResult } from './types';
-import { parsePackageSpec } from './version';
 
-const PACKAGE = '@github/copilot';
 const USER_URL = 'https://api.github.com/copilot_internal/user';
 const TOKEN_TIMEOUT_MS = 10_000;
 const USAGE_TIMEOUT_MS = 20_000;
 /** The headers GitHub's Copilot endpoints expect from an editor-like client. */
 const CLIENT_HEADERS = { 'user-agent': 'GitHubCopilotChat/0.26.7', 'editor-version': 'vscode/1.99.0', 'editor-plugin-version': 'copilot-chat/0.26.7', 'x-github-api-version': '2025-04-01' };
-
-/** Whether `launch` starts Copilot's CLI, directly or as its npm package. */
-export const runsCopilot = (launch: LaunchConfig): boolean =>
-  launch.command.split(/[\\/]/).at(-1) === 'copilot' || parsePackageSpec(launch)?.packageName === PACKAGE;
 
 /** The GitHub token the environment names, else the one `gh` holds; null when neither is there. */
 async function githubToken(tools: ProviderTools, env: Readonly<Record<string, string>>): Promise<string | null> {
@@ -54,7 +48,10 @@ export function copilotPlugin(tools: ProviderTools): ProviderPlugin {
         return { supported: false, windows: [] };
       }
     },
+    // A bare `copilot` is reinstalled into Relay's npm prefix (`ConnectorUpdater`); a path-pinned one is the owner's (`own`), as for any adapter.
     checkUpdate: (subscription, listed) =>
-      runsProgram(subscription, 'copilot') ? cliUpdateCheck(tools, subscription.launch.command, PACKAGE) : packageUpdateCheck(tools, subscription, listed),
+      runsProgram(subscription, 'copilot') && installedAdapterOf(subscription.launch) !== null
+        ? cliUpdateCheck(tools, subscription.launch.command, PACKAGE)
+        : packageUpdateCheck(tools, subscription, listed),
   };
 }

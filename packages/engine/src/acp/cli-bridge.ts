@@ -1,10 +1,10 @@
 // A session given Relay's tools as a command instead of an MCP server: a private temp directory holding the session's
 // credentials (`session.json`, owner-only, so the token never rides argv or the environment) and a `relay-tool` shim that
 // runs relay-mcp's CLI mode, and the short guide the agent is told once about calling it.
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import type { ToolListing } from '../tools/server';
+import { makeSessionDir } from './runtime-dir';
 
 /** What a session is given to call Relay's tools by command: the directory to remove at the end, and the environment to start the runner with. */
 export interface CliBridge {
@@ -21,12 +21,12 @@ const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")
 
 /**
  * Writes the bridge into a new `0700` directory: `session.json` (`0600`) for `url` and `token`, and the `0700` `relay-tool`
- * shim that runs `mcpCommand` (relay-mcp) with its arguments. `env` is the runner's environment with the directory first on `PATH`.
+ * shim that runs `mcpCommand` (relay-mcp) with its arguments, inside `runtimeRoot` (`makeSessionDir`). `env` is the runner's environment with the directory first on `PATH`.
  */
 export function writeCliBridge(
-  mcpCommand: readonly string[], url: string, token: string, env: Readonly<Record<string, string>> = {}, path = process.env.PATH ?? '',
+  mcpCommand: readonly string[], url: string, token: string, env: Readonly<Record<string, string>> = {}, path = process.env.PATH ?? '', runtimeRoot?: string,
 ): CliBridge {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-tool-'));
+  const dir = makeSessionDir(runtimeRoot, 'relay-tool-');
   const session = join(dir, SESSION_FILE);
   writeFileSync(session, JSON.stringify({ url, token }), { mode: 0o600 });
   const shim = join(dir, SHIM);

@@ -13,6 +13,7 @@ import { promptAssembler } from './files/prompt';
 import { resolveTargetBranch } from './git/target-branch';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { externalMcp } from './acp/external-mcp';
+import { sessionRuntimeRoot, sweepSessionRuntime } from './acp/runtime-dir';
 import { ProjectIntegrationsStore } from './integrations/registry';
 import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
@@ -36,6 +37,9 @@ const fail = (what: string) => (error: unknown): void => {
 const { projectDir, repoDir } = parseEngineArgs(process.argv.slice(2));
 const lock = await acquireProjectLock(projectDir);
 process.once('exit', () => lock.release());
+// Sessions' credential files (tool tokens, MCP secrets) of an engine that was killed: this engine holds the lock, so none is live.
+const runtimeRoot = sessionRuntimeRoot(projectDir);
+sweepSessionRuntime(runtimeRoot);
 // Knowledge packs become Living Docs before anything reads either; a failure leaves `knowledge/` in place to try again next start.
 await migrateKnowledgePacksToDocs(projectDir).catch(fail('migrating knowledge packs to Living Docs'));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
@@ -61,6 +65,7 @@ const mcp = {
   get server(): ToolServer { return tools; },
   get url(): string { return loopback.url; },
   mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)),
+  runtimeRoot,
 };
 const external = externalMcp({
   enabled: () => session.snapshots.mcp ?? [],

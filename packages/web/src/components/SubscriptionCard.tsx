@@ -1,7 +1,7 @@
 import { effectiveUsagePercent, quotaWindowsFor, type AcpCapabilities, type QuotaWindow, type Subscription } from '@relay-v3/contract';
 import { useState, type ComponentProps } from 'react';
 import { Modal } from '../ui/modal';
-import { formatQuotaWindow } from './format-tokens';
+import { formatQuotaWindow, resetNote } from './format-tokens';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Badge } from './relay/Badge';
@@ -172,18 +172,13 @@ function Body({ subscription, busy, onAction }: { readonly subscription: Subscri
   );
 }
 
-const resetText = (resetsAt: number): string => `resets ${new Date(resetsAt).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
-
-/** When a window resets: its time while still ahead, else what the tool said about it; null when neither. */
-const resetNote = (window: QuotaWindow, now: number): string | null => (window.resetsAt !== null && window.resetsAt > now ? resetText(window.resetsAt) : window.status);
-
 /** Each usage window as the router sees it: a window whose reset has passed counts as empty, so Carry on shows only while one in force is full. */
 function QuotaWindows({ windows, busy, onCarryOn }: { readonly windows: readonly QuotaWindow[]; readonly busy: boolean; readonly onCarryOn: () => void }) {
   if (windows.length === 0) return <Text variant="small" muted>No usage reported yet</Text>;
   const now = Date.now();
   const shown = windows.map((window) => {
     const percent = effectiveUsagePercent([window], now) ?? 0;
-    return { window, percent, quota: formatQuotaWindow(window, percent), reset: resetNote(window, now) };
+    return { window, percent, quota: formatQuotaWindow(window, percent, now), reset: resetNote(window, now) };
   });
   const full = shown.some(({ percent }) => percent >= 100);
   return (
