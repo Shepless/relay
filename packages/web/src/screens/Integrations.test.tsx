@@ -2,7 +2,9 @@
 import { INTEGRATION_CATALOG, type McpServer } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { SettingsModal } from '../layouts/SettingsModal';
+import { useLocation } from '../layouts/nav';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { Integrations } from './Integrations';
@@ -13,8 +15,19 @@ type Sent = { readonly type: string; readonly subId?: string; readonly callId?: 
 
 const roots: Root[] = [];
 
+beforeAll(() => {
+  // jsdom has no layout: the modal's tab bar only needs the observer to exist.
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+});
+
+/** The screen inside the real modal, on the hash the app would have, so its tab bar takes the counts and the Add button. */
+function InModal() {
+  const location = useLocation();
+  return <SettingsModal location={location} updateTo={null}><Integrations /></SettingsModal>;
+}
+
 /** The screen on a socket over a fake wire: `show` pushes the `integrations` view, `calls`/`answer`/`fail` follow RPCs, `drop` loses the wire. */
-function renderIntegrations() {
+function renderIntegrations(tab?: 'tools', hosted = false) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -24,7 +37,7 @@ function renderIntegrations() {
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><Integrations /></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}>{hosted ? <InModal /> : <Integrations tab={tab} />}</TransportProvider>));
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   let rev = 0;
   const latest = (name: string) => sent.findLast((message) => message.call?.name === name)?.callId;
@@ -80,12 +93,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+  window.history.replaceState(null, '', '#');
 });
 
 test('registry cards render in their state; loading, empty and error states each say so', async () => {
   const screen = renderIntegrations();
   expect(find('[role="status"]').textContent).toBe('Loading connections…');
-  expect(find('h1').textContent).toContain('Connections');
+  expect(find('[aria-busy="true"]')).toBeDefined();
+  expect(document.querySelector('h1')).toBeNull();
 
   await screen.show([
     connection('hub', 'Docker Hub · shepless'),
@@ -102,7 +117,6 @@ test('registry cards render in their state; loading, empty and error states each
   expect(card('GHCR · acme-ci').textContent).toContain('401 Unauthorized: the token was refused. · ');
   expect(card('Quay · build').textContent).toContain('Not tested yet');
   expect(Array.from(card('Harbor · deploy-bot').querySelectorAll('button')).map((each) => each.textContent)).toEqual(['', 'Add token']);
-  expect(find('section h2').textContent).toBe('All connections4Registries for releases and tools for agents, in one place');
   expect(document.body.textContent).not.toContain('Built in');
   expect(Array.from(card('Docker Hub · shepless').querySelectorAll('[data-brand-tile]')).map((tile) => tile.getAttribute('data-brand-tile'))).toEqual(['docker']);
 
@@ -114,18 +128,21 @@ test('registry cards render in their state; loading, empty and error states each
   expect(find('[role="alert"]').textContent).toBe('Test failed: server busy');
 
   await screen.show([]);
-  expect(find('section').textContent).toContain('No connections yet');
-  click('Add connection', find('section'));
+  expect(find('.border-dashed').textContent).toContain('No registries yet');
+  expect(find('.border-dashed').textContent).toContain('Connect a container registry like Docker Hub or GHCR');
+  click('Add connection', find('.border-dashed'));
   expect(dialog()?.textContent).toContain('Docker / OCI registry');
-
-  const failed = renderIntegrations();
-  failed.drop();
-  expect(document.body.textContent).toContain('Couldn’t load connections');
-  expect(button('Try again')).toBeDefined();
 });
 
-test('agent tool cards share the grid: capability badge, amber large toolset, auth chips and status', async () => {
+test('a failed read says so in an alert with a Retry', async () => {
   const screen = renderIntegrations();
+  screen.drop();
+  expect(find('[role="alert"]').textContent).toContain('Couldn’t load connections');
+  expect(button('Retry')).toBeDefined();
+});
+
+test('agent tool cards: capability badge, amber large toolset, auth chips and status; registries stay on their own tab', async () => {
+  const screen = renderIntegrations('tools');
   await screen.show([connection('hub', 'Docker Hub · shepless')], [
     server('linear'),
     server('fresh', { status: 'untested', toolCount: null, lastTestedAt: null, entries: [], authMode: 'none' }),
@@ -137,7 +154,7 @@ test('agent tool cards share the grid: capability badge, amber large toolset, au
     server('expired', { authMode: 'oauth', entries: [], oauth: oauth('error', 'refresh token revoked'), status: 'connected', lastError: null }),
   ]);
   const text = (name: string) => mcpCard(name).textContent ?? '';
-  expect(find('section h2').textContent).toContain('9');
+  expect(document.querySelector('article[aria-label$=", container registry"]')).toBeNull();
   expect(text('linear')).toContain('Agent tools · 14 tools');
   expect(text('linear')).toContain('Authorization · ••••9f2a');
   expect(text('linear')).toContain('Used by 2 projects · tested 4m ago');
@@ -156,13 +173,36 @@ test('agent tool cards share the grid: capability badge, amber large toolset, au
   expect(find('[data-tone]', mcpCard('expired')).textContent).toBe('Error');
   expect(text('expired')).toContain('refresh token revoked');
   expect(button('Reconnect', mcpCard('expired'))).toBeDefined();
-  expect(card('Docker Hub · shepless').textContent).toContain('Container registry');
+});
+
+test('the empty Agent tools tab says so and offers Add connection', async () => {
+  const screen = renderIntegrations('tools');
+  await screen.show([connection('hub', 'Docker Hub · shepless')]);
+  expect(find('.border-dashed').textContent).toContain('No agent tools yet');
+  expect(find('.border-dashed').textContent).toContain('turn it on per project under Pipeline › Agent tools');
+  click('Add connection', find('.border-dashed'));
+  expect(dialog()?.textContent).toContain('Popular agent tools');
+});
+
+test('inside the modal each tab carries its live count and the one Add connection button sits in the tab bar', async () => {
+  window.history.replaceState(null, '', '#/home?settings=connections.tools');
+  const screen = renderIntegrations(undefined, true);
+  await screen.show([connection('hub', 'Docker Hub · shepless'), connection('ghcr', 'GHCR')], [server('linear')]);
+  const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+  expect(tabs.map((tab) => tab.textContent)).toEqual(['Registries2', 'Agent tools1']);
+  expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+  expect(document.querySelectorAll('article[aria-label$=", agent tools"]')).toHaveLength(1);
+  const adds = Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.trim() === 'Add connection');
+  expect(adds).toHaveLength(1);
+  expect(adds[0]?.closest('[role="tabpanel"]')).toBeNull();
+  await screen.show([connection('hub', 'Docker Hub · shepless')], []);
+  expect(Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => tab.textContent)).toEqual(['Registries1', 'Agent tools0']);
 });
 
 test('MCP Test is reported on its card only, and Sign in opens a tab in the click and points it at the authorization URL', async () => {
   const tab = { location: { href: '' }, close: vi.fn(), closed: false, opener: window as unknown };
   vi.stubGlobal('open', vi.fn(() => tab));
-  const screen = renderIntegrations();
+  const screen = renderIntegrations('tools');
   await screen.show([], [server('a'), server('b'), server('notion', { authMode: 'oauth', entries: [], oauth: oauth('auth_required'), status: 'untested' })]);
   click('Test', mcpCard('a'));
   expect(screen.calls('integrations.mcp')).toEqual([{ op: 'test', id: 'a' }]);
@@ -185,7 +225,7 @@ test('MCP Test is reported on its card only, and Sign in opens a tab in the clic
 });
 
 test('MCP Test reports a failure the server answered but did not record, and stays quiet when the card already shows it', async () => {
-  const screen = renderIntegrations();
+  const screen = renderIntegrations('tools');
   await screen.show([], [server('a'), server('b')]);
   const result = { ok: false, message: 'Sign in first', toolCount: null, toolNames: [], httpKind: null, authRequired: true, testedAt: 1 };
   click('Test', mcpCard('a'));
@@ -198,7 +238,7 @@ test('MCP Test reports a failure the server answered but did not record, and sta
 
 test('a blocked Sign in tab shows the URL as a link and a paste field that finishes the sign-in', async () => {
   vi.stubGlobal('open', vi.fn(() => null));
-  const screen = renderIntegrations();
+  const screen = renderIntegrations('tools');
   await screen.show([], [server('notion', { authMode: 'oauth', entries: [], oauth: oauth('auth_required'), status: 'untested' })]);
   click('Sign in', mcpCard('notion'));
   await screen.answer('integrations.mcp', { servers: [], authorizationUrl: 'https://auth.example.com/authorize' });
@@ -346,7 +386,7 @@ test('a passed Test is recorded on the new connection, and a failing follow-up t
 });
 
 test('an MCP card\'s Edit opens the sheet on the stored server and Remove… confirms before removing it', async () => {
-  const screen = renderIntegrations();
+  const screen = renderIntegrations('tools');
   await screen.show([], [server('linear')]);
   await pick('linear actions', 'Edit');
   expect(dialog()?.textContent).toContain('Edit MCP server');

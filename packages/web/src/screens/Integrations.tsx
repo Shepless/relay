@@ -1,5 +1,5 @@
 import { INTEGRATION_CATALOG, integrationByKey, type IntegrationConnection, type McpServer } from '@relay-v3/contract';
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { IntegrationModal } from '../components/IntegrationModal';
 import { IntegrationRemoveDialog, McpRemoveDialog } from '../components/IntegrationRemoveDialog';
 import { AddConnectionSheet } from '../components/AddConnectionSheet';
@@ -8,15 +8,15 @@ import { McpServerSheet } from '../components/McpServerSheet';
 import { Badge } from '../components/relay/Badge';
 import { BrandIcon } from '../components/relay/BrandIcon';
 import { Icon } from '../components/relay/Icon';
-import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
-import { Banner, Chip, Section, Skeleton } from '../components/relay/Extras';
+import { Button, IconButton } from '../components/relay/Button';
+import { Banner, Callout, Chip, Skeleton } from '../components/relay/Extras';
 import { Column, Divider, Grid, Row, Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
-import { Card, EmptyState, IconTile, Panel, PanelRow } from '../components/relay/Panel';
-import { PageHeader } from '../components/relay/Shell';
+import { Card, EmptyState, IconTile } from '../components/relay/Panel';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
-import { Page } from '../components/relay/Templates';
 import { ago } from '../components/WorkBoard';
+import { SettingsModalChrome } from '../layouts/SettingsModal';
+import { useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -34,14 +34,21 @@ const STATUS: Readonly<Record<IntegrationConnection['status'], { readonly label:
 /** What the registry modal is open on: a new connection, or a saved one (token field first when it still needs one). */
 type Editing = { readonly connection: IntegrationConnection | null; readonly focusToken: boolean };
 
-/** Every outside service the host connects to — container registries and agent tool servers in one grid; add one from the header. */
-export function Integrations() {
-  // bumped by Try again, so a failed read subscribes afresh
+type ConnectionsTab = 'registries' | 'tools';
+
+/**
+ * Connections (`?settings=connections[.tools]`): container registries and agent tool servers, one tab each, with one Add
+ * connection button for both. `tab` is for a screen's own test; the modal gives it through the location.
+ */
+export function Integrations({ tab }: { readonly tab?: string | undefined }) {
+  const location = useLocation();
+  // bumped by Retry, so a failed read subscribes afresh
   const [attempt, setAttempt] = useState(0);
-  return <IntegrationsScreen key={attempt} onRetry={() => setAttempt((count) => count + 1)} />;
+  const active: ConnectionsTab = (tab ?? location.settings?.tab) === 'tools' ? 'tools' : 'registries';
+  return <IntegrationsScreen key={attempt} tab={active} onRetry={() => setAttempt((count) => count + 1)} />;
 }
 
-function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
+function IntegrationsScreen({ tab, onRetry }: { readonly tab: ConnectionsTab; readonly onRetry: () => void }) {
   const phone = useMediaQuery(BELOW_MD);
   const view = useView(INTEGRATIONS);
   const listing = useLastReady(view);
@@ -51,33 +58,26 @@ function IntegrationsScreen({ onRetry }: { readonly onRetry: () => void }) {
   const [removingServer, setRemovingServer] = useState<McpServer | null>(null);
   // the id, not the server, so the open sheet follows the live view (an OAuth sign-in lands while it is open)
   const [serverId, setServerId] = useState<string | null>(null);
-  const editingServer = serverId === null ? null : (listing?.mcpServers.find((each) => each.id === serverId) ?? null);
+  const editingServer = listing?.mcpServers.find((each) => each.id === serverId) ?? null;
   const add = () => setAdding(true);
+  const registries = listing?.connections.length;
+  const tools = listing?.mcpServers.length;
+  const tabCounts = useMemo(() => ({ registries, tools }), [registries, tools]);
   let body: ReactNode;
   if (listing !== null) {
-    body = (
-      <Listing
-        connections={listing.connections}
-        mcpServers={listing.mcpServers}
-        onAdd={add}
-        onEdit={(connection, focusToken) => setEditing({ connection, focusToken })}
-        onRemove={setRemoving}
-        onEditServer={(server) => setServerId(server.id)}
-        onRemoveServer={setRemovingServer}
-      />
-    );
+    body = tab === 'tools'
+      ? <ToolsTab servers={listing.mcpServers} onAdd={add} onEdit={(server) => setServerId(server.id)} onRemove={setRemovingServer} />
+      : <RegistriesTab connections={listing.connections} onAdd={add} onEdit={(connection, focusToken) => setEditing({ connection, focusToken })} onRemove={setRemoving} />;
   } else if (view.status === 'error') {
     body = <ReadFailure message={view.message} onRetry={onRetry} />;
   } else body = <Loading />;
   return (
     <>
-      <PageHeader
-        title="Connections"
-        actions={
-          <ButtonGroup>
-            {phone ? <IconButton icon="plus" label="Add connection" size="touch" onClick={add} /> : <Button variant="primary" icon="plus" onClick={add}>Add connection</Button>}
-          </ButtonGroup>
-        }
+      <SettingsModalChrome
+        tabCounts={tabCounts}
+        tabActions={phone
+          ? <IconButton icon="plus" label="Add connection" variant="primary" size="touch" onClick={add} />
+          : <Button size="sm" variant="primary" icon="plus" onClick={add}>Add connection</Button>}
       />
       {body}
       {adding && (
@@ -126,40 +126,36 @@ function EditOverlays({ editing, removing, removingServer, editingServer, onClos
 
 function ReadFailure({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
   return (
-    <Page gap={4}>
-      <Panel tone="failed">
-        <PanelRow>
-          <p role="alert" className="small m-0 min-w-0 flex-1 break-words text-destructive">Couldn’t load connections: {message}</p>
-          <Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>
-        </PanelRow>
-      </Panel>
-    </Page>
+    <div role="alert">
+      <Callout
+        tone="destructive"
+        icon="circle-alert"
+        title="Couldn’t load connections"
+        description={message}
+        actions={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
+      />
+    </div>
   );
 }
 
 function Loading() {
   return (
-    <Page gap={4}>
-      <div aria-busy="true" className="flex flex-col gap-3">
-        <Text variant="small" muted as="p"><span role="status">Loading connections…</span></Text>
-        <Grid cols={2}>{[0, 1].map((index) => <Skeleton key={index} className="h-20 w-full" />)}</Grid>
-      </div>
-    </Page>
+    <div aria-busy="true" className="flex flex-col gap-3">
+      <Text variant="small" muted as="p"><span role="status">Loading connections…</span></Text>
+      <Grid cols={2}>{[0, 1].map((index) => <Skeleton key={index} className="h-20 w-full" />)}</Grid>
+    </div>
   );
 }
 
-interface ListingProps {
+interface RegistriesTabProps {
   readonly connections: readonly IntegrationConnection[];
-  readonly mcpServers: readonly McpServer[];
   readonly onEdit: (connection: IntegrationConnection, focusToken: boolean) => void;
   readonly onRemove: (connection: IntegrationConnection) => void;
   readonly onAdd: () => void;
-  readonly onEditServer: (server: McpServer) => void;
-  readonly onRemoveServer: (server: McpServer) => void;
 }
 
-/** One grid of every connection: registries first, then agent tool servers. */
-function Listing({ connections, mcpServers, onAdd, onEdit, onRemove, onEditServer, onRemoveServer }: ListingProps) {
+/** The saved container registries. */
+function RegistriesTab({ connections, onAdd, onEdit, onRemove }: RegistriesTabProps) {
   const socket = useTransport();
   const [testing, setTesting] = useState<ReadonlySet<string>>(new Set());
   const [testError, setTestError] = useState<string | null>(null);
@@ -178,28 +174,46 @@ function Listing({ connections, mcpServers, onAdd, onEdit, onRemove, onEditServe
   return (
     <>
       {testError !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{testError}</span></Banner>}
-      <Page gap={4}>
-        <Section title="All connections" count={connections.length + mcpServers.length} hint="Registries for releases and tools for agents, in one place">
-          {connections.length + mcpServers.length === 0 ? (
-            <EmptyState
-              size="panel"
-              icon="plug"
-              title="No connections yet"
-              description="Connect a container registry for releases, or a tool service like Jira or Cloudflare for your agents. Each project then switches on what it uses."
-              action={<Button variant="primary" icon="plus" onClick={onAdd}>Add connection</Button>}
-            />
-          ) : (
-            <Grid cols={2}>
-              {connections.map((connection) => (
-                <ConnectionCard key={connection.id} connection={connection} testing={testing.has(connection.id)} onTest={() => test(connection.id)} onEdit={(focusToken) => onEdit(connection, focusToken)} onRemove={() => onRemove(connection)} />
-              ))}
-              {mcpServers.map((server) => <McpCard key={server.id} server={server} onEdit={() => onEditServer(server)} onRemove={() => onRemoveServer(server)} />)}
-            </Grid>
-          )}
-        </Section>
-      </Page>
+      {connections.length === 0 ? (
+        <EmptyState
+          size="panel"
+          icon="package"
+          title="No registries yet"
+          description="Connect a container registry like Docker Hub or GHCR for releases. Each project then picks which registry to push to."
+          action={<Button variant="primary" icon="plus" onClick={onAdd}>Add connection</Button>}
+        />
+      ) : (
+        <Grid cols={2}>
+          {connections.map((connection) => (
+            <ConnectionCard key={connection.id} connection={connection} testing={testing.has(connection.id)} onTest={() => test(connection.id)} onEdit={(focusToken) => onEdit(connection, focusToken)} onRemove={() => onRemove(connection)} />
+          ))}
+        </Grid>
+      )}
     </>
   );
+}
+
+interface ToolsTabProps {
+  readonly servers: readonly McpServer[];
+  readonly onAdd: () => void;
+  readonly onEdit: (server: McpServer) => void;
+  readonly onRemove: (server: McpServer) => void;
+}
+
+/** The agent tool (MCP) servers. */
+function ToolsTab({ servers, onAdd, onEdit, onRemove }: ToolsTabProps) {
+  if (servers.length === 0) {
+    return (
+      <EmptyState
+        size="panel"
+        icon="plug"
+        title="No agent tools yet"
+        description="Add an MCP server here, then turn it on per project under Pipeline › Agent tools."
+        action={<Button variant="primary" icon="plus" onClick={onAdd}>Add connection</Button>}
+      />
+    );
+  }
+  return <Grid cols={2}>{servers.map((server) => <McpCard key={server.id} server={server} onEdit={() => onEdit(server)} onRemove={() => onRemove(server)} />)}</Grid>;
 }
 
 /** An integration's real brand mark in a tile; a connection whose integration this build does not know gets the plug. */
