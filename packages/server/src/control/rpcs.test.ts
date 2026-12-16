@@ -9,6 +9,7 @@ import { controlStore, fakeEngines, fakeTools } from './fixture';
 import { McpOAuth } from '../mcp/oauth-flows';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import { McpServersService } from './mcp-servers';
+import { CodedError } from '../ws/project-served';
 import { answerHostCall, hostInfoReader, mcpBindingServices, mcpHandlers, type HostRoutes } from './rpcs';
 import { engineToServer, type EngineToServer } from '@relay-v3/contract';
 import { SecretBox } from './secret-box';
@@ -169,4 +170,83 @@ test("projects.browse 'inspect' reads a repository's name, branch and check comm
 
 test("projects.browse 'list' resolves ~ to the host user's home folder", async () => {
   expect((await handlers(undefined)['global.projects.browse']({ op: 'list', path: '~' })).path).toBe(homedir());
+});
+
+/** Routes whose only live parts are the registry connections and the `fetch` tag probes use. */
+function probeRoutes(resolveRegistryAuth: HostRoutes['integrations']['resolveRegistryAuth'], registryFetch: typeof fetch, releases: Partial<HostRoutes['releases']> = {}): HostRoutes {
+  return {
+    handlers: {} as HostRoutes['handlers'], project: { rpcs: {}, views: {}, streams: {} }, releases: releases as HostRoutes['releases'], mcp: { resolve: () => Promise.resolve([]) },
+    integrations: { resolveRegistryAuth }, registryFetch,
+  };
+}
+const callOf = (name: string, input: unknown) => engineToServer.parse({ type: 'host.call', callId: 1, call: { name, input } }) as Extract<EngineToServer, { type: 'host.call' }>;
+
+test("an engine's host.release.probe answers each tag exists, missing or error, with the named connection's credentials for its own registry", async () => {
+  const seen: { url: string; authorization: string | null }[] = [];
+  const registryFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    seen.push({ url, authorization: new Headers(init?.headers).get('authorization') });
+    if (url.endsWith('/1.0.0')) return new Response(null, { headers: { 'docker-content-digest': 'sha256:abc' } });
+    return new Response(null, { status: url.endsWith('/denied') ? 403 : 404 });
+  }) as typeof fetch;
+  const resolve = vi.fn(() => ({ username: 'robot', password: 'pw' }));
+  const targets = [{ id: 'primary', image: 'acme/app', tag: '1.0.0' }, { id: 'updater', image: 'acme/updater', tag: '0.9.0' }, { id: 'signer', image: 'acme/signer', tag: 'denied' }];
+  const reply = await answerHostCall(probeRoutes(resolve, registryFetch), 'p-a', callOf('host.release.probe', { registry: 'localhost:5000', connectionId: 'conn-1', targets }));
+
+  expect(resolve).toHaveBeenCalledWith('conn-1', 'localhost:5000');
+  expect(reply).toMatchObject({
+    type: 'host.answer',
+    answer: {
+      name: 'host.release.probe',
+      output: {
+        results: [
+          { id: 'primary', status: 'exists', digest: 'sha256:abc', error: null },
+          { id: 'updater', status: 'missing', digest: null, error: null },
+          { id: 'signer', status: 'error', digest: null, error: expect.stringContaining('not allowed') },
+        ],
+      },
+    },
+  });
+  // with no connection named the registry is probed anonymously, and no credential is resolved
+  resolve.mockClear();
+  seen.length = 0;
+  await answerHostCall(probeRoutes(resolve, registryFetch), 'p-a', callOf('host.release.probe', { registry: 'localhost:5000', targets: targets.slice(0, 1) }));
+  expect(resolve).not.toHaveBeenCalled();
+  expect(seen.every((request) => request.authorization === null)).toBe(true);
+});
+
+test("host.release.probe refuses a connection saved for another registry before any request, and bounds its targets", async () => {
+  const registryFetch = vi.fn();
+  const mismatch = vi.fn(() => {
+    throw new CodedError('invalid', 'Connection Hub is for docker.io, not localhost:5000');
+  });
+  const targets = [{ id: 'primary', image: 'acme/app', tag: '1.0.0' }];
+  expect(await answerHostCall(probeRoutes(mismatch, registryFetch as unknown as typeof fetch), 'p-a', callOf('host.release.probe', { registry: 'localhost:5000', connectionId: 'hub', targets }))).toMatchObject({
+    type: 'host.error', error: { code: 'invalid', message: expect.stringContaining('is for docker.io') },
+  });
+  expect(registryFetch).not.toHaveBeenCalled();
+
+  const many = Array.from({ length: 18 }, (_, at) => ({ id: `i${at}`, image: 'acme/app', tag: '1.0.0' }));
+  for (const bad of [[], many]) expect(() => callOf('host.release.probe', { registry: 'localhost:5000', targets: bad })).toThrow();
+});
+
+test('a verify release job is never handed registry credentials, while a build or push of the same image is; every image field is passed on', async () => {
+  const startReleaseJob = vi.fn<HostRoutes['releases']['startReleaseJob']>(async () => ({ jobId: 'j1', phase: 'verify' as const, status: 'running' as const, image: 'reg:5000/app:1.2.0', digest: null, outputTail: '', error: null, durationMs: null }));
+  const resolve = vi.fn(() => ({ username: 'robot', password: 'pw' }));
+  const routes = probeRoutes(resolve, fetch, { startReleaseJob });
+  const start = {
+    op: 'start', idempotencyKey: 'rel-1', registry: 'reg:5000', image: 'app', version: '1.2.0', commitId: 'abc123', connectionId: 'conn-1',
+    imageId: 'updater', tags: ['1.2.0'], includeVersionArg: false, target: 'runtime', platforms: ['linux/amd64'], pruneOldTags: false,
+  };
+
+  await answerHostCall(routes, 'p-a', callOf('host.release.job', { ...start, phase: 'verify', verifyCommand: './verify.sh {{image}}' }));
+  expect(resolve).not.toHaveBeenCalled();
+  expect(startReleaseJob.mock.calls[0]?.[1]).toEqual({
+    idempotencyKey: 'rel-1', phase: 'verify', registry: 'reg:5000', image: 'app', version: '1.2.0', commitId: 'abc123', imageId: 'updater', tags: ['1.2.0'],
+    includeVersionArg: false, target: 'runtime', platforms: ['linux/amd64'], pruneOldTags: false, verifyCommand: './verify.sh {{image}}',
+  });
+
+  await answerHostCall(routes, 'p-a', callOf('host.release.job', { ...start, phase: 'push' }));
+  expect(resolve).toHaveBeenCalledWith('conn-1', 'reg:5000');
+  expect(startReleaseJob.mock.calls[1]?.[1]).toMatchObject({ phase: 'push', auth: { username: 'robot' } });
 });

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -9,7 +9,7 @@ import { commandRunner, commandSpawner, TAIL_BYTES, type RunCommand } from './co
 import { fakeClock, relayHome, scratch, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
 import { listenApi } from './http';
 import { Previews } from './previews';
-import { MAX_JOBS, recipeDigest, releaseJobId, ReleaseJobs, tagsToRemove } from './release-jobs';
+import { expandVerifyCommand, MAX_JOBS, recipeDigest, releaseJobId, ReleaseJobs, tagsToRemove } from './release-jobs';
 
 const REQUEST = {
   phase: 'build',
@@ -563,6 +563,173 @@ describe('bounds', () => {
   });
 });
 
+const fixedTags = { imageId: 'signer', tags: ['46.2.3'], includeVersionArg: false } as const;
+const builtLabels = (ref: string, extra: Partial<Parameters<typeof recipeDigest>[2]> = {}) => ({
+  [ref]: { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest('Dockerfile', '.', extra) },
+});
+
+describe('multi-image builds', () => {
+  test('a build passes its stage, platforms and one -t per explicit tag', async () => {
+    const { releases, spawn, sources } = jobs();
+    await releases.start('p-a', { ...REQUEST, tags: ['1.4.0', 'stable'], target: 'runtime', platforms: ['linux/amd64', 'linux/arm64'] });
+    await spawned(spawn);
+    const line = spawn.processes[0]?.line ?? '';
+    expect(line).toContain('--build-arg RELAY_VERSION=1.4.0');
+    expect(line).toContain('--target runtime --platform linux/amd64,linux/arm64 -t localhost:5000/relay/app:1.4.0 -t localhost:5000/relay/app:stable ');
+    expect(line).not.toContain(':latest -t');
+    expect(line.endsWith(` ${sources[0]}`)).toBe(true);
+  });
+
+  test('a fixed-tag image builds with no RELAY_VERSION and no :latest, caching from its own tag', async () => {
+    const { releases, spawn } = jobs();
+    const { job } = await releases.start('p-a', { ...REQUEST, ...fixedTags });
+    await spawned(spawn);
+    const line = spawn.processes[0]?.line ?? '';
+    expect(job.image).toBe('localhost:5000/relay/app:46.2.3');
+    expect(line).not.toContain('RELAY_VERSION');
+    expect(line).not.toContain(':latest');
+    expect(line).toContain('--cache-from localhost:5000/relay/app:46.2.3');
+    expect(line).toContain('-t localhost:5000/relay/app:46.2.3 ');
+  });
+
+  test('a skipped build re-points every other tag at the built one', async () => {
+    const scripted = docker({ labels: builtLabels('localhost:5000/relay/app:1.4.0') });
+    const { releases, spawn } = jobs(checkout(), scripted.run);
+    const { job } = await releases.start('p-a', { ...REQUEST, tags: ['1.4.0', 'latest', 'stable'] });
+    await ended(releases, 'p-a', job.id);
+    expect(spawn.processes).toEqual([]);
+    expect(scripted.calls.filter((call) => call.startsWith('docker tag'))).toEqual([
+      'docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:latest',
+      'docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:stable',
+    ]);
+  });
+
+  test('a changed stage, platform list or version-arg mode is a new recipe, and a default one keeps its old digest', () => {
+    const digests = [recipeDigest(), recipeDigest('Dockerfile', '.', { target: 'runtime' }), recipeDigest('Dockerfile', '.', { platforms: ['linux/amd64'] }), recipeDigest('Dockerfile', '.', { includeVersionArg: false })];
+    expect(new Set(digests).size).toBe(digests.length);
+    expect(recipeDigest('Dockerfile', '.', { target: null, platforms: null, includeVersionArg: true })).toBe(recipeDigest());
+    expect(releaseJobId('p-a', { ...REQUEST, imageId: 'primary', tags: ['1.4.0', 'latest'], includeVersionArg: true })).toBe(releaseJobId('p-a', REQUEST));
+    expect(releaseJobId('p-a', { ...REQUEST, imageId: 'updater' })).not.toBe(releaseJobId('p-a', REQUEST));
+  });
+
+  test('a push of a fixed-tag image pushes only its tags, reads the first tag\'s digest and never prunes', async () => {
+    const scripted = docker({ labels: builtLabels('localhost:5000/relay/app:46.2.3', { includeVersionArg: false }), tags: ['46.2.2', '46.2.1', '46.2.0', '46.1.0'] });
+    const { releases, spawn } = jobs(checkout(), scripted.run, scriptedSpawn(() => ({ code: 0, output: '' })));
+    const { job } = await releases.start('p-a', { ...REQUEST, ...fixedTags, phase: 'push' });
+    await ended(releases, 'p-a', job.id);
+    expect(spawn.processes.map((p) => p.line)).toEqual(['docker push localhost:5000/relay/app:46.2.3']);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', digest: `localhost:5000/relay/app@sha256:${'d'.repeat(64)}` });
+    expect(scripted.calls.some((call) => call.includes('image ls') || call.includes('rmi'))).toBe(false);
+  });
+
+  test('pruneOldTags false keeps the older semver tags of a version-tagged image, and the default removes them', async () => {
+    const tags = ['1.4.0', '1.3.0', '1.2.0', '1.1.0'];
+    for (const [pruneOldTags, removed] of [[false, false], [undefined, true]] as const) {
+      const scripted = docker({ labels: builtLabels('localhost:5000/relay/app:1.4.0'), tags });
+      const { releases } = jobs(checkout(), scripted.run, scriptedSpawn(() => ({ code: 0, output: '' })));
+      const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push', ...(pruneOldTags === undefined ? {} : { pruneOldTags }) });
+      await ended(releases, 'p-a', job.id);
+      expect(scripted.calls.includes('docker rmi localhost:5000/relay/app:1.1.0')).toBe(removed);
+    }
+  });
+
+  test('a malformed image id, tag list, stage, platform list or flag is refused with 400 before Docker runs', async () => {
+    const run = docker();
+    const { releases, spawn } = jobs(checkout(), run.run);
+    const bad: Record<string, unknown[]> = {
+      imageId: ['-x', 'a b', '', 'i'.repeat(70)],
+      tags: [[], ['a', 'b', 'c', 'd', 'e'], ['-latest'], ['a b'], ['a', 'a'], 'latest', [7], ['t'.repeat(129)]],
+      target: ['--network=host', '-x', 'a b', ''],
+      platforms: [[], ['linux/amd64', 'a', 'b', 'c', 'd'], ['--push'], ['linux'], ['linux/amd64', 'linux/amd64'], 'linux/amd64'],
+      includeVersionArg: ['false', 0],
+      pruneOldTags: ['yes', 1],
+    };
+    for (const [name, values] of Object.entries(bad)) {
+      for (const value of values) {
+        await expect(releases.start('p-a', { ...REQUEST, [name]: value }), `${name}=${JSON.stringify(value)}`).rejects.toMatchObject({ status: 400 });
+      }
+    }
+    expect(spawn.processes).toEqual([]);
+    expect(run.calls).toEqual([]);
+  });
+});
+
+describe('verify', () => {
+  const VERIFY = { ...REQUEST, phase: 'verify', verifyCommand: './scripts/verify.sh {{image}} && echo {{image}}' } as const;
+  const built = () => docker({ labels: builtLabels('localhost:5000/relay/app:1.4.0') });
+  const AUTH = { username: 'robot', password: 'sentinel-s3cret' };
+
+  test('runs the command in the source tree with the image expanded, the release facts exported and no registry credential', async () => {
+    const { releases, spawn, sources } = jobs(checkout(), built().run);
+    const { job } = await releases.start('p-a', { ...VERIFY, imageId: 'updater' });
+    await spawned(spawn);
+    const [proc] = spawn.processes;
+    expect(proc?.line).toBe('sh -c ./scripts/verify.sh localhost:5000/relay/app:1.4.0 && echo localhost:5000/relay/app:1.4.0');
+    expect(proc?.cwd).toBe(sources[0]);
+    expect(proc?.extraEnv).toEqual({
+      RELAY_BUILT_IMAGE: 'localhost:5000/relay/app:1.4.0', RELAY_RELEASE_VERSION: '1.4.0', RELAY_RELEASE_COMMIT: 'abc1234def', RELAY_IMAGE_ID: 'updater',
+    });
+    expect(proc?.omitEnv).toEqual(expect.arrayContaining(['DOCKER_CONFIG', 'NODE_ENV']));
+    proc?.exit(0);
+    await ended(releases, 'p-a', job.id);
+    expect(releases.get('p-a', job.id)).toMatchObject({ phase: 'verify', state: 'succeeded', digest: null });
+    expect(existsSync(sources[0] ?? '')).toBe(false);
+  });
+
+  test('credentials are refused outright and never reach it, and the command is only for verify', async () => {
+    const { releases, spawn } = jobs(checkout(), built().run);
+    await expect(releases.start('p-a', VERIFY, AUTH)).rejects.toMatchObject({ status: 400, message: expect.stringContaining('never takes registry credentials') });
+    await expect(releases.start('p-a', { ...VERIFY, verifyCommand: undefined })).rejects.toMatchObject({ status: 400 });
+    for (const verifyCommand of ['', 'a\0b', 'a\x1bb', 'x'.repeat(5000), 7]) {
+      await expect(releases.start('p-a', { ...VERIFY, verifyCommand })).rejects.toMatchObject({ status: 400 });
+    }
+    for (const phase of ['build', 'push']) await expect(releases.start('p-a', { ...REQUEST, phase, verifyCommand: 'true' })).rejects.toMatchObject({ status: 400 });
+    expect(spawn.processes).toEqual([]);
+
+    const ok = await releases.start('p-a', VERIFY);
+    await spawned(spawn);
+    expect(Object.keys(spawn.processes[0]?.extraEnv ?? {})).not.toContain('DOCKER_CONFIG');
+    spawn.processes[0]?.exit(0);
+    await ended(releases, 'p-a', ok.job.id);
+  });
+
+  test('a non-zero exit fails the job with the command\'s output kept', async () => {
+    const { releases, spawn } = jobs(checkout(), built().run);
+    const { job } = await releases.start('p-a', VERIFY);
+    await spawned(spawn);
+    spawn.processes[0]?.write('smoke test failed\n');
+    spawn.processes[0]?.exit(3);
+    await ended(releases, 'p-a', job.id);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'verify command failed (3)', output: 'smoke test failed\n' });
+  });
+
+  test('a command that times out fails the job as timed out', async () => {
+    const timedOut: ConstructorParameters<typeof ReleaseJobs>[0]['spawn'] = () => ({
+      done: Promise.resolve({ code: 143, output: '', cancelled: false, timedOut: true }), tail: () => '', cancel: () => undefined,
+    });
+    const dir = checkout();
+    const releases = new ReleaseJobs({ run: withArchive(dir, built().run, []), spawn: timedOut, projectPath: () => dir, worktreesRoot: () => join(dir, '..', 'worktrees') });
+    const { job } = await releases.start('p-a', VERIFY);
+    await ended(releases, 'p-a', job.id);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'verify command timed out' });
+  });
+
+  test('an image that was not built for this release is not verified', async () => {
+    const { releases, spawn } = jobs(checkout(), docker().run);
+    const { job } = await releases.start('p-a', VERIFY);
+    await ended(releases, 'p-a', job.id);
+    expect(spawn.processes).toEqual([]);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('build it first') });
+  });
+
+  test('{{image}} expands everywhere and only to a reference without shell metacharacters', () => {
+    expect(expandVerifyCommand('docker run {{image}} a; b {{image}}', 'reg:5000/a/b:1.0.0')).toBe('docker run reg:5000/a/b:1.0.0 a; b reg:5000/a/b:1.0.0');
+    for (const unsafe of ['a b', 'x;rm', '$(id)', "a'b", 'a"b', '`id`', '-rf', '', 'a\nb']) {
+      expect(() => expandVerifyCommand('echo {{image}}', unsafe), unsafe).toThrow(expect.objectContaining({ status: 400 }));
+    }
+  });
+});
+
 describe('commandRunner', () => {
   const alive = (pid: number): boolean => {
     try {
@@ -588,6 +755,38 @@ describe('commandRunner', () => {
     const script = 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000)';
     const result = await commandRunner({ PATH: process.env['PATH'] }, 50)(process.execPath, ['-e', script], 300);
     expect(result).toMatchObject({ code: 1, output: expect.stringContaining('timed out after 300 ms') });
+  });
+});
+
+describe('commandSpawner', () => {
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const leader = 'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], { stdio: "inherit" }); console.log("grandchild " + g.pid); setInterval(() => {}, 1000)';
+  const pidOf = (output: string): number => Number(/grandchild (\d+)/.exec(output)?.[1]);
+
+  test.each(['timeout', 'cancel'] as const)('a %s signals the whole process group, so a grandchild that ignores SIGTERM dies too', async (how) => {
+    const spawn = commandSpawner({ PATH: process.env['PATH'] }, 50);
+    const command = spawn(process.execPath, ['-e', leader], { timeoutMs: how === 'timeout' ? 500 : 10_000 });
+    let output = '';
+    await vi.waitFor(() => expect(Number.isInteger(pidOf((output = command.tail())))).toBe(true));
+    const pid = pidOf(output);
+    if (how === 'cancel') command.cancel();
+    expect(await command.done).toMatchObject({ cancelled: how === 'cancel', timedOut: how === 'timeout' });
+    await vi.waitFor(() => expect(alive(pid)).toBe(false));
+  });
+
+  test('runs in the given directory and withholds omitted variables of its own environment, while extraEnv still applies', async () => {
+    const dir = realpathSync(scratch());
+    const spawn = commandSpawner({ PATH: process.env['PATH'], DOCKER_CONFIG: '/creds', KEPT: 'yes' });
+    const script = 'console.log(JSON.stringify([process.cwd(), process.env.DOCKER_CONFIG ?? null, process.env.KEPT, process.env.EXTRA]))';
+    const done = await spawn(process.execPath, ['-e', script], { timeoutMs: 10_000, cwd: dir, omitEnv: ['DOCKER_CONFIG'], extraEnv: { EXTRA: 'added' } }).done;
+    expect(JSON.parse(done.output)).toEqual([dir, null, 'yes', 'added']);
   });
 });
 

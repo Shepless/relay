@@ -107,12 +107,23 @@ export const TAIL_BYTES = 8 * 1024;
 export interface SpawnedCommand {
   readonly done: Promise<CommandResult & { readonly cancelled: boolean; readonly timedOut: boolean }>;
   tail(): string;
-  /** Sends `SIGTERM`, then `SIGKILL` if it has not exited after a grace period. */
+  /** Sends `SIGTERM` to its whole process group, then `SIGKILL` if it has not exited after a grace period. */
   cancel(): void;
 }
 
-/** Starts `cmd args` (never through a shell) with `extraEnv` added to the runner's environment. */
-export type SpawnCommand = (cmd: string, args: readonly string[], options: { readonly timeoutMs: number; readonly extraEnv?: Readonly<Record<string, string>> }) => SpawnedCommand;
+/** How a streamed command is started. */
+interface SpawnOptions {
+  readonly timeoutMs: number;
+  /** Added to the runner's environment. */
+  readonly extraEnv?: Readonly<Record<string, string>>;
+  /** Variables of the runner's own environment this command must not see (applied before `extraEnv`). */
+  readonly omitEnv?: readonly string[];
+  /** The directory the command runs in; the runner's own by default. */
+  readonly cwd?: string;
+}
+
+/** Starts `cmd args` (never through a shell, unless `cmd` is one) in its own process group. */
+export type SpawnCommand = (cmd: string, args: readonly string[], options: SpawnOptions) => SpawnedCommand;
 
 /** Trims `buf` to at most its last `limit` bytes without cutting into the middle of a UTF-8 character. */
 export function trimTailBytes(buf: Buffer, limit: number = TAIL_BYTES): Buffer {
@@ -135,26 +146,24 @@ export function rollingTail(limit: number = TAIL_BYTES): { push(chunk: Buffer): 
   };
 }
 
-/** Streams commands with exactly `env` (plus each call's `extraEnv`) as their environment. */
-export function commandSpawner(env: NodeJS.ProcessEnv): SpawnCommand {
-  return (cmd, args, { timeoutMs, extraEnv }) => {
+/**
+ * Streams commands with exactly `env` (less each call's `omitEnv`, plus its `extraEnv`) as their environment, each in
+ * its own process group: a cancel or timeout signals the group, so a shell's subprocesses die with it.
+ */
+export function commandSpawner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GRACE_MS): SpawnCommand {
+  return (cmd, args, { timeoutMs, extraEnv, omitEnv = [], cwd }) => {
     const tail = rollingTail();
-    const child = spawn(cmd, [...args], { env: { ...env, ...extraEnv }, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const childEnv = { ...env };
+    for (const name of omitEnv) delete childEnv[name];
+    const child = spawn(cmd, [...args], { env: { ...childEnv, ...extraEnv }, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], ...(cwd === undefined ? {} : { cwd }) });
     let cancelled = false;
     let timedOut = false;
     let killer: NodeJS.Timeout | undefined;
-    const sendSignal = (signal: NodeJS.Signals): void => {
-      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-      try {
-        child.kill(signal);
-      } catch {
-        // Process exited between the liveness check and kill().
-      }
-    };
     const stop = (): void => {
-      if (child.exitCode !== null || child.signalCode !== null || killer) return;
-      sendSignal('SIGTERM');
-      killer = setTimeout(() => sendSignal('SIGKILL'), KILL_GRACE_MS);
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null || killer) return;
+      const pid = child.pid;
+      signalGroup(pid, 'SIGTERM');
+      killer = setTimeout(() => signalGroup(pid, 'SIGKILL'), graceMs);
       killer.unref();
     };
     const timer = setTimeout(() => {
@@ -171,6 +180,7 @@ export function commandSpawner(env: NodeJS.ProcessEnv): SpawnCommand {
         settled = true;
         clearTimeout(timer);
         clearTimeout(killer);
+        if (child.pid !== undefined && (timedOut || cancelled)) signalGroup(child.pid, 'SIGKILL', false); // reap anything that outlived the leader
         if (note !== '') tail.push(Buffer.from(note));
         resolve({ code, output: tail.text(), cancelled, timedOut });
       };

@@ -31,6 +31,8 @@ export function scriptedDocker(answer: (args: readonly string[]) => { code: numb
 interface ScriptedProcess {
   readonly line: string;
   readonly extraEnv: Readonly<Record<string, string>> | undefined;
+  readonly omitEnv: readonly string[] | undefined;
+  readonly cwd: string | undefined;
   readonly cancelled: () => boolean;
   write(text: string): void;
   exit(code: number): void;
@@ -42,7 +44,7 @@ interface ScriptedProcess {
  */
 export function scriptedSpawn(auto?: (args: readonly string[]) => { code: number; output: string }) {
   const processes: ScriptedProcess[] = [];
-  const spawn: SpawnCommand = (cmd, args, { extraEnv }) => {
+  const spawn: SpawnCommand = (cmd, args, { extraEnv, omitEnv, cwd }) => {
     const tail = rollingTail();
     let settle: (code: number) => void = () => undefined;
     let cancelled = false;
@@ -52,6 +54,8 @@ export function scriptedSpawn(auto?: (args: readonly string[]) => { code: number
     const proc: ScriptedProcess = {
       line: [cmd, ...args].join(' '),
       extraEnv,
+      omitEnv,
+      cwd,
       cancelled: () => cancelled,
       write: (text) => tail.push(Buffer.from(text)),
       exit: (code) => settle(code),

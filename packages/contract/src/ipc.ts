@@ -127,7 +127,11 @@ type HostRpc = (typeof HOST_RPCS)[number];
  * updater, which alone holds the Docker socket, to build or push `image`; `poll` and `cancel` reach it by `jobId`.
  * `idempotencyKey` makes a repeated `start` answer the job already begun rather than begin another.
  */
-const releaseJobPhase = oneOf(['build', 'push']);
+const releaseJobPhase = oneOf(['build', 'verify', 'push']);
+
+/** `item`s, at least one and at most `max`: the bounds of a release job's tags and platforms and a probe's targets. */
+const listOf = <T>(item: Schema<T>, max: number): Schema<readonly T[]> =>
+  refine(array(item), (items) => (items.length >= 1 && items.length <= max ? null : `expected 1 to ${max} items`));
 const releaseJobInput = discriminated(
   'op',
   object({
@@ -142,8 +146,22 @@ const releaseJobInput = discriminated(
     context: optional(name),
     /** A clean detached worktree of the project at `commitId` to build from; omitted, the sidecar builds from a `git archive` of the commit. */
     worktreePath: optional(name),
-    /** The stored registry connection whose credentials the server resolves for this job; only its id crosses IPC, never a secret. */
+    /** The stored registry connection whose credentials the server resolves for this job; only its id crosses IPC, never a secret. A `verify` job never gets credentials: the server ignores the connection for it. */
     connectionId: optional(name),
+    /** Which of the release's images this job is for; `primary` when omitted. Companion jobs of one release differ by it. */
+    imageId: optional(name),
+    /** The tags the image carries, 1 to 4; `[version, 'latest']` when omitted. The first names the image to verify and read the digest of. */
+    tags: optional(listOf(name, 4)),
+    /** Whether the build passes `RELAY_VERSION` (`true` when omitted); `false` for an image with fixed tags. */
+    includeVersionArg: optional(boolean()),
+    /** The Dockerfile stage to build (`--target`). */
+    target: optional(name),
+    /** The platforms to build for, 1 to 4 (`--platform`). */
+    platforms: optional(listOf(name, 4)),
+    /** The owner's command a `verify` job runs against the built image, in the build's source, with `{{image}}` the image reference; refused on any other phase. */
+    verifyCommand: optional(name),
+    /** Whether a push removes older semver tags but the newest three (`true` unless `includeVersionArg` is `false`). */
+    pruneOldTags: optional(boolean()),
   }),
   object({ op: literal('poll'), jobId: name }),
   object({ op: literal('cancel'), jobId: name }),
@@ -160,6 +178,29 @@ const releaseJobOutput = object({
   durationMs: nullable(count),
 });
 type ReleaseJobInput = Infer<typeof releaseJobInput>;
+
+/**
+ * Whether tags exist in a registry (engine-only, never in the browser `RPC_CATALOG`): the server probes `registry` as
+ * the named connection's owner would, or anonymously with none. Each target answers `exists`, `missing` or `error`, so a
+ * registry that could not say is never taken for an unpublished tag.
+ */
+const releaseProbeInput = object({
+  registry: name,
+  connectionId: optional(name),
+  targets: listOf(object({ id: name, image: name, tag: name }), 17),
+});
+const releaseProbeOutput = object({
+  results: array(object({
+    id: name,
+    image: name,
+    tag: name,
+    status: oneOf(['exists', 'missing', 'error']),
+    digest: nullable(name),
+    error: nullable(string()),
+  })),
+});
+type ReleaseProbeInput = Infer<typeof releaseProbeInput>;
+type ReleaseProbeOutput = Infer<typeof releaseProbeOutput>;
 export type ReleaseJobOutput = Infer<typeof releaseJobOutput>;
 
 /** The most server ids one `host.mcp.resolve` call carries; a caller with more resolves them in batches. */
@@ -179,22 +220,26 @@ type McpResolveOutput = Infer<typeof mcpResolveOutput>;
 type HostCall =
   | { [N in HostRpc]: { readonly name: N; readonly input: RpcInput<N> } }[HostRpc]
   | { readonly name: 'host.release.job'; readonly input: ReleaseJobInput }
+  | { readonly name: 'host.release.probe'; readonly input: ReleaseProbeInput }
   | { readonly name: 'host.mcp.resolve'; readonly input: McpResolveInput };
 type HostAnswer =
   | { [N in HostRpc]: { readonly name: N; readonly output: RpcOutput<N> } }[HostRpc]
   | { readonly name: 'host.release.job'; readonly output: ReleaseJobOutput }
+  | { readonly name: 'host.release.probe'; readonly output: ReleaseProbeOutput }
   | { readonly name: 'host.mcp.resolve'; readonly output: McpResolveOutput };
 
 const hostCall = byProcedure<HostCall>(
   HOST_RPCS,
   (rpc) => object({ name: literal(rpc), input: RPC_CATALOG[rpc].input }),
   object({ name: literal('host.release.job'), input: releaseJobInput }),
+  object({ name: literal('host.release.probe'), input: releaseProbeInput }),
   object({ name: literal('host.mcp.resolve'), input: mcpResolveInput }),
 );
 const hostAnswer = byProcedure<HostAnswer>(
   HOST_RPCS,
   (rpc) => object({ name: literal(rpc), output: RPC_CATALOG[rpc].output }),
   object({ name: literal('host.release.job'), output: releaseJobOutput }),
+  object({ name: literal('host.release.probe'), output: releaseProbeOutput }),
   object({ name: literal('host.mcp.resolve'), output: mcpResolveOutput }),
 );
 

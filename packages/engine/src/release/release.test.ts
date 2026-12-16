@@ -173,10 +173,10 @@ type JobInput = HostInput<'host.release.job'>;
  * A fake `relay-docker`: each started job runs for one poll, then ends as `outcome(phase, starts)` says (succeeded by
  * default; `hang` never ends). Every call is kept in `calls`; `seen` is told each one as it comes.
  */
-function sidecar(seen: (input: JobInput) => unknown = () => undefined, outcome: (phase: 'build' | 'push', starts: number) => ReleaseJobOutput['status'] | 'hang' = () => 'succeeded') {
+function sidecar(seen: (input: JobInput) => unknown = () => undefined, outcome: (phase: ReleaseJobOutput['phase'], starts: number) => ReleaseJobOutput['status'] | 'hang' = () => 'succeeded') {
   const calls: JobInput[] = [];
-  const jobs = new Map<string, { phase: 'build' | 'push'; polls: number; end: ReleaseJobOutput['status'] | 'hang' }>();
-  const starts = { build: 0, push: 0 };
+  const jobs = new Map<string, { phase: ReleaseJobOutput['phase']; polls: number; end: ReleaseJobOutput['status'] | 'hang' }>();
+  const starts = { build: 0, verify: 0, push: 0 };
   const view = (jobId: string, status: ReleaseJobOutput['status']): ReleaseJobOutput => ({
     jobId, phase: jobs.get(jobId)!.phase, status, image: 'relay', digest: null, outputTail: '', error: status === 'failed' ? 'docker said no' : null, durationMs: null,
   });

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { scratch } from './fixture';
-import { assertRepositoryPath, latestDigest, matchesRepoDigest, parseAuthBody, parseSchemeBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection, testRegistryRepositories, testRepositoryPush } from './registry';
+import { assertRepositoryPath, latestDigest, matchesRepoDigest, parseAuthBody, probeRegistryTag, probeRegistryTags, parseSchemeBody, registryEndpoint, registryVersion, sameRegistry, sweepDockerConfigs, testRegistryConnection, testRegistryRepositories, testRepositoryPush } from './registry';
 
 interface Seen {
   readonly method: string;
@@ -282,4 +282,74 @@ test('the optional body scheme is auto, http or https; anything else is refused'
   expect(parseSchemeBody({})).toBeUndefined();
   expect(parseSchemeBody({ scheme: 'http' })).toBe('http');
   for (const scheme of ['ftp', 1, '']) expect(() => parseSchemeBody({ scheme })).toThrow(/scheme must be/);
+});
+
+test('a tag probe is exists on 200 with its digest, missing on 404, and error for every other answer, never a guess', async () => {
+  const base = 'http://localhost:5000/v2/shepless/relay/manifests';
+  const { get, calls } = mockRegistry({
+    [`${base}/1.0.0`]: digestAnswer,
+    [`${base}/forbidden`]: () => new Response(null, { status: 403 }),
+    [`${base}/throttled`]: () => new Response(null, { status: 429 }),
+    [`${base}/down`]: () => new Response(null, { status: 503 }),
+    [`${base}/challenged`]: () => new Response(null, { status: 401 }),
+  });
+  const probe = (tag: string) => probeRegistryTag(get, 'localhost:5000', 'shepless/relay', tag);
+  expect(await probe('1.0.0')).toEqual({ status: 'exists', digest: 'sha256:new', error: null });
+  expect(await probe('0.9.0')).toEqual({ status: 'missing', digest: null, error: null });
+  expect(await probe('forbidden')).toEqual({ status: 'error', digest: null, error: 'These credentials are not allowed to use this registry' });
+  expect(await probe('throttled')).toMatchObject({ status: 'error', error: 'The registry answered HTTP 429' });
+  expect(await probe('down')).toMatchObject({ status: 'error', error: 'The registry answered HTTP 503' });
+  expect(await probe('challenged')).toMatchObject({ status: 'error', error: 'The registry needs credentials' });
+  expect(calls.every((call) => call.method === 'HEAD')).toBe(true);
+});
+
+test('a tag probe on Docker Hub exchanges a Bearer token once, and a refused sign-in or a dead network is an error in Relay\'s words', async () => {
+  const base = 'https://registry-1.docker.io/v2/shepless/relay/manifests/2.0.0';
+  const { get, calls } = mockRegistry({
+    'https://auth.docker.io/token': ({ authorization }) => (authorization === basic('me', 'pw') ? Response.json({ token: 'tk' }) : new Response('nope: pw', { status: 401 })),
+    [base]: bearer('tk', 'https://auth.docker.io/token', digestAnswer),
+  });
+  expect(await probeRegistryTag(get, 'docker.io', 'shepless/relay', '2.0.0', { username: 'me', password: 'pw' })).toMatchObject({ status: 'exists', digest: 'sha256:new' });
+  expect(new URL(calls.find((call) => call.url.startsWith('https://auth.docker.io/'))!.url).searchParams.get('scope')).toBe('repository:shepless/relay:pull');
+
+  const refused = await probeRegistryTag(get, 'docker.io', 'shepless/relay', '2.0.0', { username: 'me', password: 'wrong' });
+  expect(refused).toEqual({ status: 'error', digest: null, error: 'The registry refused these credentials' });
+
+  const offline = (async () => {
+    throw new Error('connect ECONNREFUSED while using pw');
+  }) as unknown as typeof fetch;
+  const dead = await probeRegistryTag(offline, 'ghcr.io', 'acme/relay', '1.0.0', { username: 'me', password: 'pw' });
+  expect(dead).toMatchObject({ status: 'error', error: 'Could not reach ghcr.io: connect ECONNREFUSED while using ***' });
+});
+
+test('a tag probe of an image that could escape /v2/<repository>/ answers error without any request', async () => {
+  const { get, calls } = mockRegistry({});
+  expect(await probeRegistryTag(get, 'localhost:5000', '../admin', 'latest')).toMatchObject({ status: 'error' });
+  expect(calls).toEqual([]);
+});
+
+test('batch probes answer in the order asked, at most four at once', async () => {
+  let running = 0;
+  let peak = 0;
+  const get = (async (input: string | URL | Request) => {
+    peak = Math.max(peak, ++running);
+    await new Promise((resolve) => setImmediate(resolve));
+    running--;
+    return String(input).endsWith('/missing') ? new Response(null, { status: 404 }) : digestAnswer();
+  }) as typeof fetch;
+  const targets = ['a', 'b', 'missing', 'd', 'e', 'f', 'g'].map((tag, at) => ({ id: `t${at}`, image: 'shepless/relay', tag }));
+  const results = await probeRegistryTags(get, 'localhost:5000', targets);
+  expect(results.map((result) => [result.id, result.tag, result.status])).toEqual(targets.map((target) => [target.id, target.tag, target.tag === 'missing' ? 'missing' : 'exists']));
+  expect(peak).toBe(4);
+});
+
+test('a batch that outlasts its budget answers error for what was cut off, and keeps what finished', async () => {
+  const get = ((input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith('/fast')) return Promise.resolve(digestAnswer());
+    return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+  }) as typeof fetch;
+  const targets = ['fast', 'hung'].map((tag) => ({ id: tag, image: 'shepless/relay', tag }));
+  const results = await probeRegistryTags(get, 'localhost:5000', targets, undefined, 'auto', 20);
+  expect(results.map((result) => result.status)).toEqual(['exists', 'error']);
+  expect(results[1]?.error).toContain('aborted');
 });

@@ -1,6 +1,8 @@
 // Release images built and pushed for the Relay server, which has no Docker socket: keyed, single-flight async jobs.
-// A job is `build` (the project's Dockerfile, from its own checkout, tagged `<registry>/<image>:<version>` and `:latest`)
-// or `push` (both tags to the local registry, the pushed digest read back, older semver tags removed but the newest 3).
+// A job is `build` (the project's Dockerfile, from its own checkout, tagged `<registry>/<image>:<tag>` for each of its
+// tags, by default `<version>` and `latest`), `verify` (the owner's command run against the built image, never given
+// registry credentials) or `push` (every tag to the registry, the pushed digest read back, older semver tags removed
+// but the newest 3 unless the image has fixed tags). One release may have several images, each its own job by `imageId`.
 // Its id is a hash of what it is for, so asking again attaches to it; images carry `relay.release.key` and
 // `relay.release.commit` labels, so a build already done (even before this sidecar restarted) is not done again.
 // Only `node:*` modules may be imported here.
@@ -12,7 +14,7 @@ import { TAIL_BYTES, trimTailBytes, type RunCommand, type SpawnCommand, type Spa
 import { matchesRepoDigest, redactSecret, withDockerConfig, type RegistryAuth } from './registry';
 import { checkoutOf, contextInsideCheckout, insideCheckout, isValidProjectId, Refusal, worktreeOf, type ProjectPath, type WorktreesRoot } from './workspace';
 
-type Phase = 'build' | 'push';
+type Phase = 'build' | 'verify' | 'push';
 type JobState = 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 /** A job as the server reads it. */
@@ -47,6 +49,18 @@ interface ReleaseRequest {
   readonly context: string;
   /** A clean worktree at `commitId` to build from; null builds from a `git archive` of the commit. */
   readonly worktreePath: string | null;
+  /** Which of the release's images this is; part of the job's identity and `RELAY_IMAGE_ID` to a verify command. */
+  readonly imageId: string;
+  /** The tags the image carries; the first is the one verified and whose digest is read. */
+  readonly tags: readonly string[];
+  /** Whether the build gets `RELAY_VERSION`: false for an image whose tags are fixed. */
+  readonly includeVersionArg: boolean;
+  readonly target: string | null;
+  readonly platforms: readonly string[] | null;
+  /** The command a `verify` job runs; null for every other phase. */
+  readonly verifyCommand: string | null;
+  /** Whether a push removes older semver tags of the image but the newest three. */
+  readonly pruneOldTags: boolean;
 }
 
 interface Job {
@@ -62,11 +76,22 @@ interface Job {
 export interface ReleaseJobDeps {
   /** Short Docker queries (`image inspect`, `image ls`, `rmi`). */
   readonly run: RunCommand;
-  /** The long, cancellable `build` and `push`. */
+  /** The long, cancellable `build`, `verify` and `push`, each in its own process group. */
   readonly spawn: SpawnCommand;
   readonly projectPath: ProjectPath;
   readonly worktreesRoot: WorktreesRoot;
   readonly now?: () => number;
+}
+
+/** One long command of a job: `label` names it in the job's failure. */
+interface StepCommand {
+  readonly cmd: string;
+  readonly args: readonly string[];
+  readonly label: string;
+  readonly timeoutMs: number;
+  readonly extraEnv: Readonly<Record<string, string>>;
+  readonly omitEnv?: readonly string[];
+  readonly cwd?: string;
 }
 
 /** The tree a build reads, and how to drop it once the job is over. */
@@ -78,6 +103,7 @@ interface BuildSource {
 export const MAX_JOBS = 64;
 const KEEP_VERSIONS = 3;
 const BUILD_MS = 30 * 60_000;
+const VERIFY_MS = 5 * 60_000;
 const PUSH_MS = 15 * 60_000;
 const QUERY_MS = 30_000;
 const GIT_MS = 120_000;
@@ -86,6 +112,11 @@ const COMMIT_LABEL = 'relay.release.commit';
 const RECIPE_LABEL = 'relay.release.recipe';
 const DEFAULT_DOCKERFILE = 'Dockerfile';
 const DEFAULT_CONTEXT = '.';
+const DEFAULT_IMAGE_ID = 'primary';
+const LATEST = 'latest';
+const MAX_TAGS = 4;
+/** The longest verify command. */
+const MAX_COMMAND = 4096;
 
 // Every value below ends up as a Docker argument: none may start with `-`, and none may hold a space or `=`.
 const REGISTRY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[1-9][0-9]{0,4})?$/;
@@ -95,6 +126,14 @@ const SEMVER = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:
 const COMMIT = /^[0-9a-f]{7,64}$/;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const JOB_ID = /^[0-9a-f]{24}$/;
+const IMAGE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const OCI_TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
+const STAGE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const PLATFORM = /^[a-z0-9]+\/[a-z0-9][a-z0-9_.-]*(?:\/[a-z0-9][a-z0-9_.-]*)?$/;
+// a shell command may span lines and tabs but holds no NUL or other control character
+const COMMAND = /^[^\0-\x08\x0b-\x1f\x7f]+$/;
+/** What `{{image}}` may expand to: the characters of a registry host, repository and tag, never a quote, space or `$`. */
+const IMAGE_REF = /^[A-Za-z0-9._:/-]+$/;
 const PATH_ARG = /^[^\0-\x1f\x7f-][^\0-\x1f\x7f]{0,1023}$/;
 
 function field(body: Record<string, unknown>, name: string, pattern: RegExp, max: number): string {
@@ -114,43 +153,96 @@ function optionalPath(body: Record<string, unknown>, name: string, fallback: str
   return body[name] === undefined ? fallback : field(body, name, PATH_ARG, 1024);
 }
 
+function optionalField(body: Record<string, unknown>, name: string, pattern: RegExp, max: number): string | null {
+  return body[name] === undefined ? null : field(body, name, pattern, max);
+}
+
+function optionalFlag(body: Record<string, unknown>, name: string): boolean | undefined {
+  const value = body[name];
+  if (value !== undefined && typeof value !== 'boolean') throw new Refusal(400, `A valid ${name} is required`);
+  return value;
+}
+
+/** 1 to `max` distinct strings each matching `pattern`, or null when `name` is absent. */
+function optionalList(body: Record<string, unknown>, name: string, pattern: RegExp, max: number): readonly string[] | null {
+  const value = body[name];
+  if (value === undefined) return null;
+  if (!Array.isArray(value) || value.length < 1 || value.length > max || new Set(value).size !== value.length) throw new Refusal(400, `A valid ${name} is required`);
+  return value.map((each) => field({ [name]: each }, name, pattern, 128));
+}
+
+/** The command only a `verify` job carries; any other phase naming one is refused rather than ignored. */
+function verifyCommandOf(body: Record<string, unknown>, phase: Phase): string | null {
+  const command = optionalField(body, 'verifyCommand', COMMAND, MAX_COMMAND);
+  if (phase === 'verify' && command === null) throw new Refusal(400, 'A valid verifyCommand is required');
+  if (phase !== 'verify' && command !== null) throw new Refusal(400, 'verifyCommand is only for the verify phase');
+  return command;
+}
+
 /** The request, every field checked; any field that could be read as a Docker flag or is malformed is a 400. */
 function releaseRequestOf(body: Record<string, unknown>): ReleaseRequest {
   const phase = body['phase'];
-  if (phase !== 'build' && phase !== 'push') throw new Refusal(400, 'phase must be build or push');
+  if (phase !== 'build' && phase !== 'verify' && phase !== 'push') throw new Refusal(400, 'phase must be build, verify or push');
+  const version = field(body, 'version', SEMVER, 128);
+  const includeVersionArg = optionalFlag(body, 'includeVersionArg') ?? true;
   return {
     phase,
     registry: registryField(body),
     image: field(body, 'image', IMAGE, 200),
-    version: field(body, 'version', SEMVER, 128),
+    version,
     commitId: field(body, 'commitId', COMMIT, 64),
     idempotencyKey: field(body, 'idempotencyKey', IDEMPOTENCY_KEY, 128),
     dockerfile: optionalPath(body, 'dockerfile', DEFAULT_DOCKERFILE),
     context: optionalPath(body, 'context', DEFAULT_CONTEXT),
-    worktreePath: body['worktreePath'] === undefined ? null : field(body, 'worktreePath', PATH_ARG, 1024),
+    worktreePath: optionalField(body, 'worktreePath', PATH_ARG, 1024),
+    imageId: optionalField(body, 'imageId', IMAGE_ID, 64) ?? DEFAULT_IMAGE_ID,
+    tags: optionalList(body, 'tags', OCI_TAG, MAX_TAGS) ?? [version, LATEST],
+    includeVersionArg,
+    target: optionalField(body, 'target', STAGE, 128),
+    platforms: optionalList(body, 'platforms', PLATFORM, MAX_TAGS),
+    verifyCommand: verifyCommandOf(body, phase),
+    pruneOldTags: optionalFlag(body, 'pruneOldTags') ?? includeVersionArg,
   };
+}
+
+/**
+ * `command` with every `{{image}}` replaced by `imageRef`. The reference is checked here, whatever its caller did, so
+ * the one value spliced into the owner's shell command can never carry a quote, space, `$` or `;`.
+ */
+export function expandVerifyCommand(command: string, imageRef: string): string {
+  if (!IMAGE_REF.test(imageRef) || imageRef.startsWith('-')) throw new Refusal(400, 'The image reference is not safe to put in a command');
+  return command.replaceAll('{{image}}', imageRef);
 }
 
 /**
  * Digest of what the build reads besides the commit: a retry that changes the Dockerfile or context path must not
  * reuse an image built from the old recipe, even at the same commit.
  */
-export const recipeDigest = (dockerfile: string = DEFAULT_DOCKERFILE, context: string = DEFAULT_CONTEXT): string =>
-  createHash('sha256').update(JSON.stringify([dockerfile, context])).digest('hex').slice(0, 24);
+export const recipeDigest = (
+  dockerfile: string = DEFAULT_DOCKERFILE, context: string = DEFAULT_CONTEXT,
+  { target = null, platforms = null, includeVersionArg = true }: Partial<Pick<ReleaseRequest, 'target' | 'platforms' | 'includeVersionArg'>> = {},
+): string => {
+  // only a recipe that uses them hashes them, so images built before they existed keep the digest they were labelled with
+  const extras = target === null && platforms === null && includeVersionArg ? [] : [target, platforms, includeVersionArg];
+  return createHash('sha256').update(JSON.stringify([dockerfile, context, ...extras])).digest('hex').slice(0, 24);
+};
 
 /**
- * The job id: the same project, key, phase, commit and build recipe (registry, image, version, Dockerfile, context)
- * always name the same job, so a retry whose recipe changed builds afresh instead of attaching to a stale success.
+ * The job id: the same project, key, phase, commit and build recipe (registry, image, version, Dockerfile, context,
+ * stage, platforms, tags, image id and verify command) always name the same job, so a retry whose recipe changed builds afresh instead of attaching to a stale success.
  * A JSON array keeps the fields unambiguous whatever characters they hold.
  */
 export const releaseJobId = (
   projectId: string,
-  request: Pick<ReleaseRequest, 'idempotencyKey' | 'phase' | 'commitId' | 'registry' | 'image' | 'version'> & Partial<Pick<ReleaseRequest, 'dockerfile' | 'context'>>,
+  request: Pick<ReleaseRequest, 'idempotencyKey' | 'phase' | 'commitId' | 'registry' | 'image' | 'version'>
+    & Partial<Pick<ReleaseRequest, 'dockerfile' | 'context' | 'imageId' | 'tags' | 'includeVersionArg' | 'target' | 'platforms' | 'verifyCommand' | 'pruneOldTags'>>,
 ): string =>
   createHash('sha256')
     .update(JSON.stringify([
       projectId, request.idempotencyKey, request.phase, request.commitId, request.registry, request.image, request.version,
       request.dockerfile ?? DEFAULT_DOCKERFILE, request.context ?? DEFAULT_CONTEXT,
+      request.imageId ?? DEFAULT_IMAGE_ID, request.tags ?? [request.version, LATEST], request.includeVersionArg ?? true, request.target ?? null, request.platforms ?? null,
+      request.verifyCommand ?? null, request.pruneOldTags ?? request.includeVersionArg ?? true,
     ]))
     .digest('hex')
     .slice(0, 24);
@@ -193,6 +285,16 @@ export function tagsToRemove(tags: readonly string[], current: string, keep: num
 
 const baseOf = (request: ReleaseRequest): string => `${request.registry}/${request.image}`;
 
+/** The image a verify and a digest read are about, and the one a skipped build is recognised by: the first tag. */
+const primaryRefOf = (request: ReleaseRequest): string => `${baseOf(request)}:${request.tags[0]!}`;
+
+/** The workspace a build or verify job reads: its source tree and, inside it, the vetted Dockerfile and context. */
+interface Workspace {
+  readonly dir: string;
+  readonly dockerfile: string;
+  readonly context: string;
+}
+
 export class ReleaseJobs {
   /** Jobs in least- to most-recently used order. */
   private readonly jobs = new Map<string, Job>();
@@ -205,22 +307,24 @@ export class ReleaseJobs {
   /**
    * Starts the job `body` names, or attaches to it when it is already running or has succeeded. A failed or cancelled
    * job with the same id runs again. Refused with 409 while another release job of the same project is running.
-   * `auth` is used by this run's Docker commands only, through a private `DOCKER_CONFIG`; the job never holds it.
+   * `auth` is used by this run's Docker commands only, through a private `DOCKER_CONFIG`; the job never holds it. A
+   * `verify` job runs the owner's own command, so it refuses `auth` outright rather than ignore it.
    */
   async start(projectId: string, body: Record<string, unknown>, auth?: RegistryAuth): Promise<{ status: 200 | 202; job: ReleaseJobView }> {
     const request = releaseRequestOf(body);
+    if (request.phase === 'verify' && auth !== undefined) throw new Refusal(400, 'A verify job never takes registry credentials');
     const checkout = checkoutOf(this.deps.projectPath, projectId);
     const id = releaseJobId(projectId, request);
     const attached = this.admit(projectId, id);
     if (attached) return attached;
-    const source = request.phase === 'build' ? await this.sourceOf(projectId, checkout, request) : null;
+    const source = request.phase === 'push' ? null : await this.sourceOf(projectId, checkout, request);
     let launched = false;
     try {
       // The source took awaits to prepare: another start may have got in meanwhile.
       const raced = this.admit(projectId, id);
       if (raced) return raced;
-      const paths = source && { dockerfile: insideCheckout(source.dir, request.dockerfile), context: contextInsideCheckout(source.dir, request.context) };
-      const started = this.launch(projectId, id, request, paths, source, auth);
+      const workspace = source && { dir: source.dir, dockerfile: insideCheckout(source.dir, request.dockerfile), context: contextInsideCheckout(source.dir, request.context) };
+      const started = this.launch(projectId, id, request, workspace, source, auth);
       launched = true;
       return started;
     } finally {
@@ -271,12 +375,12 @@ export class ReleaseJobs {
   }
 
   private launch(
-    projectId: string, id: string, request: ReleaseRequest, paths: { dockerfile: string; context: string } | null,
+    projectId: string, id: string, request: ReleaseRequest, workspace: Workspace | null,
     source: BuildSource | null, auth: RegistryAuth | undefined,
   ): { status: 202; job: ReleaseJobView } {
     const job: Job = {
       view: {
-        id, projectId, phase: request.phase, state: 'running', image: `${baseOf(request)}:${request.version}`, version: request.version,
+        id, projectId, phase: request.phase, state: 'running', image: primaryRefOf(request), version: request.version,
         commitId: request.commitId, idempotencyKey: request.idempotencyKey, skipped: false, digest: null, message: null, output: '',
         startedAt: this.now(), finishedAt: null,
       },
@@ -287,7 +391,7 @@ export class ReleaseJobs {
     this.evict();
     void withDockerConfig(request.registry, auth, async (extraEnv) => {
       try {
-        return await this.execute(job, paths, extraEnv);
+        return await this.execute(job, workspace, extraEnv);
       } finally {
         await source?.release();
       }
@@ -360,21 +464,27 @@ export class ReleaseJobs {
     this.evict();
   }
 
-  private async execute(job: Job, paths: { dockerfile: string; context: string } | null, env: Readonly<Record<string, string>>): Promise<{ skipped?: boolean; digest?: string | null }> {
-    return paths ? this.build(job, paths, env) : this.push(job, env);
+  private async execute(job: Job, workspace: Workspace | null, env: Readonly<Record<string, string>>): Promise<{ skipped?: boolean; digest?: string | null }> {
+    if (workspace === null) return this.push(job, env);
+    return job.request.phase === 'verify' ? this.verify(job, workspace.dir) : this.build(job, workspace, env);
   }
 
   /** Runs one long command as the job's current step, failing the job on a non-zero exit. */
-  private async step(job: Job, args: readonly string[], timeoutMs: number, extraEnv: Readonly<Record<string, string>>): Promise<void> {
+  private async step(job: Job, command: StepCommand): Promise<void> {
     if (job.cancelled) throw new Error('Cancelled');
-    const command = this.deps.spawn('docker', args, { timeoutMs, extraEnv });
-    job.current = command;
-    const result = await command.done;
+    const { cmd, args, label, ...options } = command;
+    const running = this.deps.spawn(cmd, args, options);
+    job.current = running;
+    const result = await running.done;
     job.current = null;
     job.log = this.tailOf(job, result.output);
     if (result.cancelled || job.cancelled) throw new Error('Cancelled');
-    if (result.timedOut) throw new Error(`docker ${args[0]} timed out`);
-    if (result.code !== 0) throw new Error(`docker ${args[0]} failed (${result.code})`);
+    if (result.timedOut) throw new Error(`${label} timed out`);
+    if (result.code !== 0) throw new Error(`${label} failed (${result.code})`);
+  }
+
+  private docker(args: readonly string[], timeoutMs: number, extraEnv: Readonly<Record<string, string>>): StepCommand {
+    return { cmd: 'docker', args, label: `docker ${args[0]}`, timeoutMs, extraEnv };
   }
 
   /** The local image's labels, or null when there is no such image. */
@@ -390,42 +500,66 @@ export class ReleaseJobs {
   }
 
   private matches(labels: Record<string, string> | null, request: ReleaseRequest): boolean {
-    return labels?.[KEY_LABEL] === request.idempotencyKey && labels[COMMIT_LABEL] === request.commitId && labels[RECIPE_LABEL] === recipeDigest(request.dockerfile, request.context);
+    return labels?.[KEY_LABEL] === request.idempotencyKey && labels[COMMIT_LABEL] === request.commitId && labels[RECIPE_LABEL] === recipeDigest(request.dockerfile, request.context, request);
   }
 
-  private async build(job: Job, paths: { dockerfile: string; context: string }, env: Readonly<Record<string, string>>): Promise<{ skipped: boolean }> {
+  private async build(job: Job, paths: Workspace, env: Readonly<Record<string, string>>): Promise<{ skipped: boolean }> {
     const { request } = job;
     const base = baseOf(request);
-    if (this.matches(await this.labelsOf(`${base}:${request.version}`), request)) {
-      // A later release may have moved :latest since; re-point it at this version (cheap, idempotent).
-      const tagged = await this.deps.run('docker', ['tag', `${base}:${request.version}`, `${base}:latest`], QUERY_MS);
-      if (tagged.code !== 0) throw new Error(`docker tag failed (${tagged.code})`);
+    const [primary = '', ...others] = request.tags;
+    if (this.matches(await this.labelsOf(`${base}:${primary}`), request)) {
+      // A later release may have moved the other tags (`latest`) since; re-point them at this image (cheap, idempotent).
+      for (const tag of others) {
+        const tagged = await this.deps.run('docker', ['tag', `${base}:${primary}`, `${base}:${tag}`], QUERY_MS);
+        if (tagged.code !== 0) throw new Error(`docker tag failed (${tagged.code})`);
+      }
       return { skipped: true };
     }
-    await this.step(job, [
+    // a fixed-tag image has no `latest` to borrow layers from: its own first tag is the previous build
+    const cacheTag = request.tags.includes(LATEST) ? LATEST : primary;
+    await this.step(job, this.docker([
       'build', '-f', paths.dockerfile,
-      '--build-arg', `RELAY_VERSION=${request.version}`,
+      ...(request.includeVersionArg ? ['--build-arg', `RELAY_VERSION=${request.version}`] : []),
       '--build-arg', 'BUILDKIT_INLINE_CACHE=1',
-      '--cache-from', `${base}:latest`,
+      '--cache-from', `${base}:${cacheTag}`,
       '--label', `${KEY_LABEL}=${request.idempotencyKey}`,
       '--label', `${COMMIT_LABEL}=${request.commitId}`,
-      '--label', `${RECIPE_LABEL}=${recipeDigest(request.dockerfile, request.context)}`,
-      '-t', `${base}:${request.version}`,
-      '-t', `${base}:latest`,
+      '--label', `${RECIPE_LABEL}=${recipeDigest(request.dockerfile, request.context, request)}`,
+      ...(request.target === null ? [] : ['--target', request.target]),
+      ...(request.platforms === null ? [] : ['--platform', request.platforms.join(',')]),
+      ...request.tags.flatMap((tag) => ['-t', `${base}:${tag}`]),
       paths.context,
-    ], BUILD_MS, { ...env, DOCKER_BUILDKIT: '1' });
+    ], BUILD_MS, { ...env, DOCKER_BUILDKIT: '1' }));
     return { skipped: false };
+  }
+
+  /**
+   * Runs the owner's command against the built image, in the build's source tree. It holds no registry credential:
+   * `DOCKER_CONFIG` is withheld even from an environment that carries one, and so is `NODE_ENV`, which would bend the
+   * project's own tooling.
+   */
+  private async verify(job: Job, dir: string): Promise<Record<string, never>> {
+    const { request } = job;
+    const image = primaryRefOf(request);
+    if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
+    await this.step(job, {
+      cmd: 'sh', args: ['-c', expandVerifyCommand(request.verifyCommand!, image)], label: 'verify command', timeoutMs: VERIFY_MS, cwd: dir,
+      omitEnv: ['DOCKER_CONFIG', 'NODE_ENV'],
+      extraEnv: {
+        RELAY_BUILT_IMAGE: image, RELAY_RELEASE_VERSION: request.version, RELAY_RELEASE_COMMIT: request.commitId, RELAY_IMAGE_ID: request.imageId,
+      },
+    });
+    return {};
   }
 
   private async push(job: Job, env: Readonly<Record<string, string>>): Promise<{ digest: string | null }> {
     const { request } = job;
     const base = baseOf(request);
-    const image = `${base}:${request.version}`;
+    const image = primaryRefOf(request);
     if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
-    await this.step(job, ['push', image], PUSH_MS, env);
-    await this.step(job, ['push', `${base}:latest`], PUSH_MS, env);
+    for (const tag of request.tags) await this.step(job, this.docker(['push', `${base}:${tag}`], PUSH_MS, env));
     const digest = await this.digestOf(image, request);
-    await this.cleanUp(base, request.version);
+    if (request.pruneOldTags) await this.cleanUp(base, request.tags[0]!);
     return { digest };
   }
 

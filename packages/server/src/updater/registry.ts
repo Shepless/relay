@@ -14,6 +14,9 @@ const MANIFEST_ACCEPT = [
 ].join(', ');
 
 const TIMEOUT_MS = 8_000;
+/** How long one batch of tag probes may take in all, however many requests it makes. */
+const PROBE_BUDGET_MS = 15_000;
+const PROBE_CONCURRENCY = 4;
 const MAX_REDIRECTS = 3;
 /** The largest JSON document (manifest, index, config blob, token) read from a registry. */
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
@@ -371,6 +374,60 @@ export async function latestDigest(get: Fetch, registry: string, image: string, 
     // an unreachable or refusing registry is reported as "cannot say", which `/status` shows as no update known
     return null;
   }
+}
+
+/** What a tag probe found: `error` is a registry that could not say (refused, throttled, down, unreachable), never a missing tag. */
+export interface TagProbe {
+  readonly status: 'exists' | 'missing' | 'error';
+  /** The manifest digest the registry reported, when the tag exists. */
+  readonly digest: string | null;
+  /** Relay's own words for why the registry could not say; null unless `status` is `error`. */
+  readonly error: string | null;
+}
+
+/** One tag to look for and the caller's own id for it. */
+export interface TagProbeTarget {
+  readonly id: string;
+  readonly image: string;
+  readonly tag: string;
+}
+
+/**
+ * Whether `image:tag` exists: `HEAD /v2/<repo>/manifests/<tag>`. Only a `200` is `exists` and only a `404` is `missing`;
+ * every other answer (`401`, `403`, `429`, `5xx`, a timeout, a network failure) is `error`, so a registry that could not
+ * say is never mistaken for an unpublished tag.
+ */
+export async function probeRegistryTag(get: Fetch, registry: string, image: string, tag: string, auth?: RegistryAuth, scheme: RegistryScheme = 'auto'): Promise<TagProbe> {
+  try {
+    const answer = await imageClient(get, registry, image, auth, scheme)(`manifests/${encodeURIComponent(tag)}`, { method: 'HEAD', accept: MANIFEST_ACCEPT });
+    await answer.body?.cancel();
+    if (answer.status === 200) return { status: 'exists', digest: answer.headers.get('docker-content-digest')?.trim() || null, error: null };
+    if (answer.status === 404) return { status: 'missing', digest: null, error: null };
+    return { status: 'error', digest: null, error: refusal(answer.status, auth === undefined) };
+  } catch (error) {
+    return { status: 'error', digest: null, error: failure(registry, error, auth).message };
+  }
+}
+
+/**
+ * `probeRegistryTag` for each of `targets`, at most four at once and all within one 15 s budget: a probe still running
+ * when it runs out answers `error`. Results come back in the order asked.
+ */
+export async function probeRegistryTags(
+  get: Fetch, registry: string, targets: readonly TagProbeTarget[], auth?: RegistryAuth, scheme: RegistryScheme = 'auto', budgetMs: number = PROBE_BUDGET_MS,
+): Promise<readonly (TagProbeTarget & TagProbe)[]> {
+  const budget = AbortSignal.timeout(budgetMs);
+  const bounded: Fetch = (input, init) => get(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, budget]) : budget });
+  const results: (TagProbeTarget & TagProbe)[] = [];
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let at = next++; at < targets.length; at = next++) {
+      const target = targets[at]!;
+      results[at] = { ...target, ...(await probeRegistryTag(bounded, registry, target.image, target.tag, auth, scheme)) };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, targets.length) }, worker));
+  return results;
 }
 
 interface Manifest {

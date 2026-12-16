@@ -16,6 +16,7 @@ import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
 import type { McpServersService } from './mcp-servers';
 import { expandHome, inspectFolder } from './folder-inspect';
+import { probeRegistryTags } from '../updater/registry';
 import { checkRepository, cloneRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
@@ -576,7 +577,7 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.mcp.resolve' | ServedProjectName>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.release.job' | 'host.release.probe' | 'host.mcp.resolve' | ServedProjectName>;
 
 /** The host procedures the server serves for the calling project, not a host handler. */
 type ServedProjectName = 'preview.configure' | 'preview.detect' | 'integrations.mcpBindings';
@@ -591,6 +592,8 @@ export interface HostRoutes {
   readonly integrations: Pick<IntegrationsService, 'resolveRegistryAuth'>;
   /** Unseals MCP servers for an engine about to open a session, here alone: plaintext never rests in an engine. */
   readonly mcp: { resolve(projectId: string, serverIds: readonly string[]): Promise<ResolvedMcpServer[]> };
+  /** The `fetch` registry tag probes use; the platform's own when omitted. */
+  readonly registryFetch?: typeof fetch;
   /** Called whenever a push job is seen succeeded: a newly published image makes the update status cache stale. */
   readonly onReleasePushed?: () => void;
 }
@@ -683,6 +686,8 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
   switch (call.name) {
     case 'host.release.job':
       return { name: call.name, output: await observedReleaseJob(routes, projectId, call.input) };
+    case 'host.release.probe':
+      return { name: call.name, output: await releaseProbe(routes, call.input) };
     case 'host.mcp.resolve':
       return { name: call.name, output: { servers: await routes.mcp.resolve(projectId, call.input.serverIds) } };
     case 'preview.configure':
@@ -794,9 +799,9 @@ async function observedReleaseJob(
 }
 
 /**
- * A release job for the calling engine's project alone: the project is the one the IPC channel belongs to, and the
- * fields sent on are named one by one, so nothing the engine sends can point the sidecar at another project. A named
- * connection's credentials are resolved here, only for the registry it was saved for.
+ * A release job for the calling engine's project alone: the project is the one the IPC channel belongs to, and the IPC
+ * schema refuses every field a job does not have, so nothing the engine sends can point the sidecar at another project.
+ * A named connection's credentials are resolved here, only for the registry it was saved for, and never for `verify`.
  */
 async function releaseJob(
   { releases, integrations }: Pick<HostRoutes, 'releases' | 'integrations'>,
@@ -805,20 +810,30 @@ async function releaseJob(
 ): Promise<ReleaseJobOutput> {
   switch (input.op) {
     case 'start': {
-      const { idempotencyKey, phase, registry, image, version, commitId, dockerfile, context, worktreePath, connectionId } = input;
-      return releases.startReleaseJob(projectId, {
-        idempotencyKey, phase, registry, image, version, commitId,
-        ...(dockerfile === undefined ? {} : { dockerfile }),
-        ...(context === undefined ? {} : { context }),
-        ...(worktreePath === undefined ? {} : { worktreePath }),
-        ...(connectionId === undefined ? {} : { auth: integrations.resolveRegistryAuth(connectionId, registry) }),
-      });
+      // the IPC schema admits only a job's own fields (never a project), so what is left of the input goes on as it is
+      const { op, connectionId, ...job } = input;
+      void op; // the procedure's own discriminant is not part of the sidecar's job
+      // a verify job runs the owner's own command: it is never handed a registry credential
+      const auth = connectionId === undefined || job.phase === 'verify' ? undefined : integrations.resolveRegistryAuth(connectionId, job.registry);
+      return releases.startReleaseJob(projectId, { ...job, ...(auth === undefined ? {} : { auth }) });
     }
     case 'poll':
       return releases.pollReleaseJob(projectId, input.jobId);
     case 'cancel':
       return releases.cancelReleaseJob(projectId, input.jobId);
   }
+}
+
+/**
+ * Whether tags exist in `input.registry`, probed with the named connection's credentials (resolved here, only for the
+ * registry it was saved for) or anonymously when none is named.
+ */
+async function releaseProbe(
+  { integrations, registryFetch = fetch }: Pick<HostRoutes, 'integrations' | 'registryFetch'>,
+  input: Extract<HostCall, { name: 'host.release.probe' }>['input'],
+): Promise<Extract<HostAnswer, { name: 'host.release.probe' }>['output']> {
+  const auth = input.connectionId === undefined ? undefined : integrations.resolveRegistryAuth(input.connectionId, input.registry);
+  return { results: await probeRegistryTags(registryFetch, input.registry, input.targets, auth) };
 }
 
 /**

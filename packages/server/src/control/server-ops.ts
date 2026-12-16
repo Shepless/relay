@@ -198,7 +198,7 @@ export class UpdaterClient {
 /** What a release job is started with: the sidecar's `POST /releases/:id/jobs` body, never naming a project. */
 export interface ReleaseJobRequest {
   readonly idempotencyKey: string;
-  readonly phase: 'build' | 'push';
+  readonly phase: 'build' | 'verify' | 'push';
   readonly registry: string;
   readonly image: string;
   readonly version: string;
@@ -207,7 +207,16 @@ export interface ReleaseJobRequest {
   readonly context?: string;
   /** A clean worktree of the project at `commitId`; the sidecar vets it and builds from it. */
   readonly worktreePath?: string;
-  /** The registry's credentials, when it needs them; used for this run only. */
+  /** Which of the release's images this job is for; the sidecar reads `primary` when omitted. */
+  readonly imageId?: string;
+  readonly tags?: readonly string[];
+  readonly includeVersionArg?: boolean;
+  readonly target?: string;
+  readonly platforms?: readonly string[];
+  /** Only for `verify`, which never carries `auth`. */
+  readonly verifyCommand?: string;
+  readonly pruneOldTags?: boolean;
+  /** The registry's credentials, when it needs them (never on `verify`); used for this run only. */
   readonly auth?: RegistryCredentials;
 }
 
@@ -220,20 +229,21 @@ const releaseJobPath = (projectId: string, jobId: string): string =>
   `/releases/${safeSegment(projectId, 'project id')}/jobs/${safeSegment(jobId, 'release job id')}`;
 
 const JOB_STATES = new Set<ReleaseJobOutput['status']>(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
+const JOB_PHASES = new Set<ReleaseJobOutput['phase']>(['build', 'verify', 'push']);
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /** The sidecar's `{ job }` answer as the IPC contract's `ReleaseJobOutput`; a malformed one is refused, not guessed at. */
 export function releaseJobOf(body: unknown): ReleaseJobOutput {
   const job = ((body as { job?: unknown } | null)?.job ?? {}) as Record<string, unknown>;
-  const { phase, state: status } = job;
-  if (text(job['id']) === '' || text(job['image']) === '' || (phase !== 'build' && phase !== 'push') || !JOB_STATES.has(status as never)) {
+  const { phase, state: status } = job as { phase: ReleaseJobOutput['phase']; state: ReleaseJobOutput['status'] };
+  if (text(job['id']) === '' || text(job['image']) === '' || !JOB_PHASES.has(phase) || !JOB_STATES.has(status)) {
     throw new CodedError('failed', 'relay-docker answered a release job it could not describe');
   }
   const ended = status === 'failed' || status === 'cancelled';
   return {
     jobId: text(job['id']),
     phase,
-    status: status as ReleaseJobOutput['status'],
+    status,
     image: text(job['image']),
     digest: text(job['digest']) || null,
     outputTail: text(job['output']),
