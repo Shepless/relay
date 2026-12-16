@@ -16,7 +16,7 @@ import { ChatMarkdown } from './ChatMarkdown';
 import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
-import { ReleasePublishPlan } from './ReleasePublishPlan';
+import { hasPublishImages, ReleasePublishPlan } from './ReleasePublishPlan';
 import { ReleaseNotesEditor, TrainCard, milestoneLabel, slicesWord, type Train } from './release-train';
 import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
@@ -210,9 +210,6 @@ function ChangesToggle({ open, size, onToggle }: { readonly open: boolean; reado
 
 /** Once git tagging or the push has started, the cut can no longer be aborted or dismissed. */
 const pastPublishPoint = (release: Release): boolean => release.publishPhase === 'git' || release.publishPhase === 'push';
-
-/** Whether the release has a publish plan or shipped images to show; a single-image release has neither. */
-const hasPublishImages = (release: Release): boolean => (release.publishPlan?.items.length ?? 0) > 0 || (release.publishedImages?.length ?? 0) > 0;
 
 /** Still in the pre-publish verify phase (not yet building, tagging, or pushing). */
 const isVerifying = (release: Release): boolean => (release.state === 'pending' || release.state === 'running') && release.publishPhase == null;

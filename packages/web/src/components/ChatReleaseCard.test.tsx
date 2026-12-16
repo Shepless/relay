@@ -177,7 +177,7 @@ test('a multi-image release shows its publish plan at the gate with companion to
   await show([release({
     state: 'released', releasedAt: CARD_AT + 1,
     publishedImages: [
-      { id: 'primary', label: 'App', image: 'acme/app', tags: ['1.2.0'], status: 'pushed', reason: 'primary', digest: `sha256:${'a1'.repeat(32)}`, verified: true },
+      { id: 'primary', label: 'App', image: 'acme/app', tags: ['1.2.0'], status: 'pushed', reason: 'primary', digest: `ghcr.io/acme/app@sha256:${'a1'.repeat(32)}`, verified: true },
       { id: 'api', label: 'API', image: 'acme/api', tags: ['1.2.0'], status: 'skipped', reason: 'unchanged', digest: null, verified: false },
     ],
   })]);

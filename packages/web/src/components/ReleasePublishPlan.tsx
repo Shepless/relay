@@ -26,15 +26,23 @@ const REASON_LABEL: Readonly<Record<PlanItem['reason'], string>> = {
 /** How much of `sha256:<hex>` the row shows; the copy button carries the whole digest. */
 const SHORT_DIGEST = 'sha256:'.length + 12;
 
+/** A pushed digest is a docker `RepoDigests` entry (`<registry>/<image>@sha256:<hex>`), so the short form drops the repository. */
+const shortDigest = (digest: string): string => digest.slice(digest.indexOf('@') + 1).slice(0, SHORT_DIGEST);
+
 /** The owner may still change the plan until the release has reached git. */
 const editableAt = (release: Release): boolean =>
   (release.state === 'awaiting_gate' || release.state === 'held') && release.publishPhase !== 'git' && release.publishPhase !== 'push';
 
+/** Whether `ReleasePublishPlan` has anything to show, so a caller can skip the row that would hold it. */
+export const hasPublishImages = (release: Release): boolean =>
+  release.state === 'released' ? (release.publishedImages?.length ?? 0) > 0 : (release.publishPlan?.items.length ?? 0) > 0;
+
 export function ReleasePublishPlan({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
-  const shipped = release.publishedImages;
-  if (release.state === 'released') return shipped != null && shipped.length > 0 ? <ShippedImages images={shipped} /> : null;
-  const plan = release.publishPlan;
-  return plan != null && plan.items.length > 0 ? <PlannedImages projectId={projectId} release={release} plan={plan} /> : null;
+  if (!hasPublishImages(release)) return null;
+  const { publishedImages, publishPlan } = release;
+  return release.state === 'released' && publishedImages != null
+    ? <ShippedImages images={publishedImages} />
+    : publishPlan != null ? <PlannedImages projectId={projectId} release={release} plan={publishPlan} /> : null;
 }
 
 function PlannedImages({ projectId, release, plan }: { readonly projectId: string; readonly release: Release; readonly plan: Plan }) {
@@ -99,7 +107,7 @@ function ShippedImages({ images }: { readonly images: readonly PublishedImage[] 
 function Digest({ digest }: { readonly digest: string }) {
   return (
     <span className="flex min-w-0 items-center">
-      <code title={digest} className="code text-muted-foreground">{digest.slice(0, SHORT_DIGEST)}</code>
+      <code title={digest} className="code text-muted-foreground">{shortDigest(digest)}</code>
       <CopyButton text={digest} label="Copy digest" />
     </span>
   );

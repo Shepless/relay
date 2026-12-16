@@ -377,7 +377,7 @@ test('a gate with companion images lists the plan, toggles a companion and retri
   const shipped = release({
     releaseId: 'rel-5', state: 'released', releasedAt: Date.now(), commitId: null,
     publishedImages: [
-      { id: 'primary', label: 'App', image: 'acme/app', tags: ['3.5.0'], status: 'pushed', reason: 'primary', digest: `sha256:${'b2'.repeat(32)}`, verified: true },
+      { id: 'primary', label: 'App', image: 'acme/app', tags: ['3.5.0'], status: 'pushed', reason: 'primary', digest: `localhost:5000/acme/app@sha256:${'b2'.repeat(32)}`, verified: true },
       { id: 'worker', label: 'Worker', image: 'acme/worker', tags: ['3.5.0'], status: 'skipped', reason: 'unchanged', digest: null, verified: false },
     ],
   });

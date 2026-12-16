@@ -156,7 +156,7 @@ const PHASES = [
 
 /** Verify is a phase only for a release whose images have a verify command (or that is verifying now); a single-image release keeps Build → Git → Push. */
 const phasesOf = (release: Release, phase: NonNullable<Release['publishPhase']>) =>
-  PHASES.filter((each) => each.phase !== 'verify' || phase === 'verify' || release.publishPlan?.items.some((item) => item.hasVerify) === true);
+  PHASES.filter((each) => each.phase !== 'verify' || phase === 'verify' || release.publishPlan?.items.some((item) => item.included && item.hasVerify) === true);
 
 const phaseTone = (at: number, current: number): StatusTone => (at < current ? 'completed' : at === current ? 'building' : 'planned');
 
