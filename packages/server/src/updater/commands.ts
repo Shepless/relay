@@ -20,12 +20,14 @@ const KILL_GRACE_MS = 10_000;
 
 /**
  * Signals a detached child's whole process group (it leads one), so `npm` or `docker` helpers die with it; relay-docker
- * imports `node:*` only, so this cannot be `signalProcessGroup` from `@relay-v3/storage`. Falls back to the child alone.
+ * imports `node:*` only, so this cannot be `signalProcessGroup` from `@relay-v3/storage`. With `fallback` it signals the
+ * child alone when the group is gone; the final reap passes `false` because the leader is already reaped and its PID may be reused.
  */
-function signalGroup(pid: number, signal: NodeJS.Signals): void {
+function signalGroup(pid: number, signal: NodeJS.Signals, fallback = true): void {
   try {
     process.kill(-pid, signal);
   } catch {
+    if (!fallback) return;
     try {
       process.kill(pid, signal);
     } catch {
@@ -77,13 +79,13 @@ export function commandRunner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GRA
         settled = true;
         clearTimeout(timer);
         clearTimeout(killer);
-        if (child.pid !== undefined && (timedOut || overflowed)) signalGroup(child.pid, 'SIGKILL'); // reap anything that outlived the leader
+        if (child.pid !== undefined && (timedOut || overflowed)) signalGroup(child.pid, 'SIGKILL', false); // reap anything that outlived the leader
         resolve({ code, output: `${Buffer.concat(chunks).toString('utf8')}${note}` });
       };
       child.once('error', (error) => finish(1, error.message));
       child.once('close', (code, signal) => {
         const why = timedOut ? `${cmd} timed out after ${timeoutMs} ms` : overflowed ? `${cmd} output exceeded ${MAX_OUTPUT} bytes` : signal ? `${cmd} stopped by ${signal}` : '';
-        finish(code ?? 1, why);
+        finish(timedOut || overflowed ? 1 : (code ?? 1), why); // a command that trapped SIGTERM and exited 0 still failed
       });
     });
 }

@@ -583,6 +583,12 @@ describe('commandRunner', () => {
     expect(Number.isInteger(pid)).toBe(true);
     await vi.waitFor(() => expect(alive(pid)).toBe(false));
   });
+
+  test('a timed-out command that traps SIGTERM and exits 0 still reports failure', async () => {
+    const script = 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000)';
+    const result = await commandRunner({ PATH: process.env['PATH'] }, 50)(process.execPath, ['-e', script], 300);
+    expect(result).toMatchObject({ code: 1, output: expect.stringContaining('timed out after 300 ms') });
+  });
 });
 
 describe('HTTP', () => {
