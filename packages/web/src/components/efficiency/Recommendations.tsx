@@ -1,5 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { navigate, projectHref, settingsHref } from '../../layouts/nav';
+import { navigate, openSettings, projectHref } from '../../layouts/nav';
 import { Button } from '../relay/Button';
 import { Panel, PanelRow } from '../relay/Panel';
 import { StatusBadge, type StatusTone } from '../relay/Status';
@@ -24,13 +24,13 @@ const SUGGESTION: Readonly<Record<Suggestion['kind'], { readonly title: string; 
 
 interface Action {
   readonly label: string;
-  readonly href: (projectId: string) => string;
+  readonly open: (projectId: string) => void;
 }
 
-const OPEN_WORKFLOWS: Action = { label: 'Open Workflows', href: (projectId) => settingsHref('workflows', projectId) };
-const OPEN_SUBSCRIPTIONS: Action = { label: 'Open Subscriptions', href: (projectId) => settingsHref('subscriptions', projectId) };
-const PROJECT_SETTINGS: Action = { label: 'Project settings', href: (projectId) => projectHref(projectId, 'settings') };
-const RESOURCE_GOVERNOR: Action = { label: 'Resource governor', href: (projectId) => settingsHref('server', projectId) };
+const OPEN_WORKFLOWS: Action = { label: 'Open Workflows', open: () => openSettings('workflows') };
+const OPEN_SUBSCRIPTIONS: Action = { label: 'Open Subscriptions', open: () => openSettings('subscriptions') };
+const PROJECT_SETTINGS: Action = { label: 'Project settings', open: (projectId) => navigate(projectHref(projectId, 'settings')) };
+const RESOURCE_GOVERNOR: Action = { label: 'Resource governor', open: () => openSettings('server', 'resources') };
 
 /** Where each rule's fix lives: route and step advice in the workflows' slot lists, check advice in the project's checks or the host's governor. */
 const ACTION: Readonly<Record<Suggestion['kind'], Action>> = {
@@ -58,7 +58,7 @@ function Recommendation({ suggestion, projectId }: { readonly suggestion: Sugges
         {subject !== null && <p className="code m-0 max-w-full truncate">{subject}</p>}
         <p className="body m-0">{suggestion.detail}</p>
         {suggestion.instead !== null && <p className="small m-0 text-muted-foreground">Instead: <span className="font-mono">{suggestion.instead}</span></p>}
-        <Button size="sm" onClick={() => navigate(action.href(projectId))}>{action.label}</Button>
+        <Button size="sm" onClick={() => action.open(projectId)}>{action.label}</Button>
       </div>
     </PanelRow>
   );

@@ -2,7 +2,7 @@
 // Save) and when Relay cuts one (the `release.settings` policy, saved at once).
 import type { IntegrationConnection, RpcInput, RpcOutput } from '@relay-v3/contract';
 import { useMemo, type ReactNode } from 'react';
-import { navigate, settingsHref } from '../layouts/nav';
+import { openSettings } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
 import { PipelineStage } from './PipelineStage';
@@ -160,7 +160,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
           { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
         ]}
       />
-      <PublisherFields draft={draft} onChange={setDraft} connections={connections} missing={missing} projectId={projectId} target={target} />
+      <PublisherFields draft={draft} onChange={setDraft} connections={connections} missing={missing} target={target} />
       <PolicyRow external={draft.kind === 'external'} policy={policy} target={target} disabled={busy || !ready} set={set} />
       <PanelRow className="justify-end">
         {source === 'saved' && <Button size="sm" variant="ghost" disabled={bindings.busy} onClick={reset}>Reset to detected</Button>}
@@ -182,8 +182,8 @@ function Problems({ problem, edited, error }: { readonly problem: string | null;
   );
 }
 
-function PublisherFields({ draft, onChange, connections, missing, projectId, target }: {
-  readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly connections: Connections; readonly missing: boolean; readonly projectId: string; readonly target: string;
+function PublisherFields({ draft, onChange, connections, missing, target }: {
+  readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly connections: Connections; readonly missing: boolean; readonly target: string;
 }) {
   if (draft.kind === 'external') return <Note>Relay’s job ends once code is on <span className="font-mono text-foreground">{target}</span>. Your CI builds and ships from there, so Relay cuts no releases.</Note>;
   if (draft.kind === 'tag') return <Note>Nothing to set up — the tag is pushed to <span className="font-mono">origin</span> with the release notes.</Note>;
@@ -203,7 +203,7 @@ function PublisherFields({ draft, onChange, connections, missing, projectId, tar
             <span>The connection this project published through was removed, so releases can’t push. Pick another registry.</span>
           </p>
         )}
-        <Field label="Registry"><RegistrySelect draft={draft} onChange={onChange} connections={connections} invalid={missing} projectId={projectId} /></Field>
+        <Field label="Registry"><RegistrySelect draft={draft} onChange={onChange} connections={connections} invalid={missing} /></Field>
         {draft.registry === LOCAL && text('localRegistry', 'Local registry', DEFAULT_LOCAL_REGISTRY)}
         <div className="grid gap-2 md:grid-cols-3">{[text('image', 'Image', 'owner/app'), text('dockerfile', 'Dockerfile', 'Dockerfile'), text('context', 'Build context', '.')]}</div>
         {filled(host) && filled(draft.image) && (
@@ -214,8 +214,8 @@ function PublisherFields({ draft, onChange, connections, missing, projectId, tar
   );
 }
 
-function RegistrySelect({ draft, onChange, connections, invalid, projectId }: { readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly connections: Connections; readonly invalid: boolean; readonly projectId: string }) {
-  const choose = (registry: string) => (registry === MANAGE ? navigate(settingsHref('connections', projectId)) : onChange({ ...draft, registry }));
+function RegistrySelect({ draft, onChange, connections, invalid }: { readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly connections: Connections; readonly invalid: boolean }) {
+  const choose = (registry: string) => (registry === MANAGE ? openSettings('connections') : onChange({ ...draft, registry }));
   return (
     <Select value={invalid ? '' : draft.registry} onValueChange={choose}>
       <SelectTrigger aria-label="Registry connection" aria-invalid={invalid} className="w-full max-w-full min-w-0 aria-invalid:border-destructive">

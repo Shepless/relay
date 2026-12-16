@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
+import { parseHash } from '../layouts/nav';
 import { QuickSwitcher } from './QuickSwitcher';
 import { buildQuickSwitcherItems, filterQuickSwitcherItems } from './quick-switcher-items';
 
@@ -12,32 +13,35 @@ const PROJECTS = [
   { projectId: 'p2', summary: { title: '', needs: 0 } },
 ];
 
+const LEAD = parseHash('#/p/p1/lead?chat=c1');
+const HOME = parseHash('#/home');
+
 afterEach(() => {
   document.body.innerHTML = '';
   window.history.replaceState(null, '', '#');
 });
 
 test('items: Home and projects always, screens only inside a project, update only when offered', () => {
-  const labels = (projectId: string | null, updateTo: string | null) => buildQuickSwitcherItems({ projects: PROJECTS, projectId, settingsFromId: projectId, updateTo }).map((item) => `${item.group}/${item.label}`);
+  const labels = (projectId: string | null, updateTo: string | null) => buildQuickSwitcherItems({ projects: PROJECTS, projectId, location: projectId === null ? HOME : LEAD, updateTo }).map((item) => `${item.group}/${item.label}`);
   const outside = labels(null, null);
   expect(outside.slice(0, 3)).toEqual(['Go to/Home', 'Go to/Alpha', 'Go to/p2']);
   expect(outside.filter((label) => label.startsWith('This project'))).toEqual([]);
   expect(outside.filter((label) => label.startsWith('System settings'))).toHaveLength(5);
   expect(outside.some((label) => label.startsWith('Update'))).toBe(false);
-  const inside = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', settingsFromId: 'p1', updateTo: '3.21.0' });
+  const inside = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', location: LEAD, updateTo: '3.21.0' });
   expect(inside.filter((item) => item.group === 'This project')).toHaveLength(8);
-  expect(inside.find((item) => item.id === 'update')).toMatchObject({ label: 'Update to v3.21.0', href: '#/settings/server?from=p1' });
+  expect(inside.find((item) => item.id === 'update')).toMatchObject({ label: 'Update to v3.21.0', href: '#/p/p1/lead?chat=c1&settings=server.updates' });
   expect(inside.find((item) => item.id === 'project:p1')?.needsYou).toBe(true);
 });
 
-test('items: in Settings opened from a project, no project screens, but Settings links keep where it was opened from', () => {
-  const items = buildQuickSwitcherItems({ projects: PROJECTS, projectId: null, settingsFromId: 'p1', updateTo: null });
-  expect(items.some((item) => item.group === 'This project')).toBe(false);
-  expect(items.find((item) => item.id === 'settings:general')?.href).toBe('#/settings/general?from=p1');
+test('items: Settings links open over the current page, keeping its parameters', () => {
+  const href = (location: typeof LEAD) => buildQuickSwitcherItems({ projects: PROJECTS, projectId: null, location, updateTo: null }).find((item) => item.id === 'settings:subscriptions')?.href;
+  expect(href(LEAD)).toBe('#/p/p1/lead?chat=c1&settings=subscriptions');
+  expect(href(HOME)).toBe('#/home?settings=subscriptions');
 });
 
 test('filter keeps items containing every token, ignoring case', () => {
-  const items = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', settingsFromId: 'p1', updateTo: null });
+  const items = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', location: LEAD, updateTo: null });
   expect(filterQuickSwitcherItems(items, '  SERVER up ').map((item) => item.label)).toEqual(['Server & Updates']);
   expect(filterQuickSwitcherItems(items, '').length).toBe(items.length);
   expect(filterQuickSwitcherItems(items, 'zzz')).toEqual([]);
@@ -45,7 +49,7 @@ test('filter keeps items containing every token, ignoring case', () => {
 
 function mount() {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<QuickSwitcher projects={PROJECTS} projectId="p1" settingsFromId="p1" updateTo="3.21.0" />));
+  act(() => root.render(<QuickSwitcher projects={PROJECTS} projectId="p1" location={LEAD} updateTo="3.21.0" />));
   return root;
 }
 const key = (init: KeyboardEventInit, target: EventTarget = document) => act(() => void target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })));
@@ -81,7 +85,7 @@ test('arrows, Home and End move the selection (wrapping), and Enter navigates an
   press('End');
   expect(selected()).toBe('Update to v3.21.0');
   press('Enter');
-  expect(window.location.hash).toBe('#/settings/server?from=p1');
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1&settings=server.updates');
   expect(input()).toBeNull();
   act(() => root.unmount());
 });

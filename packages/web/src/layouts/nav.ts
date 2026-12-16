@@ -92,10 +92,6 @@ export const homeHref = (params?: Readonly<Record<string, string | undefined>>):
 export const projectHref = (projectId: string, screen: ProjectScreen, params?: Readonly<Record<string, string | undefined>>): string =>
   withQuery(projectPath(projectId, screen), paramsOf(params));
 
-/** The old spelling of a settings link, `#/settings/<section>?from=<project>`, which the app replaces by the overlay on that project's Lead. */
-export const settingsHref = (section: SettingsSection, fromProjectId?: string | null): string =>
-  withQuery(`#/settings/${section}`, paramsOf({ from: fromProjectId ?? undefined }));
-
 /** A screen name as written, its alias resolved; `#/…/work?tab=releases` is the old spelling of Releases. */
 function screenOf(name: string, params: URLSearchParams): { readonly screen: ProjectScreen; readonly params: URLSearchParams } | null {
   if (name === 'work' && params.get('tab') === 'releases') {
@@ -162,6 +158,15 @@ const underlying = (location: AppLocation): Place => (location.kind === 'legacyP
 /** `location`'s page with `section` (opened on `tab`, unless that is not one of its tabs or is its default) over it. */
 export const settingsOverlayHref = (location: AppLocation, section: SettingsSection, tab: string | null = null): string =>
   placeHref(underlying(location), { section, tab: tabOf(section, tab) });
+
+/**
+ * Opens `section` (on `tab`) over the page the owner is on now, so nothing beneath unmounts. From a closed Settings it is a
+ * new Back entry; while Settings is already open it replaces, so Back still closes in one step.
+ */
+export function openSettings(section: SettingsSection, tab: string | null = null, options?: { readonly replace?: boolean }): void {
+  const location = parseHash(window.location.hash);
+  navigate(settingsOverlayHref(location, section, tab), options ?? { replace: location.settings !== null });
+}
 
 /** `location`'s page with no settings over it. */
 export const settingsCloseHref = (location: AppLocation): string => placeHref(underlying(location), null);

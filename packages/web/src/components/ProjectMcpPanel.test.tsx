@@ -100,7 +100,8 @@ test('no servers says where to add them', async () => {
   const screen = render();
   await screen.servers([]);
   await screen.answer([]);
+  window.location.hash = '#/p/p1/settings?tab=pipeline';
   expect(document.body.textContent).toContain('Add connections with tools in System Settings → Connections to enable them for this project.');
   act(() => (Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Open Connections') as HTMLButtonElement).click());
-  expect(window.location.hash).toBe('#/settings/connections?from=p1');
+  expect(window.location.hash).toBe('#/p/p1/settings?tab=pipeline&settings=connections.tools');
 });

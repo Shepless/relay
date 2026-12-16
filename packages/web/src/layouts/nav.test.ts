@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { homeHref, navigate, parseHash, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsCloseHref, settingsHref, settingsOverlayHref, useLocation, workHref, type AppLocation } from './nav';
+import { homeHref, navigate, openSettings, parseHash, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,6 +15,17 @@ afterEach(() => {
 const plain = (location: AppLocation) => ({ ...location, params: location.params.toString() });
 /** The hash a location is replaced by, if it is not already the one true spelling. */
 const canonical = (hash: string): string | undefined => (parseHash(hash) as { canonical?: string }).canonical;
+
+test('openSettings lays the overlay over the current page: pushing from closed, replacing while open', () => {
+  window.location.hash = '#/p/p1/work?tab=board';
+  const before = window.history.length;
+  openSettings('subscriptions', 'usage');
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=subscriptions.usage');
+  expect(window.history.length).toBe(before + 1);
+  openSettings('server');
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=server');
+  expect(window.history.length).toBe(before + 1);
+});
 
 test('canonical hashes parse to their place with no canonical rewrite', () => {
   expect(plain(parseHash('#/home'))).toEqual({ kind: 'home', params: '', settings: null });
@@ -89,8 +100,6 @@ test('links spell canonical hashes; settings open and close over the page the ow
   expect(settingsOverlayHref(parseHash('#/work'), 'general')).toBe('#/home?settings=general');
   expect(settingsCloseHref(open)).toBe('#/p/p1/work?tab=board');
   expect(settingsCloseHref(parseHash('#/home?settings=server'))).toBe('#/home');
-  expect(settingsHref('workflows', 'p1')).toBe('#/settings/workflows?from=p1');
-  expect(settingsHref('general', null)).toBe('#/settings/general');
   const href = workHref({ sliceIds: [], milestoneIds: ['m1' as never] }, 'p1');
   expect(href).toBe('#/p/p1/work?tab=roadmap&milestone=m1&hlm=m1');
   expect(plain(parseHash(href))).toMatchObject({ kind: 'project', projectId: 'p1', screen: 'work' });

@@ -30,7 +30,7 @@ import { WorkspaceSplit } from '../components/relay/Templates';
 import { StatusCard } from '../components/StatusCard';
 import { UsageCard } from '../components/UsageCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
-import { navigate, projectHref, settingsHref, workHref } from '../layouts/nav';
+import { navigate, openSettings, projectHref, workHref } from '../layouts/nav';
 import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
@@ -475,7 +475,7 @@ type ComposerCardsProps = Omit<ComponentProps<typeof StatusCard>, 'onDismiss' | 
   readonly onProvidersOpen: (open: boolean) => void;
 };
 
-const openUsageBurn = () => navigate(`${settingsHref('subscriptions')}?tab=usage`);
+const openUsageBurn = () => openSettings('subscriptions', 'usage');
 
 /** Above the composer: the `/btw` answer, the `/status` summary (with Quick Compact once a chat is open) and the `/abtest` picker, each while open. */
 function ComposerCards({ cards, opened, compact, threadUsage, workflows, abTestPicker, onProvidersOpen, ...status }: ComposerCardsProps) {

@@ -147,7 +147,7 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
         {location.settings !== null && SETTINGS_PAGES[location.settings.section]({ projectId, themePreference })}
       </SettingsModal>
       {switcher(projectId)}
-      <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} settingsFromId={projectId} updateTo={updateTo} />
+      <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} location={location} updateTo={updateTo} />
     </FirstRunGate>
   );
 }

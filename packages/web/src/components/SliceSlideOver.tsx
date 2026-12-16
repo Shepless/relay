@@ -1,6 +1,6 @@
 import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { settingsHref } from '../layouts/nav';
+import { settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { messageOf } from '../transport/error';
 import { ConfirmModal } from '../ui/modal';
@@ -388,7 +388,7 @@ function HoldCard({ projectId, detail, status, actions, touch, worktree }: { rea
   const { code } = status;
   if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={worktree} actions={actions} touch={touch} />;
   const found = detail.holdDetail;
-  return <ReasonCard projectId={projectId} code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
+  return <ReasonCard code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
 }
 
 const go = (href: string, label: string) => <a key={href} href={href} className="inline-flex items-center text-xs text-primary underline-offset-2 hover:underline max-md:min-h-11">{label}</a>;
@@ -396,7 +396,6 @@ const muted = (text: string) => <p className="text-muted-foreground">{text}</p>;
 const of = <C extends HoldDetail['code']>(detail: HoldDetail | null, code: C) => (detail?.code === code ? (detail as Extract<HoldDetail, { code: C }>) : null);
 
 interface ReasonCardProps {
-  readonly projectId: string;
   readonly code: CardCode;
   /** The hold's plain words for the owner. */
   readonly reason: string;
@@ -410,8 +409,8 @@ interface ReasonCardProps {
 interface Controls {
   readonly again: (label: 'Resume' | 'Retry') => ReactNode;
   readonly settle: (label: string, settle: 'retry' | 'accept' | 'putBack', variant: 'primary' | 'outline') => ReactNode;
-  /** The project whose Settings the card's links open. */
-  readonly projectId: string;
+  /** Where the card's Settings links open over. */
+  readonly location: AppLocation;
   /** The card's heading, so its body does not say it again. */
   readonly reason: string;
   /** A phone's stacked card, where a row of three buttons has to wrap. */
@@ -438,10 +437,10 @@ const decide = (detail: HoldDetail | null, { settle, reason, touch }: Controls):
   };
 };
 
-const noModel = (detail: HoldDetail | null, { again, projectId }: Controls): Way => {
+const noModel = (detail: HoldDetail | null, { again, location }: Controls): Way => {
   const slots = of(detail, 'no_model')?.missingSlots ?? [];
   return {
-    controls: [go(settingsHref('subscriptions', projectId), 'Open Subscriptions'), again('Resume')],
+    controls: [go(settingsOverlayHref(location, 'subscriptions'), 'Open Subscriptions'), again('Resume')],
     body: slots.length > 0 && (
       <ul className="flex flex-col gap-1">
         {slots.map((slot) => (
@@ -455,9 +454,9 @@ const noModel = (detail: HoldDetail | null, { again, projectId }: Controls): Way
   };
 };
 
-const noReviewer = (detail: HoldDetail | null, { again, projectId }: Controls): Way => {
+const noReviewer = (detail: HoldDetail | null, { again, location }: Controls): Way => {
   const reviewer = of(detail, 'no_reviewer');
-  return { controls: [go(settingsHref('workflows', projectId), 'Edit workflow'), again('Resume')], body: reviewer !== null && muted(`${reviewer.configuredCount} configured, all from the ${reviewer.builderFamily} family.`) };
+  return { controls: [go(settingsOverlayHref(location, 'workflows'), 'Edit workflow'), again('Resume')], body: reviewer !== null && muted(`${reviewer.configuredCount} configured, all from the ${reviewer.builderFamily} family.`) };
 };
 
 const mergeFailed = (detail: HoldDetail | null, { again }: Controls): Way => {
@@ -497,14 +496,15 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
 };
 
 /** Any hold but the gate, and a stop: its plain reason as the heading, what it carries, and the controls that move it on. */
-function ReasonCard({ projectId, code, reason, detail, actions, touch }: ReasonCardProps) {
+function ReasonCard({ code, reason, detail, actions, touch }: ReasonCardProps) {
+  const location = useLocation();
   const act = (label: string, onClick: () => void, variant: 'primary' | 'outline') => (
     <Button key={label} variant={variant} size={touch ? 'touch' : 'md'} disabled={actions.busy} onClick={onClick}>{label}</Button>
   );
   const controls: Controls = {
     again: (label) => act(label, () => void actions.retry(), 'primary'),
     settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
-    projectId,
+    location,
     reason,
     touch,
   };

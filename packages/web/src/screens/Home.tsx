@@ -12,7 +12,7 @@ import { PageHeader } from '../components/relay/Shell';
 import { StatusBadge, StatusDot, StatusIcon, type StatusTone } from '../components/relay/Status';
 import { Page } from '../components/relay/Templates';
 import { shownVersion } from '../layouts/AppShell';
-import { homeHref, navigate, projectHref, settingsHref } from '../layouts/nav';
+import { homeHref, navigate, openSettings, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -25,7 +25,7 @@ type Project = ViewValue<'projects'>['projects'][number];
 const titleOf = (project: Project): string => project.summary.title || project.projectId;
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 const openAdd = () => navigate(homeHref({ add: '1' }), { replace: true });
-const openServer = () => navigate(settingsHref('server'));
+const openServer = () => openSettings('server');
 
 /**
  * Home (`#/home`): what needs the owner across projects, every project, and the host at a glance. It reads only the

@@ -3,7 +3,7 @@
 // `integrations.mcpBindings`, applied optimistically and rolled back for that server alone when the host refuses.
 import { MCP_ROLE_SCOPES, mcpAttachable, mcpCardStatus, mcpIsLarge, type McpRoleScope, type McpServer, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
-import { navigate, settingsHref } from '../layouts/nav';
+import { openSettings, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { cn } from '../ui/cn';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -84,12 +84,12 @@ function ServerRow({ server, scope, busy, onToggle, onScope }: {
   );
 }
 
-function Empty({ projectId }: { readonly projectId: string }) {
+function Empty() {
   return (
     <PanelRow className="flex-col justify-center py-6 text-center">
       <Icon name="plug" className="text-muted-foreground" />
       <p className="small text-muted-foreground">Add connections with tools in System Settings → Connections to enable them for this project.</p>
-      <Button size="sm" iconRight="external-link" onClick={() => navigate(settingsHref('connections', projectId))}>Open Connections</Button>
+      <Button size="sm" iconRight="external-link" onClick={() => openSettings('connections', 'tools')}>Open Connections</Button>
     </PanelRow>
   );
 }
@@ -137,16 +137,17 @@ function useMcpBindings(projectId: string) {
   return { bound, error, busy, read, change };
 }
 
-function ManageLink({ projectId, className }: { readonly projectId: string; readonly className?: string }) {
-  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsHref('connections', projectId)}>Manage connections</a>;
+function ManageLink({ className }: { readonly className?: string }) {
+  const location = useLocation();
+  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsOverlayHref(location, 'connections', 'tools')}>Manage connections</a>;
 }
 
 const HEADER = { step: 4, title: 'Agent Tools', sub: 'Connections whose tools this project’s agents may call. Off by default.' } as const;
 
-function actionsOf(servers: readonly McpServer[], bound: Bound, projectId: string) {
+function actionsOf(servers: readonly McpServer[], bound: Bound) {
   if (servers.length === 0) return null;
   const on = servers.filter(({ id }) => bound.has(id)).length;
-  return <><span className="text-xs font-medium tabular-nums text-muted-foreground">{on} of {servers.length} on</span><ManageLink projectId={projectId} className="hidden md:inline" /></>;
+  return <><span className="text-xs font-medium tabular-nums text-muted-foreground">{on} of {servers.length} on</span><ManageLink className="hidden md:inline" /></>;
 }
 
 export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
@@ -160,8 +161,8 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
     );
   }
   return (
-    <PipelineStage {...HEADER} actions={actionsOf(servers, bound, projectId)}>
-      {servers.length === 0 && <Empty projectId={projectId} />}
+    <PipelineStage {...HEADER} actions={actionsOf(servers, bound)}>
+      {servers.length === 0 && <Empty />}
       {servers.map((server) => (
         <ServerRow
           key={server.id} server={server} scope={bound.get(server.id)} busy={busy.has(server.id)}
@@ -170,7 +171,7 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
           onScope={(scope) => change(server.id, true, scope, scope)}
         />
       ))}
-      {servers.length > 0 && <PanelRow className="md:hidden"><ManageLink projectId={projectId} /></PanelRow>}
+      {servers.length > 0 && <PanelRow className="md:hidden"><ManageLink /></PanelRow>}
       {error !== null && <PanelRow><p role="alert" className="small text-destructive">{error}</p></PanelRow>}
     </PipelineStage>
   );

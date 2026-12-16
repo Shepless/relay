@@ -46,7 +46,7 @@ test('loading shows placeholders and a failed read says why, without hiding the 
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('The connection dropped');
   expect(text(shown('Host'))).toContain('Host status unavailable');
   click('Server & Updates');
-  expect(window.location.hash).toBe('#/settings/server');
+  expect(window.location.hash).toBe('#/home?settings=server');
 });
 
 test('with no projects it invites adding one, and Needs you stays out', async () => {
@@ -121,7 +121,7 @@ test('on a desktop the host strip is the page header\'s meta: version, engines, 
   expect(text(host)).not.toContain('Update to');
   await wire.show('server', { ...HOST, updateAvailable: '3.21.0' });
   click('Update to v3.21.0');
-  expect(window.location.hash).toBe('#/settings/server');
+  expect(window.location.hash).toBe('#/home?settings=server');
 });
 
 test('on a phone the page header is just the Home title: Needs you rows are two lines with a chevron and the host strip is the last panel', async () => {
@@ -141,7 +141,7 @@ test('on a phone the page header is just the Home title: Needs you rows are two 
   expect(text(host)).toContain('Relay v3.20.0');
   expect(text(host)).toContain('Engines 1/4 active · CPU 23% · Disk 184 GB free');
   click('Server');
-  expect(window.location.hash).toBe('#/settings/server');
+  expect(window.location.hash).toBe('#/home?settings=server');
 });
 
 test('Remove project… asks first, keeps files unless ticked, and says a failure inside the dialog', async () => {
