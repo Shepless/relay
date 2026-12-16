@@ -83,12 +83,6 @@ interface SubscriptionsProps {
 
 /** Every AI tool on this host as a card, with what can be done to each and, from the tab bar, to all of them; add one from a sheet. Its second tab is the host's token burn. */
 export function Subscriptions({ tab }: SubscriptionsProps) {
-  // A failed read is retried by remounting, which subscribes to the view afresh.
-  const [attempt, setAttempt] = useState(0);
-  return <SubscriptionsScreen key={attempt} tab={tab} onRetry={() => setAttempt((count) => count + 1)} />;
-}
-
-function SubscriptionsScreen({ tab, onRetry }: SubscriptionsProps & { readonly onRetry: () => void }) {
   const open = useTab(tab);
   const phone = useMediaQuery(BELOW_MD);
   const entry = useView(SUBSCRIPTIONS);
@@ -99,6 +93,12 @@ function SubscriptionsScreen({ tab, onRetry }: SubscriptionsProps & { readonly o
   const count = subscriptions?.length;
   const counts = useMemo(() => ({ accounts: count }), [count]);
   const add = () => setSheet({ kind: 'add' });
+  // A second reader (Lead Chat) may share the view, so a remount would not resubscribe it; ask the socket to.
+  const retry = () => {
+    const id = socket.subscribeView(SUBSCRIPTIONS);
+    socket.retryView(id);
+    socket.unsubscribeView(id);
+  };
   const act = (subscription: Subscription) => (action: SubscriptionAction) => {
     if (action.op === 'edit') return setSheet({ kind: 'edit', id: subscription.id });
     if (action.op === 'auth') return setSheet({ kind: 'auth', id: subscription.id, tab: action.tab });
@@ -126,7 +126,7 @@ function SubscriptionsScreen({ tab, onRetry }: SubscriptionsProps & { readonly o
       <div className="flex flex-col gap-4">
         {error !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{error}</span></Banner>}
         {open === 'usage' ? <UsageBurnPanel /> : (
-          <SubscriptionList subscriptions={subscriptions} failure={entry.status === 'error' ? entry.message : null} onRetry={onRetry} render={(subscription) => (
+          <SubscriptionList subscriptions={subscriptions} failure={entry.status === 'error' ? entry.message : null} onRetry={retry} render={(subscription) => (
             <SubscriptionCard key={subscription.id} subscription={subscription} busy={busy.has(subscription.id)} onAction={act(subscription)} />
           )} />
         )}

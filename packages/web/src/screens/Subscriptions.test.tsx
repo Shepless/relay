@@ -20,7 +20,7 @@ function InModal() {
 }
 
 /** The Subscriptions page on a socket over a fake wire: `show` pushes the view, `input` reads a call's input, `answer` answers it. */
-function renderSubscriptions({ inModal = false, tab }: { readonly inModal?: boolean; readonly tab?: string } = {}) {
+function renderSubscriptions({ inModal = false, otherReader = false, tab }: { readonly inModal?: boolean; readonly otherReader?: boolean; readonly tab?: string } = {}) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
@@ -28,6 +28,7 @@ function renderSubscriptions({ inModal = false, tab }: { readonly inModal?: bool
     timer: () => () => undefined,
   });
   act(() => events?.opened());
+  if (otherReader) socket.subscribeView({ name: 'subscriptions' });
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() =>
     root.render(
@@ -367,10 +368,21 @@ test('on a phone the Add action is a touch icon button beside a touch menu', () 
 });
 
 test('a view that cannot be read says so with a Retry that subscribes again, and the tab bar keeps no count', () => {
-  const screen = renderSubscriptions();
+  window.location.hash = '#/home?settings=subscriptions';
+  const screen = renderSubscriptions({ inModal: true });
   screen.fail('The host did not answer');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn\'t read subscriptions');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('The host did not answer');
+  expect(Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => tab.textContent)).toEqual(['Accounts', 'Usage & burn']);
+  expect(screen.subscribed()).toBe(1);
+  click(document, 'Retry');
+  expect(screen.subscribed()).toBe(2);
+  act(() => screen.root.unmount());
+});
+
+test('Retry still subscribes again when another reader (Lead Chat) shares the view', () => {
+  const screen = renderSubscriptions({ otherReader: true });
+  screen.fail('The host did not answer');
   expect(screen.subscribed()).toBe(1);
   click(document, 'Retry');
   expect(screen.subscribed()).toBe(2);
