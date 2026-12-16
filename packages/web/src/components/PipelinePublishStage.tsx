@@ -1,10 +1,11 @@
 // Pipeline stage 2, Builds & Releases: how a release is published (the project's `deployment` binding, saved with one
 // Save) and when Relay cuts one (the `release.settings` policy, saved at once).
-import type { IntegrationConnection, RpcInput, RpcOutput } from '@relay-v3/contract';
-import { useMemo, type ReactNode } from 'react';
+import { validateCompanionImages, type CompanionImage, type DetectedCompanion, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { useMemo, useState, type ReactNode } from 'react';
 import { openSettings } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
+import { PipelineCompanionsEditor } from './PipelineCompanionsEditor';
 import { PipelineStage } from './PipelineStage';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
@@ -24,6 +25,7 @@ type Policy = NonNullable<RpcOutput<'release.settings'>['settings']['releasePoli
 type Kind = 'external' | 'tag' | 'docker' | 'command';
 type Connections = ReturnType<typeof connectionsOf>;
 
+const NONE: readonly DetectedCompanion[] = [];
 const LOCAL = 'local';
 const MANAGE = 'manage';
 const DEFAULT_LOCAL_REGISTRY = 'localhost:5000';
@@ -38,6 +40,7 @@ interface Draft {
   readonly image: string;
   readonly dockerfile: string;
   readonly context: string;
+  readonly companions: readonly CompanionImage[];
 }
 
 function kindOf(target: Target): Kind {
@@ -50,25 +53,40 @@ const draftOf = (target: Target, localRegistry: string): Draft => ({
   kind: kindOf(target), command: target.command ?? '',
   registry: target.connectionId ?? LOCAL,
   localRegistry: target.connectionId === undefined && filled(target.registry ?? '') ? (target.registry ?? '') : localRegistry,
-  image: target.image ?? '', dockerfile: target.dockerfile ?? '', context: target.context ?? '',
+  image: target.image ?? '', dockerfile: target.dockerfile ?? '', context: target.context ?? '', companions: target.companions ?? [],
 });
 
 const optional = (key: 'dockerfile' | 'context', text: string) => (filled(text) ? { [key]: text.trim() } : {});
+
+/** The companion list as it would save (images normalized), or why it cannot; judged against the primary image so no two push one tag. */
+const checkCompanions = (draft: Draft) => validateCompanionImages(draft.companions, draft.image.trim() === '' ? undefined : draft.image.trim());
+
+function dockerBindingOf(draft: Draft, registries: ReadonlyMap<string, string>): Binding | null {
+  const local = draft.registry === LOCAL;
+  const registry = local ? draft.localRegistry.trim() : registries.get(draft.registry);
+  const companions = checkCompanions(draft);
+  if (registry === undefined || registry === '' || !filled(draft.image) || !companions.ok) return null;
+  const image = {
+    registry, image: draft.image.trim(), ...optional('dockerfile', draft.dockerfile), ...optional('context', draft.context),
+    ...(companions.companions.length > 0 ? { companions: companions.companions } : {}),
+  };
+  return local ? { area: 'deployment', integrationKey: 'local-docker', ...image } : { area: 'deployment', integrationKey: 'docker-registry', connectionId: draft.registry, ...image };
+}
 
 /** The binding the draft saves as; null while what its publisher needs is not filled in. */
 function bindingOf(draft: Draft, registries: ReadonlyMap<string, string>): Binding | null {
   if (draft.kind === 'external') return { area: 'deployment', integrationKey: 'relay', mode: 'none' };
   if (draft.kind === 'tag') return { area: 'deployment', integrationKey: 'relay', mode: 'tag' };
   if (draft.kind === 'command') return filled(draft.command) ? { area: 'deployment', integrationKey: 'relay', mode: 'command', command: draft.command.trim() } : null;
-  const local = draft.registry === LOCAL;
-  const registry = local ? draft.localRegistry.trim() : registries.get(draft.registry);
-  if (registry === undefined || registry === '' || !filled(draft.image)) return null;
-  const image = { registry, image: draft.image.trim(), ...optional('dockerfile', draft.dockerfile), ...optional('context', draft.context) };
-  return local ? { area: 'deployment', integrationKey: 'local-docker', ...image } : { area: 'deployment', integrationKey: 'docker-registry', connectionId: draft.registry, ...image };
+  return dockerBindingOf(draft, registries);
 }
 
 const FIELDS = ['integrationKey', 'mode', 'command', 'connectionId', 'registry', 'image', 'dockerfile', 'context'] as const;
-const sameTarget = (binding: Binding, target: Target): boolean => FIELDS.every((field) => (binding[field] ?? '') === (target[field] ?? ''));
+/** A companion list in one comparable form: key order and unset fields do not matter. */
+const canonical = (companions: readonly CompanionImage[] = []) =>
+  JSON.stringify(companions.map((each) => Object.entries(each).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))));
+const sameTarget = (binding: Binding, target: Target): boolean =>
+  FIELDS.every((field) => (binding[field] ?? '') === (target[field] ?? '')) && canonical(binding.companions) === canonical(target.companions);
 
 /** The docker-registry connections the project may push through, with the registry host each names. */
 function connectionsOf(all: readonly IntegrationConnection[]) {
@@ -161,6 +179,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
         ]}
       />
       <PublisherFields draft={draft} onChange={setDraft} connections={connections} missing={missing} target={target} />
+      {draft.kind === 'docker' && <CompanionStage draft={draft} onChange={setDraft} suggested={deployment.suggestedCompanions ?? NONE} connected={draft.registry !== LOCAL && !missing} />}
       <PolicyRow external={draft.kind === 'external'} policy={policy} target={target} disabled={busy || !ready} set={set} />
       <PanelRow className="justify-end">
         {source === 'saved' && <Button size="sm" variant="ghost" disabled={bindings.busy} onClick={reset}>Reset to detected</Button>}
@@ -168,6 +187,68 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
       </PanelRow>
       <Problems problem={problem} edited={dirty} error={bindings.error} />
     </PipelineStage>
+  );
+}
+
+/** The companion images and, for a saved connection, the test that its token can push every repository. */
+function CompanionStage({ draft, onChange, suggested, connected }: {
+  readonly draft: Draft; readonly onChange: (draft: Draft) => void; readonly suggested: readonly DetectedCompanion[]; readonly connected: boolean;
+}) {
+  const checked = checkCompanions(draft);
+  return (
+    <>
+      <PipelineCompanionsEditor companions={draft.companions} suggested={suggested} problem={checked.ok ? null : checked.reason} onChange={(companions) => onChange({ ...draft, companions })} />
+      {connected && <RegistryAccessTest draft={draft} companionsOk={checked.ok} />}
+    </>
+  );
+}
+
+type Test = RpcOutput<'integrations.connections'>['testResult'];
+type Outcome = { readonly kind: 'testing' } | { readonly kind: 'done'; readonly result: NonNullable<Test> } | { readonly kind: 'failed'; readonly message: string };
+
+/** Checks the saved connection can push every repository this project's releases would, each answered on its own line. */
+function RegistryAccessTest({ draft, companionsOk }: { readonly draft: Draft; readonly companionsOk: boolean }) {
+  const socket = useTransport();
+  const [run, setRun] = useState<{ readonly key: string; readonly outcome: Outcome } | null>(null);
+  const image = draft.image.trim();
+  const companions = draft.companions.map((each) => each.image.trim());
+  const key = [draft.registry, image, ...companions].join('\n');
+  const settle = (outcome: Outcome) => setRun((current) => (current === null || current.key === key ? { key, outcome } : current));
+  const test = () => {
+    setRun({ key, outcome: { kind: 'testing' } });
+    socket.call('integrations.connections', { op: 'test', id: draft.registry, image, ...(companions.length > 0 ? { images: companions } : {}) }).then(
+      ({ testResult }) => settle(testResult === undefined ? { kind: 'failed', message: 'The registry sent no answer.' } : { kind: 'done', result: testResult }),
+      (failure: unknown) => settle({ kind: 'failed', message: failure instanceof Error ? failure.message : String(failure) }),
+    );
+  };
+  // an answer belongs to the images it was asked about: once they change it is no longer shown
+  const outcome = run?.key === key ? run.outcome : null;
+  return (
+    <PanelRow top>
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <Button size="sm" icon="shield" loading={outcome?.kind === 'testing'} disabled={!filled(image) || !companionsOk || companions.some((each) => each === '')} onClick={test}>Test registry access</Button>
+        <TestOutcome outcome={outcome} />
+      </div>
+    </PanelRow>
+  );
+}
+
+function TestOutcome({ outcome }: { readonly outcome: Outcome | null }) {
+  if (outcome === null || outcome.kind === 'testing') return null;
+  if (outcome.kind === 'failed') return <p role="alert" className="small break-words text-destructive">{outcome.message}</p>;
+  const { result } = outcome;
+  const repositories = result.repositories ?? [];
+  return (
+    <ul aria-label="Registry access" className="flex w-full min-w-0 flex-col gap-1.5">
+      {repositories.length === 0 && <li className="small text-muted-foreground">{result.message}</li>}
+      {repositories.map((each) => (
+        <li key={each.image} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <StatusBadge tone={each.ok ? 'completed' : 'failed'}>{each.ok ? 'Can push' : 'Cannot push'}</StatusBadge>
+          <span className="font-mono text-xs [overflow-wrap:anywhere]">{each.image}</span>
+          {!each.ok && <span className="small min-w-0 [overflow-wrap:anywhere] text-muted-foreground">{each.message}</span>}
+        </li>
+      ))}
+    </ul>
   );
 }
 

@@ -35,8 +35,8 @@ function render() {
 }
 
 const TAG = { integrationKey: 'relay', mode: 'tag' } as const;
-const bindings = (target: object, source = 'saved', problem: string | null = null) => ({
-  deployment: { target, source, problem },
+const bindings = (target: object, source = 'saved', problem: string | null = null, suggestedCompanions: readonly object[] = []) => ({
+  deployment: { target, source, problem, ...(suggestedCompanions.length > 0 ? { suggestedCompanions } : {}) },
   preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
   events: { integrationKey: 'relay', connectionId: null, source: 'default' },
 });
@@ -52,10 +52,10 @@ const COMPOSE = { kind: 'web-compose', composeFile: 'docker-compose.yml', devBri
 const STATUS = (connected: boolean) => ({ checkoutBranch: 'dev', checkoutMatchesTarget: false, github: { connected, repo: connected ? 'o/r' : null, reason: connected ? null : 'gh is not signed in' } });
 
 /** Mounts the panel and answers stages 1–2's reads; `show` pushes views. */
-async function setup({ settings = { targetBranch: 'main', deliveryMode: 'direct', releasePolicy: 'manual' }, connected = false, target = TAG as object, source = 'saved', problem = null as string | null } = {}) {
+async function setup({ settings = { targetBranch: 'main', deliveryMode: 'direct', releasePolicy: 'manual' }, connected = false, target = TAG as object, source = 'saved', problem = null as string | null, suggested = [] as readonly object[] } = {}) {
   const screen = render();
   await screen.answer('release.settings', { settings, status: STATUS(connected) });
-  await screen.answer('integrations.bindings', bindings(target, source, problem));
+  await screen.answer('integrations.bindings', bindings(target, source, problem, suggested));
   return screen;
 }
 
@@ -308,4 +308,99 @@ test('a saved Docker publisher and a saved compose preview stay selectable when 
   await screen.show('preview', { ...PREVIEW, config: COMPOSE });
   await screen.show('host', host('ready', 'missing'));
   expect([radio('Publisher', 'Docker registry').disabled, radio('Preview', 'Docker Compose').disabled, hints()]).toEqual([false, false, []]);
+});
+
+const LOCAL_TARGET = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'me/app' } as const;
+const UPDATER = { id: 'updater', label: 'Updater', image: 'me/app-updater', dockerfile: 'updater/Dockerfile', tagMode: 'release', publishPolicy: 'always' } as const;
+const SIGNER_COMPANION = { id: 'signer', label: 'Signer', image: 'me/signer', dockerfile: 'signer/Dockerfile', context: 'signer', tagMode: 'fixed', fixedTag: '46.2.3', publishPolicy: 'if_missing' } as const;
+const SIGNER = { ...SIGNER_COMPANION, source: 'compose.yml (service: signer)' };
+const lastSave = (screen: Awaited<ReturnType<typeof setup>>) => screen.calls('integrations.bindings').at(-1);
+const labelled = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const click = (element: Element | null | undefined) => act(() => (element as HTMLElement).click());
+
+test('a single-image project sees one quiet Companion images row with Add companion, and no registry test for a Local registry', async () => {
+  await setup({ target: LOCAL_TARGET });
+  expect(document.body.textContent).toContain('Companion images');
+  expect(button('Add companion')).toBeDefined();
+  expect([document.querySelector('[aria-label="Suggested companions"]'), document.querySelector('[aria-label^="Companion 1"]'), button('Test registry access')]).toEqual([null, null, undefined]);
+});
+
+test('Add companion opens a blank row that keeps Save off until it is valid, then saves it; a saved companion edits, and removing the last one saves none', async () => {
+  const screen = await setup({ target: LOCAL_TARGET });
+  click(button('Add companion'));
+  expect(save(2).disabled).toBe(true);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Save is off: Companion "": ');
+  type('Companion 1 Label', 'Updater');
+  type('Companion 1 ID', 'updater');
+  type('Companion 1 Image', ' me/app-updater ');
+  type('Companion 1 Dockerfile', 'updater/Dockerfile');
+  expect(save(2).disabled).toBe(false);
+  act(() => save(2).click());
+  expect(lastSave(screen)).toEqual({ op: 'save', binding: { area: 'deployment', ...LOCAL_TARGET, companions: [UPDATER] } });
+  await screen.answer('integrations.bindings', bindings({ ...LOCAL_TARGET, companions: [UPDATER] }));
+  expect(save(2).disabled).toBe(true); // what is saved is what is shown
+
+  // the row stays open across the save; a fixed tag drops "Also push :latest"; On change asks for its watch paths
+  click(document.querySelector('[aria-label="Companion 1 tag mode"] button:last-child'));
+  expect(document.body.textContent).not.toContain('Also push :latest');
+  type('Companion 1 Fixed tag', '46.2.3');
+  pick('Companion 1 publish policy', 'On change');
+  expect(save(2).disabled).toBe(true);
+  type('Companion 1 Watch paths', 'updater/**, shared/');
+  act(() => save(2).click());
+  expect(lastSave(screen)).toEqual({
+    op: 'save',
+    binding: { area: 'deployment', ...LOCAL_TARGET, companions: [{ id: 'updater', label: 'Updater', image: 'me/app-updater', dockerfile: 'updater/Dockerfile', tagMode: 'fixed', fixedTag: '46.2.3', publishPolicy: 'on_change', watchPaths: ['updater/**', 'shared/'] }] },
+  });
+
+  await screen.answer('integrations.bindings', bindings({ ...LOCAL_TARGET, companions: [UPDATER] }));
+  click(labelled('Remove Updater'));
+  expect(document.querySelector('[aria-label^="Companion 1"]')).toBeNull();
+  act(() => save(2).click());
+  expect(lastSave(screen)).toEqual({ op: 'save', binding: { area: 'deployment', ...LOCAL_TARGET } });
+});
+
+test('a companion that would push the primary image’s tag is refused before Save, and a suggestion adds in one click without its source', async () => {
+  const screen = await setup({ target: LOCAL_TARGET, suggested: [SIGNER] });
+  const chip = document.querySelector('[aria-label="Suggested companions"] button') as HTMLButtonElement;
+  expect([chip.textContent, chip.title]).toEqual(['Signer', 'compose.yml (service: signer)']);
+  click(chip);
+  expect(document.querySelector('[aria-label="Suggested companions"]')).toBeNull(); // offered once
+  expect(labelled('Companion 1: Signer')?.getAttribute('aria-expanded')).toBe('false');
+  expect(save(2).disabled).toBe(false);
+  act(() => save(2).click());
+  expect(lastSave(screen)).toEqual({ op: 'save', binding: { area: 'deployment', ...LOCAL_TARGET, companions: [SIGNER_COMPANION] } });
+
+  click(button('Add companion'));
+  type('Companion 2 Label', 'Twin');
+  type('Companion 2 ID', 'twin');
+  type('Companion 2 Image', 'me/app');
+  expect(save(2).disabled).toBe(true);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('would both push me/app:<version>');
+});
+
+test('Test registry access checks the primary and every companion repository and shows each one; one refused repository is named', async () => {
+  const target = { integrationKey: 'docker-registry', connectionId: 'hub', registry: 'docker.io', image: 'me/app', companions: [UPDATER] };
+  const screen = await setup({ target });
+  await screen.show('integrations', { catalog: [], connections: [connection('hub', 'Docker Hub · me')], mcpServers: [] });
+  const listing = { catalog: [], connections: [connection('hub', 'Docker Hub · me')], mcpServers: [] };
+
+  click(button('Test registry access'));
+  expect(screen.calls('integrations.connections')).toEqual([{ op: 'test', id: 'hub', image: 'me/app', images: ['me/app-updater'] }]);
+  expect(button('Test registry access').disabled).toBe(true);
+  await screen.answer('integrations.connections', {
+    ...listing, testResult: { ok: false, status: 403, message: 'me/app-updater: refused', testedAt: 1, repositories: [
+      { image: 'me/app', ok: true, status: 200, message: 'ok' }, { image: 'me/app-updater', ok: false, status: 403, message: 'denied: requested access to the resource is denied' },
+    ] },
+  });
+  expect(Array.from(document.querySelectorAll('[aria-label="Registry access"] li')).map((row) => row.textContent)).toEqual([
+    'Can pushme/app', 'Cannot pushme/app-updaterdenied: requested access to the resource is denied',
+  ]);
+
+  // an answer is for the images it asked about: editing one hides it, and a refused call says why
+  type('Image', 'me/other');
+  expect(document.querySelector('[aria-label="Registry access"]')).toBeNull();
+  click(button('Test registry access'));
+  await screen.fail('integrations.connections', 'registry unreachable');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('registry unreachable');
 });
