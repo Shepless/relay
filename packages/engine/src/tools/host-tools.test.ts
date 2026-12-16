@@ -368,3 +368,11 @@ test('workflow\'s trigger actions send the triggers procedures the owner\'s wind
   await expect(call('workflow', { action: 'toggle_trigger', triggerId: 't-1', enabled: true })).rejects.toThrow('triggerId');
   expect(procedures).toHaveLength(8);
 });
+
+test('recipe build refuses copy and link entries that escape the worktree or link node_modules, keeping the saved recipe', async () => {
+  const { call, conn } = lead();
+  await call('recipe', { action: 'build', copy: ['.env'], link: ['data'] });
+  await expect(call('recipe', { action: 'build', copy: ['../secret'] })).rejects.toThrow('copy ../secret');
+  await expect(call('recipe', { action: 'build', link: ['web/node_modules'] })).rejects.toThrow('never linked');
+  expect(conn.prepare("SELECT value FROM standing_consents WHERE key = 'recipe:build'").get()).toEqual({ value: JSON.stringify({ copy: ['.env'], link: ['data'] }) });
+});

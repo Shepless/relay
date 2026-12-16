@@ -209,8 +209,8 @@ export function isAncestor(cwd: string, ancestor: string, descendant: string): P
   return gitTest(cwd, ['merge-base', '--is-ancestor', ancestor, descendant]);
 }
 
-/** The paths that differ between two commits, or between a commit and the working tree when `to` is omitted. */
+/** The paths that differ between two commits (a rename reports both its old and new path), or between a commit and the working tree when `to` is omitted. */
 export async function changedPaths(cwd: string, from: string, to?: string): Promise<string[]> {
-  const out = await runGit(cwd, ['diff', '--name-only', '-z', from, ...(to ? [to] : []), '--']);
+  const out = await runGit(cwd, ['diff', '--name-only', '--no-renames', '-z', from, ...(to ? [to] : []), '--']);
   return out.split('\0').filter(Boolean);
 }

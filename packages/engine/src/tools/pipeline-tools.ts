@@ -184,7 +184,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     if (jobId !== undefined) return jobs.read(jobId);
     const checks = toolChecks(conn);
     const where = checkPlaces(conn, repoDir, args);
-    return args.wait === false ? jobs.start((signal) => runPlaces(checks, where, signal)) : runPlaces(checks, where, jobs.signal);
+    return args.wait === false ? jobs.start((signal) => runPlaces(checks, where, signal)) : jobs.track((signal) => runPlaces(checks, where, signal));
   };
 
   /** Slice `sliceId`'s place, when it may move into milestone `to`: it is planned, and neither milestone is shipped. */

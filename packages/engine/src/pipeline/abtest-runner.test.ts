@@ -1,6 +1,6 @@
 import type { AbTestCard, RpcInput, Workflow } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
@@ -24,7 +24,7 @@ const GPT = { runner: 'codex', model: 'gpt-5' } as const;
 const FEATURE: Workflow = workflow('feature');
 
 /** What a replayed turn does: builds `built.txt`, gives a verdict, never answers (`hang`), or is reaped right as it ends (`reap`). */
-type Turn = 'build' | 'approve' | 'hang' | 'reap';
+type Turn = 'build' | 'build-game' | 'approve' | 'hang' | 'reap';
 
 /**
  * A/B runners over a real repository where slices S1 and S2 landed `feature.txt` and `other.txt` from the initial commit
@@ -57,6 +57,10 @@ function harness(turns: Record<string, Turn[]>) {
   /** What a scripted turn does in the session's worktree. */
   const act = async (turn: Turn | undefined, token: string, cwd: string): Promise<void> => {
     if (turn === 'build') writeFileSync(join(cwd, 'built.txt'), 'built\n');
+    if (turn === 'build-game') {
+      mkdirSync(join(cwd, 'game'));
+      writeFileSync(join(cwd, 'game/built.txt'), 'built\n');
+    }
     if (turn === 'approve') await server.call(token, 'verdict', { verdict: 'approve', summary: 'Fine.', findings: [{ text: 'Name it', severity: 'small' }] });
   };
   const spawn = () => {
@@ -244,4 +248,15 @@ test('a watchdog reap racing with turn completion scores the unchecked timed-out
     }],
     summary: { completedTrials: 1, challengerPassed: 0 },
   });
+});
+
+test('a build replay runs only the checks its changed files call for, as the Control\'s diff-scoped check did', async () => {
+  const h = harness({ S1: ['build-game'] });
+  // `web` has no folder and would fail if it ran: only a build confined to `game` may skip it.
+  h.conn.db.exec("DELETE FROM project_checks; INSERT INTO project_checks (position, cwd, command) VALUES (0, 'game', 'test -f built.txt'), (1, 'web', 'exit 1');");
+  const runner = h.start();
+  const runId = await h.begin(runner, { workflowSlug: 'feature', stepName: 'build', challenger: GPT, sliceIds: [S1 as never], initiatedBy: 'lead' });
+  await waitUntil(ended(h, runId));
+
+  expect(await cardOf(h, runner, runId)).toMatchObject({ trials: [{ challenger: { route: GPT, passed: true, error: null } }] });
 });

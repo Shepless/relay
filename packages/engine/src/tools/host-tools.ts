@@ -3,6 +3,7 @@
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
 import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { validateRecipePaths } from '../git/worktree-setup';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
@@ -246,6 +247,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       /** Keeps the whole build recipe in the project's records; its test command becomes the project check. */
       build: async (args) => {
         if (Object.keys(args).length === 0) throw new Error('say what changes: install, test, link, copy, ports or data');
+        for (const kind of ['copy', 'link'] as const) if (args[kind] !== undefined) validateRecipePaths(kind, args[kind]);
         if (args.test !== undefined) await settings['pipeline.tests']({ op: 'set', command: text(args, 'test') });
         keepRecipe(RECIPE.build, 'Build recipe', { ...recipe(RECIPE.build), ...args });
         return { saved: Object.keys(args) };

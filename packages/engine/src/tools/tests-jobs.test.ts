@@ -37,3 +37,19 @@ test('TestsJobs.drain aborts running jobs, waits for them to settle, and refuses
   expect(jobs.read(started.jobId)).toEqual({ jobId: started.jobId, state: 'failed', error: 'aborted' });
   expect(() => jobs.start(() => Promise.resolve({ command: 'true', checks: [], passed: true, results: [] }))).toThrow('draining');
 });
+
+test('TestsJobs.track answers like the run, but drain aborts and awaits it and refuses new ones', async () => {
+  const jobs = new TestsJobs();
+  const report = { command: 'true', checks: [], passed: true, results: [] };
+  await expect(jobs.track(() => Promise.resolve(report))).resolves.toBe(report);
+
+  let settled = false;
+  const tracked = jobs.track((signal) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => queueMicrotask(() => { settled = true; reject(new Error('aborted')); }), { once: true });
+  }));
+  const rejected = expect(tracked).rejects.toThrow('aborted');
+  await jobs.drain();
+  expect(settled).toBe(true);
+  await rejected;
+  await expect(jobs.track(() => Promise.resolve(report))).rejects.toThrow('draining');
+});

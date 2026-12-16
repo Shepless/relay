@@ -529,16 +529,16 @@ export class AbTestRunner {
     const { sessionId } = opened;
     if (signal.aborted) return { result: { ...failed(reasonOf(signal.reason), turn.route ?? challenger), ...(turn.usage ? { usage: turn.usage } : {}) }, ran: true, sessionId };
     if (turn.outcome === 'failed') return { result: turn, ran: true, sessionId };
-    const outcome = await (builds ? this.checked(worktree, dispatchId, signal) : this.judged(dispatchId));
+    const outcome = await (builds ? this.checked(worktree, step, dispatchId, signal) : this.judged(dispatchId));
     return { result: { ...outcome, ...(turn.route ? { route: turn.route } : {}), ...(turn.usage ? { usage: turn.usage } : {}) }, ran: true, sessionId };
   }
 
   /** A replayed build's outcome: refused when it changed nothing, else the project check on it, recorded nowhere on the slice. */
-  private async checked(worktree: Worktree, dispatchId: string, signal: AbortSignal): Promise<StepResult> {
+  private async checked(worktree: Worktree, step: WorkflowStep, dispatchId: string, signal: AbortSignal): Promise<StepResult> {
     const changed = await this.options.worktrees.changedFiles(worktree);
     if (changed.length === 0) return { ...failed('The build made no changes: an empty build is not a build'), failureKind: 'empty_build' };
     const { conn, blobs, worktrees, leases } = this.options;
-    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()));
+    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step });
     return ran.passed ? { outcome: 'succeeded', summary: `${changed.length} files changed; ${ran.summary}` } : { ...failed(ran.summary), ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) };
   }
 

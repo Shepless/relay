@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from './fixture';
-import { prepareWorktree } from './worktree-setup';
+import { prepareWorktree, validateRecipePaths } from './worktree-setup';
 
 let repo: ReturnType<typeof tempRepo>;
 let restorePath: string | undefined;
@@ -86,4 +86,54 @@ test('a changed lockfile-less folder still runs its install when a sibling lockf
   expect(existsSync(join(worktree, 'game/node_modules/.package-lock.json'))).toBe(true);
   expect(existsSync(join(worktree, FOLDER, 'node_modules'))).toBe(false);
   expect(read(repo.root, 'npm.log')).toBe('ci\n');
+});
+
+test('a lockless subfolder that declares dependencies the repository never installed still runs its install', async () => {
+  fakeNpm();
+  const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}', 'tool/package.json': '{"devDependencies":{"left-pad":"1.0.0"}}' });
+
+  await prepareWorktree(repo.repo, worktree, { install: ["cd 'tool' && npm ci", SKIPPED[0]!], ...NO_RECIPE });
+
+  expect(read(repo.root, 'npm.log')).toBe('ci\nci\n');
+  expect(existsSync(join(worktree, 'tool/node_modules'))).toBe(false);
+});
+
+test('a lockless subfolder that declares no dependencies and has no node_modules leaves the others\' installs skipped', async () => {
+  fakeNpm();
+  const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}', 'docs/package.json': '{"name":"docs"}' });
+
+  await prepareWorktree(repo.repo, worktree, { install: [SKIPPED[0]!], ...NO_RECIPE });
+
+  expect(read(repo.root, 'npm.log')).toBeNull();
+});
+
+test('copy and link refuse a source or destination that leaves the repository or worktree through a symlink or `..`', async () => {
+  const worktree = worktreeOf({ 'a.txt': 'a' });
+  const outside = join(repo.root, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'secret.txt'), 's');
+  symlinkSync(outside, join(repo.repo, 'escape')); // a committed symlink pointing out of the repository
+  mkdirSync(join(repo.repo, 'exit'));
+  writeFileSync(join(repo.repo, 'exit/f.txt'), 'x');
+  symlinkSync(outside, join(worktree, 'exit')); // a worktree folder that leads out of it
+
+  const run = (copy: string[], link: string[]) => prepareWorktree(repo.repo, worktree, { install: [], copy, link });
+  await expect(run(['escape/secret.txt'], [])).rejects.toThrow('resolves outside the repository');
+  await expect(run([], ['escape'])).rejects.toThrow('resolves outside the repository');
+  await expect(run(['exit/f.txt'], [])).rejects.toThrow('resolves outside the worktree');
+  await expect(run(['a.txt', '../a.txt'], [])).rejects.toThrow('not inside the worktree');
+    expect(existsSync(join(outside, 'f.txt'))).toBe(false);
+
+  await run(['a.txt'], ['a.txt', 'a.txt/node_modules', 'node_modules']); // an honest copy still works; a link into node_modules is skipped
+  expect(read(worktree, 'a.txt')).toBe('a');
+  expect(existsSync(join(worktree, 'node_modules'))).toBe(false);
+});
+
+test('validateRecipePaths accepts repository-relative paths and names what is wrong with the rest', () => {
+  expect(() => validateRecipePaths('copy', ['.env', 'config/local.json'])).not.toThrow();
+  expect(() => validateRecipePaths('copy', ['node_modules'])).not.toThrow(); // only a link of it is refused
+  expect(() => validateRecipePaths('link', ['/etc/passwd'])).toThrow('not inside the worktree');
+  expect(() => validateRecipePaths('copy', ['a/../../b'])).toThrow('not inside the worktree');
+  expect(() => validateRecipePaths('link', ['app/node_modules/x'])).toThrow('never linked');
+  expect(() => validateRecipePaths('link', 'a.txt')).toThrow('must be a list');
 });

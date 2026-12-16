@@ -474,3 +474,17 @@ test('draining TestsJobs aborts a running wait: false tests_run job without reco
   expect(row(conn, 'SELECT count(*) AS n FROM check_runs')).toEqual({ n: 0 });
   await expect(call(tools, 'tests_run', { wait: false })).rejects.toThrow('draining');
 });
+
+test('draining TestsJobs aborts and awaits a synchronous tests_run, and refuses a new one', async () => {
+  const { conn, blobs, repo, recordsDir } = project();
+  conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run('sleep 30');
+  const jobs = new TestsJobs();
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, jobs, now: () => 7 }));
+
+  const waiting = expect(call(tools, 'tests_run')).rejects.toThrow('The check was stopped before it finished');
+  await new Promise((resolve) => setImmediate(resolve)); // let the call reach its handler, which tracks the run
+  await jobs.drain();
+  await waiting;
+  expect(row(conn, 'SELECT count(*) AS n FROM check_runs')).toEqual({ n: 0 });
+  await expect(call(tools, 'tests_run')).rejects.toThrow('draining');
+});

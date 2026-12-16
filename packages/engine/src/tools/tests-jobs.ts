@@ -55,7 +55,7 @@ export function clipOutput(output: string, room: number, checkRunId: number): st
 
 type Job = { readonly state: 'running' } | ({ readonly state: 'done' } & TestsReport) | { readonly state: 'failed'; readonly error: string };
 
-/** The `tests_run` jobs started with `wait: false`, by id, oldest first; every running job is aborted and awaited on `drain()`. */
+/** The `tests_run` jobs started with `wait: false`, by id, oldest first; every running job (and tracked synchronous run) is aborted and awaited on `drain()`. */
 export class TestsJobs {
   private readonly jobs = new Map<string, Job>();
   private readonly running = new Set<Promise<void>>();
@@ -81,6 +81,15 @@ export class TestsJobs {
       .finally(() => { this.running.delete(settled); });
     this.running.add(settled);
     return { jobId, state: 'running' };
+  }
+
+  /** Runs `run` to its answer like a job without remembering it: `drain()` aborts and awaits it, and it is refused once draining. */
+  track(run: (signal: AbortSignal) => Promise<TestsReport>): Promise<TestsReport> {
+    if (this.abort.signal.aborted) return Promise.reject(new Error('The engine is draining: nothing new is started'));
+    const answer = new Promise<TestsReport>((resolve) => resolve(run(this.abort.signal)));
+    const settled = answer.then(() => undefined, () => undefined).finally(() => { this.running.delete(settled); });
+    this.running.add(settled);
+    return answer;
   }
 
   /** How job `jobId` stands: running, or its report, or why it failed. */

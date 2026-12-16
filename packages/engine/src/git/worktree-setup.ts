@@ -7,8 +7,8 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { cp, lstat, mkdir, readFile, rm, symlink } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
+import { cp, lstat, mkdir, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { dirname, isAbsolute, join, normalize, posix, relative, sep } from 'node:path';
 import type { Leased, ResourceBudget } from '../pipeline/containment';
 import { runCommand } from '../pipeline/run-command';
 import { runGit } from './git';
@@ -17,7 +17,7 @@ import { runGit } from './git';
 export interface BuildRecipe {
   /** Shell commands run in the worktree when its dependencies could not be hard-linked. */
   readonly install: readonly string[];
-  /** Paths (relative to the repository) symlinked into the worktree; a `node_modules` folder never is. */
+  /** Paths (relative to the repository) symlinked into the worktree; nothing under a `node_modules` folder ever is. */
   readonly link: readonly string[];
   /** Paths (relative to the repository) copied into the worktree. */
   readonly copy: readonly string[];
@@ -40,6 +40,7 @@ export class WorktreeSetupError extends Error {
   }
 }
 
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 const LOCKFILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
 const READ_RECIPE = "SELECT value FROM standing_consents WHERE key = 'recipe:build'";
 const TAIL_CHARS = 4000;
@@ -110,13 +111,27 @@ async function hardlinkDependencies(repoDir: string, worktreePath: string): Prom
 /**
  * Copies the repository's `node_modules` of package folder `dir`; undefined when there is nothing to copy. Without a
  * lockfile (`lockless`) the tracked `package.json` is the only proof the installed folder still fits this worktree:
- * when it changed, false (not undefined) so the install commands still run for that folder.
+ * when it changed, or when it declares dependencies the repository never installed, false (not undefined) so the
+ * install commands still run for that folder.
  */
 async function linkModules(repoDir: string, worktreePath: string, dir: string, lockless: boolean): Promise<boolean | undefined> {
   const source = join(repoDir, dir, 'node_modules');
-  if (!(await isRealDir(source))) return undefined;
+  if (!(await isRealDir(source))) return lockless && (await declaresDependencies(join(worktreePath, dir, 'package.json'))) ? false : undefined;
   if (lockless && !(await sameFile(join(repoDir, dir, 'package.json'), join(worktreePath, dir, 'package.json')))) return false;
   return hardlinkCopy(source, join(worktreePath, dir, 'node_modules'));
+}
+
+/** Whether the `package.json` at `file` lists any dependency of any kind; one that is missing or unreadable declares none. */
+async function declaresDependencies(file: string): Promise<boolean> {
+  try {
+    const manifest = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown> | null;
+    return DEPENDENCY_FIELDS.some((field) => {
+      const listed = manifest?.[field];
+      return listed !== null && typeof listed === 'object' && Object.keys(listed).length > 0;
+    });
+  } catch {
+    return false;
+  }
 }
 
 /** The nearest folder at or above `dir` that holds a lockfile. */
@@ -132,12 +147,59 @@ async function isRealDir(path: string): Promise<boolean> {
   return (await lstat(path).catch(() => null))?.isDirectory() === true;
 }
 
-/** `repoDir/path` and `worktreePath/path`, or undefined when `path` is not strictly inside the worktree. */
-function recipePaths(repoDir: string, worktreePath: string, path: string): { source: string; target: string } | undefined {
+/** Why a recipe `copy`/`link` entry is refused (not a repository-relative path inside the worktree, or a linked `node_modules`), or undefined when it is fine. */
+function recipePathProblem(kind: 'copy' | 'link', path: string): string | undefined {
+  const inside = normalize(path);
+  if (isAbsolute(path) || inside === '.' || inside === '..' || inside.startsWith(`..${sep}`)) return 'The path is not inside the worktree.';
+  return linksModules(kind, path) ? 'A node_modules folder is never linked.' : undefined;
+}
+
+/** A linked `node_modules` (or anything under one) would let a build write into the repository's own dependencies. */
+const linksModules = (kind: 'copy' | 'link', path: string): boolean => kind === 'link' && path.split(/[\\/]/).includes('node_modules');
+
+/** Refuses a saved recipe's `copy`/`link` list (`value`) that is not a list of paths `prepareWorktree` would accept. */
+export function validateRecipePaths(kind: 'copy' | 'link', value: unknown): void {
+  if (!Array.isArray(value) || value.some((path) => typeof path !== 'string')) throw new Error(`${kind} must be a list of repository-relative paths`);
+  for (const path of value as string[]) {
+    const problem = recipePathProblem(kind, path);
+    if (problem) throw new Error(`${kind} ${path}: ${problem}`);
+  }
+}
+
+const within = (root: string, path: string): boolean => {
+  const inside = relative(root, path);
+  return inside === '' || (inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside));
+};
+
+/** The real path of `path`, or of its deepest ancestor that exists (a dangling symlink is followed to its missing target, which throws). */
+async function realOrAncestor(path: string): Promise<string> {
+  for (let at = path; ; at = dirname(at)) {
+    if ((await lstat(at).catch(() => null)) !== null) return realpath(at);
+    if (dirname(at) === at) return at;
+  }
+}
+
+/**
+ * `repoDir/path` and `worktreePath/path` of a recipe entry, or undefined when the repository has no such file (or a link into `node_modules`, which is never made). Throws when
+ * the entry is not a plain path inside the worktree, or when, once symlinks are followed, the source leaves the repository
+ * or the target's existing ancestors leave the worktree (a committed symlink would otherwise carry a copy or link out).
+ */
+async function recipePaths(kind: 'copy' | 'link', repoDir: string, worktreePath: string, path: string): Promise<{ source: string; target: string } | undefined> {
+  if (linksModules(kind, path)) return undefined; // Saving such a recipe is refused; an older one is still honoured by hard-linking dependencies instead.
+  const command = `${kind} ${path}`;
+  const problem = recipePathProblem(kind, path);
+  if (problem) throw new WorktreeSetupError(command, problem);
+  const source = join(repoDir, path);
   const target = join(worktreePath, path);
-  const inside = relative(worktreePath, target);
-  if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return undefined;
-  return { source: join(repoDir, inside), target };
+  if (!existsSync(source)) return undefined; // An optional local file (a `.env`, say) this machine does not have.
+  try {
+    const [realSource, realRepo, realTarget, realWorktree] = await Promise.all([realpath(source), realpath(repoDir), realOrAncestor(target), realpath(worktreePath)]);
+    if (!within(realRepo, realSource)) throw new WorktreeSetupError(command, 'The source resolves outside the repository.');
+    if (!within(realWorktree, realTarget)) throw new WorktreeSetupError(command, 'The destination resolves outside the worktree.');
+  } catch (error) {
+    throw error instanceof WorktreeSetupError ? error : new WorktreeSetupError(command, error instanceof Error ? error.message : String(error));
+  }
+  return { source, target };
 }
 
 interface LockPackages {
@@ -214,9 +276,8 @@ async function canReflink(source: string, targetDir: string): Promise<boolean> {
 }
 
 async function copyIn(repoDir: string, worktreePath: string, path: string): Promise<void> {
-  const paths = recipePaths(repoDir, worktreePath, path);
-  if (!paths) throw new WorktreeSetupError(`copy ${path}`, 'The path is not inside the worktree.');
-  if (!existsSync(paths.source)) return; // An optional local file (a `.env`, say) this machine does not have.
+  const paths = await recipePaths('copy', repoDir, worktreePath, path);
+  if (!paths) return;
   try {
     await cp(paths.source, paths.target, { recursive: true, force: true });
   } catch (error) {
@@ -224,15 +285,13 @@ async function copyIn(repoDir: string, worktreePath: string, path: string): Prom
   }
 }
 
-/** Symlinks a shared file or folder; never a whole `node_modules`, which would let a build change the repository's. */
+/** Symlinks a shared file or folder; never a `node_modules`, which would let a build change the repository's. */
 async function linkIn(repoDir: string, worktreePath: string, path: string): Promise<void> {
-  const paths = recipePaths(repoDir, worktreePath, path);
-  if (!paths) throw new WorktreeSetupError(`link ${path}`, 'The path is not inside the worktree.');
-  const { source, target } = paths;
-  if (basename(target) === 'node_modules' || !existsSync(source) || (await lstat(target).catch(() => null))) return;
+  const paths = await recipePaths('link', repoDir, worktreePath, path);
+  if (!paths || (await lstat(paths.target).catch(() => null))) return;
   try {
-    await mkdir(dirname(target), { recursive: true });
-    await symlink(source, target);
+    await mkdir(dirname(paths.target), { recursive: true });
+    await symlink(paths.source, paths.target);
   } catch (error) {
     throw new WorktreeSetupError(`link ${path}`, error instanceof Error ? error.message : String(error));
   }

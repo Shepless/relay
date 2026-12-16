@@ -6,6 +6,7 @@ import { RuntimeStore } from '../pipeline/runtime';
 import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { Leased } from '../pipeline/containment';
 import { runInstall, WorktreeSetupError } from './worktree-setup';
+import { changedPaths } from './git';
 import { Worktrees } from './worktrees';
 
 let repo: ReturnType<typeof tempRepo>;
@@ -353,4 +354,14 @@ test('recover puts a ready milestone worktree an interrupted landing left detach
   expect(sh(made.path, 'symbolic-ref', 'HEAD')).toBe('refs/heads/relay/milestone-m1');
   expect(sh(repo.repo, 'rev-parse', 'relay/milestone-m1')).toBe(landed);
   expect(existsSync(join(made.path, 'rebased.txt'))).toBe(false);
+});
+
+test('changedPaths reports both the old and the new path of a rename, so a diff-scoped check never loses the source folder', async () => {
+  const base = commit(repo.repo, { 'game/a.ts': 'export const a = "a body long enough for git to see a rename";\n'.repeat(5) });
+  mkdirSync(join(repo.repo, 'web'));
+  sh(repo.repo, 'mv', 'game/a.ts', 'web/a.ts');
+  const head = commit(repo.repo, {}, 'rename');
+
+  expect((await changedPaths(repo.repo, base, head)).sort()).toEqual(['game/a.ts', 'web/a.ts']);
+  expect((await changedPaths(repo.repo, base)).sort()).toEqual(['game/a.ts', 'web/a.ts']);
 });

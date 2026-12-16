@@ -296,6 +296,9 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
 /** What running the project check reaches: the worktree's changed files, for a docs-only fast pass and to scope the checks to a diff. */
 type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases'> & { readonly worktrees: Pick<Worktrees, 'changedFiles'> };
 
+/** What an unrecorded run (an A/B replay) checks like the Control did: the files its build changed and the step whose limits hold it. */
+interface CheckScope { readonly changedFiles: readonly string[]; readonly step: Pick<WorkflowStep, 'timeout_ms' | 'idle_timeout_ms'> }
+
 /** The changed files of a worktree, listed once; undefined when git cannot list them (then nothing is skipped on their account). */
 type ChangedFiles = () => Promise<readonly string[] | undefined>;
 const changedOnce = ({ worktrees }: CheckDeps, { worktree }: CheckRecord): ChangedFiles => {
@@ -303,13 +306,20 @@ const changedOnce = ({ worktrees }: CheckDeps, { worktree }: CheckRecord): Chang
   return () => (listed ??= worktrees.changedFiles(worktree).catch(() => undefined));
 };
 
+/** The diff a run's checks are scoped to and the step limits that hold it: a recorded run's own, else its `scope`'s, else neither. */
+function checkScope(deps: CheckDeps, record: CheckRecord | undefined, scope: CheckScope | undefined): { diff?: ChangedFiles; limits?: CheckScope['step'] } {
+  if (record) return { diff: changedOnce(deps, record), limits: record.step };
+  return scope ? { diff: () => Promise.resolve(scope.changedFiles), limits: scope.step } : {};
+}
+
 /**
  * Runs the project's checks in `cwd` (or fast-passes docs-only `docs` and `revert` slices) under one `test` lease; beats `heartbeat` at most
  * every `HEARTBEAT_EVERY_MS`. With a `record`, the runs are kept as the slice's evidence and held to its step's limits, and a change
- * confined to some subfolder checks' folders runs only those and the root checks (`selectChecksForDiff`); without one, every check runs.
+ * confined to some subfolder checks' folders runs only those and the root checks (`selectChecksForDiff`); without one, every check runs
+ * unless a `scope` (nothing recorded) gives the changed files and step limits directly.
  */
-export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
-  const diff = record ? changedOnce(deps, record) : undefined;
+export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord, scope?: CheckScope): Promise<CheckRun> {
+  const { diff, limits } = checkScope(deps, record, scope);
   if (record && diff) {
     const fast = await docsFastCheck(deps, record, diff);
     if (fast) return fast;
@@ -320,8 +330,8 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   let beat = deps.now();
   const lease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
   const ran = await runChecks({
-    checks: selected, rootDir: cwd, lease, signal, idleTimeoutMs: record?.step.idle_timeout_ms || undefined,
-    ...(record ? { timeoutMs: record.step.timeout_ms } : {}),
+    checks: selected, rootDir: cwd, lease, signal, idleTimeoutMs: limits?.idle_timeout_ms || undefined,
+    ...(limits ? { timeoutMs: limits.timeout_ms } : {}),
     onOutput: () => {
       const at = deps.now();
       if (at - beat < HEARTBEAT_EVERY_MS) return;
@@ -815,7 +825,7 @@ async function turnOutcome(
 
 /** The files a repair changed and has not committed: tracked edits and new untracked files. */
 async function uncommittedFiles(build: Worktree): Promise<string[]> {
-  const tracked = (await runGit(build.path, ['diff', '--name-only', '-z', 'HEAD', '--'])).split('\0');
+  const tracked = (await runGit(build.path, ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'])).split('\0');
   const untracked = (await runGit(build.path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0');
   return [...new Set([...tracked, ...untracked].filter(Boolean))].sort();
 }
