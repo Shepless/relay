@@ -510,7 +510,11 @@ export class PreviewManager {
 
   /** Releases the proxy port `port` if a preview holds it, for Relay to bind it, once its listener has closed; whether one did. */
   async vacatePort(port: number): Promise<boolean> {
-    return (await this.loopback.vacatePort(port)) !== null;
+    const projectId = await this.loopback.vacatePort(port);
+    if (projectId === null) return false;
+    // its Preview Browser was opened on the vacated port: closed now, as a later setNetwork() no longer sees that port to tell it moved
+    await this.closeBrowser(projectId);
+    return true;
   }
 
   /** The origin each project's open (or opening) Preview Browser was pointed at, as the current network says. */

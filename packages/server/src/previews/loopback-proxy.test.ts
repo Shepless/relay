@@ -119,6 +119,15 @@ describe('the pool', () => {
     expect(await binding).toBe(pool.portOf('p-a'));
   });
 
+  test('vacating a port no project holds still waits for a listener released just before to close', async () => {
+    const port = await pool.ensure('p-a');
+    pool.release('p-a');
+    expect(await pool.vacatePort(port)).toBeNull();
+    const relay = createServer();
+    await new Promise<void>((resolve, reject) => relay.once('error', reject).listen(port, '127.0.0.1', resolve));
+    await new Promise((resolve) => relay.close(resolve));
+  });
+
   test('a bind overtaken by a release closes what it bound instead of keeping it', async () => {
     const binding = pool.ensure('p-a');
     pool.release('p-a');
@@ -444,10 +453,14 @@ describe('the manager', () => {
   test('Relay’s own port is never a preview’s: a port taken from one is given up, and Relay’s port move vacates the preview there', async () => {
     await host.manager.control('p-a', { action: 'start' });
     const port = portOf(await urlOf());
+    const close = vi.spyOn(previewBrowser, 'close').mockResolvedValue();
 
     expect(await host.manager.vacatePort(port + 1)).toBe(false);
+    expect(close).not.toHaveBeenCalled();
     expect(await host.manager.vacatePort(port)).toBe(true);
     expect(await refused(port)).toBe('ECONNREFUSED');
+    // its Preview Browser was on the vacated port, which a later network change can no longer tell it moved from
+    expect(close).toHaveBeenCalledExactlyOnceWith('p-a');
 
     await host.manager.setNetwork({ ...LOCAL, relayPort: port });
     const moved = portOf(await urlOf());

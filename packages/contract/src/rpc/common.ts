@@ -79,7 +79,7 @@ export const toMilestone = object({ target: literal('milestone'), milestoneId })
 export const sliceOrMilestone = discriminated('target', toSlice, toMilestone);
 
 /** A project file's path (`isRecordPath`): "docs/x.md", "designs/x.html", "reports/x.md", "qa/x.png" or "uploads/x". */
-export const recordPath = branded('record path (docs/*.md, designs/*.html, reports/*.md, qa/*.png or uploads/*)', (value: string): value is string => isRecordPath(value));
+export const recordPath = branded('record path (docs/*.md, designs/*.html, reports/*.md, qa/*.png, qa/*.jpg or uploads/*)', (value: string): value is string => isRecordPath(value));
 /** What to take from an attached record, in at most `ATTACHMENT_NOTE_MAX_CHARS` characters (code points, as SQLite counts them). */
 export const attachmentNote = branded(`note of at most ${ATTACHMENT_NOTE_MAX_CHARS} characters`, (value: string): value is string => [...value].length <= ATTACHMENT_NOTE_MAX_CHARS);
 

@@ -3,7 +3,7 @@
 
 /**
  * What a project file is, from the folder it lives in: a Living Doc (`docs/*.md`), a report (`reports/*.md`), a mock-up
- * (`designs/*.html`), a Visual QA screenshot (`qa/*.png`) or a file the owner uploaded (`uploads/*`, any type).
+ * (`designs/*.html`), a Visual QA screenshot (`qa/*.png` or `qa/*.jpg`) or a file the owner uploaded (`uploads/*`, any type).
  */
 export type RecordKind = 'doc' | 'report' | 'design' | 'screenshot' | 'upload';
 
@@ -15,12 +15,13 @@ export const ATTACHMENT_NOTE_MAX_CHARS = 280;
  * characters. `..` is only ever part of a name, never a step.
  */
 const RECORD_PATH = /^(docs|designs|reports|qa|uploads)\/[^./\\\p{Cc}][^/\\\p{Cc}]{0,199}$/u;
-/** Each folder's kind and the extension its files must have (an upload may be any type). */
-const FOLDERS: Readonly<Record<string, readonly [kind: RecordKind, extension: string | null]>> = {
-  docs: ['doc', 'md'],
-  designs: ['design', 'html'],
-  reports: ['report', 'md'],
-  qa: ['screenshot', 'png'],
+/** Each folder's kind and the extensions its files may have (an upload may be any type). */
+const FOLDERS: Readonly<Record<string, readonly [kind: RecordKind, extensions: readonly string[] | null]>> = {
+  docs: ['doc', ['md']],
+  designs: ['design', ['html']],
+  reports: ['report', ['md']],
+  // a screenshot is saved in the format it was captured in: Visual QA's PNGs, a browser annotation's JPEG
+  qa: ['screenshot', ['png', 'jpg']],
   uploads: ['upload', null],
 };
 /** An upload's `.relay-media` companion is storage's own, never a file an owner or agent works from. */
@@ -46,9 +47,9 @@ export function recordKindOf(path: string): RecordKind | undefined {
   const match = RECORD_PATH.exec(path);
   const folder = match ? FOLDERS[match[1] ?? ''] : undefined;
   if (!folder) return undefined;
-  const [kind, extension] = folder;
-  if (extension === null) return path.endsWith(MEDIA_SIDECAR) ? undefined : kind;
-  return path.endsWith(`.${extension}`) ? kind : undefined;
+  const [kind, extensions] = folder;
+  if (extensions === null) return path.endsWith(MEDIA_SIDECAR) ? undefined : kind;
+  return extensions.some((extension) => path.endsWith(`.${extension}`)) ? kind : undefined;
 }
 
 export const isRecordPath = (path: string): boolean => recordKindOf(path) !== undefined;

@@ -101,6 +101,8 @@ export class LoopbackProxyPool {
       await Promise.all([...this.closing]);
       return projectId;
     }
+    // a bind cancelled while it settled, or a listener released just before, may still be closing on `port`
+    await Promise.all([...this.closing]);
     return null;
   }
 
