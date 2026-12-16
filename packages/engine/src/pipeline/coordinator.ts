@@ -1,9 +1,10 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
-import type { ReviewVerdict, RpcHandlerMap, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
+import type { ReviewVerdict, RpcHandlerMap, RpcInput, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
 import { landMilestoneBranch, type MergedPullRequests } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
+import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
 import { preflight } from '../routing/router';
 import type { Snapshots } from '../views/session';
@@ -67,6 +68,9 @@ function restartMove(from: string | null, plan: RestartPlan | null): { event: st
 }
 type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve'
   | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.landMilestone'>;
+
+/** The `release.decide` decisions that carry the owner's choice of companion images. */
+const OVERRIDES_IMAGES: ReadonlySet<string> = new Set(['go', 'set_images']);
 
 type Landed = Awaited<ReturnType<PipelineHandlers['release.landMilestone']>>;
 const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_settings WHERE id = 1';
@@ -256,17 +260,7 @@ export class PipelineCoordinator {
         else await this.putBack(input.sliceId, 'The owner put it back');
         return DONE;
       },
-      'release.decide': async ({ releaseId, milestoneId, decision, note }) => {
-        const ref = releaseId ?? milestoneId;
-        if (ref === undefined) throw new Error('release.decide needs a releaseId or a milestoneId');
-        if (decision === 'abort') await this.abortRelease(ref);
-        else {
-          const drive = decision === 'retry' ? this.releases.retryHeld(ref) : this.releases.decide(ref, decision, note);
-          if (decision === 'retry' && drive === null) throw new Error(`Release ${ref} is not held`);
-          if (drive) this.driveRelease(drive);
-        }
-        return DONE;
-      },
+      'release.decide': async (input) => (await this.decideRelease(input), DONE),
       'release.cut': ({ title }) => {
         const releaseId = this.releases.cutTrain(title ?? 'Release');
         if (releaseId === null) throw new Error('No completed slice is ready to release, or a release is already open');
@@ -648,6 +642,24 @@ export class PipelineCoordinator {
 
   private drive(sliceId: string): void {
     if (!this.halting.has(sliceId)) this.run(sliceId, () => this.advance(sliceId));
+  }
+
+  /** The owner's (or Lead's) answer to a release: its gate, a retry, an abort, the choice of its companion images or a fresh probe of them. */
+  private async decideRelease({ releaseId, milestoneId, decision, note, imageOverrides }: RpcInput<'release.decide'>): Promise<void> {
+    const ref = releaseId ?? milestoneId;
+    if (ref === undefined) throw new Error('release.decide needs a releaseId or a milestoneId');
+    if (imageOverrides !== undefined && !OVERRIDES_IMAGES.has(decision)) throw new Error('imageOverrides go with "go" or "set_images"');
+    if (decision === 'abort') await this.abortRelease(ref);
+    else if (decision === 'set_images') this.releases.setImages(ref, imageOverrides ?? {});
+    else if (decision === 'reprobe') this.driveRelease(await this.releases.reprobe(ref));
+    else this.answerGate(ref, decision, note, imageOverrides);
+  }
+
+  /** `go`, `notYet` or `dismiss` at the gate, or a `retry` of a held release; the release is driven on when it goes or retries. */
+  private answerGate(ref: string, decision: 'go' | 'notYet' | 'dismiss' | 'retry', note: string | undefined, imageOverrides: ImageOverrides | undefined): void {
+    const drive = decision === 'retry' ? this.releases.retryHeld(ref) : this.releases.decide(ref, decision, note, imageOverrides);
+    if (decision === 'retry' && drive === null) throw new Error(`Release ${ref} is not held`);
+    if (drive) this.driveRelease(drive);
   }
 
   /** Aborts the open release `ref`, then waits for its driver and any step in flight to settle, so its worktree is gone when this answers. */

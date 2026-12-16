@@ -1,0 +1,147 @@
+import type { CompanionImage, DeploymentTarget } from '@relay-v3/contract';
+import { expect, test, vi } from 'vitest';
+import { applyImageOverrides, computePublishPlan, hasProbeErrors, type ImageOverrides, type PlanProbe, type PublishPlan } from './publish-plan';
+
+const companion = (id: string, extra: Partial<CompanionImage> = {}): CompanionImage =>
+  ({ id, label: id, image: `acme/${id}`, tagMode: 'release', publishPolicy: 'always', ...extra });
+
+const targetOf = (...companions: CompanionImage[]): DeploymentTarget => ({ integrationKey: 'local-docker', registry: 'localhost:5000', image: 'acme/app', companions });
+
+type Answer = 'exists' | 'missing' | { error: string };
+/** A registry answering per companion id; every ask is kept to show what was batched. */
+function registry(answers: Record<string, Answer>): { probe: PlanProbe; asked: { id: string; image: string; tag: string }[][] } {
+  const asked: { id: string; image: string; tag: string }[][] = [];
+  const probe: PlanProbe = (targets) => {
+    asked.push([...targets]);
+    return Promise.resolve(targets.map(({ id }) => {
+      const answer = answers[id] ?? 'missing';
+      return typeof answer === 'string' ? { id, status: answer, error: null } : { id, status: 'error' as const, error: answer.error };
+    }));
+  };
+  return { probe, asked };
+}
+
+interface Given { target: DeploymentTarget; answers: Record<string, Answer>; changed: string[]; base: string | null; overrides: ImageOverrides }
+async function plan(given: Partial<Given> & { target: DeploymentTarget }): Promise<{ plan: PublishPlan | null; asked: { id: string; image: string; tag: string }[][]; changedFiles: ReturnType<typeof vi.fn> }> {
+  const { probe, asked } = registry(given.answers ?? {});
+  const changedFiles = vi.fn(() => Promise.resolve(given.changed ?? []));
+  const computed = await computePublishPlan({
+    target: given.target, version: '1.2.0', headCommitId: 'head', baseCommitId: given.base === undefined ? 'base' : given.base,
+    changedFiles, probe, overrides: given.overrides ?? {}, now: 7,
+  });
+  return { plan: computed, asked, changedFiles };
+}
+
+const verdict = (computed: PublishPlan | null, id: string): { included: boolean; reason: string; probeStatus: string } => {
+  const item = computed?.items.find((candidate) => candidate.id === id);
+  if (!item) throw new Error(`no item ${id}`);
+  return { included: item.included, reason: item.reason, probeStatus: item.probeStatus };
+};
+
+test('a target that is no registry, or has no companions, has no plan', async () => {
+  expect((await plan({ target: { integrationKey: 'relay', mode: 'tag' } })).plan).toBeNull();
+  expect((await plan({ target: targetOf() })).plan).toBeNull();
+});
+
+test('the primary image is locked in and tagged by version and latest; each companion carries its own tags', async () => {
+  const { plan: computed } = await plan({ target: targetOf(
+    companion('a'), companion('b', { alsoLatest: false }), companion('signer', { tagMode: 'fixed', fixedTag: '46.2.3' }),
+  ), base: 'base' });
+  expect(computed).toMatchObject({ computedAt: 7, baseCommitId: 'base', headCommitId: 'head' });
+  expect(computed?.items.map(({ id, tags, locked, included }) => ({ id, tags, locked, included }))).toEqual([
+    { id: 'primary', tags: ['1.2.0', 'latest'], locked: true, included: true },
+    { id: 'a', tags: ['1.2.0', 'latest'], locked: false, included: true },
+    { id: 'b', tags: ['1.2.0'], locked: false, included: true },
+    { id: 'signer', tags: ['46.2.3'], locked: false, included: true },
+  ]);
+});
+
+test('always and manual are settled by the policy alone, with nothing diffed or asked of the registry', async () => {
+  const { plan: computed, asked, changedFiles } = await plan({ target: targetOf(companion('a'), companion('m', { publishPolicy: 'manual' })) });
+  expect([verdict(computed, 'a'), verdict(computed, 'm')]).toEqual([
+    { included: true, reason: 'always', probeStatus: 'skipped' }, { included: false, reason: 'manual', probeStatus: 'skipped' },
+  ]);
+  expect(asked).toEqual([]);
+  expect(changedFiles).not.toHaveBeenCalled();
+});
+
+test.each([
+  { name: 'watched path changed', changed: ['updater/main.go', 'README.md'], base: 'base', answers: {}, expected: { included: true, reason: 'watch_paths_changed', probeStatus: 'skipped' } },
+  { name: 'unchanged and on the registry', changed: ['README.md'], base: 'base', answers: { u: 'exists' as const }, expected: { included: false, reason: 'unchanged', probeStatus: 'exists' } },
+  { name: 'unchanged and missing from the registry', changed: [], base: 'base', answers: { u: 'missing' as const }, expected: { included: true, reason: 'missing_on_registry', probeStatus: 'missing' } },
+  { name: 'unchanged and the registry cannot be asked', changed: [], base: 'base', answers: { u: { error: 'HTTP 503' } }, expected: { included: false, reason: 'probe_failed', probeStatus: 'error' } },
+  { name: 'nothing shipped before', changed: [], base: null, answers: {}, expected: { included: true, reason: 'no_prior_release', probeStatus: 'skipped' } },
+])('on_change: $name', async ({ changed, base, answers, expected }) => {
+  const { plan: computed } = await plan({ target: targetOf(companion('u', { publishPolicy: 'on_change', watchPaths: ['updater/**'] })), changed, base, answers });
+  expect(verdict(computed, 'u')).toEqual(expected);
+});
+
+test.each([
+  { name: 'missing', answer: 'missing' as const, expected: { included: true, reason: 'missing_on_registry', probeStatus: 'missing' } },
+  { name: 'present', answer: 'exists' as const, expected: { included: false, reason: 'already_published', probeStatus: 'exists' } },
+  { name: 'unknown', answer: { error: 'timed out' }, expected: { included: false, reason: 'probe_failed', probeStatus: 'error' } },
+])('if_missing: $name', async ({ answer, expected }) => {
+  const { plan: computed } = await plan({ target: targetOf(companion('s', { publishPolicy: 'if_missing' })), answers: { s: answer } });
+  expect(verdict(computed, 's')).toEqual(expected);
+  if (answer !== 'exists' && answer !== 'missing') expect(computed?.items[1]?.probeError).toBe('timed out');
+});
+
+test('only the companions whose policy needs the registry are probed, in one batch, by the tag that outlives a release', async () => {
+  const { asked, changedFiles } = await plan({
+    target: targetOf(
+      companion('a'), companion('hit', { publishPolicy: 'on_change', watchPaths: ['hit/'] }), companion('miss', { publishPolicy: 'on_change', watchPaths: ['miss/'] }),
+      companion('signer', { tagMode: 'fixed', fixedTag: '46.2.3', publishPolicy: 'if_missing' }), companion('once', { publishPolicy: 'if_missing', alsoLatest: false }),
+    ),
+    changed: ['hit/x'],
+  });
+  expect(changedFiles).toHaveBeenCalledTimes(1);
+  expect(asked).toEqual([[
+    { id: 'miss', image: 'acme/miss', tag: 'latest' }, { id: 'signer', image: 'acme/signer', tag: '46.2.3' }, { id: 'once', image: 'acme/once', tag: '1.2.0' },
+  ]]);
+});
+
+test('a probe that throws marks every companion asked about, and a diff that cannot be read marks every on_change one, without throwing', async () => {
+  const target = targetOf(companion('s', { publishPolicy: 'if_missing' }), companion('u', { publishPolicy: 'on_change', watchPaths: ['u/'] }), companion('a'));
+  const computed = await computePublishPlan({
+    target, version: '1.2.0', headCommitId: 'head', baseCommitId: 'base', overrides: {}, now: 1,
+    changedFiles: () => Promise.reject(new Error('bad revision')), probe: () => Promise.reject(new Error('network down')),
+  });
+  expect(computed?.items.map(({ id, reason, probeStatus, probeError }) => ({ id, reason, probeStatus, probeError }))).toEqual([
+    { id: 'primary', reason: 'primary', probeStatus: 'skipped', probeError: null },
+    { id: 's', reason: 'probe_failed', probeStatus: 'error', probeError: 'network down' },
+    { id: 'u', reason: 'probe_failed', probeStatus: 'error', probeError: 'Could not list what changed since the last release: bad revision' },
+    { id: 'a', reason: 'always', probeStatus: 'skipped', probeError: null },
+  ]);
+  expect(hasProbeErrors(computed)).toBe(true);
+});
+
+test('hasProbeErrors is false for a plan whose probes all answered, and for none', async () => {
+  const { plan: computed } = await plan({ target: targetOf(companion('s', { publishPolicy: 'if_missing' })), answers: { s: 'missing' } });
+  expect([hasProbeErrors(computed), hasProbeErrors(null)]).toEqual([false, false]);
+});
+
+test('the owner\'s override flips a companion to owner_override, and toggling back restores the policy\'s own reason', async () => {
+  const { plan: base } = await plan({ target: targetOf(companion('a'), companion('m', { publishPolicy: 'manual' })) });
+  if (!base) throw new Error('no plan');
+  const toggled = applyImageOverrides(base, { a: false, m: true });
+  expect([verdict(toggled, 'a'), verdict(toggled, 'm')]).toEqual([
+    { included: false, reason: 'owner_override', probeStatus: 'skipped' }, { included: true, reason: 'owner_override', probeStatus: 'skipped' },
+  ]);
+  const restored = applyImageOverrides(toggled, { a: true, m: false });
+  expect(restored.items).toEqual(base.items);
+});
+
+test('the primary image cannot be left out and an unknown id is refused, changing nothing', async () => {
+  const { plan: base } = await plan({ target: targetOf(companion('a')) });
+  if (!base) throw new Error('no plan');
+  expect(() => applyImageOverrides(base, { primary: false })).toThrow('always published');
+  expect(() => applyImageOverrides(base, { a: false, ghost: true })).toThrow('no companion image "ghost"');
+  expect(applyImageOverrides(base, { primary: true }).items).toEqual(base.items);
+});
+
+test('a plan computed with kept overrides applies those of companions still there and drops the rest', async () => {
+  const { plan: computed } = await plan({ target: targetOf(companion('a'), companion('m', { publishPolicy: 'manual' })), overrides: { m: true, removed: false, primary: false } });
+  expect(computed?.items.map(({ id, included, reason }) => ({ id, included, reason }))).toEqual([
+    { id: 'primary', included: true, reason: 'primary' }, { id: 'a', included: true, reason: 'always' }, { id: 'm', included: true, reason: 'owner_override' },
+  ]);
+});

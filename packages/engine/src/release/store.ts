@@ -5,6 +5,7 @@ import { assertTransition, type Workflow, type WorkflowStep } from '@relay-v3/co
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { rollUpTurns } from '../pipeline/runtime';
+import { applyImageOverrides, type ImageOverrides, type PublishPlan } from './publish-plan';
 
 /** Where a release stands, as its row shows it; which steps are done is read from its run's dispatches. */
 export type ReleaseState = 'pending' | 'running' | 'awaiting_gate' | 'held' | 'released';
@@ -149,7 +150,24 @@ const EDIT_NOTES = `UPDATE releases SET notes = ?1, data_json = json_remove(json
 /** The target a release carries until the publish pins the project's recipe (`pinRecipe`): anything but a JSON object. */
 const UNPINNED_TARGET = 'none';
 
-const REFRESH_TARGETS = `UPDATE releases SET target = ?1, updated_at = ?2 WHERE ${SAFE_TO_REFRESH} AND target <> ?1 RETURNING id`;
+/**
+ * A release taking a new recipe forgets the plan it computed for the old one (which images it pushes and what the registry
+ * held), and keeps the owner's image choices only for the companions the new recipe still has.
+ */
+const REFRESH_TARGETS = `UPDATE releases SET target = ?1, updated_at = ?2, data_json = json_set(json_remove(${DATA}, '$.publishPlan'), '$.publishOverrides',
+    json(coalesce((SELECT json_group_object(o.key, json(CASE WHEN o.value THEN 'true' ELSE 'false' END)) FROM json_each(${DATA}, '$.publishOverrides') AS o
+      WHERE o.key IN (SELECT json_extract(c.value, '$.id') FROM json_each(?1, '$.companions') AS c)), '{}')))
+  WHERE ${SAFE_TO_REFRESH} AND target <> ?1 RETURNING id`;
+
+/** The plan of which images the release pushes, and the owner's choices over it, as stored. */
+const READ_PLAN = `SELECT CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishPlan' END AS plan,
+    CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishOverrides' END AS overrides FROM releases WHERE id = ?`;
+const SAVE_PLAN = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishPlan', json(?1)), updated_at = ?2 WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+const SAVE_OVERRIDES = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishOverrides', json(?1)), updated_at = ?2 WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+/** Whether the release's pinned recipe has companion images (which its gate must plan before it can go). */
+const HAS_COMPANIONS = `SELECT json_array_length(CASE WHEN json_valid(target) THEN target ->> '$.companions' END) > 0 AS has FROM releases WHERE id = ?`;
+/** The commit of the newest shipped release: what the next one's changes are measured from. */
+const LAST_SHIPPED = 'SELECT commit_id AS commitId FROM releases WHERE released_at IS NOT NULL AND commit_id IS NOT NULL ORDER BY released_at DESC, id DESC LIMIT 1';
 const UNPIN = `UPDATE releases SET target = ?1, commit_id = CASE WHEN ?2 THEN NULL ELSE commit_id END, updated_at = ?3
   WHERE id = ?4 AND ${SAFE_TO_REFRESH} RETURNING id`;
 
@@ -279,6 +297,54 @@ export class ReleaseStore {
   /** The owner saved a new recipe: every open release not yet publishing to git or the registry takes it. Inside a transaction. */
   refreshOpenTargets(targetJson: string, at: number): void {
     for (const { id } of this.conn.prepare(REFRESH_TARGETS).all(targetJson, at) as { id: string }[]) this.conn.changed('releases', id);
+  }
+
+  /** The plan of which images the release pushes, null when it has none (a single-image release, or a gate not yet reached). */
+  publishPlan(releaseId: string): PublishPlan | null {
+    const { plan } = this.readPlan(releaseId);
+    return plan === null ? null : JSON.parse(plan) as PublishPlan;
+  }
+
+  /** The owner's image choices kept on the release, by companion id. */
+  publishOverrides(releaseId: string): ImageOverrides {
+    const { overrides } = this.readPlan(releaseId);
+    return overrides === null ? {} : JSON.parse(overrides) as ImageOverrides;
+  }
+
+  private readPlan(releaseId: string): { plan: string | null; overrides: string | null } {
+    return (this.conn.prepare(READ_PLAN).get(releaseId) as { plan: string | null; overrides: string | null } | undefined) ?? { plan: null, overrides: null };
+  }
+
+  /** Whether the release's pinned recipe has companion images. */
+  hasCompanions(releaseId: string): boolean {
+    return (this.conn.prepare(HAS_COMPANIONS).get(releaseId) as { has: number | null } | undefined)?.has === 1;
+  }
+
+  /** The commit of the newest shipped release, null when none has shipped. */
+  lastShippedCommit(): string | null {
+    return (this.conn.prepare(LAST_SHIPPED).get() as { commitId: string } | undefined)?.commitId ?? null;
+  }
+
+  /** Keeps `plan` as the release's publish plan; refused once the release is publishing to git or the registry. Inside a transaction. */
+  savePublishPlan(releaseId: string, plan: PublishPlan, at: number): void {
+    if (!this.conn.prepare(SAVE_PLAN).get(JSON.stringify(plan), at, releaseId)) throw new Error(`Release ${releaseId} cannot have its images changed now`);
+    this.conn.changed('releases', releaseId);
+  }
+
+  /**
+   * The owner's choice of companion images for the open release `ref` (its id, or legacy its milestone's): merged over
+   * any earlier choices, laid over its plan, and both kept. An unknown companion, or the primary image left out, throws
+   * and changes nothing. Answers the release's id. Inside a transaction.
+   */
+  applyImageOverrides(ref: string, overrides: ImageOverrides, at: number): string {
+    const releaseId = this.openFor(ref);
+    const plan = releaseId === null ? null : this.publishPlan(releaseId);
+    if (releaseId === null || plan === null) throw new Error(`${ref} has no release with images to choose from`);
+    const merged = { ...this.publishOverrides(releaseId), ...overrides };
+    const applied = applyImageOverrides(plan, merged);
+    if (!this.conn.prepare(SAVE_OVERRIDES).get(JSON.stringify(merged), at, releaseId)) throw new Error(`Release ${releaseId} cannot have its images changed now`);
+    this.savePublishPlan(releaseId, applied, at);
+    return releaseId;
   }
 
   /**

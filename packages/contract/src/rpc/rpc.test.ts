@@ -167,6 +167,13 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     bad: { action: 'pin' },
     badPath: '$.pinned',
   },
+  {
+    name: 'release.decide',
+    input: { releaseId: 'rel-1', decision: 'set_images', imageOverrides: { updater: false, signer: true } },
+    output: { ok: true },
+    bad: { releaseId: 'rel-1', decision: 'go', imageOverrides: { updater: 'no' } },
+    badPath: '$.imageOverrides.updater',
+  },
   { name: 'release.settings', input: { op: 'set', changes: { pullRequests: true } }, output: { settings: { byItself: false, pullRequests: true } }, bad: { op: 'set', changes: { theme: 'dark' } }, badPath: '$.changes.theme' },
   {
     name: 'efficiency.stepRankings',
@@ -361,6 +368,19 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     badPath: '$.retentionDays',
   },
 ];
+
+test('release.list answers a release\'s publish plan and published images, and its verify phase', () => {
+  const item = { id: 'primary', label: 'Primary image', image: 'acme/app', tags: ['1.2.0', 'latest'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary', locked: true, hasVerify: false, probeStatus: 'skipped', probeError: null };
+  const release = {
+    releaseId: 'rel-1', milestoneId: null, milestoneCode: null, milestoneTitle: 'Train', version: '1.2.0', state: 'awaiting_gate', notes: '', notYet: false, notYetNote: null, steps: [],
+    publishPhase: 'verify', commitId: null, releasedAt: null, updatedAt: 1,
+    publishPlan: { computedAt: 1, baseCommitId: null, headCommitId: 'abc', items: [item, { ...item, id: 'signer', locked: false, reason: 'owner_override', defaultReason: 'unchanged', verifyCommand: './verify.sh {{image}}', hasVerify: true }] },
+    publishedImages: [{ id: 'primary', label: 'Primary image', image: 'acme/app', tags: ['1.2.0'], status: 'pushed', reason: 'primary', digest: 'sha256:abc', verified: true }],
+  };
+  const { output } = RPC_CATALOG['release.list'];
+  expect(output.parse(JSON.parse(JSON.stringify({ releases: [release] })))).toEqual({ releases: [release] });
+  expect(output.safeParse({ releases: [{ ...release, publishPlan: { ...release.publishPlan, items: [{ ...item, defaultReason: 'owner_override' }] } }] })).toMatchObject({ ok: false });
+});
 
 test('schemas round-trip valid payloads and reject malformed ones in all twelve namespaces, with no runtime dependency', () => {
   expect(new Set(ROUND_TRIPS.map((trip) => trip.name.split('.')[0]))).toEqual(new Set(NAMESPACES));

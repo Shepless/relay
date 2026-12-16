@@ -8,6 +8,7 @@ import type { Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { PublishAdapter } from './publish';
+import { computePublishPlan, type GateFacts, type ImageOverrides, type PublishPlan } from './publish-plan';
 import { ReleaseStore, type ReleasePatch, type ReleaseRow, type StepAttempt } from './store';
 
 /** What a release step adapter is given for one dispatch. */
@@ -31,6 +32,11 @@ export interface ReleaseAdapters {
   check(context: ReleaseStepContext): Promise<void>;
   /** The one `release-publish` step, through the project's chosen target. */
   readonly publish: PublishAdapter;
+  /**
+   * What the gate needs to plan a release's images (`computePublishPlan`): the release's pinned deployment, its head commit,
+   * the files changed since `baseCommitId` and a registry probe; null when the deployment pushes no companion images.
+   */
+  prepareGate?(release: ReleaseRow, baseCommitId: string | null): Promise<GateFacts | null>;
 }
 
 export interface ReleaseRunnerOptions {
@@ -112,33 +118,63 @@ export class ReleaseRunner {
   }
 
   /**
-   * The owner's answer at the gate of the open release `ref` (its id, or legacy the milestone it was made for): `go` passes it (and forgets any "Not yet");
+   * The owner's answer at the gate of the open release `ref` (its id, or legacy the milestone it was made for): `go` passes it (and forgets any "Not yet"),
+   * first laying the owner's `imageOverrides` over which images it pushes, all in one transaction;
    * `notYet` leaves it waiting, recording the answer and the owner's optional note; `dismiss` drops a release not being
    * published (`ReleaseStore.dismiss`).
    */
-  decide(ref: string, decision: 'go' | 'notYet' | 'dismiss', note?: string): void {
+  decide(ref: string, decision: 'go' | 'notYet' | 'dismiss', note?: string, imageOverrides?: ImageOverrides): void {
     this.conn.transaction(() => {
       if (decision === 'dismiss') {
         this.store.dismiss(ref, this.now());
         return;
       }
-      const releaseId = this.store.openFor(ref);
-      const release = releaseId === null ? undefined : this.store.load(releaseId);
-      if (!release || release.state !== 'awaiting_gate' || release.runId === null || release.workflow === null) {
-        throw new Error(`${ref} has no release waiting at its gate`);
-      }
-      const at = this.now();
-      if (decision === 'notYet') {
-        this.store.markNotYet(release.id, note ?? null, at);
-        return;
-      }
-      const gate = nextStep(release.workflow, this.store.attempts(release.runId));
-      if (gate?.step_type !== 'gate') throw new Error(`Release ${release.id} is not at a gate`);
-      this.store.finishDispatch(release.id, this.store.openDispatch(release.id, release.runId, gate, 1, at), 'succeeded', null, at);
-      this.store.clearNotYet(release.id, at);
-      this.store.unpinBeforePublish(release.id, at, false);
-      this.store.setState(release.id, 'running', at);
+      const release = this.waitingAtGate(ref);
+      if (decision === 'notYet') this.store.markNotYet(release.id, note ?? null, this.now());
+      else this.passGate(release, imageOverrides);
     });
+  }
+
+  /** The open release `ref` names, waiting at its gate with its run; throws when there is none. */
+  private waitingAtGate(ref: string): ReleaseRow & { readonly runId: string; readonly workflow: Workflow } {
+    const releaseId = this.store.openFor(ref);
+    const release = releaseId === null ? undefined : this.store.load(releaseId);
+    if (!release || release.state !== 'awaiting_gate' || release.runId === null || release.workflow === null) {
+      throw new Error(`${ref} has no release waiting at its gate`);
+    }
+    return { ...release, runId: release.runId, workflow: release.workflow };
+  }
+
+  /** Passes the gate: the owner's image choices first, then the gate's own dispatch, and the release runs on. Inside the decision's transaction. */
+  private passGate(release: ReleaseRow & { readonly runId: string; readonly workflow: Workflow }, imageOverrides: ImageOverrides | undefined): void {
+    const at = this.now();
+    const gate = nextStep(release.workflow, this.store.attempts(release.runId));
+    if (gate?.step_type !== 'gate') throw new Error(`Release ${release.id} is not at a gate`);
+    if (imageOverrides !== undefined && Object.keys(imageOverrides).length > 0) this.store.applyImageOverrides(release.id, imageOverrides, at);
+    // A recipe saved since the gate dropped its plan: letting the release go would silently leave its companion images out.
+    if (this.options.adapters.prepareGate && this.store.publishPlan(release.id) === null && this.store.hasCompanions(release.id)) {
+      throw new Error(`Release ${release.id} has companion images not yet checked: ask to reprobe it first`);
+    }
+    this.store.finishDispatch(release.id, this.store.openDispatch(release.id, release.runId, gate, 1, at), 'succeeded', null, at);
+    this.store.clearNotYet(release.id, at);
+    this.store.unpinBeforePublish(release.id, at, false);
+    this.store.setState(release.id, 'running', at);
+  }
+
+  /** The owner chooses which companion images the open release `ref` pushes (`ReleaseStore.applyImageOverrides`); its id. */
+  setImages(ref: string, imageOverrides: ImageOverrides): string {
+    return this.conn.transaction(() => this.store.applyImageOverrides(ref, imageOverrides, this.now()));
+  }
+
+  /** Asks the registry again about the images of the release `ref` waiting at its gate or held, keeping the owner's choices; its id. */
+  async reprobe(ref: string): Promise<string> {
+    const releaseId = this.store.openFor(ref);
+    const release = releaseId === null ? undefined : this.store.load(releaseId);
+    if (!release || (release.state !== 'awaiting_gate' && release.state !== 'held')) throw new Error(`${ref} has no release at its gate or held to probe`);
+    const plan = await this.planOf(release);
+    if (plan === null) throw new Error(`Release ${release.id} has no companion images to probe`);
+    this.conn.transaction(() => this.store.savePublishPlan(release.id, plan, this.now()));
+    return release.id;
   }
 
   /** The owner's retry of a held release: it runs again from the step that failed, with that step's full retry budget.
@@ -189,13 +225,34 @@ export class ReleaseRunner {
     return release;
   }
 
-  private enterGate(release: ReleaseRow): ReleaseAdvance {
-    if (release.state !== 'awaiting_gate') {
+  /** Which images the release would push, judged afresh; null when the host has no gate to judge by or the deployment has no companions. */
+  private async planOf(release: ReleaseRow): Promise<PublishPlan | null> {
+    const { prepareGate } = this.options.adapters;
+    if (!prepareGate || release.version === null) return null;
+    const baseCommitId = this.store.lastShippedCommit();
+    const facts = await prepareGate(release, baseCommitId);
+    if (facts === null) return null;
+    return computePublishPlan({ ...facts, version: release.version, baseCommitId, overrides: this.store.publishOverrides(release.id), now: this.now() });
+  }
+
+  /** Brings the release to its gate with the plan of its images (computed first, outside any transaction), then tells the owner. */
+  private async enterGate(release: ReleaseRow): Promise<ReleaseAdvance> {
+    if (release.state === 'awaiting_gate') return { status: 'waiting' };
+    this.busy.add(release.id);
+    try {
+      const plan = await this.planOf(release);
+      // An abort deleted the release while its images were being checked.
+      if (this.store.load(release.id) === undefined) return { status: 'waiting' };
       const at = this.now();
-      this.conn.transaction(() => this.store.setState(release.id, 'awaiting_gate', at));
+      this.conn.transaction(() => {
+        this.store.setState(release.id, 'awaiting_gate', at);
+        if (plan !== null) this.store.savePublishPlan(release.id, plan, at);
+      });
       this.options.onStateChange?.(this.load(release.id), 'awaiting_gate', at);
+      return { status: 'waiting' };
+    } finally {
+      this.busy.delete(release.id);
     }
-    return { status: 'waiting' };
   }
 
   /**

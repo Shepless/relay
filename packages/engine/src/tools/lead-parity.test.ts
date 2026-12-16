@@ -355,10 +355,18 @@ const PLAN: readonly Plan[] = [
       return [
         { action: 'cut', title: 'Train' }, { action: 'edit_notes', releaseId: 'rel-train', notes: 'What shipped' },
         { action: 'decide', releaseId: 'rel-train', decision: 'go' }, { action: 'land_milestone', milestoneId: M1, mode: 'direct' },
+        { action: 'decide', releaseId: 'rel-train', decision: 'set_images', imageOverrides: { updater: false } },
+        { action: 'decide', releaseId: 'rel-train', decision: 'reprobe' },
+        { action: 'decide', releaseId: 'rel-train', decision: 'go', imageOverrides: { signer: true } },
       ];
     },
     proves: async (_, p) => {
-      expect(reached.filter(({ name }) => name === 'release.decide').map(({ input }) => input)).toContainEqual({ releaseId: 'rel-train', decision: 'go' });
+      const decided = reached.filter(({ name }) => name === 'release.decide').map(({ input }) => input);
+      expect(decided).toContainEqual({ releaseId: 'rel-train', decision: 'go' });
+      expect(decided).toContainEqual({ releaseId: 'rel-train', decision: 'set_images', imageOverrides: { updater: false } });
+      expect(decided).toContainEqual({ releaseId: 'rel-train', decision: 'reprobe' });
+      expect(decided).toContainEqual({ releaseId: 'rel-train', decision: 'go', imageOverrides: { signer: true } });
+      await expect(p.call('release', { action: 'decide', releaseId: 'rel-train', decision: 'notYet', imageOverrides: { signer: true } })).rejects.toThrow('imageOverrides go with');
       await expect(p.call('release', { action: 'decide', releaseId: 'rel-missing', decision: 'go' })).rejects.toThrow('No open release rel-missing');
     },
   },
@@ -571,9 +579,13 @@ const PLAN: readonly Plan[] = [
   { tool: 'chat', calls: () => [{ action: 'rename', chatId: CHAT, title: 'Notes' }, ...['archive', 'unarchive', 'delete'].flatMap((action) => acts(action, { chatIds: [CHAT] }))] },
 ];
 
+/** The `release` decisions that change nothing outside Relay, so they run at once instead of putting a card up. */
+const RELEASE_AT_ONCE = new Set(['set_images', 'reprobe']);
+
 /** Whether a call of `tool` with `args` only puts a card to the owner, whose click runs it. */
 const isCard = (tool: string, args: Readonly<Record<string, unknown>>): boolean =>
-  TOOL_REGISTRY[tool]?.approval === 'owner' || TOOL_REGISTRY[tool]?.actions?.[String(args.action)]?.approval === 'owner';
+  !(tool === 'release' && RELEASE_AT_ONCE.has(String(args.decision)))
+  && (TOOL_REGISTRY[tool]?.approval === 'owner' || TOOL_REGISTRY[tool]?.actions?.[String(args.action)]?.approval === 'owner');
 
 /** A step dispatch still running in a run of its own, its worker's session open, and a stash in the repository. */
 function made(parity: Parity): void {

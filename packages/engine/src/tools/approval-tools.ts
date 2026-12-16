@@ -17,6 +17,7 @@ import { projectHandlers } from '../views/project-handlers';
 import { scopeOf } from './host-tools';
 import type { HostBridge, HostInput } from './preview';
 import { projectFileLocation } from './records';
+import type { ImageOverrides } from '../release/publish-plan';
 import type { ToolParts } from './actions';
 import type { ToolCaller, ToolHandler } from './server';
 
@@ -274,14 +275,33 @@ async function removeMilestone(places: ApprovalPlaces, project: Pick<RpcHandlerM
   return slices.length === 0 ? 'removed' : `removed with ${slices.length} planned slices`;
 }
 
-type ReleaseDecision = 'go' | 'notYet' | 'dismiss' | 'abort' | 'retry';
-const RELEASE_OUTCOME: Readonly<Record<ReleaseDecision, string>> = { go: 'releasing', notYet: 'put off', dismiss: 'dismissed', abort: 'aborted', retry: 'trying again' };
+type ReleaseDecision = 'go' | 'notYet' | 'dismiss' | 'abort' | 'retry' | 'set_images' | 'reprobe';
+const RELEASE_OUTCOME: Readonly<Record<ReleaseDecision, string>> = {
+  go: 'releasing', notYet: 'put off', dismiss: 'dismissed', abort: 'aborted', retry: 'trying again', set_images: 'images chosen', reprobe: 'registry checked again',
+};
 
 /** A `milestone` `release` decision, "go" when none is given; only "notYet" carries a note. */
 function releaseDecision(args: Args): ReleaseDecision {
   const decision = (args.decision ?? 'go') as ReleaseDecision;
   if (args.note !== undefined && decision !== 'notYet') throw new Error('a note goes with notYet');
   return decision;
+}
+
+/** A `release` `decide`'s `imageOverrides` (companion id to include or not), which only "go" and "set_images" carry; undefined when none are given. */
+function imageOverridesOf(args: Args, decision: ReleaseDecision): ImageOverrides | undefined {
+  const value = args.imageOverrides;
+  if (value === undefined) return undefined;
+  if (decision !== 'go' && decision !== 'set_images') throw new Error('imageOverrides go with "go" or "set_images"');
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || !Object.values(value).every((include) => typeof include === 'boolean')) {
+    throw new Error('imageOverrides must map companion ids to true or false');
+  }
+  return value as ImageOverrides;
+}
+
+/** The owner's image choices in a few words for a card, e.g. ` (without updater, with signer)`; nothing when there are none. */
+function overridesWords(overrides: ImageOverrides | undefined): string {
+  const words = Object.entries(overrides ?? {}).map(([id, include]) => `${include ? 'with' : 'without'} ${id}`);
+  return words.length === 0 ? '' : ` (${words.join(', ')})`;
 }
 
 /** The folder `cwd` names inside `repoDir` (the repository itself when absent), wherever its links lead. */
@@ -412,13 +432,14 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const open = id === null ? undefined : conn.prepare(OPEN_RELEASE).get(id) as { title: string; milestoneId: string | null } | undefined;
         if (id === null || !open) throw new Error(`No open release ${ref}`);
         // The card settles with its milestone's release; a train has no milestone, so its card binds to the release's own id.
-        return { title: `Release "${open.title}"?`, approveLabel: 'Release', bindings: [{ kind: 'release', id: open.milestoneId ?? id }], releaseId: id };
+        return { title: `Release "${open.title}"${overridesWords(imageOverridesOf(args, 'go'))}?`, approveLabel: 'Release', bindings: [{ kind: 'release', id: open.milestoneId ?? id }], releaseId: id };
       },
       run: async (args) => {
         const decision = releaseDecision(args);
         const note = args.note === undefined ? {} : { note: text(args, 'note') };
         const target = args.releaseId === undefined ? { milestoneId: milestoneIdOf(args) } : { releaseId: text(args, 'releaseId') };
-        await pipeline['release.decide']({ ...target, decision, ...note });
+        const imageOverrides = imageOverridesOf(args, decision);
+        await pipeline['release.decide']({ ...target, decision, ...note, ...(imageOverrides ? { imageOverrides } : {}) });
         return RELEASE_OUTCOME[decision];
       },
       runsAtOnce: (args) => releaseDecision(args) !== 'go',

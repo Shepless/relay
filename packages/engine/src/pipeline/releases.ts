@@ -5,6 +5,7 @@ import type { Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
+import { hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
@@ -76,10 +77,20 @@ export class Releases {
     return true;
   }
 
-  /** The owner's answer at release `ref`'s gate (its id, or legacy its milestone's; or their dismissal of it); on go, the release to drive on. */
-  decide(ref: string, decision: 'go' | 'notYet' | 'dismiss', note?: string): string | null {
-    this.runner.decide(ref, decision, note);
+  /** The owner's answer at release `ref`'s gate (its id, or legacy its milestone's; or their dismissal of it), with any choice of images on go; on go, the release to drive on. */
+  decide(ref: string, decision: 'go' | 'notYet' | 'dismiss', note?: string, imageOverrides?: ImageOverrides): string | null {
+    this.runner.decide(ref, decision, note, imageOverrides);
     return decision === 'go' ? this.store.openFor(ref) : null;
+  }
+
+  /** The owner's choice of which companion images release `ref` pushes; the release's id. */
+  setImages(ref: string, imageOverrides: ImageOverrides): string {
+    return this.runner.setImages(ref, imageOverrides);
+  }
+
+  /** Asks the registry again about release `ref`'s images; the release to drive on, since an auto-release held for a failed probe may now go. */
+  reprobe(ref: string): Promise<string> {
+    return this.runner.reprobe(ref);
   }
 
   /** Retries release `ref` (its id, or legacy its milestone's) when it is held; the release to drive on, else null. */
@@ -120,7 +131,8 @@ export class Releases {
 
   private byItself(releaseId: string): boolean {
     const row = this.conn.prepare(NOT_YET).get(releaseId) as { notYet: number | null } | undefined;
-    return row !== undefined && this.releasesByItself() && row.notYet !== 1;
+    // A registry that could not be asked about some image is the owner's to settle: an auto-release waits at its gate for them.
+    return row !== undefined && this.releasesByItself() && row.notYet !== 1 && !hasProbeErrors(this.store.publishPlan(releaseId));
   }
 
   private releasesByItself(): boolean {

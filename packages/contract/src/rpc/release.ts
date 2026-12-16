@@ -1,4 +1,4 @@
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string } from '../schema';
 import { count, done, milestoneId, name, none, procedure, sliceId, timestamp } from './common';
 
 const deliveryMode = oneOf(['direct', 'pull_request', 'milestone_branch']);
@@ -36,6 +36,44 @@ const releaseStep = object({ name, type: name, status: oneOf(['pending', 'runnin
 /** Who wrote a release's notes: the release-notes model, Relay's own fallback text, or the owner (whose edit is kept). */
 const notesSource = oneOf(['agent', 'deterministic', 'owner']);
 
+/** Why an image is, or is not, in a release's publish: its policy's verdict, a probe that failed, or the owner's own toggle. */
+const PUBLISH_PLAN_REASONS = ['primary', 'always', 'watch_paths_changed', 'no_prior_release', 'missing_on_registry', 'unchanged', 'already_published', 'manual', 'probe_failed'] as const;
+const publishPlanReason = oneOf([...PUBLISH_PLAN_REASONS, 'owner_override']);
+
+/** What the gate shows of one image a release may push: the primary one (locked in) or a companion (the owner may toggle it). */
+const publishPlanItem = object({
+  /** `primary`, or the companion's id. */
+  id: name,
+  label: name,
+  image: name,
+  tags: array(name),
+  included: boolean(),
+  defaultIncluded: boolean(),
+  reason: publishPlanReason,
+  /** The reason the policy gave, which an owner toggle back to the default restores. */
+  defaultReason: oneOf(PUBLISH_PLAN_REASONS),
+  locked: boolean(),
+  hasVerify: boolean(),
+  verifyCommand: optional(name),
+  probeStatus: oneOf(['exists', 'missing', 'error', 'skipped']),
+  probeError: nullable(string()),
+});
+
+/** Which images a release will push, as the gate computed them (`computedAt`) over the commits since the last shipped release. */
+const publishPlan = object({ computedAt: timestamp, baseCommitId: nullable(string()), headCommitId: name, items: array(publishPlanItem) });
+
+/** An image a release pushed, or left out, as it shipped. */
+const publishedImage = object({
+  id: name,
+  label: name,
+  image: name,
+  tags: array(name),
+  status: oneOf(['pushed', 'skipped']),
+  reason: publishPlanReason,
+  digest: nullable(string()),
+  verified: boolean(),
+});
+
 /** A milestone a release carries slices of; `released` once all its slices are out. */
 const releaseMilestone = object({ milestoneId, code: nullable(name), title: string(), sliceCount: count, released: boolean() });
 
@@ -48,9 +86,11 @@ const releaseTrain = object({
 
 /** Releases: cutting a train, the owner's go (or dismissing, aborting or retrying a release), release notes, the release settings, and pull requests. */
 export const RELEASE_PROCEDURES = {
-  /** Answers release `releaseId` (or, for older callers, the open release of `milestoneId`); one of the two is needed. `abort` waits until the release's work has stopped. */
+  /** Answers release `releaseId` (or, for older callers, the open release of `milestoneId`); one of the two is needed. `abort` waits until the release's work has stopped.
+   * `set_images` toggles companion images in the release's publish plan (`imageOverrides`: companion id to include or not; the primary image stays in) and `reprobe` asks the registry again what it holds; both run at once and, like `go` with `imageOverrides`, only while the release has not reached git. */
   'release.decide': procedure(
-    object({ releaseId: optional(name), milestoneId: optional(milestoneId), decision: oneOf(['go', 'notYet', 'dismiss', 'abort', 'retry']), note: optional(string()) }),
+    object({ releaseId: optional(name), milestoneId: optional(milestoneId), decision: oneOf(['go', 'notYet', 'dismiss', 'abort', 'retry', 'set_images', 'reprobe']), note: optional(string()),
+      imageOverrides: optional(record(boolean())) }),
     done,
   ),
   /** Cuts a train: a release of every slice ready now, whichever its milestone. */
@@ -83,8 +123,12 @@ export const RELEASE_PROCEDURES = {
           steps: array(releaseStep),
           /** Why the release's latest failed step failed: the reason a held release is held. */
           lastError: optional(nullable(string())),
-          /** Which publish phase a registry release is in or stopped at: building the image, tagging in git, or pushing. */
-          publishPhase: optional(nullable(oneOf(['build', 'git', 'push']))),
+          /** Which publish phase a registry release is in or stopped at: building the images, verifying them, tagging in git, or pushing. */
+          publishPhase: optional(nullable(oneOf(['build', 'verify', 'git', 'push']))),
+          /** Which images the release will push, while it waits at its gate: absent for a release with no companion images. */
+          publishPlan: optional(nullable(publishPlan)),
+          /** The images the release pushed or left out, once it ships. */
+          publishedImages: optional(nullable(array(publishedImage))),
           /** The commit the release was cut from, once one is recorded. */
           commitId: nullable(string()),
           notesSource: optional(nullable(notesSource)),

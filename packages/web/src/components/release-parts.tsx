@@ -16,7 +16,7 @@ export type Release = RpcOutput<'release.list'>['releases'][number];
 
 /** What a registry release is doing while it publishes, by its `publishPhase`. */
 const PUBLISH_PHASE_LABEL: Readonly<Record<NonNullable<Release['publishPhase']>, string>> = {
-  build: 'Building image…', git: 'Tagging & pushing git…', push: 'Pushing image…',
+  build: 'Building image…', verify: 'Verifying images…', git: 'Tagging & pushing git…', push: 'Pushing image…',
 };
 
 /** A release's one status word and tone: being prepared and publishing both read as releasing, a held one as failed. */
