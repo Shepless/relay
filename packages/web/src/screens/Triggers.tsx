@@ -9,7 +9,7 @@ import { Icon } from '../components/relay/Icon';
 import { Row, Text } from '../components/relay/Layout';
 import { EmptyState, Panel, PanelRow, StatusRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
-import { StatusIcon, type StatusTone } from '../components/relay/Status';
+import { StatusDot, type StatusTone } from '../components/relay/Status';
 import { Page, Rail, RailItem } from '../components/relay/Templates';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
@@ -138,7 +138,7 @@ function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: str
   let body: ReactNode;
   if (listed) body = <Browser projectId={projectId} triggers={triggers} shown={selection.shown} phone={phone} workflowTitle={workflowTitle} changes={changes} onChoose={selection.choose} onEdit={(trigger) => sheets.open({ editing: trigger, prefill: null })} />;
   else if (triggers !== null) body = <Welcome onNew={onNew} onStarter={sheets.startFrom} />;
-  else body = view.status === 'error' ? <ReadFailure message={view.message} onRetry={onRetry} /> : <Loading />;
+  else body = view.status === 'error' ? <ReadFailure message={view.message} onRetry={onRetry} /> : <Loading phone={phone} />;
   return (
     <>
       {/* an opened trigger on a phone has its own header (the DrillPage's) */}
@@ -218,11 +218,24 @@ function ReadFailure({ message, onRetry }: { readonly message: string; readonly 
   );
 }
 
-function Loading() {
+const LIST_STYLE = 'border-0 tabular-nums [&>div]:divide-y-0';
+
+function Loading({ phone }: { readonly phone: boolean }) {
   return (
     <Page>
-      <div aria-label="Loading triggers" className="flex flex-col gap-2">
-        {[0, 1, 2].map((index) => <Skeleton key={index} className="h-14 w-full" />)}
+      <div role="status" aria-label="Loading triggers" aria-busy="true">
+        <Panel className={LIST_STYLE}>
+          {[0, 1, 2].map((index) => (
+            <PanelRow key={index} touch={phone}>
+              <Skeleton className="size-1.5 rounded-full" />
+              <div className="flex flex-1 flex-col gap-2">
+                <Skeleton className="h-3 w-2/5" />
+                <Skeleton className="h-3 w-3/5" />
+              </div>
+              <Skeleton className="h-5 w-9 rounded-full" />
+            </PanelRow>
+          ))}
+        </Panel>
       </div>
     </Page>
   );
@@ -233,7 +246,7 @@ function Welcome({ onNew, onStarter }: { readonly onNew: () => void; readonly on
   return (
     <Page width="narrow">
       <EmptyState icon="zap" title="No triggers yet" description="A trigger starts a thinking workflow by itself, on an event or a schedule, and keeps what it found here." action={<Button variant="primary" icon="plus" onClick={onNew}>New trigger</Button>} />
-      <Panel title="Start from an example">
+      <Panel className={LIST_STYLE} title="Start from an example">
         {STARTERS.map((starter) => <StatusRow key={starter.title} icon="zap" title={starter.title} meta={starter.detail} onClick={() => onStarter(starter)} />)}
       </Panel>
     </Page>
@@ -253,7 +266,7 @@ interface TriggerListProps {
 /** A trigger's title (with its unread cue) over what fires it. */
 function TriggerText({ trigger, title }: { readonly trigger: Trigger; readonly title: string }) {
   return (
-    <span className="flex min-w-0 flex-1 flex-col">
+    <span className="flex min-w-0 flex-1 flex-col tabular-nums">
       <Row gap={1}>
         <Text variant="label" truncate muted={!trigger.enabled}>{title}</Text>
         {trigger.unread && <UnreadDot />}
@@ -263,7 +276,7 @@ function TriggerText({ trigger, title }: { readonly trigger: Trigger; readonly t
   );
 }
 
-/** A desktop's rail: each trigger's status glyph, title, unread cue, what fires it, and its Enable switch. */
+/** A desktop's rail: each trigger's status dot, title, unread cue, what fires it, and its Enable switch. */
 function TriggerRail({ triggers, selectedId, titleOf, changes, onChoose }: TriggerListProps & { readonly selectedId: TriggerId | null }) {
   return (
     <Rail label="Triggers" count={triggers.length}>
@@ -271,7 +284,7 @@ function TriggerRail({ triggers, selectedId, titleOf, changes, onChoose }: Trigg
         const title = titleOf(trigger);
         return (
           <RailItem key={trigger.triggerId} selected={trigger.triggerId === selectedId} onClick={() => onChoose(trigger.triggerId)}>
-            <span className="pt-0.5"><StatusIcon tone={toneOf(trigger)} /></span>
+            <StatusDot tone={toneOf(trigger)} className="mt-1.5" />
             <TriggerText trigger={trigger} title={title} />
             <Switch aria-label={`Enable ${title}`} checked={trigger.enabled} disabled={changes.toggling === trigger.triggerId} onCheckedChange={(enabled) => changes.toggle(trigger, enabled)} />
           </RailItem>
@@ -285,12 +298,12 @@ function TriggerRail({ triggers, selectedId, titleOf, changes, onChoose }: Trigg
 function TriggerPanel({ triggers, titleOf, changes, onChoose }: TriggerListProps) {
   return (
     <Page>
-      <Panel>
+      <Panel className={LIST_STYLE}>
         {triggers.map((trigger) => {
           const title = titleOf(trigger);
           return (
             <PanelRow key={trigger.triggerId} touch onClick={() => onChoose(trigger.triggerId)}>
-              <StatusIcon tone={toneOf(trigger)} />
+              <StatusDot tone={toneOf(trigger)} />
               <TriggerText trigger={trigger} title={title} />
               <Switch touch aria-label={`Enable ${title}`} checked={trigger.enabled} disabled={changes.toggling === trigger.triggerId} onCheckedChange={(enabled) => changes.toggle(trigger, enabled)} />
               <Icon name="chevron-right" className="text-muted-foreground" />

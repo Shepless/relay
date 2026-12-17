@@ -159,7 +159,7 @@ test('the tab lives in the URL: Files by default (and for an unknown tab), a cli
 
 test('Work groups files by the work they belong to: docs, active milestones (once, with +N), triggers, archived (folded), unlinked', async () => {
   const screen = renderDocuments();
-  expect(document.querySelector('[aria-label="Reading the files"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Reading the files"] .shimmer')).not.toBeNull();
   await screen.answer('files.list', LISTING);
   expect(screen.calls('files.list')).toEqual([{}]);
   expect(layout()).toEqual([
@@ -169,6 +169,7 @@ test('Work groups files by the work they belong to: docs, active milestones (onc
     ['M60 · Milestone 60'], // archived: folded
     ['Unlinked / Scratch', 'shot.png', 'notes.pdf'],
   ]);
+  expect(row('Design spec').closest('section')?.querySelector('header [data-tone="building"]')?.parentElement?.textContent).toBe('Active');
   expect(row('Design spec').textContent).toContain('+1');
   expect(row('Design spec').querySelector('[title]')?.getAttribute('title')).toBe('Also attached to 1 more active milestone');
   expect(row('arch.md').textContent).toContain('Always include');

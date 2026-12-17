@@ -11,7 +11,7 @@ import { ReportNote } from '../components/efficiency/ReportNote';
 import { SliceWaterfallSheet } from '../components/efficiency/SliceWaterfallSheet';
 import { StepComparisonSection } from '../components/efficiency/StepComparisonSection';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
-import { Pills, Skeleton } from '../components/relay/Extras';
+import { Skeleton } from '../components/relay/Extras';
 import { EmptyState, Panel } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
@@ -87,9 +87,7 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   const [tab, setTab] = useState<Tab>('releases');
   const phone = useMediaQuery(BELOW_MD);
   const tabs = <Tabs variant={phone ? 'equal' : 'bar'} items={TABS} value={tab} onValueChange={choose(TABS, setTab)} />;
-  const range = phone
-    ? <Pills aria-label="Window" items={WINDOWS} value={window} onValueChange={choose(WINDOWS, setWindow)} />
-    : <SegmentedControl aria-label="Window" items={WINDOWS} value={window} onValueChange={choose(WINDOWS, setWindow)} />;
+  const range = <SegmentedControl size={phone ? 'touch' : 'sm'} aria-label="Window" items={WINDOWS} value={window} onValueChange={choose(WINDOWS, setWindow)} />;
   const refresh = <IconButton icon="refresh-cw" label="Refresh" variant="outline" size={phone ? 'touch' : 'md'} disabled={loaded.status === 'loading'} onClick={reload} />;
   return (
     <>
@@ -99,8 +97,15 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
           {tabs}
         </>
       ) : <PageHeader title="Efficiency" tabs={tabs} actions={<ButtonGroup>{range}{refresh}</ButtonGroup>} />}
-      <Page>
+      <Page gap={4}>
         {phone && range}
+        {/* Reserve the cost badge and wrapped uncosted-turn note even while the period loads. */}
+        {loaded.status !== 'failed' && (
+          <section aria-label="Key metrics" aria-busy={loaded.status === 'loading'}
+            className="shrink-0 @container @max-3xl:[&>.grid]:grid-cols-2 [&_.caption]:min-h-16 @4xl:[&_.caption]:min-h-12 [&_.shimmer]:max-w-full">
+            {loaded.status === 'loading' ? <KpiStripSkeleton /> : <KpiStrip report={loaded.report} />}
+          </section>
+        )}
         {loaded.status === 'loading' && <Loading />}
         {loaded.status === 'failed' && <Panel tone="failed"><ReportNote onRetry={reload}>{`The efficiency report could not be read: ${loaded.error}`}</ReportNote></Panel>}
         {loaded.status === 'ready' && <ReportView projectId={projectId} report={loaded.report} tab={tab} window={window} onShowLonger={() => setWindow('30d')} />}
@@ -109,15 +114,16 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** The screen's outline while the report is read: the figures strip and a panel's worth of blocks. */
+const PANEL_STACK = 'flex flex-col gap-4 tabular-nums [&_[data-slot=panel]]:border-0';
+
+/** The screen's outline while the report is read: the panels below the figures. */
 function Loading() {
   return (
-    <div aria-busy="true" className="flex flex-col gap-4 md:gap-6">
+    <div aria-busy="true" className={PANEL_STACK}>
       <span role="status" className="sr-only">Reading the efficiency report…</span>
-      <KpiStripSkeleton />
       {[0, 1].map((index) => (
         <Panel key={index} title={<Skeleton className="h-4 w-40" />}>
-          <div className="p-4"><Skeleton className="h-36 w-full" /></div>
+          <div className="p-4"><Skeleton className="h-60 w-full" /></div>
         </Panel>
       ))}
     </div>
@@ -172,8 +178,7 @@ function ReportView({ projectId, report, tab, window, onShowLonger }: {
   }
   return (
     <>
-      <KpiStrip report={report} />
-      <div role="tabpanel" aria-label={TABS.find((option) => option.value === tab)?.label} className="flex flex-col gap-4 md:gap-6">
+      <div role="tabpanel" aria-label={TABS.find((option) => option.value === tab)?.label} className={PANEL_STACK}>
         {tab === 'releases' && <ReleaseTrendsSection report={report} onSelectRelease={(releaseId) => setDrill({ releaseId, sliceId: null })} />}
         {tab === 'spend' && (
           <>

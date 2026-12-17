@@ -20,7 +20,7 @@ import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState, IconTile, Panel, PanelRow } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader, Toolbar } from '../components/relay/Shell';
-import { StatusBadge, MILESTONE_STATUS_TONE } from '../components/relay/Status';
+import { StatusDot, MILESTONE_STATUS_TONE } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
 import { Page, Sheet } from '../components/relay/Templates';
 import { useDraft, useRemote, type Remote } from '../components/SettingsPanel';
@@ -162,7 +162,7 @@ function Files({ projectId }: { readonly projectId: string }) {
       <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
       <Page toolbar={phone ? undefined : <FilesToolbar view={view} />}>
-        <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-4 rounded-lg border border-transparent md:gap-6', drop.highlight)}>
+        <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-4 rounded-lg border border-transparent', drop.highlight)}>
           {phone && <PhoneControls view={view} onFilters={() => setFiltering(true)} />}
           {notices.map((notice, index) => notice !== null && <Said key={index} alert={notice.failed}>{notice.text}</Said>)}
           {selecting && <BulkBar chosen={chosen} onClear={() => setPicked(new Set())} onAttach={() => setAsking({ what: 'attach', paths: chosen.map((file) => file.path) })} onDelete={() => setAsking({ what: 'delete', paths: chosen.map((file) => file.path) })} />}
@@ -322,6 +322,8 @@ interface FilesBodyProps {
   readonly onDelete: (path: string) => void;
 }
 
+const LIST_STYLE = 'border-0 tabular-nums [&>div]:divide-y-0';
+
 /** The file list, or why there is none: still being read, failed to read, none kept yet, or none matching. */
 function FilesBody({ files, error, shown, mode, onRetry, ...rows }: FilesBodyProps) {
   if (files === null) {
@@ -339,8 +341,19 @@ function FilesBody({ files, error, shown, mode, onRetry, ...rows }: FilesBodyPro
       );
     }
     return (
-      <div role="status" aria-label="Reading the files" className="flex flex-col gap-4">
-        {[0, 1].map((each) => <Panel key={each}><PanelRow><Skeleton className="size-7" /><div className="flex flex-1 flex-col gap-1.5"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-2.5 w-3/5" /></div></PanelRow></Panel>)}
+      <div role="status" aria-label="Reading the files" aria-busy="true">
+        <Panel className={LIST_STYLE} title={<Skeleton className="h-3 w-28" />}>
+          {[0, 1, 2].map((each) => (
+            <PanelRow key={each} touch={rows.phone}>
+              <Skeleton className="size-9" />
+              <div className="flex flex-1 flex-col gap-1.5">
+                <Skeleton className="h-3 w-2/5" />
+                <Skeleton className="h-3 w-3/5" />
+                {rows.phone && <Skeleton className="h-3 w-1/4" />}
+              </div>
+            </PanelRow>
+          ))}
+        </Panel>
       </div>
     );
   }
@@ -373,7 +386,7 @@ function Groups({ groups, ...rows }: { readonly groups: readonly FileGroup[] } &
               <>
                 {group.files.slice(0, paged?.count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge={group.source === 'type'} archived={group.source === 'archived'} {...rows} />)}
                 {paged !== null && paged.next > 0 && (
-                  <Button variant="ghost" block onClick={() => setMore((now) => ({ ...now, [group.key]: (now[group.key] ?? 0) + 1 }))} icon="chevron-down">{`Show ${paged.next} more`}</Button>
+                  <Button variant="ghost" className="max-md:min-h-11" block onClick={() => setMore((now) => ({ ...now, [group.key]: (now[group.key] ?? 0) + 1 }))} icon="chevron-down">{`Show ${paged.next} more`}</Button>
                 )}
               </>
             )}
@@ -399,28 +412,28 @@ function GroupPanel({ group, expanded, projectId, phone, onToggle, children }: G
   const status = milestone === null ? null : MILESTONE_STATUS_TONE[milestone.status];
   const toMilestone = milestone === null ? null : () => navigate(projectHref(projectId, 'work', { milestone: milestone.id }));
   const title = (
-    <button type="button" aria-expanded={expanded} onClick={onToggle} className="flex min-w-0 cursor-pointer items-center gap-2 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-primary">
+    <button type="button" aria-expanded={expanded} onClick={onToggle} className="flex min-w-0 cursor-pointer max-md:min-h-11 items-center gap-2 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-primary">
       <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} className="text-muted-foreground" />
       <span className="truncate">{group.title}</span>
     </button>
   );
   const actions = (
     <>
-      {status !== null && <StatusBadge tone={status.tone}>{status.word}</StatusBadge>}
+      {status !== null && <span className="caption inline-flex shrink-0 items-center gap-1.5 text-muted-foreground"><StatusDot tone={status.tone} />{status.word}</span>}
       {!phone && group.caption !== null && <span className="caption font-normal text-muted-foreground">{group.caption}</span>}
-      {toMilestone !== null && (phone ? <IconButton icon="external-link" label={`Open milestone ${group.title}`} size="sm" onClick={toMilestone} /> : <Button size="sm" variant="ghost" onClick={toMilestone}>Open milestone</Button>)}
+      {toMilestone !== null && (phone ? <IconButton icon="external-link" label={`Open milestone ${group.title}`} size="touch" onClick={toMilestone} /> : <Button size="sm" variant="ghost" onClick={toMilestone}>Open milestone</Button>)}
     </>
   );
-  return <Panel title={title} count={group.files.length} actions={actions}>{children}</Panel>;
+  return <Panel className={LIST_STYLE} title={title} count={group.files.length} actions={actions}>{children}</Panel>;
 }
 
 function RecentList({ files, ...rows }: { readonly files: readonly GroupedFile[] } & RowActions) {
   const [pages, setPages] = useState(1);
   const { count, next } = reveal(RECENT_PAGE, pages, files.length);
   return (
-    <Panel>
+    <Panel className={LIST_STYLE}>
       {files.slice(0, count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge {...rows} />)}
-      {next > 0 && <Button variant="ghost" block onClick={() => setPages((now) => now + 1)}>{`Load ${next} older`}</Button>}
+      {next > 0 && <Button variant="ghost" className="max-md:min-h-11" block onClick={() => setPages((now) => now + 1)}>{`Load ${next} older`}</Button>}
     </Panel>
   );
 }
@@ -522,9 +535,9 @@ interface BulkBarProps {
 function BulkBar({ chosen, onClear, onAttach, onDelete }: BulkBarProps) {
   const none = chosen.length === 0;
   return (
-    <section aria-label="Bulk actions" className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-1.5">
+    <section aria-label="Bulk actions" className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 rounded-lg bg-card px-4 py-2 tabular-nums max-md:[&>button]:min-h-11">
       <Icon name="square-check" size={14} className="text-primary" />
-      <span className="label min-w-0 flex-1">
+      <span className="label min-w-0 flex-1 max-md:basis-3/4">
         {`${chosen.length} selected`}
         <span className="font-normal text-muted-foreground">{` · ${formatBytes(chosen.reduce((sum, file) => sum + file.bytes, 0))}`}</span>
       </span>
@@ -588,7 +601,7 @@ function HouseRules({ projectId }: { readonly projectId: string }) {
     <>
       <DocumentsHeader projectId={projectId} tab="rules" />
       <Page width="narrow">
-        <Panel title="House rules" count={sets.length} actions={<span className="caption font-normal text-muted-foreground">Always included in every prompt</span>}>
+        <Panel className={LIST_STYLE} title="House rules" count={sets.length} actions={<span className="caption font-normal text-muted-foreground">Always included in every prompt</span>}>
           {sets.map((set) => <RulesRow key={set.id} set={set} onEdit={() => setEditing(set.id)} />)}
         </Panel>
       </Page>
@@ -604,11 +617,11 @@ function RulesRow({ set, onEdit }: { readonly set: RuleSet; readonly onEdit: () 
     <PanelRow>
       <IconTile icon="scroll-text" />
       <div className="flex min-w-0 flex-1 flex-col">
-        <span className="flex min-w-0 items-center gap-1.5"><Text className="label" truncate>{set.title}</Text><Badge variant="outline">{set.scope}</Badge></span>
+        <span className="flex min-w-0 items-center gap-1.5 max-md:flex-wrap"><Text className="label" truncate>{set.title}</Text><Badge variant="outline">{set.scope}</Badge></span>
         {set.error !== null && set.value === null ? <Said alert>{set.error}</Said> : <span className="small truncate text-muted-foreground">{set.description}</span>}
       </div>
-      <span className="caption shrink-0 tabular-nums text-muted-foreground">{set.value === null ? '' : sizeOfText(set.value.content)}</span>
-      <Button size="sm" disabled={set.value === null} onClick={onEdit} aria-label={`Edit ${set.title}`}>Edit</Button>
+      {set.busy && !set.value ? <Skeleton className="h-3 w-10" /> : <span className="caption shrink-0 tabular-nums text-muted-foreground">{set.value && sizeOfText(set.value.content)}</span>}
+      <Button size="sm" className="max-md:min-h-11" disabled={set.value === null} onClick={onEdit} aria-label={`Edit ${set.title}`}>Edit</Button>
     </PanelRow>
   );
 }

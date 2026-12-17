@@ -286,10 +286,12 @@ test('a failed read offers Retry, and an empty project offers starters that open
 test('a phone shows the list, drills into one trigger (marking it read only then), and Back returns', async () => {
   phone(true);
   const screen = render();
+  expect(document.querySelector('[aria-label="Loading triggers"] .shimmer')).not.toBeNull();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
   expect(document.querySelector('h1')?.textContent).toBe('Triggers');
   expect(pressables()).toHaveLength(2);
+  expect(pressables()[0]?.querySelector('[data-tone="building"][aria-hidden="true"]')).not.toBeNull();
   expect(screen.calls('triggers.markRead')).toEqual([]);
 
   await press(pressables()[0]);

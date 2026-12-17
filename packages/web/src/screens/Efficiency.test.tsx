@@ -238,8 +238,14 @@ test('choosing a release opens its slices, choosing a slice its waterfall, and c
 
 test('an empty window says so and offers a longer one', async () => {
   const screen = renderPage();
+  const metrics = document.querySelector('[aria-label="Key metrics"]');
+  const labels = kpis();
   click(button('7 days'));
+  expect(metrics?.querySelectorAll('.display .shimmer')).toHaveLength(4);
   await screen.answer('efficiency.report', reportOf(EMPTY));
+  expect(document.querySelector('[aria-label="Key metrics"]')).toBe(metrics);
+  expect(kpis()).toEqual(labels);
+  expect(metrics?.getAttribute('aria-busy')).toBe('false');
   expect(document.querySelector('[role="status"]')?.textContent).toContain('Nothing ran in this window yet');
   click(button('Show 30 days'));
   expect(screen.calls('efficiency.report')).toHaveLength(3);
@@ -263,13 +269,13 @@ test('a section with nothing in it says so', async () => {
   expect(panel('Check telemetry')?.textContent).toContain('No check runs in this window.');
 });
 
-test('at 390px the tabs share the width under the title, the window is Pills and Refresh stays in the header', async () => {
+test('at 390px the tabs share the width under the title, the window uses touch segments and Refresh stays in the header', async () => {
   window.matchMedia = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
   onTestFinished(() => void delete (window as Partial<Window>).matchMedia);
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf());
   expect(body('[aria-label="Window"] [role="radio"]').map((radio) => radio.textContent)).toEqual(['24 hours', '7 days', '30 days', '90 days']);
-  expect(body('[aria-label="Window"]')[0]?.className).toContain('overflow-x-auto'); // Pills, not the desktop segmented control
+  expect(body('[aria-label="Window"][data-slot="toggle-group"]')[0]?.classList.contains('h-11')).toBe(true);
   expect(body('[role="tab"]').map((each) => each.className.includes('flex-1'))).toEqual([true, true, true]);
   expect(refresh()?.className).toContain('size-11');
   click(button('7 days'));
