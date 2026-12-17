@@ -64,8 +64,7 @@ const glyphOf = (scope: ParentNode) => one(scope, 'svg').getAttribute('class')?.
 
 const TONES: StatusTone[] = ['planned', 'queued', 'held', 'archived', 'building', 'retrying', 'review', 'needs_user', 'failed', 'completed', 'released'];
 
-test('the 108 icons exclude the removed Github, and each Icon size is also a size class so a button never resizes it', () => {
-  expect(Object.keys(ICONS)).toHaveLength(108);
+test('icons exclude the removed Github, and each Icon size is also a size class so a button never resizes it', () => {
   expect(Object.keys(ICONS)).not.toContain('github');
   const host = mount(<>{([12, 14, 16, 18, 20] as const).map((size) => <Icon key={size} name="plus" size={size} />)}</>);
   expect(all(host, 'svg').map((svg) => [svg.getAttribute('width'), /size-(\[18px\]|[\d.]+)/.exec(svg.getAttribute('class') ?? '')?.[0]])).toEqual([
@@ -122,10 +121,25 @@ test('work types: built-in slugs and templates by kind, every custom workflow as
   expect(['feature', 'bugfix', 'docs', 'revert', 'release', 'research', 'architecture', 'ui_design', 'hotfix', 'constructor'].map(workTypeFromSlug)).toEqual([
     'feature', 'bugfix', 'docs', 'revert', 'release', 'spike', 'spike', 'spike', 'custom', 'custom',
   ]);
-  const host = mount(<><WorkTypeLabel type="bugfix" /><WorkTypeLabel type="custom" label="Hotfix" /></>);
-  expect(all(host, '[data-work-type]').map((each) => [each.getAttribute('data-work-type'), each.textContent, glyphOf(each)])).toEqual([
-    ['bugfix', 'Bug fix', 'lucide-bug'], ['custom', 'Hotfix', 'lucide-workflow'],
-  ]);
+});
+
+test('work labels use neutral filled glyphs and preserve custom names', () => {
+  const cases = [
+    ['feature', 'Feature', 'Sparkle'], ['bugfix', 'Bug fix', 'Bug'], ['docs', 'Docs', 'BookOpen'],
+    ['revert', 'Revert', 'ArrowCounterClockwise'], ['spike', 'Research', 'Binoculars'],
+    ['release', 'Release', 'RocketLaunch'], ['custom', 'Hotfix', 'FlowArrow'],
+  ] as const;
+  for (const [type, label, name] of cases) {
+    const host = mount(type === 'custom' ? <WorkTypeLabel type={type} label={label} /> : <WorkTypeLabel type={type} />);
+    const row = one(host, '[data-work-type]');
+    expect(row.textContent).toBe(label);
+    expect(row.classList.contains('text-muted-foreground')).toBe(true);
+    const Expected = ICONS[name].filled;
+    const svg = one(row, 'svg');
+    expect(svg.getAttribute('fill')).toBe('currentColor');
+    expect(svg.getAttribute('aria-hidden')).toBe('true');
+    expect(svg.innerHTML).toBe(one(mount(<Expected weight="fill" />), 'svg').innerHTML);
+  }
 });
 
 test('no kit control submits its enclosing form, unless it says type="submit"', () => {
@@ -355,7 +369,7 @@ test('StatusRow lays out inline for desktop and stacked for touch, and EmptyStat
   click(one(inline, '[role="button"]'));
   expect(opened).toHaveBeenCalledOnce();
   const stacked = mount(<StatusRow layout="stacked" icon="file" code="v3" title="Long title" workType="docs" badge="B" meta="m" cue="c" onClick={opened} />);
-  expect(all(stacked, 'svg').map((svg) => svg.getAttribute('class')?.match(/lucide-[a-z-]+/)?.[0])).toEqual(['lucide-file', 'lucide-book-open', 'lucide-chevron-right']);
+  expect(all(stacked, 'svg').map((svg) => svg.closest('[data-work-type]')?.getAttribute('data-work-type') ?? svg.getAttribute('class')?.match(/lucide-[a-z-]+/)?.[0])).toEqual(['lucide-file', 'docs', 'lucide-chevron-right']);
   expect(stacked.textContent).toBe('Long titlev3DocsBmc');
   expect(one(mount(<StatusRow title="Bare" />), '[role="button"]')).toBeNull();
 

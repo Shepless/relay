@@ -1,5 +1,11 @@
-// The Lucide icons Relay uses, by kebab-case name. Add an icon here before using it. Brand marks (GitHub included: lucide-react 1.x
-// dropped it) are not icons: they live in brands.ts and draw through BrandIcon.
+import {
+  ChatCircleDotsIcon, KanbanIcon, RocketLaunchIcon, AppWindowIcon, LightningIcon, FileTextIcon,
+  GaugeIcon, SlidersHorizontalIcon, GearSixIcon, CreditCardIcon, PlugsConnectedIcon, FlowArrowIcon,
+  HardDrivesIcon, BlueprintIcon, PaletteIcon, WrenchIcon, EyeIcon, FlaskIcon,
+  FirstAidKitIcon, BinocularsIcon, GitMergeIcon, GitBranchIcon, GitDiffIcon, FolderIcon,
+  FileCodeIcon, GitCommitIcon, UsersIcon, SparkleIcon, BugIcon, BookOpenIcon,
+  ArrowCounterClockwiseIcon,
+} from '@phosphor-icons/react';
 import {
   AppWindow, Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
   ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, ClipboardList, Clock, Code, Compass, Container,
@@ -12,7 +18,41 @@ import {
   BoxSelect, CornerDownLeft, Cpu, Link2, Maximize2, MousePointer, Pause, Send, Tag,
 } from 'lucide-react';
 
+// PascalCase keeps filled glyphs distinct from legacy Lucide keys. Brand marks stay in BrandIcon.
 export const ICONS = {
+  ChatCircleDots: { filled: ChatCircleDotsIcon },
+  Kanban: { filled: KanbanIcon },
+  RocketLaunch: { filled: RocketLaunchIcon },
+  AppWindow: { filled: AppWindowIcon },
+  Lightning: { filled: LightningIcon },
+  FileText: { filled: FileTextIcon },
+  Gauge: { filled: GaugeIcon },
+  SlidersHorizontal: { filled: SlidersHorizontalIcon },
+  GearSix: { filled: GearSixIcon },
+  CreditCard: { filled: CreditCardIcon },
+  PlugsConnected: { filled: PlugsConnectedIcon },
+  FlowArrow: { filled: FlowArrowIcon },
+  HardDrives: { filled: HardDrivesIcon },
+  Blueprint: { filled: BlueprintIcon },
+  Palette: { filled: PaletteIcon },
+  Wrench: { filled: WrenchIcon },
+  Eye: { filled: EyeIcon },
+  Flask: { filled: FlaskIcon },
+  FirstAidKit: { filled: FirstAidKitIcon },
+  Binoculars: { filled: BinocularsIcon },
+  GitMerge: { filled: GitMergeIcon },
+  GitBranch: { filled: GitBranchIcon },
+  // Phosphor 2.1.10 names its diff glyph GitDiff.
+  FileDiff: { filled: GitDiffIcon },
+  Folder: { filled: FolderIcon },
+  FileCode: { filled: FileCodeIcon },
+  GitCommit: { filled: GitCommitIcon },
+  Users: { filled: UsersIcon },
+  Sparkle: { filled: SparkleIcon },
+  Bug: { filled: BugIcon },
+  BookOpen: { filled: BookOpenIcon },
+  ArrowCounterClockwise: { filled: ArrowCounterClockwiseIcon },
+
   'app-window': AppWindow,
   'archive': Archive,
   'arrow-left': ArrowLeft,

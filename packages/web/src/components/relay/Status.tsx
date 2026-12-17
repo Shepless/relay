@@ -116,13 +116,13 @@ export function SliceStatusDot({ status, ...props }: Omit<StatusDotProps, 'tone'
 export type WorkType = 'feature' | 'bugfix' | 'docs' | 'spike' | 'revert' | 'release' | 'custom';
 
 const WORK_TYPE: Readonly<Record<WorkType, { readonly icon: IconName; readonly label: string }>> = {
-  feature: { icon: 'square-plus', label: 'Feature' },
-  bugfix: { icon: 'bug', label: 'Bug fix' },
-  docs: { icon: 'book-open', label: 'Docs' },
-  spike: { icon: 'flask-conical', label: 'Research' },
-  revert: { icon: 'undo-2', label: 'Revert' },
-  release: { icon: 'rocket', label: 'Release' },
-  custom: { icon: 'workflow', label: 'Custom' },
+  feature: { icon: 'Sparkle', label: 'Feature' },
+  bugfix: { icon: 'Bug', label: 'Bug fix' },
+  docs: { icon: 'BookOpen', label: 'Docs' },
+  spike: { icon: 'Binoculars', label: 'Research' },
+  revert: { icon: 'ArrowCounterClockwise', label: 'Revert' },
+  release: { icon: 'RocketLaunch', label: 'Release' },
+  custom: { icon: 'FlowArrow', label: 'Custom' },
 };
 
 const BY_SLUG: Readonly<Record<string, WorkType>> = { feature: 'feature', bugfix: 'bugfix', docs: 'docs', revert: 'revert', release: 'release' };
@@ -130,7 +130,7 @@ const BY_KIND = { delivery: 'feature', thinking: 'spike', release: 'release' } a
 
 /**
  * A workflow's work type: the built-ins by slug, the other built-in templates (the thinking ones) by their kind, and
- * every custom workflow as `custom`, whatever its kind: the one Workflow icon says "yours".
+ * every custom workflow as `custom`, whatever its kind: the workflow arrow says "yours".
  */
 export function workTypeFromSlug(slug: string): WorkType {
   const named = Object.hasOwn(BY_SLUG, slug) ? BY_SLUG[slug] : undefined;
@@ -150,7 +150,7 @@ export function WorkTypeLabel({ type, label }: WorkTypeLabelProps) {
   const work = WORK_TYPE[type];
   return (
     <span data-work-type={type} className="inline-flex shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap text-muted-foreground">
-      <Icon name={work.icon} size={12} />
+      <Icon name={work.icon} size={14} />
       {label ?? work.label}
     </span>
   );
