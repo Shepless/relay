@@ -210,7 +210,8 @@ test('active repair shows one code, workflow, provider, effort and a focusable t
   const live = railSlice(1, 'A **very long** slice title (M6-1)', {
     currentStep: 'repair', stepStartedAt: Date.now() - 42_000, activeModel: 'gpt-6.3-astra', activeRunner: 'codex',
     activeEffort: 'medium', stepIndex: 4, stepTotal: 5, stepNames: ['build', 'test', 'review', 'repair', 'merge'],
-    stepOutcomes: { build: 'succeeded', test: 'failed' },
+    stepOutcomes: { build: 'succeeded', test: 'failed', review: 'succeeded' },
+    stepDurationsMs: [74_000, 38_000, null, 100, 100],
   });
   renderRail({ ...BUSY, work: { ...WORK, active: [live] } });
   const [slice] = rows('Active');
@@ -219,7 +220,7 @@ test('active repair shows one code, workflow, provider, effort and a focusable t
   expect(slice?.querySelector('[data-provider-logo="codex"]')).not.toBeNull();
   expect(slice?.querySelector('[data-work-type="feature"] svg')).not.toBeNull();
   const icons = Array.from(slice!.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
-  expect(icons.map(icon => icon.ariaLabel)).toEqual(['Build · Done', 'Test · Failed', 'Review · Pending', 'Repair · Running', 'Merge · Pending']);
+  expect(icons.map(icon => icon.ariaLabel)).toEqual(['Build · Done (1m 14s)', 'Test · Failed', 'Review · Done', 'Repair · Running', 'Merge · Pending']);
   for (const icon of icons) {
     await act(async () => icon.focus());
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(icon.ariaLabel);

@@ -1,6 +1,7 @@
 import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { Fragment, useMemo } from 'react';
+import { Children, Fragment, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement } from 'react';
+import { useMediaQuery } from '../ui/use-media-query';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
@@ -137,6 +138,12 @@ function stepOutcomeOf(outcomes: WorkRailSlice['stepOutcomes'], name: string | u
   return name !== undefined && outcomes && Object.hasOwn(outcomes, name) ? outcomes[name] : undefined;
 }
 
+function spent(done: boolean, ms: number | null | undefined) {
+  if (!done || ms == null) return '';
+  const seconds = Math.round(ms / 1000);
+  return seconds < 60 ? ` (${duration(ms)})` : ` (${Math.floor(seconds / 60)}m ${seconds % 60}s)`;
+}
+
 function StepTrack({ slice, status }: RailSlice) {
   const { currentStep, stepIndex, stepTotal, stepNames, stepOutcomes, workflowSlug } = slice;
   if (!currentStep) return null;
@@ -149,7 +156,7 @@ function StepTrack({ slice, status }: RailSlice) {
           const outcome = stepOutcomeOf(stepOutcomes, name) ?? 'pending';
           const done = !active && outcome === 'succeeded';
           const appearance = active ? { label: current, tone: 'text-info' } : STEP_OUTCOME_APPEARANCE[outcome];
-          const label = `${readable(name)} · ${appearance.label}`;
+          const label = `${readable(name)} · ${appearance.label}${spent(done, slice.stepDurationsMs?.[i])}`;
           const connected = (active || done) && stepOutcomeOf(stepOutcomes, stepNames[i - 1]) === 'succeeded';
           return (
             <Fragment key={name}>
@@ -162,7 +169,7 @@ function StepTrack({ slice, status }: RailSlice) {
                     {active && <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-info ring-2 ring-card" />}
                   </span>
                 </TooltipTrigger>
-                <TooltipContent>{label}</TooltipContent>
+                <TooltipContent className="tabular-nums">{label}</TooltipContent>
               </Tooltip>
             </Fragment>
           );
@@ -207,6 +214,60 @@ export function PlaybookRow({ run, cue, now, onOpenPlaybook }: { readonly run: R
   );
 }
 
+const EXIT_MS = 160;
+type Card = { element: ReactElement; phase: 'still' | 'enter' | 'exit' };
+
+function cardsOf(children: React.ReactNode, previous: readonly Card[], animate: boolean): Card[] {
+  const elements = Children.toArray(children).filter(isValidElement);
+  const known = new Map(previous.map(card => [card.element.key, card.phase]));
+  const cards = elements.map((element): Card => ({
+    element, phase: !animate || known.get(element.key) === 'still' ? 'still' : 'enter',
+  }));
+  if (!animate) return cards;
+  // Keep each departure at its old position while the live rows follow the new order.
+  const live = new Set(elements.map(element => element.key));
+  previous.forEach(({ element }, index) => {
+    if (!live.has(element.key)) cards.splice(index, 0, { element, phase: 'exit' });
+  });
+  return cards;
+}
+
+function PresenceCard({ element, phase, spaced, remove }: Card & { spaced: boolean; remove: (key: ReactElement['key']) => void }) {
+  const exiting = phase === 'exit';
+  const key = element.key;
+  useEffect(() => {
+    if (!exiting) return;
+    const timer = window.setTimeout(() => remove(key), EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [exiting, key, remove]);
+  // Offset the flex gap as the row shrinks, including when the first card leaves.
+  const gap = spaced ? (exiting ? '-mb-1.5' : 'starting:-mb-1.5') : '';
+  const motion = exiting
+    ? 'pointer-events-none grid-rows-[0fr] translate-x-[12px] opacity-0 ease-in'
+    : 'grid-rows-[1fr] duration-[180ms] ease-[cubic-bezier(0.2,0.9,0.25,1)] starting:grid-rows-[0fr] starting:translate-x-[10px] starting:opacity-0';
+  return (
+    <div data-presence={phase} inert={exiting} style={exiting ? { transitionDuration: `${EXIT_MS}ms` } : undefined}
+      className={phase === 'still' ? 'grid grid-rows-[1fr]' : `grid transition-[grid-template-rows,translate,opacity,margin-bottom] ${gap} ${motion}`}>
+      <div className="min-h-0 min-w-0 overflow-clip">{element}</div>
+    </div>
+  );
+}
+
+export function WorkGroup({ children, ...group }: ComponentProps<typeof RailGroup>) {
+  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const [state, setState] = useState(() => ({ children, reduced, cards: cardsOf(children, [], false) }));
+  if (children !== state.children || reduced !== state.reduced) {
+    setState({ children, reduced, cards: cardsOf(children, state.cards, !reduced) });
+  }
+  const remove = useCallback((key: ReactElement['key']) => {
+    setState(old => ({ ...old, cards: old.cards.filter(card => card.element.key !== key || card.phase !== 'exit') }));
+  }, []);
+  if (!state.cards.length) return null;
+  return <RailGroup {...group}>
+    {state.cards.map(card => <PresenceCard key={card.element.key} {...card} spaced={!group.queued && state.cards.length > 1} remove={remove} />)}
+  </RailGroup>;
+}
+
 interface ActiveProps {
   readonly ticking: boolean;
   readonly running: readonly RailSlice[];
@@ -221,9 +282,8 @@ interface ActiveProps {
 export function ActiveWork({ running, playbooks, agents, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent }: ActiveProps) {
   const count = running.length + playbooks.length + agents.length;
   const now = useNow(ticking);
-  if (count === 0) return null;
   return (
-    <RailGroup title="Active" count={count}>
+    <WorkGroup title="Active" count={count}>
       {running.map((item) => (
         <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} />
       ))}
@@ -243,18 +303,17 @@ export function ActiveWork({ running, playbooks, agents, ticking, onOpenSlice, o
           onClick={() => onOpenAgent(agent)}
         />;
       })}
-    </RailGroup>
+    </WorkGroup>
   );
 }
 
 /** Queued, in queue order: each row opens its slice. */
 export function QueuedWork({ queued, onOpenSlice }: { readonly queued: readonly RailSlice[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
-  if (queued.length === 0) return null;
   return (
-    <RailGroup title="Queued" count={queued.length} queued>
+    <WorkGroup title="Queued" count={queued.length} queued>
       {queued.map((item) => (
         <SliceCard key={item.slice.sliceId} {...item} cue={item.status.kind === 'queued' && item.status.queuePosition !== null ? `#${item.status.queuePosition}` : item.status.label} onOpenSlice={onOpenSlice} />
       ))}
-    </RailGroup>
+    </WorkGroup>
   );
 }

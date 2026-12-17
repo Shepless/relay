@@ -80,6 +80,8 @@ const workRailSlice = object({
   queuedSeq: nullable(count), updatedAt: timestamp,
   /** Live step metadata of an active slice: the running dispatch's runner and model, when it started, and the step's place in its workflow. */
   sliceCode: optional(string()), activeEffort: optional(string()), stepNames: optional(array(name)),
+  /** Latest completed attempt elapsed time by stepNames index, null without a timed dispatch. */
+  stepDurationsMs: optional(array(nullable(count))),
   /** Finished outcomes of the latest attempts on the track. Steps with no such outcome are pending or current. */
   stepOutcomes: optional(record(oneOf(['succeeded', 'failed']))),
   activeRunner: optional(name), activeModel: optional(string()), stepStartedAt: optional(timestamp),

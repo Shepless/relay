@@ -5,8 +5,8 @@ import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
-import { RailGroup, RailNote } from './lead-rail-parts';
-import { ActiveWork, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
+import { RailNote } from './lead-rail-parts';
+import { ActiveWork, WorkGroup, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
 import { StatusRow } from './relay/Panel';
 import { StatusBadge, StatusDot } from './relay/Status';
@@ -204,6 +204,7 @@ function useRailFacts(projectId: string, needList: readonly Need[] | null, agent
   const runningCount = running.length + runningPlaybooks.length;
   const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
   return {
+    loadingWork: work === null, loadingOwner: releases === NO_RELEASES || needList === null,
     gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount,
     activeCount: runningCount + otherAgents.filter(agent => agent.state === 'running').length,
     liveCount: needCount + runningCount + otherAgents.length + queued.length,
@@ -294,24 +295,22 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
   const onOpenReleases = () => navigate(projectHref(projectId, 'releases'));
   const { gates, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount } = facts;
 
-  if (!facts.liveCount) {
-    return facts.loading ? <Skeleton className="h-20 w-full" /> : <RailNote text="All quiet" onOpenWork={onOpenWork} />;
-  }
   return (
-    <div aria-label="Agents" role="region" className="flex shrink-0 flex-col gap-3 divide-y divide-edge px-1 tabular-nums [&>section+section]:pt-2">
-      {needCount > 0 && (
-        <RailGroup title="Needs you" count={needCount}>
+    <>
+      <div key={`${projectId}-${facts.loadingWork}`} aria-label="Agents" role="region" className="flex shrink-0 flex-col gap-3 divide-y divide-edge px-1 tabular-nums empty:hidden [&>section+section]:pt-2">
+        <WorkGroup key={String(facts.loadingOwner)} title="Needs you" count={needCount}>
           {gates.map((release) => <GateRow key={release.releaseId} release={release} onOpenReleases={onOpenReleases} />)}
           {facts.needs.map((need) => (
             <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
           ))}
           {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} onOpenSlice={onOpenSlice} />)}
           {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
-        </RailGroup>
-      )}
-      <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
-      <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
-    </div>
+        </WorkGroup>
+        <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
+        <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
+      </div>
+      {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : <RailNote text="All quiet" onOpenWork={onOpenWork} />)}
+    </>
   );
 }
 

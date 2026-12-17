@@ -351,10 +351,11 @@ test.each([
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 3, 4, ?)`);
   for (const [name, attempt, outcome, verdict = null, config = null] of [...attempts, [currentStep, 1, null]] as const) {
     const type = workflow.steps.find((step) => step.step_name === name)?.step_type ?? 'agent';
-    insert.run(`${name}-${attempt}`, RUN(1), name, type, attempt, outcome === null ? 'running' : 'ended', outcome, verdict, config, outcome === null ? null : 4);
+    insert.run(`${name}-${attempt}`, RUN(1), name, type, attempt, outcome === null ? 'running' : 'ended', outcome, verdict, config, outcome === null ? null : 3 + attempt);
   }
   const live = workRailSource(conn).load().active[0];
   expect(live?.stepOutcomes).toEqual(stepOutcomes);
+  expect(live?.stepDurationsMs).toEqual(stepNames.map(name => attempts.findLast(([step]) => step === name)?.[1] ?? null));
   expect(live).toMatchObject({ currentStep, stepNames, stepIndex, stepTotal: stepNames.length });
 });
 

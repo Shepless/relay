@@ -40,8 +40,9 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.m
         WHERE ruling.run_id = pr.run_id AND ruling.step_name = step
           AND json_extract(ruling.config_json, '$.round') = reviewRound AND json_extract(ruling.config_json, '$.merged') = 1
         LIMIT 1
-      ) END, verdict))) FROM (
+      ) END, verdict), elapsedMs)) FROM (
       SELECT step_name AS step, CASE WHEN ended_at IS NOT NULL THEN coalesce(outcome, state) END AS outcome,
+        CASE WHEN ended_at >= created_at THEN ended_at - created_at END AS elapsedMs,
         verdict, json_extract(config_json, '$.round') AS reviewRound, max(attempt)
       FROM step_dispatches WHERE run_id = pr.run_id GROUP BY step_name
     )) AS attempts`;
@@ -158,7 +159,7 @@ function workflowStepsOf(pipeline: string | null) {
 
 /** Keep workflow order, showing repair only once reached and adding runner-inserted recovery while it is current. */
 function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null): Partial<RailSlice> {
-  const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null]>;
+  const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
   const steps = workflowStepsOf(pipeline)
     .filter((step) => step.step_type !== 'repair' || step.step_name === currentStep || Object.hasOwn(attempts, step.step_name));
   const names = steps.map((step) => step.step_name);
@@ -176,7 +177,8 @@ function trackOf(pipeline: string | null, attemptsJson: string | null, currentSt
     const passed = outcome === 'succeeded' && (verdict === null || approves(verdict));
     return [[name, passed ? 'succeeded' : 'failed'] as const];
   }));
-  return { stepNames: names, stepOutcomes, ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }) };
+  const stepDurationsMs = names.map(name => Object.hasOwn(stepOutcomes, name) ? attempts[name]?.[2] ?? null : null);
+  return { stepNames: names, stepOutcomes, stepDurationsMs, ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }) };
 }
 
 /** Whether two field values show the same: equal, or flat objects (a hold) with equal fields. */

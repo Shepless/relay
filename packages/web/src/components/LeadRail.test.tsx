@@ -143,6 +143,41 @@ test('Agents shows live work on Source, prioritizes owner holds and clears when 
   await wire.show('workRail', { ...work, active: [], queued: [{ ...slice, state: 'queued', currentStep: null, queuedSeq: 1 }] });
   expect(agents!.querySelector('[data-tone], .sr-only')).toBeNull();
   expect(wire.views().filter(name => name === 'workRail')).toHaveLength(1);
+  act(() => agents!.click());
+  expect(document.querySelector('[aria-label="Queued"] [data-presence="still"]')).not.toBeNull();
+});
+
+test.each([false, true])('Agents keeps departures for 160ms unless motion is reduced (%s)', async (reduce) => {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === XL_UP || (reduce && query === '(prefers-reduced-motion: reduce)'), addEventListener: noop, removeEventListener: noop,
+  }));
+  const wire = renderOnWire(<LeadRail {...props} />);
+  const empty = { active: [], queued: [], recent: [], playbooks: [] };
+  const busy = { ...empty, active: [slice] };
+  const card = () => document.querySelector<HTMLElement>('[data-presence]');
+  await wire.show('workRail', busy);
+  expect(card()?.dataset.presence).toBe('still');
+  vi.useFakeTimers();
+  try {
+    await wire.show('workRail', empty);
+    if (!reduce) {
+      expect(card()?.hasAttribute('inert')).toBe(true);
+      act(() => void vi.advanceTimersByTime(159));
+      expect(card()?.dataset.presence).toBe('exit');
+      act(() => void vi.advanceTimersByTime(1));
+    }
+    expect(card()).toBeNull();
+    await wire.show('workRail', busy);
+    expect(card()?.dataset.presence).toBe(reduce ? 'still' : 'enter');
+    if (!reduce) {
+      await wire.show('workRail', empty);
+      await wire.show('workRail', busy);
+      act(() => void vi.advanceTimersByTime(160));
+      expect(card()?.hasAttribute('inert')).toBe(false);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('selecting a slice before the first primary diff arrives preserves the checkout branch', async () => {
