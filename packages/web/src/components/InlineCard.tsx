@@ -13,7 +13,7 @@ const STATUS_OF: Readonly<Record<CardTone, StatusTone | null>> = {
 };
 
 export function CardStatus({ tone, children }: { readonly tone: StatusTone; readonly children: ReactNode }) {
-  return <span className="inline-flex items-center gap-1.5 text-xs font-medium"><StatusDot tone={tone} />{children}</span>;
+  return <span className="inline-flex items-center gap-1.5 rounded-full bg-edge px-2 py-0.5 text-xs font-medium text-muted-foreground"><StatusDot tone={tone} />{children}</span>;
 }
 
 export const cardHead = (tone: CardTone, label: string, aside?: ReactNode) => {
@@ -42,14 +42,14 @@ interface InlineCardProps {
 export function InlineCard({ icon, badge, tone = 'secondary', children, settled }: InlineCardProps) {
   return (
     <div data-slot="card" className="min-w-0 tabular-nums [overflow-wrap:anywhere]">
-      <Panel className="border-hairline">
-        <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2.5 px-3 py-2.5 md:px-4">
-          <span className="caption grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-muted-foreground [&>svg]:size-[18px]">{icon}</span>
+      <Panel>
+        <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2 px-2.5 py-2 md:px-3.5">
+          <span className="caption grid size-8 shrink-0 place-items-center rounded-[10px] bg-hairline text-muted-foreground [&>svg]:size-[18px]">{icon}</span>
           {badge}
         </div>
-        <div className="flex min-w-0 flex-col gap-3 px-3 py-3 md:px-4">{children}</div>
+        <div className="flex min-w-0 flex-col gap-2 px-2.5 py-2.5 md:px-3.5">{children}</div>
         {settled !== undefined && (
-          <div data-slot="settled" className="flex min-w-0 items-start gap-2 px-4 py-3 text-sm break-words [&>span]:min-w-0 [&>svg]:mt-0.5 [&>svg]:shrink-0">
+          <div data-slot="settled" className="flex min-w-0 items-start gap-2 px-3.5 py-2.5 text-sm break-words [&>span]:min-w-0 [&>svg]:mt-0.5 [&>svg]:shrink-0">
             {settled}
           </div>
         )}
@@ -60,7 +60,7 @@ export function InlineCard({ icon, badge, tone = 'secondary', children, settled 
 
 /** The buttons a card offers: side by side on a wide screen, stacked full-width 44px below `md`. */
 export function CardActions({ children }: { readonly children: ReactNode }) {
-  return <div className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:max-w-full [&>button]:whitespace-normal max-md:flex-col max-md:items-stretch max-md:[&>button]:h-auto max-md:[&>button]:min-h-11 max-md:[&>button]:w-full">{children}</div>;
+  return <div className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:rounded-full [&>button]:max-w-full [&>button]:whitespace-normal max-md:flex-col max-md:items-stretch max-md:[&>button]:h-auto max-md:[&>button]:min-h-11 max-md:[&>button]:w-full">{children}</div>;
 }
 
 /** A settled outcome told quietly: a card offered earlier, or a choice that needs no success mark. */
@@ -111,7 +111,7 @@ export function ReplanCard({ card }: { readonly card: Of<'replan'> }) {
       {card.changes.length > 0 && (
         <ul className="flex flex-col divide-y divide-hairline text-sm">
           {card.changes.map((change) => (
-            <li key={`${change.mark}${change.name}`} className="flex min-w-0 items-baseline gap-3 px-3 py-2">
+            <li key={`${change.mark}${change.name}`} className="flex min-w-0 items-baseline gap-2 py-1.5">
               <span className={cn('code w-3 shrink-0', MARK_COLOUR[change.mark])}>{change.mark === '-' ? '−' : change.mark}</span>
               <span className="min-w-0 font-medium break-words">{change.name}</span>
               <span className="min-w-0 flex-1 truncate text-muted-foreground">{change.note}</span>

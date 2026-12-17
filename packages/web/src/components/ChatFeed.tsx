@@ -211,7 +211,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
   const jumped = useJumpScroll(jump, exchanges, list);
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col bg-background">
       {paging.outrun && <LoadingOlder />}
       <VirtualList
         ref={list}
@@ -222,7 +222,7 @@ export function ChatFeed(props: ChatFeedProps) {
         estimateSize={160}
         getKey={(exchange) => exchange.key}
         renderItem={(exchange) => (
-          <div className="mx-auto w-full max-w-[44rem] min-w-0 px-4 py-[11px] md:px-6">
+          <div className="mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6">
             <ExchangeView
               exchange={exchange}
               turns={turns}
@@ -642,7 +642,7 @@ function Prompt({ text, attachments, mentions, roadmap, fileUrl, onOpenAttachmen
 /** The owner's plain message bubble, its `@` labels drawn as pills. */
 function PromptBubble({ text, mentions, roadmap, highlighted }: Pick<PromptProps, 'text' | 'mentions' | 'roadmap' | 'highlighted'>) {
   return (
-    <div className={cn('max-w-[85%] min-w-0 rounded-lg rounded-br-sm bg-secondary px-4 py-2.5 body whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
+    <div className={cn('max-w-[94%] min-w-0 rounded-[18px] bg-secondary px-3.5 py-[7px] md:max-w-[91%] body whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>
       {mentions === undefined || mentions.length === 0
         ? text
         : mentionSpans(text, mentions).map((span, index) => (typeof span === 'string' ? span : <MentionPill key={index} mention={span.mention} label={span.label} roadmap={roadmap} />))}

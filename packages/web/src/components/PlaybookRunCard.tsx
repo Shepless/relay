@@ -104,7 +104,7 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
   );
 }
 
-const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left md:min-h-8';
+const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left md:min-h-7';
 
 /** A step: how it stands, its name and kind; it opens its transcript once it has one. */
 export function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonly onOpen: (() => void) | null }) {

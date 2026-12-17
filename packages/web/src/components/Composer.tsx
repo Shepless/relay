@@ -184,7 +184,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       {queued}
       <div
         className={cn(
-          'flex min-w-0 flex-col rounded-lg border border-raised-edge bg-card shadow-md transition-colors focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
+          'flex min-w-0 flex-col rounded-[16px] border border-raised-edge bg-composer transition-colors focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
           drop.highlight,
         )}
       >
@@ -225,10 +225,10 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
             />
           </div>
         </MentionPicker>
-        <div className="flex min-w-0 flex-wrap items-center gap-1 p-2 tabular-nums">
+        <div className="flex min-w-0 flex-wrap items-center gap-[5px] px-[7px] pb-1.5 tabular-nums md:px-2.5 md:pb-[9px]">
           {files.element}
-          <IconButton icon="paperclip" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
-          <div className="flex min-w-0 flex-1 basis-32">{picker}</div>
+          <IconButton icon="paperclip" className="rounded-full" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
+          <div className="flex min-w-0 flex-1 basis-32 [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12">{picker}</div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {meter}
             <SendControls touch={touch} running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
@@ -278,14 +278,14 @@ function SendControls({ touch, running, hasMessage, canSend, onSubmit, onStop }:
   return (
     <>
       {running && (
-        <Button size={size} icon="Lightning" disabled={!canSend} onClick={() => onSubmit(true)}>
+        <Button size={size} className="rounded-full" icon="Lightning" disabled={!canSend} onClick={() => onSubmit(true)}>
           Steer
         </Button>
       )}
       {running && !hasMessage ? (
-        <IconButton icon="Stop" label="Stop" variant="outline" size={size} onClick={onStop} />
+        <IconButton icon="Stop" className="rounded-full" label="Stop" variant="outline" size={size} onClick={onStop} />
       ) : (
-        <IconButton icon="ArrowUp" label={running ? 'Queue' : 'Send'} variant="primary" size={size} disabled={!canSend} onClick={() => onSubmit(false)} />
+        <IconButton icon="ArrowUp" className="rounded-full disabled:bg-secondary disabled:text-muted-foreground" label={running ? 'Queue' : 'Send'} variant="primary" size={size} disabled={!canSend} onClick={() => onSubmit(false)} />
       )}
     </>
   );

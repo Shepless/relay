@@ -1,6 +1,6 @@
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
@@ -24,6 +24,7 @@ import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { PlaybookSlideOver } from '../components/PlaybookSlideOver';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import { Button, IconButton } from '../components/relay/Button';
+import { Icon } from '../components/relay/Icon';
 import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
@@ -142,7 +143,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   return (
     <>
       <ChatHeader
-        chats={<LeadRailChats projectId={projectId} leadChats={thread.leadChats} known={thread.known} opened={opened} onOpenChat={thread.select} onLeaveChat={thread.leave} status={<ConnectionDot />} onNewChat={newChat} onSearch={search.open} />}
+        chats={{ projectId, leadChats: thread.leadChats, known: thread.known, opened, onOpenChat: thread.select, onLeaveChat: thread.leave, onNewChat: newChat, onSearch: search.open }}
         activity={rail}
       />
       <WorkspaceSplit
@@ -772,7 +773,7 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
 
 interface ChatHeaderProps {
   /** The open chat's title and the chats dropdown: switch chats, start a new one, search this one. */
-  readonly chats: ReactNode;
+  readonly chats: Omit<ComponentProps<typeof LeadRailChats>, 'status'>;
   /** What the Activity sheet lists, below `xl` where the rail is not docked. */
   readonly activity: ComponentProps<typeof LeadRail>;
 }
@@ -791,11 +792,32 @@ function ChatHeader({ chats, activity }: ChatHeaderProps) {
   return (
     <>
       <PageHeader
-        title={chats}
-        actions={docked ? undefined : <IconButton icon="panel-right" label="Activity" size={phone ? 'touch' : 'md'} onClick={() => setActivityOpen(true)} />}
+        title={
+          <div className="flex min-w-0 items-center [&_h1]:text-sm [&_[data-slot=popover-trigger]]:rounded-full [&_[data-slot=popover-trigger]]:px-1 [&_[data-slot=popover-trigger]]:before:content-['·']">
+            <LeadRailChats {...chats} status={<><ConnectionDot />{!phone && <ProjectCrumb projectId={chats.projectId} />}</>} />
+          </div>
+        }
+        actions={
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!phone && <IconButton variant="toolbar" icon="pen-line" label="New chat" onClick={chats.onNewChat} />}
+            {!phone && chats.onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" onClick={chats.onSearch} />}
+            {!docked && <IconButton variant="toolbar" icon="panel-right" label="Activity" size={phone ? 'touch' : 'md'} onClick={() => setActivityOpen(true)} />}
+          </div>
+        }
       />
       <LeadActivity {...activity} open={activityOpen && !docked} onOpenChange={setActivityOpen} />
     </>
+  );
+}
+
+function ProjectCrumb({ projectId }: { readonly projectId: string }) {
+  const projects = useLastReady(useView({ name: 'projects' }));
+  const title = projects?.projects.find((entry) => entry.projectId === projectId)?.summary.title;
+  return (
+    <span className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
+      <span className="truncate">{title || projectId}</span>
+      <Icon name="CaretRight" size={14} className="shrink-0" />
+    </span>
   );
 }
 
@@ -818,9 +840,9 @@ function ConnectionDot() {
 
 function LeadEmpty({ loading }: { readonly loading: boolean }) {
   if (loading) return (
-    <div role="region" aria-label="Loading chat" aria-busy="true" className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden px-4 md:px-6">
+    <div role="region" aria-label="Loading chat" aria-busy="true" className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden px-[13px] md:px-6">
       <div className="mx-auto flex w-full flex-col gap-[22px] py-[11px] [max-inline-size:41rem]">
-        <Skeleton className="shimmer h-11 w-2/3 self-end motion-safe:animate-none" />
+        <Skeleton className="shimmer h-9 w-2/3 self-end rounded-[18px] motion-safe:animate-none" />
         <div className="flex flex-col gap-2.5">
           <Skeleton className="shimmer h-4 w-24 motion-safe:animate-none" />
           <Skeleton className="shimmer h-5 motion-safe:animate-none" />

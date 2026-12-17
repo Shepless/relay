@@ -334,7 +334,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   const tones = () => {
     const out: Record<string, string[]> = {};
     for (const head of Array.from(document.querySelectorAll<HTMLElement>('[data-slot="card-head"]'))) {
-      expect(head.closest('section')?.className).toContain('border-hairline');
+      expect(head.closest('section')?.className.split(' ')).toEqual(expect.arrayContaining(['rounded-lg', 'bg-card', 'border-edge']));
       expect(head.querySelector('.size-8 svg')).not.toBeNull();
       const label = head.querySelector('span:not(.caption)')?.textContent ?? '';
       (out[label] ??= []).push(head.dataset.tone ?? '');
@@ -462,8 +462,9 @@ test('the feed clips sideways overflow at its one scroller: rows, bubbles, cards
   expect(classes(row)).toContain('min-w-0');
   expect(classes(row?.firstElementChild)).toContain('min-w-0'); // the centred column
   expect(classes(document.querySelector('article'))).toContain('min-w-0');
-  const bubble = byText(`see ${url}`, 'div.rounded-lg');
-  expect(classes(bubble)).toEqual(expect.arrayContaining(['min-w-0', '[overflow-wrap:anywhere]']));
+  const bubble = byText(`see ${url}`, 'div.bg-secondary');
+  expect(classes(bubble.parentElement)).toContain('items-end');
+  expect(classes(bubble)).toEqual(expect.arrayContaining(['rounded-[18px]', 'min-w-0', '[overflow-wrap:anywhere]']));
   const reply = document.querySelector('table')?.closest('.rounded-md:not(.border)');
   expect(classes(reply)).toEqual(expect.arrayContaining(['min-w-0', 'break-words']));
   const release = byText('M6 · Web shell', '[data-slot="card"]');

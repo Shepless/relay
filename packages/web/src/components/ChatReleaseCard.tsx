@@ -120,7 +120,7 @@ function OpenRelease({ release, actions }: { readonly release: Release; readonly
       tone={CARD_TONE_OF[release.state]}
       badge={<Head status={<CardStatus tone={status.tone}>{status.word}</CardStatus>} version={release.version} />}
     >
-      <span className="body min-w-0 font-semibold break-words">{plainTitle(milestoneName(release))}</span>
+      <span className="label min-w-0 break-words">{plainTitle(milestoneName(release))}</span>
       {releasing && <Progress release={release} />}
       <div className="small flex min-w-0 flex-col gap-1 break-words">
         <ReleaseNotices release={release} />
@@ -242,11 +242,11 @@ function ShippedRelease({ projectId, release, openReleases }: { readonly project
               Commit <code title={release.commitId} className="code text-foreground">{release.commitId.slice(0, 7)}</code>
             </span>
           )}
-          <Button size="sm" variant="ghost" iconRight="ArrowRight" className="ml-auto" onClick={openReleases}>Releases</Button>
+          <Button size="sm" variant="ghost" iconRight="ArrowRight" className="ml-auto rounded-full" onClick={openReleases}>Releases</Button>
         </div>
       }
     >
-      <span className="body min-w-0 font-semibold break-words">{plainTitle(milestoneName(release))}</span>
+      <span className="label min-w-0 break-words">{plainTitle(milestoneName(release))}</span>
       <ReleasePublishPlan projectId={projectId} release={release} />
       <Notes notes={release.notes} />
     </InlineCard>
@@ -270,7 +270,7 @@ function SettledRelease({ shown, title, stats, settledAnswer }: { readonly shown
       badge={<Head status={status} version={null} />}
       settled={waiting ? undefined : pastOutcome(outcome)}
     >
-      <span className="body min-w-0 font-semibold break-words">{plainTitle(title)}</span>
+      <span className="label min-w-0 break-words">{plainTitle(title)}</span>
       <ReleaseStats stats={stats} />
       {shown.kind === 'error' && <CardError error={shown.message} />}
     </InlineCard>
@@ -285,7 +285,7 @@ function OfferedReleaseCard({ milestoneId, title, stats = [], live = false, reso
   const tone: CardTone = released ? 'success' : action.error !== null ? 'destructive' : offered ? 'highlight' : 'secondary';
   return (
     <InlineCard icon={<Icon name="RocketLaunch" />} {...cardHead(tone, released ? 'Released' : 'Release ready')} settled={offerOutcome(released, offered, title)}>
-      <span className="body min-w-0 font-semibold break-words">{plainTitle(title)}</span>
+      <span className="label min-w-0 break-words">{plainTitle(title)}</span>
       <ReleaseStats stats={stats} />
       {offered && (
         <CardActions>
@@ -317,7 +317,7 @@ function ReleaseStats({ stats }: { readonly stats: Stats }) {
   return (
     <dl className="small flex flex-wrap gap-px overflow-hidden rounded-md bg-hairline">
       {stats.map((stat) => (
-        <div key={stat.label} className="flex min-w-0 grow basis-[6.5rem] flex-col gap-0.5 bg-card px-3 py-2">
+        <div key={stat.label} className="flex min-w-0 grow basis-[6.5rem] flex-col gap-0.5 bg-card px-2 py-1">
           <dt className="caption break-words text-muted-foreground">{stat.label}</dt>
           <dd className="font-medium break-words">{stat.value}</dd>
         </div>

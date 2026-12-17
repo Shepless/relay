@@ -434,7 +434,9 @@ test('the box has one focus ring, on the card, and its controls are 32 px on a d
   expect(desktop.box.className).toContain('focus-visible:ring-0');
   const card = desktop.box.closest('.focus-within\\:ring-primary\\/25')!;
   expect(card.className).toContain('focus-within:border-primary/70');
-  expect(card.className).not.toContain('outline');
+  expect(card.className.split(' ')).toEqual(expect.arrayContaining(['rounded-[16px]', 'bg-composer']));
+  expect(card.className).not.toMatch(/outline|shadow-/);
+  expect(desktop.sizes[2]).toContain('rounded-full');
   expect(desktop.sizes.map((classes) => /(^| )(size-8|h-8)( |$)/.test(classes))).toEqual([true, true, true, true]);
 
   phone(true);

@@ -557,6 +557,13 @@ function expectRailBesideTopBar() {
   expect(tabBar.textContent).toMatch(/Agents.*Source/);
 }
 
+function showProject(relay: ReturnType<typeof fakeRelay>) {
+  const project = { projectId: 'p-a', engine: 'active', summary: { title: 'Alpha', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } };
+  // The header remounts into the shell portal after the inline header first subscribes.
+  const subId = relay.sent.findLast((message) => message.view?.name === 'projects')?.subId;
+  relay.say({ type: 'view.patch', subId, rev: 1, view: { name: 'projects', value: { projects: [project] } } });
+}
+
 test('inside the app the one top bar holds a pulsing connection dot, the ellipsized title and the chats dropdown, tightly grouped, with no desktop rail toggle (an Activity button below xl)', async () => {
   const dotOf = () => inBar('[role="img"][aria-label]:has([data-tone])');
   screenWidth(false);
@@ -566,11 +573,17 @@ test('inside the app the one top bar holds a pulsing connection dot, the ellipsi
   expect(dotOf()?.getAttribute('aria-label')).toMatch(/^(Connected|Reconnecting)$/);
   expect(dotOf()?.querySelector('[data-tone]')?.className).toContain('animate-pulse motion-reduce:animate-none');
   expect(dotOf()!.compareDocumentPosition(inBar('h1')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(inBar('h1')?.className).toContain('min-w-0 truncate');
-  expect(inBar('h1')?.parentElement?.className).toContain('gap-2');
-  expect(inBar('h1')?.parentElement?.querySelectorAll('[data-slot="popover-trigger"]')).toHaveLength(1);
-  expect(inBar('[aria-label="Search this chat"]')).toBeNull();
-  expect(inBar('[aria-label="New chat"]')).toBeNull();
+  showProject(desktop);
+  const title = inBar('h1')!;
+  const breadcrumb = title.parentElement!;
+  expect(title.className).toContain('min-w-0 truncate');
+  expect(breadcrumb.className).toContain('gap-2');
+  expect(breadcrumb.querySelectorAll('[data-slot="popover-trigger"]')).toHaveLength(1);
+  expect(title.previousElementSibling?.textContent).toBe('Alpha');
+  expect(title.nextElementSibling?.textContent).toBe('1 chat');
+  for (const label of ['Search this chat', 'New chat']) {
+    expect(inBar(`[aria-label="${label}"]`)?.className).toContain('rounded-full');
+  }
   // below xl the rail is not docked: the Activity button is its only way in
   expect(inBar('button[aria-label="Activity"]')?.className).toContain('size-8');
   act(() => desktop.root.unmount());
@@ -1149,8 +1162,7 @@ test("the sidebar's Lead item carries a dot, and no other item does, while any L
   act(() => root.render(<App socket={relay.socket} themePreference={themePreference} />));
   // the app paints once the host answers
   relay.say({ type: 'view.patch', subId: relay.subOf('host'), rev: 1, view: { name: 'host', value: { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: 1, initialPath: null } } } });
-  const project = { projectId: 'p-a', engine: 'active', summary: { title: 'Alpha', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } };
-  relay.say({ type: 'view.patch', subId: relay.subOf('projects'), rev: 1, view: { name: 'projects', value: { projects: [project] } } });
+  showProject(relay);
   const list = (rev: number, unread: boolean) =>
     relay.say({ type: 'view.patch', subId: relay.subOf('chats'), rev, view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread }], folders: [], more: false } } });
   const dotted = () => Array.from(document.querySelectorAll('nav[aria-label="Navigation"] [aria-label="Unread"]')).map((dot) => dot.closest('button')?.textContent);
