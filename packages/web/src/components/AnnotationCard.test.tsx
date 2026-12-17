@@ -72,6 +72,7 @@ function show(text: string, screenshot: string | null = null) {
 
 test('a web card leads with the owner notes, folds the selectors and errors, and opens its docked screenshot', () => {
   const onOpen = show(SINGLE, 'shots/a.png');
+  expect(document.querySelector('[data-slot="card-head"] svg')?.getAttribute('width')).toBe('16');
   expect(document.body.textContent).toContain('What does "degraded" mean?');
   const details = document.querySelector('details') as HTMLDetailsElement;
   expect(details.open).toBe(false);

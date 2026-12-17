@@ -13,7 +13,7 @@ const STATUS_OF: Readonly<Record<CardTone, StatusTone | null>> = {
 };
 
 export function CardStatus({ tone, children }: { readonly tone: StatusTone; readonly children: ReactNode }) {
-  return <span className="inline-flex items-center gap-1.5 rounded-full bg-edge px-2 py-0.5 text-xs font-medium text-muted-foreground"><StatusDot tone={tone} />{children}</span>;
+  return <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold"><StatusDot tone={tone} />{children}</span>;
 }
 
 export const cardHead = (tone: CardTone, label: string, aside?: ReactNode) => {
@@ -22,7 +22,7 @@ export const cardHead = (tone: CardTone, label: string, aside?: ReactNode) => {
     tone,
     badge: (
       <>
-        {status === null ? <span className="text-sm font-semibold">{label}</span> : <CardStatus tone={status}>{label}</CardStatus>}
+        {status === null ? <span className="text-[13px] font-semibold">{label}</span> : <CardStatus tone={status}>{label}</CardStatus>}
         {aside !== undefined && <span className="caption ml-auto text-muted-foreground">{aside}</span>}
       </>
     ),
@@ -38,23 +38,49 @@ interface InlineCardProps {
   readonly settled?: ReactNode;
 }
 
-/** The frame every inline card shares, for life: an icon and a badge on top, its body below, and its outcome once settled. */
-export function InlineCard({ icon, badge, tone = 'secondary', children, settled }: InlineCardProps) {
+export const chatSurface = 'min-w-0 rounded-xl border border-hairline bg-card tabular-nums';
+
+interface StripProps {
+  readonly label: string;
+  readonly summary: string;
+  readonly children: ReactNode;
+  readonly success: boolean;
+}
+
+export function InlineCard(props: InlineCardProps | StripProps) {
+  if ('summary' in props) return <SettledStrip {...props} />;
+  const { icon, badge, tone = 'secondary', children, settled } = props;
   return (
-    <div data-slot="card" className="min-w-0 tabular-nums [overflow-wrap:anywhere]">
-      <Panel>
-        <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2 px-2.5 py-2 md:px-3.5">
-          <span className="caption grid size-8 shrink-0 place-items-center rounded-[10px] bg-hairline text-muted-foreground [&>svg]:size-[18px]">{icon}</span>
-          {badge}
-        </div>
-        <div className="flex min-w-0 flex-col gap-2 px-2.5 py-2.5 md:px-3.5">{children}</div>
-        {settled !== undefined && (
-          <div data-slot="settled" className="flex min-w-0 items-start gap-2 px-3.5 py-2.5 text-sm break-words [&>span]:min-w-0 [&>svg]:mt-0.5 [&>svg]:shrink-0">
-            {settled}
+    <div data-slot="card" className="min-w-0 [overflow-wrap:anywhere]">
+      <Panel className={chatSurface}>
+        <div className="flex min-w-0 flex-col gap-2 px-3 py-2.5 text-[13px]">
+          <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="caption shrink-0 text-muted-foreground [&>svg]:size-4 [&>svg]:stroke-[1.75]">{icon}</span>
+            {badge}
           </div>
-        )}
+          {children}
+          {settled !== undefined && (
+            <div data-slot="settled" className="flex min-w-0 items-start gap-2 [&>span]:min-w-0 [&>svg]:mt-0.5 [&>svg]:shrink-0">
+              {settled}
+            </div>
+          )}
+        </div>
       </Panel>
     </div>
+  );
+}
+
+function SettledStrip({ label, summary, children, success }: StripProps) {
+  return (
+    <details data-slot="card" className={cn(chatSurface, 'group text-[13px] text-muted-foreground')}>
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-1.5 md:min-h-8">
+        <Icon name={success ? 'check' : 'Clock'} />
+        <strong className="shrink-0 font-semibold text-foreground">{label}</strong>
+        <span className="truncate">· {summary}</span>
+        <Icon name="chevron-right" className="ml-auto group-open:rotate-90" />
+      </summary>
+      <div data-slot="settled" className="px-3 pb-2.5 [overflow-wrap:anywhere]">{children}</div>
+    </details>
   );
 }
 
@@ -106,10 +132,10 @@ const MARK_COLOUR = { '+': 'text-success', '-': 'text-destructive', '~': 'text-i
 
 export function ReplanCard({ card }: { readonly card: Of<'replan'> }) {
   return (
-    <InlineCard icon={<Icon name="ArrowCounterClockwise" />} {...cardHead('info', 'Auto-replan')}>
-      {card.summary !== '' && <p className="text-sm">{card.summary}</p>}
+    <InlineCard icon={<Icon name="ArrowCounterClockwise" />} {...cardHead('secondary', 'Auto-replan')}>
+      {card.summary !== '' && <p className="text-muted-foreground">{card.summary}</p>}
       {card.changes.length > 0 && (
-        <ul className="flex flex-col divide-y divide-hairline text-sm">
+        <ul className="flex flex-col divide-y divide-hairline">
           {card.changes.map((change) => (
             <li key={`${change.mark}${change.name}`} className="flex min-w-0 items-baseline gap-2 py-1.5">
               <span className={cn('code w-3 shrink-0', MARK_COLOUR[change.mark])}>{change.mark === '-' ? '−' : change.mark}</span>
@@ -137,31 +163,35 @@ const routeLabel = (route: ModelRoute): string => `${route.runner} · ${route.mo
 /** A rate limit: the chat moves to another model only on the owner's click, never by itself. */
 export function HandoffCard({ card, live, resolved, onResolved, move }: ResolvableProps<'handoff'> & { readonly move: (route: ModelRoute) => Promise<unknown> }) {
   const action = useCardAction();
+  const moveOutcome = `You moved this chat from ${routeLabel(card.from)} to ${routeLabel(card.to)}.`;
   const settled = resolved ?? (live ? undefined : `${routeLabel(card.from)} hit its rate limit earlier in this chat.`);
+  if (settled !== undefined) {
+    const moved = resolved === moveOutcome;
+    return (
+      <InlineCard label={moved ? 'Chat moved' : 'Rate limit'} summary={routeLabel(moved ? card.to : card.from)} success={moved}>
+        {settled}
+      </InlineCard>
+    );
+  }
   const waitLabel = card.resetsAt === null ? 'Wait for the limit to reset' : `Wait until ${card.resetsAt}`;
   return (
     <InlineCard
       icon={<Icon name="Clock" />}
-      {...cardHead(settled === undefined ? 'destructive' : 'secondary', 'Rate limit')}
-      settled={settled === undefined ? undefined : pastOutcome(settled)}
+      {...cardHead('destructive', 'Rate limit')}
     >
-      <p className="text-sm">
+      <p>
         <span className="font-medium">{routeLabel(card.from)} hit its rate limit.</span>
-        {settled === undefined && <span className="text-muted-foreground"> Your message has not been sent anywhere else: choose where it goes.</span>}
+        <span className="text-muted-foreground"> Your message has not been sent anywhere else: choose where it goes.</span>
       </p>
-      {settled === undefined && (
-        <>
-          <CardActions>
-            <Button variant="primary" size="sm" icon="Lightning" disabled={action.pending} onClick={() => action.run(() => move(card.to), () => onResolved(`You moved this chat from ${routeLabel(card.from)} to ${routeLabel(card.to)}.`))}>
-              Move chat to {routeLabel(card.to)}
-            </Button>
-            <Button size="sm" icon="Clock" disabled={action.pending} onClick={() => onResolved(`You chose to wait for ${routeLabel(card.from)}'s limit to reset.`)}>
-              {waitLabel}
-            </Button>
-          </CardActions>
-          <p className="caption text-muted-foreground">Moving rebuilds the prompt cache on the new model; the thread comes with it.</p>
-        </>
-      )}
+      <CardActions>
+        <Button variant="primary" size="sm" icon="Lightning" disabled={action.pending} onClick={() => action.run(() => move(card.to), () => onResolved(moveOutcome))}>
+          Move chat to {routeLabel(card.to)}
+        </Button>
+        <Button size="sm" icon="Clock" disabled={action.pending} onClick={() => onResolved(`You chose to wait for ${routeLabel(card.from)}'s limit to reset.`)}>
+          {waitLabel}
+        </Button>
+      </CardActions>
+      <p className="caption text-muted-foreground">Moving rebuilds the prompt cache on the new model; the thread comes with it.</p>
       <CardError error={action.error} />
     </InlineCard>
   );

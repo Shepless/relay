@@ -83,7 +83,7 @@ test('one file shown is its own File card; several in a turn are one "Files" car
   await render([artifact(1, { type: 'file', path: 'docs/guide.txt', line: 7 })]);
   expect(cards()).toHaveLength(1);
   expect(cards()[0]?.textContent).toContain('guide.txt:7');
-  const open = button('Open', cards()[0]) as HTMLElement;
+  const open = button('guide.txt:7', cards()[0]) as HTMLElement;
   expect(open.className).toContain('cursor-pointer');
   await act(async () => open.click());
   await settle();
@@ -93,7 +93,7 @@ test('one file shown is its own File card; several in a turn are one "Files" car
 
   // a lone code file is a File card, never "Text": its name at its line, then its folder path
   await render([artifact(1, { type: 'file', path: 'src/screens/App.tsx', line: 12 })]);
-  expect(cards()[0]?.querySelector('[data-slot="card-head"]')?.textContent).toBe('File');
+  expect(cards()[0]?.querySelector('.caption')?.textContent).toBe('File');
   expect(cards()[0]?.textContent).toContain('App.tsx:12src/screens/App.tsx');
   clear();
 
@@ -110,10 +110,10 @@ test('one file shown is its own File card; several in a turn are one "Files" car
   keyClash.mockRestore();
   expect(cards()).toHaveLength(1);
   const card = cards()[0] as HTMLElement;
-  expect(card.textContent).toContain('Files');
+  expect(card.getAttribute('aria-label')).toBe('Files');
   expect(card.querySelectorAll('li')).toHaveLength(3);
   // a file at the project's top says its name once, with no folder line repeating it
-  expect(button('README.md', card)?.textContent).toBe('README.md');
+  expect(card.querySelector('li:nth-child(2) .label')?.textContent).toBe('README.md');
 
   await act(async () => button('app.ts:42', card)?.click());
   await settle();
@@ -135,12 +135,14 @@ test('a turn that shows a file, keeps a report, a design and a screenshot, and p
   expect(cards()).toHaveLength(1);
   const card = cards()[0] as HTMLElement;
   expect(card.querySelectorAll('li')).toHaveLength(5);
-  expect(card.textContent?.match(/Saved & shared/g)).toHaveLength(1);
+  expect(card.getAttribute('aria-label')).toBe('Saved & shared');
+  expect(card.querySelector('[data-slot="card-head"]')).toBeNull();
   const opens = ['app.ts:3', 'Audit', 'Home page', 'Home QA'].map((title) => button(title, card) as HTMLElement);
   // every control shows it is clickable, and every row's text truncates rather than widening the card at 360 px
   expect(opens.every((each) => each?.className.includes('cursor-pointer'))).toBe(true);
   expect(Array.from(card.querySelectorAll('li')).every((row) => row.className.includes('min-w-0') && row.querySelector('.truncate') !== null)).toBe(true);
-  expect(card.textContent?.match(/Saved report/g)).toHaveLength(1);
+  expect(opens[1]?.querySelector('.caption')?.textContent).toBe('Report');
+  expect(opens.every((row) => row.querySelectorAll('svg').length === 2)).toBe(true);
   expect(card.textContent?.match(/Visual QA screenshot/g)).toHaveLength(1);
 
   await act(async () => opens[0]?.click());

@@ -5,6 +5,7 @@ import { RelayLoader } from '../ui/relay-logo';
 import { TerminalOutput } from './ansi';
 import { activityOf, toolSummary, wakeOf, workSummary, type ActivityItem, type WakeMessage, type WakeTone, type WorkItem } from './chat-exchanges';
 import { Badge } from './relay/Badge';
+import { chatSurface } from './InlineCard';
 import { Icon, type IconName } from './relay/Icon';
 import { Card } from './relay/Panel';
 import { StatusDot, type StatusTone } from './relay/Status';
@@ -49,7 +50,7 @@ function Expandable({
   return (
     <div className="caption min-w-0">
       <button type="button" aria-expanded={open} onClick={toggle} className={ROW}>
-        <Icon name="chevron-right" size={14} className={cn('transition-transform', open && 'rotate-90')} />
+        <Icon name="chevron-right" size={16} className={cn('transition-transform', open && 'rotate-90')} />
         {icon}
         {title}
       </button>
@@ -62,7 +63,7 @@ const DETAIL = 'code overflow-x-auto rounded-md border bg-muted px-3 py-2 whites
 
 export function ThinkingRow({ text }: { readonly text: string }) {
   return (
-    <Expandable icon={<Icon name="brain" size={14} />} title="Thinking">
+    <Expandable icon={<Icon name="brain" size={16} />} title="Thinking">
       <p className="small whitespace-pre-wrap text-muted-foreground">{text}</p>
     </Expandable>
   );
@@ -72,7 +73,7 @@ export function ThinkingRow({ text }: { readonly text: string }) {
 export function ToolDetailRow({ name, summary, detail, streaming }: { readonly name: string; readonly summary: string; readonly detail: string; readonly streaming?: boolean | undefined }) {
   return (
     <Expandable
-      icon={<Icon name="wrench" size={14} />}
+      icon={<Icon name="wrench" size={16} />}
       title={
         <>
           <span className="code">{name}</span>
@@ -93,18 +94,20 @@ export function WorkGroup({ items, live, loadOutput }: { readonly items: readonl
   const [pinned, setPinned] = useState<boolean | null>(null);
   const open = pinned ?? live;
   return (
-    <Expandable
-      open={open}
-      onToggle={setPinned}
-      icon={live ? <RelayLoader className="size-3.5" /> : <Icon name="circle-check" size={14} />}
-      title={<span className="truncate">{live ? 'Working…' : workSummary(items)}</span>}
-    >
-      <div className="flex flex-col gap-0.5">
-        {items.map((item) => (
-          <WorkRow key={item.id} item={item} loadOutput={loadOutput} />
-        ))}
-      </div>
-    </Expandable>
+    <div className={`${chatSurface} px-1.5 py-0.5`}>
+      <Expandable
+        open={open}
+        onToggle={setPinned}
+        icon={live ? <RelayLoader className="size-4" /> : <Icon name="circle-check" size={16} />}
+        title={<span className="truncate">{live ? 'Working…' : workSummary(items)}</span>}
+      >
+        <div className="flex flex-col gap-0.5">
+          {items.map((item) => (
+            <WorkRow key={item.id} item={item} loadOutput={loadOutput} />
+          ))}
+        </div>
+      </Expandable>
+    </div>
   );
 }
 
@@ -112,7 +115,7 @@ function WorkRow({ item, loadOutput }: { readonly item: WorkItem; readonly loadO
   if (item.kind === 'reasoning') return <ThinkingRow text={item.text} />;
   if (item.kind === 'edits') {
     return (
-      <Expandable icon={<Icon name="file-pen" size={14} />} title={`Edited ${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}`}>
+      <Expandable icon={<Icon name="file-pen" size={16} />} title={`Edited ${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}`}>
         <ul className="code flex flex-col gap-0.5">
           {item.files.map((file) => (
             <li key={file.path} className="flex min-w-0 gap-2">
@@ -127,7 +130,7 @@ function WorkRow({ item, loadOutput }: { readonly item: WorkItem; readonly loadO
   }
   return (
     <Expandable
-      icon={<Icon name={toolIcon(item.toolKind)} size={14} />}
+      icon={<Icon name={toolIcon(item.toolKind)} size={16} />}
       title={
         <>
           <span className="truncate">{toolSummary(item)}</span>
@@ -202,12 +205,11 @@ export function ActivityDivider({ item }: { readonly item: ActivityItem }) {
 function NoticeDivider({ item }: { readonly item: ActivityItem }) {
   const { summary, details } = activityOf(item);
   return (
-    <Collapsible data-activity className="caption flex flex-col gap-1 py-1 text-muted-foreground">
+    <Collapsible data-activity className={`${chatSurface} caption flex flex-col gap-1 px-3 py-1.5 text-muted-foreground`}>
       <div className="flex items-center gap-3">
-        <span className="h-px flex-1 bg-border" />
-        <span className="max-w-[75%] min-w-0 truncate">{summary}</span>
+        <Icon name="message-square" />
+        <span className="min-w-0 flex-1 truncate">{summary}</span>
         {details !== null && <CollapsibleTrigger className="shrink-0 rounded-sm px-1 hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:min-h-11">Details</CollapsibleTrigger>}
-        <span className="h-px flex-1 bg-border" />
       </div>
       {details !== null && (
         <CollapsibleContent>
@@ -246,8 +248,8 @@ function WakeStrip({ messages, at }: { readonly messages: readonly WakeMessage[]
   const worst = BY_SEVERITY.find((tone) => messages.some((message) => message.tone === tone)) ?? 'info';
   return (
     <Collapsible data-activity data-wake className="caption flex min-w-0 flex-col gap-1.5 py-1">
-      <CollapsibleTrigger className="group flex h-8 w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-left text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:h-11">
-        <Icon name="message-square" size={14} />
+      <CollapsibleTrigger className={`${chatSurface} group flex h-8 w-full items-center gap-2 px-3 text-left text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:h-11`}>
+        <Icon name="message-square" size={16} />
         <Badge variant="outline" className="max-w-32 gap-1.5">
           <StatusDot tone={WAKE_TONE[worst]} />
           <span className="truncate">{many ? `${messages.length} new` : first.sender}</span>
@@ -256,7 +258,7 @@ function WakeStrip({ messages, at }: { readonly messages: readonly WakeMessage[]
         <time dateTime={new Date(at).toISOString()} className="caption shrink-0">
           {clock(at)}
         </time>
-        <Icon name="chevron-right" size={14} className="transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
+        <Icon name="chevron-right" size={16} className="transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-1.5">
         {messages.map((message, index) => (

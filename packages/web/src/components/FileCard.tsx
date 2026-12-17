@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { formatBytes } from './files-grouping';
 import { fileKindOf, FileViewerModal, type FileKind, type FileMeta } from './FileViewerModal';
-import { InlineCard } from './InlineCard';
+import { chatSurface } from './InlineCard';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 
@@ -61,7 +61,7 @@ function FileName({ path, name, line, size }: { readonly path: string; readonly 
   const nested = path !== name;
   return (
     <>
-      <span className="truncate text-sm font-medium" title={path}>
+      <span className="truncate text-[13px] font-medium" title={path}>
         {line === null ? name : `${name}:${line}`}
       </span>
       {(nested || size !== null) && (
@@ -84,24 +84,23 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
   const size = state.status === 'ready' ? formatBytes(state.meta.size) : null;
   const kind = state.status === 'ready' ? state.meta.kind : null;
   return (
-    <InlineCard icon={kind === null ? <Icon name="File" /> : KIND_ICON[kind]} badge={<span className="text-sm font-semibold">{kind === null ? 'File' : KIND_LABEL[kind]}</span>}>
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex min-w-0 flex-1 flex-col">
+    <div data-slot="card" className={chatSurface}>
+      <Button variant="ghost" disabled={state.status !== 'ready'} onClick={() => setOpen(true)}
+        className="h-auto min-h-11 w-full min-w-0 cursor-pointer gap-2 rounded-xl px-3 py-1.5 text-left font-normal md:min-h-8">
+        <span className="text-muted-foreground">{kind === null ? <Icon name="File" /> : KIND_ICON[kind]}</span>
+        <span className="flex min-w-0 flex-1 flex-col">
           <FileName path={path} name={name} line={line} size={size} />
-        </div>
+        </span>
+        <span className="caption shrink-0 text-muted-foreground">{kind === null ? 'File' : KIND_LABEL[kind]}</span>
         {state.status === 'loading' && <span role="img" aria-label="Reading the file" className="text-muted-foreground"><Icon name="loader-circle" className="motion-safe:animate-spin" /></span>}
-        {state.status === 'ready' && (
-          <Button size="sm" variant="ghost" className="cursor-pointer max-md:h-11" onClick={() => setOpen(true)}>
-            Open
-          </Button>
-        )}
-      </div>
+        {state.status === 'ready' && <Icon name="chevron-right" className="text-muted-foreground" />}
+      </Button>
       {state.status === 'failed' && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="px-3 pb-2 text-xs text-destructive [overflow-wrap:anywhere]">
           {state.error}
         </p>
       )}
       {state.status === 'ready' && <FileViewerModal open={open} onOpenChange={setOpen} path={path} url={url} meta={state.meta} line={line} />}
-    </InlineCard>
+    </div>
   );
 }

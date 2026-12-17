@@ -23,13 +23,13 @@ function Pill({ icon, children, className }: { readonly icon?: IconName; readonl
 
 function PinRow({ pin }: { readonly pin: AnnotationPin }) {
   return (
-    <li className="flex items-start gap-3">
+    <li className="flex items-start gap-2">
       <span aria-label={`Pin ${pin.n}`} className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-sm bg-secondary text-xs font-semibold">
         {pin.n}
       </span>
       <div className="flex min-w-0 flex-col items-start gap-1">
-        <span className="caption flex items-center gap-1 text-muted-foreground"><Icon name={CATEGORY_ICON[pin.category]} size={14} />{pin.category}</span>
-        <p className="body whitespace-pre-wrap [overflow-wrap:anywhere]">{pin.note}</p>
+        <span className="caption flex items-center gap-1 text-muted-foreground"><Icon name={CATEGORY_ICON[pin.category]} size={16} />{pin.category}</span>
+        <p className="text-[13px] whitespace-pre-wrap [overflow-wrap:anywhere]">{pin.note}</p>
       </div>
     </li>
   );
@@ -67,8 +67,8 @@ function TechnicalDetails({ view }: { readonly view: WebAnnotationView }) {
   if (facts.length === 0) return null;
   return (
     <details className="group border-t border-hairline">
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-4 py-2.5 text-sm text-muted-foreground hover:text-foreground">
-        <Icon name="CaretRight" size={14} className="transition-transform group-open:rotate-90" /> Technical details
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 py-1.5 text-[13px] max-md:min-h-11 text-muted-foreground hover:text-foreground">
+        <Icon name="CaretRight" size={16} className="transition-transform group-open:rotate-90" /> Technical details
         {facts.map((fact) => (
           <Badge key={fact} variant="outline">
             {fact}
@@ -109,7 +109,7 @@ function WebCard({ view, screenshot, fileUrl, onOpen }: { readonly view: WebAnno
   return (
     <InlineCard icon={<Icon name="AppWindow" />} badge={
       <>
-        <span className="text-sm font-semibold">Preview annotation</span>
+        <span className="text-[13px] font-semibold mr-auto">Preview annotation</span>
         <Pill>{`${view.route} · ${view.viewport}`}</Pill>
         {view.branch !== null && <Pill icon="GitBranch">{view.branch}</Pill>}
       </>
@@ -134,7 +134,7 @@ function ConsoleCard({ view }: { readonly view: ConsoleAnnotationView }) {
   return (
     <InlineCard icon={<Icon name="TerminalWindow" />} badge={
       <>
-        <span className="text-sm font-semibold">Console annotation</span>
+        <span className="text-[13px] font-semibold mr-auto">Console annotation</span>
         <Pill>{`${view.tag} · lines ${view.fromLine}–${view.toLine}`}</Pill>
         {view.exit === '0' && <Pill>exit 0</Pill>}
         {view.exit !== null && view.exit !== '0' && (
@@ -142,7 +142,7 @@ function ConsoleCard({ view }: { readonly view: ConsoleAnnotationView }) {
         )}
       </>
     }>
-      {view.note !== '' && <p className="body whitespace-pre-wrap [overflow-wrap:anywhere]">{view.note}</p>}
+      {view.note !== '' && <p className="text-[13px] whitespace-pre-wrap [overflow-wrap:anywhere]">{view.note}</p>}
       <pre tabIndex={0} aria-label={`Selected output, lines ${view.fromLine} to ${view.toLine}`} className={cn(MONO_BOX, 'max-h-60 px-0 whitespace-pre')}>
         {view.lines.map((line, index) => (
           <span key={index} className="flex gap-3 px-3">
@@ -152,7 +152,7 @@ function ConsoleCard({ view }: { readonly view: ConsoleAnnotationView }) {
         ))}
       </pre>
       {(view.command !== null || view.branch !== null) && (
-        <footer className="caption flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline px-4 py-2 text-muted-foreground">
+        <footer className="caption flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline pt-2 text-muted-foreground">
           {view.command !== null && (
             <span className="flex min-w-0 items-center gap-1.5">
               <Icon name="TerminalWindow" size={12} /> <span className="truncate font-mono">{view.command}</span>

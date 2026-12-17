@@ -341,8 +341,9 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   const tones = () => {
     const out: Record<string, string[]> = {};
     for (const head of Array.from(document.querySelectorAll<HTMLElement>('[data-slot="card-head"]'))) {
-      expect(head.closest('section')?.className.split(' ')).toEqual(expect.arrayContaining(['rounded-lg', 'bg-card', 'border-edge']));
-      expect(head.querySelector('.size-8 svg')).not.toBeNull();
+      expect(head.closest('section')?.className.split(' ')).toEqual(expect.arrayContaining(['rounded-xl', 'bg-card', 'border-hairline']));
+      expect(head.querySelector('.size-8')).toBeNull();
+      expect(head.querySelector('.caption > svg')).not.toBeNull();
       const label = head.querySelector('span:not(.caption)')?.textContent ?? '';
       (out[label] ??= []).push(head.dataset.tone ?? '');
     }
@@ -351,10 +352,10 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   expect(tones()).toEqual({
     'Answered': ['secondary'], // closed earlier on the server: history
     'Release ready': ['secondary', 'highlight'], // the older offer, then the live one
-    'Rate limit': ['secondary', 'destructive'],
+    'Rate limit': ['destructive'],
     'Slice': ['highlight'],
     'Needs your answer': ['warning'],
-    'Auto-replan': ['info'],
+    'Auto-replan': ['secondary'],
   });
   await click(byText('Open slice'));
   expect(actions.loadSlicePlan).toHaveBeenCalledWith(SLICE);
@@ -407,8 +408,10 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
     expect(frame?.querySelectorAll('button')).toHaveLength(0);
   }
   expect(byText('Answered.', '[data-slot="card"]').textContent).toContain('Which theme first?');
-  expect(Array.from(document.querySelectorAll('[data-slot="card"]')).filter((each) => each.textContent?.includes('Rate limit'))).toHaveLength(2);
-  expect(tones()).toMatchObject({ 'Answered': ['secondary', 'success'], 'Release ready': ['secondary'], 'Released': ['success'], 'Rate limit': ['secondary', 'secondary'] });
+  const moved = byText('Chat moved', 'summary');
+  expect(moved.textContent).toContain('codex · gpt-5.5');
+  expect(moved.closest('details')?.open).toBe(false);
+  expect(tones()).toMatchObject({ 'Answered': ['secondary', 'success'], 'Release ready': ['secondary'], 'Released': ['success'] });
   expect(document.body.textContent).not.toContain(MILESTONE);
   act(() => root.unmount());
 });

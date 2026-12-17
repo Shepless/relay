@@ -6,6 +6,7 @@ import type { ChatItem } from './chat-exchanges';
 import { ChatFeed, type ChatActions } from './ChatFeed';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ToolDetailRow } from './ChatWork';
+import { S1StepTrack } from './StepTrack';
 import { CodeBlock } from './CodeBlock';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -126,4 +127,12 @@ test('a finished Lead reply has Copy, which copies its whole Markdown verbatim',
   await draw(<ChatFeed turns={new Map()} items={[answer(1, markdown)]} running={false} openNeeds={null} actions={actions(() => Promise.resolve([]))} />);
   await click(button('Copy reply'));
   expect(writeText).toHaveBeenCalledWith(markdown);
+});
+
+test('chat steps identify the current step and distinguish completed and failed work without colour', async () => {
+  await draw(<S1StepTrack steps={[{ label: 'Plan', state: 'done' }, { label: 'Build', state: 'failed' }, { label: 'Repair', state: 'active' }]} />);
+  const track = document.querySelector('ol[aria-label="Steps"]');
+  expect(track?.querySelector('[aria-current="step"]')?.textContent).toBe('Repair, active');
+  expect(Array.from(track?.querySelectorAll('li') ?? [], (step) => step.textContent)).toEqual(['Plan, done', 'Build, failed', 'Repair, active']);
+  expect(track?.querySelectorAll('li > .size-4.rounded-full')).toHaveLength(3);
 });
