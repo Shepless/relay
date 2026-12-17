@@ -11,8 +11,9 @@
   color-scheme: dark;
   /* Read by two `rounded-[var(--radius)]` callers and handed on to inline pages; the control radius. */
   --radius: var(--radius-sm);
-  --hairline: rgb(255 255 255 / 6%);
-  --raised-edge: rgb(255 255 255 / 11%);
+  --hairline: rgb(255 255 255 / 6.5%);
+  --raised-edge: rgb(255 255 255 / 8%);
+  --field-edge: rgb(255 255 255 / 9%);
   --selection: color-mix(in srgb, var(--primary) 13%, transparent);
   --tile: color-mix(in srgb, var(--primary) 13%, transparent);
   /* Every slide-over and modal opens and closes this fast (the `motion-sheet` / `motion-fade` classes below). */
@@ -249,19 +250,24 @@
 }
 
 /* ── Surface tints ─────────────────────────────────────────────────────────────── */
+:root,
+[data-tint] {
+  --sidebar: var(--frame);
+}
+
 /* Text reads at >= 4.5:1 on all four surfaces and `--input` at >= 3:1 on `--background` and `--card` (checked by tokens.test.ts). */
 
 :root,
 :root[data-tint='original'],
 [data-tint='original'] {
-  --background: #17171a;
+  --background: #141417;
   --foreground: #f0eff3;
-  --card: #1e1e22;
-  --secondary: #28282e;
+  --card: #1b1b1f;
+  --secondary: #242429;
   --muted-foreground: #a3a3af;
   --border: #313137;
   --input: #777780;
-  --sidebar: #111113;
+  --frame: #0b0b0d;
 }
 
 :root[data-tint='graphite'],
@@ -273,7 +279,7 @@
   --muted-foreground: #a39d95;
   --border: #302e2b;
   --input: #716a63;
-  --sidebar: #151413;
+  --frame: #151413;
 }
 
 :root[data-tint='carbon'],
@@ -285,7 +291,7 @@
   --muted-foreground: #8f8f8f;
   --border: #1f1f1f;
   --input: #5f5f5f;
-  --sidebar: #000000;
+  --frame: #000000;
 }
 
 :root[data-tint='midnight'],
@@ -297,7 +303,7 @@
   --muted-foreground: #9aa3b2;
   --border: #2a313c;
   --input: #667184;
-  --sidebar: #11141a;
+  --frame: #11141a;
 }
 
 :root[data-tint='forest'],
@@ -309,7 +315,7 @@
   --muted-foreground: #97a59b;
   --border: #29322c;
   --input: #647268;
-  --sidebar: #111412;
+  --frame: #111412;
 }
 
 :root[data-tint='espresso'],
@@ -321,7 +327,7 @@
   --muted-foreground: #aa9d92;
   --border: #352d27;
   --input: #786b60;
-  --sidebar: #171310;
+  --frame: #171310;
 }
 
 /* The highlight: only --primary changes. The bare `[data-accent]` form lets a swatch paint itself in its own colour. */
@@ -352,6 +358,21 @@
   }
 }
 
+/* Keep compact glyphs while expanding the clickable area on touch screens. */
+@utility touch-target {
+  position: relative;
+  @media (pointer: coarse) {
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 50% auto auto 50%;
+      translate: -50% -50%;
+      width: 44px;
+      height: 44px;
+    }
+  }
+}
+
 @theme {
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -367,6 +388,8 @@
 }
 
 @theme inline {
+  --color-frame: var(--frame);
+  --color-field-edge: var(--field-edge);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);

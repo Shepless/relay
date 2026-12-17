@@ -8,14 +8,14 @@ import { cn } from './cn';
  * final action alone may use; everywhere else a risky action is the outlined `danger`.
  */
 const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border font-medium whitespace-nowrap transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "inline-flex cursor-pointer shrink-0 items-center justify-center gap-1.5 rounded-sm border font-medium whitespace-nowrap transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
         primary: 'border-transparent bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80',
-        outline: 'border-foreground/15 bg-transparent text-foreground hover:bg-secondary active:bg-foreground/12 aria-expanded:bg-secondary',
+        outline: 'border-raised-edge bg-secondary text-foreground hover:bg-foreground/12 active:bg-raised-edge aria-expanded:bg-secondary',
         ghost: 'border-transparent bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-foreground/12 aria-expanded:bg-secondary aria-expanded:text-foreground',
-        danger: 'border-foreground/15 bg-transparent text-destructive hover:bg-secondary active:bg-foreground/12',
+        danger: 'border-raised-edge bg-transparent text-destructive hover:bg-destructive/10 active:bg-foreground/12',
         destructive: 'border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80',
       },
       // A touch screen grows the dense sizes to the 44px touch target, so no call site has to remember to.

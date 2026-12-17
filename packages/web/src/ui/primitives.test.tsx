@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { Button } from './button';
 import { Checkbox } from './checkbox';
 import { Input } from './input';
+import { Select, SelectTrigger } from './select';
 import { Sheet, SheetClose, SheetContent, SheetTitle } from './sheet';
 import { Switch } from './switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs';
@@ -30,11 +31,9 @@ function mount(node: ReactNode) {
 
 const classOf = (node: ReactNode) => renderToStaticMarkup(node).match(/class="([^"]*)"/)?.[1] ?? '';
 
-test('every control draws its keyboard focus as the primary outline, never the old ring', () => {
+test('buttons and choices retain a distinct keyboard outline', () => {
   const controls = [
     <Button key="button" />,
-    <Input key="input" />,
-    <Textarea key="textarea" />,
     <Switch key="switch" />,
     <Checkbox key="checkbox" />,
     <ToggleGroup key="toggle" type="single"><ToggleGroupItem value="a">A</ToggleGroupItem></ToggleGroup>,
@@ -47,8 +46,19 @@ test('every control draws its keyboard focus as the primary outline, never the o
   }
 });
 
+test('recessed fields share a soft focus ring and mobile type scale', () => {
+  for (const field of [<Input key="input" />, <Textarea key="textarea" />, <Select key="select"><SelectTrigger /></Select>]) {
+    const markup = renderToStaticMarkup(field);
+    expect(markup).toContain('border-field-edge');
+    expect(markup).toContain('bg-background/70');
+    expect(markup).toContain('focus-visible:ring-2');
+    expect(markup).toContain('focus-visible:ring-primary/30');
+    expect(markup).toContain('max-md:text-[16px]');
+  }
+});
+
 test('Button is the outline md one unless told otherwise, with the solid red kept for a confirm dialog', () => {
-  expect(classOf(<Button />)).toContain('border-foreground/15');
+  expect(classOf(<Button />)).toContain('border-raised-edge');
   expect(classOf(<Button />)).toContain('h-8');
   expect(classOf(<Button variant="primary" />)).toContain('bg-primary');
   expect(classOf(<Button variant="destructive" />)).toContain('bg-destructive');

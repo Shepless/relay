@@ -221,13 +221,13 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
                 event.preventDefault();
                 submit(false);
               }}
-              className={cn(BOX_TEXT, 'relative max-h-48 min-h-12 resize-none border-0 bg-transparent focus-visible:outline-none')}
+              className={cn(BOX_TEXT, 'relative max-h-48 min-h-12 resize-none border-0 bg-transparent focus-visible:ring-0')}
             />
           </div>
         </MentionPicker>
         <div className="flex min-w-0 flex-wrap items-center gap-1 p-2 tabular-nums">
           {files.element}
-          <IconButton icon="Paperclip" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
+          <IconButton icon="paperclip" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
           <div className="flex min-w-0 flex-1 basis-32">{picker}</div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {meter}

@@ -30,7 +30,7 @@ const contrast = (a: string, b: string) => {
 };
 
 const rootBlock = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
-const SURFACES = ['background', 'card', 'secondary', 'sidebar'];
+const SURFACES = ['background', 'card', 'secondary', 'frame'];
 const SIGNALS = ['info', 'warning', 'destructive', 'success', 'released'];
 const SERIES = Array.from({ length: 5 }, (_, index) => `series-${index + 1}`);
 /** `signal` laid over `ground` at `alpha`, as the 12% wash behind a badge. */
@@ -147,17 +147,18 @@ test('every pair of the five chart series stays apart for typical vision and und
 test('original uses the approved tonal ladder and shared edges', () => {
   const original = tintBlock('original');
   expect([...SURFACES, 'foreground', 'muted-foreground', 'border', 'input'].map((name) => token(original, name))).toEqual([
-    '#17171a', '#1e1e22', '#28282e', '#111113', '#f0eff3', '#a3a3af', '#313137', '#777780',
+    '#141417', '#1b1b1f', '#242429', '#0b0b0d', '#f0eff3', '#a3a3af', '#313137', '#777780',
   ]);
-  expect(rootBlock).toContain('--hairline: rgb(255 255 255 / 6%)');
-  expect(rootBlock).toContain('--raised-edge: rgb(255 255 255 / 11%)');
+  expect(rootBlock).toContain('--hairline: rgb(255 255 255 / 6.5%)');
+  expect(rootBlock).toContain('--field-edge: rgb(255 255 255 / 9%)');
+  expect(rootBlock).toContain('--raised-edge: rgb(255 255 255 / 8%)');
 });
 
 test('the theme names the three radii, the four named widths and nine type styles, and retires every per-status, per-work-type and per-brand token', () => {
   expect(css).toMatch(/@theme\s*\{[^}]*--radius-sm:\s*6px;[^}]*--radius-md:\s*8px;[^}]*--radius-lg:\s*12px;/);
   expect(css).toMatch(/--container-rail-nav:\s*14\.5rem;[^}]*--container-rail-lead:\s*21rem;[^}]*--container-rail-list:\s*17\.5rem;[^}]*--container-sheet-lg:\s*42\.5rem;/);
   expect(css).toMatch(/--font-sans:\s*'Inter Variable'/);
-  expect([...css.matchAll(/@utility ([a-z-]+) \{/g)].map(([, name]) => name).filter((name) => name !== 'overlay-motion')).toEqual([
+  expect([...css.matchAll(/@utility ([a-z-]+) \{/g)].map(([, name]) => name).filter((name) => name !== 'overlay-motion' && name !== 'touch-target')).toEqual([
     'display', 'title', 'heading', 'label', 'body', 'small', 'caption', 'relay-overline', 'code',
   ]);
   expect(css).not.toMatch(/--tint-|--highlight|data-highlight|--status-|--work-|--monogram|--brand-|--provider-|font-sans-face|font-mono-face/);

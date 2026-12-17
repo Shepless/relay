@@ -67,6 +67,7 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
   const box = host.querySelector('textarea')!;
   const card = box.parentElement!.parentElement!; // the box sits in its mention highlight's frame
   const attach = host.querySelector('[aria-label="Attach files"]')!;
+  expect(attach.querySelector('svg.lucide-paperclip[fill="none"]')).not.toBeNull();
   const file = new File(['notes'], 'notes.md');
 
   drag(box, 'dragenter', [file]);
@@ -430,8 +431,7 @@ test('the box has one focus ring, on the card, and its controls are 32 px on a d
   };
   phone(false);
   const desktop = asked();
-  // the card draws one border and an outer glow; the textarea's own outline is off and no offset outline makes a second ring
-  expect(desktop.box.className).toContain('focus-visible:outline-none');
+  expect(desktop.box.className).toContain('focus-visible:ring-0');
   const card = desktop.box.closest('.focus-within\\:ring-primary\\/25')!;
   expect(card.className).toContain('focus-within:border-primary/70');
   expect(card.className).not.toContain('outline');

@@ -5,7 +5,7 @@ import {
   FirstAidKitIcon, BinocularsIcon, GitMergeIcon, GitBranchIcon, GitDiffIcon, FolderIcon,
   FileCodeIcon, GitCommitIcon, UsersIcon, SparkleIcon, BugIcon, BookOpenIcon,
   ArrowCounterClockwiseIcon, TerminalWindowIcon, ImageIcon, MusicNoteIcon, FilmStripIcon, FileIcon, ClockIcon,
-  PaperclipIcon, ArrowUpIcon, StopIcon, CheckIcon, CopyIcon, CaretDownIcon, CaretRightIcon,
+  ArrowUpIcon, StopIcon, CheckIcon, CopyIcon, CaretDownIcon, CaretRightIcon,
   ArrowRightIcon, ArrowLeftIcon, PencilSimpleIcon, ArrowSquareOutIcon, WarningCircleIcon,
 } from '@phosphor-icons/react';
 import {
@@ -28,7 +28,6 @@ export const ICONS = {
   FilmStrip: { filled: FilmStripIcon },
   File: { filled: FileIcon },
   Clock: { filled: ClockIcon },
-  Paperclip: { filled: PaperclipIcon },
   ArrowUp: { filled: ArrowUpIcon },
   Stop: { filled: StopIcon },
   Check: { filled: CheckIcon },
