@@ -1,38 +1,62 @@
 // @vitest-environment jsdom
 import { useRef } from 'react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
 import { CodeMinimap } from './CodeMinimap';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-afterEach(unmountPages);
+afterEach(() => {
+  unmountPages();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 function Example() {
   const scroll = useRef<HTMLDivElement>(null);
+  const end = { kind: 'context', text: '  end', newLine: 2, oldLine: 2 } as const;
+  const syntax = new Map([[end, [{ content: end.text, color: 'gold', offset: 0 }]]]);
   return <>
     <div ref={scroll} id="code" />
-    <CodeMinimap scroll={scroll} file={{
+    <CodeMinimap syntax={syntax} scroll={scroll} file={{
       path: 'a', oldPath: null, status: 'modified', binary: false, truncated: false, truncatedReason: null,
       additions: 1, deletions: 1, slices: [], hunks: [{
         header: '@@', oldStart: 1, newStart: 1, oldLines: 2, newLines: 2,
         lines: [{ kind: 'del', text: 'before', oldLine: 1, newLine: null },
           { kind: 'add', text: 'after', oldLine: null, newLine: 1 },
-          { kind: 'context', text: '  end', newLine: 2, oldLine: 2 }],
+          end],
       }],
     }} />
   </>;
 }
 
 test('overview aligns changes with code rows and syncs scroll, track clicks and off-center grabs', () => {
+  const strokes: unknown[][] = [];
+  const ctx = {
+    fillStyle: '',
+    fillRect(...coords: number[]) { strokes.push([this.fillStyle, ...coords]); },
+  };
+  vi.stubGlobal('devicePixelRatio', 2);
+  const canvas = HTMLCanvasElement.prototype;
+  vi.spyOn(canvas, 'clientWidth', 'get').mockReturnValue(80);
+  vi.spyOn(canvas, 'clientHeight', 'get').mockReturnValue(100);
+  vi.spyOn(canvas, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+    this.style.setProperty('--add', 'green');
+    this.style.setProperty('--del', 'red');
+    return ctx as unknown as CanvasRenderingContext2D;
+  });
   renderOnWire(<Example />);
   const pane = document.getElementById('code')!;
   const track = pane.nextElementSibling as HTMLElement;
   const slider = track.lastElementChild as HTMLElement;
-  expect(track.querySelector('.text-del path:last-child')?.getAttribute('d')).toBe('M76 1.5h4');
-  expect(track.querySelector('.text-add path:last-child')?.getAttribute('d')).toBe('M76 2.5h4');
+  expect(track.querySelector('canvas')?.width).toBe(160);
+  expect(strokes).toContainEqual(['red', 152, 50, 8, 50]);
+  expect(strokes).toContainEqual(['green', 152, 100, 8, 50]);
+  expect(strokes).toContainEqual(['gold', 8, 173, 6, 4]);
+  strokes.length = 0;
   Object.defineProperties(pane, { clientHeight: { value: 100 }, scrollHeight: { value: 400 } });
   pane.scrollTop = 200;
   pane.dispatchEvent(new Event('scroll'));
+  expect(strokes).toHaveLength(0);
   expect(slider.style.top).toBe('50%');
   expect(slider.style.height).toBe('25%');
   track.getBoundingClientRect = () => new DOMRect(0, 10, 80, 100);

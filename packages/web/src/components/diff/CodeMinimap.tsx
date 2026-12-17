@@ -1,35 +1,73 @@
-import { memo, useLayoutEffect, useRef, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type PointerEvent, type RefObject } from 'react';
 import type { DiffFileData } from './diff-state';
+import type { Syntax } from './highlight';
 
-// Sheet rows and hunk headers each occupy one line on desktop. Batch the
-// strokes by tone so scrolling never needs to render a node per line.
-const Density = memo(function Density({ file }: { file: DiffFileData }) {
-  const bars = { context: '', add: '', del: '' };
-  const markers = { add: '', del: '' };
+interface Overview {
+  file: DiffFileData;
+  syntax?: Syntax | undefined;
+}
+
+function paint(canvas: HTMLCanvasElement, file: DiffFileData, syntax: Syntax | undefined) {
+  if (!canvas.clientWidth || !canvas.clientHeight) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(canvas.clientWidth * ratio);
+  canvas.height = Math.round(canvas.clientHeight * ratio);
+  const style = getComputedStyle(canvas);
+  const tones = {
+    add: style.getPropertyValue('--add'),
+    del: style.getPropertyValue('--del'),
+    context: style.getPropertyValue('--muted-foreground'),
+  };
+  const step = canvas.height / file.hunks.reduce((n, hunk) => n + hunk.lines.length + 1, 0);
+  const unit = canvas.width / 80;
+  const thickness = Math.max(1, Math.min(Math.round(step), Math.round(2 * ratio)));
+  const drawTokens = (tokens: readonly { content: string; color?: string }[], y: number, fallback: string) => {
+    let x = 2;
+    for (const { content, color } of tokens) {
+      if (x >= 74) break;
+      ctx.fillStyle = color ?? fallback;
+      for (const run of content.slice(0, 74 - x).matchAll(/\S+/g)) {
+        ctx.fillRect((x + run.index) * unit, y - Math.floor(thickness / 2), run[0].length * unit, thickness);
+      }
+      x += content.length;
+    }
+  };
+
   let row = 0;
   for (const hunk of file.hunks) {
-    row++;
-    for (const { text, kind } of hunk.lines) {
-      const start = Math.min(60, text.search(/\S/));
-      if (start >= 0) bars[kind] += `M${start + 2} ${row + 0.5}H${Math.min(74, text.trimEnd().length + 2)}`;
-      if (kind !== 'context') markers[kind] += `M76 ${row + 0.5}h4`;
-      row++;
+    row++; // Reserve the hunk header's line.
+    for (const line of hunk.lines) {
+      const y = Math.floor((row++ + 0.5) * step);
+      const tokens = syntax?.get(line) ?? [{ content: line.text, color: tones[line.kind] }];
+      drawTokens(tokens, y, tones.context);
+      if (line.kind !== 'context') {
+        ctx.fillStyle = tones[line.kind];
+        ctx.fillRect(76 * unit, Math.floor(y - step / 2), 4 * unit, Math.ceil(step));
+      }
     }
   }
-  return (
-    <svg viewBox={`0 0 80 ${row}`} preserveAspectRatio="none" className="size-full" stroke="currentColor">
-      <path className="text-muted-foreground/60" d={bars.context} vectorEffect="non-scaling-stroke" />
-      {(['add', 'del'] as const).map(kind => (
-        <g key={kind} className={kind === 'add' ? 'text-add' : 'text-del'}>
-          <path d={bars[kind]} vectorEffect="non-scaling-stroke" />
-          <path d={markers[kind]} strokeWidth={3} vectorEffect="non-scaling-stroke" />
-        </g>
-      ))}
-    </svg>
-  );
-});
+}
 
-export function CodeMinimap({ file, scroll }: { file: DiffFileData; scroll: RefObject<HTMLDivElement | null> }) {
+function Density({ file, syntax }: Overview) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current!;
+    const draw = () => paint(canvas, file, syntax);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(draw);
+    if (observer) observer.observe(canvas);
+    else draw();
+    window.addEventListener('resize', draw);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', draw);
+    };
+  }, [file, syntax]);
+  return <canvas ref={ref} className="absolute inset-0 size-full" />;
+}
+
+export function CodeMinimap({ file, scroll, syntax }: Overview & { scroll: RefObject<HTMLDivElement | null> }) {
   const thumb = useRef<HTMLDivElement>(null);
   const grab = useRef<number | null>(null);
   useLayoutEffect(() => {
@@ -69,7 +107,7 @@ export function CodeMinimap({ file, scroll }: { file: DiffFileData; scroll: RefO
       }}
       onPointerMove={event => { if (grab.current !== null) seek(event); }}
       onLostPointerCapture={() => { grab.current = null; }}>
-      <Density file={file} />
+      <Density file={file} syntax={syntax} />
       <div ref={thumb} className="absolute inset-x-0 cursor-grab rounded-sm bg-foreground/15 hover:bg-foreground/20 active:cursor-grabbing" />
     </div>
   );

@@ -1,3 +1,4 @@
+import type { Syntax } from './highlight';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { Button } from '../relay/Button';
@@ -9,6 +10,10 @@ import { lineKey, pairSplitLines, type DiffMatch, type SplitCell } from './diff-
 import { covers, lineAnchor, type DiffFileData, type DiffLineData, type Side } from './diff-state';
 import { LineThread, ReviewerCallout, type ThreadControls } from './LineThread';
 import type { Focus, LookItem } from './LookClosely';
+
+export function hasChanges(file: DiffFileData) {
+  return file.additions > 0 || file.deletions > 0;
+}
 
 /** `+58 −21`, in the diff's own colours. */
 export const DiffStat = ({ additions, deletions }: { readonly additions: number; readonly deletions: number }) => (
@@ -76,6 +81,7 @@ const lineId = (fileId: string, line: number | null | undefined): string => `${f
 const REASON = { file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.' } as const;
 
 type HunksProps = Pick<DiffFileProps, 'id' | 'file' | 'controls' | 'looks' | 'layout' | 'search'> & {
+  readonly syntax?: Syntax | undefined;
   readonly compact?: boolean;
   readonly onLine?: DiffFileProps['onLine'];
 };
@@ -97,8 +103,9 @@ function HunkGap({ count }: { count: number }) {
   ) : null;
 }
 
-export function Hunks({ id, file, controls, compact = false, onLine, looks = [], layout = 'unified', search }: HunksProps) {
+export function Hunks({ syntax, id, file, controls, compact = false, onLine, looks = [], layout = 'unified', search }: HunksProps) {
   const { path } = file;
+  const mode = compact ? 'compact' : onLine ? 'review' : hasChanges(file) ? 'sheet' : 'plain';
   const marked = (side: Side, n: number) => controls !== null && (controls.composer !== null && covers(controls.composer, path, side, n) || controls.drafts.some((draft) => covers(draft, path, side, n)));
   const endsHere = (side: Side, n: number) => ({
     drafts: controls?.drafts.filter((draft) => draft.path === path && draft.side === side && draft.to === n && draft.id !== controls.composer?.editId) ?? [],
@@ -147,7 +154,7 @@ export function Hunks({ id, file, controls, compact = false, onLine, looks = [],
             const here = marksOf(line);
             return (
               <div key={at} id={here.length > 0 ? lineId(id, line.newLine) : undefined}>
-                <DiffRow mode={compact ? 'compact' : onLine === undefined ? 'sheet' : 'review'} line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} highlights={hitsOf(hunkAt, at, true)} onComment={onComment} />
+                <DiffRow mode={mode} tokens={syntax?.get(line)} line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} highlights={hitsOf(hunkAt, at, true)} onComment={onComment} />
                 {under(line, here)}
               </div>
             );

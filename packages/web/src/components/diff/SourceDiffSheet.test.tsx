@@ -26,3 +26,27 @@ test('retry keeps the responsive drawer open and explains single-file limits', a
   await act(async () => sheet.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
   expect(sheet.textContent).toContain('too large');
 });
+
+test.each([0, 1])('source header and gutter with %i additions', async additions => {
+  const line = { kind: 'context' as const, text: 'const x = 42', oldLine: 79, newLine: 79 };
+  const loadFullFile = async (path: string) => ({
+    path, status: 'modified' as const, oldPath: null, binary: false, truncated: false,
+    truncatedReason: null, additions, deletions: 0, slices: [],
+    hunks: [{ header: '@@', oldStart: 79, newStart: 79, oldLines: 1, newLines: 1, lines: [line] }],
+  });
+  await act(async () => {
+    renderOnWire(<SourceDiffSheet projectId={null} path="src/a.ts" loadFullFile={loadFullFile} onClose={() => undefined} />);
+  });
+  const sheet = document.querySelector('[role="dialog"]')!;
+  expect(sheet.querySelector('[data-slot="sheet-title"] svg')?.textContent).toBe('TS');
+  expect(sheet.textContent?.includes('−0')).toBe(Boolean(additions));
+  const code = sheet.querySelector('code')!;
+  expect(code.parentElement?.textContent?.match(/79/g)).toHaveLength(additions ? 2 : 1);
+  expect(code.textContent?.trim()).toBe(line.text);
+  await act(async () => {
+    const { highlight } = await import('./highlight');
+    await highlight('a.ts', [line.text]);
+  });
+  expect(code.querySelectorAll('span[style]').length).toBeGreaterThan(1);
+  expect(code.textContent?.trim()).toBe(line.text);
+});

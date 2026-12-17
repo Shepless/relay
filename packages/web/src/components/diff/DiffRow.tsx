@@ -1,10 +1,12 @@
+import type { ThemedToken } from 'shiki/core';
 import { memo, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import type { DiffLineData, Side } from './diff-state';
 import { lineAnchor } from './diff-state';
 
 interface DiffRowProps {
-  readonly mode: 'compact' | 'sheet' | 'review';
+  readonly tokens?: ThemedToken[] | undefined;
+  readonly mode: 'plain' | 'compact' | 'sheet' | 'review';
   readonly line: DiffLineData;
   /** Part of an open composer or a draft's lines. */
   readonly selected: boolean;
@@ -45,11 +47,11 @@ const SIGN = { add: '+', del: '−', context: ' ' } as const;
 const ROW = 'group grid min-w-0 items-start border-l-2';
 const NUMBER = 'pr-2 text-right tabular-nums select-none';
 
-function LineCode({ line, highlights, marks }: Pick<SplitSideData, 'marks' | 'highlights'> & { line: DiffLineData }) {
+function LineCode({ line, highlights, marks, tokens }: Pick<DiffRowProps, 'tokens'> & Pick<SplitSideData, 'marks' | 'highlights'> & { line: DiffLineData }) {
   return (
     <code className="relative min-w-0 pr-2 pl-4 whitespace-pre-wrap wrap-anywhere">
       <span className="absolute left-0 w-4 text-center font-bold select-none">{SIGN[line.kind]}</span>
-      {withHighlights(line.text, highlights)}
+      {tokens ? tokens.map(({ content, color }, i) => <span key={i} style={{ color }}>{content}</span>) : withHighlights(line.text, highlights)}
       {marks.map((n) => <span key={n} aria-label={`Look closely ${n}`} className="ml-2 inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground select-none">{n}</span>)}
     </code>
   );
@@ -57,22 +59,26 @@ function LineCode({ line, highlights, marks }: Pick<SplitSideData, 'marks' | 'hi
 
 const COLUMNS = {
   compact: 'grid-cols-[7ch_minmax(0,1fr)] text-[11px] leading-[18px]',
+  plain: 'grid-cols-[3rem_minmax(0,1fr)] text-xs leading-5',
   sheet: 'grid-cols-[3rem_3rem_minmax(0,1fr)] text-xs leading-5',
   review: 'grid-cols-[3rem_3rem_2rem_minmax(0,1fr)] text-xs leading-5 max-md:grid-cols-[2.25rem_2rem_1fr]',
 } as const;
 
-function DiffRowView({ mode, line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
+const singleGutter = (mode: DiffRowProps['mode']) => mode === 'plain' || mode === 'compact';
+
+function DiffRowView({ tokens, mode, line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
+  const single = singleGutter(mode);
   const anchor = lineAnchor(line);
   return (
     <div className={cn(ROW, 'font-mono', COLUMNS[mode], TONE[line.kind],
       selected && 'bg-primary/15')}>
-      {mode !== 'compact' && <span className={cn(NUMBER, mode === 'review' && 'max-md:hidden')}>{line.oldLine}</span>}
-      <span className={NUMBER}>{mode === 'compact' ? line.newLine ?? line.oldLine : line.newLine}</span>
+      {!single && <span className={cn(NUMBER, mode === 'review' && 'max-md:hidden')}>{line.oldLine}</span>}
+      <span className={NUMBER}>{single ? line.newLine ?? line.oldLine : line.newLine}</span>
       {mode !== 'review' ? null : anchor !== null && onComment !== undefined ? (
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
           className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:size-7 max-md:opacity-100">+</button>
       ) : <span />}
-      <LineCode line={line} highlights={highlights} marks={marks} />
+      <LineCode tokens={tokens} line={line} highlights={highlights} marks={marks} />
     </div>
   );
 }
@@ -131,6 +137,6 @@ const sameSide = (a: SplitSideData, b: SplitSideData): boolean => a.line === b.l
 
 const drawn = ({ selected, marks = [], highlights = [] }: DiffRowProps) => ({ selected, marks, highlights });
 
-export const DiffRow = memo(DiffRowView, (prev, next) => prev.mode === next.mode && prev.line === next.line && prev.onComment === next.onComment && sameDrawn(drawn(prev), drawn(next)));
+export const DiffRow = memo(DiffRowView, (prev, next) => prev.tokens === next.tokens && prev.mode === next.mode && prev.line === next.line && prev.onComment === next.onComment && sameDrawn(drawn(prev), drawn(next)));
 
 export const SplitDiffRow = memo(SplitDiffRowView, (prev, next) => prev.onComment === next.onComment && sameSide(prev.left, next.left) && sameSide(prev.right, next.right));
