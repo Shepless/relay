@@ -87,6 +87,29 @@ test('the working tree lists active copies and full-file reads preserve inline e
   expect((await readWorkingDiff(places, undefined, true)).worktrees).toEqual([]);
 });
 
+test('full-file reads isolate staged rename destinations and preserve edits or pure context', async () => {
+  const { repo, places } = project();
+  commit(repo, { 'original.txt': 'unchanged\n' });
+  sh(repo, 'mv', 'original.txt', 'moved.txt');
+  sh(repo, 'mv', 'shared.txt', 'edited.txt');
+  writeFileSync(join(repo, 'edited.txt'), 'one\nTWO\nthree\n');
+  sh(repo, 'add', 'edited.txt');
+
+  const view = (path: string) => gitHandlers(places)['git.diff']({ target: 'working', fullFile: true, path });
+  expect(await view('edited.txt')).toMatchObject({
+    totalFiles: 1, totalAdditions: 1, totalDeletions: 1,
+    files: [{ path: 'edited.txt', oldPath: 'shared.txt', status: 'renamed', hunks: [{ lines: [
+      { kind: 'context', text: 'one' }, { kind: 'del', text: 'two' },
+      { kind: 'add', text: 'TWO' }, { kind: 'context', text: 'three' },
+    ] }] }],
+  });
+  expect(await view('moved.txt')).toMatchObject({
+    totalFiles: 1, totalAdditions: 0, totalDeletions: 0,
+    files: [{ path: 'moved.txt', oldPath: 'original.txt', status: 'renamed', additions: 0, deletions: 0,
+      hunks: [{ lines: [{ kind: 'context', text: 'unchanged', oldLine: 1, newLine: 1 }] }] }],
+  });
+});
+
 test('full-file context is restricted to tracked text and bounded by bytes and lines', async () => {
   const { repo, places, conn } = project();
   const base = commit(repo, {

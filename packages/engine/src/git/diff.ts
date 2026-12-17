@@ -141,30 +141,34 @@ async function exceedsBudget(git: Git, cwd: string, path: string, head: string |
 }
 
 // Skip a full-context patch if either side alone already exceeds its budget.
-// For unchanged files, require a tracked regular blob before reading local text.
+// For unchanged files and pure renames, require a tracked regular blob before reading local text.
 async function fullSelection(git: Git, cwd: string, revs: readonly [string, string?], path: string, tracked: ReturnType<typeof listChanges>, spender: BudgetSpender): Promise<Changes | null> {
   const [base, head] = revs;
   const change = tracked.changes[0];
-  if (change?.binary) return null;
-  const blob = await treeBlob(git, cwd, base, path);
+  const { binary, oldPath, status } = change ?? {};
+  if (binary) return null;
+  const blob = await treeBlob(git, cwd, base, oldPath ?? path);
   if (change && change.additions + change.deletions > 0) {
     if (!await exceedsBudget(git, cwd, path, head, blob?.size)) return null;
     return { files: [{ ...oversizedFile(path), ...change }], totalFiles: 1, truncatedFiles: false, totalAdditions: change.additions, totalDeletions: change.deletions };
   }
   // An empty deletion has zero changed lines. Any local replacement must pass Git's ignore filters.
-  if (!blob || change?.status === 'deleted') return null;
+  if (!blob || status === 'deleted') return null;
   const file = head === undefined
     ? await localFile(await realpath(cwd), path, spender)
     : await committedFile(git, cwd, path, blob.sha, blob.size, spender);
   if (!file) return null;
-  const context: DiffFile = {
-    ...file, status: 'modified', additions: 0,
+  return { files: [contextFile(file, oldPath)], totalFiles: 1, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
+}
+
+function contextFile(file: DiffFile, oldPath: string | null = null): DiffFile {
+  return {
+    ...file, oldPath, status: oldPath === null ? 'modified' : 'renamed', additions: 0,
     hunks: file.hunks.map(({ newLines, lines }) => ({
       header: `@@ -1,${newLines} +1,${newLines} @@`, oldStart: 1, oldLines: newLines, newStart: 1, newLines,
       lines: lines.map(({ text, newLine }) => ({ kind: 'context', oldLine: newLine, newLine, text })),
     })),
   };
-  return { files: [context], totalFiles: 1, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
 }
 
 async function committedFile(git: Git, cwd: string, path: string, sha: string, size: number, spender: BudgetSpender) {
@@ -179,6 +183,23 @@ function selectedChanges(numstat: string, nameStatus: string, exact: string | un
   if (exact === undefined) return tracked;
   const match = tracked.changes.find((change) => change.path === exact);
   return { changes: match ? [match] : [], additions: match?.additions ?? 0, deletions: match?.deletions ?? 0 };
+}
+
+const DIFF_ARGS = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-M'];
+
+async function trackedChanges(git: Git, cwd: string, revs: readonly string[], path: string | undefined, exact: string | undefined, fullFile: boolean) {
+  const stats = async (spec: string[]) => {
+    const [numstat, nameStatus] = await Promise.all([
+      git.run(cwd, [...DIFF_ARGS, '--numstat', '-z', ...spec]),
+      git.run(cwd, [...DIFF_ARGS, '--name-status', '-z', ...spec]),
+    ]);
+    return selectedChanges(numstat, nameStatus, exact);
+  };
+  const tracked = await stats([...revs, '--', ...(path === undefined ? [] : [path])]);
+  // Git applies pathspecs before -M. Only an apparent addition can be a hidden rename destination.
+  if (!fullFile || !exact || tracked.changes[0]?.status !== 'added') return tracked;
+  const renamed = await stats(['--diff-filter=R', ...revs, '--']);
+  return renamed.changes.length ? renamed : tracked;
 }
 
 async function untrackedNames(git: Git, cwd: string, path: string | undefined, exact: string | undefined, limit: number) {
@@ -198,12 +219,9 @@ async function untrackedNames(git: Git, cwd: string, path: string | undefined, e
 async function readChanges(git: Git, cwd: string, revs: readonly [string] | readonly [string, string], path: string | undefined, source: 'working' | 'slice' | 'commits', fullFile = false): Promise<Changes> {
   const budget = budgetFor(path);
   const spender = new BudgetSpender(budget);
-  const range = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-M'];
-  const spec = [...revs, '--', ...(path === undefined ? [] : [path])];
-  const [numstat, nameStatus] = await Promise.all([git.run(cwd, [...range, '--numstat', '-z', ...spec]), git.run(cwd, [...range, '--name-status', '-z', ...spec])]);
   const whole = fullFile ? path : undefined;
   const exact = source === 'working' ? path : whole;
-  const tracked = selectedChanges(numstat, nameStatus, exact);
+  const tracked = await trackedChanges(git, cwd, revs, path, exact, fullFile);
   if (whole) {
     const result = await fullSelection(git, cwd, revs, whole, tracked, spender);
     if (result) return result;
@@ -212,7 +230,7 @@ async function readChanges(git: Git, cwd: string, revs: readonly [string] | read
   const patched = shown.filter((change) => wantsPatch(change, budget.maxFileLines)).flatMap((change) => change.oldPath === null ? [change.path] : [change.oldPath, change.path]);
   // Fixed prefixes and unquoted paths, whatever the user's git config, so the patch's headers name files as `-z` does.
   const patch = patched.length === 0 ? ''
-    : await git.run(cwd, ['-c', 'core.quotePath=false', ...range, whole ? '-U99999' : '--unified=3', '--src-prefix=a/', '--dst-prefix=b/', ...revs, '--', ...patched]);
+    : await git.run(cwd, ['-c', 'core.quotePath=false', ...DIFF_ARGS, whole ? '-U99999' : '--unified=3', '--src-prefix=a/', '--dst-prefix=b/', ...revs, '--', ...patched]);
   const files = parseDiff(shown, patch, spender);
   let totalFiles = tracked.changes.length;
   let totalAdditions = tracked.additions;
