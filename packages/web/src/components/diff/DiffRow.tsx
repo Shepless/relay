@@ -4,7 +4,7 @@ import type { DiffLineData, Side } from './diff-state';
 import { lineAnchor } from './diff-state';
 
 interface DiffRowProps {
-  readonly compact?: boolean;
+  readonly mode: 'compact' | 'sheet' | 'review';
   readonly line: DiffLineData;
   /** Part of an open composer or a draft's lines. */
   readonly selected: boolean;
@@ -55,16 +55,20 @@ function LineCode({ line, highlights, marks }: Pick<SplitSideData, 'marks' | 'hi
   );
 }
 
-/** One unified-diff line: both line numbers, the `+` that comments on it, the sign and the code. */
-function DiffRowView({ compact, line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
+const COLUMNS = {
+  compact: 'grid-cols-[7ch_minmax(0,1fr)] text-[11px] leading-[18px]',
+  sheet: 'grid-cols-[3rem_3rem_minmax(0,1fr)] text-xs leading-5',
+  review: 'grid-cols-[3rem_3rem_2rem_minmax(0,1fr)] text-xs leading-5 max-md:grid-cols-[2.25rem_2rem_1fr]',
+} as const;
+
+function DiffRowView({ mode, line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
   const anchor = lineAnchor(line);
   return (
-    <div className={cn(ROW, 'font-mono text-xs leading-5', TONE[line.kind],
-      compact ? 'grid-cols-[3rem_3rem_minmax(0,1fr)]' : 'grid-cols-[3rem_3rem_2rem_minmax(0,1fr)] max-md:grid-cols-[2.25rem_2rem_1fr]',
+    <div className={cn(ROW, 'font-mono', COLUMNS[mode], TONE[line.kind],
       selected && 'bg-primary/15')}>
-      <span className={cn(NUMBER, !compact && 'max-md:hidden')}>{line.oldLine}</span>
-      <span className={NUMBER}>{line.newLine}</span>
-      {compact ? null : anchor !== null && onComment !== undefined ? (
+      {mode !== 'compact' && <span className={cn(NUMBER, mode === 'review' && 'max-md:hidden')}>{line.oldLine}</span>}
+      <span className={NUMBER}>{mode === 'compact' ? line.newLine ?? line.oldLine : line.newLine}</span>
+      {mode !== 'review' ? null : anchor !== null && onComment !== undefined ? (
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
           className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:size-7 max-md:opacity-100">+</button>
       ) : <span />}
@@ -127,6 +131,6 @@ const sameSide = (a: SplitSideData, b: SplitSideData): boolean => a.line === b.l
 
 const drawn = ({ selected, marks = [], highlights = [] }: DiffRowProps) => ({ selected, marks, highlights });
 
-export const DiffRow = memo(DiffRowView, (prev, next) => prev.compact === next.compact && prev.line === next.line && prev.onComment === next.onComment && sameDrawn(drawn(prev), drawn(next)));
+export const DiffRow = memo(DiffRowView, (prev, next) => prev.mode === next.mode && prev.line === next.line && prev.onComment === next.onComment && sameDrawn(drawn(prev), drawn(next)));
 
 export const SplitDiffRow = memo(SplitDiffRowView, (prev, next) => prev.onComment === next.onComment && sameSide(prev.left, next.left) && sameSide(prev.right, next.right));

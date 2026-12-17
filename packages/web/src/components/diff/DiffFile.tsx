@@ -76,10 +76,28 @@ const lineId = (fileId: string, line: number | null | undefined): string => `${f
 const REASON = { file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.' } as const;
 
 type HunksProps = Pick<DiffFileProps, 'id' | 'file' | 'controls' | 'looks' | 'layout' | 'search'> & {
+  readonly compact?: boolean;
   readonly onLine?: DiffFileProps['onLine'];
 };
 
-export function Hunks({ id, file, controls, onLine, looks = [], layout = 'unified', search }: HunksProps) {
+type Hunk = DiffFileData['hunks'][number];
+
+// Git positions a zero-length range after its start line.
+function omittedBefore(hunk: Hunk, previous?: Hunk) {
+  const before = hunk.oldStart - (hunk.oldLines ? 1 : 0);
+  const end = previous ? previous.oldStart + Math.max(0, previous.oldLines - 1) : 0;
+  return before - end;
+}
+
+function HunkGap({ count }: { count: number }) {
+  return count > 0 ? (
+    <div className="border-y border-hairline px-6 py-1 font-mono text-xs text-muted-foreground tabular-nums">
+      {count} unchanged {count === 1 ? 'line' : 'lines'}
+    </div>
+  ) : null;
+}
+
+export function Hunks({ id, file, controls, compact = false, onLine, looks = [], layout = 'unified', search }: HunksProps) {
   const { path } = file;
   const marked = (side: Side, n: number) => controls !== null && (controls.composer !== null && covers(controls.composer, path, side, n) || controls.drafts.some((draft) => covers(draft, path, side, n)));
   const endsHere = (side: Side, n: number) => ({
@@ -114,7 +132,8 @@ export function Hunks({ id, file, controls, onLine, looks = [], layout = 'unifie
     <div className="min-w-0">
       {file.hunks.map((hunk, hunkAt) => (
         <div key={hunk.header + hunk.newStart + hunk.oldStart}>
-          <div className="wrap-anywhere bg-secondary px-3 font-mono text-[11px] leading-5 text-muted-foreground">{hunk.header}</div>
+          {compact ? <HunkGap count={omittedBefore(hunk, file.hunks[hunkAt - 1])} /> :
+            <div className="wrap-anywhere bg-secondary px-3 font-mono text-[11px] leading-5 text-muted-foreground">{hunk.header}</div>}
           {pairs !== null ? (pairs[hunkAt] ?? []).map((row, at) => {
             const here = row.right === null ? [] : marksOf(row.right.line);
             return (
@@ -128,7 +147,7 @@ export function Hunks({ id, file, controls, onLine, looks = [], layout = 'unifie
             const here = marksOf(line);
             return (
               <div key={at} id={here.length > 0 ? lineId(id, line.newLine) : undefined}>
-                <DiffRow compact={onLine === undefined} line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} highlights={hitsOf(hunkAt, at, true)} onComment={onComment} />
+                <DiffRow mode={compact ? 'compact' : onLine === undefined ? 'sheet' : 'review'} line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} highlights={hitsOf(hunkAt, at, true)} onComment={onComment} />
                 {under(line, here)}
               </div>
             );

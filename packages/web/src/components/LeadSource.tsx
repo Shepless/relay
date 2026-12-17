@@ -2,9 +2,9 @@ import { useMemo, useState } from 'react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ChangeBadge, DiffStat } from './diff/DiffFile';
 import type { DiffFileData } from './diff/diff-state';
-import { SourceDiffSheet } from './diff/SourceDiffSheet';
+import { SourceDiff, SourceDiffSheet } from './diff/SourceDiffSheet';
 import { plainTitle } from './display-subject';
-import { Button } from './relay/Button';
+import { Button, IconButton } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Input } from './relay/Form';
 import { Icon } from './relay/Icon';
@@ -41,9 +41,9 @@ function WorkingTree({ branch, changes, paths, commits }: Snapshot) {
     additions: sum.additions + item.additions, deletions: sum.deletions + item.deletions,
   }), { additions: 0, deletions: 0 }), [changes]);
   return (
-    <div className="flex shrink-0 flex-col gap-2 p-1 text-[13px] tabular-nums">
+    <div className="flex min-w-0 shrink-0 flex-col gap-2 p-1 text-[13px] tabular-nums">
       <div className="flex items-center gap-2 py-1">
-        <Icon name="GitBranch" /><span className="min-w-0 flex-1 truncate">{branch}</span>
+        <span className="text-muted-foreground">Branch</span><span className="min-w-0 flex-1 truncate">{branch}</span>
         {changes.length ? <>{changes.length} changed <DiffStat {...totals} /></> : 'Clean'}
       </div>
       <SegmentedControl aria-label="Source view" size={phone ? 'touch' : 'md'} value={view} onValueChange={setView}
@@ -66,15 +66,25 @@ function WorkingTree({ branch, changes, paths, commits }: Snapshot) {
 }
 
 function Change({ file, onOpen }: { file: DiffFileData; onOpen: () => void }) {
+  const [expanded, setExpanded] = useState(false);
   const split = file.path.lastIndexOf('/') + 1;
   return (
-    <Button variant="ghost" className="h-auto min-h-11 w-full gap-2 px-1" aria-label={file.status + ' ' + file.path} onClick={onOpen}>
-      <ChangeBadge status={file.status} />
-      <span className="min-w-0 flex-1 text-left">
-        <span className="block truncate">{file.path.slice(split)}</span>
-        <span className="block truncate text-xs text-muted-foreground">{file.path.slice(0, split)}</span>
-      </span>
-      <DiffStat {...file} />
-    </Button>
+    <div className="min-w-0 rounded-lg border border-hairline bg-card">
+      <div className="flex items-center">
+        <Button variant="ghost" icon={expanded ? 'chevron-down' : 'chevron-right'}
+          className="min-w-0 flex-1 gap-1.5 px-2 max-md:min-h-11"
+          aria-label={file.status + ' ' + file.path} aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
+          <ChangeBadge status={file.status} />
+          <span className="flex min-w-0 flex-1 items-center gap-1 text-left">
+            <span className="truncate">{file.path.slice(split)}</span>
+            <span className="shrink-[2] truncate text-xs text-muted-foreground">{file.path.slice(0, split)}</span>
+          </span>
+          <DiffStat {...file} />
+        </Button>
+        <IconButton icon="ArrowSquareOut" label={`Open full diff for ${file.path}`} onClick={onOpen}
+          className="text-muted-foreground max-md:size-11" />
+      </div>
+      {expanded && <SourceDiff file={file} compact />}
+    </div>
   );
 }
