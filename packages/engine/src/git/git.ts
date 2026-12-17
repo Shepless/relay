@@ -159,10 +159,12 @@ export async function runGit(cwd: string, args: readonly string[], signal?: Abor
 }
 
 /**
- * Read only a prefix of a -z listing. Keep bytes until decoding so a chunk boundary can
- * split a UTF-8 name. Even a malformed listing with no terminator has a byte ceiling.
+ * Retain only the first `limit` records of a -z listing. Stop there unless the caller
+ * needs the full count. Keep the prefix in bytes so chunk boundaries can split UTF-8 names.
  */
-export async function gitRecords(cwd: string, args: readonly string[], signal: AbortSignal, limit: number): Promise<string[]> {
+export async function gitRecords(
+  cwd: string, args: readonly string[], signal: AbortSignal, limit: number, countAll = false,
+): Promise<{ records: string[]; count: number }> {
   const { argv, env } = await gitCommand(cwd, args);
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -181,15 +183,18 @@ export async function gitRecords(cwd: string, args: readonly string[], signal: A
       if (stderr.length < 8192) stderr += chunk.slice(0, 8192 - stderr.length);
     });
     child.stdout.on('error', fail).on('data', (chunk: Buffer) => {
-      if (error || count === limit) return;
-      let end = chunk.length;
+      if (error || (!countAll && count >= limit)) return;
+      let end = count < limit ? chunk.length : 0;
       for (let i = chunk.indexOf(0); i !== -1; i = chunk.indexOf(0, i + 1)) {
         if (++count === limit) {
           end = i + 1;
-          child.kill('SIGKILL');
-          break;
+          if (!countAll) {
+            child.kill('SIGKILL');
+            break;
+          }
         }
       }
+      if (end === 0) return;
       bytes += end;
       if (bytes > MAX_OUTPUT_BYTES) return fail(new Error('Git listing exceeds output limit'));
       chunks.push(chunk.subarray(0, end));
@@ -198,10 +203,10 @@ export async function gitRecords(cwd: string, args: readonly string[], signal: A
     child.once('close', (code, killedBy) => {
       if (error) return reject(error);
       if (signal.aborted) return reject(signal.reason);
-      if (code !== 0 && !(count === limit && killedBy === 'SIGKILL')) {
+      if (code !== 0 && !(!countAll && count === limit && killedBy === 'SIGKILL')) {
         return reject(failure(args, { code: code ?? -1, stdout: '', stderr }));
       }
-      resolve(Buffer.concat(chunks, bytes).toString('utf8').split('\0', count));
+      resolve({ records: Buffer.concat(chunks, bytes).toString('utf8').split('\0', Math.min(count, limit)), count });
     });
   });
 }

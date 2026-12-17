@@ -1,5 +1,6 @@
 import { DIFF_LIMITS, RPC_CATALOG } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open, readlink } from 'node:fs/promises';
 import { platform } from 'node:os';
@@ -9,6 +10,7 @@ import { readReleaseDiff, readSliceDiff, readWorkingDiff, type DiffPlaces } from
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
 import { gitRecords } from './git';
 
+vi.mock('node:child_process', { spy: true });
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return { ...fs, open: vi.fn(fs.open), readlink: vi.fn(fs.readlink) };
@@ -244,5 +246,39 @@ test('project paths and recent history are capped independently of the file filt
   sh(repo, 'add', '-A');
   const prefix = 'x'.repeat(35_000);
   const args = ['ls-files', '-z', `--format=${prefix}%(path)`];
-  expect(await gitRecords(repo, args, places.signal, 2)).toEqual([`${prefix}0`, `${prefix}1`]);
+  expect(await gitRecords(repo, args, places.signal, 2)).toEqual({ records: [`${prefix}0`, `${prefix}1`], count: 2 });
+});
+
+test('an unfiltered working diff counts untracked output past the Git buffer limit and returns both bounded lists', async () => {
+  const { places, repo } = project();
+  writeFileSync(join(repo, 'shared.txt'), 'changed\n');
+  const untracked = DIFF_LIMITS.maxPaths + 1;
+  for (let i = 0; i < untracked; i++) writeFileSync(join(repo, `new-${i}`), 'added\n');
+
+  // Replay Git's actual bytes to exceed 64 MiB without creating hundreds of thousands of files.
+  const listingArgs = ['ls-files', '--others', '--exclude-standard', '-z', '--'];
+  const listing = execFileSync('git', listingArgs, { cwd: repo });
+  const repeats = Math.floor((64 * 1024 * 1024) / listing.length) + 1;
+  const replay = `
+    const { Readable } = require('node:stream');
+    const listing = Buffer.from(process.argv[1], 'base64');
+    Readable.from((function* () {
+      for (let i = 0; i < Number(process.argv[2]); i++) yield listing;
+    })()).pipe(process.stdout);
+  `;
+  const childProcess = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  await vi.mocked(spawn).withImplementation((command, args, options) => {
+    if (command === 'git' && args?.slice(-listingArgs.length).every((arg, i) => arg === listingArgs[i])) {
+      return childProcess.spawn(process.execPath, ['-e', replay, listing.toString('base64'), String(repeats)], options);
+    }
+    return childProcess.spawn(command, args, options);
+  }, async () => {
+    const result = await readWorkingDiff(places, undefined, true);
+    expect(result).toMatchObject({
+      totalFiles: 1 + untracked * repeats, totalAdditions: DIFF_LIMITS.maxFiles, totalDeletions: 3,
+      truncatedFiles: true, truncatedPaths: true,
+    });
+    expect(result.files).toHaveLength(DIFF_LIMITS.maxFiles);
+    expect(result.paths).toHaveLength(DIFF_LIMITS.maxPaths);
+  });
 });

@@ -1,5 +1,5 @@
 // `git.diff`: project changes, what a slice changed (its live copy with uncommitted and untracked files, or the commits it landed) or what a
-// release ships, read from git and held to `DIFF_LIMITS`. Every command goes through `runGit` (so the safe git config, no
+// release ships, read from git and held to `DIFF_LIMITS`. Every command goes through the Git runner (so the safe git config, no
 // external diff, and the worktree back-link proof) with a hard timeout, and the owner's `path` only ever follows `--`, as a
 // literal pathspec, after it is proven a relative path inside the repository.
 import { DIFF_LIMITS, type RpcOutput } from '@relay-v3/contract';
@@ -26,7 +26,7 @@ export interface DiffPlaces {
 
 interface Git {
   run(cwd: string, args: readonly string[]): Promise<string>;
-  records(cwd: string, args: readonly string[], limit: number): Promise<string[]>;
+  records(cwd: string, args: readonly string[], limit: number, countAll?: boolean): ReturnType<typeof gitRecords>;
   test(cwd: string, args: readonly string[]): Promise<boolean>;
 }
 
@@ -69,7 +69,7 @@ function gitOf({ signal }: DiffPlaces): Git {
   const limited = (args: readonly string[]): [string[], AbortSignal] => [['--no-optional-locks', '--literal-pathspecs', ...args], AbortSignal.any([signal, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs)])];
   return {
     run: (cwd, args) => runGit(cwd, ...limited(args)),
-    records: (cwd, args, limit) => gitRecords(cwd, ...limited(args), limit),
+    records: (cwd, args, limit, countAll) => gitRecords(cwd, ...limited(args), limit, countAll),
     test: (cwd, args) => gitTest(cwd, ...limited(args)),
   };
 }
@@ -135,6 +135,15 @@ function selectedChanges(numstat: string, nameStatus: string, exact: string | un
   return { changes: match ? [match] : [], additions: match?.additions ?? 0, deletions: match?.deletions ?? 0 };
 }
 
+async function untrackedNames(git: Git, cwd: string, path: string | undefined, exact: string | undefined, limit: number) {
+  const args = ['ls-files', '--others', '--exclude-standard', '-z', '--', ...(path === undefined ? [] : [path])];
+  if (exact === undefined) return git.records(cwd, args, limit, true);
+  // An exact file sorts before any descendants matched by its pathspec.
+  const { records } = await git.records(cwd, args, 1);
+  if (records[0] !== exact) return { records: [], count: 0 };
+  return { records: records.slice(0, limit), count: 1 };
+}
+
 /**
  * The files of `git diff <revs>` in `cwd` (with the untracked files of a live copy), the first `maxFiles` of them in full and every
  * file counted. Only the shown text files whose counts fit the line bound are patched, so a huge or binary file never reaches
@@ -158,10 +167,9 @@ async function readChanges(git: Git, cwd: string, revs: readonly string[], path:
   let totalAdditions = tracked.additions;
   if (source !== 'commits') {
     const root = await realpath(cwd);
-    const listing = await git.run(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', ...(path === undefined ? [] : [path])]);
-    const names = listing.split('\0').filter((name) => name && (exact === undefined || name === exact));
-    totalFiles += names.length;
-    for (const name of names.slice(0, Math.max(0, DIFF_LIMITS.maxFiles - files.length))) {
+    const { records, count } = await untrackedNames(git, cwd, path, exact, DIFF_LIMITS.maxFiles - files.length);
+    totalFiles += count;
+    for (const name of records) {
       const file = await untrackedFile(root, name, spender);
       if (file === null) {
         totalFiles -= 1; // not a file to show: a symlink, or gone
@@ -219,8 +227,8 @@ async function workingPath(root: string, rawPath?: string): Promise<string | und
 }
 
 async function workingTree(git: Git, cwd: string) {
-  const paths = await git.records(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '--deduplicate', '-z'], DIFF_LIMITS.maxPaths + 1);
-  return { paths: paths.slice(0, DIFF_LIMITS.maxPaths), truncatedPaths: paths.length > DIFF_LIMITS.maxPaths };
+  const { records, count } = await git.records(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '--deduplicate', '-z'], DIFF_LIMITS.maxPaths + 1);
+  return { paths: records.slice(0, DIFF_LIMITS.maxPaths), truncatedPaths: count > DIFF_LIMITS.maxPaths };
 }
 
 async function recentCommits(git: Git, cwd: string, head: string | null) {
