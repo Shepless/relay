@@ -177,12 +177,10 @@ test('finished work alone leaves a calm empty state with a way to Work', () => {
 test('playbook runs are grouped by where they stand and open their run; a run\'s step sessions are not listed again as agents', () => {
   const { playbooks, agents } = renderRail({ ...BUSY, work: { ...WORK, playbooks: PLAYBOOKS } });
   expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
-  // the gate's run waits for the owner, naming the gate, with a Gate badge that is not colour alone
-  expect(texts('Needs you')[3]).toMatch(/^Playbookwaiting \S+Look into itWaiting at gate· Plan the launch · 2\/2/);
-  expect(rows('Needs you')[3]?.querySelector('[data-tone="needs_user"]')).not.toBeNull();
-  // a running run shows its active step and spins; the agent that ran the gate run's step is not a second row
-  expect(texts('Active')).toEqual([expect.stringMatching(/^M6-1 Composer/), expect.stringMatching(/^M6-2 Retry one/), expect.stringMatching(/^Playbook\d+[smhd]Look into itDraft1\/1· Draft the brief$/)]);
-  expect(tonesOf(rows('Active')[2]!)[0]).toBe('building');
+  const gate = rows('Needs you')[3]!;
+  expect(gate.querySelector('[data-tone="needs_user"].text-warning')).not.toBeNull();
+  expect(gate.querySelector('[aria-label="Approve plan · Needs you"]')).not.toBeNull();
+  expect(texts('Active')).toEqual([expect.stringMatching(/^M6-1 Composer/), expect.stringMatching(/^M6-2 Retry one/), expect.stringMatching(/^Look into it\d+[smhd]Draft the brief$/)]);
   act(() => rows('Needs you')[3]!.click());
   act(() => rows('Active')[2]!.click());
   expect(playbooks).toEqual([runId(1), runId(2)]);
@@ -201,7 +199,7 @@ test('built-in playbooks show the workflow glyph even when their step names coin
   const root = createRoot(expected);
   roots.push(root);
   act(() => root.render(cases.map(([slug, name]) => <Icon key={slug} name={name} size={14} />)));
-  expect(rows('Active').map(row => row.querySelector('[data-tone] svg')?.innerHTML))
+  expect(rows('Active').map(row => row.querySelector('.bg-edge svg')?.innerHTML))
     .toEqual(Array.from(expected.children, svg => svg.innerHTML));
 });
 
@@ -247,21 +245,22 @@ test('active repair shows one code, workflow, provider, effort and a focusable t
   }
 });
 
-test('playbooks lead with the objective and show step progress', () => {
-  const run = playbook(2, 'UI Design', 'running', [
-    step('research', 'agent', 'succeeded', { startedAt: 0 }),
-    step('draft', 'agent', 'running', { startedAt: Date.now() - 60_000, model: 'Claude Opus' }),
+test('multi-step playbooks show the active model and completed step durations', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const run = playbook(2, 'Research', 'running', [
+    step('investigate', 'agent', 'succeeded', { startedAt: 1000, endedAt: 75000 }),
+    step('draft', 'agent', 'running', { startedAt: Date.now() - 60_000, model: 'Claude Opus', runner: 'claude' }),
     step('review', 'agent', 'pending'),
   ]);
-  renderRail({ ...BUSY, needs: [], releases: [], agents: [], work: { ...WORK, active: [], playbooks: [{ ...run, objective: 'Design the daily workspace overhaul\nwith more detail below' }, { ...playbook(3, 'Plain title', 'running', [step('go', 'agent', 'running')]), objective: '  ' }] } });
-  const [withObjective, withoutObjective] = rows('Active');
-  expect(withoutObjective?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('0');
-  expect(withObjective?.dataset.kind).toBe('playbook');
-  expect(textOf(withObjective, 'p')).toBe('Design the daily workspace overhaul');
-  expect(withObjective?.textContent).toMatch(/Draft2\/3Claude Opus· UI Design$/);
-  expect(barOf(withObjective)).toBe('Step 2 of 3');
-  expect(textOf(withoutObjective, 'p')).toBe('Plain title');
+  const objective = 'Design the **daily workspace** overhaul\nwith more detail below';
+  renderRail({ ...BUSY, work: { ...WORK, active: [], playbooks: [{ ...run, objective }] } });
+  const card = rows('Active')[0]!;
+  expect(card.textContent).toBe('Design the daily workspace overhaul1mResearchClaude OpusInvestigateDraftReview');
+  expect(card.querySelector('[data-provider-logo="claude"]')).not.toBeNull();
+  const steps = Array.from(card.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
+  expect(steps.map(step => step.ariaLabel)).toEqual(['Investigate · Done (1m 14s)', 'Draft · Running', 'Review · Pending']);
+  await act(async () => steps[0]!.focus());
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Investigate · Done (1m 14s)');
 });
 
 const textOf = (row: HTMLElement | undefined, selector: string, prop: 'textContent' | 'className' = 'textContent') => row?.querySelector(selector)?.[prop];
-const barOf = (row: HTMLElement | undefined) => row?.querySelector('[role="progressbar"]')?.getAttribute('aria-label');

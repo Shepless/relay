@@ -122,6 +122,23 @@ const base = {
 const slice = { ...base, milestoneId: '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b',
   milestoneCode: 'M127', milestoneTitle: 'Source', queuedSeq: null, updatedAt: 0 };
 
+test('single-step playbooks show only the active header and workflow metadata', async () => {
+  const wire = mountRail();
+  const run = {
+    runId: '11111111-2222-4333-8444-555555555555', workflowSlug: 'ui_design', title: 'UI Design', objective: '  ',
+    state: 'running', error: null, createdAt: 0, updatedAt: 0,
+    steps: [{ name: 'design', type: 'agent', output: 'design', status: 'running', sessionId: null,
+      artifacts: [], startedAt: 0, endedAt: null, model: 'gpt-6', runner: 'codex' }],
+  };
+  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [run] });
+  const card = document.querySelector('[data-kind="playbook"]')!;
+  expect(card.querySelector('p')?.textContent).toBe('UI Design');
+  expect(card.querySelector('[data-tone="building"].text-primary svg')?.classList.contains('motion-safe:animate-spin')).toBe(true);
+  expect(card.children[1]?.textContent).toBe('UI Designgpt-6');
+  expect(card.childElementCount).toBe(2);
+  expect(card.querySelector('[role="progressbar"], [data-slot="tooltip-trigger"]')).toBeNull();
+});
+
 test('Agents shows live work on Source, prioritizes owner holds and clears when only queued work remains', async () => {
   const wire = mountRail();
   const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button'));

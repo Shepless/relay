@@ -8,13 +8,13 @@ import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailCard, RailGroup } from './lead-rail-parts';
 import { RUN_STYLE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
-import { Icon, type IconName } from './relay/Icon';
-import { pressable, StatusRow } from './relay/Panel';
-import { SliceStatusIcon, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { Icon } from './relay/Icon';
+import { StatusRow } from './relay/Panel';
+import { SliceStatusIcon, StatusIcon, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { BrandIcon } from './relay/BrandIcon';
 import { modelBrandOf } from './relay/brands';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
-import { duration } from './SliceStepTrack';
+import { duration, StepGlyph } from './SliceStepTrack';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 export type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
@@ -65,19 +65,6 @@ export function useRailWork(projectId: string): RailWork | null {
 const sentence = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 const joined = (parts: readonly (string | undefined)[]): string | undefined => parts.filter(Boolean).join(' · ') || undefined;
 
-const PLAYBOOK_STEP_ICONS = new Map<string, IconName>([
-  ['architecture', 'Blueprint'], ['ui_design', 'Palette'], ['research', 'Binoculars'], ['design', 'Palette'], ['build', 'Wrench'],
-  ['review', 'Eye'], ['test', 'Flask'], ['checks', 'Flask'], ['repair', 'FirstAidKit'], ['merge', 'GitMerge'],
-  ['replan', 'Blueprint'], ['resolve_conflict', 'GitMerge'], ['rebase_repair', 'FirstAidKit'],
-]);
-
-function playbookStepIcon(name: string, workflowSlug?: string) {
-  const key = name.toLowerCase().replace(/[ -]/g, '_');
-  if (key === 'design' && (workflowSlug === 'architecture' || workflowSlug === 'ui_design')) return PLAYBOOK_STEP_ICONS.get(workflowSlug);
-  if (key === 'investigate' && workflowSlug === 'research') return PLAYBOOK_STEP_ICONS.get(workflowSlug);
-  return PLAYBOOK_STEP_ICONS.get(key);
-}
-
 interface SliceCardProps extends RailSlice {
   /** The right of the card's top line: a queue position, an age. */
   readonly cue?: string;
@@ -96,11 +83,18 @@ function sliceTitle({ title, sliceCode }: WorkRailSlice) {
 
 const readable = (name: string) => sentence(name.replace(/[_-]/g, ' '));
 
-function SliceMetadata({ workflowSlug, activeModel, activeRunner, activeEffort }: WorkRailSlice) {
+interface MetadataProps {
+  readonly workflow: ReactElement;
+  readonly activeModel: string | undefined;
+  readonly activeRunner: string | undefined;
+  readonly activeEffort?: string | undefined;
+}
+
+function WorkMetadata({ workflow, activeModel, activeRunner, activeEffort }: MetadataProps) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
       <span className="inline-flex max-w-full overflow-hidden rounded-md bg-edge px-1.5 py-0.5">
-        <WorkTypeLabel type={workTypeFromSlug(workflowSlug)} label={readable(workflowSlug)} />
+        {workflow}
       </span>
       {activeModel && <span className="flex min-w-0 items-center gap-1">
         <BrandIcon name={modelBrandOf(activeModel, activeRunner ?? '')} />
@@ -114,17 +108,13 @@ function SliceMetadata({ workflowSlug, activeModel, activeRunner, activeEffort }
 export function SliceCard({ slice, status, cue, now, onOpenSlice }: SliceCardProps) {
   const elapsed = now !== undefined && slice.stepStartedAt !== undefined ? duration(now - slice.stepStartedAt) : undefined;
   return (
-    <div {...pressable(() => onOpenSlice(slice.sliceId))} data-kind="slice"
-      className="flex min-w-0 cursor-pointer flex-col gap-1 p-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
-      <div className="flex items-center gap-1.5">
-        <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-primary' : ''} />
-        <p className="line-clamp-2 text-[13px] leading-snug font-semibold wrap-anywhere">{sliceTitle(slice)}</p>
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{cue ?? elapsed}</span>
-      </div>
-      <SliceMetadata {...slice} />
-      {(now !== undefined || needsOwner(status)) && slice.currentStep && <StepTrack slice={slice} status={status} />}
+    <RailCard kind="slice" title={sliceTitle(slice)} cue={cue ?? elapsed} onClick={() => onOpenSlice(slice.sliceId)}
+      indicator={<SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-primary' : ''} />}>
+      <WorkMetadata activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort}
+        workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
+      {(now !== undefined || needsOwner(status)) && slice.currentStep && <SliceSteps slice={slice} status={status} />}
       {status.kind === 'waiting_owner' && <span className="text-xs text-warning wrap-anywhere">{joined([status.label, plainTitle(status.reason)])}</span>}
-    </div>
+    </RailCard>
   );
 }
 
@@ -156,19 +146,32 @@ function spent(done: boolean, ms: number | null | undefined) {
   return seconds < 60 ? ` (${duration(ms)})` : ` (${Math.floor(seconds / 60)}m ${seconds % 60}s)`;
 }
 
-function StepTrack({ slice, status }: RailSlice) {
+function SliceSteps({ slice, status }: RailSlice) {
   const { currentStep, stepNames, stepOutcomes } = slice;
   if (!currentStep) return null;
   const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
   const current = needsOwner(status) ? 'waiting' : 'active';
+  const steps = names.map((name, i): TrackStep => ({
+    name, state: name === currentStep ? current : stepOutcomeOf(stepOutcomes, name) ?? 'pending',
+    ms: slice.stepDurationsMs?.[i],
+  }));
+  return <StepTrack steps={steps} retrying={status.kind === 'retrying'} />;
+}
+
+interface TrackStep {
+  readonly name: string;
+  readonly state: keyof typeof STEP_STYLE;
+  readonly ms: number | null | undefined;
+}
+
+function StepTrack({ steps, retrying = false }: { steps: readonly TrackStep[]; retrying?: boolean }) {
   return (
     <div className="flex min-w-0 items-start gap-1 overflow-x-auto p-1">
-      {names.map((name, i) => {
-        const state = name === currentStep ? current : stepOutcomeOf(stepOutcomes, name) ?? 'pending';
+      {steps.map(({ name, state, ms }, i) => {
         const title = readable(name);
-        const word = state === 'active' && status.kind === 'retrying' ? 'Retrying' : STEP_STYLE[state].label;
-        const label = `${title} · ${word}${spent(state === 'succeeded', slice.stepDurationsMs?.[i])}`;
-        const connected = names[i - 1] !== currentStep && stepOutcomeOf(stepOutcomes, names[i - 1]) === 'succeeded';
+        const word = state === 'active' && retrying ? 'Retrying' : STEP_STYLE[state].label;
+        const label = `${title} · ${word}${spent(state === 'succeeded', ms)}`;
+        const connected = steps[i - 1]?.state === 'succeeded';
         return (
           <Fragment key={name}>
             {i > 0 && <span className={`mt-[7.25px] h-[1.5px] min-w-3 flex-1 rounded-full ${connected ? 'bg-primary/70' : 'bg-muted-foreground/40'}`} />}
@@ -188,34 +191,30 @@ function StepTrack({ slice, status }: RailSlice) {
   );
 }
 
-const optionalDetail = (detail: string | undefined) => (detail === undefined ? {} : { detail });
-
-/** A run's status line: the step it waits at or runs, then its workflow, step counter, model and elapsed time. */
-function playbookStatus(run: RailPlaybook, now: number) {
-  const waiting = run.steps.find((step) => step.status === 'waiting');
-  const active = waiting ?? run.steps.find((step) => step.status === 'running');
-  const position = active === undefined ? 0 : run.steps.indexOf(active) + 1;
-  if (active === undefined || (waiting === undefined && run.state !== 'running')) return { status: { label: RUN_STYLE[run.state].word, ...optionalDetail(plainTitle(run.title)) }, position };
-  const elapsed = waiting !== undefined || active.startedAt === null ? undefined : duration(now - active.startedAt);
-  const label = waiting === undefined ? sentence(active.name) : 'Waiting at gate';
-  const icon = waiting === undefined ? playbookStepIcon(active.name, run.workflowSlug) : undefined;
-  const detail = joined([plainTitle(run.title), waiting && `${position}/${run.steps.length}`]);
-  return { status: { label, icon, ...optionalDetail(detail) }, position, elapsed, model: active.model };
+function playbookStep({ name, status, startedAt, endedAt }: RailPlaybook['steps'][number]): TrackStep {
+  return {
+    name, state: status === 'running' ? 'active' : status === 'stopped' ? 'failed' : status,
+    ms: startedAt === null || endedAt === null ? null : endedAt - startedAt,
+  };
 }
 
 /** A playbook run as a rail card, opening its inspector; `cue` is what the group says of it (its wait, its age). */
 export function PlaybookRow({ run, cue, now, onOpenPlaybook }: { readonly run: RailPlaybook; readonly cue: string; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void }) {
-  const { status, position, elapsed, model } = playbookStatus(run, now);
+  const waiting = run.state === 'awaiting_gate';
+  const active = run.steps.find(step => step.status === (waiting ? 'waiting' : 'running'));
+  const elapsed = !waiting && active?.startedAt != null ? duration(now - active.startedAt) : cue;
   return (
-    <RailCard
-      tone={RUN_STYLE[run.state].tone}
-      title={displaySubject(run.objective, run.title, 140)}
-      cue={elapsed ?? cue}
-      model={model}
-      status={status}
-      {...(run.state === 'running' && position > 0 ? { progress: { step: position, total: run.steps.length } } : {})}
-      onClick={() => onOpenPlaybook(run.runId)}
-    />
+    <RailCard kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={elapsed}
+      indicator={<StatusIcon tone={RUN_STYLE[run.state].tone} className={waiting ? '' : 'text-primary'} />}
+      onClick={() => onOpenPlaybook(run.runId)}>
+      <WorkMetadata activeModel={active?.model} activeRunner={active?.runner} workflow={
+        <span className="inline-flex min-w-0 items-center gap-1 font-medium">
+          <StepGlyph name={run.workflowSlug} />
+          <span className="truncate">{plainTitle(run.title)}</span>
+        </span>
+      } />
+      {run.steps.length > 1 && <StepTrack steps={run.steps.map(playbookStep)} />}
+    </RailCard>
   );
 }
 
