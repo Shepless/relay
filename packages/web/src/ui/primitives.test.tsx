@@ -19,6 +19,8 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.innerHTML = '';
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function mount(node: ReactNode) {
@@ -88,6 +90,54 @@ test('Checkbox is a Radix checkbox that reports a plain boolean and toggles on S
   expect(seen).toHaveBeenLastCalledWith(false);
 });
 
+test('single selection snaps on first layout and resize, glides between options and falls back when hidden', () => {
+  let resize!: () => void;
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resize = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  const group = (value: string) => (
+    <ToggleGroup type="single" value={value}>
+      <ToggleGroupItem value="a">Day</ToggleGroupItem>
+      <ToggleGroupItem value="b">Week</ToggleGroupItem>
+    </ToggleGroup>
+  );
+  let width = 72;
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.textContent === 'Day' ? 48 : width;
+  });
+  vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.textContent === 'Day' ? 2 : 52;
+  });
+  const { host, root } = mount(group('a'));
+  const pill = host.querySelector<HTMLElement>('[data-slot="toggle-group-indicator"]')!;
+  expect(pill.getAttribute('aria-hidden')).toBe('true');
+  expect(pill.hidden).toBe(false);
+  expect(pill.style.transform).toBe('translate3d(2px, 0px, 0px)');
+  expect(pill.style.width).toBe('48px');
+  expect(pill.hasAttribute('data-slide')).toBe(false);
+  expect(pill.classList.contains('motion-reduce:transition-none')).toBe(true);
+
+  act(() => root.render(group('b')));
+  resize();
+  expect(pill.hasAttribute('data-slide')).toBe(true);
+  expect(pill.style.transform).toBe('translate3d(52px, 0px, 0px)');
+  expect(pill.style.width).toBe('72px');
+
+  width = 90;
+  resize();
+  expect(pill.style.width).toBe('90px');
+  expect(pill.hasAttribute('data-slide')).toBe(false);
+  width = 0;
+  resize();
+  expect(pill.hidden).toBe(true);
+  const active = host.querySelector('[data-state="on"]')!;
+  expect(active.className).toContain('relative z-10');
+  expect(active.className).toContain('data-[state=on]:peer-[:not([hidden])]/pill:bg-transparent');
+  expect(active.className).toContain('data-[state=on]:bg-selected');
+});
+
 test('ToggleGroup type multiple presses and releases items, handing back every pressed value', () => {
   const seen = vi.fn();
   const { host } = mount(
@@ -98,6 +148,8 @@ test('ToggleGroup type multiple presses and releases items, handing back every p
   );
   const [mon, tue] = Array.from(host.querySelectorAll('button')) as HTMLButtonElement[];
   expect(host.querySelector('[data-slot="toggle-group"]')?.getAttribute('aria-label')).toBe('Days');
+  expect(host.querySelector('[data-slot="toggle-group-indicator"]')).toBeNull();
+  expect(mon?.className).toContain('data-[state=on]:bg-selected');
   expect(mon?.getAttribute('aria-pressed')).toBe('true');
   expect(tue?.getAttribute('aria-pressed')).toBe('false');
   act(() => tue?.click());
