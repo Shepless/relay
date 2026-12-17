@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import type { DiffFileData } from './diff-state';
+import { hasChanges } from './DiffFile';
 import type { Syntax } from './highlight';
 
 interface Overview {
@@ -7,7 +8,7 @@ interface Overview {
   syntax?: Syntax | undefined;
 }
 
-function paint(canvas: HTMLCanvasElement, file: DiffFileData, syntax: Syntax | undefined) {
+function paint(canvas: HTMLCanvasElement, file: DiffFileData, syntax: Syntax | undefined, rows: number) {
   if (!canvas.clientWidth || !canvas.clientHeight) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -20,7 +21,7 @@ function paint(canvas: HTMLCanvasElement, file: DiffFileData, syntax: Syntax | u
     del: style.getPropertyValue('--del'),
     context: style.getPropertyValue('--muted-foreground'),
   };
-  const step = canvas.height / file.hunks.reduce((n, hunk) => n + hunk.lines.length + 1, 0);
+  const step = canvas.height / rows;
   const unit = canvas.width / 80;
   const thickness = Math.max(1, Math.min(Math.round(step), Math.round(2 * ratio)));
   const drawTokens = (tokens: readonly { content: string; color?: string }[], y: number, fallback: string) => {
@@ -37,7 +38,7 @@ function paint(canvas: HTMLCanvasElement, file: DiffFileData, syntax: Syntax | u
 
   let row = 0;
   for (const hunk of file.hunks) {
-    row++; // Reserve the hunk header's line.
+    if (hasChanges(file)) row++;
     for (const line of hunk.lines) {
       const y = Math.floor((row + 0.5) * step);
       const tokens = syntax?.get(line) ?? [{ content: line.text, color: tones[line.kind] }];
@@ -51,11 +52,11 @@ function paint(canvas: HTMLCanvasElement, file: DiffFileData, syntax: Syntax | u
   }
 }
 
-function Density({ file, syntax }: Overview) {
+function Density({ file, syntax, rows }: Overview & { rows: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current!;
-    const draw = () => paint(canvas, file, syntax);
+    const draw = () => paint(canvas, file, syntax, rows);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(draw);
     if (observer) observer.observe(canvas);
     else draw();
@@ -64,30 +65,44 @@ function Density({ file, syntax }: Overview) {
       observer?.disconnect();
       window.removeEventListener('resize', draw);
     };
-  }, [file, syntax]);
+  }, [file, syntax, rows]);
   return <canvas ref={ref} className="absolute inset-0 size-full" />;
 }
 
 export function CodeMinimap({ file, scroll, syntax }: Overview & { scroll: RefObject<HTMLDivElement | null> }) {
+  const [visible, setVisible] = useState(false);
+  const headerRows = Number(hasChanges(file));
+  const rows = file.hunks.reduce((n, hunk) => n + hunk.lines.length + headerRows, 0);
   const thumb = useRef<HTMLDivElement>(null);
   const grab = useRef<number | null>(null);
   useLayoutEffect(() => {
     const pane = scroll.current!;
-    const slider = thumb.current!;
     const sync = () => {
+      const slider = thumb.current;
+      if (!slider) return;
       const height = pane.scrollHeight || 1;
       slider.style.height = `${100 * pane.clientHeight / height}%`;
       slider.style.top = `${100 * pane.scrollTop / height}%`;
     };
-    sync();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    const measure = () => {
+      const overflow = pane.scrollHeight > pane.clientHeight + 1;
+      if (!overflow) grab.current = null;
+      setVisible(overflow);
+      sync();
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     observer?.observe(pane);
+    window.addEventListener('resize', measure);
     pane.addEventListener('scroll', sync);
     return () => {
       observer?.disconnect();
+      window.removeEventListener('resize', measure);
       pane.removeEventListener('scroll', sync);
     };
-  }, [scroll, file]);
+  }, [scroll, file, rows, visible]);
+
+  if (!visible || !rows) return null;
 
   function seek(event: PointerEvent<HTMLDivElement>) {
     const pane = scroll.current!;
@@ -98,7 +113,7 @@ export function CodeMinimap({ file, scroll, syntax }: Overview & { scroll: RefOb
   }
 
   return (
-    <div aria-hidden="true" className="relative hidden w-20 shrink-0 cursor-pointer touch-none select-none bg-card md:block"
+    <div aria-hidden="true" style={{ maxHeight: rows * 3 }} className="relative hidden w-20 shrink-0 cursor-pointer touch-none select-none bg-card md:block"
       onPointerDown={event => {
         if (event.button !== 0) return;
         const rect = thumb.current!.getBoundingClientRect();
@@ -108,7 +123,7 @@ export function CodeMinimap({ file, scroll, syntax }: Overview & { scroll: RefOb
       }}
       onPointerMove={event => { if (grab.current !== null) seek(event); }}
       onLostPointerCapture={() => { grab.current = null; }}>
-      <Density file={file} syntax={syntax} />
+      <Density rows={rows} file={file} syntax={syntax} />
       <div ref={thumb} className="absolute inset-x-0 cursor-grab rounded-sm bg-foreground/15 hover:bg-foreground/20 active:cursor-grabbing" />
     </div>
   );

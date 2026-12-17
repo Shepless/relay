@@ -140,7 +140,7 @@ export function Hunks({ syntax, id, file, controls, compact = false, onLine, loo
       {file.hunks.map((hunk, hunkAt) => (
         <div key={hunk.header + hunk.newStart + hunk.oldStart}>
           {compact ? <HunkGap count={omittedBefore(hunk, file.hunks[hunkAt - 1])} /> :
-            <div className="wrap-anywhere bg-secondary px-3 font-mono text-[11px] leading-5 text-muted-foreground">{hunk.header}</div>}
+            mode !== 'plain' && <div className="wrap-anywhere bg-secondary px-3 font-mono text-[11px] leading-5 text-muted-foreground">{hunk.header}</div>}
           {pairs !== null ? (pairs[hunkAt] ?? []).map((row, at) => {
             const here = row.right === null ? [] : marksOf(row.right.line);
             return (

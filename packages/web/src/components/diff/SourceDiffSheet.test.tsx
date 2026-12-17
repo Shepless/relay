@@ -68,6 +68,7 @@ test.each([0, 1])('source header and gutter with %i additions', async additions 
   });
   const sheet = document.querySelector('[role="dialog"]')!;
   expect(sheet.querySelector('[data-slot="sheet-title"] svg')?.textContent).toBe('TS');
+  expect(sheet.textContent?.includes('@@')).toBe(Boolean(additions));
   expect(sheet.textContent?.includes('−0')).toBe(Boolean(additions));
   const code = sheet.querySelector('code')!;
   expect(code.parentElement?.textContent?.match(/79/g)).toHaveLength(additions ? 2 : 1);
