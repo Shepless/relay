@@ -297,7 +297,7 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
 
   return (
     <>
-      <div key={`${projectId}-${facts.loadingWork}`} aria-label="Agents" role="region" className="flex shrink-0 flex-col gap-3 divide-y divide-edge px-1 tabular-nums empty:hidden [&>section+section]:pt-2">
+      <div key={`${projectId}-${facts.loadingWork}`} aria-label="Agents" role="region" className="flex shrink-0 flex-col px-1 tabular-nums empty:hidden">
         <WorkGroup key={String(facts.loadingOwner)} title="Needs you" count={needCount}>
           {gates.map((release) => <GateRow key={release.releaseId} release={release} onOpenReleases={onOpenReleases} />)}
           {facts.needs.map((need) => (

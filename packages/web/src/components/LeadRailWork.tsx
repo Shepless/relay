@@ -5,7 +5,7 @@ import { useMediaQuery } from '../ui/use-media-query';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
-import { RailCard, RailGroup } from './lead-rail-parts';
+import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailCard, RailGroup } from './lead-rail-parts';
 import { RUN_STYLE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
 import { Icon, type IconName } from './relay/Icon';
@@ -115,7 +115,7 @@ export function SliceCard({ slice, status, cue, now, onOpenSlice }: SliceCardPro
   const elapsed = now !== undefined && slice.stepStartedAt !== undefined ? duration(now - slice.stepStartedAt) : undefined;
   return (
     <div {...pressable(() => onOpenSlice(slice.sliceId))} data-kind="slice"
-      className="flex min-w-0 cursor-pointer flex-col gap-1 p-2.5 focus-visible:outline-2 focus-visible:outline-primary">
+      className="flex min-w-0 cursor-pointer flex-col gap-1 p-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
       <div className="flex items-center gap-1.5">
         <SliceStatusIcon status={status} size={16} />
         <p className="line-clamp-2 text-[13px] leading-snug font-semibold wrap-anywhere">{sliceTitle(slice)}</p>
@@ -214,7 +214,6 @@ export function PlaybookRow({ run, cue, now, onOpenPlaybook }: { readonly run: R
   );
 }
 
-const EXIT_MS = 160;
 type Card = { element: ReactElement; phase: 'still' | 'enter' | 'exit' };
 
 function cardsOf(children: React.ReactNode, previous: readonly Card[], animate: boolean): Card[] {
@@ -237,23 +236,23 @@ function PresenceCard({ element, phase, spaced, remove }: Card & { spaced: boole
   const key = element.key;
   useEffect(() => {
     if (!exiting) return;
-    const timer = window.setTimeout(() => remove(key), EXIT_MS);
+    const timer = window.setTimeout(() => remove(key), RAIL_EXIT_MS);
     return () => window.clearTimeout(timer);
   }, [exiting, key, remove]);
   // Offset the flex gap as the row shrinks, including when the first card leaves.
   const gap = spaced ? (exiting ? '-mb-1.5' : 'starting:-mb-1.5') : '';
   const motion = exiting
     ? 'pointer-events-none grid-rows-[0fr] translate-x-[12px] opacity-0 ease-in'
-    : 'grid-rows-[1fr] duration-[180ms] ease-[cubic-bezier(0.2,0.9,0.25,1)] starting:grid-rows-[0fr] starting:translate-x-[10px] starting:opacity-0';
+    : `grid-rows-[1fr] ${RAIL_ENTER_MOTION} starting:grid-rows-[0fr] starting:translate-x-[10px] starting:opacity-0`;
   return (
-    <div data-presence={phase} inert={exiting} style={exiting ? { transitionDuration: `${EXIT_MS}ms` } : undefined}
+    <div data-presence={phase} inert={exiting} style={exiting ? { transitionDuration: `${RAIL_EXIT_MS}ms` } : undefined}
       className={phase === 'still' ? 'grid grid-rows-[1fr]' : `grid transition-[grid-template-rows,translate,opacity,margin-bottom] ${gap} ${motion}`}>
       <div className="min-h-0 min-w-0 overflow-clip">{element}</div>
     </div>
   );
 }
 
-export function WorkGroup({ children, ...group }: ComponentProps<typeof RailGroup>) {
+export function WorkGroup({ children, ...group }: Omit<ComponentProps<typeof RailGroup>, 'phase'>) {
   const reduced = useMediaQuery('(prefers-reduced-motion: reduce)');
   const [state, setState] = useState(() => ({ children, reduced, cards: cardsOf(children, [], false) }));
   if (children !== state.children || reduced !== state.reduced) {
@@ -263,7 +262,9 @@ export function WorkGroup({ children, ...group }: ComponentProps<typeof RailGrou
     setState(old => ({ ...old, cards: old.cards.filter(card => card.element.key !== key || card.phase !== 'exit') }));
   }, []);
   if (!state.cards.length) return null;
-  return <RailGroup {...group}>
+  const phase = state.cards.every(card => card.phase === 'exit') ? 'exit'
+    : state.cards.some(card => card.phase === 'still') ? 'still' : 'enter';
+  return <RailGroup {...group} phase={phase}>
     {state.cards.map(card => <PresenceCard key={card.element.key} {...card} spaced={!group.queued && state.cards.length > 1} remove={remove} />)}
   </RailGroup>;
 }
