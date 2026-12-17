@@ -1,9 +1,9 @@
-import { DIFF_LIMITS } from '@relay-v3/contract';
+import { DIFF_LIMITS, RPC_CATALOG } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
-import { symlinkSync, writeFileSync } from 'node:fs';
+import { symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { readReleaseDiff, readSliceDiff, type DiffPlaces } from './diff';
+import { readReleaseDiff, readSliceDiff, readWorkingDiff, type DiffPlaces } from './diff';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
 
 const id = (name: string): string => `00000000-0000-4000-8000-${name.padStart(12, '0')}`;
@@ -141,4 +141,54 @@ test('a release with nothing landed has no diff, one at a root commit diffs agai
   landed(conn, S2, 'a'.repeat(40), 'b'.repeat(40), []);
   conn.db.exec(`UPDATE slices SET release_id = 'rel-1' WHERE id = '${S2}'`);
   await expect(readReleaseDiff(places, 'rel-1')).rejects.toThrow('Release commits are no longer available in git.');
+});
+
+test('the project diff combines index, disk and non-ignored new files, with optional tree and literal path selection', async () => {
+  const { places, repo } = project();
+  const sha = commit(repo, { gone: 'removed\n', '.gitignore': 'ignored\n' }, 'test subject');
+  const clean = await readWorkingDiff(places);
+  expect(clean).toMatchObject({ worktree: { path: repo, branch: 'main' }, baseCommit: sha, headCommit: sha, files: [] });
+  expect(clean.paths).toBeUndefined();
+  expect(clean.commits?.[0]).toEqual({ sha, subject: 'test subject', committedAt: Number(sh(repo, 'log', '-1', '--format=%ct')) * 1000 });
+
+  unlinkSync(join(repo, 'gone'));
+  writeFileSync(join(repo, 'shared.txt'), 'changed\n');
+  writeFileSync(join(repo, 'staged'), 'added\n');
+  sh(repo, 'add', 'staged');
+  writeFileSync(join(repo, 'ignored'), 'skip');
+  writeFileSync(join(repo, '*'), 'literal\n');
+  const dirty = RPC_CATALOG['git.diff'].output.parse(await readWorkingDiff(places, undefined, true));
+  expect(dirty.truncatedPaths).toBe(false);
+  expect(dirty.paths?.slice().sort()).toEqual(['*', '.gitignore', 'gone', 'shared.txt', 'staged']);
+  expect(dirty.files.map(({ path, status }) => [path, status])).toEqual([
+    ['gone', 'deleted'], ['shared.txt', 'modified'], ['staged', 'added'], ['*', 'added'],
+  ]);
+  expect(await readWorkingDiff(places, '*')).toMatchObject({ totalFiles: 1, files: [{ path: '*', hunks: [{ lines: [{ text: 'literal' }] }] }] });
+});
+
+test('an unborn branch has no history and compares staged contents against the empty tree', async () => {
+  const { places, repo } = project();
+  sh(repo, 'switch', '--orphan', 'fresh');
+  expect(await readWorkingDiff(places, undefined, true)).toMatchObject({ worktree: { branch: 'fresh' }, headCommit: null, commits: [], paths: [], files: [] });
+  writeFileSync(join(repo, 'first'), 'content\n');
+  sh(repo, 'add', 'first');
+  expect((await readWorkingDiff(places)).files).toMatchObject([{ path: 'first', status: 'added', additions: 1 }]);
+});
+
+test('project paths cannot traverse or follow a link outside the repository', async () => {
+  const { places, repo, root } = project();
+  symlinkSync(root, join(repo, 'outside'));
+  for (const path of ['../project.db', 'outside', 'outside/project.db']) {
+    await expect(readWorkingDiff(places, path)).rejects.toThrow('Invalid diff path');
+  }
+});
+
+test('project paths and recent history are capped independently of the file filter', async () => {
+  const { places, repo } = project();
+  for (let i = 0; i < 15; i++) sh(repo, 'commit', '--allow-empty', '-qm', String(i));
+  for (let i = 0; i < 2000; i++) writeFileSync(join(repo, String(i)), '');
+  const diff = await readWorkingDiff(places, 'shared.txt', true);
+  expect(diff.paths).toHaveLength(2000);
+  expect(diff.truncatedPaths).toBe(true);
+  expect(diff.commits?.map(({ subject }) => subject)).toEqual(Array.from({ length: 15 }, (_, i) => String(14 - i)));
 });

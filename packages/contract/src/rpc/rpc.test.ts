@@ -369,6 +369,13 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
 ];
 
+test('git.diff accepts tree requests only for the working target', () => {
+  const { input } = RPC_CATALOG['git.diff'];
+  const request = { target: 'working', path: 'src/a.ts', includeTree: true };
+  expect(input.parse(request)).toEqual(request);
+  expect(() => input.parse({ ...request, target: 'slice', sliceId: SLICE })).toThrow(SchemaError);
+});
+
 test('release.list answers a release\'s publish plan and published images, and its verify phase', () => {
   const item = { id: 'primary', label: 'Primary image', image: 'acme/app', tags: ['1.2.0', 'latest'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary', locked: true, hasVerify: false, probeStatus: 'skipped', probeError: null };
   const release = {

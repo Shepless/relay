@@ -1,8 +1,10 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, name, procedure, sliceId, toSlice } from './common';
+import { count, name, procedure, sliceId, timestamp, toSlice } from './common';
 
 /** The bounds of one `git.diff` answer: what is cut (`truncated`) never reaches the wire, and no git command runs longer than `gitTimeoutMs`. */
 export const DIFF_LIMITS = {
+  maxPaths: 2_000,
+  maxCommits: 15,
   maxFiles: 200,
   maxFileBytes: 131_072,
   maxSingleFileBytes: 524_288,
@@ -32,11 +34,15 @@ const diffFile = object({
 /** Git's own changes, read for review. */
 export const GIT_PROCEDURES = {
   /**
-   * What a slice changed (its live copy, uncommitted and untracked files included, or what it landed) or a release
+   * What the project working tree changed, what a slice changed (its live copy, uncommitted and untracked files included, or what it landed) or a release
    * ships, as parsed hunks within `DIFF_LIMITS`. `path` answers that one file alone, with the larger single-file bounds.
    */
   'git.diff': procedure(
-    discriminated('target', object({ ...toSlice.shape, path: optional(name) }), object({ target: literal('release'), releaseId: name, path: optional(name) })),
+    discriminated('target',
+      object({ ...toSlice.shape, path: optional(name) }),
+      object({ target: literal('release'), releaseId: name, path: optional(name) }),
+      object({ target: literal('working'), path: optional(name), includeTree: optional(boolean()) }),
+    ),
     object({
       source: oneOf(['worktree', 'merged', 'release', 'none']),
       baseCommit: nullable(string()),
@@ -48,6 +54,9 @@ export const GIT_PROCEDURES = {
       totalDeletions: count,
       slices: array(diffSliceTag),
       files: array(diffFile),
+      paths: optional(array(name)),
+      truncatedPaths: optional(boolean()),
+      commits: optional(array(object({ sha: name, subject: string(), committedAt: timestamp }))),
     }),
   ),
 };

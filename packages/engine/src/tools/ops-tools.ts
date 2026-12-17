@@ -79,18 +79,24 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
   const now = places.now ?? Date.now;
   const efficiency = projectHandlers(conn, now);
 
-  /** The slice's or release's diff, asked of `git.diff` as the owner's window asks it. */
-  const diffOf = (sliceId: string | undefined, releaseId: string | undefined, path: string | undefined) => {
+  const diffOf = (args: Parameters<ToolHandler>[0]) => {
+    const { sliceId, releaseId, path, includeTree } = args;
+    const schema = RPC_CATALOG['git.diff'].input;
+    if (args.target === 'working') {
+      if (sliceId !== undefined || releaseId !== undefined) throw new Error('Working diff cannot take sliceId or releaseId');
+      return places.procedures['git.diff'](schema.parse({ target: 'working', path, includeTree }));
+    }
+    if (includeTree !== undefined) throw new Error('includeTree needs target working');
     if (releaseId === undefined && sliceId === undefined) throw new Error('includeDiff needs a sliceId');
     const target = releaseId === undefined ? { target: 'slice', sliceId } : { target: 'release', releaseId };
-    return places.procedures['git.diff'](RPC_CATALOG['git.diff'].input.parse({ ...target, ...(path === undefined ? {} : { path }) }) as RpcInput<'git.diff'>);
+    return places.procedures['git.diff'](schema.parse({ ...target, path }));
   };
 
   const gitStatus: ToolHandler = async (args) => {
     const sliceId = optionalId(args, 'sliceId', 'slice');
     const releaseId = optionalText(args, 'releaseId');
     if (sliceId !== undefined && releaseId !== undefined) throw new Error('Give a sliceId or a releaseId, not both');
-    if (releaseId !== undefined || args.includeDiff === true) return diffOf(sliceId, releaseId, optionalText(args, 'path'));
+    if (args.target === 'working' || args.includeTree !== undefined || releaseId !== undefined || args.includeDiff === true) return diffOf(args);
     if (sliceId !== undefined) {
       const copy = conn.prepare(SLICE_COPY).get(sliceId) as Worktree | undefined;
       if (!copy) return { sliceId, copy: null };

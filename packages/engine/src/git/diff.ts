@@ -1,4 +1,4 @@
-// `git.diff`: what a slice changed (its live copy with uncommitted and untracked files, or the commits it landed) or what a
+// `git.diff`: project changes, what a slice changed (its live copy with uncommitted and untracked files, or the commits it landed) or what a
 // release ships, read from git and held to `DIFF_LIMITS`. Every command goes through `runGit` (so the safe git config, no
 // external diff, and the worktree back-link proof) with a hard timeout, and the owner's `path` only ever follows `--`, as a
 // literal pathspec, after it is proven a relative path inside the repository.
@@ -6,6 +6,7 @@ import { DIFF_LIMITS, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
+import { devNull } from 'node:os';
 import { join } from 'node:path';
 import { gitTest, runGit } from './git';
 import { addedFile, BudgetSpender, listChanges, oversizedFile, parseDiff, wantsPatch, type DiffBudget, type DiffFile } from './diff-parser';
@@ -64,7 +65,7 @@ function checkedPath(path: string | undefined): string | undefined {
 
 /** Git as this read runs it: a literal-pathspec call that ends at the engine's drain or after the timeout, whichever is first. */
 function gitOf({ signal }: DiffPlaces): Git {
-  const limited = (args: readonly string[]): [string[], AbortSignal] => [['--literal-pathspecs', ...args], AbortSignal.any([signal, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs)])];
+  const limited = (args: readonly string[]): [string[], AbortSignal] => [['--no-optional-locks', '--literal-pathspecs', ...args], AbortSignal.any([signal, AbortSignal.timeout(DIFF_LIMITS.gitTimeoutMs)])];
   return {
     run: (cwd, args) => runGit(cwd, ...limited(args)),
     test: (cwd, args) => gitTest(cwd, ...limited(args)),
@@ -138,12 +139,71 @@ async function parentOf(git: Git, repoDir: string, commit: string): Promise<stri
   return (await git.run(repoDir, ['rev-list', '--parents', '-n', '1', commit])).trim().split(' ')[1] ?? null;
 }
 
+const emptyTree = async (git: Git, cwd: string): Promise<string> =>
+  (await git.run(cwd, ['hash-object', '-t', 'tree', devNull])).trim();
+
 /** A commit range of the repository: its changes, with the untracked files of none. */
 async function commitDiff(git: Git, repoDir: string, source: Diff['source'], base: string | null, head: string, path: string | undefined, slices: readonly SliceTag[] = []): Promise<Diff> {
   // A root commit is diffed against the empty tree, which git has no name for but can compute.
-  const from = base ?? (await git.run(repoDir, ['hash-object', '-t', 'tree', '/dev/null'])).trim();
+  const from = base ?? await emptyTree(git, repoDir);
   const changes = await readChanges(git, repoDir, [from, head], path, false);
   return { source, baseCommit: base, headCommit: head, worktree: null, slices, ...changes };
+}
+
+// Deleted paths are valid. Stop at the first missing component, never descend through a link.
+async function workingPath(root: string, rawPath?: string): Promise<string | undefined> {
+  const path = checkedPath(rawPath);
+  if (path === undefined) return undefined;
+  if (/^[A-Za-z]:/.test(path) || path.length > 4096) throw new Error(INVALID_PATH);
+  const full = join(root, path);
+  let current = root;
+  for (const part of path.split('/')) {
+    if (!part) throw new Error(INVALID_PATH);
+    current = join(current, part);
+    const info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!info) break;
+    if (info.isSymbolicLink() || (current === full && info.isDirectory())) throw new Error(INVALID_PATH);
+  }
+  return path;
+}
+
+async function workingTree(git: Git, cwd: string) {
+  const listing = await git.run(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '--deduplicate', '-z']);
+  const paths = listing.split('\0', DIFF_LIMITS.maxPaths + 1).filter(Boolean);
+  return { paths: paths.slice(0, DIFF_LIMITS.maxPaths), truncatedPaths: paths.length > DIFF_LIMITS.maxPaths };
+}
+
+async function recentCommits(git: Git, cwd: string, head: string | null) {
+  if (!head) return [];
+  const log = await git.run(cwd, ['log', '--no-show-signature', '-n', String(DIFF_LIMITS.maxCommits), '--format=%H %ct %s', head, '--']);
+  return log.split('\n', DIFF_LIMITS.maxCommits).filter(Boolean).map((line) => {
+    const [, sha, seconds, subject] = /^([0-9a-f]+) (\d+) (.*)$/s.exec(line) ?? [];
+    if (!sha || !seconds || subject === undefined) throw new Error('Invalid git log entry');
+    return { sha, committedAt: Number(seconds) * 1000, subject };
+  });
+}
+
+export async function readWorkingDiff(places: DiffPlaces, rawPath?: string, includeTree = false): Promise<Diff> {
+  const { repoDir } = places;
+  const path = await workingPath(repoDir, rawPath);
+  const git = gitOf(places);
+  const status = await git.run(repoDir, ['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-uno', '-z']);
+  const [, head, branch] = /^# branch\.oid (\S+?)\0# branch\.head (\S+?)\0/.exec(status) ?? [];
+  if (!head || !branch || (head !== '(initial)' && !SHA.test(head))) throw new Error('Invalid git branch status');
+  const commit = head === '(initial)' ? null : head;
+  const base = commit ?? await emptyTree(git, repoDir);
+  const [changes, tree, commits] = await Promise.all([
+    readChanges(git, repoDir, [base], path, true),
+    includeTree ? workingTree(git, repoDir) : {},
+    recentCommits(git, repoDir, commit),
+  ]);
+  return {
+    source: 'worktree', baseCommit: commit, headCommit: commit, slices: [], ...changes, ...tree, commits,
+    worktree: { path: repoDir, branch: branch === '(detached)' ? null : branch },
+  };
 }
 
 /** A slice built in a copy still on disk: everything it changed since its base, committed or not, and the files git does not track yet. */
