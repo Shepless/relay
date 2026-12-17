@@ -91,7 +91,7 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
         </div>
         {state.status === 'loading' && <span role="img" aria-label="Reading the file" className="text-muted-foreground"><Icon name="loader-circle" className="motion-safe:animate-spin" /></span>}
         {state.status === 'ready' && (
-          <Button size="sm" variant="ghost" className="max-md:h-11" onClick={() => setOpen(true)}>
+          <Button size="sm" variant="ghost" className="cursor-pointer max-md:h-11" onClick={() => setOpen(true)}>
             Open
           </Button>
         )}

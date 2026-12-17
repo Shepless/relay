@@ -93,8 +93,7 @@ test('one file shown is its own File card; several in a turn are one "Files" car
 
   // a lone code file is a File card, never "Text": its name at its line, then its folder path
   await render([artifact(1, { type: 'file', path: 'src/screens/App.tsx', line: 12 })]);
-  const badges = Array.from(cards()[0]?.querySelectorAll('span.h-5.bg-secondary') ?? []).map((each) => each.textContent);
-  expect(badges).toEqual(['File']);
+  expect(cards()[0]?.querySelector('[data-slot="card-head"]')?.textContent).toBe('File');
   expect(cards()[0]?.textContent).toContain('App.tsx:12src/screens/App.tsx');
   clear();
 
