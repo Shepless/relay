@@ -6,7 +6,7 @@ import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
 import { GateBar, StopBar } from './PlaybookGateBar';
 import { RUN_STYLE, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
 import { ChatMarkdown } from './ChatMarkdown';
-import { displaySubject, plainTitle, remainingMarkdown } from './display-subject';
+import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
 import { Button } from './relay/Button';
 import { StatusDot, StatusIcon, STEP_STATUS_TONE } from './relay/Status';
@@ -43,7 +43,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
   const run = rail?.playbooks.find((each) => each.runId === runId) ?? null;
   const [openedStep, setOpenedStep] = useState<Step | null>(null);
   const { record, recordError, setRecordError, openRecord, closeRecord } = useOpenedRecord();
-  const title = run === null ? 'Playbook' : displaySubject(run.objective, workflowName(run));
+  const { title, body } = run === null ? { title: 'Playbook', body: '' } : playbookObjective(run.objective, workflowName(run));
   const watched = useWatchedStep(run, openedStep, title);
   const details = usePlaybookRunDetails(projectId, runId, runKeyOf(run));
   return (
@@ -61,7 +61,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
           {run === null ? (
             rail === null ? <div aria-busy="true" aria-label="Loading playbook"><Skeleton className="shimmer h-20" /></div> : <p className="text-muted-foreground">This run is no longer on the rail.</p>
           ) : (
-            <RunBody title={title} projectId={projectId} run={run} details={details} openRecord={openRecord} onOpenStep={setOpenedStep} />
+            <RunBody objective={body} projectId={projectId} run={run} details={details} openRecord={openRecord} onOpenStep={setOpenedStep} />
           )}
           {recordError !== null && <p role="alert" className="small break-words text-destructive">{recordError}</p>}
         </div>
@@ -168,7 +168,7 @@ function Objective({ objective }: { readonly objective: string }) {
 }
 
 interface RunBodyProps {
-  readonly title: string;
+  readonly objective: string;
   readonly projectId: string;
   readonly run: Run;
   readonly details: RunDetails;
@@ -176,11 +176,11 @@ interface RunBodyProps {
   readonly onOpenStep: (step: Step) => void;
 }
 
-function RunBody({ title, projectId, run, details, openRecord, onOpenStep }: RunBodyProps) {
+function RunBody({ objective, projectId, run, details, openRecord, onOpenStep }: RunBodyProps) {
   const now = useNow(run.steps.some((step) => step.status === 'running'));
   return (
     <>
-      <Objective objective={remainingMarkdown(run.objective, title)} />
+      <Objective objective={objective} />
       {details.failed && <p className="caption text-muted-foreground">Token and handoff details are unavailable right now.</p>}
       <ol className="flex min-w-0 flex-col" aria-label="Steps">
         {run.steps.map((step, index) => (

@@ -34,24 +34,62 @@ function cleanTitle(title: string, part: TitlePart): string {
   return tidyEnd(prose).replace(new RegExp(`${CODE_OPEN}(\\d+)${CODE_CLOSE}`, 'g'), (_, index: string) => code[Number(index)] ?? '');
 }
 
-function meaningfulLine(markdown: string, part: TitlePart) {
+function firstSentence(markdown: string) {
   for (const match of markdown.matchAll(/[^\r\n]+/g)) {
-    const text = cleanTitle(match[0], part);
-    if (/[^\s#*_~.…>-]/u.test(text)) return { text, end: match.index + match[0].length };
+    const text = cleanTitle(match[0], 'sentence');
+    if (/[^\s#*_~.…>-]/u.test(text)) return text;
   }
   return null;
 }
 
 export function displaySubject(markdown: string, fallback: string, limit = 80): string {
-  const sentence = meaningfulLine(markdown, 'sentence')?.text ?? cleanTitle(fallback, 'sentence');
+  const sentence = firstSentence(markdown) ?? cleanTitle(fallback, 'sentence');
   if (sentence.length <= limit) return sentence;
   const prefix = sentence.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '');
   const cut = sentence[limit - 1] === ' ' ? prefix : prefix.replace(/\s+\S+$/, '');
   return cut.replace(/[\s.,:;!?…–—-]+$/u, '') + '…';
 }
 
-/** Keep the original Markdown intact when a shortened title would hide part of the first line. */
+const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const OTHER_BLOCK = /^ {0,3}(?:>|~~~|`{3}|(?:[-*+]|1[.)])(?:[ \t]|$))/;
+
+/** Soft breaks can fall inside emphasis or links. Join them only for display and keep source offsets for slicing. */
+function openingBlock(markdown: string) {
+  const lines: string[] = [];
+  let end = 0;
+  for (const match of markdown.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+    const line = match[0].trimEnd();
+    if (!line) {
+      if (lines.length) break;
+      continue;
+    }
+    if (OTHER_BLOCK.test(line) || (!lines.length && /^(?:    |\t)/.test(line))) break;
+    const heading = HEADING.test(line);
+    if (heading && lines.length) break;
+    end = match.index + match[0].length;
+    if (lines.length && /^ {0,3}(?:=+|-+)$/.test(line)) break;
+    if (heading) {
+      lines.push(line.replace(/[ \t]+#+$/, ''));
+      break;
+    }
+    lines.push(line);
+  }
+  const text = lines.join(' ');
+  return {
+    text,
+    // A shortened title leaves the whole block for Markdown rendering.
+    remaining(subject: string) {
+      return text && plainTitle(text) === subject ? markdown.slice(end).replace(/^(?:[ \t]*\r?\n)+/, '') : markdown;
+    },
+  };
+}
+
+export function playbookObjective(markdown: string, fallback: string) {
+  const block = openingBlock(markdown);
+  const title = displaySubject(block.text, fallback);
+  return { title, body: block.remaining(title) };
+}
+
 export function remainingMarkdown(markdown: string, subject: string): string {
-  const first = meaningfulLine(markdown, 'full');
-  return first?.text === subject ? markdown.slice(first.end).replace(/^(?:[ \t]*\r?\n)+/, '') : markdown;
+  return openingBlock(markdown).remaining(subject);
 }

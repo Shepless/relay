@@ -139,7 +139,7 @@ test('a kept record opens in the viewer from its row, and a step that ran opens 
   expect(sheets).toEqual(['Find the best launch week.', 'Find the best launch week. · research']);
 });
 
-test('the subject consumes only a fully represented line and leaves safe Markdown', () => {
+test('the subject consumes only a fully represented block and leaves safe Markdown', () => {
   const screen = open();
   const heading = '# **Launch**....';
   screen.show(run('completed', { objective: heading + '\n\nUse **Friday** and [skip](javascript:alert).' }));
@@ -150,6 +150,19 @@ test('the subject consumes only a fully represented line and leaves safe Markdow
   expect(body?.querySelector('[href^="javascript:"]')).toBeNull();
   screen.show(run('completed', { objective: heading }));
   expect(dialog()?.querySelector('section[aria-label="Objective"]')).toBeNull();
+});
+
+test('multiline emphasis stays together when deriving the title and removing a complete paragraph', () => {
+  const screen = open();
+  const objective = () => dialog()?.querySelector('section[aria-label="Objective"]');
+  screen.show(run('completed', { objective: '**Polish the\nrelease page**\n\nKeep *Friday* free.' }));
+  expect(title()).toBe('Polish the release page');
+  expect(objective()?.textContent).toBe('Keep Friday free.');
+
+  const paragraph = 'Polish the page.\r\nThen ship it.';
+  screen.show(run('completed', { objective: '**' + paragraph + '**' }));
+  expect(title()).toBe('Polish the page.');
+  expect(objective()?.querySelector('strong')?.textContent).toBe(paragraph);
 });
 
 test('a shortened subject keeps the full objective available to expand and collapse', () => {

@@ -491,6 +491,18 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
   expect(settles.every((each) => each.className.includes('h-11') && each.parentElement?.className.includes('flex-wrap'))).toBe(true);
 });
 
+test('canceling Put back on a phone restores the pending gate note', async () => {
+  stubPhone();
+  const screen = await open();
+  await screen.show(detail(held('waiting_owner', 'Waiting at the review gate')));
+  type('Note', 'Keep the heading');
+  click('Put back');
+  type('Why put it back', 'Separate reason');
+  click('Cancel');
+  expect(document.querySelector<HTMLTextAreaElement>('footer textarea[aria-label="Note"]')?.value).toBe('Keep the heading');
+  expect(screen.calls('pipeline.putBack')).toEqual([]);
+});
+
 test('on desktop Put back asks why in a panel above the tabs\' content and sends the note', async () => {
   const screen = await open();
   await screen.show(detail({ state: 'queued' }));

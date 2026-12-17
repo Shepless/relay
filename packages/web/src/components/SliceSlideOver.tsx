@@ -213,7 +213,16 @@ const SliceBadges = ({ detail, status, pr }: Shown & { readonly pr: PlanSlice | 
  */
 function placeActions(phone: boolean, controls: ReactNode, note: ReactNode, hold: ReactNode): { readonly actions?: ReactNode; readonly footer?: ReactNode } {
   if (controls === null) return {};
-  return phone ? { footer: note ?? <>{hold}{controls}</> } : { actions: <ButtonGroup>{controls}</ButtonGroup>, footer: hold };
+  if (!phone) return { actions: <ButtonGroup>{controls}</ButtonGroup>, footer: hold };
+  // Keep the gate mounted so canceling Put back restores its draft.
+  return {
+    footer: (
+      <>
+        {hold !== null && <div className="w-full" hidden={note !== null}>{hold}</div>}
+        {note ?? controls}
+      </>
+    ),
+  };
 }
 
 interface SliceBelowProps {
