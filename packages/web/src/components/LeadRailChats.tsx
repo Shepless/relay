@@ -223,13 +223,14 @@ export function LeadRailChats({ projectId, leadChats, known, opened, status, onO
     </>
   );
   const title = openChatTitle([...leadChats, ...(archived.chats ?? [])], opened);
+  const count = known ? leadChats.length : null;
   const unreadElsewhere = leadChats.some((chat) => chat.unread === true && chat.sessionId !== opened);
   return (
     <>
       {phone ? (
         <>
           <PickerTitle leading={status} onClick={() => show(true)}>
-            {title}
+            <PhoneChatTitle title={title} count={count} />
           </PickerTitle>
           <Sheet open={open} onOpenChange={show} kind="picker" side="bottom" title="Chats" onCloseAutoFocus={keepSearchFocus}>
             {panel}
@@ -241,7 +242,7 @@ export function LeadRailChats({ projectId, leadChats, known, opened, status, onO
           <h1 className="title m-0 min-w-0 truncate">{title}</h1>
           <Popover open={open} onOpenChange={show}>
             <PopoverTrigger asChild>
-              <ChatsTrigger count={known ? leadChats.length : null} unread={unreadElsewhere} />
+              <ChatsTrigger count={count} unread={unreadElsewhere} />
             </PopoverTrigger>
             {/* Esc while renaming only leaves the rename (its box handles it), not the whole popover */}
             <PopoverContent
@@ -276,11 +277,23 @@ export const openChatTitle = (chats: readonly ChatSummary[], opened: SessionId |
   return current !== undefined ? titleOf(current) : opened === null ? 'New chat' : 'Lead';
 };
 
+const chatCountLabel = (count: number | null) => count === null ? 'Chats' : `${count} ${count === 1 ? 'chat' : 'chats'}`;
+
+function PhoneChatTitle({ title, count }: { readonly title: string; readonly count: number | null }) {
+  const showCount = useMediaQuery('(min-width: 360px)');
+  return (
+    <span className="flex items-center gap-1">
+      <span className="min-w-0 truncate">{title}</span>
+      {showCount && <span className="shrink-0 text-sm font-normal tabular-nums text-muted-foreground"> · {chatCountLabel(count)}</span>}
+    </span>
+  );
+}
+
 /** The dropdown's one button: how many chats there are (just "Chats" until the list arrives), a dot while another is unread. */
 function ChatsTrigger({ count, unread, ...props }: ComponentProps<typeof Button> & { readonly count: number | null; readonly unread: boolean }) {
   return (
     <Button variant="ghost" size="sm" iconRight="CaretDown" className="shrink-0 tabular-nums text-muted-foreground" {...props}>
-      {count === null ? 'Chats' : `${count} ${count === 1 ? 'chat' : 'chats'}`}
+      {chatCountLabel(count)}
       {unread && <span role="img" aria-label="Other chats unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
     </Button>
   );

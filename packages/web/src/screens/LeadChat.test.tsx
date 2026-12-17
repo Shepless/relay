@@ -155,7 +155,10 @@ const BELOW_MD = '(max-width: 767px)';
 
 /** A screen as wide as `xl` (the Lead rail docks), or a phone below `md`; neither is a desktop narrower than `xl`. */
 function screenWidth(wide: boolean, phone = false) {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: (wide && query === XL) || (phone && query === BELOW_MD), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: (wide && query === XL) || (phone && query === BELOW_MD) || query === '(min-width: 360px)',
+    media: query, addEventListener: () => undefined, removeEventListener: () => undefined,
+  }));
 }
 
 /** The tab shown or hidden, as the browser says through `visibilitychange`; put back after each test. */
@@ -603,7 +606,7 @@ test('on a phone the one top bar\'s title opens the chats (led by the dot) and a
   const phone = renderLeadChat(true);
   await openChat(phone);
   const title = inBar('button[aria-haspopup="dialog"]');
-  expect(title?.textContent).toBe('Plan M6/03');
+  expect(title?.textContent).toBe('Plan M6/03 · 1 chat');
   expect(title?.querySelector('[data-tone]')).not.toBeNull();
   expect(inBar('[data-slot="popover-trigger"]')).toBeNull();
   expect(inBar('button[aria-label="Activity"]')?.className).toContain('size-11');
