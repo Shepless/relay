@@ -697,7 +697,14 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
   expect(shown()).toContain('done');
 
   // workers finish_run drops the worker and the ended side chat leaves: the rail empties, the open transcript stays as last listed
-  runningPatch(screen, 4);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    runningPatch(screen, 4);
+    expect(runningSection()?.querySelectorAll('[data-presence="exit"][inert]')).toHaveLength(2);
+    act(() => void vi.advanceTimersByTime(160));
+  } finally {
+    vi.useRealTimers();
+  }
   expect(runningSection()).toBeFalsy();
   expect(shown()).toContain('Parser fixed.');
   expect(shown()).toContain('done');
