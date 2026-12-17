@@ -137,7 +137,7 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onNavigate
     closeSettings(location);
   };
   return (
-    <footer className="border-t border-hairline pt-2 pb-3">
+    <footer className="pt-2 pb-3">
       <div data-settings-dock className={cn('mb-2', !touch && 'pointer-events-auto')}>
         <SettingsDock activeSection={activeSection} touch={touch} offline={offline} updateAvailable={updateTo !== null} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
       </div>

@@ -10,7 +10,7 @@
   color-scheme: dark;
   /* Read by two `rounded-[var(--radius)]` callers and handed on to inline pages; the control radius. */
   --radius: var(--radius-sm);
-  --hairline: rgb(255 255 255 / 6%);
+  --hairline: #ffffff1f;
   --edge: rgb(255 255 255 / 7%);
   --add: #5cdb9f;
   --add-wash: #142c22;

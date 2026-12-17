@@ -151,7 +151,7 @@ test('original uses the approved tonal ladder and shared edges', () => {
     '#151515', '#222222', '#2a2a2a', '#0b0b0d', '#1a191e', '#262626', '#212121',
     '#1c1a1f', '#17161a', '#333136', '#3c3c3c', '#f0eff3', '#aaa9af', '#313137', '#777780',
   ]);
-  expect(rootBlock).toContain('--hairline: rgb(255 255 255 / 6%)');
+  expect(rootBlock).toContain('--hairline: #ffffff1f;');
   expect(rootBlock).toContain('--edge: rgb(255 255 255 / 7%)');
   expect(['add', 'add-wash', 'del', 'del-wash'].map((name) => token(rootBlock, name))).toEqual(['#5cdb9f', '#142c22', '#ff6c6c', '#351718']);
   expect(rootBlock).toContain('--field-edge: rgb(255 255 255 / 9%)');

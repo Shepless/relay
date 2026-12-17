@@ -96,6 +96,7 @@ test('one sidebar holds Search and the horizontal settings dock beside a flush c
     expect(document.querySelectorAll('aside')).toHaveLength(1);
     expect(sidebar.className).toContain('w-[var(--workspace-left)]');
     expect(sidebar.className).toContain('border-r border-hairline');
+    expect(find('footer', sidebar).className).not.toMatch(/\bborder-(t|hairline)\b/);
     expect(find('main').parentElement?.parentElement?.className).not.toContain('md:m-2');
     expect(find('[role="toolbar"]', sidebar).className).toContain('flex justify-between');
     click(find('button[aria-label="Quick switcher"]', sidebar));
