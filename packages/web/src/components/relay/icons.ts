@@ -1,6 +1,6 @@
 import {
   ChatCircleDotsIcon, KanbanIcon, RocketLaunchIcon, AppWindowIcon, LightningIcon, FileTextIcon,
-  GaugeIcon, SlidersHorizontalIcon, GearSixIcon, CreditCardIcon, PlugsConnectedIcon, FlowArrowIcon,
+  GaugeIcon, SlidersHorizontalIcon, GearSixIcon, KeyIcon, PlugsConnectedIcon, FlowArrowIcon,
   HardDrivesIcon, BlueprintIcon, PaletteIcon, WrenchIcon, EyeIcon, FlaskIcon,
   FirstAidKitIcon, BinocularsIcon, GitMergeIcon, GitBranchIcon, GitDiffIcon, FolderIcon,
   FileCodeIcon, GitCommitIcon, UsersIcon, SparkleIcon, BugIcon, BookOpenIcon,
@@ -49,7 +49,7 @@ export const ICONS = {
   Gauge: { filled: GaugeIcon },
   SlidersHorizontal: { filled: SlidersHorizontalIcon },
   GearSix: { filled: GearSixIcon },
-  CreditCard: { filled: CreditCardIcon },
+  Key: { filled: KeyIcon },
   PlugsConnected: { filled: PlugsConnectedIcon },
   FlowArrow: { filled: FlowArrowIcon },
   HardDrives: { filled: HardDrivesIcon },

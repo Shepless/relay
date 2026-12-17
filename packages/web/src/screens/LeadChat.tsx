@@ -16,7 +16,6 @@ import { ContextMeter, latestContext, type ThreadUsage } from '../components/Con
 import { mergeThreadUsage } from '../components/thread-usage';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail } from '../components/LeadRail';
-import { LeadRailChats } from '../components/LeadRailChats';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
@@ -142,10 +141,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   };
   return (
     <>
-      <ChatHeader
-        chats={{ projectId, leadChats: thread.leadChats, known: thread.known, opened, onOpenChat: thread.select, onLeaveChat: thread.leave, onNewChat: newChat, onSearch: search.open }}
-        activity={rail}
-      />
+      <ChatHeader activity={rail} onSearch={search.open} />
       <WorkspaceSplit
         selfScrolling
         inspector={<LeadRail {...rail} />}
@@ -776,18 +772,12 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
 }
 
 interface ChatHeaderProps {
-  /** The open chat's title and the chats dropdown: switch chats, start a new one, search this one. */
-  readonly chats: Omit<ComponentProps<typeof LeadRailChats>, 'status'>;
+  readonly onSearch: (() => void) | null;
   /** What the Activity sheet lists, below `xl` where the rail is not docked. */
   readonly activity: ComponentProps<typeof LeadRail>;
 }
 
-/**
- * Lead Chat's one top bar (a `PageHeader`): the connection's pulsing dot, the open chat's title (ellipsized) and the chats
- * dropdown, which on a phone is the title itself opening a Chats sheet. From `xl` the rail is docked, so there is no toggle;
- * below it an Activity button opens the same items in a sheet.
- */
-function ChatHeader({ chats, activity }: ChatHeaderProps) {
+function ChatHeader({ onSearch, activity }: ChatHeaderProps) {
   const docked = useMediaQuery(XL_UP);
   const phone = useMediaQuery(BELOW_MD);
   const [activityOpen, setActivityOpen] = useState(false);
@@ -798,14 +788,15 @@ function ChatHeader({ chats, activity }: ChatHeaderProps) {
       <PageHeader
         floating
         title={
-          <div className="flex min-w-0 items-center [&_h1]:text-sm [&_[data-slot=popover-trigger]]:rounded-full [&_[data-slot=popover-trigger]]:px-1 [&_[data-slot=popover-trigger]]:before:content-['·']">
-            <LeadRailChats {...chats} status={<><ConnectionDot />{!phone && <ProjectCrumb projectId={chats.projectId} />}</>} />
+          <div className="flex min-w-0 items-center gap-2">
+            <ConnectionDot />
+            {!phone && <ProjectCrumb projectId={activity.projectId} />}
+            <h1 className="shrink-0 text-sm font-semibold">Lead</h1>
           </div>
         }
         actions={
           <div className="flex shrink-0 items-center gap-1.5">
-            {!phone && <IconButton variant="toolbar" icon="pen-line" label="New chat" onClick={chats.onNewChat} />}
-            {!phone && chats.onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" onClick={chats.onSearch} />}
+            {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size={phone ? 'touch' : 'md'} onClick={onSearch} />}
             {!docked && <IconButton variant="toolbar" icon="panel-right" label="Activity" size={phone ? 'touch' : 'md'} onClick={() => setActivityOpen(true)} />}
           </div>
         }

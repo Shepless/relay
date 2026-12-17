@@ -2,6 +2,8 @@
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Icon } from '../components/relay/Icon';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
 import { parseHash, type ProjectScreen } from './nav';
@@ -105,6 +107,7 @@ test('one sidebar holds Search and the horizontal settings dock beside a flush c
     const icons = dock(sidebar);
     expect(icons.map((button) => button.getAttribute('aria-label'))).toEqual([...DOCK.slice(0, 4), 'Server & Updates, update available']);
     expect(icons.map((button) => button.dataset.settingsSection)).toEqual(['general', 'subscriptions', 'connections', 'workflows', 'server']);
+    expect(icons[1]?.innerHTML).toBe(renderToStaticMarkup(<Icon name="Key" size={18} />));
     for (const button of icons) {
       expect(button.className).toContain('size-9');
       expect(button.hasAttribute('title')).toBe(false);

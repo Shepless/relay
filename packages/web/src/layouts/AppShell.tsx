@@ -14,7 +14,6 @@ import { closeSettings, navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settin
 
 interface AppShellProps {
   readonly location: AppLocation;
-  readonly recentChats?: (close: () => void, touch: boolean) => ReactNode;
   readonly sidebarHeader?: ReactNode;
   readonly projectChoices?: ComponentProps<typeof ContextSwitcher>['choices'];
   readonly projectTitle?: string | null;
@@ -40,7 +39,7 @@ export const NAV_ICON: Readonly<Record<ProjectScreen | SettingsSection, IconName
 };
 
 const DOCK_ICON: Readonly<Record<SettingsSection, IconName>> = {
-  general: 'GearSix', subscriptions: 'CreditCard', connections: 'PlugsConnected', workflows: 'FlowArrow', server: 'HardDrives',
+  general: 'GearSix', subscriptions: 'Key', connections: 'PlugsConnected', workflows: 'FlowArrow', server: 'HardDrives',
 };
 
 /** `3.20.0` as `v3.20.0`; a version that is not semver is shown as it is. */
@@ -63,7 +62,7 @@ interface NavigationProps extends Omit<AppShellProps, 'children'> {
   setDrawerOpen: (open: boolean) => void;
 }
 
-function Navigation({ location, sidebarHeader, recentChats, projectTitle, projectChoices, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, offline, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
+function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, offline, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
   const close = () => setDrawerOpen(false);
   const project = location.kind === 'project' ? location : null;
   const pages = PROJECT_NAV.map((item): NavItem => ({
@@ -79,13 +78,10 @@ function Navigation({ location, sidebarHeader, recentChats, projectTitle, projec
     </div>,
     groups: [],
     activeId: '',
-    emptyBody: project && <>
-      <NavGroups groups={[pages]} compact activeId={project.screen} touch={phone} onSelect={(value) => {
-        const item = PROJECT_NAV.find(page => page.id === value);
-        if (item) { close(); navigate(projectHref(project.projectId, item.id)); }
-      }} />
-      {recentChats?.(close, phone)}
-    </>,
+    emptyBody: project && <NavGroups groups={[pages]} compact activeId={project.screen} touch={phone} onSelect={(value) => {
+      const item = PROJECT_NAV.find(page => page.id === value);
+      if (item) { close(); navigate(projectHref(project.projectId, item.id)); }
+    }} />,
     footer: <SidebarFooter location={location} touch={phone} offline={offline} version={version} updateTo={updateTo} onNavigate={close} />,
   };
   return phone ? <NavDrawer {...sidebar} open={drawerOpen} onOpenChange={setDrawerOpen} />

@@ -1,8 +1,6 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { FirstRunWizard } from './components/FirstRunWizard';
-import { plainTitle } from './components/display-subject';
-import { NavGroups } from './components/relay/Shell';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
@@ -130,7 +128,6 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
       {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} onChange={markUnread} />}
       <AppShell
         location={location}
-        recentChats={(close, touch) => projectId && <RecentChats key={projectId} projectId={projectId} onLead={location.kind === 'project' && location.screen === 'lead'} close={close} touch={touch} />}
         projectTitle={projectTitleOf(projects, projectId)}
         projectChoices={{ projects: projects?.projects ?? null, error: projectsView.status === 'error' ? projectsView.message : null }}
         onOpenQuickSwitcher={() => setSwitcherOpen(true)}
@@ -208,23 +205,6 @@ function UnreadWatchers({ projectId, onChange }: UnreadWatchProps) {
       <TriggersUnread projectId={projectId} onChange={onChange} />
       <ReleasesUnread projectId={projectId} onChange={onChange} />
     </>
-  );
-}
-
-function RecentChats({ projectId, onLead, close, touch }: { projectId: string; onLead: boolean; close: () => void; touch: boolean }) {
-  const view = useLastReady(useView({ name: 'chats', projectId }));
-  const recent = view?.chats.filter(chat => chat.role === 'lead').slice(0, 3);
-  if (!recent?.length) return null;
-  const items = recent.map(chat => ({
-    id: chat.sessionId, label: plainTitle(chat.title) || 'Untitled chat', icon: 'ChatCircleDots' as const,
-  }));
-  return (
-    <div className="text-muted-foreground">
-      <NavGroups headings={['Recent chats']} groups={[items]} activeId="" touch={touch} onSelect={chat => {
-        close();
-        navigate(projectHref(projectId, 'lead', { chat }), { replace: onLead });
-      }} />
-    </div>
   );
 }
 

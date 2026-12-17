@@ -90,7 +90,6 @@ export interface EditingMessage {
 export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, diffChips = NO_CHIPS }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
-  const [focused, setFocused] = useState(false);
   // the text as now typed, for a command that resolves after the owner typed on
   const typed = useRef(text);
   typed.current = text;
@@ -142,7 +141,6 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
   const hasChips = diffChips.chips.length > 0;
-  const layout = composerLayout(focused, text, attachments.files.length, hasChips, editing !== null);
   const hasMessage = isMessage(text, attachments.paths, diffChips.chips);
   const canSend = hasMessage && !attachments.uploading && !sending;
   const submit = (steer: boolean) => {
@@ -185,13 +183,8 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       {cards}
       {queued}
       <div
-        onBlur={(event) => {
-          // Keep the toolbar still between pointer-down and click when leaving the input for a control.
-          if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
-        }}
         className={cn(
-          'flex min-w-0 items-center gap-x-1 border border-raised-edge bg-composer tabular-nums [interpolate-size:allow-keywords] motion-safe:transition-[height,border-radius,border-color,box-shadow] focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
-          layout.surface,
+          'flex min-w-0 flex-wrap items-center gap-x-1 rounded-2xl px-1.5 pb-1.5 border border-raised-edge bg-composer tabular-nums motion-safe:transition-[border-color,box-shadow] focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
           drop.highlight,
         )}
       >
@@ -209,13 +202,12 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
         <DiffChipRow diff={diffChips} />
         <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
         <MentionPicker source={mentionSource} picker={mentions.picker} ids={mentions.ids} onPick={(mention) => mentions.pick(mention, change)} onDismiss={mentions.dismiss}>
-          <div className={cn('relative min-w-0', layout.frame)}>
+          <div className="relative min-w-0 basis-full">
             <MentionHighlight spans={mentions.spans} scrollTop={mentions.scrollTop} />
             <Textarea
               ref={caret.box}
               aria-label="Message Lead"
               placeholder={running ? 'Queue a message for Lead…' : 'Ask anything…'}
-              onFocus={() => setFocused(true)}
               rows={1}
               value={text}
               {...(commands.aria ?? mentions.aria)}
@@ -229,13 +221,13 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
                 event.preventDefault();
                 submit(false);
               }}
-              className={cn(BOX_TEXT, 'relative resize-none border-0 bg-transparent focus-visible:ring-0', layout.input)}
+              className={cn(BOX_TEXT, 'relative max-h-48 min-h-11 resize-none border-0 bg-transparent focus-visible:ring-0')}
             />
           </div>
         </MentionPicker>
         {files.element}
-        <IconButton icon="paperclip" className={layout.attach} label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
-        <div className={cn('@container/composer flex min-w-0 justify-end [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12', layout.model)}>{picker}</div>
+        <IconButton icon="paperclip" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
+        <div className="@container/composer flex min-w-0 flex-1 justify-end [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12">{picker}</div>
         <div className="flex shrink-0 items-center gap-1">
           {meter}
           <SendControls touch={touch} running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
@@ -244,17 +236,6 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
     </div>
   );
-}
-
-function composerLayout(focused: boolean, text: string, files: number, chips: boolean, editing: boolean) {
-  const expanded = focused || text.length > 0 || files > 0 || chips || editing;
-  return {
-    surface: expanded ? 'h-auto flex-wrap rounded-2xl px-1.5 pb-1.5' : 'h-13 rounded-full px-1 md:h-11 pointer-coarse:h-13',
-    frame: expanded ? 'basis-full' : 'flex-1',
-    input: expanded ? 'max-h-48 min-h-11' : 'h-8 min-h-0 overflow-hidden px-0 py-[5px] whitespace-nowrap',
-    attach: expanded ? undefined : 'order-first',
-    model: expanded ? 'flex-1' : 'max-w-[40%] basis-24 md:basis-52',
-  };
 }
 
 /** Files or diff comments alone are a message too, so Stop gives way to Queue once one is attached. */

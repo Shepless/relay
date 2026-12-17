@@ -61,18 +61,14 @@ function type(box: HTMLTextAreaElement, text: string) {
 const press = (box: HTMLTextAreaElement, key: string, shiftKey = false) =>
   act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })));
 
-test('the resting pill expands on focus or multiline input and collapses after Enter sends and focus leaves', async () => {
+test('the input stays above the toolbar at rest and after sending a multiline message', async () => {
   const onSend = vi.fn(async () => undefined);
   const host = render(<Composer {...BARE} onSend={onSend} />);
   const box = host.querySelector('textarea')!;
   const card = box.closest('.bg-composer')!;
-  expect(card.classList.contains('rounded-full')).toBe(true);
-  act(() => box.focus());
-  expect(card.classList.contains('rounded-2xl')).toBe(true);
-  act(() => box.blur());
-  expect(card.classList.contains('rounded-full')).toBe(true);
+  expect(card.classList.contains('flex-wrap')).toBe(true);
+  expect(box.parentElement?.classList.contains('basis-full')).toBe(true);
   type(box, 'first\nsecond');
-  expect(card.classList.contains('rounded-2xl')).toBe(true);
   act(() => box.focus());
   press(box, 'Enter', true);
   expect(onSend).not.toHaveBeenCalled();
@@ -81,7 +77,7 @@ test('the resting pill expands on focus or multiline input and collapses after E
   });
   expect(onSend).toHaveBeenCalledWith('first\nsecond', [], false, []);
   act(() => box.blur());
-  expect(card.classList.contains('rounded-full')).toBe(true);
+  expect(card.classList.contains('rounded-2xl')).toBe(true);
 });
 
 test('files dropped anywhere on the composer light it up while dragged, upload as chips, and go with the message', async () => {
@@ -100,7 +96,6 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
   drag(box, 'drop', [file]);
   await act(async () => {});
   expect(card.classList.contains('ring-primary/20')).toBe(false);
-  expect(card.classList.contains('rounded-2xl')).toBe(true);
   expect(upload).toHaveBeenCalledWith(file);
   expect(host.querySelector('[aria-label="Remove notes.md"]')).not.toBeNull();
 
@@ -131,7 +126,6 @@ test('diff comments arrive as removable chips: they alone make a message, are ne
   ] as const;
   const host = render(<Composer {...BARE} onSend={onSend} diffChips={{ chips, onRemove, onClear }} />);
   expect(onSend).not.toHaveBeenCalled();
-  expect(host.querySelector('.bg-composer.rounded-2xl')).not.toBeNull();
   expect(Array.from(host.querySelectorAll('[aria-label="Diff comments"] span[title]')).map((each) => [each.querySelector('.font-mono')?.textContent, each.getAttribute('title')]))
     .toEqual([['src/a.ts:L84–85', 'Why twice?'], ['src/a.ts:L7 (removed)', 'Keep this']]);
   act(() => (host.querySelector('[aria-label="Remove src/a.ts:L84–85"]') as HTMLButtonElement).click());
