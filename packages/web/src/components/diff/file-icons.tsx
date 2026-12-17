@@ -24,6 +24,11 @@ function kind(name: string) {
   return ext === 'yml' ? 'yaml' : ext;
 }
 
+export function isImageFile(name: string) {
+  const fileKind = kind(name.toLowerCase());
+  return fileKind === 'image' || fileKind === 'svg';
+}
+
 const folders = new Map<string, Mark>([
   ['src', ['text-add', '<>']], ['tests', ['text-del', '✓']], ['docker', ['text-info', docker]],
   ['packages', ['text-warning', '◆']], ['components', ['text-series-4', atom]], ['styles', ['text-series-2', '#']],

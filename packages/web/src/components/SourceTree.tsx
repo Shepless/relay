@@ -3,7 +3,7 @@ import { ChangeBadge } from './diff/DiffFile';
 import type { DiffFileData } from './diff/diff-state';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { FileIcon } from './diff/file-icons';
+import { FileIcon, isImageFile } from './diff/file-icons';
 import { useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
 import { Sheet } from './relay/Templates';
@@ -66,8 +66,12 @@ function Branch({ folder, ...props }: BranchProps) {
         return (
           <Button key={path} variant="ghost" size="sm" title={path} aria-label={change ? change.status + ' ' + path : path}
             className={row} onClick={() => {
-              if (props.openPath && (!change || (change.binary && change.status !== 'deleted'))) props.openPath(path);
-              else if (change) props.onOpen(change);
+              const oversizedImage = change?.truncatedReason === 'file_too_large' && isImageFile(name);
+              if (props.openPath && (!change || (change.status !== 'deleted' && (change.binary || oversizedImage)))) {
+                props.openPath(path);
+              } else if (change) {
+                props.onOpen(change);
+              }
             }}>
             <span className="w-4 shrink-0" /><FileIcon name={name} />
             <span className="min-w-0 flex-1 truncate text-left">{name}</span>
