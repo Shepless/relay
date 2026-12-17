@@ -17,10 +17,12 @@ const files = new Map<string, Mark>([
 ]);
 
 function kind(name: string) {
+  const ext = name.slice(name.lastIndexOf('.') + 1);
+  // Image extensions win over filename rules: isImageFile routes these to the viewer, so `lock.png` must stay an image.
+  if (ext === 'svg') return 'svg';
+  if (/^(png|jpe?g|gif|webp|avif|bmp|ico)$/.test(ext)) return 'image';
   if (/^dockerfile(?:\.|$)/.test(name)) return 'dockerfile';
   if (/(?:^|[-.])lock(?:\.|$)/.test(name)) return 'lock';
-  const ext = name.slice(name.lastIndexOf('.') + 1);
-  if (/^(png|jpe?g|gif|webp|avif|bmp|ico)$/.test(ext)) return 'image';
   return ext === 'yml' ? 'yaml' : ext;
 }
 

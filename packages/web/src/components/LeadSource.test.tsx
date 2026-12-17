@@ -61,16 +61,16 @@ test.each([
   expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe(url);
 });
 
-test('Files opens an oversized untracked PNG even when the diff skips binary detection', async () => {
+test.each(['art.png', 'lock.png'])('Files opens an oversized untracked %s even when the diff skips binary detection', async (path) => {
   const oversized: DiffFileData = {
-    path: 'art.png', oldPath: null, status: 'added', binary: false, truncated: true, truncatedReason: 'file_too_large',
+    path, oldPath: null, status: 'added', binary: false, truncated: true, truncatedReason: 'file_too_large',
     additions: 0, deletions: 0, slices: [], hunks: [],
   };
   vi.stubGlobal('fetch', async () => new Response(null, { headers: { 'content-type': 'image/png' } }));
   renderOnWire(<LeadSource {...props} source={{ ...snapshot, files: [oversized], paths: [oversized.path] }} />);
   click('[data-slot="toggle-group-item"]:last-child');
-  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="added art.png"]')!.click());
-  expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe('/api/file/p/art.png');
+  await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="added ${path}"]`)!.click());
+  expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe(`/api/file/p/${path}`);
 });
 
 test.each([
