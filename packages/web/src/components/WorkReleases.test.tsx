@@ -85,7 +85,6 @@ const RUNNING = (over: Partial<Release> = {}) => release({ releaseId: 'rel-7', m
 
 test('releases fall into three groups: the gate first as an attention card, then in flight with its step track, then shipped rows in one panel', async () => {
   const screen = render();
-  expect(document.body.textContent).toBe('Loading releases…');
   await screen.show('releases', { releases: [] });
   expect(document.body.textContent).toContain('Nothing unreleased');
 
@@ -307,10 +306,17 @@ test('the notes editor previews, saves an edit for a train release and says who 
   await screen.show('releases', { releases: [release({ milestoneId: null, notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
   expect(document.body.textContent).toContain('drafted by claude-sonnet-5-5 · editable until you publish');
   await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Updated externally', notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
+  const disclosure = document.querySelector('details') as HTMLDetailsElement;
+  expect(disclosure.open).toBe(false);
+  await click(disclosure.querySelector('summary') as Element);
   await click(button('Edit'));
   expect((document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLTextAreaElement).value).toBe('## Updated externally');
   expect(button('Save notes').disabled).toBe(true); // nothing changed yet
   change(document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLElement, '## Mine');
+  const summary = disclosure.querySelector('summary') as Element;
+  await click(summary);
+  await click(summary);
+  expect(disclosure.open).toBe(true);
   await click(button('Save notes'));
   expect(screen.calls('release.editNotes')).toEqual([{ releaseId: 'rel-6', notes: '## Mine' }]);
   await screen.fail('release.editNotes', 'release already published');

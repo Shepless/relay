@@ -10,7 +10,7 @@ export function Releases({ projectId }: { readonly projectId: string }) {
   return (
     <>
       <PageHeader title="Releases" />
-      <Page width="narrow">
+      <Page width="narrow" gap={4}>
         <WorkReleases projectId={projectId} />
       </Page>
     </>

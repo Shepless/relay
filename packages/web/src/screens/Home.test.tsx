@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
@@ -72,7 +73,25 @@ test('Needs you stays out while nothing waits, then jumps to Lead and Releases b
   expect(link('Open Lead', needs)?.getAttribute('href')).toBe('#/p/p1/lead');
   expect(link('Releases', needs)?.getAttribute('href')).toBe('#/p/p2/releases');
   expect(needs.querySelector('section')?.className).toContain('border-warning');
-  expect([...new Set(wire.views())].sort()).toEqual(['projects', 'server']);
+  expect([...new Set(wire.views())].sort()).toEqual(['projects', 'server', 'subscriptions']);
+});
+
+test('subscription bars follow the live host view and clear on sign-out', async () => {
+  stubPhone();
+  const wire = renderOnWire(<Home />);
+  const subscription = {
+    id: 'claude', label: 'Claude Max', providerKey: 'claude', status: 'ready', lastError: null, lastProbedAt: null,
+    launch: { command: 'claude', args: [], env: {} }, capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION,
+    auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
+    quotaWindows: [{ id: 'w', label: '5-hour', scope: null, usedPercent: 42.4, resetsAt: null, status: null, polledAt: 0 }],
+  };
+  await wire.show('subscriptions', { subscriptions: [subscription] });
+  expect(document.querySelector('[role="progressbar"][aria-label="Claude Max · 5-hour"]')?.getAttribute('aria-valuenow')).toBe('42');
+  await wire.show('subscriptions', { subscriptions: [{ ...subscription, auth: { ...subscription.auth, signedIn: false } }] });
+  expect(document.querySelector('[role="progressbar"]')).toBeNull();
+  expect(text()).toContain('Signed out');
+  click('Manage subscriptions');
+  expect(window.location.hash).toContain('settings=subscriptions');
 });
 
 test('each project is a card with a neutral monogram, folder, engine dot, what it needs and its work, opening its Lead chat', async () => {

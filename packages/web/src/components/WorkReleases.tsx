@@ -5,7 +5,7 @@ import { messageOf } from '../transport/error';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button } from './relay/Button';
-import { Callout, GroupLabel } from './relay/Extras';
+import { Callout, GroupLabel, Skeleton } from './relay/Extras';
 import { Badge } from './relay/Badge';
 import { Icon } from './relay/Icon';
 import { Column, Spacer } from './relay/Layout';
@@ -84,7 +84,15 @@ const awaitsOwner = (release: Release): boolean => release.state === 'awaiting_g
 const trainOf = (train: Train | undefined): Train | null => (train !== undefined && train.slices.length > 0 ? train : null);
 
 function ReleasesPending({ error }: { readonly error: string | null }) {
-  return error === null ? <p role="status" className="small text-muted-foreground">Loading releases…</p> : <p role="alert" className="small text-destructive">{error}</p>;
+  if (error !== null) return <Failure message={error} />;
+  return (
+    <div role="status" aria-label="Loading releases" aria-busy="true" className="flex flex-col gap-3">
+      <Skeleton className="h-3 w-28" />
+      <Skeleton className="h-48 rounded-lg" />
+      <Skeleton className="mt-1 h-3 w-20" />
+      <Skeleton className="h-14 rounded-lg" />
+    </div>
+  );
 }
 
 /** The groups of the Releases screen, to go inside its `Page`. */
@@ -139,7 +147,7 @@ function ReleaseGroups({ projectId, train, latest, phone, prepared, shipped }: R
   const blocked = prepared.length > 0;
   const trainCard = train === null ? null : <TrainCard projectId={projectId} train={train} latest={latest} blocked={blocked} phone={phone} />;
   return (
-    <>
+    <Column gap={3} className="tabular-nums [overflow-wrap:anywhere]">
       {!blocked && trainCard}
       {gates.length > 0 && <GroupLabel>{`Awaiting you · ${gates.length}`}</GroupLabel>}
       {gates.map((props) => <GateCard key={props.release.releaseId} {...props} />)}
@@ -149,7 +157,7 @@ function ReleaseGroups({ projectId, train, latest, phone, prepared, shipped }: R
       {blocked && trainCard}
       {shipped.length > 0 && <GroupLabel>{`Shipped · ${shipped.length}`}</GroupLabel>}
       {shipped.length > 0 && <Panel>{shipped.map((props) => <ShippedRow key={props.release.releaseId} {...props} />)}</Panel>}
-    </>
+    </Column>
   );
 }
 
@@ -225,6 +233,20 @@ function ReleaseFailed({ release, phone }: { readonly release: Release; readonly
 
 const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
 
+/** Keep the editor mounted while folded so a draft survives inspection of the publish plan. */
+function NotesDisclosure({ children }: { readonly children: ReactNode }) {
+  return (
+    <details className="group/notes min-w-0 w-full">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-sm text-[13px] font-medium hover:text-primary focus-visible:outline-primary md:min-h-7 [&::-webkit-details-marker]:hidden">
+        <Icon name="chevron-right" size={14} className="text-muted-foreground group-open/notes:rotate-90" />
+        <span className="group-open/notes:hidden">Release notes</span>
+        <span className="hidden group-open/notes:inline">Hide notes</span>
+      </summary>
+      <div className="pt-2">{children}</div>
+    </details>
+  );
+}
+
 /** A release waiting on the owner: the one attention card, with the go-ahead, `Not yet` and a `⋯` for dismissing it. */
 function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: DisclosureProps) {
   const { busy, error, decide } = useReleaseCalls(projectId, release);
@@ -259,7 +281,7 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
         <Column gap={3}>
           {release.steps.length > 0 && <div className="overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>}
           <ReleasePublishPlan projectId={projectId} release={release} />
-          <ReleaseNotesEditor projectId={projectId} release={release} />
+          <NotesDisclosure><ReleaseNotesEditor projectId={projectId} release={release} /></NotesDisclosure>
         </Column>
       </Callout>
       {phone && toggle}
@@ -312,7 +334,7 @@ function FlightCard({ projectId, release, slices, pulls, open, phone, onToggle }
       )}
       <FlightNotices release={release} phone={phone} />
       {hasPublishImages(release) && <PanelRow top><ReleasePublishPlan projectId={projectId} release={release} /></PanelRow>}
-      <PanelRow top><ReleaseNotesEditor projectId={projectId} release={release} /></PanelRow>
+      <PanelRow top><NotesDisclosure><ReleaseNotesEditor projectId={projectId} release={release} /></NotesDisclosure></PanelRow>
       <FlightActions release={release} busy={busy} size={size} open={open} onRetry={retry} onGo={() => decide('go')} onDismiss={() => decide('dismiss')} onAbort={() => decide('abort')} onToggle={onToggle} changes={changes} onChanges={() => setChanges((now) => !now)} />
       {error !== null && <PanelRow top><Failure message={error} /></PanelRow>}
       {open && <PanelRow top><ReleaseDetails projectId={projectId} release={release} slices={slices} pulls={pulls} inCard /></PanelRow>}
@@ -445,7 +467,7 @@ function ReleaseDetails({ projectId, release, slices, pulls, inCard = false }: R
       {track && <div className="overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>}
       {images && <ReleasePublishPlan projectId={projectId} release={release} />}
       {included && <DetailSection title={`Included slices · ${slices.length}`}><IncludedSlices slices={slices} /></DetailSection>}
-      {notes !== '' && <DetailSection title="Release notes"><ChatMarkdown text={notes} streaming={false} renderCard={() => null} /></DetailSection>}
+      {notes !== '' && <NotesDisclosure><ChatMarkdown text={notes} streaming={false} renderCard={() => null} /></NotesDisclosure>}
       <PullRequests pulls={pulls} />
     </div>
   );

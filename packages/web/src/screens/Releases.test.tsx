@@ -42,7 +42,7 @@ afterEach(() => {
 test('it shows the project\'s releases', async () => {
   const screen = render('p1');
   expect(document.querySelector('h1')?.textContent).toBe('Releases');
-  expect(document.body.textContent).toContain('Loading releases…');
+  expect(document.querySelector('[role="status"][aria-label="Loading releases"]')).not.toBeNull();
   await screen.show('releases', { releases: [{
     releaseId: 'r1', milestoneId: '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b', milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'awaiting_gate',
     notes: '- Board', notYet: false, notYetNote: null, steps: [], commitId: null, releasedAt: null, updatedAt: Date.now(),

@@ -1,3 +1,6 @@
+import { effectiveUsagePercent, quotaWindowsFor, type Subscription } from '@relay-v3/contract';
+import { formatQuotaWindow, resetNote } from '../components/format-tokens';
+import { Progress } from '../components/relay/Form';
 import { useState, type ReactNode } from 'react';
 import { AddProjectModal } from '../components/AddProjectModal';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
@@ -18,6 +21,7 @@ import type { ViewValue } from '../transport/ws';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 const PROJECTS_VIEW = { name: 'projects' } as const;
+const SUBSCRIPTIONS_VIEW = { name: 'subscriptions' } as const;
 const SERVER_VIEW = { name: 'server' } as const;
 
 type Project = ViewValue<'projects'>['projects'][number];
@@ -29,7 +33,7 @@ const openServer = () => openSettings('server');
 
 /**
  * Home (`#/home`): what needs the owner across projects, every project, and the host at a glance. It reads only the
- * host-wide `projects` and `server` views, so opening it wakes no engine. The host strip is the top bar's meta on a
+ * host-wide projects, subscriptions and server views, so opening it wakes no engine. The host strip is the top bar's meta on a
  * desktop and the page's last panel on a phone; either way only its own component subscribes to `server`.
  */
 export function Home() {
@@ -40,7 +44,7 @@ export function Home() {
   return (
     <>
       {phone ? <PageHeader title="Home" /> : <PageHeader title="Home" meta={<HostMeta />} actions={<TextLink arrow onClick={openServer}>Server &amp; Updates</TextLink>} />}
-      <Page>
+      <Page gap={4}>
         {projects !== null && <NeedsYou projects={projects} phone={phone} />}
         {/* No projects: the page EmptyState sits directly in Page so it fills and centres the whole view. */}
         {projects !== null && projects.length === 0 ? <NoProjects /> : (
@@ -48,6 +52,7 @@ export function Home() {
             <ProjectsBody projects={projects} phone={phone} error={entry.status === 'error' ? entry.message : null} onRemove={setRemoving} />
           </Section>
         )}
+        <SubscriptionSummary />
         {phone && <HostPanel />}
       </Page>
       <AddProjectModal />
@@ -72,7 +77,7 @@ function ProjectsBody({ projects, phone, error, onRemove }: ProjectsBodyProps) {
         <ProjectCard key={project.projectId} project={project} phone={phone} onRemove={() => onRemove({ projectId: project.projectId, path: project.path ?? null })} />
       ))}
       <Card dashed className="p-0">
-        <button type="button" onClick={openAdd} className="flex min-h-13 w-full flex-1 flex-row items-center justify-center gap-2 rounded-lg p-4 text-sm font-medium outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:min-h-28 md:flex-col md:gap-1.5">
+        <button type="button" onClick={openAdd} className="flex min-h-13 w-full flex-1 flex-row items-center justify-center gap-2 rounded-lg p-4 text-sm font-medium outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:min-h-24 md:flex-col md:gap-1.5">
           <Icon name="plus" size={18} />Add project
         </button>
       </Card>
@@ -98,15 +103,15 @@ function NeedsYou({ projects, phone }: { readonly projects: readonly Project[]; 
   ]);
   if (rows.length === 0) return null;
   return (
-    <div role="region" aria-label="Needs you">
+    <div role="region" aria-label="Needs you" className="tabular-nums">
       <Panel tone="attention" title={<><StatusIcon tone="needs_user" />Needs you</>} count={rows.length}>
         {rows.map((row) => (
           <PanelRow key={`${row.project.projectId}/${row.key}`} touch={phone} className="items-stretch gap-0 p-0">
-            <a href={row.href} className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2 outline-none hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+            <a href={row.href} className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 outline-none hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
               <Monogram name={titleOf(row.project)} />
               {phone ? (
                 <>
-                  <Column gap={0} className="flex-1"><Text variant="label">{titleOf(row.project)}</Text><Text variant="small" muted truncate>{row.text}</Text></Column>
+                  <Column gap={0} className="flex-1"><Text variant="label" truncate>{titleOf(row.project)}</Text><Text variant="small" muted truncate>{row.text}</Text></Column>
                   <Icon name="chevron-right" className="text-muted-foreground" />
                   <span className="sr-only">{row.go}</span>
                 </>
@@ -141,8 +146,8 @@ function ProjectCard({ project, phone, onRemove }: { readonly project: Project; 
   const quiet = summary.needs + summary.releaseReady + summary.active + summary.queued === 0;
   const work = (
     <>
-      <span className="whitespace-nowrap"><Count>{summary.active}</Count> building</span>
-      <span className="whitespace-nowrap"><Count>{summary.queued}</Count> queued</span>
+      <span className="tabular-nums"><Count>{summary.active}</Count> building</span>
+      <span className="tabular-nums"><Count>{summary.queued}</Count> queued</span>
     </>
   );
   const engineState = <Row gap={2} className="text-[13px] text-muted-foreground"><StatusDot tone={engine.tone} />{engine.label}</Row>;
@@ -153,7 +158,7 @@ function ProjectCard({ project, phone, onRemove }: { readonly project: Project; 
     </>
   );
   return (
-    <Card className="relative">
+    <Card className="relative gap-2 p-3">
       <Row gap={3} align="start">
         <Monogram name={title} size="lg" />
         <Column gap={0} className="flex-1">
@@ -171,8 +176,7 @@ function ProjectCard({ project, phone, onRemove }: { readonly project: Project; 
       ) : (
         <>
           <Row gap={2} wrap>{engineState}{badges}{quiet && <Badge>Idle</Badge>}</Row>
-          <div role="separator" className="h-px bg-border" />
-          <Row gap={4} className="text-[13px] text-muted-foreground">{work}</Row>
+          <div className="mt-auto grid grid-cols-2 gap-2 text-[13px] text-muted-foreground">{work}</div>
         </>
       )}
     </Card>
@@ -198,6 +202,50 @@ function NoProjects() {
       description="Add a folder you already have, or start a new repository. Relay keeps each project’s roadmap, chats and releases."
       action={<Button variant="primary" icon="plus" onClick={openAdd}>Add project</Button>}
     />
+  );
+}
+
+function SubscriptionSummary() {
+  const entry = useView(SUBSCRIPTIONS_VIEW);
+  const subscriptions = useLastReady(entry)?.subscriptions;
+  const now = Date.now();
+  return (
+    <Panel title="Subscription usage" actions={<TextLink arrow onClick={() => openSettings('subscriptions')}>Manage subscriptions</TextLink>}>
+      <PanelRow top className="tabular-nums">
+        {entry.status === 'error' ? <span role="alert" className="small text-destructive">{entry.message}</span>
+          : subscriptions === undefined ? <div role="status" aria-label="Loading subscription usage" className="flex-1"><Skeleton className="h-16" /></div>
+          : subscriptions.length === 0 ? <Text variant="small" muted>No subscriptions configured</Text>
+          : <Grid className="min-w-0 flex-1">
+              {subscriptions.map((subscription) => <QuotaSummary key={subscription.id} subscription={subscription} now={now} />)}
+            </Grid>}
+      </PanelRow>
+    </Panel>
+  );
+}
+
+function QuotaSummary({ subscription, now }: { readonly subscription: Subscription; readonly now: number }) {
+  const { label, auth, providerKey, quotaWindows } = subscription;
+  const windows = quotaWindowsFor(providerKey, quotaWindows);
+  return (
+    <Column gap={1} className="text-[13px] [overflow-wrap:anywhere]">
+      <Text variant="label" truncate>{label}</Text>
+      {!auth.signedIn ? <Text variant="small" muted>Signed out</Text>
+        : subscription.status === 'error' ? <Text variant="small" muted>{subscription.lastError ?? 'Usage unavailable'}</Text>
+        : windows.length === 0 ? <Text variant="small" muted>No usage reported yet</Text>
+        : windows.map((window) => {
+            const name = window.scope === null ? window.label : `${window.label} · ${window.scope}`;
+            const quota = formatQuotaWindow(window, effectiveUsagePercent([window], now) ?? 0, now);
+            const reset = resetNote(window, now);
+            return (
+              <Column key={window.id} gap={1}>
+                <Row wrap gap={1} className="justify-between"><span>{name}</span><span>{quota.text}</span></Row>
+                {quota.percent !== null && <Progress aria-label={`${label} · ${name}`} variant="meter" value={quota.percent} />}
+                {quota.detail && <Text variant="caption" muted>{quota.detail}</Text>}
+                {reset && <Text variant="caption" muted>{reset}</Text>}
+              </Column>
+            );
+          })}
+    </Column>
   );
 }
 
