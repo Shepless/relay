@@ -21,6 +21,8 @@ function draw(text: string) {
 const all = (host: ParentNode, selector: string) => Array.from(host.querySelectorAll(selector));
 const fills = (host: ParentNode, selector: string) => all(host, selector).map((node) => (node as SVGElement).style.fill);
 const fire = (node: Element | null | undefined, type: string, init: MouseEventInit = {}) => act(() => void node?.dispatchEvent(new MouseEvent(type, { bubbles: true, ...init })));
+const selectView = (host: ParentNode, label: 'Chart' | 'Table') =>
+  fire(all(host, '[role="radio"]').find((radio) => radio.textContent === label), 'click');
 const strongLabels = (host: ParentNode) => all(host, 'text').filter((node) => (node as SVGElement).style.fill === 'var(--foreground)');
 const legend = (host: ParentNode) => all(host, '[aria-label="Legend"] li').map((item) => item.textContent);
 
@@ -100,12 +102,12 @@ test('a spec that is not one shows the exact reason over its raw JSON', () => {
 
 test('Table shows the same data as an accessible table, and Chart brings the chart back', () => {
   const host = draw(spec('bar', two));
-  act(() => host.querySelector<HTMLButtonElement>('[role="radio"]:nth-child(2)')?.click());
+  selectView(host, 'Table');
   expect(host.querySelector('svg[role="img"]')).toBeNull();
   expect(host.querySelector('caption')?.textContent).toBe('Slices');
   expect(all(host, 'thead th[scope="col"]').map((cell) => cell.textContent)).toEqual(['Label', 'Merged', 'Failed']);
   expect(all(host, 'tbody tr').map((row) => all(row, 'th, td').map((cell) => cell.textContent))).toEqual([['Mon', '3', '1'], ['Tue', '5', '0'], ['Wed', '2', '4']]);
-  act(() => host.querySelector<HTMLButtonElement>('[role="radio"]:nth-child(1)')?.click());
+  selectView(host, 'Chart');
   expect(host.querySelector('svg[role="img"]')).not.toBeNull();
 });
 
@@ -228,6 +230,6 @@ test('a ChartPanel is a Panel titled by the chart, with its toolbar above the ch
   expect(panel?.querySelector(':scope > header')?.textContent).toContain('Slices');
   expect(panel?.querySelector(':scope > div > p')?.textContent).toBe('Pick a measure');
   expect(fills(panel as Element, '[data-mark="bar"]').filter((fill, at, every) => every.indexOf(fill) === at)).toEqual([1, 2, 3, 4, 5].map((n) => `var(--series-${n})`));
-  act(() => panel?.querySelector<HTMLButtonElement>('[role="radio"]:nth-child(2)')?.click());
+  selectView(panel as Element, 'Table');
   expect(panel?.querySelector('caption')?.textContent).toBe('Slices');
 });
