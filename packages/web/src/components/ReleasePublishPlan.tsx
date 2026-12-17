@@ -10,8 +10,9 @@ import { useReleaseAction, type Release } from './release-parts';
 /**
  * The images a release pushes, in the one place both the Releases screen and Lead Chat's release card show them: before
  * the push, the plan the gate computed (the primary image locked in, each companion the owner may toggle, a registry
- * probe that failed with its retry); once shipped, what was pushed with its digest and what was left out and why.
- * A release with no companion images has neither, so it renders nothing.
+ * probe that failed with its retry), each image already pushed by a publish still in flight showing its digest; once shipped,
+ * what was pushed with its digest and what was left out and why. A release whose plan was dropped (a recipe saved or reset
+ * since) shows a `Reprobe` in its place. A release with no companion images has none of these, so it renders nothing.
  */
 
 type Plan = NonNullable<Release['publishPlan']>;
@@ -35,23 +36,49 @@ const editableAt = (release: Release): boolean =>
 
 /** Whether `ReleasePublishPlan` has anything to show, so a caller can skip the row that would hold it. */
 export const hasPublishImages = (release: Release): boolean =>
-  release.state === 'released' ? (release.publishedImages?.length ?? 0) > 0 : (release.publishPlan?.items.length ?? 0) > 0;
+  release.state === 'released'
+    ? (release.publishedImages?.length ?? 0) > 0
+    : (release.publishPlan?.items.length ?? 0) > 0 || (release.publishedImages?.length ?? 0) > 0 || release.imagesUnchecked === true;
 
 export function ReleasePublishPlan({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
   if (!hasPublishImages(release)) return null;
   const { publishedImages, publishPlan } = release;
-  return release.state === 'released' && publishedImages != null
-    ? <ShippedImages images={publishedImages} />
-    : publishPlan != null ? <PlannedImages projectId={projectId} release={release} plan={publishPlan} /> : null;
+  if (release.state === 'released') return publishedImages != null ? <ShippedImages title="Published images" images={publishedImages} /> : null;
+  if (publishPlan != null) return <PlannedImages projectId={projectId} release={release} plan={publishPlan} pushed={publishedImages ?? []} />;
+  if (release.imagesUnchecked === true) return <UncheckedImages projectId={projectId} release={release} />;
+  return publishedImages != null ? <ShippedImages title="Pushed so far" images={publishedImages} /> : null;
 }
 
-function PlannedImages({ projectId, release, plan }: { readonly projectId: string; readonly release: Release; readonly plan: Plan }) {
+/** The owner's decisions about a release's images (`release.decide`), with whether one is in flight and why it failed. */
+function useImageDecisions(projectId: string, release: Release) {
   const socket = useTransport();
   const { busy, error, run } = useReleaseAction();
-  const editable = editableAt(release);
   const decide = (input: { readonly decision: 'set_images'; readonly imageOverrides: Readonly<Record<string, boolean>> } | { readonly decision: 'reprobe' }) =>
     void run(() => socket.call('release.decide', { releaseId: release.releaseId, ...input }, projectId));
+  return { busy, error, decide };
+}
+
+/** A recipe saved or reset dropped the plan, and companion images may be among what the release pushes: they are asked about again before it can go. */
+function UncheckedImages({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
+  const { busy, error, decide } = useImageDecisions(projectId, release);
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <h4 className="small text-muted-foreground">Images to publish</h4>
+      <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-warning/35 bg-warning/12 px-3 py-2">
+        <Icon name="triangle-alert" size={14} className="text-warning" />
+        <span className="small min-w-0 flex-1 break-words">The deployment changed, so the images this release pushes have not been checked. Reprobe it before releasing.</span>
+        <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Reprobe</Button>
+      </div>
+      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+function PlannedImages({ projectId, release, plan, pushed }: { readonly projectId: string; readonly release: Release; readonly plan: Plan; readonly pushed: readonly PublishedImage[] }) {
+  const { busy, error, decide } = useImageDecisions(projectId, release);
+  const editable = editableAt(release);
   const failed = plan.items.filter((item) => item.probeStatus === 'error');
+  const digests = new Map(pushed.flatMap((image) => (image.status === 'pushed' ? [[image.id, image] as const] : [])));
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">Images to publish</h4>
@@ -76,6 +103,7 @@ function PlannedImages({ projectId, release, plan }: { readonly projectId: strin
             <ImageLine label={item.label} image={item.image} tags={item.tags} muted={!item.included}>
               <Badge variant="outline">{REASON_LABEL[item.reason]}</Badge>
               {item.hasVerify && <Badge variant="outline">Verify</Badge>}
+              <PushedMark image={digests.get(item.id)} />
             </ImageLine>
           </li>
         ))}
@@ -85,11 +113,22 @@ function PlannedImages({ projectId, release, plan }: { readonly projectId: strin
   );
 }
 
-function ShippedImages({ images }: { readonly images: readonly PublishedImage[] }) {
+/** An image a publish has already pushed: its digest, so a retry after a partial push shows how far the last attempt got. */
+function PushedMark({ image }: { readonly image: PublishedImage | undefined }) {
+  if (image === undefined) return null;
+  return (
+    <>
+      <Badge>Pushed</Badge>
+      {image.digest !== null && <Digest digest={image.digest} />}
+    </>
+  );
+}
+
+function ShippedImages({ title, images }: { readonly title: string; readonly images: readonly PublishedImage[] }) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <h4 className="small text-muted-foreground">Published images</h4>
-      <ul aria-label="Published images" className="flex min-w-0 flex-col gap-1.5">
+      <h4 className="small text-muted-foreground">{title}</h4>
+      <ul aria-label={title} className="flex min-w-0 flex-col gap-1.5">
         {images.map((image) => (
           <li key={image.id} data-status={image.status} className="flex min-w-0 items-center gap-3">
             <ImageLine label={image.label} image={image.image} tags={image.tags} muted={image.status === 'skipped'}>

@@ -107,6 +107,9 @@ test('the card follows the releases view live: Awaiting you, Releasing build →
   expect(text()).toContain('Release failed: docker push refused');
   await click('Retry release');
   expect(actions.retry).toHaveBeenCalledExactlyOnceWith(MILESTONE);
+  // past the point of no return (git tagged, images pushing) it can be retried but no longer dismissed
+  expect(buttons()).not.toContain('Dismiss');
+  await show([release({ state: 'held', lastError: 'docker build failed', publishPhase: 'build' })]);
   actions.decide.mockRejectedValueOnce(new Error('release is running'));
   await click('Dismiss');
   expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'dismiss', undefined);
@@ -169,10 +172,24 @@ test('a multi-image release shows its publish plan at the gate with companion to
   await click('Retry probe');
   expect(calls()).toEqual([{ releaseId: 'rel-1', decision: 'set_images', imageOverrides: { api: true } }, { releaseId: 'rel-1', decision: 'reprobe' }]);
 
+  // a plan the recipe change dropped is asked about again before the release can go
+  await show([release({ imagesUnchecked: true })]);
+  expect(text()).toContain('have not been checked');
+  await click('Reprobe');
+  expect(calls().at(-1)).toEqual({ releaseId: 'rel-1', decision: 'reprobe' });
+
   // a verify command makes Verify a publish phase between Build and Git
   await show([release({ state: 'running', publishPhase: 'verify', publishPlan: PLAN([item({}), { ...api, probeStatus: 'exists', probeError: null }]) })]);
   expect(Array.from(document.querySelectorAll('[data-phase]')).map((phase) => `${phase.textContent}:${phase.getAttribute('data-tone')}`)).toEqual(['Build:completed', 'Verify:building', 'Git:planned', 'Push:planned']);
   expect(switches().every((each) => each.disabled)).toBe(true);
+
+  // a retry after a partial push shows the digest of what the last attempt already pushed
+  await show([release({
+    state: 'held', publishPhase: 'push', publishPlan: PLAN([item({}), api]),
+    publishedImages: [{ id: 'primary', label: 'App', image: 'acme/app', tags: ['1.2.0'], status: 'pushed', reason: 'primary', digest: `ghcr.io/acme/app@sha256:${'c3'.repeat(32)}`, verified: false }],
+  })]);
+  expect(text()).toContain('Pushed');
+  expect(text()).toContain('sha256:c3c3c3c3c3c3');
 
   await show([release({
     state: 'released', releasedAt: CARD_AT + 1,

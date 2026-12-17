@@ -18,7 +18,7 @@ import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
 import { hasPublishImages, ReleasePublishPlan } from './ReleasePublishPlan';
 import { ReleaseNotesEditor, TrainCard, milestoneLabel, slicesWord, type Train } from './release-train';
-import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
+import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 /**
  * The Releases screen's three groups, calm by default: a release waiting on the owner is one attention `Callout`, one
@@ -207,9 +207,6 @@ function DetailsToggle({ release, open, size, onToggle }: Pick<DisclosureProps, 
 function ChangesToggle({ open, size, onToggle }: { readonly open: boolean; readonly size: ButtonSize; readonly onToggle: () => void }) {
   return <Button variant="ghost" size={size} icon="git-branch" aria-expanded={open} onClick={onToggle}>Changes</Button>;
 }
-
-/** Once git tagging or the push has started, the cut can no longer be aborted or dismissed. */
-const pastPublishPoint = (release: Release): boolean => release.publishPhase === 'git' || release.publishPhase === 'push';
 
 /** Still in the pre-publish verify phase (not yet building, tagging, or pushing). */
 const isVerifying = (release: Release): boolean => (release.state === 'pending' || release.state === 'running') && release.publishPhase == null;

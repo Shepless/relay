@@ -155,6 +155,25 @@ test('saving a deployment replaces the binding and hands it to the open releases
   expect(store.saved()).toEqual(NONE);
 });
 
+test('resetting the deployment lets every open release not yet publishing go of its pinned recipe and the plan made for it, and no release in git or the registry', () => {
+  const conn = testProject();
+  addSlice(conn, 's1', 'completed');
+  const pinned = JSON.stringify(LOCAL);
+  const plan = JSON.stringify({ computedAt: 1, baseCommitId: null, headCommitId: 'h', items: [] });
+  const insert = conn.prepare("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, data_json, created_at, updated_at) VALUES (?, 'm1', ?, 'Ship', ?, ?, ?, 1, 1)");
+  insert.run('gate', 'k1', pinned, 'awaiting_gate', JSON.stringify({ publishPlan: JSON.parse(plan), publishOverrides: { updater: false } }));
+  insert.run('frozen', 'k2', pinned, 'held', JSON.stringify({ publishPlan: JSON.parse(plan), publishPhase: 'push' }));
+  const store = new ProjectIntegrationsStore(conn);
+  conn.transaction(() => store.saveDeployment(LOCAL, 1));
+
+  conn.transaction(() => store.reset('deployment', 9));
+
+  expect(conn.prepare("SELECT id, target, data_json ->> '$.publishPlan' IS NOT NULL AS planned, data_json ->> '$.publishOverrides.updater' AS kept FROM releases ORDER BY id").all()).toEqual([
+    { id: 'frozen', target: pinned, planned: 1, kept: null },
+    { id: 'gate', target: 'none', planned: 0, kept: 0 },
+  ]);
+});
+
 test('a project that saved nothing is offered what its repository suggests, mapped to a deployment target', async () => {
   const repo = tempRepo();
   repos.push(repo);

@@ -1,11 +1,12 @@
 import type { EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { SessionRecords } from '../acp/records';
 import { LEAD_CHAT } from '../views/fixture';
+import { ProjectIntegrationsStore } from '../integrations/registry';
 import { composeTools } from './actions';
 import { approvalTools, executeApproval } from './approval-tools';
 import { hostTools } from './host-tools';
@@ -65,7 +66,7 @@ const DEV = { kind: 'web-process', services: [{ name: 'web', command: 'npm run d
 const CONSOLE = { kind: 'console', name: 'job', command: 'node', args: ['job.js'] } as const;
 
 /** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
-function lead() {
+function lead(repoDir?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-host-tools-'));
   dirs.push(dir);
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -88,7 +89,7 @@ function lead() {
   } as never;
   const triggers = Object.fromEntries(['list', 'save', 'remove', 'toggle', 'test', 'runs', 'markRead'].map((name) =>
     [`triggers.${name}`, (input: unknown) => (procedures.push({ name: `triggers.${name}`, input }), Promise.resolve({ ok: true as const }))])) as never;
-  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', recordsDir: '/records', snapshots: () => snapshots as never, pipeline, triggers, now: () => 5 })));
+  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', recordsDir: '/records', snapshots: () => snapshots as never, pipeline, triggers, now: () => 5, ...(repoDir ? { repoDir } : {}) })));
   const token = server.grant({ role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   /** Calls `tool` and answers its value, with what it sent over IPC (the preview command or host call alone). */
   const call = async (tool: string, args: Record<string, unknown>) => {
@@ -307,6 +308,32 @@ test('integration bind takes companions through the same rules as the settings, 
   await expect(call('integration', { ...bind, companions: [{ ...updater, id: 'primary' }] })).rejects.toThrow('primary image');
   await expect(call('integration', { ...bind, companions: [{ ...updater, tagMode: 'fixed' }] })).rejects.toThrow('fixedTag');
   await expect(call('integration', { ...bind, companions: Array.from({ length: 17 }, (_, n) => ({ ...updater, id: `c${n}`, image: `acme/c${n}` })) })).rejects.toThrow('companions');
+});
+
+test('integration bind never sets or changes a companion verifyCommand, which runs a shell command on the host and is the owner\'s alone, but keeps the one the owner saved', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'relay-bind-repo-'));
+  dirs.push(repo);
+  writeFileSync(join(repo, 'Dockerfile'), 'FROM scratch\n');
+  const { call, conn } = lead(repo);
+  const bind = { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app' };
+  const updater = { id: 'updater', label: 'Updater', image: 'acme/updater', tagMode: 'release', publishPolicy: 'always' };
+  const verify = 'docker run --rm {{image}} --selftest';
+  const saved = async (): Promise<unknown> => (await call('integration', { action: 'bindings' })).value;
+  const companionOf = async (): Promise<unknown> => (await saved() as { deployment: { target: { companions: unknown[] } } }).deployment.target.companions[0];
+
+  // Lead cannot add one, however the owner's settings would take it.
+  await expect(call('integration', { ...bind, companions: [{ ...updater, verifyCommand: verify }] })).rejects.toThrow('Project Settings');
+  await call('integration', { ...bind, companions: [updater] });
+  expect(await companionOf()).not.toHaveProperty('verifyCommand');
+
+  // The owner saves one; Lead may change everything else around it, resending it or not, but never the command.
+  conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment({ integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', companions: [{ ...updater, verifyCommand: verify } as never] }, 1));
+  await call('integration', { ...bind, companions: [{ ...updater, label: 'Updater 2', verifyCommand: `  ${verify} ` }] });
+  expect(await companionOf()).toMatchObject({ label: 'Updater 2', verifyCommand: verify });
+  await call('integration', { ...bind, companions: [{ ...updater, label: 'Updater 3' }] });
+  expect(await companionOf()).toMatchObject({ label: 'Updater 3', verifyCommand: verify });
+  await expect(call('integration', { ...bind, companions: [{ ...updater, verifyCommand: 'rm -rf ~' }] })).rejects.toThrow('Only the owner');
+  expect(await companionOf()).toMatchObject({ label: 'Updater 3', verifyCommand: verify });
 });
 
 test('workflow remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {

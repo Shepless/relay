@@ -114,6 +114,21 @@ test('a publish with companions builds all, verifies in the same clean checkout,
   }
 });
 
+test('a retry after a partial push builds, verifies and pushes only the images not pushed yet', async () => {
+  const repo = tempRepo();
+  try {
+    const { jobs, started } = sidecar();
+    const pushed = (id: string): PublishedImage => ({ id, label: id, image: `acme/${id}`, tags: ['v1.0.0'], status: 'pushed', reason: 'always', digest: `sha256:${id}`, verified: false });
+    await registryPublisher(jobs, { repoDir: repo.repo, mainBranch: 'main' }, COMPANION_TARGET, 1).publish({
+      idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal, publishPlan: await companionPlan(), publishedImages: [pushed('primary'), pushed('updater')],
+    });
+
+    expect(started.map(step)).toEqual(['build:signer', 'push:signer']);
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test('a recipe with companions but no plan (the plan is dropped when the recipe is edited) is refused rather than published as its primary image alone', async () => {
   const repo = tempRepo();
   try {

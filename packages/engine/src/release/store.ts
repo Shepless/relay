@@ -172,12 +172,17 @@ const SAVE_OVERRIDES = `UPDATE releases SET data_json = json_set(${DATA}, '$.pub
 const READ_PUBLISHED = "SELECT CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishedImages' END AS images FROM releases WHERE id = ?";
 /** Unlike the plan, written while the release publishes: an image's record must outlive a crash in the very push phase it is made in. */
 const SAVE_PUBLISHED = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishedImages', json(?1)), updated_at = ?2 WHERE id = ?3 RETURNING id`;
-/** Whether the release's pinned recipe has companion images (which its gate must plan before it can go). */
-const HAS_COMPANIONS = `SELECT json_array_length(CASE WHEN json_valid(target) THEN target ->> '$.companions' END) > 0 AS has FROM releases WHERE id = ?`;
+/** Whether the release may have companion images its gate must plan before it can go: its pinned recipe has some, or it pins none yet. */
+const MAY_HAVE_COMPANIONS = `SELECT CASE WHEN json_valid(target) THEN coalesce(json_array_length(target ->> '$.companions') > 0, 0) ELSE 1 END AS may FROM releases WHERE id = ?`;
 /** The commit of the newest shipped release: what the next one's changes are measured from. */
 const LAST_SHIPPED = 'SELECT commit_id AS commitId FROM releases WHERE released_at IS NOT NULL AND commit_id IS NOT NULL ORDER BY released_at DESC, id DESC LIMIT 1';
-const UNPIN = `UPDATE releases SET target = ?1, commit_id = CASE WHEN ?2 THEN NULL ELSE commit_id END, updated_at = ?3
-  WHERE id = ?4 AND ${SAFE_TO_REFRESH} RETURNING id`;
+/** Unpinning takes the plan with it: it was made for the recipe and head commit being let go, and is planned again before the release publishes. */
+const UNPIN = `UPDATE releases SET target = ?1, commit_id = NULL, data_json = json_remove(${DATA}, '$.publishPlan'), updated_at = ?2
+  WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+/** Every open release not yet publishing lets go of its pinned recipe (and the plan made for it), keeping its commit and the owner's image choices. */
+const UNPIN_OPEN = `UPDATE releases SET target = ?1, data_json = json_remove(${DATA}, '$.publishPlan'), updated_at = ?2
+  WHERE ${SAFE_TO_REFRESH} AND target <> ?1 RETURNING id`;
+const READ_TARGET = 'SELECT target FROM releases WHERE id = ?';
 
 /** Moves the release's pinned slices to `released`; with no pinned ones, a legacy release takes its milestone's completed slices (`?3`, else null). */
 const RELEASE_SLICES = `UPDATE slices SET state = 'released', release_id = ?1, updated_at = ?2
@@ -307,6 +312,19 @@ export class ReleaseStore {
     for (const { id } of this.conn.prepare(REFRESH_TARGETS).all(targetJson, at) as { id: string }[]) this.conn.changed('releases', id);
   }
 
+  /**
+   * The owner dropped the project's saved deployment: every open release not yet publishing lets go of the recipe it pinned,
+   * which its gate or publish pins afresh from what the repository suggests. Inside a transaction.
+   */
+  unpinOpenTargets(at: number): void {
+    for (const { id } of this.conn.prepare(UNPIN_OPEN).all(UNPINNED_TARGET, at) as { id: string }[]) this.conn.changed('releases', id);
+  }
+
+  /** The release's pinned recipe as stored (the unpinned marker before its gate or publish pins one), null when it is gone. */
+  pinnedTarget(releaseId: string): string | null {
+    return (this.conn.prepare(READ_TARGET).get(releaseId) as { target: string } | undefined)?.target ?? null;
+  }
+
   /** The plan of which images the release pushes, null when it has none (a single-image release, or a gate not yet reached). */
   publishPlan(releaseId: string): PublishPlan | null {
     const { plan } = this.readPlan(releaseId);
@@ -323,9 +341,9 @@ export class ReleaseStore {
     return (this.conn.prepare(READ_PLAN).get(releaseId) as { plan: string | null; overrides: string | null } | undefined) ?? { plan: null, overrides: null };
   }
 
-  /** Whether the release's pinned recipe has companion images. */
-  hasCompanions(releaseId: string): boolean {
-    return (this.conn.prepare(HAS_COMPANIONS).get(releaseId) as { has: number | null } | undefined)?.has === 1;
+  /** Whether the release's pinned recipe has companion images, or it has pinned none yet (so it may). */
+  mayHaveCompanions(releaseId: string): boolean {
+    return (this.conn.prepare(MAY_HAVE_COMPANIONS).get(releaseId) as { may: number } | undefined)?.may === 1;
   }
 
   /** The commit of the newest shipped release, null when none has shipped. */
@@ -370,11 +388,11 @@ export class ReleaseStore {
   }
 
   /**
-   * Lets the publish pin the project's recipe afresh (and, with `clearCommit`, the main branch's head afresh) when the
-   * release is still safe to refresh; one already at `git` or `push` keeps both. Inside a transaction.
+   * Lets a retried release pin the project's recipe and the main branch's head afresh, dropping the plan made for the old
+   * ones, when it is still safe to refresh; one already at `git` or `push` keeps all three. Inside a transaction.
    */
-  unpinBeforePublish(releaseId: string, at: number, clearCommit: boolean): void {
-    if (this.conn.prepare(UNPIN).get(UNPINNED_TARGET, Number(clearCommit), at, releaseId)) this.conn.changed('releases', releaseId);
+  unpinForRetry(releaseId: string, at: number): void {
+    if (this.conn.prepare(UNPIN).get(UNPINNED_TARGET, at, releaseId)) this.conn.changed('releases', releaseId);
   }
 
   /**

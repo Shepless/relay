@@ -320,7 +320,8 @@ test('a live registry publish holds a test lease, beats on every poll, records e
   expect(seen).toEqual(['start:build:v1.0.1:true@build', 'poll@build', 'start:push:v1.0.1:true@push', 'poll@push']);
   expect(beats).toBe(2);
   expect(events).toEqual(['req:test:1:r1', 'rel:test:1']);
-  expect(phaseOf(conn)).toBeNull();
+  // Past the point of no return the phase stays recorded: only the release's own atomic end clears it.
+  expect(phaseOf(conn)).toBe('push');
   expect(conn.prepare("SELECT version, commit_id AS commitId FROM releases WHERE id = 'r1'").get()).toEqual({ version: 'v1.0.1', commitId: pinned });
   expect(sh(join(root, 'remote.git'), 'rev-parse', 'v1.0.1^{commit}')).toBe(pinned);
 });
@@ -667,7 +668,7 @@ async function republish(state: 'held' | 'running', phase: 'build' | 'push', ret
     const job = input.op === 'start' ? input.phase : input.jobId as 'build' | 'push';
     return { jobId: job, phase: job, status: input.op === 'start' ? 'running' : 'succeeded', image: 'relay', digest: null, outputTail: '', error: null, durationMs: null };
   }, [], NEW_TARGET);
-  if (retried) new ReleaseRunner({ conn, adapters: adapters.release, now: () => 5 }).retry('r1');
+  if (retried) await new ReleaseRunner({ conn, adapters: adapters.release, now: () => 5 }).retry('r1');
   await adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1', heartbeat: () => undefined });
   await adapters.settled('release:r1');
   const row = conn.prepare("SELECT target, commit_id AS commitId FROM releases WHERE id = 'r1'").get() as { target: string; commitId: string };

@@ -512,16 +512,40 @@ function mcpActions(bridge: HostBridge): Record<string, ToolHandler> {
   };
 }
 
+type SavedCompanion = { readonly id: string; readonly verifyCommand?: string };
+
+/**
+ * A companion's `verifyCommand` runs as a shell command in the host's release sidecar, so only the owner sets it, in Project
+ * Settings. Lead's bind may carry a saved one over (and leaves it be when it names the companion without one), never add or change one.
+ */
+function withOwnerVerifyCommands(companions: unknown, saved: readonly SavedCompanion[]): unknown {
+  if (!Array.isArray(companions)) return companions;
+  const owned = new Map(saved.map(({ id, verifyCommand }) => [id, verifyCommand]));
+  return companions.map((entry: Record<string, unknown>) => {
+    const kept = owned.get(String(entry.id));
+    if (entry.verifyCommand === undefined) return kept === undefined ? entry : { ...entry, verifyCommand: kept };
+    if (typeof entry.verifyCommand !== 'string' || entry.verifyCommand.trim() !== kept) {
+      fail(`Only the owner sets a companion's verifyCommand, as it runs a shell command on the host: ask them to configure it for ${JSON.stringify(entry.id)} in Project Settings → Pipeline`);
+    }
+    return entry;
+  });
+}
+
 /** `integration`'s Area actions, each one `integrations.bindings` op as the project settings send it. */
 function bindingActions(bindings: RpcHandlerMap['integrations.bindings']): Record<string, ToolHandler> {
   const input = RPC_CATALOG['integrations.bindings'].input;
+  const savedCompanions = async (): Promise<readonly SavedCompanion[]> => {
+    const { target, source } = (await bindings({ op: 'get' })).deployment;
+    return source === 'saved' && 'companions' in target ? target.companions ?? [] : [];
+  };
   return {
     bindings: () => bindings({ op: 'get' }),
-    bind: (args) => bindings(input.parse({
+    bind: async (args) => bindings(input.parse({
       op: 'save',
       binding: defined({
         area: args.area, integrationKey: args.integrationKey, connectionId: args.connectionId, mode: args.mode, command: args.command,
-        registry: args.registry, image: args.image, dockerfile: args.dockerfile, context: args.context, companions: args.companions,
+        registry: args.registry, image: args.image, dockerfile: args.dockerfile, context: args.context,
+        companions: Array.isArray(args.companions) ? withOwnerVerifyCommands(args.companions, await savedCompanions()) : args.companions,
       }),
     })),
     unbind: (args) => bindings(input.parse({ op: 'reset', area: args.area })),

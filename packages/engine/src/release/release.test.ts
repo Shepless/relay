@@ -79,10 +79,10 @@ test('a retried held release gets its failed step\'s full retry budget again bef
 
   expect(await runner.run(releaseId)).toEqual({ status: 'held' });
   expect(verifies).toBe(2);
-  runner.retry(releaseId);
+  await runner.retry(releaseId);
   expect(await runner.run(releaseId)).toEqual({ status: 'held' });
   expect(verifies).toBe(4);
-  runner.retry(releaseId);
+  await runner.retry(releaseId);
   expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
   expect(verifies).toBe(5);
 });
@@ -424,7 +424,7 @@ const idleAdapters = (): ReleaseAdapters => ({
   notes: () => Promise.resolve({ notes: '', version: 'v1.0.0' }), check: () => Promise.resolve(), publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
 });
 
-test('the owner\'s go lets the publish pin the recipe afresh but keeps the commit; retry also lets it pin the main head afresh', async () => {
+test('the owner\'s go keeps the recipe and commit the gate was passed on; retry lets it pin both afresh unless git or the registry was reached', async () => {
   const conn = milestone('completed');
   const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
   if (releaseId === null) throw new Error('the milestone should be ready to release');
@@ -433,11 +433,11 @@ test('the owner\'s go lets the publish pin the recipe afresh but keeps the commi
   expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
   conn.prepare("UPDATE releases SET target = ?, commit_id = 'c1' WHERE id = ?").run(JSON.stringify({ kind: 'tag' }), releaseId);
   runner.decide('m1', 'go');
-  expect(conn.prepare('SELECT state, target, commit_id AS commitId FROM releases').get()).toEqual({ state: 'running', target: 'none', commitId: 'c1' });
+  expect(conn.prepare('SELECT state, target, commit_id AS commitId FROM releases').get()).toEqual({ state: 'running', target: JSON.stringify({ kind: 'tag' }), commitId: 'c1' });
 
   for (const [phase, expected] of [['build', { target: 'none', commitId: null }], ['push', { target: JSON.stringify({ kind: 'tag' }), commitId: 'c1' }]] as const) {
     const held = pinnedRelease('held', phase);
-    new ReleaseRunner({ conn: held, now: testClock().now, adapters: idleAdapters() }).retry('r1');
+    await new ReleaseRunner({ conn: held, now: testClock().now, adapters: idleAdapters() }).retry('r1');
     expect(pinOf(held), `retry at ${phase}`).toEqual(expected);
   }
 });
@@ -628,7 +628,7 @@ test('a release with companion images ships through its gate: a failed verify ho
 
   // The signer's push fails after the primary and the updater were pushed: both digests are kept, the tag is made.
   failing = 'push:signer';
-  runner.retry(releaseId);
+  await runner.retry(releaseId);
   expect(await runner.run(releaseId)).toEqual({ status: 'held' });
   expect(held()).toEqual({ state: 'held', phase: 'push' });
   expect(store.publishedImages(releaseId).map(({ id, status, digest }) => [id, status, digest])).toEqual([['docs', 'skipped', null], ['primary', 'pushed', 'sha256:primary'], ['updater', 'pushed', 'sha256:updater']]);
@@ -636,7 +636,7 @@ test('a release with companion images ships through its gate: a failed verify ho
 
   // The retry pushes the signer alone, verifies nothing again, and the release ships with every digest.
   failing = null;
-  runner.retry(releaseId);
+  await runner.retry(releaseId);
   expect(await runner.run(releaseId)).toEqual({ status: 'done' });
   expect(started('push')).toEqual(['primary', 'updater', 'signer', 'signer']);
   expect(started('verify')).toEqual(['updater', 'updater']);

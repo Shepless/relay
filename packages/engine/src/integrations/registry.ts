@@ -241,10 +241,13 @@ export class ProjectIntegrationsStore {
 
   /**
    * Drops the Area's saved binding, so it is served by its default again (a deployment by what the repository
-   * suggests: the legacy `release_target` is cleared too, else `saved()` would fall back to it). Inside a transaction.
+   * suggests: the legacy `release_target` is cleared too, else `saved()` would fall back to it). Every open release not yet
+   * publishing lets go of the recipe it pinned, as `saveDeployment` hands it a new one. Inside a transaction.
    */
-  reset(area: Area): void {
+  reset(area: Area, at: number): void {
     this.conn.prepare(UNBIND).run(area);
-    if (area === DEPLOYMENT) this.conn.prepare(CLEAR_LEGACY).run();
+    if (area !== DEPLOYMENT) return;
+    this.conn.prepare(CLEAR_LEGACY).run();
+    new ReleaseStore(this.conn).unpinOpenTargets(at);
   }
 }

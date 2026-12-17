@@ -458,6 +458,8 @@ const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId
     coalesce(m.title, r.title) AS milestoneTitle, nullif(r.version, '') AS version, r.state, r.notes, coalesce(${releaseData('$.notYet')}, 0) AS notYet,
     ${releaseData('$.notYetNote')} AS notYetNote, ${releaseData('$.publishPhase')} AS publishPhase,
     ${releaseData('$.publishPlan')} AS publishPlan, ${releaseData('$.publishedImages')} AS publishedImages,
+    (r.state IN ('awaiting_gate', 'held') AND ${releaseData('$.publishPlan')} IS NULL
+      AND CASE WHEN json_valid(r.target) THEN coalesce(json_array_length(r.target ->> '$.companions') > 0, 0) ELSE 1 END) AS imagesUnchecked,
     ${releaseData('$.notesSource')} AS notesSource, ${releaseData('$.notesModel')} AS notesModel, (SELECT count(*) FROM slices AS p WHERE p.release_id = r.id) AS sliceCount, r.commit_id AS commitId, r.released_at AS releasedAt, r.updated_at AS updatedAt, u.id AS runId, u.pipeline_json AS workflow, (SELECT d.last_error FROM step_dispatches AS d
     WHERE d.run_id = u.id AND d.ended_at IS NOT NULL AND d.outcome NOT IN ('succeeded', 'interrupted') ORDER BY d.ended_at DESC, d.rowid DESC LIMIT 1) AS lastError
   FROM releases AS r LEFT JOIN milestones AS m ON m.id = r.milestone_id
@@ -492,8 +494,8 @@ const PUBLISH_PHASES = new Set<string>(['build', 'verify', 'git', 'push']);
 /** Who wrote a release's notes, as recorded (older rows say `llm`, which is no one of these). */
 const NOTES_SOURCES = new Set<string>(['agent', 'deterministic', 'owner']);
 
-type ReleaseRow = Omit<Release, 'notYet' | 'steps' | 'publishPhase' | 'notesSource' | 'milestones' | 'publishPlan' | 'publishedImages'> & {
-  notYet: number; publishPhase: string | null; notesSource: string | null; runId: string | null; workflow: string | null;
+type ReleaseRow = Omit<Release, 'notYet' | 'steps' | 'publishPhase' | 'notesSource' | 'milestones' | 'publishPlan' | 'publishedImages' | 'imagesUnchecked'> & {
+  notYet: number; imagesUnchecked: number; publishPhase: string | null; notesSource: string | null; runId: string | null; workflow: string | null;
   publishPlan: string | null; publishedImages: string | null;
 };
 type MilestoneRow = Omit<NonNullable<Release['milestones']>[number], 'released'> & { releaseId: string; released: number };
@@ -538,12 +540,13 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
     const byRun = new Map<string, Map<string, string>>();
     for (const { runId, name, status } of attempts) byRun.set(runId, (byRun.get(runId) ?? new Map<string, string>()).set(name, status));
     // `releases.state` is the one truth (migration 014 healed every v2 state): it is shown as it is stored.
-    return { train: readTrain(conn), releases: rows.map(({ runId, workflow, publishPhase, notesSource, publishPlan, publishedImages, ...row }) => {
+    return { train: readTrain(conn), releases: rows.map(({ runId, workflow, publishPhase, notesSource, publishPlan, publishedImages, imagesUnchecked, ...row }) => {
       const steps = workflow === null ? [] : releaseSteps(JSON.parse(workflow) as Workflow, byRun.get(runId ?? '') ?? new Map(), row.state);
       const phase = publishPhase !== null && PUBLISH_PHASES.has(publishPhase) ? publishPhase as NonNullable<Release['publishPhase']> : null;
       const milestones = tags.get(row.releaseId) ?? [];
       return {
         ...row, notYet: row.notYet === 1, publishPhase: phase, steps, milestones, ...publishedOf(publishPlan, publishedImages),
+        ...(imagesUnchecked === 1 ? { imagesUnchecked: true } : {}),
         notesSource: notesSource !== null && NOTES_SOURCES.has(notesSource) ? notesSource as NonNullable<Release['notesSource']> : null,
       };
     }) };

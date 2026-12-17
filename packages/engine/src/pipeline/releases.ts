@@ -93,11 +93,11 @@ export class Releases {
     return this.runner.reprobe(ref);
   }
 
-  /** Retries release `ref` (its id, or legacy its milestone's) when it is held; the release to drive on, else null. */
-  retryHeld(ref: string): string | null {
+  /** Retries release `ref` (its id, or legacy its milestone's) when it is held, its images planned again first; the release to drive on, else null. */
+  async retryHeld(ref: string): Promise<string | null> {
     const releaseId = this.store.openFor(ref);
     if (releaseId === null || this.store.load(releaseId)?.state !== 'held') return null;
-    this.runner.retry(releaseId);
+    await this.runner.retry(releaseId);
     return releaseId;
   }
 
@@ -131,8 +131,8 @@ export class Releases {
 
   private byItself(releaseId: string): boolean {
     const row = this.conn.prepare(NOT_YET).get(releaseId) as { notYet: number | null } | undefined;
-    // A registry that could not be asked about some image is the owner's to settle: an auto-release waits at its gate for them.
-    return row !== undefined && this.releasesByItself() && row.notYet !== 1 && !hasProbeErrors(this.store.publishPlan(releaseId));
+    // A registry that could not be asked about some image, or companion images not planned at all, are the owner's to settle: an auto-release waits at its gate for them.
+    return row !== undefined && this.releasesByItself() && row.notYet !== 1 && !this.runner.needsProbe(releaseId) && !hasProbeErrors(this.store.publishPlan(releaseId));
   }
 
   private releasesByItself(): boolean {

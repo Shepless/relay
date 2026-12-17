@@ -54,6 +54,12 @@ export type ReleaseAdvance = { readonly status: 'progressed' | 'waiting' | 'held
 
 const PUBLISH_ADAPTER = 'release-publish';
 
+/** A plan of a release's images, with the basis it was computed on (`ReleaseRunner.planBasis`). */
+interface PlannedImages {
+  readonly plan: PublishPlan | null;
+  readonly basis: string;
+}
+
 /** The first enabled step the run has not yet passed, or undefined when every step has. */
 function nextStep(workflow: Workflow, attempts: ReadonlyMap<string, StepAttempt>): WorkflowStep | undefined {
   return workflow.steps.find((step) => step.enabled && attempts.get(step.step_name)?.outcome !== 'succeeded');
@@ -151,13 +157,10 @@ export class ReleaseRunner {
     const gate = nextStep(release.workflow, this.store.attempts(release.runId));
     if (gate?.step_type !== 'gate') throw new Error(`Release ${release.id} is not at a gate`);
     if (imageOverrides !== undefined && Object.keys(imageOverrides).length > 0) this.store.applyImageOverrides(release.id, imageOverrides, at);
-    // A recipe saved since the gate dropped its plan: letting the release go would silently leave its companion images out.
-    if (this.options.adapters.prepareGate && this.store.publishPlan(release.id) === null && this.store.hasCompanions(release.id)) {
-      throw new Error(`Release ${release.id} has companion images not yet checked: ask to reprobe it first`);
-    }
+    if (this.needsProbe(release.id)) throw new Error(`Release ${release.id} has companion images not yet checked: ask to reprobe it first`);
     this.store.finishDispatch(release.id, this.store.openDispatch(release.id, release.runId, gate, 1, at), 'succeeded', null, at);
     this.store.clearNotYet(release.id, at);
-    this.store.unpinBeforePublish(release.id, at, false);
+    // The recipe stays pinned: it is the one the plan the owner just passed was made for.
     this.store.setState(release.id, 'running', at);
   }
 
@@ -166,26 +169,68 @@ export class ReleaseRunner {
     return this.conn.transaction(() => this.store.applyImageOverrides(ref, imageOverrides, this.now()));
   }
 
-  /** Asks the registry again about the images of the release `ref` waiting at its gate or held, keeping the owner's choices; its id. */
+  /**
+   * Whether the release may have companion images its gate has not planned (a recipe saved or reset since dropped the plan): it cannot go,
+   * nor go by itself, until they are probed. Always false for a host with no gate to plan by.
+   */
+  needsProbe(releaseId: string): boolean {
+    return this.options.adapters.prepareGate !== undefined && this.store.publishPlan(releaseId) === null && this.store.mayHaveCompanions(releaseId);
+  }
+
+  /**
+   * Asks the registry again about the images of the release `ref` waiting at its gate or held, keeping the owner's choices;
+   * its id. Refused when the recipe or the owner's choices change while the registry is being asked, so a stale plan is never saved over them.
+   */
   async reprobe(ref: string): Promise<string> {
     const releaseId = this.store.openFor(ref);
     const release = releaseId === null ? undefined : this.store.load(releaseId);
     if (!release || (release.state !== 'awaiting_gate' && release.state !== 'held')) throw new Error(`${ref} has no release at its gate or held to probe`);
-    const plan = await this.planOf(release);
-    if (plan === null) throw new Error(`Release ${release.id} has no companion images to probe`);
-    this.conn.transaction(() => this.store.savePublishPlan(release.id, plan, this.now()));
-    return release.id;
+    return this.exclusively(release.id, async () => {
+      const planned = await this.planOf(release);
+      this.conn.transaction(() => {
+        this.assertPlanCurrent(release.id, planned);
+        if (planned.plan !== null) this.store.savePublishPlan(release.id, planned.plan, this.now());
+      });
+      return release.id;
+    });
   }
 
-  /** The owner's retry of a held release: it runs again from the step that failed, with that step's full retry budget.
-   * A release not yet publishing to git or the registry takes the project's current recipe and main head afresh. */
-  retry(releaseId: string): void {
-    this.conn.transaction(() => {
-      if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is not held`);
-      const at = this.now();
-      this.store.unpinBeforePublish(releaseId, at, true);
-      this.store.setState(releaseId, 'running', at);
+  /**
+   * The owner's retry of a held release: it runs again from the step that failed, with that step's full retry budget.
+   * A release not yet publishing to git or the registry takes the project's current recipe and main head afresh, and its
+   * images are planned again for them before it publishes.
+   */
+  async retry(releaseId: string): Promise<void> {
+    if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is not held`);
+    await this.exclusively(releaseId, async () => {
+      this.conn.transaction(() => this.store.unpinForRetry(releaseId, this.now()));
+      const frozen = ['git', 'push'].includes(this.load(releaseId).publishPhase ?? '');
+      const planned = frozen ? null : await this.planOf(this.load(releaseId));
+      this.conn.transaction(() => {
+        if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is no longer held`);
+        const at = this.now();
+        if (planned !== null) {
+          this.assertPlanCurrent(releaseId, planned);
+          if (planned.plan !== null) this.store.savePublishPlan(releaseId, planned.plan, at);
+        }
+        this.store.setState(releaseId, 'running', at);
+      });
     });
+  }
+
+  /** Runs `work` as the only thing happening to the release: `advance` waits meanwhile, and a second claim is refused. */
+  private async exclusively<T>(releaseId: string, work: () => Promise<T>): Promise<T> {
+    if (this.busy.has(releaseId)) throw new Error(`Release ${releaseId} is busy: try again in a moment`);
+    this.busy.add(releaseId);
+    try {
+      return await work();
+    } finally {
+      this.busy.delete(releaseId);
+    }
+  }
+
+  private assertPlanCurrent(releaseId: string, { basis }: PlannedImages): void {
+    if (this.planBasis(releaseId) !== basis) throw new Error(`Release ${releaseId} changed while its images were being checked: reprobe it again`);
   }
 
   /** The owner's edit of the open release's notes (they then stay theirs). */
@@ -225,14 +270,26 @@ export class ReleaseRunner {
     return release;
   }
 
-  /** Which images the release would push, judged afresh; null when the host has no gate to judge by or the deployment has no companions. */
-  private async planOf(release: ReleaseRow): Promise<PublishPlan | null> {
+  /** What a plan is only good for: the recipe the release pins and the owner's image choices, as they stood when it was computed. */
+  private planBasis(releaseId: string): string {
+    return JSON.stringify([this.store.pinnedTarget(releaseId), this.store.publishOverrides(releaseId)]);
+  }
+
+  /**
+   * Which images the release would push, judged afresh (null when the host has no gate to judge by or the deployment has no
+   * companions), with the basis it was judged on. The basis is read as soon as the gate has pinned the recipe, before the
+   * slow registry questions, so a change made while they are asked shows.
+   */
+  private async planOf(release: ReleaseRow): Promise<PlannedImages> {
     const { prepareGate } = this.options.adapters;
-    if (!prepareGate || release.version === null) return null;
+    const none = (): PlannedImages => ({ plan: null, basis: this.planBasis(release.id) });
+    if (!prepareGate || release.version === null) return none();
     const baseCommitId = this.store.lastShippedCommit();
     const facts = await prepareGate(release, baseCommitId);
-    if (facts === null) return null;
-    return computePublishPlan({ ...facts, version: release.version, baseCommitId, overrides: this.store.publishOverrides(release.id), now: this.now() });
+    const basis = this.planBasis(release.id);
+    if (facts === null) return { plan: null, basis };
+    const plan = await computePublishPlan({ ...facts, version: release.version, baseCommitId, overrides: this.store.publishOverrides(release.id), now: this.now() });
+    return { plan, basis };
   }
 
   /** Brings the release to its gate with the plan of its images (computed first, outside any transaction), then tells the owner. */
@@ -240,7 +297,7 @@ export class ReleaseRunner {
     if (release.state === 'awaiting_gate') return { status: 'waiting' };
     this.busy.add(release.id);
     try {
-      const plan = await this.planOf(release);
+      const { plan } = await this.planOf(release);
       // An abort deleted the release while its images were being checked.
       if (this.store.load(release.id) === undefined) return { status: 'waiting' };
       const at = this.now();

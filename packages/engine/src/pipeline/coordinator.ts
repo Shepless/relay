@@ -243,10 +243,10 @@ export class PipelineCoordinator {
         await (input.target === 'slice' && input.unqueue ? unqueue() : this.stop(sliceId, input.actor ?? 'owner'));
         return DONE;
       },
-      'pipeline.retry': (input) => {
-        if (input.target === 'milestone') this.retryMilestone(input.milestoneId);
+      'pipeline.retry': async (input) => {
+        if (input.target === 'milestone') await this.retryMilestone(input.milestoneId);
         else this.retry(input.target === 'slice' ? input.sliceId : this.sliceOfRun(input.runId));
-        return Promise.resolve(DONE);
+        return DONE;
       },
       'pipeline.putBack': async ({ sliceId, reason }) => (await this.putBack(sliceId, reason), DONE),
       'pipeline.revert': ({ sliceId }) => Promise.resolve({ sliceId: addRevertSlice(conn, this.now, sliceId) }),
@@ -589,8 +589,8 @@ export class PipelineCoordinator {
   }
 
   /** Retries the milestone's held release, and every held slice in it. */
-  private retryMilestone(milestoneId: string): void {
-    const releaseId = this.releases.retryHeld(milestoneId);
+  private async retryMilestone(milestoneId: string): Promise<void> {
+    const releaseId = await this.releases.retryHeld(milestoneId);
     if (releaseId) this.driveRelease(releaseId);
     for (const { id } of this.conn.prepare(HELD_IN).all(milestoneId) as { id: string }[]) this.retry(id);
   }
@@ -652,12 +652,12 @@ export class PipelineCoordinator {
     if (decision === 'abort') await this.abortRelease(ref);
     else if (decision === 'set_images') this.releases.setImages(ref, imageOverrides ?? {});
     else if (decision === 'reprobe') this.driveRelease(await this.releases.reprobe(ref));
-    else this.answerGate(ref, decision, note, imageOverrides);
+    else await this.answerGate(ref, decision, note, imageOverrides);
   }
 
   /** `go`, `notYet` or `dismiss` at the gate, or a `retry` of a held release; the release is driven on when it goes or retries. */
-  private answerGate(ref: string, decision: 'go' | 'notYet' | 'dismiss' | 'retry', note: string | undefined, imageOverrides: ImageOverrides | undefined): void {
-    const drive = decision === 'retry' ? this.releases.retryHeld(ref) : this.releases.decide(ref, decision, note, imageOverrides);
+  private async answerGate(ref: string, decision: 'go' | 'notYet' | 'dismiss' | 'retry', note: string | undefined, imageOverrides: ImageOverrides | undefined): Promise<void> {
+    const drive = decision === 'retry' ? await this.releases.retryHeld(ref) : this.releases.decide(ref, decision, note, imageOverrides);
     if (decision === 'retry' && drive === null) throw new Error(`Release ${ref} is not held`);
     if (drive) this.driveRelease(drive);
   }

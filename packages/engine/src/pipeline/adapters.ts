@@ -20,7 +20,7 @@ import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
 import { ensureVersionFree, nextReleaseVersion, suggestedTrainVersions } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
-import type { PublishRequest } from '../release/publish';
+import type { PublishPhase, PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
 import type { GateFacts, PublishedImage } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
@@ -979,7 +979,7 @@ const RELEASE_OF_KEY = 'SELECT id, version, commit_id AS commitId FROM releases 
  * Publishes the release through the target it pinned: its version checked free once more (`ensureVersionFree`) and its
  * commit pinned (the main branch's head, the first time), each kept on the release before anything is published, so a
  * resume publishes the same version from the same commit. Each phase it enters is recorded (`publishPhase`) and cleared
- * once the publish succeeds.
+ * only when the release is released.
  */
 async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<{ version: string; commitId: string | null }> {
   const { conn, worktrees, now } = deps;
@@ -992,16 +992,16 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
   const handler = handlerFor(target);
   const commitId = handler.pinsCommit(target) ? row.commitId ?? await worktrees.mainHead() : row.commitId;
   conn.transaction(() => store.pin(row.id, { version, ...(commitId ? { commitId } : {}) }, now()));
-  const onPhase = (phase: string | null): void => conn.transaction(() => store.setPhase(row.id, phase, now()));
+  const onPhase = (phase: PublishPhase): void => conn.transaction(() => store.setPhase(row.id, phase, now()));
   // A release with companion images keeps each image's digest as it is pushed, so a retry after a partial push resumes from the failed one.
   const plan = store.publishPlan(row.id);
   const images = plan === null ? {} : {
     publishPlan: plan, publishedImages: store.publishedImages(row.id),
     onImagePublished: (image: PublishedImage): void => conn.transaction(() => store.recordPublishedImage(row.id, image, now())),
   };
-  const published = await handler.publisher(deps, target).publish({ ...request, version, commitId, releaseId: row.id, onPhase, ...images });
-  onPhase(null);
-  return published;
+  // The phase stays recorded after the publish returns: only the release's own atomic end (`ReleaseStore.release`) clears it, so a
+  // release whose later step fails or is reaped is still known to be past the point of no return.
+  return handler.publisher(deps, target).publish({ ...request, version, commitId, releaseId: row.id, onPhase, ...images });
 }
 
 /**

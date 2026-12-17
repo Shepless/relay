@@ -281,12 +281,12 @@ function startOf(facts: JobFacts, target: RegistryTarget, spec: ImageSpec, phase
 type RunImage = (spec: ImageSpec, phase: StartJob['phase'], worktreePath?: string) => Promise<ReleaseJobOutput>;
 
 /**
- * Builds every selected image, then verifies each of the `pending` ones that has a verify command, all against the same
- * checkout so a verify command runs in the very source its image was built from. Any failure ends the publish here:
- * nothing has reached git or the registry.
+ * Builds each of the `pending` images (one an earlier attempt already pushed is not built again), then verifies each that has
+ * a verify command, all against the same checkout so a verify command runs in the very source its image was built from. Any
+ * failure ends the publish here: nothing has reached git or the registry.
  */
-async function buildAndVerify(run: RunImage, selected: readonly ImageSpec[], pending: readonly ImageSpec[], onPhase: ((phase: PublishPhase) => void) | undefined, tree?: Worktree): Promise<void> {
-  for (const spec of selected) await run(spec, 'build', tree?.path);
+async function buildAndVerify(run: RunImage, pending: readonly ImageSpec[], onPhase: ((phase: PublishPhase) => void) | undefined, tree?: Worktree): Promise<void> {
+  for (const spec of pending) await run(spec, 'build', tree?.path);
   const verifying = pending.filter((spec) => spec.verifyCommand !== undefined);
   if (verifying.length > 0) onPhase?.('verify');
   for (const spec of verifying) await run(spec, 'verify', tree?.path);
@@ -333,8 +333,8 @@ export function registryPublisher(
       // The images are built from a clean checkout of the pinned commit, never from the repository folder's working tree;
       // without worktrees to make one, the sidecar builds from a `git archive` of the commit, which is as clean.
       await (project.worktrees
-        ? withCleanTree(project.worktrees, runId ?? null, commit, false, (tree) => buildAndVerify(run, selected, pending, onPhase, tree))
-        : buildAndVerify(run, selected, pending, onPhase));
+        ? withCleanTree(project.worktrees, runId ?? null, commit, false, (tree) => buildAndVerify(run, pending, onPhase, tree))
+        : buildAndVerify(run, pending, onPhase));
       signal.throwIfAborted();
       onPhase?.('git');
       const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: commit, signal });

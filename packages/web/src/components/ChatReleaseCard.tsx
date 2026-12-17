@@ -10,7 +10,7 @@ import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { StatusBadge, StatusIcon, WorkTypeLabel, type StatusTone } from './relay/Status';
-import { NoteForm, RELEASE_STATUS, ReleaseNotices, StepBar, milestoneName, useReleaseAction, type Release } from './release-parts';
+import { NoteForm, RELEASE_STATUS, ReleaseNotices, StepBar, milestoneName, pastPublishPoint, useReleaseAction, type Release } from './release-parts';
 
 /**
  * A milestone's release in Lead Chat. Given the project's release actions it follows the `releases` view itself, so it
@@ -177,7 +177,7 @@ function PublishPhaseTrack({ release, phase }: { readonly release: Release; read
   );
 }
 
-/** At the gate: `Release <version>`, `Not yet` with a note (unless already held back) and `Dismiss`; once held: `Retry release` and `Dismiss`. */
+/** At the gate: `Release <version>`, `Not yet` with a note (unless already held back) and `Dismiss`; once held: `Retry release` and `Dismiss` (not once git or the registry has been reached). */
 function GateActions({ release, actions }: { readonly release: Release; readonly actions: ReleaseActions }) {
   const { busy, error, run } = useReleaseAction();
   const [asking, setAsking] = useState(false);
@@ -197,7 +197,7 @@ function GateActions({ release, actions }: { readonly release: Release; readonly
           <Button variant="primary" size="sm" disabled={busy} onClick={() => void run(() => actions.retry(milestoneId))}>Retry release</Button>
         )}
         {atGate && !release.notYet && <Button size="sm" disabled={busy || asking} onClick={() => setAsking(true)}>Not yet</Button>}
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide('dismiss')}>Dismiss</Button>
+        {!pastPublishPoint(release) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide('dismiss')}>Dismiss</Button>}
       </CardActions>
       {asking && (
         <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={busy} onCancel={() => setAsking(false)} onSend={(note) => {

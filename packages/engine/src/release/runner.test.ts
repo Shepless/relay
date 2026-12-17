@@ -61,18 +61,28 @@ function planned() {
   const conn = testProject();
   addSlice(conn, 's1', 'completed');
   conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER, SIGNER), 1));
-  const registry = { signer: 'missing' as 'missing' | 'exists' | 'error' };
+  // `wait` holds the registry's answer back until a test lets it through; `entered` tells it was asked.
+  const registry = { signer: 'missing' as 'missing' | 'exists' | 'error', wait: null as Promise<void> | null, entered: undefined as (() => void) | undefined, publishFails: false };
   const published: (string[])[] = [];
   const store = new ReleaseStore(conn);
   const releases = new Releases({
-    conn, now: testClock().now, workflows: () => [workflow('release')], adapters: {
+    conn, now: testClock().now, workflows: () => [workflow('release', {}, { publish: { max_retries: 0 } })], adapters: {
       notes: () => Promise.resolve({ notes: 'Notes', version: '1.2.0' }),
       check: () => Promise.resolve(),
-      publish: { publish: ({ version, releaseId }) => (published.push(includedIds(store, releaseId ?? '')), Promise.resolve({ version, commitId: null })) },
-      prepareGate: ({ id }) => Promise.resolve({
-        target: parsePinnedDeployment((conn.prepare('SELECT target FROM releases WHERE id = ?').get(id) as { target: string }).target), headCommitId: 'head', changedFiles: () => Promise.resolve([]),
-        probe: (asked) => Promise.resolve(asked.map(({ id }) => ({ id, status: registry.signer, error: registry.signer === 'error' ? 'HTTP 503' : null }))),
-      }),
+      publish: { publish: ({ version, releaseId }) => (published.push(includedIds(store, releaseId ?? '')), registry.publishFails ? Promise.reject(new Error('push refused')) : Promise.resolve({ version, commitId: null })) },
+      prepareGate: ({ id }) => {
+        // As the live gate does, a release that pinned no recipe takes the project's saved deployment, else the one the repository suggests.
+        const pinned = (conn.prepare('SELECT target FROM releases WHERE id = ?').get(id) as { target: string }).target;
+        if (!pinned.startsWith('{')) conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(new ProjectIntegrationsStore(conn).saved() ?? targetWith(UPDATER, SIGNER)), id);
+        return Promise.resolve({
+          target: parsePinnedDeployment((conn.prepare('SELECT target FROM releases WHERE id = ?').get(id) as { target: string }).target), headCommitId: 'head', changedFiles: () => Promise.resolve([]),
+          probe: async (asked) => {
+            registry.entered?.();
+            await registry.wait;
+            return asked.map(({ id }) => ({ id, status: registry.signer, error: registry.signer === 'error' ? 'HTTP 503' : null }));
+          },
+        });
+      },
     },
   });
   const releaseId = releases.cutTrain('Train') ?? (() => { throw new Error('expected a train'); })();
@@ -136,4 +146,87 @@ test('a recipe saved at the gate drops the plan but keeps the choices of the com
   await releases.reprobe(releaseId);
   expect(includedIds(store, releaseId)).toEqual(['primary']);
   expect(releases.decide(releaseId, 'go')).toBe(releaseId);
+});
+
+type Conn = ReturnType<typeof testProject>;
+
+test.each([
+  ['a recipe saved over it', (conn: Conn) => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5), ['primary', 'updater']],
+  ['the deployment reset', (conn: Conn) => new ProjectIntegrationsStore(conn).reset('deployment', 5), ['primary', 'updater', 'signer']],
+])('a release at its gate with %s has no plan: it is shown as unchecked, waits even when it goes by itself, and goes once a reprobe plans it', async (_name, change, expected) => {
+  const { conn, releases, releaseId, published, store } = planned();
+  await releases.advance(releaseId, () => true);
+  conn.transaction(() => change(conn));
+  conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+  expect(store.publishPlan(releaseId)).toBeNull();
+  expect(releasesSource(conn).load().releases[0]).toMatchObject({ releaseId, imagesUnchecked: true });
+
+  await releases.advance(releaseId, () => true);
+  expect([conn.prepare('SELECT state FROM releases').get(), published]).toEqual([{ state: 'awaiting_gate' }, []]);
+  expect(() => releases.decide(releaseId, 'go')).toThrow('not yet checked');
+
+  await releases.reprobe(releaseId);
+  expect(includedIds(store, releaseId)).toEqual(expected);
+  expect(releasesSource(conn).load().releases[0]).not.toHaveProperty('imagesUnchecked');
+  await releases.advance(releaseId, () => true);
+  expect(published).toEqual([expected]);
+});
+
+test('the gate\'s go keeps the recipe the owner passed it on pinned, whatever the project is bound to since', async () => {
+  const { conn, releases, releaseId } = planned();
+  await releases.advance(releaseId, () => true);
+  const pinned = (): unknown => conn.prepare('SELECT target FROM releases').get();
+  const before = pinned();
+
+  releases.decide(releaseId, 'go');
+  expect(pinned()).toEqual(before);
+  expect(JSON.parse((before as { target: string }).target)).toMatchObject({ companions: [{ id: 'updater' }, { id: 'signer' }] });
+});
+
+/** Starts a reprobe of the release at its gate, makes `change` while the registry is being asked, and answers how that reprobe ended. */
+async function reprobeInterrupted(change: (context: ReturnType<typeof planned>) => void): Promise<{ context: ReturnType<typeof planned>; ended: Promise<unknown> }> {
+  const context = planned();
+  await context.releases.advance(context.releaseId, () => true);
+  let answer = (): void => undefined;
+  context.registry.wait = new Promise<void>((resolve) => { answer = resolve; });
+  const asked = new Promise<void>((resolve) => { context.registry.entered = resolve; });
+  const probing = context.releases.reprobe(context.releaseId);
+  const ended = probing.then(() => 'saved', (error: Error) => error.message);
+  await asked;
+  await expect(context.releases.reprobe(context.releaseId)).rejects.toThrow('busy');
+  change(context);
+  answer();
+  return { context, ended };
+}
+
+test('a reprobe saves nothing when the owner\'s choice of images changes while the registry is asked, and refuses a second one meanwhile', async () => {
+  const { context: { releaseId, store }, ended } = await reprobeInterrupted(({ releases, releaseId: id }) => releases.setImages(id, { signer: false }));
+  await expect(ended).resolves.toContain('changed while its images were being checked');
+  expect(includedIds(store, releaseId)).toEqual(['primary', 'updater']);
+  expect(store.publishOverrides(releaseId)).toEqual({ signer: false });
+});
+
+test('a reprobe saves nothing when the recipe changes while the registry is asked, so the old recipe\'s plan never lands on the new one', async () => {
+  const { context: { releaseId, store }, ended } = await reprobeInterrupted(({ conn }) => conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5)));
+  await expect(ended).resolves.toContain('changed while its images were being checked');
+  expect(store.publishPlan(releaseId)).toBeNull();
+});
+
+test('retrying a held release plans its images again for the recipe it now pins, before it publishes', async () => {
+  const { conn, releases, releaseId, registry, published, store } = planned();
+  await releases.advance(releaseId, () => true);
+  registry.publishFails = true;
+  releases.decide(releaseId, 'go');
+  await releases.advance(releaseId, () => true);
+  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'held' });
+
+  conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(targetWith(UPDATER), 5));
+  expect(store.publishPlan(releaseId)).toBeNull();
+  registry.publishFails = false;
+  expect(await releases.retryHeld(releaseId)).toBe(releaseId);
+  expect(includedIds(store, releaseId)).toEqual(['primary', 'updater']);
+  await releases.advance(releaseId, () => true);
+
+  expect(published).toEqual([['primary', 'updater', 'signer'], ['primary', 'updater']]);
+  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'released' });
 });

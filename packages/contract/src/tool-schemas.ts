@@ -171,7 +171,7 @@ const companionItem = obj(
     target: str('The Docker build stage to build.'), platforms: list({ type: 'string' }, 'The platforms to build, like linux/amd64 (at most 4).', 4),
     fixedTag: str('The one tag a "fixed" companion pushes.'), alsoLatest: bool('Whether a "release" companion also pushes :latest (default true).'),
     watchPaths: list({ type: 'string' }, 'Repository paths or globs whose change publishes an "on_change" companion.', 32),
-    verifyCommand: str('A shell command run on the built image before anything is pushed; {{image}} is the built image.'),
+    verifyCommand: str('Owner-only, set in Project Settings: Lead cannot add or change it (a saved one is kept as it is). A shell command run on the built image before anything is pushed; {{image}} is the built image.'),
   },
 );
 const envMap: JsonSchema = { type: 'object', description: 'Environment variables it is started with, each a string (default none).' };

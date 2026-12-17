@@ -512,11 +512,13 @@ const PLAN: readonly Plan[] = [
         { op: 'add', name: 'Docs', config: { transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'oauth' }, defaultScope: 'all_agents' },
       ]);
       expect(sent('integrations.mcpBindings')).toEqual([{ op: 'get' }, { op: 'set', serverId: 'm1', enabled: true, scope: 'all_agents' }]);
-      // `project` `setup` reads the bindings too, so this tool's own calls are the last six
-      expect(sent('integrations.bindings').slice(-6)).toEqual([
+      // `project` `setup` reads the bindings too, so this tool's own calls are the last seven
+      expect(sent('integrations.bindings').slice(-7)).toEqual([
         { op: 'get' },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' } },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' } },
+        // a bind with companions first reads the verifyCommands the owner saved, which it keeps and never lets Lead set
+        { op: 'get' },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', companions: [COMPANION] } },
         { op: 'save', binding: { area: 'preview', integrationKey: 'local-docker' } },
         { op: 'reset', area: 'deployment' },

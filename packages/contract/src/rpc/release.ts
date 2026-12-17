@@ -127,6 +127,8 @@ export const RELEASE_PROCEDURES = {
           publishPhase: optional(nullable(oneOf(['build', 'verify', 'git', 'push']))),
           /** Which images the release will push, while it waits at its gate: absent for a release with no companion images. */
           publishPlan: optional(nullable(publishPlan)),
+          /** Present (true) while a release at its gate or held may push companion images that no plan covers: a recipe saved or reset since dropped it, and a probe brings it back. */
+          imagesUnchecked: optional(boolean()),
           /** The images the release pushed or left out, once it ships. */
           publishedImages: optional(nullable(array(publishedImage))),
           /** The commit the release was cut from, once one is recorded. */

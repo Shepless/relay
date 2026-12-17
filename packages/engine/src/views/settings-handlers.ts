@@ -143,7 +143,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         if (area === 'deployment' && integrationKey !== 'relay') checkBuildPaths(repoDir, input.binding);
         conn.transaction(() => store.saveBinding(input.binding, (check?.now ?? Date.now)()));
       } else if (input.op === 'reset') {
-        conn.transaction(() => store.reset(input.area));
+        conn.transaction(() => store.reset(input.area, (check?.now ?? Date.now)()));
       }
       const { target, source } = await store.getDeployment(repoDir, env);
       const suggestedCompanions = suggestionsFor(target, repoDir);

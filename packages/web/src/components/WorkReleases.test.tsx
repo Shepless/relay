@@ -374,6 +374,20 @@ test('a gate with companion images lists the plan, toggles a companion and retri
     { releaseId: 'rel-6', decision: 'reprobe' },
   ]);
 
+  // a plan dropped by a deployment edit or reset leaves a Reprobe, on a held release as well as one at its gate
+  await screen.show('releases', { releases: [release({ imagesUnchecked: true })] });
+  expect(document.body.textContent).toContain('have not been checked');
+  await screen.show('releases', { releases: [release({ state: 'held', lastError: 'no plan', imagesUnchecked: true })] });
+  await click(button('Reprobe'));
+  expect(screen.calls('release.decide').at(-1)).toEqual({ releaseId: 'rel-6', decision: 'reprobe' });
+
+  // a publish part-way through shows the images already pushed, with their digests
+  await screen.show('releases', { releases: [release({
+    state: 'held', publishPhase: 'push', lastError: 'registry timeout', publishPlan: { computedAt: 1, baseCommitId: null, headCommitId: 'abcdef1', items: [planItem()] },
+    publishedImages: [{ id: 'primary', label: 'App', image: 'acme/app', tags: ['3.6.0'], status: 'pushed', reason: 'primary', digest: `localhost:5000/acme/app@sha256:${'d4'.repeat(32)}`, verified: false }],
+  })] });
+  expect(document.body.textContent).toContain('sha256:d4d4d4d4d4d4');
+
   const shipped = release({
     releaseId: 'rel-5', state: 'released', releasedAt: Date.now(), commitId: null,
     publishedImages: [
