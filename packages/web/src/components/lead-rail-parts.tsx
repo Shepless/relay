@@ -68,7 +68,7 @@ interface RailCardProps {
   readonly cue?: string | undefined;
   readonly model?: string | undefined;
   /** The status line: what the work is doing, then what is known of it. Absent for queued work. */
-  readonly status?: { readonly label: string; readonly detail?: string } | undefined;
+  readonly status?: { readonly label: string; readonly icon?: IconName | undefined; readonly detail?: string } | undefined;
   /** The active step's place in its workflow: draws the thin bottom track. */
   readonly progress?: { readonly step: number; readonly total: number } | undefined;
   /** Quiets the title, for work that has not started. */
@@ -76,14 +76,9 @@ interface RailCardProps {
   readonly onClick: () => void;
 }
 
-const STEP_ICONS = new Map<string, IconName>([
-  ['architecture', 'Blueprint'], ['ui design', 'Palette'], ['design', 'Palette'], ['build', 'Wrench'],
-  ['review', 'Eye'], ['test', 'Flask'], ['checks', 'Flask'], ['repair', 'FirstAidKit'], ['merge', 'GitMerge'],
-]);
-
 function StatusLine({ tone, status, model, progress }: Pick<RailCardProps, 'tone' | 'status' | 'model' | 'progress'>) {
   if (!status) return null;
-  const glyph = STEP_ICONS.get(status.label.toLowerCase().replace(/[_-]/g, ' '));
+  const glyph = status.icon;
   return (
     <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
       {glyph ? <span data-tone={tone} className={SIGNAL[tone].text}><Icon name={glyph} size={14} /></span> : <StatusIcon tone={tone} size={14} />}

@@ -7,6 +7,7 @@ import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RailCard, RailGroup } from './lead-rail-parts';
 import { RUN_STYLE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
+import type { IconName } from './relay/Icon';
 import { StatusRow } from './relay/Panel';
 import { SLICE_STATUS_TONE, StatusBadge, type StatusTone } from './relay/Status';
 import { TextLink } from './relay/Extras';
@@ -68,6 +69,18 @@ const AGENT_TONE: Readonly<Record<RunningAgent['state'], StatusTone>> = { runnin
 const sentence = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 const joined = (parts: readonly (string | undefined)[]): string | undefined => parts.filter(Boolean).join(' · ') || undefined;
 
+const STEP_ICONS = new Map<string, IconName>([
+  ['architecture', 'Blueprint'], ['ui_design', 'Palette'], ['research', 'Binoculars'], ['design', 'Palette'], ['build', 'Wrench'],
+  ['review', 'Eye'], ['test', 'Flask'], ['checks', 'Flask'], ['repair', 'FirstAidKit'], ['merge', 'GitMerge'],
+]);
+
+function stepIcon(name: string, workflowSlug?: string) {
+  const key = name.toLowerCase().replace(/[ -]/g, '_');
+  if (key === 'design' && (workflowSlug === 'architecture' || workflowSlug === 'ui_design')) return STEP_ICONS.get(workflowSlug);
+  if (key === 'investigate' && workflowSlug === 'research') return STEP_ICONS.get(workflowSlug);
+  return STEP_ICONS.get(key);
+}
+
 interface SliceCardProps extends RailSlice {
   /** The right of the card's top line: a queue position, an age. */
   readonly cue?: string;
@@ -90,7 +103,7 @@ export function SliceCard({ slice, status, cue, now, detail, onOpenSlice }: Slic
       tags={slice.milestoneCode === null ? [] : [slice.milestoneCode]}
       cue={cue ?? live?.elapsed}
       model={live?.model}
-      {...(queued ? { dim: true } : { status: { label: live?.label ?? status.label, ...optionalDetail(live === undefined ? detail : undefined) } })}
+      {...(queued ? { dim: true } : { status: live?.status ?? { label: status.label, ...optionalDetail(detail) } })}
       {...(live?.progress === undefined ? {} : { progress: live.progress })}
       onClick={() => onOpenSlice(slice.sliceId)}
     />
@@ -101,8 +114,9 @@ export function SliceCard({ slice, status, cue, now, detail, onOpenSlice }: Slic
 function sliceLiveFacts(slice: WorkRailSlice, now: number | undefined) {
   if (now === undefined || slice.currentStep === null) return undefined;
   const elapsed = slice.stepStartedAt === undefined ? undefined : duration(now - slice.stepStartedAt);
-  const progress = slice.stepIndex !== undefined && slice.stepTotal ? { step: slice.stepIndex + 1, total: slice.stepTotal } : undefined;
-  return { label: sentence(slice.currentStep), elapsed, model: slice.activeModel, progress };
+  const progress = slice.stepIndex !== undefined && slice.stepTotal ? { step: slice.stepIndex, total: slice.stepTotal } : undefined;
+  const status = { label: sentence(slice.currentStep), icon: stepIcon(slice.currentStep) };
+  return { status, elapsed, model: slice.activeModel, progress };
 }
 
 const optionalDetail = (detail: string | undefined) => (detail === undefined ? {} : { detail });
@@ -115,7 +129,9 @@ function playbookStatus(run: RailPlaybook, now: number) {
   if (active === undefined || (waiting === undefined && run.state !== 'running')) return { status: { label: RUN_STYLE[run.state].word, ...optionalDetail(plainTitle(run.title)) }, position };
   const elapsed = waiting !== undefined || active.startedAt === null ? undefined : duration(now - active.startedAt);
   const label = waiting === undefined ? sentence(active.name) : 'Waiting at gate';
-  return { status: { label, ...optionalDetail(joined([plainTitle(run.title), waiting && `${position}/${run.steps.length}`])) }, position, elapsed, model: active.model };
+  const icon = waiting === undefined ? stepIcon(active.name, run.workflowSlug) : undefined;
+  const detail = joined([plainTitle(run.title), waiting && `${position}/${run.steps.length}`]);
+  return { status: { label, icon, ...optionalDetail(detail) }, position, elapsed, model: active.model };
 }
 
 /** A playbook run as a rail card, opening its inspector; `cue` is what the group says of it (its wait, its age). */

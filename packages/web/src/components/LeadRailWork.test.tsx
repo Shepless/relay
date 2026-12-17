@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { LeadRail } from './LeadRail';
+import { Icon } from './relay/Icon';
 import type { RunningAgent } from './lead-chat-state';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -202,6 +203,30 @@ test('playbook runs are grouped by where they stand and open their run; a run\'s
   expect(playbooks.at(-1)).toBe(runId(4));
 });
 
+test('built-in playbooks show the workflow glyph even when their step names coincide', () => {
+  const cases = [['architecture', 'Blueprint'], ['ui_design', 'Palette'], ['research', 'Binoculars']] as const;
+  const playbooks = cases.map(([workflowSlug], index) => {
+    const template = DEFAULT_WORKFLOW_TEMPLATES[workflowSlug];
+    const running = step(template.steps[0]!.step_name, 'agent', 'running');
+    return { ...playbook(index + 1, template.title, 'running', [running]), workflowSlug };
+  });
+  renderRail({ ...BUSY, agents: [], work: { ...WORK, active: [], playbooks } });
+  const expected = document.createElement('div');
+  const root = createRoot(expected);
+  roots.push(root);
+  act(() => root.render(cases.map(([slug, name]) => <Icon key={slug} name={name} size={14} />)));
+  expect(rows('Active').map(row => row.querySelector('[data-tone] svg')?.innerHTML))
+    .toEqual(Array.from(expected.children, svg => svg.innerHTML));
+});
+
+test('a running single-step slice has no completed steps', () => {
+  const live = railSlice(1, 'Single step', { currentStep: 'build', stepIndex: 1, stepTotal: 1 });
+  renderRail({ ...BUSY, work: { ...WORK, active: [live] } });
+  const [slice] = rows('Active');
+  expect(slice?.textContent).toContain('Build1/1');
+  expect(slice?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('0');
+});
+
 test('slice cards clamp the title to two lines and show the milestone, the live step with its time and model, and a progress track; playbook cards lead with the objective and carry a violet wash', () => {
   const live = railSlice(1, 'A **very long** slice title', { currentStep: 'test', stepStartedAt: Date.now() - 42_000, activeModel: 'Claude Sonnet', stepIndex: 1, stepTotal: 4 });
   const run = playbook(2, 'UI Design', 'running', [
@@ -212,11 +237,11 @@ test('slice cards clamp the title to two lines and show the milestone, the live 
   renderRail({ ...BUSY, needs: [], releases: [], agents: [], work: { ...WORK, active: [live], playbooks: [{ ...run, objective: 'Design the daily workspace overhaul\nwith more detail below' }, { ...playbook(3, 'Plain title', 'running', [step('go', 'agent', 'running')]), objective: '  ' }] } });
   const [slice, withObjective, withoutObjective] = rows('Active');
   expect(textOf(slice, 'p', 'className')).toContain('line-clamp-2');
-  expect(slice?.textContent).toMatch(/^SliceM6\d+sA very long slice titleTest2\/4Claude Sonnet$/);
+  expect(slice?.textContent).toMatch(/^SliceM6\d+sA very long slice titleTest1\/4Claude Sonnet$/);
   expect(slice?.dataset.kind).toBe('slice');
   expect(slice?.querySelector('[role="progressbar"]')?.childElementCount).toBe(4);
   expect(withoutObjective?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('0');
-  expect(barOf(slice)).toBe('Step 2 of 4');
+  expect(barOf(slice)).toBe('Step 1 of 4');
   expect(withObjective?.dataset.kind).toBe('playbook');
   expect(withObjective?.className).toContain('bg-primary/6');
   expect(textOf(withObjective, 'p')).toBe('Design the daily workspace overhaul');
