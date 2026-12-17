@@ -247,6 +247,7 @@ test('an empty window says so and offers a longer one', async () => {
   expect(kpis()).toEqual(labels);
   expect(metrics?.getAttribute('aria-busy')).toBe('false');
   expect(document.querySelector('[role="status"]')?.textContent).toContain('Nothing ran in this window yet');
+  expect(metrics?.parentElement?.querySelector('[data-empty-state="page"]')).toBeNull();
   click(button('Show 30 days'));
   expect(screen.calls('efficiency.report')).toHaveLength(3);
   expect(button('30 days')?.getAttribute('aria-checked')).toBe('true');

@@ -168,7 +168,7 @@ function ReportView({ projectId, report, tab, window, onShowLonger }: {
     return (
       <EmptyState
         role="status"
-        size="page"
+        size="panel"
         icon="gauge"
         title="Nothing ran in this window yet"
         description="Releases, spend, step comparisons and check telemetry appear once work does."
