@@ -115,7 +115,7 @@ function sliceLiveFacts(slice: WorkRailSlice, now: number | undefined) {
   if (now === undefined || slice.currentStep === null) return undefined;
   const elapsed = slice.stepStartedAt === undefined ? undefined : duration(now - slice.stepStartedAt);
   const progress = slice.stepIndex !== undefined && slice.stepTotal ? { step: slice.stepIndex, total: slice.stepTotal } : undefined;
-  const status = { label: sentence(slice.currentStep), icon: stepIcon(slice.currentStep) };
+  const status = { label: sentence(slice.currentStep), icon: stepIcon(slice.currentStep, slice.workflowSlug) };
   return { status, elapsed, model: slice.activeModel, progress };
 }
 

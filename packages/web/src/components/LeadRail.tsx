@@ -1,5 +1,5 @@
 import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
-import { useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
@@ -12,6 +12,7 @@ import { StatusRow } from './relay/Panel';
 import { StatusBadge } from './relay/Status';
 import { Rail, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
+import { IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { LeadSource } from './LeadSource';
@@ -71,14 +72,26 @@ function initialWidth() {
   } catch {
     // Storage may be blocked by browser policy. Keep resizing available in memory.
   }
-  return 336;
+  return null;
+}
+
+// Numeric equivalent of clamp(336px, 28vw, 416px) for Rail, drag origins and aria-valuenow.
+const defaultWidth = () => Math.min(416, Math.max(336, Math.round(window.innerWidth * 0.28)));
+function watchWidth(update: () => void) {
+  window.addEventListener('resize', update);
+  return () => window.removeEventListener('resize', update);
 }
 
 function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
-  const [width, setWidth] = useState(initialWidth);
+  const [saved, setWidth] = useState(initialWidth);
+  const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const responsive = useSyncExternalStore(watchWidth, defaultWidth);
+  const width = expanded ? MAX_WIDTH : saved ?? responsive;
   const drag = useRef<{ id: number; right: number; latest: number } | null>(null);
   const commit = (next: number) => {
     const value = clampWidth(next);
+    setExpanded(false);
     setWidth(value);
     try {
       localStorage.setItem(WIDTH_KEY, String(value));
@@ -111,15 +124,31 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
         const capture = drag.current;
         if (!capture || capture.id !== event.pointerId) return;
         capture.latest = clampWidth(capture.right - event.clientX);
+        setExpanded(false);
         setWidth(capture.latest);
       }}
       onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
     />
   );
+  if (collapsed) return (
+    <div className="p-2">
+      <IconButton variant="toolbar" icon="panel-right" label="Show inspector" onClick={() => setCollapsed(false)} />
+    </div>
+  );
+  const toolbar = (
+    <div className="flex w-full min-w-0 items-center gap-2 px-2.5">
+      <div className="min-w-0 flex-1 [&_button]:px-1 [&_button]:text-xs">{header}</div>
+      <IconButton variant="toolbar" size="sm" icon={expanded ? 'ArrowRight' : 'maximize-2'}
+        label={expanded ? 'Restore inspector width' : 'Expand inspector'} onClick={() => setExpanded(!expanded)} />
+      <IconButton variant="toolbar" size="sm" icon="panel-right" label="Collapse inspector" onClick={() => setCollapsed(true)} />
+    </div>
+  );
   return (
-    <Rail width="lead" side="right" resize={{ width, handle }} topBarAligned aria-label="Lead panel" header={header}>
-      {panel}
-    </Rail>
+    <div className="flex min-h-0 shrink-0 bg-card">
+      <Rail width="lead" side="right" resize={{ width, handle }} topBarAligned aria-label="Lead panel" header={toolbar}>
+        {panel}
+      </Rail>
+    </div>
   );
 }
 
@@ -149,7 +178,7 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
       kind="inspector"
       title="Activity"
       below={<div className="px-4 pb-2">{view.header}</div>}
-      className="md:w-rail-lead max-md:h-[88%]"
+      className="bg-card md:w-rail-lead max-md:h-[88%]"
     >
       <div className="flex flex-col gap-0.5 p-2">{view.panel}</div>
     </Sheet>
@@ -218,7 +247,7 @@ function Agents({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpen
     return facts.loading ? <Skeleton className="h-20 w-full" /> : <RailNote text="All quiet" onOpenWork={onOpenWork} />;
   }
   return (
-    <div aria-label="Agents" role="region" className="flex shrink-0 flex-col gap-3 px-1 tabular-nums">
+    <div aria-label="Agents" role="region" className="flex shrink-0 flex-col gap-3 divide-y divide-edge px-1 tabular-nums [&>section+section]:pt-2 [&_[data-kind]]:rounded-lg [&_[data-slot=panel]]:border-0 [&_[data-slot=panel]>div]:divide-y-0">
       {needCount > 0 && (
         <RailGroup title="Needs you" count={needCount} tone="attention">
           {gates.map((release) => <GateRow key={release.releaseId} release={release} onOpenReleases={onOpenReleases} />)}

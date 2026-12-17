@@ -13,7 +13,7 @@ import type { Focus, LookItem } from './LookClosely';
 /** `+58 −21`, in the diff's own colours. */
 export const DiffStat = ({ additions, deletions }: { readonly additions: number; readonly deletions: number }) => (
   <span className="inline-flex gap-1.5 font-mono text-xs tabular-nums">
-    <span className="text-success">{`+${additions}`}</span><span className="text-destructive">{`−${deletions}`}</span>
+    <span className="text-add">{`+${additions}`}</span><span className="text-del">{`−${deletions}`}</span>
   </span>
 );
 
@@ -49,7 +49,7 @@ interface DiffFileProps {
 
 /** The file's change as one letter, in its signal colour. */
 const KIND = {
-  added: ['A', 'text-success'], modified: ['M', 'text-warning'], deleted: ['D', 'text-destructive'], renamed: ['R', 'text-info'],
+  added: ['A', 'text-add'], modified: ['M', 'text-warning'], deleted: ['D', 'text-del'], renamed: ['R', 'text-info'],
 } as const;
 
 export function ChangeBadge({ status }: { readonly status: DiffFileData['status'] }) {
@@ -111,10 +111,10 @@ export function Hunks({ id, file, controls, onLine, looks = [], layout = 'unifie
     return { line: cell.line, selected: (onRight || !shared) && selectedOf(cell.line), marks: onRight ? marksOf(cell.line).map((item) => item.n) : [], highlights: hitsOf(hunk, cell.at, onRight || !shared) };
   };
   return (
-    <div className="overflow-x-auto">
+    <div className="min-w-0">
       {file.hunks.map((hunk, hunkAt) => (
         <div key={hunk.header + hunk.newStart + hunk.oldStart}>
-          <div className="min-w-max bg-secondary px-3 font-mono text-[11px] leading-5 text-muted-foreground">{hunk.header}</div>
+          <div className="wrap-anywhere bg-secondary px-3 font-mono text-[11px] leading-5 text-muted-foreground">{hunk.header}</div>
           {pairs !== null ? (pairs[hunkAt] ?? []).map((row, at) => {
             const here = row.right === null ? [] : marksOf(row.right.line);
             return (
@@ -170,13 +170,13 @@ function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, look
   }, [focus, viewed, onViewed, folded, onFold, file.path, id]);
   const collapsed = viewed || folded;
   return (
-    <section id={id} aria-label={file.path} className="shrink-0 overflow-hidden rounded-lg border border-border bg-card">
-      <header className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
+    <section id={id} aria-label={file.path} className="min-w-0 shrink-0 overflow-clip rounded-lg border border-border bg-card">
+      <header className="sticky top-0 z-10 flex bg-card min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
         {onFold === undefined ? <FileName file={file} /> : (
           // the whole name row toggles, as the mock-up's summary row does; a Viewed file reads as collapsed and opening it unticks Viewed
           <button type="button" aria-expanded={!collapsed} aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${file.path}`}
             onClick={() => { if (collapsed && viewed) onViewed(file.path, false); onFold(file.path, !collapsed); }}
-            className="-ml-1 flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
+            className="-ml-1 flex min-w-0 flex-1 basis-32 cursor-pointer items-center gap-1 rounded-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
             <span className="flex size-7 shrink-0 items-center justify-center"><Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={14} /></span>
             <FileName file={file} />
           </button>

@@ -138,11 +138,13 @@ test('files start folded to their header with a change badge and counts; a file 
 test('added and removed lines carry a tinted wash, a gutter stripe and a signal-coloured sign', () => {
   mount();
   const row = (needle: string) => Array.from(document.querySelectorAll('section[aria-label="src/a.ts"] code')).find((each) => each.textContent?.includes(needle))?.parentElement;
-  expect(row('first();')?.className).toContain('bg-success/20');
-  expect(row('first();')?.className).toContain('border-success');
-  expect(row('first();')?.querySelector('code > span')?.className).toContain('text-success');
-  expect(row('old();')?.className).toContain('bg-destructive/20');
-  expect(row('old();')?.querySelector('code > span')?.className).toContain('text-destructive');
+  for (const [needle, tone] of [['first();', 'add'], ['old();', 'del']] as const) {
+    const line = row(needle)!;
+    expect(Array.from(line.classList)).toEqual(expect.arrayContaining(['border-l-2', `border-l-${tone}`, `bg-${tone}-wash`, `text-${tone}`, 'items-start']));
+    expect(line.querySelector('code')?.className).toContain('whitespace-pre-wrap wrap-anywhere');
+    expect(line.querySelectorAll(':scope > .tabular-nums')).toHaveLength(2);
+  }
+  expect(document.querySelector('section[aria-label="src/a.ts"] > header')?.className).toContain('sticky top-0');
   expect(row('start();')?.className).not.toContain('bg-');
 });
 
@@ -267,9 +269,9 @@ test('Esc discards an open comment, a single line is labelled L84, and approving
   expect(screen.reviews).toEqual([[true, '']]);
 });
 
-test('the diff scrolls inside its file, hides the old line gutter below md, and the footer wraps, so a 390px sheet never overflows', () => {
+test('the diff wraps hunk headers, hides the old line gutter below md, and the footer wraps, so a 390px sheet never overflows', () => {
   mount();
-  expect(document.querySelector('section[aria-label="src/a.ts"] .overflow-x-auto')).not.toBeNull();
+  expect(document.querySelector('section[aria-label="src/a.ts"] div.wrap-anywhere')).not.toBeNull();
   const row = document.querySelector('section[aria-label="src/a.ts"] .group');
   expect(row?.className).toContain('max-md:grid-cols-[2.25rem_2rem_1fr]');
   expect(row?.firstElementChild?.className).toContain('max-md:hidden');

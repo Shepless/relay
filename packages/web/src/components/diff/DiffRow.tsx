@@ -36,26 +36,39 @@ function withHighlights(text: string, highlights: readonly Highlight[]): ReactNo
   return parts;
 }
 
-/** Added and removed lines: a ~20% wash, a 2px gutter stripe, and a sign and line numbers in the same signal colour. */
-const TONE = { add: 'border-l-2 border-success bg-success/20', del: 'border-l-2 border-destructive bg-destructive/20', context: 'border-l-2 border-transparent' } as const;
-const COMPACT = { add: 'bg-success/10', del: 'bg-destructive/10', context: '' } as const;
+const TONE = {
+  add: 'border-l-add bg-add-wash text-add',
+  del: 'border-l-del bg-del-wash text-del',
+  context: 'border-l-transparent [&>span]:text-muted-foreground',
+} as const;
 const SIGN = { add: '+', del: '−', context: ' ' } as const;
-const INK = { add: 'text-success', del: 'text-destructive', context: 'text-muted-foreground' } as const;
+const ROW = 'group grid min-w-0 items-start border-l-2';
+const NUMBER = 'pr-2 text-right tabular-nums select-none';
+
+function LineCode({ line, highlights, marks }: Pick<SplitSideData, 'marks' | 'highlights'> & { line: DiffLineData }) {
+  return (
+    <code className="relative min-w-0 pr-2 pl-4 whitespace-pre-wrap wrap-anywhere">
+      <span className="absolute left-0 w-4 text-center font-bold select-none">{SIGN[line.kind]}</span>
+      {withHighlights(line.text, highlights)}
+      {marks.map((n) => <span key={n} aria-label={`Look closely ${n}`} className="ml-2 inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground select-none">{n}</span>)}
+    </code>
+  );
+}
 
 /** One unified-diff line: both line numbers, the `+` that comments on it, the sign and the code. */
 function DiffRowView({ compact, line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
   const anchor = lineAnchor(line);
   return (
-    <div className={cn('group grid items-center font-mono text-[11px] leading-5', TONE[line.kind],
-      compact ? 'grid-cols-[3rem_3rem_minmax(0,1fr)] [&_code]:whitespace-pre-wrap [&_code]:wrap-anywhere' : 'min-w-max grid-cols-[3rem_3rem_2rem_1fr] max-md:grid-cols-[2.25rem_2rem_1fr]',
-      compact && COMPACT[line.kind], selected && 'bg-primary/15')}>
-      <span className={cn('pr-2 text-right tabular-nums select-none', !compact && 'max-md:hidden', INK[line.kind])}>{line.oldLine}</span>
-      <span className={cn('pr-2 text-right tabular-nums select-none', INK[line.kind])}>{line.newLine}</span>
+    <div className={cn(ROW, 'font-mono text-xs leading-5', TONE[line.kind],
+      compact ? 'grid-cols-[3rem_3rem_minmax(0,1fr)]' : 'grid-cols-[3rem_3rem_2rem_minmax(0,1fr)] max-md:grid-cols-[2.25rem_2rem_1fr]',
+      selected && 'bg-primary/15')}>
+      <span className={cn(NUMBER, !compact && 'max-md:hidden')}>{line.oldLine}</span>
+      <span className={NUMBER}>{line.newLine}</span>
       {compact ? null : anchor !== null && onComment !== undefined ? (
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
           className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:size-7 max-md:opacity-100">+</button>
       ) : <span />}
-      <code className="pr-4 whitespace-pre"><span className={cn('font-bold select-none', INK[line.kind])}>{SIGN[line.kind]}</span>{withHighlights(line.text, highlights)}{marks.map((n) => <span key={n} aria-label={`Look closely ${n}`} className="ml-2 inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground select-none">{n}</span>)}</code>
+      <LineCode line={line} highlights={highlights} marks={marks} />
     </div>
   );
 }
@@ -75,13 +88,13 @@ function SplitHalf({ side, old = false, comment, onComment }: { readonly side: S
   if (line === null) return <div aria-hidden="true" data-gap="" className={cn('min-h-5 border-r border-border last:border-r-0', HATCH)} />;
   const anchor = comment ? lineAnchor(line) : null;
   return (
-    <div className={cn('group grid min-w-0 grid-cols-[3rem_2rem_1fr] items-start border-r border-border last:border-r-0', TONE[line.kind], side.selected && 'bg-primary/15')}>
-      <span className={cn('pr-2 text-right tabular-nums select-none', INK[line.kind])}>{old ? line.oldLine : line.newLine}</span>
+    <div className={cn(ROW, 'grid-cols-[3rem_2rem_minmax(0,1fr)] border-r border-r-border last:border-r-0', TONE[line.kind], side.selected && 'bg-primary/15')}>
+      <span className={NUMBER}>{old ? line.oldLine : line.newLine}</span>
       {anchor !== null && onComment !== undefined ? (
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
           className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100">+</button>
       ) : <span />}
-      <code className="pr-2 break-all whitespace-pre-wrap"><span className={cn('font-bold select-none', INK[line.kind])}>{SIGN[line.kind]}</span>{withHighlights(line.text, side.highlights)}{side.marks.map((n) => <span key={n} aria-label={`Look closely ${n}`} className="ml-2 inline-flex size-4 items-center justify-center rounded-full bg-primary text-[10px] text-primary-foreground select-none">{n}</span>)}</code>
+      <LineCode line={line} highlights={side.highlights} marks={side.marks} />
     </div>
   );
 }
@@ -95,7 +108,7 @@ interface SplitDiffRowProps {
 /** One side-by-side line pair: removals on the left, additions on the right, context on both. */
 function SplitDiffRowView({ left, right, onComment }: SplitDiffRowProps) {
   return (
-    <div className="grid grid-cols-2 font-mono text-[11px] leading-5">
+    <div className="grid grid-cols-2 font-mono text-xs leading-5">
       <SplitHalf side={left} old comment={left.line?.kind === 'del'} onComment={onComment} />
       <SplitHalf side={right} comment onComment={onComment} />
     </div>
@@ -114,6 +127,6 @@ const sameSide = (a: SplitSideData, b: SplitSideData): boolean => a.line === b.l
 
 const drawn = ({ selected, marks = [], highlights = [] }: DiffRowProps) => ({ selected, marks, highlights });
 
-export const DiffRow = memo(DiffRowView, (prev, next) => prev.line === next.line && prev.onComment === next.onComment && sameDrawn(drawn(prev), drawn(next)));
+export const DiffRow = memo(DiffRowView, (prev, next) => prev.compact === next.compact && prev.line === next.line && prev.onComment === next.onComment && sameDrawn(drawn(prev), drawn(next)));
 
 export const SplitDiffRow = memo(SplitDiffRowView, (prev, next) => prev.onComment === next.onComment && sameSide(prev.left, next.left) && sameSide(prev.right, next.right));

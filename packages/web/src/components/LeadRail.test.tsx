@@ -23,10 +23,30 @@ function dock() {
   return document.querySelector<HTMLElement>('aside[aria-label="Lead panel"]')!;
 }
 
-test('the docked inspector has a full-width tab group without a divider or side padding', () => {
-  const tabs = dock().querySelector('[aria-label="Inspector"]')!;
-  expect(tabs.classList.contains('w-full')).toBe(true);
-  expect(tabs.parentElement!.className).not.toMatch(/border-b|px-/);
+test('the pill inspector follows the viewport and restores its tab and width after expanding and collapsing', () => {
+  vi.stubGlobal('innerWidth', 1400);
+  const rail = dock();
+  const tabs = rail.querySelector('[aria-label="Inspector"]')!;
+  expect(rail.parentElement?.classList.contains('bg-card')).toBe(true);
+  expect(tabs.className).toContain('rounded-full');
+  expect(tabs.className).toContain('bg-track');
+  expect(tabs.querySelector('[data-state="on"]')?.className).toContain('data-[state=on]:bg-selected');
+  expect(rail.firstElementChild?.className).not.toContain('border-b');
+  expect(rail.style.width).toBe('392px');
+  vi.stubGlobal('innerWidth', 1800);
+  act(() => void window.dispatchEvent(new Event('resize')));
+  expect(rail.style.width).toBe('416px');
+  const click = (label: string) => act(() => document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  act(() => tabs.querySelectorAll('button')[1]!.click());
+  click('Expand inspector');
+  expect(rail.style.width).toBe('560px');
+  click('Restore inspector width');
+  click('Collapse inspector');
+  expect(document.contains(rail)).toBe(false);
+  click('Show inspector');
+  expect(document.querySelector<HTMLElement>('aside[aria-label="Lead panel"]')?.style.width).toBe('416px');
+  expect(document.body.textContent).toContain('Source unavailable');
+  expect(localStorage.getItem('relay.leadRail.width')).toBeNull();
 });
 
 test('the left separator clamps pointer drags and restores keyboard changes after remount', () => {

@@ -238,6 +238,7 @@ test('slice cards clamp the title to two lines and show the milestone, the live 
   const [slice, withObjective, withoutObjective] = rows('Active');
   expect(textOf(slice, 'p', 'className')).toContain('line-clamp-2');
   expect(slice?.textContent).toMatch(/^SliceM6\d+sA very long slice titleTest1\/4Claude Sonnet$/);
+  expect(slice?.querySelector('.ml-auto')?.classList.contains('tabular-nums')).toBe(true);
   expect(slice?.dataset.kind).toBe('slice');
   expect(slice?.querySelector('[role="progressbar"]')?.childElementCount).toBe(4);
   expect(withoutObjective?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('0');
