@@ -72,7 +72,6 @@ function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<Sou
   const [selected, select] = useState<string>();
   const byPath = useMemo(() => new Map(changes.map(file => [file.path, file])), [changes]);
   const paths = useMemo(() => diff.paths ?? [...byPath.keys()], [diff.paths, byPath]);
-  if (diff.source === 'none') return <p className="text-muted-foreground">No worktree available for this slice.</p>;
   return (
     <>
       <ListLimit diff={diff} files={files && !!diff.paths} />

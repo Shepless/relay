@@ -3,7 +3,7 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { RepoEventBus, type RepoEvent } from './events';
-import { tempRepo } from './fixture';
+import { sh, tempRepo } from './fixture';
 import { RepoWatcher } from './watcher';
 
 afterEach(() => { vi.useRealTimers(); });
@@ -11,6 +11,7 @@ afterEach(() => { vi.useRealTimers(); });
 test('only active directories emit debounced edits and atomic git changes, until close', async ({ onTestFinished }) => {
   const { repo, cleanup } = tempRepo();
   onTestFinished(cleanup);
+  sh(repo, 'checkout', '-q', '-b', 'dist/topic');
   for (const name of ['src', 'dist', '.next', 'node_modules']) mkdirSync(join(repo, name));
   const bus = new RepoEventBus();
   const seen: RepoEvent[] = [];
@@ -24,7 +25,16 @@ test('only active directories emit debounced edits and atomic git changes, until
   await watcher.start(repo);
   vi.useFakeTimers();
   const git = join(realpathSync(repo), '.git');
-  expect([...dirs.keys()].sort()).toEqual([repo, join(repo, 'src'), git, join(git, 'refs', 'heads')].sort());
+  const heads = join(git, 'refs', 'heads');
+  expect([...dirs.keys()].sort()).toEqual([repo, join(repo, 'src'), git, heads, join(heads, 'dist')].sort());
+  dirs.get(repo)!('change', 'dist');
+  vi.advanceTimersByTime(600);
+  expect(seen).toEqual([]);
+  dirs.get(join(heads, 'dist'))!('change', 'topic');
+  vi.advanceTimersByTime(600);
+  dirs.get(heads)!('change', 'dist');
+  vi.advanceTimersByTime(600);
+  expect(seen.splice(0).map(event => event.type)).toEqual(['head.changed', 'head.changed']);
   dirs.get(join(repo, 'src'))!('change', 'file');
   vi.advanceTimersByTime(599);
   dirs.get(repo)!('change', 'file');

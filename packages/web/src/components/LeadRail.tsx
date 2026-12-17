@@ -252,7 +252,9 @@ function SourceSubscription(props: Omit<React.ComponentProps<typeof LeadSource>,
   const entry = useView({ name: 'source', projectId, ...(sliceId ? { sliceId } : {}) });
   const snapshot = entry.status === 'ready' ? entry.value : entry.status;
   const loadFullFile = useLoadFullFile(projectId, sliceId);
-  return <LeadSource {...props} loadFullFile={loadFullFile} source={typeof snapshot !== 'string' && snapshot.source === 'none' && !sliceId ? 'error' : snapshot} />;
+  // Only active slices are selectable, so a missing diff is retryable for either target.
+  const source = typeof snapshot !== 'string' && snapshot.source === 'none' ? 'error' : snapshot;
+  return <LeadSource {...props} loadFullFile={loadFullFile} source={source} />;
 }
 
 function Agents({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps) {

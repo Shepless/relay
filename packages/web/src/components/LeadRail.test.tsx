@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
+import { viewSub } from '@relay-v3/contract';
 import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { TransportProvider } from '../transport/react';
+import { RelaySocket } from '../transport/ws';
 import { XL_UP } from '../ui/use-media-query';
 import { LeadActivity, LeadRail } from './LeadRail';
 
@@ -17,8 +21,12 @@ const noop = () => undefined;
 const props = { projectId: 'p', needs: [], runningAgents: [], leadChats: [],
   onOpenSlice: noop, onOpenAgent: noop, onOpenChat: noop, onOpenPlaybook: noop };
 
-function mountRail() {
+function desktop() {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop }));
+}
+
+function mountRail() {
+  desktop();
   return renderOnWire(<LeadRail {...props} />);
 }
 
@@ -101,6 +109,43 @@ test('Source renders pushed revisions without focus reads and resubscribes after
   act(() => agents!.click());
   act(() => source!.click());
   expect(wire.views().filter(name => name === 'source')).toHaveLength(2);
+});
+
+test('Retry reads the same active slice after a failed Git read', ({ onTestFinished }) => {
+  desktop();
+  const slice = {
+    sliceId: '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f', milestoneId: '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b',
+    milestoneCode: 'M127', milestoneTitle: 'Source', title: 'Build', state: 'active', hold: null, nextRetryAt: null,
+    currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0,
+  };
+  const replies = [
+    { ...clean, source: 'none', worktree: null },
+    { ...clean, worktree: { path: '/build', branch: 'relay/build' } },
+  ];
+  // Each target change and retry gets a new subscription id.
+  const socket = new RelaySocket(events => ({
+    close: noop,
+    send(text) {
+      const message = JSON.parse(text) as { type: string };
+      if (message.type !== 'view.sub') return;
+      const { subId, view } = viewSub.parse(message);
+      const patch = (value: unknown) => events.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name: view.name, value } }));
+      if (view.name === 'workRail') patch({ active: [slice], queued: [], recent: [], playbooks: [] });
+      if (view.name === 'source') patch(view.sliceId === slice.sliceId ? replies.shift() : clean);
+    },
+  }));
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  onTestFinished(() => { act(() => root.unmount()); socket.close(); });
+  act(() => root.render(<TransportProvider socket={socket}><LeadRail {...props} /></TransportProvider>));
+  act(() => document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')[1]!.click());
+  const trigger = document.querySelector('[aria-label="Branch / Worktree: main"]')!;
+  act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  act(() => document.querySelector<HTMLElement>('[role="menuitem"]:last-child')!.click());
+  const retry = document.querySelector<HTMLButtonElement>('[role="alert"] button');
+  expect(retry?.textContent).toBe('Retry');
+  act(() => retry!.click());
+  expect(document.querySelector('[aria-label="Branch / Worktree: relay/build"]')).not.toBeNull();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
 });
 
 test('the phone inspector subscribes only on activation and retries a failed view', async () => {

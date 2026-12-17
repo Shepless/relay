@@ -4,8 +4,9 @@ import { join, sep } from 'node:path';
 import type { RepoEventBus } from './events';
 import { runGit } from './git';
 
-const ignored = new Set(['.git', 'node_modules', 'dist', '.next']);
+const ignoredFiles = new Set(['.git', 'node_modules', 'dist', '.next']);
 type Kind = 'files' | 'git' | 'heads';
+const ignored = (kind: Kind, name: string | null) => kind === 'files' && name !== null && ignoredFiles.has(name);
 type OpenWatch = (dir: string, change: (event: string, name: string | null) => void) => { close(): void; on(event: 'error', listener: () => void): void };
 
 /** Watch directories so atomic replacements of HEAD and index stay visible. Walk explicitly on
@@ -43,12 +44,12 @@ export class RepoWatcher {
     if (kind === 'git') return;
     for await (const entry of await opendir(dir)) {
       if (this.handles.get(dir) !== handle) break;
-      if (entry.isDirectory() && !ignored.has(entry.name)) await this.add(join(dir, entry.name), kind);
+      if (entry.isDirectory() && !ignored(kind, entry.name)) await this.add(join(dir, entry.name), kind);
     }
   }
 
   private changed(dir: string, kind: Kind, event: string, name: string | null): void {
-    if (this.stop.signal.aborted || (name && ignored.has(name))) return;
+    if (this.stop.signal.aborted || ignored(kind, name)) return;
     if (kind === 'git' && name && !['HEAD', 'index', 'packed-refs'].includes(name)) return;
     this.head ||= kind !== 'files';
     clearTimeout(this.timer);
