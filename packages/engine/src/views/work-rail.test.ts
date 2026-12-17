@@ -332,10 +332,10 @@ test.each([
     stepOutcomes: { build: 'succeeded', test: 'succeeded', review: 'failed' },
   },
   {
-    scenario: 'a live replan',
-    currentStep: 'replan',
+    scenario: 'a live replan before review and human approval',
+    currentStep: 'replan', gated: true,
     attempts: [['build', 1, 'succeeded'], ['test', 2, 'failed'], ['repair', 3, 'failed']],
-    stepNames: ['build', 'test', 'review', 'repair', 'merge', 'replan'], stepIndex: 6,
+    stepNames: ['build', 'test', 'review', 'repair', 'human_gate', 'merge', 'replan'], stepIndex: 7,
     stepOutcomes: { build: 'succeeded', test: 'failed', repair: 'failed' },
   },
 ] as const)('the built-in Feature track shows actual attempts during $scenario', ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes, ...rest }) => {
