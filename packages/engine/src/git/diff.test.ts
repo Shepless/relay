@@ -1,10 +1,22 @@
 import { DIFF_LIMITS, RPC_CATALOG } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
-import { symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { open, readlink } from 'node:fs/promises';
+import { platform } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { readReleaseDiff, readSliceDiff, readWorkingDiff, type DiffPlaces } from './diff';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
+import { gitRecords } from './git';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, open: vi.fn(fs.open), readlink: vi.fn(fs.readlink) };
+});
+vi.mock('node:os', async (importOriginal) => {
+  const os = await importOriginal<typeof import('node:os')>();
+  return { ...os, platform: vi.fn(os.platform) };
+});
 
 const id = (name: string): string => `00000000-0000-4000-8000-${name.padStart(12, '0')}`;
 const [M1, M2, S1, S2, S3, RUN] = [id('a1'), id('a2'), id('b1'), id('b2'), id('b3'), id('c1')] as [string, string, string, string, string, string];
@@ -166,6 +178,42 @@ test('the project diff combines index, disk and non-ignored new files, with opti
   expect(await readWorkingDiff(places, '*')).toMatchObject({ totalFiles: 1, files: [{ path: '*', hunks: [{ lines: [{ text: 'literal' }] }] }] });
 });
 
+test('a removed directory selects no changes, but a deleted child keeps its own counts and patch', async () => {
+  const { places, repo } = project();
+  commit(repo, { 'dir/a': 'one\n', 'dir/b': 'two\nthree\n' });
+  rmSync(join(repo, 'dir'), { recursive: true });
+  expect(await readWorkingDiff(places, 'dir')).toMatchObject({ totalFiles: 0, totalDeletions: 0, files: [] });
+  expect(await readWorkingDiff(places, 'dir/a')).toMatchObject({
+    totalFiles: 1, totalDeletions: 1, files: [{ path: 'dir/a', status: 'deleted', hunks: [{ lines: [{ text: 'one' }] }] }],
+  });
+});
+
+test.each([
+  ['file', process.platform], ['parent', 'linux'], ['parent', 'darwin'],
+] as const)('a symlink replacing an untracked %s between listing and open cannot disclose outside contents on %s', async (part, os) => {
+  const { places, repo, root } = project();
+  const dir = join(repo, 'dir');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'a'), 'inside');
+  writeFileSync(join(root, 'a'), 'outside');
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(platform).mockReturnValueOnce(os);
+  vi.mocked(open).mockImplementationOnce(async (...args) => {
+    const replaced = part === 'file' ? join(dir, 'a') : dir;
+    renameSync(replaced, join(root, 'original'));
+    symlinkSync(part === 'file' ? join(root, 'a') : root, replaced);
+    // Use the native kernel where possible. Supply only the other OS's missing primitive.
+    if (os === 'darwin' && process.platform !== os && (Number(args[1]) & 0x20000000)) {
+      throw Object.assign(new Error('Symlink in path'), { code: 'ELOOP' });
+    }
+    if (os === 'linux' && process.platform !== os) {
+      vi.mocked(readlink).mockResolvedValueOnce(await fs.realpath(args[0]));
+    }
+    return fs.open(...args);
+  });
+  expect(await readWorkingDiff(places, part === 'file' ? 'dir/a' : undefined)).toMatchObject({ totalFiles: 0, files: [] });
+});
+
 test('an unborn branch has no history and compares staged contents against the empty tree', async () => {
   const { places, repo } = project();
   sh(repo, 'switch', '--orphan', 'fresh');
@@ -191,4 +239,10 @@ test('project paths and recent history are capped independently of the file filt
   expect(diff.paths).toHaveLength(2000);
   expect(diff.truncatedPaths).toBe(true);
   expect(diff.commits?.map(({ subject }) => subject)).toEqual(Array.from({ length: 15 }, (_, i) => String(14 - i)));
+
+  // The same names as tracked records would exceed 64 MiB with this format.
+  sh(repo, 'add', '-A');
+  const prefix = 'x'.repeat(35_000);
+  const args = ['ls-files', '-z', `--format=${prefix}%(path)`];
+  expect(await gitRecords(repo, args, places.signal, 2)).toEqual([`${prefix}0`, `${prefix}1`]);
 });

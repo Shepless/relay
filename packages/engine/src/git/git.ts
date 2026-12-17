@@ -6,7 +6,7 @@
 // (`…/worktrees/{build,look}/<id>`) or whose `.git` is a file is run with an explicit `--git-dir`/`--work-tree` only
 // once that file is proven to point at a worktree git itself made, owned by this user, whose back-link names this very
 // folder. A planted `.git` folder, missing `.git`, or replaced `.git` pointing anywhere else is refused.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -128,14 +128,19 @@ async function worktreeGitDirProblem(gitDir: string, dotGit: string, workTree: s
   return commonReal === repoReal ? null : 'its git dir is not inside the repository it names';
 }
 
-/** Runs `git args` in `cwd`, never through a shell, never prompting for credentials; `signal` kills it (and rejects). */
-async function exec(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitExit> {
+async function gitCommand(cwd: string, args: readonly string[]) {
   const location = await worktreeGitArgs(cwd);
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
   for (const key of REDIRECTING_ENV) delete env[key];
+  return { argv: [...SAFE_ARGS, ...location, ...withNoExtDiff(args)], env };
+}
+
+/** Runs `git args` in `cwd`, never through a shell, never prompting for credentials; `signal` kills it (and rejects). */
+async function exec(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitExit> {
+  const { argv, env } = await gitCommand(cwd, args);
   return new Promise((done, reject) => {
     const options = { cwd, env, signal, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8' } as const;
-    execFile('git', [...SAFE_ARGS, ...location, ...withNoExtDiff(args)], options, (error, stdout, stderr) => {
+    execFile('git', argv, options, (error, stdout, stderr) => {
       if (!error) return done({ code: 0, stdout, stderr });
       if (typeof error.code === 'number') return done({ code: error.code, stdout, stderr });
       reject(error);
@@ -151,6 +156,54 @@ export async function runGit(cwd: string, args: readonly string[], signal?: Abor
   const result = await exec(cwd, args, signal);
   if (result.code !== 0) throw failure(args, result);
   return result.stdout;
+}
+
+/**
+ * Read only a prefix of a -z listing. Keep bytes until decoding so a chunk boundary can
+ * split a UTF-8 name. Even a malformed listing with no terminator has a byte ceiling.
+ */
+export async function gitRecords(cwd: string, args: readonly string[], signal: AbortSignal, limit: number): Promise<string[]> {
+  const { argv, env } = await gitCommand(cwd, args);
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', argv, { cwd, env, signal, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let count = 0;
+    let stderr = '';
+    let error: Error | undefined;
+    const fail = (cause: Error) => {
+      error ??= cause;
+      if (!child.killed) child.kill('SIGKILL');
+    };
+    child.on('error', fail);
+    child.stderr.on('error', fail).setEncoding('utf8').on('data', (chunk: string) => {
+      if (stderr.length < 8192) stderr += chunk.slice(0, 8192 - stderr.length);
+    });
+    child.stdout.on('error', fail).on('data', (chunk: Buffer) => {
+      if (error || count === limit) return;
+      let end = chunk.length;
+      for (let i = chunk.indexOf(0); i !== -1; i = chunk.indexOf(0, i + 1)) {
+        if (++count === limit) {
+          end = i + 1;
+          child.kill('SIGKILL');
+          break;
+        }
+      }
+      bytes += end;
+      if (bytes > MAX_OUTPUT_BYTES) return fail(new Error('Git listing exceeds output limit'));
+      chunks.push(chunk.subarray(0, end));
+    });
+    // Wait for process exit and both pipes even on cancellation or deliberate early stop.
+    child.once('close', (code, killedBy) => {
+      if (error) return reject(error);
+      if (signal.aborted) return reject(signal.reason);
+      if (code !== 0 && !(count === limit && killedBy === 'SIGKILL')) {
+        return reject(failure(args, { code: code ?? -1, stdout: '', stderr }));
+      }
+      resolve(Buffer.concat(chunks, bytes).toString('utf8').split('\0', count));
+    });
+  });
 }
 
 /** Runs `git args` in `cwd`; false when it exits 1 (the expected "no"), throws on any other failure. */
