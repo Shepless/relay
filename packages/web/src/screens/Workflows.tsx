@@ -2,6 +2,9 @@ import { replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow,
 import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type SetStateAction } from 'react';
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
+import { Select } from '../components/relay/Form';
+import { Skeleton } from '../components/relay/Extras';
+import { navigate, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { EmptyState } from '../components/relay/Panel';
 import { StatusDot } from '../components/relay/Status';
 import { CanvasPage } from '../components/relay/Templates';
@@ -12,7 +15,7 @@ import { WorkflowDrawer } from '../components/workflow-canvas/WorkflowDrawer';
 import { CallError, ModelBanner, ProblemBanner, ScopeBanner, type Fix, type Label, type Origin } from '../components/workflow-canvas/WorkflowNotices';
 import type { CanvasEntity } from '../components/workflow-canvas/WorkflowNodes';
 import { AddStepSheet, WorkflowPickerSheet, WorkflowRail } from '../components/workflow-canvas/WorkflowPalette';
-import { DesktopToolbar, PhoneToolbar, type Removal, type Scope } from '../components/workflow-canvas/WorkflowToolbar';
+import { DesktopToolbar, PhoneToolbar, type Removal } from '../components/workflow-canvas/WorkflowToolbar';
 import {
   applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, moveWorkflowStep, removeWorkflowStep, stepTitle,
 } from '../components/workflow-canvas/workflow-model';
@@ -32,16 +35,13 @@ type Selection = { readonly id: string; readonly entity: DrawerEntity };
 type Policy = WorkflowDefinition['onFailure'];
 type Replacement = Pick<RpcInput<'global.workflows.replaceModel'>, 'from' | 'to'>;
 /** A workflow as a view lists it: where it is defined, and whether a project's override replaces a global one. */
+type Scope = 'project' | 'global';
 type ScopedRow = { readonly workflow: Workflow; readonly scope: Scope; readonly overridden: boolean };
-/** Every unsaved draft of both scopes, by `${scope}:${slug}`: a slug may be drafted in each at once. */
+/** Every unsaved draft of both scopes, by `${scope}:${projectId}:${slug}`: a slug may be drafted in each at once. */
 type Drafts = Readonly<Record<string, WorkflowDefinition>>;
 type DraftState = readonly [Drafts, Dispatch<SetStateAction<Drafts>>];
 
 const WORKFLOWS = { name: 'workflows' } as const;
-const draftKey = (scope: Scope, slug: string): string => `${scope}:${slug}`;
-const TAGS: Readonly<Record<Origin, string | null>> = { global: null, inherited: 'Global', override: 'Override', project: 'Project only' };
-
-/** Only the fields a save carries: what a draft and its saved row are compared on. */
 const definitionOf = ({ slug, title, kind, usesWorktree, onFailure, steps }: WorkflowDefinition): WorkflowDefinition =>
   ({ slug, title, kind, usesWorktree, onFailure, steps });
 
@@ -90,9 +90,8 @@ function actionOf(origin: Origin, custom: boolean): Removal | null {
 }
 
 /** Saved rows plus each workflow's draft; a draft equal to its row is dropped, so dirty means "differs from saved". */
-function useDrafts([all, setAll]: DraftState, rows: readonly ScopedRow[], scope: Scope) {
+function useDrafts([all, setAll]: DraftState, rows: readonly ScopedRow[], scope: Scope, prefix: string) {
   const stored = useMemo(() => new Map(rows.map((row) => [row.workflow.slug, row])), [rows]);
-  const prefix = draftKey(scope, '');
   const drafts = useMemo(() => Object.fromEntries(Object.entries(all).filter(([key]) => key.startsWith(prefix)).map(([, draft]) => [draft.slug, draft])), [all, prefix]);
   useEffect(() => {
     setAll((now) => {
@@ -101,26 +100,26 @@ function useDrafts([all, setAll]: DraftState, rows: readonly ScopedRow[], scope:
     });
   }, [stored, prefix, setAll]);
   const drop = useCallback((slug: string) => setAll((now) => {
-    const key = draftKey(scope, slug);
+    const key = prefix + slug;
     return key in now ? Object.fromEntries(Object.entries(now).filter(([each]) => each !== key)) : now;
-  }), [scope, setAll]);
+  }), [prefix, setAll]);
   /** A draft back to what is saved (an Undo, a toggle turned back) is no draft: kept, it would hide a later server change. */
   const put = useCallback((workflow: WorkflowDefinition) => {
     const row = stored.get(workflow.slug);
     if (row !== undefined && same(row.workflow, workflow)) drop(workflow.slug);
-    else setAll((now) => ({ ...now, [draftKey(scope, workflow.slug)]: workflow }));
-  }, [stored, drop, scope, setAll]);
+    else setAll((now) => ({ ...now, [prefix + workflow.slug]: workflow }));
+  }, [stored, drop, prefix, setAll]);
   /**
    * Replace model's swap, made in every open draft the server swapped too, so saving one never puts the old model back:
    * the host-wide swap reaches every draft; a project's reaches only its own overrides, never a workflow it inherits.
    */
   const replaceInDrafts = useCallback(({ from, to }: Replacement) => setAll((now) => Object.fromEntries(Object.entries(now).map(([key, draft]) => {
-    const reached = scope === 'global' || (key.startsWith(draftKey('project', '')) && stored.get(draft.slug)?.scope !== 'global');
+    const reached = scope === 'global' || (key.startsWith(prefix) && stored.get(draft.slug)?.scope !== 'global');
     return [key, reached ? { ...draft, steps: draft.steps.map((step) => ({ ...step, models: replaceSlotModel(step.models, from, to) })) } : draft];
-  }))), [scope, stored, setAll]);
+  }))), [prefix, scope, stored, setAll]);
   const entries = useMemo(() => {
     const entry = (workflow: WorkflowDefinition, origin: Origin, custom: boolean, unsaved: boolean, saved: boolean) =>
-      ({ workflow, origin, custom, unsaved, saved, tag: origin === 'global' ? (custom ? 'Custom' : null) : TAGS[origin], action: actionOf(origin, custom), needsModel: stepsNeedingModel(workflow).length > 0 });
+      ({ workflow, origin, custom, unsaved, saved, action: actionOf(origin, custom), needsModel: stepsNeedingModel(workflow).length > 0 });
     const kept = rows.map((row) => {
       const draft = drafts[row.workflow.slug];
       const origin: Origin = scope === 'global' ? 'global' : row.scope === 'global' ? 'inherited' : row.overridden ? 'override' : 'project';
@@ -151,29 +150,54 @@ function useCalls() {
 type Entry = ReturnType<typeof useDrafts>['entries'][number];
 
 export function Workflows({ projectId }: { readonly projectId: string | null }) {
-  const [scope, setScope] = useState<Scope>('global');
+  const location = useLocation();
+  const [selected, setSelected] = useState(location.params.get('workflowScope') === 'project' ? projectId : null);
+  // Consume Manage's launch hint so subsequent dock navigation starts at Global.
+  useEffect(() => {
+    if (location.settings?.section !== 'workflows' || !location.params.has('workflowScope')) return;
+    const params = new URLSearchParams(location.params);
+    params.delete('workflowScope');
+    navigate(settingsOverlayHref({ ...location, params }, 'workflows'), { replace: true });
+  }, [location]);
+  const view = useView({ name: 'projects' });
+  const projects = useLastReady(view)?.projects;
+  const options = useMemo(() => [
+    { value: 'global', label: 'Global (all projects)' },
+    ...(projects ?? []).map(({ projectId: id, summary }) => ({ value: 'project:' + id, label: summary.title || id })),
+  ], [projects]);
+  const scope = selected === null ? 'global' : 'project';
+  const value = selected === null ? 'global' : 'project:' + selected;
   const draftState = useState<Drafts>({});
   const providers = useProviders(useTransport());
-  // Keyed by scope: the other scope's view, chosen workflow and editor never show through while its rows load.
-  return <ScopedWorkflows key={scope} scope={scope} projectId={projectId} onScope={setScope} draftState={draftState} providers={providers} />;
+  const phone = useMediaQuery(BELOW_MD);
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-3 border-b border-hairline px-4 py-2">
+        <span className="label">Scope</span>
+        <Select aria-label="Workflow scope" size={phone ? 'touch' : 'sm'} className="w-full md:w-64 [&>span]:truncate"
+          options={options} value={value} onValueChange={(next) => setSelected(next === 'global' ? null : next.slice('project:'.length))} />
+      </div>
+      <CallError message={view.status === 'error' ? view.message : null} />
+      <ScopedWorkflows key={value} scope={scope} projectId={selected} draftState={draftState} providers={providers} />
+    </>
+  );
 }
 
 interface ScopedWorkflowsProps {
   readonly providers: ReturnType<typeof useProviders>;
   readonly scope: Scope;
   readonly projectId: string | null;
-  readonly onScope: (scope: Scope) => void;
   readonly draftState: DraftState;
 }
 
-function ScopedWorkflows({ scope, projectId, onScope, draftState, providers }: ScopedWorkflowsProps) {
+function ScopedWorkflows({ scope, projectId, draftState, providers }: ScopedWorkflowsProps) {
   const target = scope === 'project' && projectId !== null ? projectId : undefined;
   const view = useView(useMemo(() => (target === undefined ? WORKFLOWS : { name: 'projectWorkflows', projectId: target } as const), [target]));
   const rows = useLastReady(view)?.workflows ?? null;
   const listed = useMemo<readonly ScopedRow[]>(() => (rows ?? []).filter((row) => target !== undefined || row.scope === 'global'), [rows, target]);
   // What Replace model counts and swaps: the host's workflows, or in a project only the overrides it defines.
   const replaceable = useMemo(() => listed.filter((row) => row.scope === scope).map((row) => row.workflow), [listed, scope]);
-  const drafts = useDrafts(draftState, listed, scope);
+  const drafts = useDrafts(draftState, listed, scope, `${scope}:${encodeURIComponent(projectId ?? '')}:`);
   const calls = useCalls();
   const [slug, setSlug] = useState<string | null>(null);
   const chosen = drafts.entries.find((entry) => entry.workflow.slug === slug);
@@ -183,13 +207,14 @@ function ScopedWorkflows({ scope, projectId, onScope, draftState, providers }: S
     if (slug !== null && rows !== null && chosen === undefined) setSlug(null);
   }, [slug, rows, chosen]);
   const current = chosen ?? drafts.entries[0];
-  if (rows === null) return <EmptyState icon="workflow" title="Loading workflows…" description="The workflows show here once they have been read." />;
+  if (view.status === 'error') return <CallError message={view.message} />;
+  if (rows === null) return <div role="status" aria-label="Loading workflows" className="flex flex-1 p-4"><Skeleton className="flex-1" /></div>;
   if (current === undefined) return <NoWorkflows onCreate={(created) => (drafts.put(created), setSlug(created.slug))} />;
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
     <WorkflowEditor
       key={current.workflow.slug} {...drafts} {...calls} current={current} saved={replaceable} providers={providers} onSwitch={setSlug}
-      scope={scope} projectId={target} canScope={projectId !== null} onScope={onScope}
+      scope={scope} projectId={target}
     />
   );
 }
@@ -217,9 +242,6 @@ interface WorkflowEditorProps extends Calls {
   readonly scope: Scope;
   /** The project the calls name; undefined in Global scope, where none does. */
   readonly projectId: string | undefined;
-  /** A project is chosen, so This Project is on offer. */
-  readonly canScope: boolean;
-  readonly onScope: (scope: Scope) => void;
   /** Read once for the screen, so switching workflows or scope keeps the subscriptions view. */
   readonly providers: ReturnType<typeof useProviders>;
   readonly put: (workflow: WorkflowDefinition) => void;
@@ -230,7 +252,7 @@ interface WorkflowEditorProps extends Calls {
 
 /** One workflow being edited: its header, toolbar, notices, canvas, drawer and dialogs. */
 function WorkflowEditor(props: WorkflowEditorProps) {
-  const { entries, current, saved, scope, projectId, canScope, onScope, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run } = props;
+  const { entries, current, saved, scope, projectId, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run } = props;
   const phone = useMediaQuery(BELOW_MD);
   const [selection, setSelection] = useState<Selection | null>(null);
   /** The last removal, numbered so a newer one restarts its toast's wait. */
@@ -276,7 +298,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
   const closeDialog = (open: boolean) => !open && setDialog(null);
   const add = (id: Parameters<typeof insertWorkflowStep>[1]) => put(insertWorkflowStep(workflow, id));
   const toolbar = {
-    workflow, scope: canScope ? scope : null, onScope, busy, removal: current.action, onRemoval: () => setDialog('confirm'),
+    workflow, busy, removal: current.action, onRemoval: () => setDialog('confirm'),
     onPolicy: (onFailure: Policy) => put({ ...workflow, onFailure }),
     onReplace: () => (askProviders(true), setDialog('replace')),
   };

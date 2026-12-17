@@ -170,6 +170,7 @@ test('the modal keeps showing its screen and tab while it fades out', async () =
 
 test('Workflows is one wide panel with no tab bar, its header closed by a rule', () => {
   renderAt('#/home?settings=workflows');
+  expect(modal()?.textContent).toContain('Global defaults and project overrides');
   expect(modal()?.getAttribute('data-size')).toBe('settings-wide');
   expect(document.querySelector('[role="tablist"], [role="tabpanel"]')).toBeNull();
   expect(find('header', modal() as HTMLElement).className).toContain('border-b');
@@ -280,7 +281,7 @@ test('the dock stays live under the scrim: another icon switches the section in 
 
 test('closing returns focus to what opened the modal, else to the dock icon of the section that was open', async () => {
   renderAt('#/home');
-  dockIcon('subscriptions').focus();
+  act(() => dockIcon('subscriptions').focus());
   click(dockIcon('subscriptions'));
   await settle();
   expect(modal()?.contains(document.activeElement)).toBe(true);
@@ -289,7 +290,7 @@ test('closing returns focus to what opened the modal, else to the dock icon of t
   expect(document.activeElement).toBe(dockIcon('subscriptions'));
 
   const opener = document.body.appendChild(document.createElement('button'));
-  opener.focus();
+  act(() => opener.focus());
   act(() => {
     window.history.replaceState(null, '', '#/home?settings=server');
     window.dispatchEvent(new HashChangeEvent('hashchange'));

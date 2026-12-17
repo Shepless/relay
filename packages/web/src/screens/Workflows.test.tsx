@@ -12,6 +12,7 @@ import { Workflows } from './Workflows';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 beforeAll(() => {
+  Element.prototype.scrollIntoView = () => undefined;
   // jsdom has no layout: React Flow only needs these to exist; every size it draws with comes from the layout.
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   globalThis.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} } as unknown as typeof DOMMatrixReadOnly;
@@ -64,6 +65,9 @@ function renderWorkflows(workflows: readonly object[], projectId: string | null 
     const subId = sent.findLast((message) => message.view?.name === name)?.subId;
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } })));
   };
+  show('projects', { projects: ['Alpha', 'Beta'].map((title, i) => ({
+    projectId: 'p' + (i + 1), engine: 'cold', summary: { title, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 },
+  })) });
   show('subscriptions', { subscriptions: [CLAUDE] });
   show('workflows', { workflows: workflows.map(row) });
   const calls = (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
@@ -89,12 +93,9 @@ const choice = (group: string, name: string) =>
 const effortTrigger = () => byLabel('Effort');
 /** Opens the drawer's Effort Select and picks `name`. */
 function chooseEffort(name: string) {
-  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
   openMenu(effortTrigger());
   click(all('[role="option"]').find((option) => option.textContent === name) as HTMLElement);
 }
-const scopeChoice = (name: 'Global' | 'This project') =>
-  all('[role="radiogroup"][aria-label="Workflow scope"] [role="radio"]').find((item) => item.textContent === name) ?? (() => { throw new Error(`no scope ${name}`); })();
 const openMenu = (trigger: HTMLElement) => act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 /** Which of `texts` the open dialog shows. */
@@ -111,7 +112,10 @@ const scoped = (workflow: object, scope: 'global' | 'project', overridden = fals
 const OVERRIDE = { ...RESEARCH, id: 'wf-research-p1' };
 const HOTFIX = { ...RESEARCH, id: 'wf-hotfix-p1', slug: 'hotfix', title: 'Hotfix', builtIn: false };
 const PROJECT_ROWS = [scoped(FEATURE, 'global'), scoped(OVERRIDE, 'project', true), scoped(HOTFIX, 'project')];
-const chooseScope = (name: 'Global' | 'This project') => click(scopeChoice(name));
+function chooseScope(name: string) {
+  openMenu(byLabel('Workflow scope'));
+  click(all('[role="option"]').find((option) => option.textContent === name) as HTMLElement);
+}
 const unsaved = (workflow: string) => railItem(workflow).querySelector('[aria-label="Unsaved changes"]');
 
 test('loads the host workflows into the 280px rail, opens one drawer per entity and switches to a Thinking palette', () => {
@@ -183,7 +187,6 @@ test('On failure offers Repair → Replan and Repair only to a Delivery workflow
     openMenu(byLabel('On failure'));
     return all('[role="option"]').map((option) => [option.textContent, option.hasAttribute('data-disabled')]);
   };
-  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
   renderWorkflows([FEATURE, RESEARCH, RELEASE]);
   expect(policies()).toEqual([['Repair → Replan', false], ['Repair only', false], ['Pause for owner', false]]);
   act(() => void dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
@@ -336,14 +339,14 @@ test('This Project scope subscribes to projectWorkflows, keeps drafts per scope,
   click(byLabel('Delete Test')); // a Global draft of Feature
   expect(unsaved('Feature')).not.toBeNull();
 
-  chooseScope('This project');
+  chooseScope('Alpha');
   expect(screen.views('projectWorkflows')).toEqual([{ name: 'projectWorkflows', projectId: 'p1' }]);
-  expect(document.body.textContent).toContain('Loading workflows…'); // never the Global rows meanwhile
+  expect(all('[aria-label="Loading workflows"]')).toHaveLength(1); // never the Global rows meanwhile
   screen.showProject(PROJECT_ROWS);
   // Inherited: the Global draft is not here, and saving is said to override.
   expect([unsaved('Feature'), document.body.textContent?.includes('Inherited from global. Saving creates a project override.'), (byText('Save') as HTMLButtonElement).disabled]).toEqual([null, true, true]);
   expect(all('button').filter((each) => ['Reset', 'Delete'].includes(each.textContent?.trim() ?? ''))).toEqual([]);
-  expect(all('[role="button"]', rail()).map((each) => each.textContent)).toEqual(['FeatureGlobal', 'ResearchOverride', 'HotfixProject only']);
+  expect(all('[role="group"]', rail()).map((group) => group.textContent)).toEqual(['OverriddenResearch', 'Project-onlyHotfix', 'InheritedFeature']);
   click(railItem('Research'));
 
   const banner = document.querySelector<HTMLElement>('section[aria-label="Project override"]') as HTMLElement;
@@ -356,7 +359,7 @@ test('This Project scope subscribes to projectWorkflows, keeps drafts per scope,
   expect(document.querySelector('section[aria-label="Project override"]')).toBeNull();
 
   // Back in Global the draft is still there, under global:feature.
-  chooseScope('Global');
+  chooseScope('Global (all projects)');
   screen.showWorkflows([FEATURE, RESEARCH]);
   expect(unsaved('Feature')).not.toBeNull();
 });
@@ -364,7 +367,7 @@ test('This Project scope subscribes to projectWorkflows, keeps drafts per scope,
 test('in This Project scope a save, a project-only delete and Replace model all name the project, and never touch Global', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH], 'p1');
   click(byLabel('Delete Test'));
-  chooseScope('This project');
+  chooseScope('Alpha');
   screen.showProject(PROJECT_ROWS);
   click(byLabel('Delete Test')); // Feature is inherited: this draft is the project's own
   click(byText('Save'));
@@ -373,12 +376,16 @@ test('in This Project scope a save, a project-only delete and Replace model all 
   await screen.answer('global.workflows.change', { ok: true });
   screen.showProject([scoped({ ...FEATURE, id: 'wf-feature-p1', steps: saved.workflow.steps }, 'project', true), scoped(OVERRIDE, 'project', true), scoped(HOTFIX, 'project')]);
   expect(document.querySelector('section[aria-label="Project override"]')).not.toBeNull();
-  chooseScope('Global');
+  chooseScope('Global (all projects)');
   screen.showWorkflows([FEATURE, RESEARCH]);
   expect([unsaved('Feature') !== null, all('button[aria-label="Step Test"]').length]).toEqual([true, 0]); // the Global draft is its own
 
+  chooseScope('Beta');
+  screen.showProject([scoped(OVERRIDE, 'project', true)]);
+  click(byLabel('Add Test / Check'));
+
   // Replace model counts only the overrides (Research's and Hotfix's slots, not Feature's Opus), and names the project.
-  chooseScope('This project');
+  chooseScope('Alpha');
   screen.showProject(PROJECT_ROWS);
   click(byText('Replace model'));
   const models = RESEARCH.steps.filter((step) => step.models.length > 0).length;
@@ -389,6 +396,13 @@ test('in This Project scope a save, a project-only delete and Replace model all 
   expect(screen.calls('global.workflows.replaceModel')).toEqual([{ from: { runner: 'claude', model: 'opus' }, to: { runner: 'claude', model: 'sonnet' }, projectId: 'p1' }]);
   await screen.answer('global.workflows.replaceModel', { updatedSlots: models * 2, affectedWorkflows: ['research', 'hotfix'] });
 
+  chooseScope('Beta');
+  screen.showProject([scoped(OVERRIDE, 'project', true)]);
+  expect(all('button[aria-label="Model 1: Opus"]')).toHaveLength(models);
+  expect(unsaved('Research')).not.toBeNull();
+
+  chooseScope('Alpha');
+  screen.showProject(PROJECT_ROWS);
   // A project-only workflow is deleted from the project, after a confirm.
   click(railItem('Hotfix'));
   click(byText('Delete'));
@@ -396,15 +410,26 @@ test('in This Project scope a save, a project-only delete and Replace model all 
   expect(screen.calls('global.workflows.change')[1]).toEqual({ op: 'remove', projectId: 'p1', slug: 'hotfix' });
 });
 
-test('without a project there is no scope to switch', () => {
-  renderWorkflows([FEATURE], null);
-  expect(all('[role="radiogroup"][aria-label="Workflow scope"]')).toEqual([]);
+test('Home offers all projects and preserves independent drafts of the same workflow', () => {
+  const screen = renderWorkflows([FEATURE]);
+  chooseScope('Alpha');
+  screen.showProject(PROJECT_ROWS);
+  click(byLabel('Delete Test'));
+  chooseScope('Beta');
+  expect(screen.views('projectWorkflows').at(-1)).toEqual({ name: 'projectWorkflows', projectId: 'p2' });
+  screen.showProject(PROJECT_ROWS);
+  expect(unsaved('Feature')).toBeNull();
+  click(byLabel('Delete Build'));
+  chooseScope('Alpha');
+  screen.showProject(PROJECT_ROWS);
+  expect(all('button[aria-label="Step Test"]')).toHaveLength(0);
+  expect(byLabel('Step Build')).toBeDefined();
 });
 
-test('on a phone the rail is a workflow sheet and an add-step sheet, and the toolbar folds scope, On failure and Replace model into one menu', () => {
+test('on a phone the rail is a workflow sheet and an add-step sheet, and the toolbar folds On failure and Replace model into one menu', () => {
   window.matchMedia = ((query: string) => ({ matches: query === BELOW_MD, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE], 'p1');
-  expect([document.querySelector('aside'), all('[role="radiogroup"][aria-label="Workflow scope"]').length]).toEqual([null, 0]);
+  expect(document.querySelector('aside')).toBeNull();
 
   // Its own row, not the 44px Toolbar: the picker fills what the two 44px buttons leave, with no spacer beside it.
   const picker = byLabel('Workflow: Feature');
@@ -420,8 +445,9 @@ test('on a phone the rail is a workflow sheet and an add-step sheet, and the too
   expect(document.body.textContent).toContain('Unsaved');
 
   openMenu(byLabel('Workflow actions'));
-  expect(all('[role="menu"] [role="menuitem"]').map((each) => each.textContent)).toEqual(['Global', 'This project', 'Repair → Replan', 'Repair only', 'Pause for owner', 'Replace model', 'Reset']);
-  click(byText('This project'));
+  expect(all('[role="menu"] [role="menuitem"]').map((each) => each.textContent)).toEqual(['Repair → Replan', 'Repair only', 'Pause for owner', 'Replace model', 'Reset']);
+  click(byText('Pause for owner'));
+  chooseScope('Alpha');
   expect(screen.views('projectWorkflows')).toEqual([{ name: 'projectWorkflows', projectId: 'p1' }]);
 });
 

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { DEFAULT_WORKFLOW_TEMPLATES } from '@relay-v3/contract';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { App } from '../App';
 import { ThemePreference } from '../components/theme-preference';
 import { TransportProvider } from '../transport/react';
@@ -71,6 +72,7 @@ const type = (label: string, text: string, at = 0) =>
 
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
+  vi.unstubAllGlobals();
   document.body.innerHTML = '';
   window.location.hash = '';
 });
@@ -285,5 +287,18 @@ test('the app opens System settings and Project settings at their routes', async
     await import('./ProjectSettings');
   });
   expect(region('House rules')).not.toBeNull();
+  await app.show('projectWorkflows', { workflows: [
+    { workflow: { ...DEFAULT_WORKFLOW_TEMPLATES.feature, id: 'wf-feature' }, scope: 'project', overridden: true },
+    { workflow: { ...DEFAULT_WORKFLOW_TEMPLATES.research, id: 'wf-research' }, scope: 'global', overridden: false },
+    { workflow: { ...DEFAULT_WORKFLOW_TEMPLATES.research, id: 'wf-own', slug: 'own', builtIn: false }, scope: 'project', overridden: false },
+  ] });
+  expect(region('Workflows')?.textContent).toContain('1 override · 1 inherited');
+  // Manage mounts React Flow, which measures its container in a browser.
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; });
+  click('Manage');
+  await act(() => import('./Workflows'));
+  expect(dialog()?.querySelector('[aria-label="Workflow scope"]')?.textContent).toBe('P');
+  expect(window.location.hash).toBe('#/p/p1/settings?settings=workflows');
   window.location.hash = '';
 });

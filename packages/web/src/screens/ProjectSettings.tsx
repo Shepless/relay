@@ -56,7 +56,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
       {phone && tabs}
       <Page width="narrow" gap={4}>
         {phone && <Text variant="small" muted>{scope}</Text>}
-        {tab === 'general' && <Fragment key={projectId}><HouseRulesLink projectId={projectId} /><FileRetention projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
+        {tab === 'general' && <Fragment key={projectId}><WorkflowSummary projectId={projectId} /><HouseRulesLink projectId={projectId} /><FileRetention projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
         {tab === 'pipeline' && <ProjectPipelinePanel key={projectId} projectId={projectId} />}
         {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} /></Fragment>}
       </Page>
@@ -68,6 +68,28 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
 function useProjectScope(projectId: string): string {
   const project = useLastReady(useView({ name: 'projects' }))?.projects.find((entry) => entry.projectId === projectId);
   return `Applies to ${project === undefined ? 'this project' : project.summary.title || project.projectId} only`;
+}
+
+function WorkflowSummary({ projectId }: { readonly projectId: string }) {
+  const view = useView({ name: 'projectWorkflows', projectId });
+  const rows = useLastReady(view)?.workflows;
+  const overrides = rows?.filter((row) => row.overridden).length;
+  const inherited = rows?.filter((row) => row.scope === 'global').length;
+  const location = useLocation();
+  const manage = () => navigate(projectHref(projectId, 'settings', {
+    ...Object.fromEntries(location.params), workflowScope: 'project', settings: 'workflows',
+  }));
+  return (
+    <Panel title="Workflows">
+      <SettingRow
+        label="Project workflows"
+        description={view.status === 'error' ? <span role="alert">{view.message}</span> : rows === undefined
+          ? <Skeleton className="h-4 w-36" />
+          : <span className="tabular-nums">{overrides} {overrides === 1 ? 'override' : 'overrides'} · {inherited} inherited</span>}
+        control={<Button size="sm" onClick={manage}>Manage</Button>}
+      />
+    </Panel>
+  );
 }
 
 /** House rules are edited once, in Documents; this only points there. */

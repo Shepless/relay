@@ -6,6 +6,7 @@ import { PickRow } from '../relay/Mobile';
 import { IconTile } from '../relay/Panel';
 import { Rail, RailItem, RailLabel, Sheet } from '../relay/Templates';
 import { WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
+import type { Origin } from './WorkflowNotices';
 import { STEP_DRAG_TYPE } from './WorkflowCanvas';
 import type { PaletteId } from './WorkflowNodes';
 import { PALETTE_TITLE, stepPalette } from './workflow-model';
@@ -23,8 +24,7 @@ type Kind = WorkflowDefinition['kind'];
 interface ListEntry {
   readonly workflow: WorkflowDefinition;
   readonly custom: boolean;
-  /** Where it comes from, when that is worth saying: Custom, or in This Project scope Global, Override or Project only. */
-  readonly tag: string | null;
+  readonly origin: Origin;
   /** Its draft differs from what is saved. */
   readonly unsaved: boolean;
   /** An enabled AI step has no model yet. */
@@ -53,11 +53,20 @@ const Dots = ({ entry }: { readonly entry: ListEntry }) => (
   </>
 );
 
-/** Every workflow grouped by kind, built-ins first within a group. */
-function groupedByKind(entries: readonly ListEntry[]) {
-  return WORKFLOW_KINDS
-    .map((kind) => ({ kind, ofKind: entries.filter((entry) => entry.workflow.kind === kind).sort((a, b) => Number(a.custom) - Number(b.custom)) }))
-    .filter((group) => group.ofKind.length > 0);
+const PROJECT_GROUPS = [
+  { origin: 'override', label: 'Overridden' },
+  { origin: 'project', label: 'Project-only' },
+  { origin: 'inherited', label: 'Inherited' },
+] as const;
+
+function workflowGroups(entries: readonly ListEntry[]) {
+  const groups = entries[0]?.origin === 'global'
+    ? WORKFLOW_KINDS.map((kind) => ({
+        label: KIND_LABEL[kind],
+        rows: entries.filter((entry) => entry.workflow.kind === kind).sort((a, b) => Number(a.custom) - Number(b.custom)),
+      }))
+    : PROJECT_GROUPS.map(({ origin, label }) => ({ label, rows: entries.filter((entry) => entry.origin === origin) }));
+  return groups.filter(({ rows }) => rows.length > 0);
 }
 
 interface WorkflowListProps {
@@ -67,19 +76,19 @@ interface WorkflowListProps {
   readonly onSwitch: (slug: string) => void;
 }
 
-/** The workflows, grouped by kind, as the rail's rows. */
+/** The workflows, grouped by kind or project origin, as the rail's rows. */
 function RailWorkflows({ entries, current, onSwitch }: WorkflowListProps) {
-  return groupedByKind(entries).map(({ kind, ofKind }) => (
-    <div key={kind} role="group" aria-label={KIND_LABEL[kind]} className="flex flex-col gap-0.5">
-      <RailLabel>{KIND_LABEL[kind]}</RailLabel>
-      {ofKind.map((entry) => (
+  return workflowGroups(entries).map(({ label, rows }) => (
+    <div key={label} role="group" aria-label={label} className="flex flex-col gap-0.5">
+      <RailLabel>{label}</RailLabel>
+      {rows.map((entry) => (
         <RailItem key={entry.workflow.slug} selected={entry.workflow.slug === current.workflow.slug} onClick={() => onSwitch(entry.workflow.slug)}>
           {/* The label is a nowrap inline-flex row: laid out as a block here, so a long custom title ends in an ellipsis. */}
           <span className="min-w-0 flex-1 overflow-hidden [&>[data-work-type]]:block [&>[data-work-type]]:truncate [&>[data-work-type]]:text-sm [&>[data-work-type]]:text-foreground [&_svg]:mr-1 [&_svg]:inline-block [&_svg]:align-[-1px]">
             <WorkTypeLabel type={workTypeFromSlug(entry.workflow.slug)} label={entry.workflow.title} />
           </span>
           <span className="flex shrink-0 items-center gap-1.5 self-center">
-            {entry.tag !== null && <span className="caption text-muted-foreground">{entry.tag}</span>}
+            {entry.origin === 'global' && entry.custom && <span className="caption text-muted-foreground">Custom</span>}
             <Dots entry={entry} />
           </span>
         </RailItem>
@@ -173,19 +182,19 @@ interface PickerSheetProps extends WorkflowListProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/** The phone's list of workflows: a bottom sheet of touch rows grouped by kind. */
+/** The phone's list of workflows: a bottom sheet of touch rows grouped by kind or project origin. */
 export function WorkflowPickerSheet({ entries, current, onSwitch, open, onOpenChange }: PickerSheetProps) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange} kind="picker" side="bottom" title="Workflows">
-      {groupedByKind(entries).map(({ kind, ofKind }) => (
-        <div key={kind} role="group" aria-label={KIND_LABEL[kind]} className="flex flex-col">
-          <div className="px-2"><RailLabel>{KIND_LABEL[kind]}</RailLabel></div>
-          {ofKind.map((entry) => (
+      {workflowGroups(entries).map(({ label, rows }) => (
+        <div key={label} role="group" aria-label={label} className="flex flex-col">
+          <div className="px-2"><RailLabel>{label}</RailLabel></div>
+          {rows.map((entry) => (
             <PickRow
               key={entry.workflow.slug}
               selected={entry.workflow.slug === current.workflow.slug}
               leading={<Icon name="workflow" size={18} className="text-muted-foreground" />}
-              trailing={<><Dots entry={entry} />{entry.tag !== null && <span className="caption text-muted-foreground">{entry.tag}</span>}</>}
+              trailing={<><Dots entry={entry} />{entry.origin === 'global' && entry.custom && <span className="caption text-muted-foreground">Custom</span>}</>}
               onClick={() => (onSwitch(entry.workflow.slug), onOpenChange(false))}
             >
               {entry.workflow.title}

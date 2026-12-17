@@ -174,7 +174,7 @@ function SettingsHeader({ section, bordered, statusRef }: SettingsHeaderProps) {
       </span>
       <div className="min-w-0 flex-1">
         <ModalTitle className="title m-0 truncate text-foreground">{label}</ModalTitle>
-        <ModalDescription className="sr-only text-xs text-muted-foreground md:not-sr-only md:block">Applies to all projects on this host</ModalDescription>
+        <ModalDescription className="sr-only text-xs text-muted-foreground md:not-sr-only md:block">{section === 'workflows' ? 'Global defaults and project overrides' : 'Applies to all projects on this host'}</ModalDescription>
       </div>
       <div ref={statusRef} className="flex shrink-0 items-center gap-2" />
       <ModalClose
