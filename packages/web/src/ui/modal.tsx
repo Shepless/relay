@@ -44,8 +44,6 @@ type ModalProps = ModalHeading & {
   readonly onOpenChange: (open: boolean) => void;
   readonly children: ReactNode;
   readonly size?: ModalSize;
-  /** Merged onto the scrim: System settings narrows it to the page column so the sidebar's dock stays in reach. */
-  readonly overlayClassName?: string;
   readonly onPointerDownOutside?: ComponentProps<typeof DialogPrimitive.Content>['onPointerDownOutside'];
   readonly onCloseAutoFocus?: ComponentProps<typeof DialogPrimitive.Content>['onCloseAutoFocus'];
 };
@@ -68,13 +66,13 @@ function StandardHeader({ title, description, actions }: { readonly title: strin
  * A modal: a compact header (title, a screen-reader description, the caller's controls and Close) over a body that
  * fills the rest. Esc or Close dismisses it; it fades in and out with the shared opacity-only `motion-fade`.
  */
-export function Modal({ open, onOpenChange, children, size = 'full', overlayClassName, onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
+export function Modal({ open, onOpenChange, children, size = 'full', onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay
           data-slot="modal-overlay"
-          className={cn('motion-fade fixed inset-0 z-50 bg-black/50', overlayClassName)}
+          className={cn('motion-fade fixed inset-0 z-50 bg-black/50', (size === 'settings' || size === 'settings-wide') && 'left-[var(--workspace-left)]')}
         />
         <DialogPrimitive.Content
           data-slot="modal"

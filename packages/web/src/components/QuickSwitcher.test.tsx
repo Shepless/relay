@@ -6,12 +6,13 @@ import { App } from '../App';
 import { parseHash } from '../layouts/nav';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { useTransport } from '../transport/react';
+import { useLeadThread } from './lead-chat-state';
 import { QuickSwitcher } from './QuickSwitcher';
 import { buildQuickSwitcherItems, filterQuickSwitcherItems } from './quick-switcher-items';
 import type { ThemePreference } from './theme-preference';
 
 vi.mock('../screens/Home', () => ({ Home: () => null }));
-vi.mock('../screens/LeadChat', () => ({ LeadChat: () => null }));
+vi.mock('../screens/LeadChat', () => ({ LeadChat: function LeadChat({ projectId }: { projectId: string }) { return <output>{useLeadThread(projectId).opened}</output>; } }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -94,17 +95,37 @@ async function mountApp(hash: string) {
   return wire;
 }
 
-test('the tree reflects live project summaries and opens Add project', async () => {
+test('recent shortcuts open the selected Lead thread and exclude worker sessions', async () => {
+  const wire = await mountApp('#/p/p1/lead');
+  await wire.show('projects', { projects: PROJECTS });
+  const latest = '11111111-2222-4333-8444-555555555555';
+  const earlierId = '22222222-2222-4333-8444-555555555555';
+  const summary = { role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0 };
+  await wire.show('chats', { folders: [], more: false, chats: [
+    { ...summary, sessionId: latest, title: 'Latest' },
+    { ...summary, role: 'worker', sessionId: '33333333-2222-4333-8444-555555555555', title: 'Worker' },
+    { ...summary, sessionId: earlierId, title: '**Earlier**' },
+  ] });
+  const nav = document.querySelector('nav')!;
+  expect(nav.textContent).not.toContain('Worker');
+  expect(document.querySelector('output')?.textContent).toBe(latest);
+  const earlier = Array.from(nav.querySelectorAll('button')).find(button => button.textContent === 'Earlier')!;
+  await act(async () => earlier.click());
+  expect(document.querySelector('output')?.textContent).toBe(earlierId);
+});
+
+test('the project popover reflects live project summaries and opens Add project', async () => {
   const wire = await mountApp('#/p/p1/lead?chat=c1');
   await wire.show('projects', { projects: PROJECTS });
-  const tree = document.querySelector('nav')!;
-  expect(tree.textContent).toContain('Alpha');
-  expect(tree.textContent).toContain('p2');
-  expect(tree.querySelector('[aria-label="2 waiting"]')).toBeTruthy();
+  act(() => document.querySelector<HTMLButtonElement>('[data-slot="popover-trigger"]')!.click());
+  const picker = dialog()!;
+  expect(picker.textContent).toContain('Alpha');
+  expect(picker.textContent).toContain('p2');
+  expect(picker.querySelector('[aria-label="2 waiting"]')).toBeTruthy();
   await wire.show('projects', { projects: [project('p1', 'Alpha', 0), project('p2', '', 4)] });
-  expect(tree.querySelector('[aria-label="2 waiting"]')).toBeNull();
-  expect(tree.querySelector('[aria-label="4 waiting"]')).toBeTruthy();
-  const add = document.querySelector<HTMLButtonElement>('[aria-label="Add project"]')!;
+  expect(picker.querySelector('[aria-label="2 waiting"]')).toBeNull();
+  expect(picker.querySelector('[aria-label="4 waiting"]')).toBeTruthy();
+  const add = Array.from(picker.querySelectorAll('button')).find(button => button.textContent === 'Add project')!;
   await act(async () => add.click());
   expect(window.location.hash).toBe('#/home?add=1');
   expect(input()).toBeNull();

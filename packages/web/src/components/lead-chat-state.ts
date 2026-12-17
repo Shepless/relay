@@ -1,5 +1,6 @@
 import { effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { mayChange, opensExchange } from '../transport/chat-resume';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
@@ -425,8 +426,20 @@ export function useLeadThread(projectId: string) {
   const leadChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role === 'lead')), [chats]);
   const runningAgents = chats?.running ?? NONE_RUNNING;
   const [selection, setSelection] = useState<Selection>({ kind: 'latest' });
+  const location = useLocation();
+  const requested = location.params.get('chat');
+  const target = requested && leadChats.find(chat => chat.sessionId === requested);
+  // Consume the shortcut so picking another chat locally doesn't leave a stale link.
+  useEffect(() => {
+    if (!target || location.settings) return;
+    const params = new URLSearchParams(location.params);
+    params.delete('chat');
+    navigate(projectHref(projectId, 'lead', Object.fromEntries(params)), { replace: true });
+  }, [target, location, projectId]);
   const settled = chats === null ? selection : reconciled(selection, leadChats);
-  if (settled !== selection) setSelection(settled);
+  if (target && (selection.kind !== 'chosen' || selection.sessionId !== target.sessionId)) {
+    setSelection({ kind: 'chosen', sessionId: target.sessionId, listed: true });
+  } else if (settled !== selection) setSelection(settled);
   const opened = selection.kind === 'chosen' ? selection.sessionId : null;
   const summary = leadChats.find((chat) => chat.sessionId === opened);
   const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId, listed: false }), []);

@@ -86,23 +86,23 @@ afterEach(() => {
 const DOCK = ['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates'];
 const dock = (within: ParentNode = document) => buttons(find('[role="toolbar"][aria-label="System settings"]', within));
 
-test('the host rail holds Search and the settings dock beside the inset canvas and project tree', () => {
+test('one sidebar holds Search and the horizontal settings dock beside a flush canvas', () => {
   for (const [hash, updateHref] of [['#/home', '#/home?settings=server.updates'], ['#/p/p1/work?tab=board', '#/p/p1/work?tab=board&settings=server.updates']] as const) {
     const open = vi.fn();
     const root = renderShell(hash, { onOpenSwitcher: open });
     const sidebar = find('aside[aria-label="Sidebar"]');
-    expect(sidebar.className).toContain('w-[var(--project-tree-width)]');
-    const host = find('aside[aria-label="Host"]');
-    expect(host.className).toContain('w-[var(--host-rail-width)]');
-    expect(find('main').parentElement?.parentElement?.className).toContain('md:m-2 md:rounded-xl md:border md:border-hairline');
-    expect(buttons(host)).toHaveLength(7);
-    click(find('button[aria-label="Quick switcher"]', host));
+    expect(document.querySelectorAll('aside')).toHaveLength(1);
+    expect(sidebar.className).toContain('w-[var(--workspace-left)]');
+    expect(sidebar.className).toContain('border-r border-hairline');
+    expect(find('main').parentElement?.parentElement?.className).not.toContain('md:m-2');
+    expect(find('[role="toolbar"]', sidebar).className).toContain('flex justify-between');
+    click(find('button[aria-label="Quick switcher"]', sidebar));
     expect(open).toHaveBeenCalledTimes(1);
     expect(find('[aria-live="polite"]', sidebar).textContent).toBe('Connected');
     expect(find('header').textContent).not.toMatch(/Ctrl\+K|⌘K|v3\.2[01]\.0|Update/);
     expect(document.querySelector('header button[aria-label="Settings"]')).toBeNull();
     expect(buttons(sidebar).some((button) => button.textContent === 'System settings')).toBe(false);
-    const icons = dock(host);
+    const icons = dock(sidebar);
     expect(icons.map((button) => button.getAttribute('aria-label'))).toEqual([...DOCK.slice(0, 4), 'Server & Updates, update available']);
     expect(icons.map((button) => button.dataset.settingsSection)).toEqual(['general', 'subscriptions', 'connections', 'workflows', 'server']);
     for (const button of icons) {
@@ -114,7 +114,7 @@ test('the host rail holds Search and the settings dock beside the inset canvas a
       expect(button.querySelector('svg')?.getAttribute('fill')).toBe('currentColor');
     }
     expect(icons.map((button) => button.querySelector('[aria-hidden="true"].bg-primary') !== null)).toEqual([false, false, false, false, true]);
-    expect(find('[data-settings-dock]', host).className).toContain('pointer-events-auto');
+    expect(find('[data-settings-dock]', sidebar).className).toContain('pointer-events-auto');
     expect(sidebar.lastElementChild?.textContent).toContain('v3.20.0');
     expect(links(sidebar).find((link) => link.getAttribute('aria-label') === 'v3.20.0, Update to v3.21.0')?.getAttribute('href')).toBe(updateHref);
     act(() => root.unmount());
@@ -143,7 +143,7 @@ test('a dock icon is named by a tooltip on focus, opens its area over the page k
   window.history.replaceState(null, '', '#/p/p1/lead?chat=c1&settings=server.updates'); // a link that arrived with Settings open
   const open = renderShell('#/p/p1/lead?chat=c1&settings=server.updates');
   expect(dock().map((button) => button.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false', 'false', 'true']);
-  expect(dock()[4]?.className).toContain('text-primary');
+  expect(dock()[4]?.className).toContain('text-foreground');
   const opened = window.history.length;
   click(dock()[1] as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/lead?chat=c1&settings=subscriptions');
@@ -168,14 +168,15 @@ test('the version line opens Updates in place when Settings is already open; off
   act(() => offline.unmount());
 });
 
-test('the current branch shows all project pages and supports a contextual slide-over', () => {
+test('the current project shows all project pages and supports a contextual slide-over', () => {
   const root = renderShell('#/p/p1/work', { unread: new Set<ProjectScreen>(['triggers']) });
   const rail = find('nav[aria-label="Navigation"]');
   const pages = find('[aria-current="page"]', rail).parentElement!;
   expect(buttons(pages).map(button => button.textContent)).toEqual(['Lead', 'Work', 'Releases', 'Preview', 'Triggers', 'Documents', 'Efficiency', 'Project settings']);
   expect(find('[aria-current="page"]', rail).textContent).toBe('Work');
   expect(buttons(rail).filter((button) => dots(button, 'Unread') > 0).map((button) => button.textContent)).toEqual(['Triggers']);
-  expect(find('[aria-current] svg', rail).getAttribute('class')).toContain('text-primary');
+  expect(find('[aria-current]', rail).className).toContain('bg-sidebar-accent');
+  expect(find('[aria-current] svg', rail).getAttribute('class')).toContain('text-foreground');
   expect(buttons(pages).every(button => button.classList.contains('h-7') && button.querySelector('svg[fill="currentColor"]'))).toBe(true);
   expect(document.querySelector('nav[aria-label="Primary navigation"]')).toBeNull();
 
@@ -185,26 +186,6 @@ test('the current branch shows all project pages and supports a contextual slide
   click(buttons(document.body).find((button) => button.textContent === 'Details') ?? document.body);
   expect(find('[role="dialog"]').textContent).toContain('Its plan');
   act(() => root.unmount());
-});
-
-test('logo returns Home, sibling branches expand independently and the tree stays folded across mounts', () => {
-  const root = renderShell('#/p/p1/work');
-  expect(find('[aria-label="3 active"]').textContent).toBe('3');
-  click(find('[aria-label="Expand TikTok"]'));
-  expect(find('[aria-label="Collapse Relay"]').getAttribute('aria-expanded')).toBe('true');
-  click(buttons(find('nav')).filter(button => button.textContent === 'Work')[1]!);
-  expect(window.location.hash).toBe('#/p/p2/work');
-  click(find('[aria-label="Collapse project tree"]'));
-  expect(document.querySelector('nav')).toBeNull();
-  act(() => root.unmount());
-  const folded = renderShell('#/p/p2/work');
-  click(find('[aria-label="Expand project tree"]'));
-  expect(find('[aria-label="Collapse TikTok"]').getAttribute('aria-expanded')).toBe('true');
-  const home = find('button[aria-label="Home"]');
-  expect(home.querySelector('svg[viewBox="0 0 100 100"]')).toBeTruthy();
-  click(home);
-  expect(window.location.hash).toBe('#/home');
-  act(() => folded.unmount());
 });
 
 test('on a phone a project has a menu button and project chip, no tab bar, and a left drawer with the same groups, System settings and the version', () => {
@@ -231,7 +212,9 @@ test('on a phone a project has a menu button and project chip, no tab bar, and a
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 
   click(menu);
-  click(find('button[aria-label="Home"]', find('[role="dialog"]')));
+  click(find('[data-slot="popover-trigger"]', find('[role="dialog"]')));
+  click(buttons(find('[data-slot="popover-content"]')).find(button => button.textContent === 'Home')!);
+  expect(window.location.hash).toBe('#/home');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(opened).toHaveBeenCalledTimes(1);
 
@@ -265,7 +248,7 @@ test('on a phone Home has the menu button and no chip, with Search and projects 
   expect(header.querySelector('button[aria-label^="Switch project"]')).toBeNull();
   expect(dots(find('button[aria-label="Open navigation"]', header), 'Needs attention')).toBe(0);
   click(find('button[aria-label="Open navigation"]', header));
-  expect(find('[role="dialog"]').textContent).toContain('Your projects');
+  expect(find('[role="dialog"] [data-slot="popover-trigger"]').textContent).toContain('Home');
   expect(find('[role="dialog"] [aria-label="Quick switcher"]')).toBeTruthy();
   act(() => root.unmount());
 });

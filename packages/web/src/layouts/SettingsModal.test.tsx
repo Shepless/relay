@@ -176,7 +176,7 @@ test('Workflows is one wide panel with no tab bar, its header closed by a rule',
   expect(find('header', modal() as HTMLElement).className).toContain('border-b');
 });
 
-test('the Settings scrim and card follow the expanded tree, folded tree and tablet drawer', () => {
+test('the Settings scrim and card follow the single sidebar and tablet drawer', () => {
   const style = document.body.appendChild(document.createElement('style'));
   style.textContent = readFileSync(join(import.meta.dirname, '../styles/tokens.css'), 'utf8');
   let tablet = false;
@@ -194,11 +194,7 @@ test('the Settings scrim and card follow the expanded tree, folded tree and tabl
     expect(card.className).toContain('md:left-[calc((100%+var(--workspace-left))/2)]');
     expect(card.className).toContain('md:w-[calc(100%-var(--workspace-left)-3rem)]');
   };
-  checkLayout('calc(3.25rem + 12.75rem)');
-  click(buttonNamed('Close'));
-  click(buttonNamed('Collapse project tree'));
-  click(dockIcon('general'));
-  checkLayout('3.25rem');
+  checkLayout('15rem');
   tablet = true;
   act(() => void changes.dispatchEvent(new Event('change')));
   checkLayout('0px');

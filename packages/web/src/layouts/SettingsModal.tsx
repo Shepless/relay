@@ -85,7 +85,7 @@ function useLast<T>(value: T | null): T | null {
 /**
  * System settings as a modal over the page the location names, which stays mounted beneath it. Open exactly while the
  * location has a `settings` overlay, so the hash is the only state; Esc, Close and the scrim all replace it away. The
- * scrim leaves visible desktop rails uncovered so the dock stays in reach: another icon switches section
+ * scrim leaves the desktop sidebar uncovered so the dock stays in reach: another icon switches section
  * and the open one toggles it closed. Nested sheets and dialogs stack above it, and Esc dismisses only the top one.
  */
 export function SettingsModal({ location, updateTo, render }: SettingsModalProps) {
@@ -109,7 +109,6 @@ export function SettingsModal({ location, updateTo, render }: SettingsModalProps
         open={open}
         onOpenChange={(next) => !next && closeSettings(location)}
         size={phone ? 'full' : section === 'workflows' ? 'settings-wide' : 'settings'}
-        overlayClassName="left-[var(--workspace-left)]"
         onPointerDownOutside={keepDockClicks}
         onCloseAutoFocus={returnFocus}
         header={<SettingsHeader section={section} bordered={tabs.length === 0} statusRef={setHeaderContainer} />}

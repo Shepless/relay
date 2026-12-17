@@ -25,17 +25,17 @@ interface NavBodyProps {
   /** Shown instead of the groups when there are none (Home). */
   readonly emptyBody?: ReactNode;
   /** Touch-sized rows with a check on the active one (the drawer). */
-  readonly nested?: boolean;
+  readonly compact?: boolean;
   readonly touch?: boolean;
 }
 
-export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, nested, touch = false }: NavBodyProps) {
-  const rowSize = touch ? cn('text-sm', nested || headings ? 'min-h-11' : 'min-h-12') : 'h-7 text-[13px]';
+export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, compact, touch = false }: NavBodyProps) {
+  const rowSize = touch ? cn('text-sm', compact || headings ? 'min-h-11' : 'min-h-12') : 'h-7 text-[13px]';
   if (groups.length === 0) return <>{emptyBody}</>;
   return (
     <>
       {groups.map((items, index) => (
-        <div key={items[0]?.id} className="flex shrink-0 flex-col">
+        <div key={items[0]?.id} className="flex shrink-0 flex-col gap-0.5">
           {headings && (headings[index]
             ? <h2 className={cn('px-2.25 pb-1.25 text-[11px] leading-4 font-medium text-muted-foreground', index > 0 && 'mt-4.5')}>{headings[index]}</h2>
             : <hr className="mx-2.25 mt-2.5 mb-2.25 border-hairline" />)}
@@ -48,16 +48,16 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, nes
                 aria-current={on ? 'page' : undefined}
                 onClick={() => onSelect?.(item.id)}
                 className={cn(
-                  'group flex shrink-0 cursor-pointer items-center gap-2.5 rounded-md px-2.25 text-left font-medium transition-colors duration-100',
+                  'group flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.25 text-left font-medium transition-colors duration-100',
                   rowSize,
                   FOCUS_INSET,
-                  on ? 'bg-primary/22 font-semibold hover:bg-primary/27' : 'hover:bg-hairline',
+                  on ? 'bg-sidebar-accent font-semibold text-foreground' : 'hover:bg-hairline',
                 )}
               >
-                <Icon name={item.icon} size={touch ? 18 : 16} className={on ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'} />
+                <Icon name={item.icon} size={touch ? 18 : 16} className={on ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.unread && !on ? <span role="img" aria-label={item.unreadLabel ?? 'Unread'} className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
-                {touch && !nested && !headings && on ? <Icon name="check" className="text-primary" /> : null}
+                {touch && !compact && !headings && on ? <Icon name="check" className="text-primary" /> : null}
               </button>
             );
           })}
@@ -67,7 +67,7 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, nes
   );
 }
 
-const SURFACE = 'bg-frame';
+const SURFACE = 'bg-sidebar bg-sidebar-gradient';
 const PAGES = 'flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-2.25 pb-2';
 const BASE = 'shrink-0 px-2.5 pt-1.5';
 
@@ -86,7 +86,7 @@ interface NavRailProps extends Omit<NavBodyProps, 'touch'> {
 /** The fixed, full-height desktop sidebar of Home, a project and Settings. It never collapses. */
 export function NavRail({ className, header, backAction, groups, headings, activeId, onSelect, label, emptyBody, footer }: NavRailProps) {
   return (
-    <aside aria-label="Sidebar" className={cn('flex w-rail-nav shrink-0 flex-col', SURFACE, className)}>
+    <aside data-desktop-sidebar aria-label="Sidebar" className={cn('flex w-rail-nav shrink-0 flex-col', SURFACE, className)}>
       {header ? <div className="flex h-13 shrink-0 items-center px-2">{header}</div> : null}
       <nav aria-label={label ?? 'Navigation'} className={cn(PAGES, !headings && 'gap-4')}>
         {backAction}
@@ -98,7 +98,6 @@ export function NavRail({ className, header, backAction, groups, headings, activ
 }
 
 interface NavDrawerProps extends Omit<NavBodyProps, 'touch'> {
-  readonly host?: ReactNode;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /** The switcher row, beside the close button. */
@@ -107,12 +106,11 @@ interface NavDrawerProps extends Omit<NavBodyProps, 'touch'> {
 }
 
 /** The phone's sidebar: the same groups as `NavRail`, in a slide-over drawer from the left. */
-export function NavDrawer({ host, open, onOpenChange, header, groups, headings, activeId, onSelect, emptyBody, footer }: NavDrawerProps) {
+export function NavDrawer({ open, onOpenChange, header, groups, headings, activeId, onSelect, emptyBody, footer }: NavDrawerProps) {
   return (
     <UiSheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="left" aria-describedby={undefined} className={cn('flex-row gap-0 px-0 pt-0', SURFACE)}>
         <SheetTitle className="sr-only">Navigation</SheetTitle>
-        {host}
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-15 shrink-0 items-center gap-1 pr-1 pl-2">
             <div className="min-w-0 flex-1">{header}</div>
