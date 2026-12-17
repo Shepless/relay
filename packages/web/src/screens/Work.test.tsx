@@ -66,7 +66,7 @@ afterEach(() => {
 const go = (hash: string) => act(() => void ((window.location.hash = hash), window.dispatchEvent(new HashChangeEvent('hashchange'))));
 
 /** Work for project p1 on a fake wire: `show` pushes a view, `fail` refuses the latest call of a name. */
-async function render(hash = '#/p/p1/work') {
+async function render(hash = '#/p/p1/work', pending = false) {
   window.history.replaceState(null, '', hash);
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
@@ -88,6 +88,7 @@ async function render(hash = '#/p/p1/work') {
     show: (name: string, value: object) =>
       say({ type: 'view.patch', subId: sent.filter((message) => message.view?.name === name).at(-1)?.subId, rev: (rev += 1), view: { name, value } }),
   };
+  if (pending) return screen;
   await screen.show('plan', PLAN);
   // a phone header has no main tests, so no `baseline` view to answer
   if (sent.some((message) => message.view?.name === 'baseline')) await screen.show('baseline', { standing: 'passing', checkedAt: Date.now() - 2 * HOUR });
@@ -129,6 +130,18 @@ const railItem = (text: string) => Array.from(document.querySelectorAll<HTMLElem
 const rowTitles = () => Array.from(document.querySelectorAll('[data-slice]')).map((each) => each.getAttribute('data-slice'));
 const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 const PHONE = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+
+test('the pending plan keeps the selected layout until the live rows arrive', async () => {
+  const screen = await render('#/p/p1/work', true);
+  const busy = () => document.querySelector('[role="status"][aria-busy="true"]');
+  expect(busy()?.querySelector('aside .shimmer')).toBeTruthy();
+  go('#/p/p1/work?tab=board');
+  expect(busy()?.querySelector('aside')).toBeNull();
+  expect(busy()?.querySelector('.shimmer')).toBeTruthy();
+  await screen.show('plan', PLAN);
+  expect(busy()).toBeNull();
+  expect(card(READY).textContent).toContain('Screen');
+});
 
 test('Roadmap is the first and default tab, and main tests show as `main passing`, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
   const screen = await render();
@@ -240,8 +253,8 @@ test('the Roadmap rail picks a milestone whose slices are rows with their badge,
   expect(card(READY).textContent).toContain('Feature');
   expect(card(READY).textContent).toContain('1/3 tasks');
   expect(card(READY).textContent).toContain('ReadyPlanned');
+  expect(card(RUNNING).querySelector('[data-tone="building"]')?.parentElement?.textContent).toBe('Running · build');
   expect(card(RUNNING).textContent).toContain('2/4 checks · 3/3 tasks');
-  expect(card(RUNNING).textContent).toContain('Running · build');
   expect(card(DECIDE).textContent).toContain('Needs decision');
   expect(card(STOPPED).textContent).toContain('at reviewStopped');
   expect(card(BLOCKED).textContent).toContain('Waits on 04');

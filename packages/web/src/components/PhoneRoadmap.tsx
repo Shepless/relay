@@ -5,10 +5,10 @@ import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Column, Row, Text } from './relay/Layout';
 import { DrillPage, MobileBody } from './relay/Mobile';
-import { EmptyState, Panel, PanelRow } from './relay/Panel';
-import { MILESTONE_STATUS_TONE, StatusBadge } from './relay/Status';
+import { EmptyState, PanelRow } from './relay/Panel';
+import { MILESTONE_STATUS_TONE } from './relay/Status';
 import { MilestoneBranch } from './MilestoneBranch';
-import { SliceRow } from './SliceRow';
+import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { BuildReady, plannedIn } from './BuildReady';
 import { cleared, matches, type WorkFilter } from './WorkFilters';
 import type { Milestone, PlanIndex } from './WorkBoard';
@@ -47,7 +47,7 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
       {filter.scope === 'archived' ? <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} layout="stacked" />
         : milestones.length === 0 ? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
         : (
-          <Panel>
+          <WorkRows>
             {milestones.map((each) => {
               const tone = MILESTONE_STATUS_TONE[each.status];
               return (
@@ -55,16 +55,16 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
                   <Column gap={1} className="flex-1 gap-1.5!">
                     <Row gap={2}>
                       {each.code !== null && <Text variant="caption" muted>{each.code}</Text>}
-                      <StatusBadge tone={tone.tone}>{tone.word}</StatusBadge>
+                      <WorkStatus {...tone} />
                     </Row>
-                    <Text variant="label" className="text-[15px]">{each.title}</Text>
+                    <Text variant="label" className="text-[15px] wrap-anywhere">{each.title}</Text>
                     <MilestoneProgress milestone={each} dots />
                   </Column>
                   <Icon name="chevron-right" className="self-center text-muted-foreground" />
                 </PanelRow>
               );
             })}
-          </Panel>
+          </WorkRows>
         )}
     </MobileBody>
   );
@@ -85,18 +85,18 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       title={milestone.title}
       backLabel="Roadmap"
       backTo={backTo}
-      meta={<StatusBadge tone={status.tone}>{status.word}</StatusBadge>}
+      meta={<WorkStatus {...status} />}
       actions={<>{filterButton}<MilestoneMenu milestone={milestone} onArchive={onArchive} touch /></>}
       footer={ready === 0 ? null : <BuildReady key={milestone.milestoneId} projectId={projectId} count={ready} milestoneId={milestone.milestoneId} touch />}
     >
-      <Row gap={2}>
-        {milestone.code !== null && <Text variant="caption" muted>{milestone.code}</Text>}
+      <Row gap={2} wrap>
+        {milestone.code !== null && <Text variant="caption" muted className="tabular-nums">{milestone.code}</Text>}
         <MilestoneProgress milestone={milestone} />
       </Row>
       <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} touch />
       {milestone.slices.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." />
         : entries.length === 0 ? <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />
-        : <Panel>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</Panel>}
+        : <WorkRows>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</WorkRows>}
       <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
     </DrillPage>
   );

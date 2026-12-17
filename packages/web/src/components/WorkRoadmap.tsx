@@ -6,12 +6,13 @@ import { MilestoneBranch } from './MilestoneBranch';
 import { PhoneRoadmap } from './PhoneRoadmap';
 import { Button, ButtonGroup } from './relay/Button';
 import { Row, Spacer, Text } from './relay/Layout';
-import { EmptyState, Panel } from './relay/Panel';
+import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
-import { MILESTONE_STATUS_TONE, StatusBadge } from './relay/Status';
+import { MILESTONE_STATUS_TONE } from './relay/Status';
 import { MasterDetail, Page, Rail, RailItem } from './relay/Templates';
 import { RoadmapGraph } from './RoadmapGraph';
-import { SliceRow } from './SliceRow';
+import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
+import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cleared, matches, type WorkFilter } from './WorkFilters';
 import { type Milestone, type Plan, type PlanIndex } from './WorkBoard';
@@ -114,14 +115,14 @@ function DesktopRoadmap({ projectId, plan, index, onOpen, highlightSliceIds, hig
         const highlighted = highlightMilestoneIds.has(each.milestoneId);
         return (
           <RailItem key={each.milestoneId} selected={each.milestoneId === milestone.milestoneId} onClick={() => onChoose(each.milestoneId)}>
-            <span data-highlighted={highlighted || undefined} className={highlighted ? `-m-2 flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-2 ${HIGHLIGHT}` : 'flex min-w-0 flex-1 flex-col gap-1.5'}>
+            <span data-highlighted={highlighted || undefined} className={cn('flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-1 tabular-nums', highlighted && HIGHLIGHT)}>
               <Row gap={2}>
                 {each.code !== null && <Text variant="caption" muted>{each.code}</Text>}
                 <Text variant="label" truncate className="flex-1">{each.title}</Text>
+                <WorkStatus {...tone} />
               </Row>
               <Row gap={2}>
                 <MilestoneProgress milestone={each} />
-                <StatusBadge tone={tone.tone}>{tone.word}</StatusBadge>
               </Row>
             </span>
           </RailItem>
@@ -131,10 +132,10 @@ function DesktopRoadmap({ projectId, plan, index, onOpen, highlightSliceIds, hig
   );
   const header = (
     <>
-      <Row gap={2}>
-        {milestone.code !== null && <Text variant="caption" muted>{milestone.code}</Text>}
+      <Row gap={2} wrap>
+        {milestone.code !== null && <Text variant="caption" muted className="tabular-nums">{milestone.code}</Text>}
         <Text as="h2" variant="title" truncate>{milestone.title}</Text>
-        <StatusBadge tone={status.tone}>{status.word}</StatusBadge>
+        <WorkStatus {...status} />
         <Spacer />
         <ButtonGroup>
           <SegmentedControl aria-label="Roadmap layout" items={MODES} value={mode} onValueChange={(next) => setMode(next as 'list' | 'graph')} />
@@ -177,8 +178,8 @@ function SliceRows({ projectId, milestone, index, onOpen, highlighted, filter, o
   });
   if (entries.length === 0) return <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />;
   return (
-    <Panel>
+    <WorkRows>
       {entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="inline" highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}
-    </Panel>
+    </WorkRows>
   );
 }

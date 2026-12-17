@@ -4,11 +4,11 @@ import { BuildReady } from '../components/BuildReady';
 import { ArchiveToast, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
 import { Button, ButtonGroup } from '../components/relay/Button';
 import { MobileBody, MobileFooter } from '../components/relay/Mobile';
-import { EmptyState } from '../components/relay/Panel';
+import { Skeleton } from '../components/relay/Extras';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
-import { CanvasPage, Page } from '../components/relay/Templates';
+import { CanvasPage, MasterDetail, Rail } from '../components/relay/Templates';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { SliceDep } from '../components/SliceTabs';
 import { WorkBoard, ago, indexOf, isReady, type Plan, type PlanIndex } from '../components/WorkBoard';
@@ -111,7 +111,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
   const toolbar = <WorkToolbar {...filters} counts={{ active: milestoneCount(plan), archived: archivedCount }} result={resultOf(archivedScope, archivedCount, shown.entries.size)} />;
   const tabs = <Tabs variant={phone ? 'equal' : 'bar'} items={VIEWS} value={view} onValueChange={(next) => onView(next as View)} />;
   const content = plan === null ? null : view === 'board' ? (
-    <WorkBoard index={shown} onOpen={setOpened} onClearFilters={narrows(filter) ? () => setFilter(cleared(filter)) : undefined} />
+    <div className="contents wrap-anywhere tabular-nums"><WorkBoard index={shown} onOpen={setOpened} onClearFilters={narrows(filter) ? () => setFilter(cleared(filter)) : undefined} /></div>
   ) : (
     <WorkRoadmap
       projectId={projectId}
@@ -133,7 +133,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
       backTo={projectHref(projectId, 'work')}
     />
   );
-  const layout = { projectId, view, tabs, ready, content, pending: <PlanPending error={entry.status === 'error' ? entry.message : null} /> };
+  const layout = { projectId, view, tabs, ready, content, pending: <PlanPending view={view} phone={phone} error={entry.status === 'error' ? entry.message : null} /> };
   return (
     <>
       {phone ? (
@@ -181,16 +181,39 @@ function DesktopWork({ projectId, view, tabs, ready, content, pending, toolbar }
   return (
     <>
       <PageHeader title="Work" tabs={tabs} meta={<MainTests projectId={projectId} />} actions={board ? <ButtonGroup><BuildReady projectId={projectId} count={ready} /></ButtonGroup> : null} />
-      {content === null ? <Page>{pending}</Page> : board ? <CanvasPage toolbar={toolbar}>{content}</CanvasPage> : content}
+      {content === null ? pending : board ? <CanvasPage toolbar={toolbar}>{content}</CanvasPage> : content}
     </>
   );
 }
 
 /** The plan before it arrives: loading, or why it could not be read. */
-function PlanPending({ error }: { readonly error: string | null }) {
-  return error === null
-    ? <EmptyState size="inline" description="Loading the roadmap…" />
-    : <p role="alert" className="small text-destructive">{error}</p>;
+function PlanPending({ error, view, phone }: { readonly error: string | null; readonly view: View; readonly phone: boolean }) {
+  if (error !== null) return <p role="alert" className="small p-4 text-destructive">{error}</p>;
+  const board = view === 'board';
+  const rows = (
+    <div className="flex flex-col gap-3">
+      {['w-3/4', 'w-1/2', 'w-2/3', 'w-5/6'].map((width) => (
+        <div key={width} className="flex flex-col gap-2 rounded-md bg-card p-3">
+          <Skeleton className={`h-3 ${width}`} />
+          <Skeleton className="h-2 w-1/3" />
+        </div>
+      ))}
+    </div>
+  );
+  const toolbar = <Skeleton className="m-3 h-7" />;
+  return (
+    <div role="status" aria-label={board ? 'Loading board' : 'Loading roadmap'} aria-busy="true" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {phone ? rows : board ? (
+        <CanvasPage toolbar={toolbar}>
+          <div className="flex gap-3 overflow-hidden p-3">
+            {[1, 2, 3, 4].map((lane) => <div key={lane} className="w-rail-list shrink-0">{rows}</div>)}
+          </div>
+        </CanvasPage>
+      ) : (
+        <MasterDetail toolbar={toolbar} rail={<Rail label="Milestones">{rows}</Rail>} detailHeader={<Skeleton className="h-16" />}>{rows}</MasterDetail>
+      )}
+    </div>
+  );
 }
 
 /** The slide-over for the opened slice, with what the plan says of it: its place, what it waits on, its queue position. */

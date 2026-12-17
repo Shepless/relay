@@ -1,13 +1,22 @@
 import type { SliceId } from '@relay-v3/contract';
 import { useState, type MouseEvent, type ReactNode } from 'react';
+import { cn } from '../ui/cn';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { HIGHLIGHT } from './MilestoneParts';
 import { PrBadge } from './PrBadge';
 import { Button } from './relay/Button';
 import { StatusRow } from './relay/Panel';
-import { SLICE_STATUS_TONE, StatusBadge, workTypeFromSlug } from './relay/Status';
+import { SLICE_STATUS_TONE, StatusDot, type StatusTone, workTypeFromSlug } from './relay/Status';
 import { CueText, cueOf, isReady, statusText, type Entry, type PlanIndex } from './WorkBoard';
+
+export function WorkRows({ children }: { readonly children: ReactNode }) {
+  return <div className="shrink-0 overflow-hidden rounded-lg bg-card tabular-nums">{children}</div>;
+}
+
+export function WorkStatus({ tone, word }: { readonly tone: StatusTone; readonly word: string }) {
+  return <span className="inline-flex min-w-0 items-center gap-1.5 text-xs wrap-anywhere tabular-nums text-muted-foreground"><StatusDot tone={tone} />{word}</span>;
+}
 
 type Quick = 'Build' | 'Stop' | 'Retry';
 
@@ -57,18 +66,17 @@ export function SliceRow({ projectId, entry, index, layout, highlighted, onOpen 
     setBusy(false);
   };
   return (
-    <div data-slice={slice.sliceId} data-highlighted={highlighted || undefined} className={highlighted ? `group ${HIGHLIGHT}` : 'group'}>
+    <div data-slice={slice.sliceId} data-highlighted={highlighted || undefined} className={cn('group/slice rounded-md wrap-anywhere tabular-nums hover:bg-secondary focus-within:bg-secondary', highlighted && HIGHLIGHT)}>
       <StatusRow
         layout={layout}
-        tone={SLICE_STATUS_TONE[status.kind]}
         code={code}
         title={slice.title}
         workType={workTypeFromSlug(slice.workflowSlug)}
         meta={metaOf(countsOf(entry), slice)}
         cue={cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />}
-        badge={<StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{statusText(status, cue)}</StatusBadge>}
+        badge={<WorkStatus tone={SLICE_STATUS_TONE[status.kind]} word={statusText(status, cue)} />}
         actions={quick === null ? null : (
-          <Button size="sm" variant={quick === 'Stop' ? 'outline' : 'primary'} disabled={busy} onClick={(event) => void run(event, quick)} className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100">{quick}</Button>
+          <Button size="sm" variant={quick === 'Stop' ? 'outline' : 'primary'} disabled={busy} onClick={(event) => void run(event, quick)} className="transition-opacity group-focus-within/slice:opacity-100 group-hover/slice:opacity-100 [@media(hover:hover)]:opacity-0 motion-reduce:transition-none">{quick}</Button>
         )}
         onClick={() => onOpen(slice.sliceId)}
       />
