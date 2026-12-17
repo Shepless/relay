@@ -90,6 +90,7 @@ export interface EditingMessage {
 export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, diffChips = NO_CHIPS }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
+  const [focused, setFocused] = useState(false);
   // the text as now typed, for a command that resolves after the owner typed on
   const typed = useRef(text);
   typed.current = text;
@@ -141,6 +142,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
   const hasChips = diffChips.chips.length > 0;
+  const layout = composerLayout(focused, text, attachments.files.length, hasChips, editing !== null);
   const hasMessage = isMessage(text, attachments.paths, diffChips.chips);
   const canSend = hasMessage && !attachments.uploading && !sending;
   const submit = (steer: boolean) => {
@@ -183,8 +185,13 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       {cards}
       {queued}
       <div
+        onBlur={(event) => {
+          // Keep the toolbar still between pointer-down and click when leaving the input for a control.
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+        }}
         className={cn(
-          'flex min-w-0 flex-col rounded-[16px] border border-raised-edge bg-composer transition-colors focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
+          'flex min-w-0 items-center gap-x-1 border border-raised-edge bg-composer tabular-nums [interpolate-size:allow-keywords] motion-safe:transition-[height,border-radius,border-color,box-shadow] focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
+          layout.surface,
           drop.highlight,
         )}
       >
@@ -198,16 +205,17 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
             }}
           />
         )}
-        <AttachmentChips attachments={attachments} className="px-3 pt-3" />
+        <AttachmentChips attachments={attachments} className="w-full px-2 pt-3" />
         <DiffChipRow diff={diffChips} />
         <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
         <MentionPicker source={mentionSource} picker={mentions.picker} ids={mentions.ids} onPick={(mention) => mentions.pick(mention, change)} onDismiss={mentions.dismiss}>
-          <div className="relative">
+          <div className={cn('relative min-w-0', layout.frame)}>
             <MentionHighlight spans={mentions.spans} scrollTop={mentions.scrollTop} />
             <Textarea
               ref={caret.box}
               aria-label="Message Lead"
-              placeholder={running ? 'Queue a message for Lead…' : 'Message Lead…'}
+              placeholder={running ? 'Queue a message for Lead…' : 'Ask anything…'}
+              onFocus={() => setFocused(true)}
               rows={1}
               value={text}
               {...(commands.aria ?? mentions.aria)}
@@ -221,23 +229,32 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
                 event.preventDefault();
                 submit(false);
               }}
-              className={cn(BOX_TEXT, 'relative max-h-48 min-h-12 resize-none border-0 bg-transparent focus-visible:ring-0')}
+              className={cn(BOX_TEXT, 'relative resize-none border-0 bg-transparent focus-visible:ring-0', layout.input)}
             />
           </div>
         </MentionPicker>
-        <div className="flex min-w-0 flex-wrap items-center gap-[5px] px-[7px] pb-1.5 tabular-nums md:px-2.5 md:pb-[9px]">
-          {files.element}
-          <IconButton icon="paperclip" className="rounded-full" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
-          <div className="flex min-w-0 flex-1 basis-32 [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12">{picker}</div>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            {meter}
-            <SendControls touch={touch} running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
-          </div>
+        {files.element}
+        <IconButton icon="paperclip" className={layout.attach} label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
+        <div className={cn('@container/composer flex min-w-0 justify-end [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12', layout.model)}>{picker}</div>
+        <div className="flex shrink-0 items-center gap-1">
+          {meter}
+          <SendControls touch={touch} running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
         </div>
       </div>
       <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
     </div>
   );
+}
+
+function composerLayout(focused: boolean, text: string, files: number, chips: boolean, editing: boolean) {
+  const expanded = focused || text.length > 0 || files > 0 || chips || editing;
+  return {
+    surface: expanded ? 'h-auto flex-wrap rounded-2xl px-1.5 pb-1.5' : 'h-13 rounded-full px-1 md:h-11 pointer-coarse:h-13',
+    frame: expanded ? 'basis-full' : 'flex-1',
+    input: expanded ? 'max-h-48 min-h-11' : 'h-8 min-h-0 overflow-hidden px-0 py-[5px] whitespace-nowrap',
+    attach: expanded ? undefined : 'order-first',
+    model: expanded ? 'flex-1' : 'max-w-[40%] basis-24 md:basis-52',
+  };
 }
 
 /** Files or diff comments alone are a message too, so Stop gives way to Queue once one is attached. */
@@ -249,7 +266,7 @@ function isMessage(text: string, files: readonly string[], chips: readonly Draft
 function DiffChipRow({ diff }: { readonly diff: DiffChips }) {
   if (diff.chips.length === 0) return null;
   return (
-    <div aria-label="Diff comments" className="flex flex-wrap items-center gap-1.5 px-3 pt-3">
+    <div aria-label="Diff comments" className="flex w-full flex-wrap items-center gap-1.5 px-3 pt-3">
       {diff.chips.map((chip) => (
         <span key={chip.id} title={chip.text} className="caption inline-flex max-w-full items-center gap-1.5 rounded-md bg-secondary py-1 pr-1 pl-2 text-foreground">
           <Icon name="code" />
@@ -277,7 +294,7 @@ function SendControls({ touch, running, hasMessage, canSend, onSubmit, onStop }:
   const size = touch ? 'touch' : 'md';
   return (
     <>
-      {running && (
+      {running && (!touch || hasMessage) && (
         <Button size={size} className="rounded-full" icon="Lightning" disabled={!canSend} onClick={() => onSubmit(true)}>
           Steer
         </Button>
@@ -317,7 +334,7 @@ function ComposerFooter({ error, text, commands, running, provider, canSteer }: 
 }
 
 /** The box's text metrics, shared by the box and the highlight drawn behind it so the two lay out the same. */
-const BOX_TEXT = 'px-3.5 pt-3 pb-2 text-[16px] leading-[22px] md:text-sm md:leading-[22px]';
+const BOX_TEXT = 'px-2 pt-3 pb-2 text-[16px] leading-[22px] md:text-sm md:leading-[22px]';
 
 /**
  * The message box and its caret, kept to place the `@` and `/` menus; `place` puts the caret at `at` once the text a
@@ -412,7 +429,7 @@ function ComposerHint({ running, provider = 'Lead', canSteer, commands }: { read
 /** Above the box while the last message is edited: what Send will do, and Cancel to leave the message as it was. */
 function EditingBanner({ files, onCancel }: { readonly files: number; readonly onCancel: () => void }) {
   return (
-    <div role="status" className="caption flex items-center gap-2 border-b border-border px-3.5 py-1.5 text-muted-foreground">
+    <div role="status" className="caption flex w-full items-center gap-2 border-b border-border px-3.5 py-1.5 text-muted-foreground">
       <Icon name="PencilSimple" size={12} />
       <span className="min-w-0 flex-1 truncate">
         Editing last message{files > 0 && ` · keeps ${files} ${files === 1 ? 'file' : 'files'}`}

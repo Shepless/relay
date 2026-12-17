@@ -107,11 +107,11 @@ const DEFAULT_EFFORT: AcpOptionValue = { id: 'default', label: 'Default' };
 /** The `Model · Effort` pill that opens the picker. A trigger's props (a Radix `asChild` hands them on) land on the button. */
 function Pill({ current, route, labels, ...props }: ComponentProps<'button'> & { readonly current: Provider | undefined; readonly route: LeadRoute; readonly labels: ReturnType<typeof routeLabels> }) {
   return (
-    <Button variant="ghost" size="sm" className="h-11 min-w-0 max-w-full shrink gap-1 px-2 text-xs font-normal md:h-7 md:max-w-72" aria-label="Model and effort" {...props}>
+    <Button variant="ghost" size="sm" className="h-11 min-w-0 max-w-full shrink gap-1 px-2 text-xs font-normal md:h-7 md:max-w-[min(100%,18rem)]" aria-label="Model and effort" {...props}>
       <PillLogo current={current} runner={route.runner} />
       <span className="truncate font-medium">{labels.model}</span>
-      <span className="text-muted-foreground">·</span>
-      <span className="shrink-0 text-muted-foreground capitalize">{labels.effort}</span>
+      <span className="text-muted-foreground @max-[12rem]/composer:hidden">·</span>
+      <span className="shrink-0 text-muted-foreground capitalize @max-[12rem]/composer:hidden">{labels.effort}</span>
       <Icon name="CaretDown" size={12} className="text-muted-foreground" />
     </Button>
   );

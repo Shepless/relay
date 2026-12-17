@@ -679,6 +679,15 @@ test("a new answer redraws only the exchange holding Lead's newest answer and th
   act(() => root.unmount());
 });
 
+test('only the Lead feed floats a fade above the virtual scroll area', () => {
+  const items = [owner(1, 'Question'), answer(2, 'Answer')];
+  const root = render(items, fakeActions());
+  expect(document.querySelector('.top-fade-header + .chat-scroll')).not.toBeNull();
+  render(items, fakeActions(), root, { readOnly: true });
+  expect(document.querySelector('.top-fade-header')).toBeNull();
+  act(() => root.unmount());
+});
+
 test("the owner's @ labels backed by mentions are pills titled in full: a slice opens its slide-over, a milestone the Roadmap; read-only they only name", async () => {
   const slice = { kind: 'slice', sliceId: SLICE as SliceId, milestoneId: MILESTONE as MilestoneId, code: 'M36/01', title: 'Slash commands' } as const;
   const milestone = { kind: 'milestone', milestoneId: MILESTONE as MilestoneId, code: 'M36', title: 'Lead Chat Power Tools' } as const;

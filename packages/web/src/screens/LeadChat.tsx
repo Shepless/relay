@@ -1,6 +1,6 @@
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
@@ -26,6 +26,7 @@ import { SliceSlideOver } from '../components/SliceSlideOver';
 import { Button, IconButton } from '../components/relay/Button';
 import { Icon } from '../components/relay/Icon';
 import { EmptyState } from '../components/relay/Panel';
+import { useHeaderSlot } from '../layouts/header-slot';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { WorkspaceSplit } from '../components/relay/Templates';
@@ -786,6 +787,13 @@ interface ChatHeaderProps {
 function ChatHeader({ chats, activity }: ChatHeaderProps) {
   const docked = useMediaQuery(XL_UP);
   const phone = useMediaQuery(BELOW_MD);
+  // The shared top bar owns the divider, while the fade belongs to the scrolling feed below search.
+  const slot = useHeaderSlot();
+  useLayoutEffect(() => {
+    const bar = slot?.closest('header');
+    bar?.classList.add('border-b-0!');
+    return () => bar?.classList.remove('border-b-0!');
+  }, [slot]);
   const [activityOpen, setActivityOpen] = useState(false);
   // Docking unmounts the sheet; drop its open flag so shrinking back below `xl` does not reopen it.
   if (docked && activityOpen) setActivityOpen(false);

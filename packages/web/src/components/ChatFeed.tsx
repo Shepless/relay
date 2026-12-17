@@ -212,6 +212,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const jumped = useJumpScroll(jump, exchanges, list);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col bg-background">
+      {!readOnly && <div aria-hidden className="top-fade-header h-0 shrink-0" />}
       {paging.outrun && <LoadingOlder />}
       <VirtualList
         ref={list}
@@ -222,7 +223,7 @@ export function ChatFeed(props: ChatFeedProps) {
         estimateSize={160}
         getKey={(exchange) => exchange.key}
         renderItem={(exchange) => (
-          <div className="mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6">
+          <div className={cn('mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6', !readOnly && exchange === exchanges[0] && 'pt-6')}>
             <ExchangeView
               exchange={exchange}
               turns={turns}
