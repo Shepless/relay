@@ -319,8 +319,12 @@ test('the notes editor previews, saves an edit for a train release and says who 
   expect(disclosure.open).toBe(true);
   await click(button('Save notes'));
   expect(screen.calls('release.editNotes')).toEqual([{ releaseId: 'rel-6', notes: '## Mine' }]);
+  await click(summary);
   await screen.fail('release.editNotes', 'release already published');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('release already published');
+  const alert = document.querySelector('[role="alert"]');
+  expect(disclosure.open).toBe(false);
+  expect(alert?.textContent).toBe('release already published');
+  expect(alert?.closest('details:not([open])')).toBeNull();
 
   await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Mine', notesSource: 'owner' })] });
   expect(document.body.textContent).toContain('edited by you');
@@ -329,6 +333,23 @@ test('the notes editor previews, saves an edit for a train release and says who 
   await screen.answer('release.decide', { ok: true });
   await click(button('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([{ releaseId: 'rel-6', decision: 'notYet' }, { releaseId: 'rel-6', decision: 'go' }]);
+});
+
+test('a release held back at the gate shows a save failure while its notes are folded', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release({ notYet: true })] });
+  const disclosure = document.querySelector('details') as HTMLDetailsElement;
+  const summary = disclosure.querySelector('summary') as Element;
+  await click(summary);
+  await click(button('Edit'));
+  change(document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLElement, '## Mine');
+  await click(button('Save notes'));
+  await click(summary);
+  await screen.fail('release.editNotes', 'Could not save notes');
+  const alert = document.querySelector('[role="alert"]');
+  expect(disclosure.open).toBe(false);
+  expect(alert?.textContent).toBe('Could not save notes');
+  expect(alert?.closest('details:not([open])')).toBeNull();
 });
 
 test('a shipped train shows its SHA, slice count and only the milestones it finished', async () => {

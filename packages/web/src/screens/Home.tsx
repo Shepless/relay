@@ -30,6 +30,7 @@ const titleOf = (project: Project): string => project.summary.title || project.p
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 const openAdd = () => navigate(homeHref({ add: '1' }), { replace: true });
 const openServer = () => openSettings('server');
+const openSubscriptions = () => openSettings('subscriptions');
 
 /**
  * Home (`#/home`): what needs the owner across projects, every project, and the host at a glance. It reads only the
@@ -52,7 +53,7 @@ export function Home() {
             <ProjectsBody projects={projects} phone={phone} error={entry.status === 'error' ? entry.message : null} onRemove={setRemoving} />
           </Section>
         )}
-        <SubscriptionSummary />
+        <SubscriptionSummary phone={phone} />
         {phone && <HostPanel />}
       </Page>
       <AddProjectModal />
@@ -205,12 +206,15 @@ function NoProjects() {
   );
 }
 
-function SubscriptionSummary() {
+function SubscriptionSummary({ phone }: { readonly phone: boolean }) {
   const entry = useView(SUBSCRIPTIONS_VIEW);
   const subscriptions = useLastReady(entry)?.subscriptions;
   const now = Date.now();
+  const manage = phone
+    ? <Button variant="ghost" size="touch" iconRight="arrow-right" onClick={openSubscriptions}>Manage subscriptions</Button>
+    : <TextLink arrow onClick={openSubscriptions}>Manage subscriptions</TextLink>;
   return (
-    <Panel title="Subscription usage" actions={<TextLink arrow onClick={() => openSettings('subscriptions')}>Manage subscriptions</TextLink>}>
+    <Panel title="Subscription usage" actions={manage}>
       <PanelRow top className="tabular-nums">
         {entry.status === 'error' ? <span role="alert" className="small text-destructive">{entry.message}</span>
           : subscriptions === undefined ? <div role="status" aria-label="Loading subscription usage" className="flex-1"><Skeleton className="h-16" /></div>

@@ -90,6 +90,7 @@ test('subscription bars follow the live host view and clear on sign-out', async 
   await wire.show('subscriptions', { subscriptions: [{ ...subscription, auth: { ...subscription.auth, signedIn: false } }] });
   expect(document.querySelector('[role="progressbar"]')).toBeNull();
   expect(text()).toContain('Signed out');
+  expect(button('Manage subscriptions').classList.contains('h-11')).toBe(true);
   click('Manage subscriptions');
   expect(window.location.hash).toContain('settings=subscriptions');
 });

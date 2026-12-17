@@ -17,7 +17,7 @@ import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
 import { hasPublishImages, ReleasePublishPlan } from './ReleasePublishPlan';
-import { ReleaseNotesEditor, TrainCard, milestoneLabel, slicesWord, type Train } from './release-train';
+import { NotesDisclosure, ReleaseNotesEditor, TrainCard, milestoneLabel, slicesWord, type Train } from './release-train';
 import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 /**
@@ -233,20 +233,6 @@ function ReleaseFailed({ release, phone }: { readonly release: Release; readonly
 
 const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
 
-/** Keep the editor mounted while folded so a draft survives inspection of the publish plan. */
-function NotesDisclosure({ children }: { readonly children: ReactNode }) {
-  return (
-    <details className="group/notes min-w-0 w-full">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-sm text-[13px] font-medium hover:text-primary focus-visible:outline-primary md:min-h-7 [&::-webkit-details-marker]:hidden">
-        <Icon name="chevron-right" size={14} className="text-muted-foreground group-open/notes:rotate-90" />
-        <span className="group-open/notes:hidden">Release notes</span>
-        <span className="hidden group-open/notes:inline">Hide notes</span>
-      </summary>
-      <div className="pt-2">{children}</div>
-    </details>
-  );
-}
-
 /** A release waiting on the owner: the one attention card, with the go-ahead, `Not yet` and a `⋯` for dismissing it. */
 function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: DisclosureProps) {
   const { busy, error, decide } = useReleaseCalls(projectId, release);
@@ -281,7 +267,7 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
         <Column gap={3}>
           {release.steps.length > 0 && <div className="overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>}
           <ReleasePublishPlan projectId={projectId} release={release} />
-          <NotesDisclosure><ReleaseNotesEditor projectId={projectId} release={release} /></NotesDisclosure>
+          <ReleaseNotesEditor projectId={projectId} release={release} />
         </Column>
       </Callout>
       {phone && toggle}
@@ -334,7 +320,7 @@ function FlightCard({ projectId, release, slices, pulls, open, phone, onToggle }
       )}
       <FlightNotices release={release} phone={phone} />
       {hasPublishImages(release) && <PanelRow top><ReleasePublishPlan projectId={projectId} release={release} /></PanelRow>}
-      <PanelRow top><NotesDisclosure><ReleaseNotesEditor projectId={projectId} release={release} /></NotesDisclosure></PanelRow>
+      <PanelRow top><ReleaseNotesEditor projectId={projectId} release={release} /></PanelRow>
       <FlightActions release={release} busy={busy} size={size} open={open} onRetry={retry} onGo={() => decide('go')} onDismiss={() => decide('dismiss')} onAbort={() => decide('abort')} onToggle={onToggle} changes={changes} onChanges={() => setChanges((now) => !now)} />
       {error !== null && <PanelRow top><Failure message={error} /></PanelRow>}
       {open && <PanelRow top><ReleaseDetails projectId={projectId} release={release} slices={slices} pulls={pulls} inCard /></PanelRow>}

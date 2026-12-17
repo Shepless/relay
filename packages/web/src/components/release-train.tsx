@@ -1,6 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { formatSemver, parseSemver } from '@relay-v3/contract';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { Input } from '../ui/input';
@@ -134,6 +134,20 @@ const notesEditable = (release: Release): boolean =>
   && release.publishPhase !== 'git'
   && release.publishPhase !== 'push';
 
+/** Keep the editor mounted while folded so the draft survives. */
+export function NotesDisclosure({ children }: { readonly children: ReactNode }) {
+  return (
+    <details className="group/notes min-w-0 w-full">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-sm text-[13px] font-medium hover:text-primary focus-visible:outline-primary md:min-h-7 [&::-webkit-details-marker]:hidden">
+        <Icon name="chevron-right" size={14} className="text-muted-foreground group-open/notes:rotate-90" />
+        <span className="group-open/notes:hidden">Release notes</span>
+        <span className="hidden group-open/notes:inline">Hide notes</span>
+      </summary>
+      <div className="pt-2">{children}</div>
+    </details>
+  );
+}
+
 /** The release notes as `Preview | Edit`; saving keeps the owner's text over what later steps write. */
 export function ReleaseNotesEditor({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
   const socket = useTransport();
@@ -143,35 +157,40 @@ export function ReleaseNotesEditor({ projectId, release }: { readonly projectId:
   const editable = notesEditable(release);
   const showing = editable ? mode : 'preview';
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="label">Release notes <small className="text-muted-foreground">{`· ${sourceNote(release)}${editable ? ' · editable until you publish' : ''}`}</small></span>
-        <span className="flex-1" />
-        {editable && (
-          <SegmentedControl
-            aria-label="Notes mode"
-            size="sm"
-            value={mode}
-            onValueChange={(next) => {
-              const nextMode = next as 'preview' | 'edit';
-              if (nextMode === 'edit') setDraft(release.notes);
-              setMode(nextMode);
-            }}
-            items={[{ value: 'preview', label: 'Preview' }, { value: 'edit', label: 'Edit' }]}
-          />
-        )}
-      </div>
-      {showing === 'preview'
-        ? <div className="min-w-0 rounded-md border border-border px-3 py-2 text-[13px]">{release.notes.trim() === '' ? <span className="text-muted-foreground">No notes yet.</span> : <ChatMarkdown text={release.notes} streaming={false} renderCard={() => null} />}</div>
-        : (
-          <>
-            <Textarea aria-label="Release notes markdown" rows={10} className="font-mono" value={draft} onChange={(event) => setDraft(event.target.value)} />
-            <div className="flex gap-1.5">
-              <Button size="sm" variant="primary" disabled={busy || draft === release.notes} onClick={() => void run(() => socket.call('release.editNotes', { releaseId: release.releaseId, notes: draft }, projectId))}>Save notes</Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(release.notes); setMode('preview'); }}>Discard</Button>
-            </div>
-          </>
-        )}
+    <div className="flex w-full min-w-0 flex-col gap-2">
+      <NotesDisclosure>
+        <div className="flex min-w-0 flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="label">Release notes <small className="text-muted-foreground">{`· ${sourceNote(release)}${editable ? ' · editable until you publish' : ''}`}</small></span>
+            <span className="flex-1" />
+            {editable && (
+              <SegmentedControl
+                aria-label="Notes mode"
+                size="sm"
+                value={mode}
+                onValueChange={(next) => {
+                  const nextMode = next as 'preview' | 'edit';
+                  if (nextMode === 'edit') setDraft(release.notes);
+                  setMode(nextMode);
+                }}
+                items={[{ value: 'preview', label: 'Preview' }, { value: 'edit', label: 'Edit' }]}
+              />
+            )}
+          </div>
+          {showing === 'preview'
+            ? <div className="min-w-0 rounded-md border border-border px-3 py-2 text-[13px]">{release.notes.trim() === '' ? <span className="text-muted-foreground">No notes yet.</span> : <ChatMarkdown text={release.notes} streaming={false} renderCard={() => null} />}</div>
+            : (
+              <>
+                <Textarea aria-label="Release notes markdown" rows={10} className="font-mono" value={draft} onChange={(event) => setDraft(event.target.value)} />
+                <div className="flex gap-1.5">
+                  <Button size="sm" variant="primary" disabled={busy || draft === release.notes} onClick={() => void run(() => socket.call('release.editNotes', { releaseId: release.releaseId, notes: draft }, projectId))}>Save notes</Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(release.notes); setMode('preview'); }}>Discard</Button>
+                </div>
+              </>
+            )}
+        </div>
+      </NotesDisclosure>
+      {/* The save can fail after the owner folds the editor. */}
       {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
     </div>
   );
