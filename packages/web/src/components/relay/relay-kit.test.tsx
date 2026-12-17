@@ -515,8 +515,9 @@ test('Sheet focuses its heading, contains focus and returns it to the opener aft
     const title = one(document, '[data-slot="sheet-title"]');
     expect(document.activeElement).toBe(title);
     const close = one(document, 'button[aria-label="Close"]');
-    expect(close.className).toContain('focus-visible:outline-2');
-    expect(close.className).not.toMatch(/\bfocus:/);
+    expect(close.className.split(' ')).toEqual(expect.arrayContaining(['focus-visible:outline-2', 'focus-visible:outline-primary']));
+    // Tailwind's outline-none also sets the outline-style variable used by focus-visible:outline-2.
+    expect(close.className).not.toMatch(/\bfocus:|(?:^|\s|:)outline-none(?:\s|$)/);
     act(() => close.focus());
     act(() => opener.focus());
     expect(document.activeElement).toBe(close);

@@ -230,7 +230,7 @@ function SheetHead({ bottom, title, wrapTitle, breadcrumb, badges, actions }: Sh
         </div>
         {bottom ? null : actions}
         <SheetClose asChild>
-          <IconButton icon="x" label="Close" size={bottom ? 'touch' : 'md'} className={cn('rounded-sm outline-none focus-visible:-outline-offset-2', bottom && '-mr-3')} />
+          <IconButton icon="x" label="Close" size={bottom ? 'touch' : 'md'} className={cn('rounded-sm focus-visible:-outline-offset-2', bottom && '-mr-3')} />
         </SheetClose>
       </div>
       {badges ? <div className="flex flex-wrap items-center gap-2">{badges}</div> : null}

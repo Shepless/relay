@@ -13,7 +13,7 @@
   --radius: var(--radius-sm);
   --hairline: rgb(255 255 255 / 6%);
   --raised-edge: rgb(255 255 255 / 11%);
-  --selection: color-mix(in srgb, var(--primary) 22%, transparent);
+  --selection: color-mix(in srgb, var(--primary) 13%, transparent);
   --tile: color-mix(in srgb, var(--primary) 13%, transparent);
   /* Every slide-over and modal opens and closes this fast (the `motion-sheet` / `motion-fade` classes below). */
   --overlay-open: 160ms;

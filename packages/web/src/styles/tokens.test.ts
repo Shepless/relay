@@ -37,6 +37,23 @@ const SERIES = Array.from({ length: 5 }, (_, index) => `series-${index + 1}`);
 const wash = (signal: string, ground: string, alpha = 0.12) =>
   '#' + [1, 3, 5].map((at) => Math.round(parseInt(signal.slice(at, at + 2), 16) * alpha + parseInt(ground.slice(at, at + 2), 16) * (1 - alpha)).toString(16).padStart(2, '0')).join('');
 
+test('selected rail text reads at WCAG AA on the primary wash for all 36 tint/accent combinations', () => {
+  const opacity = Number(rootBlock.match(/--selection:\s*color-mix\(in srgb, var\(--primary\) (\d+)%, transparent\)/)?.[1]);
+  expect(opacity).toBeGreaterThanOrEqual(13);
+  expect(opacity).toBeLessThanOrEqual(22);
+  for (const tint of TINTS) {
+    const block = tintBlock(tint);
+    for (const accent of ACCENTS) {
+      for (const surface of ['background', 'card']) {
+        const selected = wash(accentColour(accent), token(block, surface)!, opacity / 100);
+        for (const text of ['foreground', 'muted-foreground']) {
+          expect(contrast(token(block, text)!, selected), `${tint}/${accent} --${text} on --selection over --${surface}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  }
+});
+
 test('text and every accent read at WCAG AA (>= 4.5:1) on all four surfaces of every tint, and the page ground on the accent (36 combinations)', () => {
   expect(token(rootBlock, 'primary')).toBe(accentColour('violet'));
   expect(rootBlock).toMatch(/--primary-foreground:\s*var\(--background\)/);
