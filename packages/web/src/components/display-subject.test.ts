@@ -10,6 +10,12 @@ test('plainTitle drops inline Markdown syntax and keeps the words', () => {
   expect(plainTitle('**Rename `*.ts` and `_a_`**')).toBe('Rename *.ts and _a_');
 });
 
+test('terminal dots in a code span stay literal in titles and derived subjects', () => {
+  const question = 'Approve `git diff main..`';
+  expect(plainTitle(question)).toBe('Approve git diff main..');
+  expect(displaySubject(question, '')).toBe('Approve git diff main..');
+});
+
 test('only removes a fully represented heading and preserves indented Markdown', () => {
   const source = '\n## **Read**  [this](url)\n\n    code';
   const title = displaySubject(source, 'Review');

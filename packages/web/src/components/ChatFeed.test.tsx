@@ -525,14 +525,17 @@ test('approval questions of one turn are one stepped card, even with tool calls 
   const actions = fakeActions();
   const tool = (id: number): ChatItem => ({ kind: 'tool_call', ...base(id), callId: `c${id}`, title: 'slice', toolKind: null, state: 'completed' });
   const approval = (id: number, title: string, approve: string) => question(id, title, [approve, 'Cancel'], 'approval');
-  const root = render([owner(1, 'Ship it'), tool(2), approval(3, 'Release M6?', 'Approve'), tool(4), approval(5, 'Remove Board?', 'Remove slice')], actions);
+  const command = 'Approve `git diff main..`';
+  const root = render([owner(1, 'Ship it'), tool(2), approval(3, command, 'Approve'), tool(4), approval(5, 'Remove Board?', 'Remove slice')], actions);
   expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
+  expect(document.body.textContent).toContain('Approve git diff main..');
+  expect(document.querySelector('[role="group"][aria-label="Approve git diff main.."]')).not.toBeNull();
   expect(document.body.textContent).toContain('1 of 2');
   expect(document.body.textContent).not.toContain('Other');
   await click(byText('Approve'));
   expect(document.body.textContent).toContain('Remove Board?');
   await click(byText('Remove slice'));
-  expect(actions.answer).toHaveBeenCalledWith({ 'Release M6?': 'Approve', 'Remove Board?': 'Remove slice' });
+  expect(actions.answer).toHaveBeenCalledWith({ [command]: 'Approve', 'Remove Board?': 'Remove slice' });
   act(() => root.unmount());
 });
 
