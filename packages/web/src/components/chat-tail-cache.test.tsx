@@ -138,3 +138,17 @@ test('a deleted chat\'s kept tail is evicted from memory and IndexedDB, even whi
   expect(reload.subscribed).toEqual([{ name: 'chat', projectId: 'p-a', sessionId: 'c1', tail: 100 }]);
   await act(async () => fresh.unmount());
 });
+
+test('a kept playbook card still running resumes the stream before it, so a settlement missed while away heals it on reopen', async () => {
+  const page = fakeSocket();
+  const card = (state: string): ChatItem => ({ kind: 'notice', id: 3, ordinal: 3, turnId: 1, at: 0, streaming: false, noticeKind: 'playbook_run', text: '{}', state });
+  const first = await visit(page.socket);
+  page.deliver({ items: [owner(1), reply(2), card('running'), reply(4)], more: false });
+  await act(async () => first.unmount());
+
+  const again = await visit(page.socket);
+  expect(page.subscribed.at(-1)).toEqual({ name: 'chat', projectId: 'p-a', sessionId: 'c1', after: 2 });
+  page.deliver({ items: [card('completed'), reply(4)], more: false });
+  expect(shown!.items.find((item) => item.id === 3)).toEqual(card('completed'));
+  await act(async () => again.unmount());
+});

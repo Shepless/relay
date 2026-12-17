@@ -187,23 +187,41 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   expect(chat.at(-1)).toMatch(/^end: /);
 });
 
+/** Where a chat stream resumes (`after`) once its connection is lost having received `deltas` of items. */
+function resumedAt(deltas: readonly (readonly object[])[]) {
+  const { socket, sent, say, lose, open, wait } = connect();
+  open();
+  socket.subscribeStream(CHAT, { onChunks: () => undefined, onEnd: () => undefined });
+  const subId = sent.at(-1)?.['subId'];
+  deltas.forEach((items, index) => say({ type: 'stream.delta', subId, seq: index + 1, stream: { name: 'chat', chunk: { items, more: false } } }));
+  lose();
+  wait();
+  return sent.at(-1)?.['stream'];
+}
+const notice = (noticeKind: string, state: string, text = '{}') => ({ kind: 'notice', id: 5, ordinal: 5, turnId: 1, at: 2, streaming: false, noticeKind, text, state });
+const asked = (ordinal: number) => ({ kind: 'user_message', id: ordinal, ordinal, turnId: 2, at: 2, streaming: false, text: 'Go', source: 'owner', attachments: [] });
+
 test('a chat resumes before any item still open, until it settles, and before its latest owner message; one asked first resumes on its tail', () => {
-  const resumedAt = (deltas: readonly (readonly object[])[]) => {
-    const { socket, sent, say, lose, open, wait } = connect();
-    open();
-    socket.subscribeStream(CHAT, { onChunks: () => undefined, onEnd: () => undefined });
-    const subId = sent.at(-1)?.['subId'];
-    deltas.forEach((items, index) => say({ type: 'stream.delta', subId, seq: index + 1, stream: { name: 'chat', chunk: { items, more: false } } }));
-    lose();
-    wait();
-    return sent.at(-1)?.['stream'];
-  };
-  const proposal = (state: string) => ({ kind: 'notice', id: 5, ordinal: 5, turnId: 1, at: 2, streaming: false, noticeKind: 'turn_artifact', text: '{}', state });
-  const asked = (ordinal: number) => ({ kind: 'user_message', id: ordinal, ordinal, turnId: 2, at: 2, streaming: false, text: 'Go', source: 'owner', attachments: [] });
+  const proposal = (state: string) => notice('turn_artifact', state);
 
   expect(resumedAt([[proposal('pending'), asked(10), reply(11, 11, false)]])).toEqual({ ...CHAT, after: 4 }); // a settlement while away is resent
   expect(resumedAt([[proposal('pending'), asked(10), reply(11, 11, false)], [proposal('accepted')]])).toEqual({ ...CHAT, after: 9 }); // so is a retry or edit
   expect(resumedAt([[asked(0), reply(1, 1, false)]])).toEqual(CHAT); // never a negative `after`
+});
+
+test('a playbook run or A/B test card in flight is resent on reconnect until it settles', () => {
+  const playbook = (state: string) => notice('playbook_run', state);
+  const abTest = (state: string, decision: object | null) => notice('abtest_run', state, JSON.stringify({ state, decision }));
+  const tail = [asked(10), reply(11, 11, false)];
+  const settled = { ...CHAT, after: 9 }; // only the owner's message holds `after` back
+
+  for (const state of ['running', 'awaiting_gate']) expect(resumedAt([[playbook(state), ...tail]])).toEqual({ ...CHAT, after: 4 });
+  for (const state of ['completed', 'failed', 'stopped']) expect(resumedAt([[playbook('running'), ...tail], [playbook(state)]])).toEqual(settled);
+
+  expect(resumedAt([[abTest('running', null), ...tail]])).toEqual({ ...CHAT, after: 4 });
+  expect(resumedAt([[abTest('completed', null), ...tail]])).toEqual({ ...CHAT, after: 4 }); // finished, its winner not yet applied
+  expect(resumedAt([[abTest('completed', null), ...tail], [abTest('completed', { target: 'keep', at: 3 })]])).toEqual(settled);
+  expect(resumedAt([[abTest('running', null), ...tail], [abTest('failed', null)]])).toEqual(settled);
 });
 
 test('a 1,000-chunk-per-second stream reaches its subscriber once a frame, every delta in order, and stops on unsubscribe', () => {
