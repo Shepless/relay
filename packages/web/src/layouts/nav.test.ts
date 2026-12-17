@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { closeSettings, followLink, homeHref, navigate, openSettings, parseHash, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useLocation, workHref, type AppLocation } from './nav';
+import { closeSettings, followLink, homeHref, navigate, openSettings, parseHash, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,10 +72,6 @@ test('every old settings route is replaced by the overlay on the project it came
     '#/home?settings=subscriptions.usage', '#/p/p1/lead?settings=subscriptions.usage', '#/home?settings=subscriptions', '#/home?settings=subscriptions.usage',
     '#/home?settings=connections', '#/p/p1/lead?settings=connections', '#/home?settings=workflows', '#/home?settings=workflows', '#/p/p1/lead?settings=workflows', '#/home?settings=general',
   ]);
-});
-
-test('the project pages fall into three consecutive sidebar groups', () => {
-  expect(PROJECT_NAV.map((item) => item.group)).toEqual([0, 0, 0, 0, 1, 1, 1, 2]);
 });
 
 test('old project-less pages parse as legacy, their alias resolved and their parameters kept', () => {

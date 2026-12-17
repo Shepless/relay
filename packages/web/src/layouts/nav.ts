@@ -10,20 +10,18 @@ import { useMemo, useSyncExternalStore, type MouseEvent } from 'react';
 interface NavItem<Id extends string> {
   readonly id: Id;
   readonly label: string;
-  /** The project sidebar's space-separated group. */
-  readonly group?: 0 | 1 | 2;
 }
 
 /** The chosen project's workspace, in the sidebar's order. */
 export const PROJECT_NAV = [
-  { id: 'lead', label: 'Lead', group: 0 },
-  { id: 'work', label: 'Work', group: 0 },
-  { id: 'releases', label: 'Releases', group: 0 },
-  { id: 'preview', label: 'Preview', group: 0 },
-  { id: 'triggers', label: 'Triggers', group: 1 },
-  { id: 'documents', label: 'Documents', group: 1 },
-  { id: 'efficiency', label: 'Efficiency', group: 1 },
-  { id: 'settings', label: 'Project settings', group: 2 },
+  { id: 'lead', label: 'Lead' },
+  { id: 'work', label: 'Work' },
+  { id: 'releases', label: 'Releases' },
+  { id: 'preview', label: 'Preview' },
+  { id: 'triggers', label: 'Triggers' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'efficiency', label: 'Efficiency' },
+  { id: 'settings', label: 'Project settings' },
 ] as const satisfies readonly NavItem<string>[];
 
 /** Relay's host-wide settings, in the Settings dock's order. */

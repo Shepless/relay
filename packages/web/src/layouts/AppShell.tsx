@@ -91,7 +91,7 @@ function Navigation({ location, sidebarHeader, projectChoices, onOpenQuickSwitch
     footer: <TreeFooter {...rails} />,
   };
   if (phone) return <NavDrawer {...tree} host={host} open={drawerOpen} onOpenChange={setDrawerOpen} />;
-  return <>{host}{!collapsed && <NavRail {...tree} className="w-51" />}</>;
+  return <>{host}{!collapsed && <NavRail {...tree} className="w-[var(--project-tree-width)]" />}</>;
 }
 
 export function AppShell({ children, projectTitle = null, ...props }: AppShellProps) {
@@ -146,7 +146,8 @@ function HostRail({ location, touch, offline, updateTo, onNavigate, expand, sear
     closeSettings(location);
   };
   return (
-    <aside aria-label="Host" className="flex w-13 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-hairline py-2 text-muted-foreground">
+    <aside aria-label="Host" data-desktop-rails={touch ? undefined : expand ? 'host' : 'both'}
+      className="flex w-[var(--host-rail-width)] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-hairline py-2 text-muted-foreground">
       <Button variant="ghost" aria-label="Home" title="Home" aria-current={location.kind === 'home' ? 'page' : undefined}
         className="size-11 shrink-0 cursor-pointer p-0" onClick={() => { onNavigate(); navigate(homeHref()); }}>
         <RelayLogo className="size-7" />

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { act, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
@@ -19,6 +21,7 @@ let root: Root | null = null;
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
+  localStorage.removeItem('relay.projectTree.collapsed');
   document.body.innerHTML = '';
   window.history.replaceState(null, '', '#');
   vi.unstubAllGlobals();
@@ -172,6 +175,34 @@ test('Workflows is one wide panel with no tab bar, its header closed by a rule',
   expect(find('header', modal() as HTMLElement).className).toContain('border-b');
 });
 
+test('the Settings scrim and card follow the expanded tree, folded tree and tablet drawer', () => {
+  const style = document.body.appendChild(document.createElement('style'));
+  style.textContent = readFileSync(join(import.meta.dirname, '../styles/tokens.css'), 'utf8');
+  let tablet = false;
+  const changes = new EventTarget();
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: tablet && query === '(max-width: 999px)',
+    addEventListener: changes.addEventListener.bind(changes),
+    removeEventListener: changes.removeEventListener.bind(changes),
+  }));
+  renderAt('#/home?settings=general');
+  const checkLayout = (left: string) => {
+    expect(getComputedStyle(document.body).getPropertyValue('--workspace-left')).toBe(left);
+    expect(find('[data-slot="modal-overlay"]').classList.contains('left-[var(--workspace-left)]')).toBe(true);
+    const card = find('[data-slot="modal"]');
+    expect(card.className).toContain('md:left-[calc((100%+var(--workspace-left))/2)]');
+    expect(card.className).toContain('md:w-[calc(100%-var(--workspace-left)-3rem)]');
+  };
+  checkLayout('calc(3.25rem + 12.75rem)');
+  click(buttonNamed('Close'));
+  click(buttonNamed('Collapse project tree'));
+  click(dockIcon('general'));
+  checkLayout('3.25rem');
+  tablet = true;
+  act(() => void changes.dispatchEvent(new Event('change')));
+  checkLayout('0px');
+});
+
 test('a phone gets the full-screen modal', () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
   renderAt('#/home?settings=general');
@@ -231,7 +262,6 @@ test('the dock stays live under the scrim: another icon switches the section in 
   await settle();
   const length = window.history.length;
   const card = modal();
-  expect(find('[data-slot="modal-overlay"]').className).toContain('md:left-[var(--container-rail-nav)]');
   expect(dockIcon('general').getAttribute('aria-expanded')).toBe('true');
 
   await pressOn(dockIcon('workflows'));

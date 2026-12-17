@@ -9,6 +9,8 @@
 
 :root {
   color-scheme: dark;
+  --host-rail-width: 3.25rem;
+  --project-tree-width: 12.75rem;
   /* Read by two `rounded-[var(--radius)]` callers and handed on to inline pages; the control radius. */
   --radius: var(--radius-sm);
   --hairline: rgb(255 255 255 / 6.5%);
@@ -372,6 +374,11 @@
     }
   }
 }
+
+/* Settings portals into body, outside the shell. Drawer rails occupy no workspace width. */
+body { --workspace-left: 0px; }
+body:has([data-desktop-rails='host']) { --workspace-left: var(--host-rail-width); }
+body:has([data-desktop-rails='both']) { --workspace-left: calc(var(--host-rail-width) + var(--project-tree-width)); }
 
 @theme {
   --radius-sm: 6px;

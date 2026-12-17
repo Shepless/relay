@@ -7,13 +7,13 @@ import { floatingSurface } from './popover';
 
 /**
  * `full` fills the viewport (file, HTML and image previews); `dialog` is a centred card for forms and confirmations;
- * `settings` and `settings-wide` are System settings' card, centred on the page column beside the sidebar from `md` up
+ * `settings` and `settings-wide` are System settings' card, centred on the available workspace from `md` up
  * (and full-viewport below it).
  */
 type ModalSize = 'full' | 'dialog' | 'settings' | 'settings-wide';
 
 const SETTINGS_CARD =
-  'inset-0 overflow-hidden md:inset-auto md:top-1/2 md:left-[calc(var(--container-rail-nav)+(100%-var(--container-rail-nav))/2)] md:h-[calc(100%-3rem)] md:w-[calc(100%-var(--container-rail-nav)-3rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-lg md:border';
+  'inset-0 overflow-hidden md:inset-auto md:top-1/2 md:left-[calc((100%+var(--workspace-left))/2)] md:h-[calc(100%-3rem)] md:w-[calc(100%-var(--workspace-left)-3rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-lg md:border';
 
 const CONTENT: Readonly<Record<ModalSize, string>> = {
   full: 'inset-0 bg-background',

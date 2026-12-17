@@ -91,9 +91,9 @@ test('the host rail holds Search and the settings dock beside the inset canvas a
     const open = vi.fn();
     const root = renderShell(hash, { onOpenSwitcher: open });
     const sidebar = find('aside[aria-label="Sidebar"]');
-    expect(sidebar.className).toContain('w-51');
+    expect(sidebar.className).toContain('w-[var(--project-tree-width)]');
     const host = find('aside[aria-label="Host"]');
-    expect(host.className).toContain('w-13');
+    expect(host.className).toContain('w-[var(--host-rail-width)]');
     expect(find('main').parentElement?.parentElement?.className).toContain('md:m-2 md:rounded-xl md:border md:border-hairline');
     expect(buttons(host)).toHaveLength(7);
     click(find('button[aria-label="Quick switcher"]', host));
