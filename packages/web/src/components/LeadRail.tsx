@@ -271,17 +271,22 @@ function LiveSource({ projectId, ...cache }: SourceCache & { projectId: string }
 }
 
 function SourceSubscription({ cached, remember, ...props }: SourceCache & Omit<React.ComponentProps<typeof LeadSource>, 'source' | 'loadFullFile'>) {
-  const { projectId, sliceId } = props;
+  const { projectId } = props;
+  // Keep the first checkout subscription alive even if workRail offers a slice before its patch arrives.
+  const [readingPrimary, setReadingPrimary] = useState(!cached && props.sliceId === null);
+  const sliceId = readingPrimary ? null : props.sliceId;
   const entry = useView({ name: 'source', projectId, ...(sliceId ? { sliceId } : {}) });
   // Reopening always starts on the project tree. Never substitute a slice's diff for it.
   const ready = entry.status === 'ready' && entry.value.source !== 'none' ? entry.value : null;
   useEffect(() => {
-    if (sliceId === null && ready) remember({ projectId, diff: ready });
-  }, [projectId, sliceId, ready, remember]);
+    if (sliceId !== null || entry.status === 'loading') return;
+    if (ready) remember({ projectId, diff: ready });
+    setReadingPrimary(false);
+  }, [projectId, sliceId, entry.status, ready, remember]);
   const loadFullFile = useLoadFullFile(projectId, sliceId);
   const fallback = sliceId === null ? cached : undefined;
   const source = entry.status === 'loading' ? fallback ?? 'loading' : ready ?? 'error';
-  return <LeadSource {...props} cachedWorktree={cached?.worktree} loadFullFile={loadFullFile} source={source} />;
+  return <LeadSource {...props} sliceId={sliceId} cachedWorktree={cached?.worktree} loadFullFile={loadFullFile} source={source} />;
 }
 
 function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {

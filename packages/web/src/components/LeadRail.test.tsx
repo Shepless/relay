@@ -145,6 +145,21 @@ test('Agents shows live work on Source, prioritizes owner holds and clears when 
   expect(wire.views().filter(name => name === 'workRail')).toHaveLength(1);
 });
 
+test('selecting a slice before the first primary diff arrives preserves the checkout branch', async () => {
+  const wire = mountRail();
+  await wire.show('workRail', { active: [{ ...slice, sliceCode: 'M127-2' }], queued: [], recent: [], playbooks: [] });
+  act(() => document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')[1]!.click());
+  const openMenu = () => act(() => void document.querySelector('[aria-label^="Branch / Worktree:"]')!
+    .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  openMenu();
+  act(() => document.querySelector<HTMLElement>('[role="menuitem"]:last-child')!.click());
+  await wire.show('source', clean);
+  expect(document.querySelector('[aria-label="Branch / Worktree: M127-2"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Reading working tree"]')).not.toBeNull();
+  openMenu();
+  expect(document.querySelector('[role="menuitem"]')?.textContent).toBe('main');
+});
+
 test('a worktree retries the same slice and follows its milestone order after a move', ({ onTestFinished }) => {
   desktop();
   let updateCode: ((code: string) => void) | undefined;
