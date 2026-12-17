@@ -39,13 +39,14 @@ function paint(canvas: HTMLCanvasElement, file: DiffFileData, syntax: Syntax | u
   for (const hunk of file.hunks) {
     row++; // Reserve the hunk header's line.
     for (const line of hunk.lines) {
-      const y = Math.floor((row++ + 0.5) * step);
+      const y = Math.floor((row + 0.5) * step);
       const tokens = syntax?.get(line) ?? [{ content: line.text, color: tones[line.kind] }];
       drawTokens(tokens, y, tones.context);
       if (line.kind !== 'context') {
         ctx.fillStyle = tones[line.kind];
-        ctx.fillRect(76 * unit, Math.floor(y - step / 2), 4 * unit, Math.ceil(step));
+        ctx.fillRect(76 * unit, Math.floor(row * step), 4 * unit, Math.max(1, Math.ceil(step)));
       }
+      row++;
     }
   }
 }

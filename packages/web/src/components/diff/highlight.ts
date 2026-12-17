@@ -75,13 +75,19 @@ async function tokenize(lang: Language, lines: string[]) {
   return tokens;
 }
 
-export function highlight(path: string, lines: string[]) {
-  const lang = languageFor(path);
-  if (!lang || !lines.length || lines.length > 2500) return;
+function boundedText(lines: string[]) {
+  if (!lines.length || lines.length > 2500) return;
   const limit = 200 * 1024;
   if (lines.reduce((size, line) => size + line.length + 1, -1) > limit) return;
   const text = lines.join('\n');
-  if (new TextEncoder().encode(text).length > limit) return;
+  return new TextEncoder().encode(text).length <= limit ? text : undefined;
+}
+
+export function highlight(path: string, lines: string[]) {
+  const lang = languageFor(path);
+  if (!lang) return;
+  const text = boundedText(lines);
+  if (text === undefined) return;
   const key = lang + '\n' + text;
   const result = cache.get(key) ?? tokenize(lang, lines).catch(error => {
     if (cache.get(key) === result) cache.delete(key);
@@ -91,4 +97,25 @@ export function highlight(path: string, lines: string[]) {
   cache.set(key, result);
   if (cache.size > 8) cache.delete(cache.keys().next().value!);
   return result;
+}
+
+export async function highlightDiff(path: string, lines: DiffLineData[]): Promise<Syntax | undefined> {
+  const hasDeletions = lines.some(line => line.kind === 'del');
+  const textOf = (line: DiffLineData) => line.text;
+  // The size budget covers the whole displayed diff, even when each side would fit separately.
+  if (hasDeletions && boundedText(lines.map(textOf)) === undefined) return;
+  const current = hasDeletions ? lines.filter(line => line.kind !== 'del') : lines;
+  const previous = hasDeletions ? lines.filter(line => line.kind !== 'add') : [];
+  const [after, before] = await Promise.all([
+    highlight(path, current.map(textOf)),
+    hasDeletions ? highlight(path, previous.map(textOf)) : undefined,
+  ]);
+  if (!after && !before) return;
+  const syntax = new Map<DiffLineData, ThemedToken[]>();
+  after?.forEach((tokens, i) => syntax.set(current[i]!, tokens));
+  before?.forEach((tokens, i) => {
+    const line = previous[i]!;
+    if (line.kind === 'del') syntax.set(line, tokens);
+  });
+  return syntax;
 }

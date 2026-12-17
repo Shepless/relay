@@ -3,9 +3,38 @@ import { act } from 'react';
 import { afterEach, expect, test } from 'vitest';
 import { renderOnWire, unmountPages } from '../../transport/fake-wire';
 import { SourceDiffSheet } from './SourceDiffSheet';
+import type { DiffLineData } from './diff-state';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(unmountPages);
+
+test('removing comment delimiters leaves added and unchanged code highlighted as live code', async () => {
+  const lines: DiffLineData[] = [
+    { kind: 'del', text: '/*', oldLine: 1, newLine: null },
+    { kind: 'add', text: 'const x = 1', oldLine: null, newLine: 1 },
+    { kind: 'context', text: 'const y = 2', oldLine: 2, newLine: 2 },
+    { kind: 'del', text: '*/', oldLine: 3, newLine: null },
+  ];
+  const loadFullFile = async (path: string) => ({
+    path, status: 'modified' as const, oldPath: null, binary: false, truncated: false,
+    truncatedReason: null, additions: 1, deletions: 2, slices: [],
+    hunks: [{ header: '@@', oldStart: 1, newStart: 1, oldLines: 3, newLines: 2, lines }],
+  });
+  await act(async () => {
+    renderOnWire(<SourceDiffSheet projectId={null} path="a.ts" loadFullFile={loadFullFile} onClose={() => undefined} />);
+  });
+  await act(async () => {
+    const { highlightDiff } = await import('./highlight');
+    await highlightDiff('a.ts', lines);
+  });
+  const [open, added, retained, close] = Array.from(document.querySelectorAll('code'),
+    row => row.querySelector<HTMLElement>('span[style]')?.style.color);
+  expect(open).toBeTruthy();
+  expect(close).toBe(open);
+  expect(added).toBeTruthy();
+  expect(retained).toBe(added);
+  expect(retained).not.toBe(open);
+});
 
 test('retry keeps the responsive drawer open and explains single-file limits', async () => {
   let failed = false;

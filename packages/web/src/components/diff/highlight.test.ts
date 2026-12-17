@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { highlight, languageFor } from './highlight';
+import { highlight, highlightDiff, languageFor } from './highlight';
 
 test('resolves aliases, special filenames and unknown extensions', () => {
   expect(['src/app.MTS', 'Dockerfile.dev', 'ci.yml', 'a.sh', 'a.txt'].map(languageFor))
@@ -9,6 +9,14 @@ test('resolves aliases, special filenames and unknown extensions', () => {
 test('skips excess lines and UTF-8 bytes before scheduling work', () => {
   expect(highlight('a.ts', Array<string>(2501).fill(''))).toBeUndefined();
   expect(highlight('a.ts', ['é'.repeat(102401)])).toBeUndefined();
+});
+
+test('the byte budget applies before separating old and new lines', async () => {
+  const text = 'é'.repeat(51200);
+  expect(await highlightDiff('a.ts', [
+    { kind: 'del', oldLine: 1, newLine: null, text },
+    { kind: 'add', oldLine: null, newLine: 1, text },
+  ])).toBeUndefined();
 });
 
 test('shares work by language and content and preserves multiline scope across batches', async () => {

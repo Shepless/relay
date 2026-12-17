@@ -11,7 +11,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function Example() {
+function Example({ extraRows = 0 }: { extraRows?: number }) {
   const scroll = useRef<HTMLDivElement>(null);
   const end = { kind: 'context', text: '  end', newLine: 2, oldLine: 2 } as const;
   const syntax = new Map([[end, [{ content: end.text, color: 'gold', offset: 0 }]]]);
@@ -20,16 +20,16 @@ function Example() {
     <CodeMinimap syntax={syntax} scroll={scroll} file={{
       path: 'a', oldPath: null, status: 'modified', binary: false, truncated: false, truncatedReason: null,
       additions: 1, deletions: 1, slices: [], hunks: [{
-        header: '@@', oldStart: 1, newStart: 1, oldLines: 2, newLines: 2,
+        header: '@@', oldStart: 1, newStart: 1, oldLines: 2 + extraRows, newLines: 2 + extraRows,
         lines: [{ kind: 'del', text: 'before', oldLine: 1, newLine: null },
           { kind: 'add', text: 'after', oldLine: null, newLine: 1 },
-          end],
+          end, ...Array.from({ length: extraRows }, (_, i) => ({ ...end, oldLine: i + 3, newLine: i + 3 }))],
       }],
     }} />
   </>;
 }
 
-test('overview aligns changes with code rows and syncs scroll, track clicks and off-center grabs', () => {
+function captureStrokes(height: number) {
   const strokes: unknown[][] = [];
   const ctx = {
     fillStyle: '',
@@ -38,12 +38,23 @@ test('overview aligns changes with code rows and syncs scroll, track clicks and 
   vi.stubGlobal('devicePixelRatio', 2);
   const canvas = HTMLCanvasElement.prototype;
   vi.spyOn(canvas, 'clientWidth', 'get').mockReturnValue(80);
-  vi.spyOn(canvas, 'clientHeight', 'get').mockReturnValue(100);
+  vi.spyOn(canvas, 'clientHeight', 'get').mockReturnValue(height);
   vi.spyOn(canvas, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
     this.style.setProperty('--add', 'green');
     this.style.setProperty('--del', 'red');
     return ctx as unknown as CanvasRenderingContext2D;
   });
+  return strokes;
+}
+
+test('first-line markers stay on the canvas with four rows per device pixel', () => {
+  const strokes = captureStrokes(250);
+  renderOnWire(<Example extraRows={1996} />);
+  expect(strokes.filter(([, x]) => x === 152)).toEqual([['red', 152, 0, 8, 1], ['green', 152, 0, 8, 1]]);
+});
+
+test('overview aligns changes with code rows and syncs scroll, track clicks and off-center grabs', () => {
+  const strokes = captureStrokes(100);
   renderOnWire(<Example />);
   const pane = document.getElementById('code')!;
   const track = pane.nextElementSibling as HTMLElement;

@@ -55,11 +55,11 @@ function useSyntax(file: DiffFileData) {
     if (file.binary || !file.hunks.length) return;
     let active = true;
     async function colorize() {
-      const { highlight } = await import('./highlight');
+      const { highlightDiff } = await import('./highlight');
       if (!active) return;
       const lines = file.hunks.flatMap(hunk => hunk.lines);
-      const tokens = await highlight(file.path, lines.map(line => line.text));
-      if (active && tokens) setSyntax(new Map(lines.map((line, i) => [line, tokens[i]!])));
+      const tokens = await highlightDiff(file.path, lines);
+      if (active && tokens) setSyntax(tokens);
     }
     void colorize().catch(error => console.warn('Syntax highlighting unavailable', error));
     return () => { active = false; };
