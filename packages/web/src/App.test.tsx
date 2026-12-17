@@ -210,12 +210,18 @@ test('Settings overlay the page: the Lead chat stays mounted through open, switc
   await settle();
   expect(document.body.textContent).toContain('Workflows page');
 
-  act(() => window.history.back());
-  await settle();
-  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
-  expect(document.querySelector('[data-slot="modal"]')).toBeNull();
-  expect(Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Lead of p1')).toBe(lead);
-  act(() => app.root.unmount());
+  try {
+    // jsdom queues multiple tasks for Back, so a single timer tick can precede traversal.
+    await act(() => new Promise<void>((resolve) => {
+      window.addEventListener('popstate', () => resolve(), { once: true });
+      window.history.back();
+    }));
+    expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
+    expect(document.querySelector('[data-slot="modal"]')).toBeNull();
+    expect(Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Lead of p1')).toBe(lead);
+  } finally {
+    act(() => app.root.unmount());
+  }
 });
 
 test('old settings links become the overlay on the project they came from, an unknown project leaves it open over Home, and the dock is disabled offline', async () => {
