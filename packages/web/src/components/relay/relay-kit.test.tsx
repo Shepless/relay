@@ -720,9 +720,12 @@ test('SegmentedControl hugs its options at sm and md, and size touch spans the f
       <SegmentedControl items={items} value="a" aria-label="Md" />
       <SegmentedControl items={items} value="a" aria-label="Sm" size="sm" />
       <SegmentedControl items={items} value="a" aria-label="Touch" size="touch" />
+      <SegmentedControl items={items} value="a" aria-label="Slim" size="slim" />
     </>,
   );
-  const [md, sm, touch] = all(host, '[data-slot="toggle-group"]') as [HTMLElement, HTMLElement, HTMLElement];
+  const [md, sm, touch, slim] = all(host, '[data-slot="toggle-group"]') as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+  expect(Array.from(slim.classList)).toEqual(expect.arrayContaining(['h-7', 'p-[2px]', 'border-0', 'items-center', 'pointer-coarse:h-11', 'pointer-coarse:min-h-11']));
+  expect(Array.from(one(slim, '[data-state="on"]').classList)).toEqual(expect.arrayContaining(['h-6', 'pointer-coarse:h-11']));
   expect(md.className.split(' ')).toEqual(expect.arrayContaining(['bg-track', 'rounded-full', 'p-[3px]']));
   expect(one(md, '[data-state="on"]').className.split(' ')).toEqual(expect.arrayContaining(['rounded-full', 'data-[state=on]:bg-selected']));
   expect([md, sm].map((el) => el.classList.contains('w-fit'))).toEqual([true, true]);

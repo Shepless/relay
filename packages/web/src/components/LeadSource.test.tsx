@@ -46,11 +46,17 @@ test('recent commit subjects and ages are formatted', () => {
 
 test('one source row pairs the active target and totals with the view switch', () => {
   const select = vi.fn();
-  renderOnWire(<Source {...props} active={[{ sliceId, title: 'Build' }]} onTarget={select} source={snapshot} />);
+  const title = 'Build ' + 'a very long title '.repeat(6).trim();
+  renderOnWire(<Source {...props} active={[{ sliceId, title: `**${title}**` }]} onTarget={select} source={snapshot} />);
   const trigger = document.querySelector<HTMLButtonElement>('[aria-label="Branch / Worktree: main"]')!;
+  expect(document.querySelector('[aria-label="Source view"]')?.classList.contains('h-7')).toBe(true);
   expect(trigger.parentElement?.textContent).toBe('main+2−2ChangesFiles');
   expect(document.querySelector('input, [aria-label="Refresh"]')).toBeNull();
   act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(document.querySelector('[role="menu"]')?.textContent).toBe(`BranchesWorking treeWorktrees${title}`);
+  const worktree = document.querySelector('[role="menuitem"] [title]');
+  expect(worktree?.getAttribute('title')).toBe(title);
+  expect(worktree?.classList.contains('truncate')).toBe(true);
   click('[role="menuitem"]:last-child');
   expect(select).toHaveBeenCalledWith(sliceId);
 });

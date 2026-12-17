@@ -137,7 +137,7 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
   );
   const toolbar = (
     <div className="flex w-full min-w-0 items-center gap-2 px-2.5">
-      <div className="min-w-0 flex-1 [&_button]:px-1 [&_button]:text-xs">{header}</div>
+      <div className="flex min-w-0 flex-1 items-center [&_button]:px-1">{header}</div>
       <IconButton variant="toolbar" size="sm" icon={expanded ? 'ArrowRight' : 'maximize-2'}
         label={expanded ? 'Restore inspector width' : 'Expand inspector'} onClick={() => setExpanded(!expanded)} />
       <IconButton variant="toolbar" size="sm" icon="panel-right" label="Collapse inspector" onClick={() => setCollapsed(true)} />
@@ -229,7 +229,7 @@ function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]
 function useRailView(props: LeadRailProps) {
   const [tab, setTab] = useState('agents');
   return {
-    header: <SegmentedControl aria-label="Inspector" size="touch" value={tab} onValueChange={setTab} items={[
+    header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={setTab} items={[
       { value: 'agents', label: <><Icon name="Users" />Agents</> },
       { value: 'source', label: <><Icon name="GitBranch" />Source</> },
     ]} />,

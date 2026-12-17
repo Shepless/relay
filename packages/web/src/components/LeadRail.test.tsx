@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { viewSub } from '@relay-v3/contract';
+import { viewSub, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -18,6 +18,7 @@ afterEach(() => {
 });
 
 const noop = () => undefined;
+type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
 const props = { projectId: 'p', needs: [], runningAgents: [], leadChats: [],
   onOpenSlice: noop, onOpenAgent: noop, onOpenChat: noop, onOpenPlaybook: noop };
 
@@ -41,7 +42,7 @@ test('the pill inspector follows the viewport and restores its tab and width aft
   const tabs = rail.querySelector('[aria-label="Inspector"]')!;
   expect(rail.parentElement?.classList.contains('bg-background')).toBe(true);
   expect(tabs.className).toContain('rounded-full');
-  expect(tabs.className).toContain('bg-track');
+  expect(Array.from(tabs.classList)).toEqual(expect.arrayContaining(['bg-track', 'h-7', 'w-full']));
   expect(tabs.querySelector('[data-state="on"]')?.className).toContain('data-[state=on]:bg-selected');
   expect(rail.firstElementChild?.className).not.toContain('border-b');
   expect(rail.style.width).toBe('392px');
@@ -111,13 +112,20 @@ test('Source renders pushed revisions without focus reads and resubscribes after
   expect(wire.views().filter(name => name === 'source')).toHaveLength(2);
 });
 
-test('Retry reads the same active slice after a failed Git read', ({ onTestFinished }) => {
+test('a worktree retries the same slice and follows its milestone order after a move', ({ onTestFinished }) => {
   desktop();
-  const slice = {
-    sliceId: '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f', milestoneId: '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b',
-    milestoneCode: 'M127', milestoneTitle: 'Source', title: 'Build', state: 'active', hold: null, nextRetryAt: null,
-    currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0,
+  const base = {
+    sliceId: '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f' as SliceId,
+    title: 'Build', state: 'active' as const, hold: null, nextRetryAt: null,
+    currentStep: 'build', workflowSlug: 'feature',
   };
+  const slice = { ...base, milestoneId: '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b',
+    milestoneCode: 'M127', milestoneTitle: 'Source', queuedSeq: null, updatedAt: 0 };
+  const planSlice: PlanSlice = { ...base, releaseId: null, deps: [] };
+  const planned = { ...planSlice, state: 'planned' as const, currentStep: null };
+  const first = { ...planned, sliceId: '19ca7531-7d2f-4e8a-9c6b-1a2b3c4d5e60' as SliceId, title: 'Move me' };
+  const last = { ...planned, sliceId: '42c37857-7d2f-4e8a-9c6b-1a2b3c4d5e61' as SliceId, title: 'Follow-up' };
+  let showPlan: ((slices: readonly PlanSlice[]) => void) | undefined;
   const replies = [
     { ...clean, source: 'none', worktree: null },
     { ...clean, worktree: { path: '/build', branch: 'relay/build' } },
@@ -129,7 +137,12 @@ test('Retry reads the same active slice after a failed Git read', ({ onTestFinis
       const message = JSON.parse(text) as { type: string };
       if (message.type !== 'view.sub') return;
       const { subId, view } = viewSub.parse(message);
-      const patch = (value: unknown) => events.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name: view.name, value } }));
+      const patch = (value: unknown, rev = 1) => events.message(JSON.stringify({ type: 'view.patch', subId, rev, view: { name: view.name, value } }));
+      if (view.name === 'plan') {
+        let rev = 0;
+        showPlan = (slices) => patch({ milestones: [{ milestoneId: slice.milestoneId, code: slice.milestoneCode,
+          title: slice.milestoneTitle, purpose: '', status: 'active', slices }] }, ++rev);
+      }
       if (view.name === 'workRail') patch({ active: [slice], queued: [], recent: [], playbooks: [] });
       if (view.name === 'source') patch(view.sliceId === slice.sliceId ? replies.shift() : clean);
     },
@@ -144,8 +157,14 @@ test('Retry reads the same active slice after a failed Git read', ({ onTestFinis
   const retry = document.querySelector<HTMLButtonElement>('[role="alert"] button');
   expect(retry?.textContent).toBe('Retry');
   act(() => retry!.click());
-  expect(document.querySelector('[aria-label="Branch / Worktree: relay/build"]')).not.toBeNull();
   expect(document.querySelector('[role="alert"]')).toBeNull();
+  const label = () => document.querySelector('[aria-label^="Branch / Worktree:"]')?.textContent;
+  expect(label()).toBe('Slice 1b5c3a1e');
+  act(() => showPlan?.([first, planSlice, last]));
+  expect(label()).toBe('M127-2');
+  // Moving the first slice out leaves stored positions 2 and 3 in this milestone.
+  act(() => showPlan?.([planSlice, last]));
+  expect(label()).toBe('M127-1');
 });
 
 test('the phone inspector subscribes only on activation and retries a failed view', async () => {

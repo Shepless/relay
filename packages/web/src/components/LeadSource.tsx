@@ -1,7 +1,7 @@
 import type { SliceId } from '@relay-v3/contract';
 import { useCallback, useMemo, useState } from 'react';
-import { useTransport } from '../transport/react';
-import { ago } from './WorkBoard';
+import { useTransport, useView } from '../transport/react';
+import { ago, indexOf } from './WorkBoard';
 import { Menu } from './relay/Menu';
 import { ChangeBadge, DiffStat } from './diff/DiffFile';
 import type { Diff, DiffFileData } from './diff/diff-state';
@@ -37,11 +37,13 @@ export function LeadSource({ source, loadFullFile, active, sliceId, onTarget, pr
   return (
     <div className="flex min-w-0 shrink-0 flex-col gap-2 p-1 text-[13px] tabular-nums">
       <div className="flex min-w-0 items-center gap-1">
-        <TargetMenu active={active} sliceId={sliceId} onTarget={onTarget} diff={diff} />
+        {sliceId === null
+          ? <TargetMenu active={active} sliceId={null} onTarget={onTarget} label={diff?.worktree?.branch ?? (diff ? 'Detached HEAD' : 'Working tree')} />
+          : <WorktreeMenu projectId={projectId} active={active} sliceId={sliceId} onTarget={onTarget} />}
         {diff && diff.totalFiles > 0 && <span className="max-w-[30%] truncate">
           <DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} />
         </span>}
-        <SegmentedControl aria-label="Source view" size="sm" value={view} onValueChange={setView}
+        <SegmentedControl aria-label="Source view" size="slim" value={view} onValueChange={setView}
           items={[{ value: 'changes', label: 'Changes' }, { value: 'files', label: 'Files' }]} />
       </div>
       {source === 'loading' && <div role="status" aria-label="Reading working tree"><Skeleton className="h-24" /></div>}
@@ -51,9 +53,27 @@ export function LeadSource({ source, loadFullFile, active, sliceId, onTarget, pr
   );
 }
 
-function TargetMenu({ active, sliceId, onTarget, diff }: Pick<SourceActions, 'active' | 'sliceId' | 'onTarget'> & { diff: Diff | null }) {
-  const title = active.find(slice => slice.sliceId === sliceId)?.title;
-  const label = diff?.worktree?.branch ?? (title ? plainTitle(title) : diff ? 'Detached HEAD' : 'Working tree');
+type Targets = Pick<SourceActions, 'active' | 'sliceId' | 'onTarget'>;
+
+function WorktreeMenu({ projectId, sliceId, ...props }: Targets & { projectId: string; sliceId: SliceId }) {
+  const view = useView({ name: 'plan', projectId });
+  const plan = view.status === 'ready' ? view.value : null;
+  const index = useMemo(() => indexOf(plan), [plan]);
+  const entry = index.entries.get(sliceId);
+  const label = entry?.milestone.code ? `${entry.milestone.code}-${Number(entry.code)}` : `Slice ${sliceId.slice(0, 8)}`;
+  return <TargetMenu {...props} sliceId={sliceId} label={label} />;
+}
+
+function TargetMenu({ active, sliceId, onTarget, label }: Targets & { label: string }) {
+  const worktrees = active.map(slice => {
+    const title = plainTitle(slice.title);
+    return {
+      id: slice.sliceId,
+      label: <span className="pointer-events-auto block max-w-64 truncate" title={title}>{title}</span>,
+      disabled: sliceId === slice.sliceId,
+      onSelect: () => onTarget(slice.sliceId),
+    };
+  });
   return (
     <Menu align="start" trigger={
       <Button variant="ghost" size="sm" aria-label={`Branch / Worktree: ${label}`} title={label}
@@ -61,8 +81,9 @@ function TargetMenu({ active, sliceId, onTarget, diff }: Pick<SourceActions, 'ac
         <span className="truncate">{label}</span>
       </Button>
     } items={[
+      { heading: 'Branches' },
       { id: 'working', label: 'Working tree', disabled: sliceId === null, onSelect: () => onTarget(null) },
-      ...active.map(slice => ({ id: slice.sliceId, label: plainTitle(slice.title), disabled: sliceId === slice.sliceId, onSelect: () => onTarget(slice.sliceId) })),
+      ...(worktrees.length ? ['separator' as const, { heading: 'Worktrees' }, ...worktrees] : []),
     ]} />
   );
 }
