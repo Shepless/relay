@@ -65,7 +65,8 @@ export function spawnDetached(
         if (child.pid !== undefined) process.kill(-child.pid, signal);
         else child.kill(signal);
       } catch {
-        // ESRCH when the process group already exited
+        // no process group to signal (it already exited, or this is Windows): signal the child itself, a no-op once gone
+        child.kill(signal);
       }
     },
   };

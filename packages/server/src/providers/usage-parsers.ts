@@ -1,5 +1,5 @@
 // Pure readers of what a tool says about its own usage: the `/usage` text Claude Code and Antigravity print, and the
-// rate-limit events Codex writes to its session files. No model call is ever needed to produce either.
+// rate-limit events Codex writes to its session files, and what `codex app-server` answers. No model call is ever needed to produce either.
 import { quotaWindowsFor, type QuotaUnit } from '@relay-v3/contract';
 import { asObject, type Json } from './json';
 import type { UsageReadResult } from './types';
@@ -152,16 +152,54 @@ export function parseAntigravityUsage(text: string): readonly Window[] {
 
 const asNumber = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
+/** Epoch ms of a Codex reset time: `codex app-server` counts Unix seconds, though a value this large can only be ms already. */
+const codexMoment = (value: number): number => (value >= 1e11 ? value : value * 1000);
+
+/** The first of `keys` that `entry` holds as a number: Codex session files write snake_case fields, `codex app-server` camelCase ones. */
+const numberOf = (entry: Json, ...keys: string[]): number | null => keys.map((key) => asNumber(entry[key])).find((value) => value !== null) ?? null;
+
 /** One Codex rate-limit entry (`primary` or `secondary`) as a window; its reset is absolute or counted from `at` (when known). */
 function codexWindow(key: string, entry: Json | null, at: number | null): Window[] {
-  const used = asNumber(entry?.['used_percent']);
-  if (entry === null || used === null) return [];
-  const minutes = asNumber(entry['window_minutes']);
-  const resetsAtSeconds = asNumber(entry['resets_at']);
-  const resetsIn = asNumber(entry['resets_in_seconds']);
-  const resetsAt = resetsAtSeconds !== null ? resetsAtSeconds * 1000 : resetsIn !== null && at !== null ? at + resetsIn * 1000 : null;
+  const used = entry && numberOf(entry, 'used_percent', 'usedPercent');
+  if (!entry || used === null || used === undefined) return [];
+  const minutes = numberOf(entry, 'window_minutes', 'windowDurationMins');
+  const resetsAtAbsolute = numberOf(entry, 'resets_at', 'resetsAt');
+  const resetsIn = numberOf(entry, 'resets_in_seconds');
+  const resetsAt = resetsAtAbsolute !== null ? codexMoment(resetsAtAbsolute) : resetsIn !== null && at !== null ? at + resetsIn * 1000 : null;
   const label = minutes === null ? key : minutes % 1440 === 0 ? `${minutes / 1440}-day limit` : `${Math.round(minutes / 60)}-hour limit`;
   return [{ id: key, label, scope: null, usedPercent: used, resetsAt, status: null }];
+}
+
+/** The limit id of Codex's own default quota: the one every model shares, so it limits no model in particular. */
+const CODEX_DEFAULT_LIMIT = 'codex';
+
+/** The model scope of an app-server bucket: its name (else its id), or null for the default quota. */
+function codexBucketScope(limitId: string, bucket: Json): string | null {
+  if (limitId === CODEX_DEFAULT_LIMIT) return null;
+  return typeof bucket['limitName'] === 'string' && bucket['limitName'] !== '' ? bucket['limitName'] : limitId;
+}
+
+/**
+ * The windows `codex app-server`'s `account/rateLimits/read` answers: one per `primary`/`secondary` of each bucket of
+ * `rateLimitsByLimitId` (else of `rateLimits`). A named bucket (a model's own limit) scopes its windows to its name.
+ */
+export function parseCodexAppServerRateLimits(result: unknown): Window[] {
+  const root = asObject(result);
+  const byId = asObject(root?.['rateLimitsByLimitId']);
+  const buckets = byId !== null && Object.keys(byId).length > 0 ? Object.entries(byId) : [[CODEX_DEFAULT_LIMIT, root?.['rateLimits']] as const];
+  const windows: Window[] = [];
+  for (const [limitId, value] of buckets) {
+    const bucket = asObject(value);
+    if (bucket === null) continue;
+    const scope = codexBucketScope(limitId, bucket);
+    for (const key of ['primary', 'secondary']) {
+      for (const window of codexWindow(key, asObject(bucket[key]), null)) {
+        const id = freeId(scope === null ? key : `${slug(scope)}-${key}`, windows);
+        windows.push(scope === null ? { ...window, id } : { ...window, id, label: `${scope} · ${window.label}`, scope });
+      }
+    }
+  }
+  return windows;
 }
 
 /** The windows of the last `token_count` event with `rate_limits` in a Codex session file's JSON lines; [] when none. */

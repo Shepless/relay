@@ -32,10 +32,13 @@ export function probeAnswer(models: readonly string[], overrides: Partial<AcpPro
 }
 
 /** Tools that start nothing: every probe offers `opus`, every program exits 0, and the network is offline. */
-export function fakeTools(overrides: Partial<ProviderTools> = {}): ProviderTools & { probe: Mock<ProviderTools['probe']>; run: Mock<ProviderTools['run']> } {
+export function fakeTools(overrides: Partial<ProviderTools> = {}): ProviderTools & { probe: Mock<ProviderTools['probe']>; run: Mock<ProviderTools['run']>; rpc: Mock<NonNullable<ProviderTools['rpc']>> } {
   return {
     probe: vi.fn<ProviderTools['probe']>(async () => probeAnswer(['opus'])),
     run: vi.fn<ProviderTools['run']>(async () => ({ code: 0, stdout: '' })),
+    rpc: vi.fn<NonNullable<ProviderTools['rpc']>>(async () => {
+      throw new Error('offline');
+    }),
     fetchJson: async () => {
       throw new Error('offline');
     },
@@ -43,7 +46,7 @@ export function fakeTools(overrides: Partial<ProviderTools> = {}): ProviderTools
     homeDir: '/nonexistent',
     toolsDir: '/nonexistent/.relay/tools',
     ...overrides,
-  } as ProviderTools & { probe: Mock<ProviderTools['probe']>; run: Mock<ProviderTools['run']> };
+  } as ReturnType<typeof fakeTools>;
 }
 
 /** A host pressure set by hand: `reading` (level included) and `floor` are whatever the test makes them. */

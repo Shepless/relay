@@ -1,16 +1,17 @@
-// The built-in `codex` plugin: Codex's ACP adapter, preferred from PATH, and its usage read from the rate-limit events
-// Codex itself writes to its newest session file (no process is started to read it).
+// The built-in `codex` plugin: Codex's ACP adapter, preferred from PATH, and its usage read from what `codex app-server`
+// answers (no model call), else from the rate-limit events Codex writes to its newest session file.
 import type { Subscription } from '@relay-v3/contract';
 import { open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ADAPTER_PACKAGES, cliUpdateCheck, packageUpdateCheck, preferInstalled, runsProgram } from './acp';
 import type { ProviderPlugin, ProviderTools, UsageReadResult } from './types';
-import { parseCodexRateLimits } from './usage-parsers';
+import { parseCodexAppServerRateLimits, parseCodexRateLimits } from './usage-parsers';
 
 const ADAPTER_PACKAGE = ADAPTER_PACKAGES['codex-acp']!;
 /** How much of a session file's end is read first: its last rate-limit event is near the end. */
 const TAIL_BYTES = 64 * 1024;
 const LOGIN_STATUS_TIMEOUT_MS = 10_000;
+const APP_SERVER_TIMEOUT_MS = 10_000;
 const CODEX_AUTH_LOSS = /not logged in|unauthenticated|expired|401/i;
 
 /** The entry of `dir` that sorts last (Codex names its day folders and session files by time); null when empty or missing. */
@@ -53,6 +54,20 @@ async function lastRateLimits(file: string): Promise<UsageReadResult['windows']>
 const codexHome = (tools: ProviderTools, subscription: Subscription, env?: Readonly<Record<string, string>>): string =>
   env?.['CODEX_HOME'] ?? subscription.launch.env['CODEX_HOME'] ?? join(tools.homeDir, '.codex');
 
+/**
+ * The live windows `codex app-server` reports, which cost no model call; [] when it cannot say: an older Codex without
+ * it, an API-key-only account (no subscription limits to read), a hang. That is no sign of a lost sign-in, so the
+ * session files are read instead.
+ */
+async function liveWindows(tools: ProviderTools, env: Readonly<Record<string, string>>): Promise<UsageReadResult['windows']> {
+  if (!tools.rpc) return [];
+  try {
+    return parseCodexAppServerRateLimits(await tools.rpc('codex', ['app-server'], 'account/rateLimits/read', APP_SERVER_TIMEOUT_MS, env));
+  } catch {
+    return [];
+  }
+}
+
 export function codexPlugin(tools: ProviderTools): ProviderPlugin {
   return {
     key: 'codex',
@@ -72,6 +87,8 @@ export function codexPlugin(tools: ProviderTools): ProviderPlugin {
       } catch (error) {
         if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
       }
+      const live = await liveWindows(tools, effectiveEnv);
+      if (live.length > 0) return { supported: true, signedIn: true, windows: live };
       const file = await newestSession(join(codexHome(tools, subscription, effectiveEnv), 'sessions'));
       const windows = file === null ? [] : await lastRateLimits(file);
       // no session, or a new one with no rate-limit event yet, says nothing: the windows recorded are kept

@@ -35,6 +35,11 @@ export interface RunResult {
 export interface ProviderTools {
   probe(launch: LaunchConfig, options?: ProbeOptions): Promise<AcpProbe>;
   run(command: string, args: readonly string[], timeoutMs: number, env?: Readonly<Record<string, string>>, stdin?: string): Promise<RunResult>;
+  /**
+   * One JSON-RPC request over a tool's stdio (`initialize`, then `initialized`, then `method`, no params); its `result`.
+   * Absent where the host cannot speak it; a JSON-RPC error, a non-answer or a timeout rejects.
+   */
+  rpc?(command: string, args: readonly string[], method: string, timeoutMs: number, env?: Readonly<Record<string, string>>): Promise<unknown>;
   /** GETs JSON, with optional extra request headers; a non-2xx answer throws an `HttpStatusError`. */
   fetchJson(url: string, timeoutMs: number, headers?: Readonly<Record<string, string>>): Promise<unknown>;
   readonly pathEnv: string;

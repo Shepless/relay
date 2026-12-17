@@ -7,10 +7,11 @@ import { SecretBox } from '../control/secret-box';
 import { SubscriptionService } from '../control/subscriptions';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from '../control/fixture';
 import { probeAcp } from './acp-probe';
+import { rpcRequest } from './rpc';
 import { sanitizeEnv } from './launch';
 import { ProviderRegistry } from './registry';
 import { HttpStatusError } from './types';
-import { parseAntigravityUsage, parseClaudeUsage, parseCopilotUserUsage } from './usage-parsers';
+import { parseAntigravityUsage, parseClaudeUsage, parseCodexAppServerRateLimits, parseCopilotUserUsage } from './usage-parsers';
 
 // A fake ACP tool: writes what it was started with to its first argument, then answers as its second says: `ok`,
 // `auth` (session/new needs sign-in) or `hang` (never answers). Stray log lines and its own requests come first.
@@ -84,6 +85,57 @@ test('a tool that needs sign-in probes as signed out with its methods; one that 
   await expect(probeAcp(launch, { timeoutMs: 300 })).rejects.toThrow('no ACP answer within 300 ms');
   expect(existsSync(report().cwd)).toBe(false);
   await expect(probeAcp({ command: join(dir, 'no-such-tool'), args: [], env: {} })).rejects.toThrow('ENOENT');
+});
+
+// A fake JSON-RPC tool: writes its pid and cwd to its first argument, then answers `initialize` and the request as its
+// second says: `ok` (log noise and a notification first), `error`, `hang` (never answers the request) or `exit`.
+const FAKE_RPC = `
+const [report, mode] = process.argv.slice(2);
+require('node:fs').writeFileSync(report, JSON.stringify({ pid: process.pid, cwd: process.cwd(), codexHome: process.env.CODEX_HOME ?? null }));
+const say = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
+let buffered = '';
+process.stdin.setEncoding('utf8').on('data', (chunk) => {
+  buffered += chunk;
+  for (let end; (end = buffered.indexOf('\\n')) !== -1; buffered = buffered.slice(end + 1)) {
+    const { id, method } = JSON.parse(buffered.slice(0, end));
+    if (method === 'initialize') {
+      process.stdout.write('WARNING: starting up\\n');
+      say({ method: 'configWarning', params: {} });
+      say({ id, result: {} });
+    } else if (mode === 'exit' && id !== undefined) process.exit(3);
+    else if (mode === 'error' && id !== undefined) say({ id, error: { code: -32600, message: 'authentication required' } });
+    else if (mode === 'ok' && id !== undefined) say({ id, result: { method } });
+  }
+});
+`;
+const rpcScript = join(dir, 'fake-rpc.cjs');
+writeFileSync(rpcScript, FAKE_RPC);
+
+function fakeRpc(mode: string): { call: (timeoutMs?: number) => Promise<unknown>; report: () => { pid: number; cwd: string; codexHome: string | null } } {
+  const file = join(dir, `rpc-report-${Math.random()}`);
+  return {
+    call: (timeoutMs = 5_000) => rpcRequest(process.execPath, [rpcScript, file, mode], 'account/rateLimits/read', timeoutMs, { CODEX_HOME: '/codex-home' }),
+    report: () => JSON.parse(readFileSync(file, 'utf8')) as ReturnType<ReturnType<typeof fakeRpc>['report']>,
+  };
+}
+
+test('an RPC request returns the answer after the handshake, past log lines and notifications, with the env it was given and its folder removed', async () => {
+  const tool = fakeRpc('ok');
+  await expect(tool.call()).resolves.toEqual({ method: 'account/rateLimits/read' });
+  expect(tool.report()).toMatchObject({ codexHome: '/codex-home' });
+  expect(existsSync(tool.report().cwd)).toBe(false);
+});
+
+test('an RPC request rejects on a JSON-RPC error, an early exit, a missing program and a timeout, and leaves no process or folder behind', async () => {
+  await expect(fakeRpc('error').call()).rejects.toThrow('authentication required');
+  await expect(fakeRpc('exit').call()).rejects.toThrow('exited (3)');
+  await expect(rpcRequest(join(dir, 'no-such-tool'), [], 'm', 1_000)).rejects.toThrow('exited');
+
+  const hung = fakeRpc('hang');
+  await expect(hung.call(300)).rejects.toThrow('no account/rateLimits/read answer within 300 ms');
+  const { pid, cwd } = hung.report();
+  expect(existsSync(cwd)).toBe(false);
+  expect(() => process.kill(pid, 0)).toThrow();
 });
 
 const subscription = (providerKey: string, launch: LaunchConfig): Subscription => ({
@@ -346,4 +398,87 @@ test('the copilot plugin prefers the installed CLI, reads usage with the gh toke
   tools.run.mockRejectedValueOnce(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
   await expect(registry.get('copilot').readUsage(copilot)).resolves.toEqual({ supported: false, windows: [] });
   expect(tools.probe).not.toHaveBeenCalled();
+});
+
+// Verbatim `codex app-server` 0.178.0 `account/rateLimits/read` answer for a signed-in subscription that has used nothing
+// (only the account id, credit balance and reset-credit grants are left out).
+const APP_SERVER_ZERO_USE = {
+  ordinaryUsageAllowed: true,
+  rateLimits: {
+    limitId: 'codex', limitName: null, normalModelSlug: null,
+    primary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: 1798103860 }, secondary: null,
+    credits: { hasCredits: true, unlimited: false, balance: '62500.0000000000' }, individualLimit: null, spendControlReached: false,
+    planType: 'prolite', rateLimitReachedType: null,
+  },
+  rateLimitsByLimitId: {
+    codex: {
+      limitId: 'codex', limitName: null, normalModelSlug: null,
+      primary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: 1798103860 }, secondary: null,
+      credits: { hasCredits: true, unlimited: false, balance: '62500.0000000000' }, individualLimit: null, spendControlReached: false,
+      planType: 'prolite', rateLimitReachedType: null,
+    },
+  },
+  rateLimitUpsell: null,
+};
+
+test('codex app-server rate limits read as windows: zero use kept, seconds or ms resets, a secondary window, and a named bucket scoped to its name', () => {
+  expect(parseCodexAppServerRateLimits(APP_SERVER_ZERO_USE)).toEqual([
+    { id: 'primary', label: '7-day limit', scope: null, usedPercent: 0, resetsAt: 1798103860_000, status: null },
+  ]);
+
+  // an answer with only the single `rateLimits` bucket, a 5-hour primary and a weekly secondary, the first reset in ms
+  expect(parseCodexAppServerRateLimits({
+    rateLimits: { limitId: 'codex', primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: 1798103860_000 }, secondary: { usedPercent: 7, windowDurationMins: 10080, resetsAt: 1798603860 } },
+  })).toEqual([
+    { id: 'primary', label: '5-hour limit', scope: null, usedPercent: 40, resetsAt: 1798103860_000, status: null },
+    { id: 'secondary', label: '7-day limit', scope: null, usedPercent: 7, resetsAt: 1798603860_000, status: null },
+  ]);
+
+  const named = {
+    rateLimitsByLimitId: {
+      codex: APP_SERVER_ZERO_USE.rateLimitsByLimitId.codex,
+      codex_bengalfox: { limitId: 'codex_bengalfox', limitName: 'GPT-5.3-Codex-Spark', primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1798103860 }, secondary: { usedPercent: 3, windowDurationMins: 10080, resetsAt: 1798603860 } },
+      codex_other: { limitId: 'codex_other', limitName: null, primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: null }, secondary: null },
+    },
+  };
+  expect(parseCodexAppServerRateLimits(named).map(({ id, label, scope, usedPercent }) => ({ id, label, scope, usedPercent }))).toEqual([
+    { id: 'primary', label: '7-day limit', scope: null, usedPercent: 0 },
+    { id: 'gpt-5-3-codex-spark-primary', label: 'GPT-5.3-Codex-Spark · 5-hour limit', scope: 'GPT-5.3-Codex-Spark', usedPercent: 12 },
+    { id: 'gpt-5-3-codex-spark-secondary', label: 'GPT-5.3-Codex-Spark · 7-day limit', scope: 'GPT-5.3-Codex-Spark', usedPercent: 3 },
+    { id: 'codex-other-primary', label: 'codex_other · 5-hour limit', scope: 'codex_other', usedPercent: 1 },
+  ]);
+  expect(parseCodexAppServerRateLimits({ rateLimits: null })).toEqual([]);
+  expect(parseCodexAppServerRateLimits('nope')).toEqual([]);
+});
+
+test('codex usage is read live from app-server with the effective env after the login check, and falls back to the session files when it cannot answer', async () => {
+  const home = join(dir, 'home-live');
+  const day = join(home, '.codex', 'sessions', '2026', '12', '09');
+  mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, 'rollout-1.jsonl'), `${JSON.stringify({ timestamp: '2026-12-09T10:00:00Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 25, window_minutes: 300, resets_in_seconds: 60 } } } })}\n`);
+  const tools = fakeTools({ homeDir: home });
+  const codex = new ProviderRegistry(tools).get('codex');
+  const sub = subscription('codex', { command: 'codex-acp', args: [], env: { BASE: '1' } });
+  const fromSessions = { supported: true, windows: [{ id: 'primary', label: '5-hour limit', scope: null, usedPercent: 25, resetsAt: Date.parse('2026-12-09T10:01:00Z'), status: null }] };
+
+  tools.rpc.mockResolvedValueOnce(APP_SERVER_ZERO_USE);
+  await expect(codex.readUsage(sub)).resolves.toEqual({
+    supported: true, signedIn: true, windows: [{ id: 'primary', label: '7-day limit', scope: null, usedPercent: 0, resetsAt: 1798103860_000, status: null }],
+  });
+  expect(tools.rpc).toHaveBeenLastCalledWith('codex', ['app-server'], 'account/rateLimits/read', 10_000, { BASE: '1' });
+
+  // an API-key-only account's error, a hang, a missing codex and an answer without windows all fall back, never to signedIn: false
+  tools.rpc.mockRejectedValueOnce(new Error('codex account authentication required to read rate limits'));
+  await expect(codex.readUsage(sub)).resolves.toEqual({ ...fromSessions, signedIn: true });
+  tools.rpc.mockRejectedValueOnce(Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }));
+  tools.run.mockRejectedValueOnce(Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }));
+  await expect(codex.readUsage(sub)).resolves.toEqual(fromSessions);
+  tools.rpc.mockResolvedValueOnce({ rateLimits: null });
+  await expect(codex.readUsage(sub)).resolves.toEqual({ ...fromSessions, signedIn: true });
+
+  // a lost sign-in is told by the login check, before app-server is asked
+  tools.rpc.mockClear();
+  tools.run.mockResolvedValueOnce({ code: 1, stdout: 'Not logged in' });
+  await expect(codex.readUsage(sub)).resolves.toEqual({ supported: true, signedIn: false, windows: [] });
+  expect(tools.rpc).not.toHaveBeenCalled();
 });

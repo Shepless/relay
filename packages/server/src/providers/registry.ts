@@ -10,6 +10,7 @@ import { claudePlugin } from './claude';
 import { codexPlugin } from './codex';
 import { copilotPlugin } from './copilot';
 import { resolveBinaryOnPath, runProgram } from './launch';
+import { rpcRequest } from './rpc';
 import { HttpStatusError, type ProviderPlugin, type ProviderTools } from './types';
 
 /** The built-in subscription a provider starts as, as storage defines it. */
@@ -59,7 +60,7 @@ async function fetchJson(url: string, timeoutMs: number, headers: Readonly<Recor
   return response.json();
 }
 
-/** The host's real tools: ACP probes, programs run without a shell, and JSON over HTTPS. */
+/** The host's real tools: ACP probes, programs run without a shell, one-request JSON-RPC over stdio, and JSON over HTTPS. */
 export function nodeProviderTools(): ProviderTools {
-  return { probe: probeAcp, run: runProgram, fetchJson, pathEnv: process.env['PATH'] ?? '', homeDir: homedir(), toolsDir: layoutOf(process.env, homedir()).toolsDir };
+  return { probe: probeAcp, run: runProgram, rpc: rpcRequest, fetchJson, pathEnv: process.env['PATH'] ?? '', homeDir: homedir(), toolsDir: layoutOf(process.env, homedir()).toolsDir };
 }

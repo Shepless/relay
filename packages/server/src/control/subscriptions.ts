@@ -50,6 +50,7 @@ function limitTools(tools: ProviderTools, max: number): ProviderTools {
     ...tools,
     probe: (launch, options) => gated(() => tools.probe(launch, options)),
     run: (...args) => gated(() => tools.run(...args)),
+    ...(tools.rpc && { rpc: (...args: Parameters<NonNullable<ProviderTools['rpc']>>) => gated(() => tools.rpc!(...args)) }),
   };
 }
 
