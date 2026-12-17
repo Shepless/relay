@@ -17,9 +17,13 @@ const noop = () => undefined;
 const props = { projectId: 'p', needs: [], runningAgents: [], leadChats: [],
   onOpenSlice: noop, onOpenAgent: noop, onOpenChat: noop, onOpenPlaybook: noop };
 
-function dock() {
+function mountRail() {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop }));
-  renderOnWire(<LeadRail {...props} />);
+  return renderOnWire(<LeadRail {...props} />);
+}
+
+function dock() {
+  mountRail();
   return document.querySelector<HTMLElement>('aside[aria-label="Lead panel"]')!;
 }
 
@@ -80,6 +84,29 @@ test('blocked storage leaves keyboard resizing available', () => {
   expect(rail.style.width).toBe('328px');
 });
 
+const clean = { source: 'worktree', worktree: { path: '/repo', branch: 'main' }, baseCommit: null, headCommit: null,
+  files: [], slices: [], totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
+
+test('focus during a Source read queues one fresh snapshot only while Source stays open', async () => {
+  const wire = mountRail();
+  const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button'));
+  const focus = () => act(() => void window.dispatchEvent(new Event('focus')));
+  act(() => source!.click());
+  focus();
+  focus();
+  expect(wire.calls('git.diff')).toHaveLength(1);
+  await wire.answer('git.diff', clean);
+  expect(wire.calls('git.diff')).toHaveLength(2);
+  await wire.answer('git.diff', { ...clean, worktree: { ...clean.worktree, branch: 'updated' } });
+  expect(document.querySelector('[aria-label="Branch / Worktree: updated"]')).not.toBeNull();
+  expect(wire.calls('git.diff')).toHaveLength(2);
+  focus();
+  focus();
+  act(() => agents!.click());
+  await wire.answer('git.diff', clean);
+  expect(wire.calls('git.diff')).toHaveLength(3);
+});
+
 test('the phone inspector loads Source only on activation and recovers through retry and refresh', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const mount = (open: boolean) => renderOnWire(<LeadActivity {...props} open={open} onOpenChange={noop} />);
@@ -97,8 +124,6 @@ test('the phone inspector loads Source only on activation and recovers through r
   expect(wire.calls('git.diff')).toEqual([request]);
   await wire.fail('git.diff', 'failed');
   act(() => document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
-  const clean = { source: 'worktree', worktree: { path: '/repo', branch: 'main' }, baseCommit: null, headCommit: null,
-    files: [], slices: [], totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
   await wire.answer('git.diff', clean);
   expect(document.body.textContent).toContain('No local changes');
   act(() => void window.dispatchEvent(new Event('focus')));

@@ -31,7 +31,7 @@ function foldersOf(paths: readonly string[]) {
 interface TreeProps {
   changes: ReadonlyMap<string, DiffFileData>;
   onOpen: (file: DiffFileData) => void;
-  openPath: (path: string) => void;
+  openPath: ((path: string) => void) | null;
 }
 
 interface BranchProps extends TreeProps {
@@ -65,7 +65,10 @@ function Branch({ folder, ...props }: BranchProps) {
         const name = path.slice(path.lastIndexOf('/') + 1);
         return (
           <Button key={path} variant="ghost" size="sm" title={path} aria-label={change ? change.status + ' ' + path : path}
-            className={row} onClick={() => change ? props.onOpen(change) : props.openPath(path)}>
+            className={row} onClick={() => {
+              if (props.openPath && (!change || (change.binary && change.status !== 'deleted'))) props.openPath(path);
+              else if (change) props.onOpen(change);
+            }}>
             <span className="w-4 shrink-0" /><FileIcon name={name} />
             <span className="min-w-0 flex-1 truncate text-left">{name}</span>
             {change && <ChangeBadge status={change.status} />}
@@ -76,12 +79,12 @@ function Branch({ folder, ...props }: BranchProps) {
   );
 }
 
-export function SourceTree({ paths, projectId, ...props }: Omit<TreeProps, 'openPath'> & { paths: readonly string[]; projectId: string }) {
+export function SourceTree({ paths, projectId, ...props }: Omit<TreeProps, 'openPath'> & { paths: readonly string[]; projectId: string | null }) {
   const root = useMemo(() => foldersOf(paths), [paths]);
   const [path, openPath] = useState<string>();
   return <div className="min-w-0 text-[13px]">
-    <Branch folder={root} openPath={openPath} {...props} />
-    {path && <ProjectFile key={path} path={path} projectId={projectId} close={() => openPath(undefined)} />}
+    <Branch folder={root} openPath={projectId === null ? null : openPath} {...props} />
+    {projectId !== null && path && <ProjectFile key={path} path={path} projectId={projectId} close={() => openPath(undefined)} />}
   </div>;
 }
 

@@ -50,12 +50,26 @@ test('one source row pairs the active target and totals with the view switch', (
   expect(select).toHaveBeenCalledWith(sliceId);
 });
 
-test('unchanged paths open the project file viewer', async () => {
+test.each([
+  ['a b.png', '/api/file/p/a%20b.png'],
+  ['added art.png', '/api/file/p/art.png'],
+])('Files opens the working-tree image %s in the project file viewer', async (label, url) => {
   vi.stubGlobal('fetch', async () => new Response(null, { headers: { 'content-type': 'image/png' } }));
-  renderOnWire(<LeadSource {...props} source={{ ...snapshot, paths: ['a b.png'] }} />);
+  renderOnWire(<LeadSource {...props} source={{ ...snapshot, paths: ['a b.png', 'art.png'] }} />);
   click('[data-slot="toggle-group-item"]:last-child');
-  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="a b.png"]')!.click());
-  expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe('/api/file/p/a%20b.png');
+  await act(async () => document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe(url);
+});
+
+test.each([
+  { target: null, status: 'deleted' as const },
+  { target: sliceId, status: 'modified' as const },
+])('Files keeps $status binaries outside the project viewer when unavailable there', ({ target, status }) => {
+  const binary = { ...file, status, binary: true, path: 'art.png', hunks: [] };
+  renderOnWire(<LeadSource {...props} sliceId={target} source={{ ...snapshot, files: [binary] }} />);
+  click('[data-slot="toggle-group-item"]:last-child');
+  click(`[aria-label="${status} art.png"]`);
+  expect(dialog()?.textContent).toContain('Binary file, no text diff.');
 });
 
 test('a slice lists changed paths and loads the full diff from the same worktree', async () => {

@@ -248,9 +248,14 @@ function LiveSource({ projectId }: { projectId: string }) {
   useEffect(() => {
     let mounted = true;
     let pending = false;
+    let queued = false;
     const load = async () => {
-      if (pending) return;
+      if (pending) {
+        queued = true;
+        return;
+      }
       pending = true;
+      queued = false;
       try {
         const target = sliceId === null ? { target: 'working' as const, includeTree: true } : { target: 'slice' as const, sliceId };
         const diff = await socket.call('git.diff', target, projectId);
@@ -259,6 +264,7 @@ function LiveSource({ projectId }: { projectId: string }) {
         if (mounted) setSnapshot('error');
       } finally {
         pending = false;
+        if (mounted && queued) void load();
       }
     };
     setSnapshot('loading');

@@ -68,7 +68,7 @@ function WorkingTree({ projectId, sliceId, diff, files }: Pick<SourceActions, 'p
     <>
       <ListLimit diff={diff} files={files && !!diff.paths} />
       {files && sliceId && <p className="text-muted-foreground">Only changed files are available for this slice.</p>}
-      {files ? <SourceTree projectId={projectId} paths={paths} changes={byPath} onOpen={select} />
+      {files ? <SourceTree projectId={sliceId === null ? projectId : null} paths={paths} changes={byPath} onOpen={select} />
         : changes.map(file => <Change key={file.path} file={file} onOpen={() => select(file)} />)}
       {!(files ? paths : changes).length && <p className="py-3 text-muted-foreground">{files ? 'No files' : 'No local changes'}</p>}
       <RecentCommits commits={commits} />
