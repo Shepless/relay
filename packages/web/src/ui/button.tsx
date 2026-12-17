@@ -4,7 +4,7 @@ import type { ComponentProps } from 'react';
 import { cn } from './cn';
 
 /*
- * `primary` / `outline` / `ghost` / `danger` are the Relay kit's. `destructive` is the solid red a confirm dialog's
+ * `primary` / `outline` / `toolbar` / `ghost` / `danger` are the Relay kit's. `destructive` is the solid red a confirm dialog's
  * final action alone may use; everywhere else a risky action is the outlined `danger`.
  */
 const buttonVariants = cva(
@@ -14,6 +14,7 @@ const buttonVariants = cva(
       variant: {
         primary: 'border-transparent bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80',
         outline: 'border-raised-edge bg-secondary text-foreground hover:bg-foreground/12 active:bg-raised-edge aria-expanded:bg-secondary',
+        toolbar: 'rounded-full border-raised-edge bg-edge text-foreground hover:bg-white/[0.12] aria-expanded:bg-white/[0.12]',
         ghost: 'border-transparent bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground active:bg-foreground/12 aria-expanded:bg-secondary aria-expanded:text-foreground',
         danger: 'border-raised-edge bg-transparent text-destructive hover:bg-destructive/10 active:bg-foreground/12',
         destructive: 'border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80',

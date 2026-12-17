@@ -30,7 +30,7 @@ const contrast = (a: string, b: string) => {
 };
 
 const rootBlock = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
-const SURFACES = ['background', 'card', 'secondary', 'frame'];
+const SURFACES = ['background', 'card', 'secondary', 'frame', 'sidebar', 'composer', 'track'];
 const SIGNALS = ['info', 'warning', 'destructive', 'success', 'released'];
 const SERIES = Array.from({ length: 5 }, (_, index) => `series-${index + 1}`);
 /** `signal` laid over `ground` at `alpha`, as the 12% wash behind a badge. */
@@ -54,7 +54,8 @@ test('selected rail text reads at WCAG AA on the primary wash for all 36 tint/ac
   }
 });
 
-test('text and every accent read at WCAG AA (>= 4.5:1) on all four surfaces of every tint, and the page ground on the accent (36 combinations)', () => {
+test('text and every accent read at WCAG AA (>= 4.5:1) on base surfaces of every tint, and the page ground on the accent (36 combinations)', () => {
+  const lift = Number(css.match(/--text-color-primary: color-mix\(in srgb, var\(--primary\), white (\d+)%\)/)?.[1]) / 100;
   expect(token(rootBlock, 'primary')).toBe(accentColour('violet'));
   expect(rootBlock).toMatch(/--primary-foreground:\s*var\(--background\)/);
   // The solid destructive button fill carries page-ground text; without the token Tailwind drops the utility and the label inherits --foreground (~2.6:1).
@@ -63,7 +64,7 @@ test('text and every accent read at WCAG AA (>= 4.5:1) on all four surfaces of e
   expect(css).toMatch(/--color-destructive-foreground:\s*var\(--destructive-foreground\)/);
   for (const tint of TINTS) {
     const block = tintBlock(tint);
-    for (const surface of SURFACES) {
+    for (const surface of [...SURFACES, 'selected', 'sidebar-accent']) {
       for (const text of ['foreground', 'muted-foreground']) {
         expect(contrast(token(block, text)!, token(block, surface)!), `${tint} --${text} on --${surface}`).toBeGreaterThanOrEqual(4.5);
       }
@@ -73,7 +74,7 @@ test('text and every accent read at WCAG AA (>= 4.5:1) on all four surfaces of e
       const primary = accentColour(accent);
       expect(primary, `${accent} defined`).not.toBe('');
       for (const surface of SURFACES) {
-        expect(contrast(primary, token(block, surface)!), `${tint}/${accent} --primary on --${surface}`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(wash('#ffffff', primary, lift), token(block, surface)!), `${tint}/${accent} accent text on --${surface}`).toBeGreaterThanOrEqual(4.5);
       }
       expect(contrast(token(block, 'background')!, primary), `${tint}/${accent} text on --primary`).toBeGreaterThanOrEqual(4.5);
     }
@@ -146,16 +147,19 @@ test('every pair of the five chart series stays apart for typical vision and und
 
 test('original uses the approved tonal ladder and shared edges', () => {
   const original = tintBlock('original');
-  expect([...SURFACES, 'foreground', 'muted-foreground', 'border', 'input'].map((name) => token(original, name))).toEqual([
-    '#141417', '#1b1b1f', '#242429', '#0b0b0d', '#f0eff3', '#a3a3af', '#313137', '#777780',
+  expect([...SURFACES, 'side-top', 'side-bottom', 'sidebar-accent', 'selected', 'foreground', 'muted-foreground', 'border', 'input'].map((name) => token(original, name))).toEqual([
+    '#151515', '#222222', '#2a2a2a', '#0b0b0d', '#1a191e', '#262626', '#212121',
+    '#1c1a1f', '#17161a', '#333136', '#3c3c3c', '#f0eff3', '#aaa9af', '#313137', '#777780',
   ]);
-  expect(rootBlock).toContain('--hairline: rgb(255 255 255 / 6.5%)');
+  expect(rootBlock).toContain('--hairline: rgb(255 255 255 / 6%)');
+  expect(rootBlock).toContain('--edge: rgb(255 255 255 / 7%)');
+  expect(['add', 'add-wash', 'del', 'del-wash'].map((name) => token(rootBlock, name))).toEqual(['#5cdb9f', '#142c22', '#ff6c6c', '#351718']);
   expect(rootBlock).toContain('--field-edge: rgb(255 255 255 / 9%)');
   expect(rootBlock).toContain('--raised-edge: rgb(255 255 255 / 8%)');
 });
 
 test('the theme names the three radii, the four named widths and nine type styles, and retires every per-status, per-work-type and per-brand token', () => {
-  expect(css).toMatch(/@theme\s*\{[^}]*--radius-sm:\s*6px;[^}]*--radius-md:\s*8px;[^}]*--radius-lg:\s*12px;/);
+  expect(css).toMatch(/@theme\s*\{[^}]*--radius-sm:\s*6px;[^}]*--radius-md:\s*8px;[^}]*--radius-lg:\s*14px;/);
   expect(css).toMatch(/--container-rail-nav:\s*14\.5rem;[^}]*--container-rail-lead:\s*21rem;[^}]*--container-rail-list:\s*17\.5rem;[^}]*--container-sheet-lg:\s*42\.5rem;/);
   expect(css).toMatch(/--font-sans:\s*'Inter Variable'/);
   expect([...css.matchAll(/@utility ([a-z-]+) \{/g)].map(([, name]) => name).filter((name) => name !== 'overlay-motion' && name !== 'touch-target')).toEqual([

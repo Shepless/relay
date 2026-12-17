@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, test, vi } from 'vitest';
 import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet, useRightRailSlot } from '../../layouts/header-slot';
 import { cn } from '../../ui/cn';
+import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover';
 import { BELOW_MD } from '../../ui/use-media-query';
 import { Badge, Monogram } from './Badge';
 import { Button, ButtonGroup, IconButton } from './Button';
@@ -179,6 +180,27 @@ test('no kit control submits its enclosing form, unless it says type="submit"', 
   expect(submitted).toHaveBeenCalledOnce();
 });
 
+test('the project menu opens start-aligned with a frosted surface and opaque fallback', () => {
+  mount(
+    <Popover defaultOpen>
+      <PopoverTrigger>Projects</PopoverTrigger>
+      <PopoverContent variant="menu">Home</PopoverContent>
+    </Popover>,
+  );
+  const menu = one(document, '[data-slot="popover-content"]');
+  expect(menu.dataset.align).toBe('start');
+  expect(menu.className.split(' ')).toEqual(expect.arrayContaining(['bg-popover', 'supports-[backdrop-filter]:bg-popover/90', 'backdrop-blur-md', 'overflow-y-auto']));
+});
+
+test('toolbar actions share the same pill chrome with a square target for icons', () => {
+  const host = mount(<><Button variant="toolbar">Search</Button><IconButton variant="toolbar" icon="plus" label="Add" /></>);
+  const buttons = all(host, 'button');
+  for (const button of buttons) {
+    expect(button.className.split(' ')).toEqual(expect.arrayContaining(['rounded-full', 'border-raised-edge', 'bg-edge', 'hover:bg-white/[0.12]']));
+  }
+  expect(buttons[1]?.classList.contains('size-8')).toBe(true);
+});
+
 test('Button covers its variants, a busy state that keeps the label, block width and a stretched ButtonGroup', () => {
   const host = mount(
     <ButtonGroup stretch>
@@ -344,7 +366,7 @@ test('Panel, rows, cards and states lay out their parts; a pressable row answers
   );
   expect(one(host, 'section > div').className).toContain('divide-hairline');
   const nested = one(host, '[data-slot="panel"] [data-slot="panel"]');
-  expect(nested.className).toContain('in-[[data-slot=panel]]:border-0');
+  expect(nested.className.split(' ')).toEqual(expect.arrayContaining(['rounded-lg', 'border-edge', 'bg-card', 'in-[[data-slot=panel]]:border-0']));
   expect(nested.className).toContain('in-[[data-slot=panel]]:bg-secondary');
   const panels = all(host, 'section');
   expect([panels[0]?.className.includes('border-warning/35'), panels[1]?.className.includes('border-destructive/35'), panels[0]?.querySelector('header')?.textContent]).toEqual([true, true, 'Milestones3x']);
@@ -699,8 +721,8 @@ test('SegmentedControl hugs its options at sm and md, and size touch spans the f
     </>,
   );
   const [md, sm, touch] = all(host, '[data-slot="toggle-group"]') as [HTMLElement, HTMLElement, HTMLElement];
-  expect(md.classList.contains('bg-background')).toBe(true);
-  expect(one(md, '[data-state="on"]').className).toContain('data-[state=on]:bg-foreground/12');
+  expect(md.className.split(' ')).toEqual(expect.arrayContaining(['bg-track', 'rounded-full', 'p-[3px]']));
+  expect(one(md, '[data-state="on"]').className.split(' ')).toEqual(expect.arrayContaining(['rounded-full', 'data-[state=on]:bg-selected']));
   expect([md, sm].map((el) => el.classList.contains('w-fit'))).toEqual([true, true]);
   expect([touch.classList.contains('w-full'), touch.classList.contains('w-fit')]).toEqual([true, false]);
 });

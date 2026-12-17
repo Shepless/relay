@@ -1,6 +1,5 @@
 /*
- * Relay's design tokens (macOS Native): shadcn/ui's semantic variables, dark only. 15 interface colours
- * and 5 chart-only series. A surface tint (`<html data-tint>`) sets the 8 surface/text/line tokens; the highlight
+ * Relay's design tokens (Raycast Native): shadcn/ui's semantic variables, dark only. A surface tint (`<html data-tint>`) sets the surface/text/line tokens; the highlight
  * (`<html data-accent>`) sets `--primary`; the 5 signals and the series are one fixed set on every combination. Colour is never the only cue for a
  * status: the glyph or shape says which state it is (components/relay/Status.tsx).
  */
@@ -13,7 +12,12 @@
   --project-tree-width: 12.75rem;
   /* Read by two `rounded-[var(--radius)]` callers and handed on to inline pages; the control radius. */
   --radius: var(--radius-sm);
-  --hairline: rgb(255 255 255 / 6.5%);
+  --hairline: rgb(255 255 255 / 6%);
+  --edge: rgb(255 255 255 / 7%);
+  --add: #5cdb9f;
+  --add-wash: #142c22;
+  --del: #ff6c6c;
+  --del-wash: #351718;
   --raised-edge: rgb(255 255 255 / 8%);
   --field-edge: rgb(255 255 255 / 9%);
   --selection: color-mix(in srgb, var(--primary) 13%, transparent);
@@ -29,13 +33,13 @@
   --primary: #9b85d0;
   --primary-foreground: var(--background);
   /* The 5 signals: red broke, amber waits on you, green done, teal shipped, blue in motion. */
-  --destructive: #d97b79;
+  --destructive: #e48482;
   /* Text on a solid destructive fill (ui/button.tsx's destructive variant) is the page ground, like --primary-foreground. */
   --destructive-foreground: var(--background);
   --warning: #d2b371;
   --success: #89b691;
   --released: #6cc0c5;
-  --info: #789ecc;
+  --info: #7da3d1;
   /* Chart series, chart-only and never a status colour; every pair stays apart under the three dichromacies (checked by tokens.test.ts). */
   --series-1: #5fa194;
   --series-2: #c3a6f6;
@@ -55,7 +59,6 @@
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--accent);
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
@@ -254,82 +257,116 @@
 /* ── Surface tints ─────────────────────────────────────────────────────────────── */
 :root,
 [data-tint] {
-  --sidebar: var(--frame);
+  --side-top: var(--sidebar);
+  --side-bottom: var(--sidebar);
+  --sidebar-gradient: linear-gradient(var(--side-top), var(--sidebar) 55%, var(--side-bottom));
 }
 
-/* Text reads at >= 4.5:1 on all four surfaces and `--input` at >= 3:1 on `--background` and `--card` (checked by tokens.test.ts). */
+/* Text reads at >= 4.5:1 on base surfaces and `--input` at >= 3:1 on `--background` and `--card` (checked by tokens.test.ts). */
 
 :root,
 :root[data-tint='original'],
 [data-tint='original'] {
-  --background: #141417;
+  --background: #151515;
   --foreground: #f0eff3;
-  --card: #1b1b1f;
-  --secondary: #242429;
-  --muted-foreground: #a3a3af;
+  --card: #222222;
+  --secondary: #2a2a2a;
+  --muted-foreground: #aaa9af;
   --border: #313137;
   --input: #777780;
   --frame: #0b0b0d;
+  --sidebar: #1a191e;
+  --sidebar-accent: #333136;
+  --track: #212121;
+  --selected: #3c3c3c;
+  --composer: #262626;
+  --side-top: #1c1a1f;
+  --side-bottom: #17161a;
 }
 
 :root[data-tint='graphite'],
 [data-tint='graphite'] {
   --background: #1b1a18;
   --foreground: #e8e4de;
-  --card: #23211f;
-  --secondary: #2b2926;
-  --muted-foreground: #a39d95;
+  --card: #292825;
+  --secondary: #31302e;
+  --muted-foreground: #b4aea6;
   --border: #302e2b;
-  --input: #716a63;
+  --input: #79726b;
   --frame: #151413;
+  --sidebar: #211f1d;
+  --sidebar-accent: #393733;
+  --track: #262524;
+  --selected: #42413f;
+  --composer: #2b2926;
 }
 
 :root[data-tint='carbon'],
 [data-tint='carbon'] {
   --background: #070707;
   --foreground: #ededed;
-  --card: #0f0f0f;
-  --secondary: #171717;
-  --muted-foreground: #8f8f8f;
+  --card: #171717;
+  --secondary: #202020;
+  --muted-foreground: #a0a0a0;
   --border: #1f1f1f;
-  --input: #5f5f5f;
+  --input: #656565;
   --frame: #000000;
+  --sidebar: #101010;
+  --sidebar-accent: #292929;
+  --track: #151515;
+  --selected: #323232;
+  --composer: #1c1c1c;
 }
 
 :root[data-tint='midnight'],
 [data-tint='midnight'] {
-  --background: #161a21;
+  --background: #131720;
   --foreground: #e1e6ee;
-  --card: #1c212a;
-  --secondary: #242a35;
-  --muted-foreground: #9aa3b2;
+  --card: #202735;
+  --secondary: #2a3240;
+  --muted-foreground: #adb6c5;
   --border: #2a313c;
   --input: #667184;
   --frame: #11141a;
+  --sidebar: #1a202b;
+  --sidebar-accent: #30394c;
+  --track: #1b2230;
+  --selected: #39455b;
+  --composer: #242a35;
 }
 
 :root[data-tint='forest'],
 [data-tint='forest'] {
-  --background: #161a17;
+  --background: #121713;
   --foreground: #e0e8e2;
-  --card: #1c221e;
-  --secondary: #242b26;
-  --muted-foreground: #97a59b;
+  --card: #1e2821;
+  --secondary: #28352e;
+  --muted-foreground: #b0beb4;
   --border: #29322c;
-  --input: #647268;
+  --input: #66746a;
   --frame: #111412;
+  --sidebar: #18201b;
+  --sidebar-accent: #304039;
+  --track: #19221d;
+  --selected: #384c41;
+  --composer: #242b26;
 }
 
 :root[data-tint='espresso'],
 [data-tint='espresso'] {
-  --background: #1e1915;
+  --background: #1b1613;
   --foreground: #ede4dc;
-  --card: #26201b;
-  --secondary: #2f2822;
-  --muted-foreground: #aa9d92;
+  --card: #2c241f;
+  --secondary: #352b24;
+  --muted-foreground: #bcb0a5;
   --border: #352d27;
-  --input: #786b60;
+  --input: #7b6e63;
   --frame: #171310;
+  --sidebar: #251f1a;
+  --sidebar-accent: #42362e;
+  --track: #271f1b;
+  --selected: #4c3d35;
+  --composer: #2f2822;
 }
 
 /* The highlight: only --primary changes. The bare `[data-accent]` form lets a swatch paint itself in its own colour. */
@@ -383,7 +420,7 @@ body:has([data-desktop-rails='both']) { --workspace-left: calc(var(--host-rail-w
 @theme {
   --radius-sm: 6px;
   --radius-md: 8px;
-  --radius-lg: 12px;
+  --radius-lg: 14px;
   --container-rail-nav: 14.5rem;
   --container-rail-lead: 21rem;
   --container-rail-list: 17.5rem;
@@ -395,6 +432,15 @@ body:has([data-desktop-rails='both']) { --workspace-left: calc(var(--host-rail-w
 }
 
 @theme inline {
+  --color-edge: var(--edge);
+  --color-composer: var(--composer);
+  --color-track: var(--track);
+  --color-selected: var(--selected);
+  --color-add: var(--add);
+  --color-add-wash: var(--add-wash);
+  --color-del: var(--del);
+  --color-del-wash: var(--del-wash);
+  --background-image-sidebar-gradient: var(--sidebar-gradient);
   --color-frame: var(--frame);
   --color-field-edge: var(--field-edge);
   --color-background: var(--background);
@@ -403,6 +449,8 @@ body:has([data-desktop-rails='both']) { --workspace-left: calc(var(--host-rail-w
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
+  /* Keep accent fills exact while lifting small text on the lighter bubble surfaces. */
+  --text-color-primary: color-mix(in srgb, var(--primary), white 9%);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);

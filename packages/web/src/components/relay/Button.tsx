@@ -5,7 +5,7 @@ import { Icon, type IconName } from './Icon';
 
 interface ButtonProps extends ComponentProps<'button'> {
   /** primary: the one main action in a region. danger: outline with red text; solid red only inside a confirm dialog. */
-  readonly variant?: 'primary' | 'outline' | 'ghost' | 'danger';
+  readonly variant?: 'primary' | 'outline' | 'toolbar' | 'ghost' | 'danger';
   /** sm 28 (toolbars), md 32 (default), touch 44 (mobile). */
   readonly size?: 'sm' | 'md' | 'touch';
   readonly icon?: IconName;
@@ -34,7 +34,7 @@ interface IconButtonProps extends Omit<ButtonProps, 'icon' | 'iconRight' | 'chil
   readonly label: string;
 }
 
-/** A square button that shows only an icon. */
+/** A button that shows only an icon. */
 export function IconButton({ icon, label, variant = 'ghost', size = 'md', type = 'button', ...rest }: IconButtonProps) {
   return (
     <UiButton type={type} variant={variant} size={`icon-${size}`} aria-label={label} title={label} {...rest}>

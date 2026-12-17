@@ -21,7 +21,11 @@ export function PopoverAnchor(props: ComponentProps<typeof PopoverPrimitive.Anch
   return <PopoverPrimitive.Anchor data-slot="popover-anchor" {...props} />;
 }
 
-export function PopoverContent({ className, align = 'center', sideOffset = 4, ...props }: ComponentProps<typeof PopoverPrimitive.Content>) {
+type PopoverContentProps = ComponentProps<typeof PopoverPrimitive.Content> & {
+  readonly variant?: 'default' | 'menu';
+};
+
+export function PopoverContent({ className, variant = 'default', align = variant === 'menu' ? 'start' : 'center', sideOffset = 4, ...props }: PopoverContentProps) {
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
@@ -31,6 +35,7 @@ export function PopoverContent({ className, align = 'center', sideOffset = 4, ..
         className={cn(
           floatingSurface,
           'z-50 w-fit max-w-[calc(100vw-1.5rem)] rounded-md border px-3 py-2 text-xs outline-hidden animate-in fade-in-0 zoom-in-95',
+          variant === 'menu' && 'w-64 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-[15px] p-1.5 text-[13px]',
           className,
         )}
         {...props}
