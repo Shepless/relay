@@ -333,7 +333,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   const root = render([answer(1, OLD), owner(2, 'Plan it'), answer(3, CARDS)], actions);
   const tones = () => {
     const out: Record<string, string[]> = {};
-    for (const head of document.querySelectorAll<HTMLElement>('[data-slot="card-head"]')) {
+    for (const head of Array.from(document.querySelectorAll<HTMLElement>('[data-slot="card-head"]'))) {
       expect(head.closest('section')?.className).toContain('border-hairline');
       expect(head.querySelector('.size-8 svg')).not.toBeNull();
       const label = head.querySelector('span:not(.caption)')?.textContent ?? '';
