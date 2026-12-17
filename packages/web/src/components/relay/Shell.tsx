@@ -138,7 +138,11 @@ interface TopBarProps {
 /** The page-level bar: no brand, no Settings; those live in the sidebar. */
 export function TopBar({ leading, children }: TopBarProps) {
   return (
-    <header className="flex h-13 min-w-0 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 md:gap-4 md:pr-3 md:pl-5">
+    <header className={cn(
+      'flex h-13 min-w-0 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 md:gap-4 md:pr-3 md:pl-5',
+      'has-[.top-fade-header]:absolute has-[.top-fade-header]:inset-x-0 has-[.top-fade-header]:top-0 has-[.top-fade-header]:z-20 has-[.top-fade-header]:h-(--header-height)',
+      'has-[.top-fade-header]:border-b-0 has-[.top-fade-header]:bg-transparent',
+    )}>
       {leading}
       {children}
     </header>
@@ -146,6 +150,8 @@ export function TopBar({ leading, children }: TopBarProps) {
 }
 
 interface PageHeaderProps {
+  /** Float the shared bar over a self-scrolling workspace. */
+  readonly floating?: boolean;
   /** Screen name, or a custom node (chat switcher, mobile section picker). Omit when it repeats the context switcher. */
   readonly title?: ReactNode;
   /** A Tabs with variant="bar". */
@@ -160,10 +166,15 @@ interface PageHeaderProps {
  * Fills the top bar's slot in a fixed order: title, tabs, spacer, meta, actions. Inside `AppShell` it portals into the
  * `HeaderSlotOutlet` on every breakpoint; with no outlet above it (a unit test, a standalone page) it lays out inline.
  */
-export function PageHeader({ title, tabs, meta, actions }: PageHeaderProps) {
+export function PageHeader({ title, tabs, meta, actions, floating }: PageHeaderProps) {
   const slot = useHeaderSlot();
   const header = (
     <>
+      {floating && slot && (
+        <span aria-hidden className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-b from-background via-background/80 to-transparent">
+          <span className="top-fade-header block h-full opacity-60" />
+        </span>
+      )}
       {title != null ? typeof title === 'string' ? <h1 className="title m-0 truncate whitespace-nowrap">{title}</h1> : title : null}
       {tabs}
       <span className="min-w-0 flex-1" />

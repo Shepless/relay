@@ -20,7 +20,7 @@ export function AppShell({ topBar, nav, aside, children, className }: AppShellPr
   return (
     <div className={cn('relative flex min-h-0 overflow-hidden bg-background text-foreground', className)}>
       {nav}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col has-[>header_.top-fade-header]:relative has-[>header_.top-fade-header]:[--header-height:--spacing(13)]">
         {topBar}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</main>
       </div>

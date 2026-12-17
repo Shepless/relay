@@ -211,19 +211,19 @@ export function ChatFeed(props: ChatFeedProps) {
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
   const jumped = useJumpScroll(jump, exchanges, list);
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-background">
-      {!readOnly && <div aria-hidden className="top-fade-header h-0 shrink-0" />}
+    // A pinned search bar already clears the header when it precedes the feed.
+    <div className={cn('relative flex min-h-0 flex-1 flex-col bg-background', !readOnly && 'first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]')}>
       {paging.outrun && <LoadingOlder />}
       <VirtualList
         ref={list}
         label="Chat"
-        className="chat-scroll min-h-0 flex-1"
+        className="chat-scroll min-h-0 flex-1 scroll-pt-(--feed-inset)"
         {...paging.edges}
         items={exchanges}
         estimateSize={160}
         getKey={(exchange) => exchange.key}
         renderItem={(exchange) => (
-          <div className={cn('mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6', !readOnly && exchange === exchanges[0] && 'pt-6')}>
+          <div className={cn('mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6', !readOnly && exchange === exchanges[0] && 'pt-[var(--feed-inset,11px)]')}>
             <ExchangeView
               exchange={exchange}
               turns={turns}
@@ -343,7 +343,7 @@ function useIdlePrefetch(loadOlder: (() => void) | undefined) {
 /** Shown over the top of the feed only while the reader has outrun the older items being read: it takes no row, so nothing moves. */
 function LoadingOlder() {
   return (
-    <div role="status" className="pointer-events-none absolute top-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 caption rounded-full border border-border bg-card px-3 py-1 text-muted-foreground">
+    <div role="status" className="pointer-events-none absolute top-2 left-1/2 z-10 mt-(--feed-inset) flex -translate-x-1/2 items-center gap-1.5 caption rounded-full border border-border bg-card px-3 py-1 text-muted-foreground">
       <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />
       Loading earlier messages
     </div>

@@ -1,6 +1,6 @@
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
@@ -26,7 +26,6 @@ import { SliceSlideOver } from '../components/SliceSlideOver';
 import { Button, IconButton } from '../components/relay/Button';
 import { Icon } from '../components/relay/Icon';
 import { EmptyState } from '../components/relay/Panel';
-import { useHeaderSlot } from '../layouts/header-slot';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { WorkspaceSplit } from '../components/relay/Templates';
@@ -732,7 +731,11 @@ function useTurnActions(
 
 /** The open chat's search bar, while search is open. */
 function SearchBar({ search }: { readonly search: ReturnType<typeof useChatSearch> }) {
-  return search.shown ? <ChatSearchBar search={search.run} focus={search.focus} onJump={search.jumpTo} onClose={search.close} /> : null;
+  return search.shown ? (
+    <div className="mt-(--header-height) shrink-0">
+      <ChatSearchBar search={search.run} focus={search.focus} onJump={search.jumpTo} onClose={search.close} />
+    </div>
+  ) : null;
 }
 
 /**
@@ -787,19 +790,13 @@ interface ChatHeaderProps {
 function ChatHeader({ chats, activity }: ChatHeaderProps) {
   const docked = useMediaQuery(XL_UP);
   const phone = useMediaQuery(BELOW_MD);
-  // The shared top bar owns the divider, while the fade belongs to the scrolling feed below search.
-  const slot = useHeaderSlot();
-  useLayoutEffect(() => {
-    const bar = slot?.closest('header');
-    bar?.classList.add('border-b-0!');
-    return () => bar?.classList.remove('border-b-0!');
-  }, [slot]);
   const [activityOpen, setActivityOpen] = useState(false);
   // Docking unmounts the sheet; drop its open flag so shrinking back below `xl` does not reopen it.
   if (docked && activityOpen) setActivityOpen(false);
   return (
     <>
       <PageHeader
+        floating
         title={
           <div className="flex min-w-0 items-center [&_h1]:text-sm [&_[data-slot=popover-trigger]]:rounded-full [&_[data-slot=popover-trigger]]:px-1 [&_[data-slot=popover-trigger]]:before:content-['·']">
             <LeadRailChats {...chats} status={<><ConnectionDot />{!phone && <ProjectCrumb projectId={chats.projectId} />}</>} />

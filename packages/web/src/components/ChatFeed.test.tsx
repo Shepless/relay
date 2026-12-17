@@ -3,12 +3,15 @@ import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
 import { act, createRef, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { HeaderSlotOutlet, HeaderSlotProvider } from '../layouts/header-slot';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { RelaySocket } from '../transport/ws';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ChatFeed, type ChatActions } from './ChatFeed';
 import type { ChatItem, TurnMeta } from './chat-exchanges';
 import { useChatItems } from './lead-chat-state';
+import { PageHeader, TopBar } from './relay/Shell';
+import { AppShell, WorkspaceSplit } from './relay/Templates';
 
 /** Each release card drawn, by its title, and whether it was offered: what the feed redrew. */
 const releases: { readonly title: string; readonly live: boolean }[] = [];
@@ -679,12 +682,33 @@ test("a new answer redraws only the exchange holding Lead's newest answer and th
   act(() => root.unmount());
 });
 
-test('only the Lead feed floats a fade above the virtual scroll area', () => {
-  const items = [owner(1, 'Question'), answer(2, 'Answer')];
-  const root = render(items, fakeActions());
-  expect(document.querySelector('.top-fade-header + .chat-scroll')).not.toBeNull();
-  render(items, fakeActions(), root, { readOnly: true });
-  expect(document.querySelector('.top-fade-header')).toBeNull();
+test('the floating bar overlays the chat viewport and only the first exchange clears its fade', () => {
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  const items = chat(4);
+  const draw = (readOnly: boolean) => act(() => root.render(
+    <HeaderSlotProvider>
+      <AppShell topBar={<TopBar><HeaderSlotOutlet /></TopBar>}>
+        <PageHeader floating={!readOnly} title="Chat" actions={<button>Search</button>} />
+        <WorkspaceSplit selfScrolling>
+          <ChatFeed items={items} turns={new Map()} running={false} openNeeds={null} actions={fakeActions()} readOnly={readOnly} />
+        </WorkspaceSplit>
+      </AppShell>
+    </HeaderSlotProvider>,
+  ));
+  draw(false);
+  const bar = document.querySelector('header')!;
+  expect(bar.querySelector('.bg-linear-to-b .top-fade-header')).not.toBeNull();
+  expect(Array.from(bar.classList)).toEqual(expect.arrayContaining(['has-[.top-fade-header]:absolute', 'has-[.top-fade-header]:bg-transparent', 'has-[.top-fade-header]:border-b-0']));
+  expect(bar.parentElement?.className).toContain('has-[>header_.top-fade-header]:relative');
+  expect(bar.parentElement?.className).toContain('--header-height:--spacing(13)');
+  expect(bar.nextElementSibling?.contains(scroller())).toBe(true);
+  expect(scroller().parentElement?.className).toContain('first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]');
+  const paddedRows = () => Array.from(scroller().querySelectorAll('[role="listitem"]'))
+    .filter(row => row.firstElementChild?.className.includes('pt-[var(--feed-inset'));
+  expect(paddedRows().map(row => row.getAttribute('data-index'))).toEqual(['0']);
+  draw(true);
+  expect(bar.querySelector('.top-fade-header')).toBeNull();
+  expect(paddedRows()).toHaveLength(0);
   act(() => root.unmount());
 });
 
