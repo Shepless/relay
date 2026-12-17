@@ -129,7 +129,7 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
       <AppShell
         location={location}
         projectTitle={projectTitleOf(projects, projectId)}
-        projectChoices={{ projects: projects?.projects ?? null, selected: projectId, error: projectsView.status === 'error' ? projectsView.message : null }}
+        projectChoices={{ projects: projects?.projects ?? null, error: projectsView.status === 'error' ? projectsView.message : null }}
         onOpenQuickSwitcher={() => setSwitcherOpen(true)}
         unreadScreens={unreadScreens}
         version={version}

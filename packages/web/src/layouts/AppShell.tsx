@@ -2,21 +2,21 @@ import { formatSemver, parseSemver } from '@relay-v3/contract';
 import { Fragment, useState, type ComponentProps, type ReactNode } from 'react';
 import { Icon, type IconName } from '../components/relay/Icon';
 import { ContextSwitcher as ContextButton, Skeleton } from '../components/relay/Extras';
-import { NavDrawer, NavRail, TopBar } from '../components/relay/Shell';
+import { NavDrawer, NavGroups, NavRail, TopBar } from '../components/relay/Shell';
 import { AppShell as ShellFrame } from '../components/relay/Templates';
-import { Button } from '../components/relay/Button';
+import { Button, IconButton } from '../components/relay/Button';
 import type { ViewValue } from '../transport/ws';
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { RelayLogo } from '../ui/relay-logo';
 import { cn } from '../ui/cn';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
-import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { useMediaQuery } from '../ui/use-media-query';
 import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet } from './header-slot';
 import { closeSettings, homeHref, navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsOverlayHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
 
 interface AppShellProps {
   readonly location: AppLocation;
   readonly sidebarHeader?: ReactNode;
-  readonly projectChoices?: Omit<ProjectChoicesProps, 'onPick'>;
+  readonly projectChoices?: ProjectChoicesProps;
   readonly projectTitle?: string | null;
   readonly onOpenQuickSwitcher?: () => void;
   /** The project screens with news the owner has not read, each marked with a dot; given by the app, like the switcher. */
@@ -49,66 +49,70 @@ export const shownVersion = (version: string): string => {
   return semver === null ? version : formatSemver(semver);
 };
 
-/** The project pages as the sidebar's three space-separated groups. */
-const projectGroups = (unreadScreens: ReadonlySet<ProjectScreen>): NavItem[][] =>
-  [0, 1, 2].map((group) => PROJECT_NAV.filter((item) => item.group === group).map((item): NavItem => ({ id: item.id, label: item.label, icon: NAV_ICON[item.id], unread: unreadScreens.has(item.id) })));
+const TREE_KEY = 'relay.projectTree.collapsed';
 
-function navigationPages(project: Extract<AppLocation, { kind: 'project' }> | null, unreadScreens: ReadonlySet<ProjectScreen>, close: () => void, footer: ReactNode) {
-  return {
-    headings: ['Workspace', 'Insights'],
-    groups: project ? projectGroups(unreadScreens) : [],
-    activeId: project?.screen ?? '',
-    onSelect: (id: string) => {
-      close();
-      const item = PROJECT_NAV.find((page) => page.id === id);
-      if (project && item) navigate(projectHref(project.projectId, item.id));
-    },
-    emptyBody: HOME_HINT,
-    footer,
-  };
+function useTreeCollapse() {
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem(TREE_KEY) === 'true'; }
+    catch { return false; }
+  });
+  return [collapsed, () => {
+    setCollapsed(!collapsed);
+    try { localStorage.setItem(TREE_KEY, String(!collapsed)); }
+    catch { /* Storage denied. Keep the choice for this session. */ }
+  }] as const;
 }
 
-/** Whether the phone's drawer is open. Its unmounting (widening past `md`) never reports a close, so losing `available` closes it; else it would reopen on return. */
+/** Whether the phone's drawer is open. Its unmounting (widening to desktop) never reports a close, so losing `available` closes it; else it would reopen on return. */
 function useDrawerOpen(available: boolean): readonly [boolean, (open: boolean) => void] {
   const [open, setOpen] = useState(false);
   if (open && !available) setOpen(false);
   return [open, setOpen];
 }
 
-/**
- * Relay's frame: one fixed sidebar on a desktop (the project switcher, the pages of Home's hint or a project,
- * and the System settings dock with the version pinned below), beside a page-level top bar that holds only the screens' headers.
- * Below `md` the sidebar is a drawer from the left, opened from the bar's menu button beside the project chip. System
- * settings are an overlay the app mounts beside the shell, never a page of it. The page column never sets a width of its
- * own, so at 390 px nothing scrolls sideways.
- */
-export function AppShell({ location, sidebarHeader, projectChoices = { projects: null, error: null, selected: null }, projectTitle = null, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, offline = false, children }: AppShellProps) {
-  const phone = useMediaQuery(BELOW_MD);
-  const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone);
-  const footer = <SidebarFooter location={location} touch={phone} offline={offline} version={version} updateTo={updateTo} onNavigate={() => setDrawerOpen(false)} />;
+interface NavigationProps extends Omit<AppShellProps, 'children' | 'projectTitle'> {
+  phone: boolean;
+  drawerOpen: boolean;
+  setDrawerOpen: (open: boolean) => void;
+}
+
+function Navigation({ location, sidebarHeader, projectChoices, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, offline = false, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
+  const [collapsed, toggle] = useTreeCollapse();
+  const close = () => setDrawerOpen(false);
   const project = location.kind === 'project' ? location : null;
-  const title = project ? projectTitle : null;
-  const pages = navigationPages(project, unreadScreens, () => setDrawerOpen(false), footer);
-  const header = onOpenQuickSwitcher ? (
-    <WorkspaceSwitcher title={title} touch={phone} onOpen={onOpenQuickSwitcher} {...projectChoices} onPick={() => setDrawerOpen(false)} />
-  ) : sidebarHeader;
+  const rails = { location, touch: phone, offline, version, updateTo, onNavigate: close };
+  const host = <HostRail {...rails} expand={collapsed ? toggle : undefined} search={onOpenQuickSwitcher} />;
+  const [listed, setListed] = useState(true);
+  const tree = {
+    header: sidebarHeader ?? <TreeHeader listed={listed} onList={() => setListed(!listed)} touch={phone} toggle={toggle} close={close} />,
+    groups: [],
+    activeId: '',
+    emptyBody: listed && <ProjectTree choices={projectChoices} project={project} unread={unreadScreens} touch={phone} close={close} />,
+    footer: <TreeFooter {...rails} />,
+  };
+  if (phone) return <NavDrawer {...tree} host={host} open={drawerOpen} onOpenChange={setDrawerOpen} />;
+  return <>{host}{!collapsed && <NavRail {...tree} className="w-51" />}</>;
+}
+
+export function AppShell({ children, projectTitle = null, ...props }: AppShellProps) {
+  const { location, unreadScreens = NONE, updateTo, onOpenQuickSwitcher } = props;
+  const phone = useMediaQuery('(max-width: 999px)');
+  const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone);
   const leading = phone ? (
-    <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} projectTitle={title} onMenu={() => setDrawerOpen(true)} onProject={() => onOpenQuickSwitcher?.()} />
+    <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} projectTitle={location.kind === 'project' ? projectTitle : null} onMenu={() => setDrawerOpen(true)} onProject={() => onOpenQuickSwitcher?.()} />
   ) : undefined;
   return (
     <HeaderSlotProvider>
-      <ShellFrame
-        className="h-full"
-        aside={<RightRailSlotOutlet />}
-        topBar={<TopBar leading={leading}><HeaderSlotOutlet /></TopBar>}
-        nav={phone ? undefined : <NavRail {...pages} header={header} />}
-      >
-        {/* Until every screen lays out its own scrolling (a template's page), this keeps a tall one reachable. */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">{children}</div>
-      </ShellFrame>
-      {phone && (
-        <NavDrawer {...pages} header={header} open={drawerOpen} onOpenChange={setDrawerOpen} />
-      )}
+      <div className="flex h-full min-w-0 bg-frame">
+        <Navigation {...props} phone={phone} drawerOpen={drawerOpen} setDrawerOpen={setDrawerOpen} />
+        <ShellFrame
+          className="min-w-0 flex-1 md:m-2 md:rounded-xl md:border md:border-hairline"
+          aside={<RightRailSlotOutlet />}
+          topBar={<TopBar leading={leading}><HeaderSlotOutlet /></TopBar>}
+        >
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">{children}</div>
+        </ShellFrame>
+      </div>
     </HeaderSlotProvider>
   );
 }
@@ -117,7 +121,7 @@ export function AppShell({ location, sidebarHeader, projectChoices = { projects:
 const hasNews = (location: AppLocation, unreadScreens: ReadonlySet<ProjectScreen>, updateTo: string | null): boolean =>
   updateTo !== null || [...unreadScreens].some((screen) => !(location.kind === 'project' && location.screen === screen));
 
-interface SidebarFooterProps {
+interface RailProps {
   readonly location: AppLocation;
   readonly touch: boolean;
   readonly offline: boolean;
@@ -126,8 +130,10 @@ interface SidebarFooterProps {
   readonly onNavigate: () => void;
 }
 
-/** What the sidebar and drawer pin below their pages: the System settings dock, and the running version. */
-function SidebarFooter({ location, touch, offline, version, updateTo, onNavigate }: SidebarFooterProps) {
+function HostRail({ location, touch, offline, updateTo, onNavigate, expand, search }: RailProps & {
+  expand: (() => void) | undefined;
+  search: (() => void) | undefined;
+}) {
   const activeSection = location.settings?.section ?? null;
   // Another section replaces the open one in place, so Back still closes Settings in one step.
   const go = (href: string) => {
@@ -140,15 +146,36 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onNavigate
     closeSettings(location);
   };
   return (
-    <div data-settings-dock className={cn('flex flex-col', !touch && 'pointer-events-auto')}>
-      <SettingsDock activeSection={activeSection} touch={touch} offline={offline} updateAvailable={updateTo !== null} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
-      <div className="flex min-h-10 flex-wrap items-center justify-between gap-1 px-1.5 text-[11px] text-muted-foreground tabular-nums">
-        <span aria-live="polite" className="flex items-center gap-1.5">
-          <span aria-hidden="true" className={cn('size-1.5 rounded-full', offline ? 'bg-muted-foreground' : 'bg-success')} />
-          {offline ? 'Offline' : 'Connected'}
-        </span>
-        {version !== null && <VersionLine version={version} updateTo={updateTo} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} />}
+    <aside aria-label="Host" className="flex w-13 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-hairline py-2 text-muted-foreground">
+      <Button variant="ghost" aria-label="Home" title="Home" aria-current={location.kind === 'home' ? 'page' : undefined}
+        className="size-11 shrink-0 cursor-pointer p-0" onClick={() => { onNavigate(); navigate(homeHref()); }}>
+        <RelayLogo className="size-7" />
+      </Button>
+      <Button variant="ghost" aria-label="Quick switcher" title="Search ⌘K" aria-haspopup="dialog" disabled={!search}
+        className="size-11 shrink-0 cursor-pointer flex-col gap-0 p-0" onClick={() => { onNavigate(); search?.(); }}>
+        <Icon name="search" size={18} />
+        {!touch && <kbd className="font-sans text-[10px]">⌘K</kbd>}
+      </Button>
+      {!touch && expand && <IconButton icon="ArrowRight" label="Expand project tree" className="cursor-pointer" onClick={expand} />}
+      <div data-settings-dock className={cn('mt-auto pt-3', !touch && 'pointer-events-auto')}>
+        <SettingsDock activeSection={activeSection} touch={touch} offline={offline} updateAvailable={updateTo !== null} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
       </div>
+    </aside>
+  );
+}
+
+function TreeFooter({ location, offline, version, updateTo, onNavigate }: RailProps) {
+  const go = (href: string) => {
+    onNavigate();
+    navigate(href, { replace: !!location.settings });
+  };
+  return (
+    <div className="flex min-h-10 flex-wrap items-center justify-between gap-1 px-1.5 text-[11px] text-muted-foreground tabular-nums">
+      <span aria-live="polite" className="flex items-center gap-1.5">
+        <span aria-hidden="true" className={cn('size-1.5 rounded-full', offline ? 'bg-muted-foreground' : 'bg-success')} />
+        {offline ? 'Offline' : 'Connected'}
+      </span>
+      {version !== null && <VersionLine version={version} updateTo={updateTo} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} />}
     </div>
   );
 }
@@ -167,7 +194,7 @@ const dockLabel = (id: SettingsSection, name: string, offline: boolean, updateAv
 /** One icon per System settings area, in `SETTINGS_NAV`'s order; Server & Updates is dotted while an update waits. Phones get 44 px targets and no tooltips. */
 function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }: SettingsDockProps) {
   const toolbar = (
-    <div role="toolbar" aria-label="System settings" className="grid grid-cols-5">
+    <div role="toolbar" aria-label="System settings" className="grid gap-1">
       {SETTINGS_NAV.map((item) => {
         const active = activeSection === item.id;
         const button = (
@@ -181,11 +208,11 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
             onClick={() => onPick(item.id)}
             className={cn(
               'relative grid cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-100 hover:bg-hairline hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
-              touch ? 'h-11' : 'h-7',
+              touch ? 'size-11' : 'size-9',
               active && 'bg-primary/22 text-primary hover:text-primary',
             )}
           >
-            <Icon name={DOCK_ICON[item.id]} size={touch ? 18 : 16} />
+            <Icon name={DOCK_ICON[item.id]} size={18} />
             {item.id === 'server' && updateAvailable && !offline && <span aria-hidden="true" className="absolute top-1 left-[calc(50%+4px)] size-1.5 rounded-full bg-primary ring-2 ring-sidebar" />}
           </button>
         );
@@ -194,7 +221,7 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
         ) : (
           <Tooltip key={item.id}>
             <TooltipTrigger asChild>{button}</TooltipTrigger>
-            <TooltipContent side="top">{item.label}</TooltipContent>
+            <TooltipContent side="right">{item.label}</TooltipContent>
           </Tooltip>
         );
       })}
@@ -206,61 +233,75 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
 interface ProjectChoicesProps {
   projects: ViewValue<'projects'>['projects'] | null;
   error: string | null;
-  selected: string | null;
-  onPick: () => void;
 }
 
-const CHOICE_CLASS = 'w-full cursor-pointer justify-start max-md:h-11';
-
-function ProjectChoices({ projects, error, selected, onPick }: ProjectChoicesProps) {
-  const go = (href: string) => {
-    onPick();
-    navigate(href);
-  };
+function TreeHeader({ listed, onList, touch, toggle, close }: { listed: boolean; onList: () => void; touch: boolean; toggle: () => void; close: () => void }) {
   return (
-    <>
-      <Button variant="ghost" className={CHOICE_CLASS} icon="house" onClick={() => go(homeHref())}>Home</Button>
-      <div className="max-h-64 overflow-y-auto">
-        {projects === null && (error ? <p role="alert">{error}</p> : <Skeleton className="h-8" />)}
-        {projects?.length === 0 && <p role="status" className="p-2 text-muted-foreground">No projects yet</p>}
-        {projects?.map(({ projectId, summary }) => (
-          <Button key={projectId} variant="ghost" className={CHOICE_CLASS} aria-current={selected === projectId || undefined}
-            onClick={() => go(projectHref(projectId, 'lead'))}>
-            <span className="flex-1 truncate text-left">{summary.title || projectId}</span>
-            {selected === projectId && <Icon name="check" className="text-primary" />}
-          </Button>
-        ))}
-      </div>
-      <Button variant="ghost" className={CHOICE_CLASS} icon="plus" onClick={() => go(homeHref({ add: '1' }))}>Add project</Button>
-    </>
-  );
-}
-
-function WorkspaceSwitcher({ title, touch, onOpen, ...choices }: ProjectChoicesProps & { title: string | null; touch: boolean; onOpen: () => void }) {
-  const [open, setOpen] = useState(false);
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-  return (
-    <div className="flex w-full min-w-0 items-center gap-1.5 pr-1.5">
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <ContextButton project="Relay" label={title ?? 'All projects'} aria-label="Switch project"
-            className="h-11 flex-1 cursor-pointer font-semibold md:h-8 [&>span:first-child]:size-6 [&>span:first-child]:bg-primary [&>span:first-child]:text-primary-foreground [&>span:nth-child(2)]:flex-initial" />
-        </PopoverTrigger>
-        <PopoverContent align="start" aria-label="Switch project" className="w-64 max-w-[calc(100vw-1rem)] p-1">
-          <ProjectChoices {...choices} onPick={() => { setOpen(false); choices.onPick(); }} />
-        </PopoverContent>
-      </Popover>
-      {!touch && (
-        <button type="button" aria-label="Quick switcher" aria-haspopup="dialog" onClick={onOpen}
-          className="h-7 shrink-0 cursor-pointer rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
-          <kbd className="rounded-sm bg-hairline px-1.5 py-0.5 font-sans text-[11px] font-medium">{mac ? '⌘K' : 'Ctrl+K'}</kbd>
-        </button>
-      )}
+    <div className="flex w-full items-center text-muted-foreground">
+      <Button size={touch ? 'touch' : 'sm'} variant="ghost" iconRight={listed ? "CaretDown" : "CaretRight"} aria-expanded={listed} className="min-w-0 cursor-pointer px-1" onClick={onList}>Your projects</Button>
+      <IconButton size={touch ? 'touch' : 'sm'} icon="plus" label="Add project" className="ml-auto cursor-pointer" onClick={() => { close(); navigate(homeHref({ add: '1' })); }} />
+      {!touch && <IconButton size="sm" icon="ArrowLeft" label="Collapse project tree" className="cursor-pointer" onClick={toggle} />}
     </div>
   );
 }
 
-const HOME_HINT = <p className="px-2.5 py-2 text-xs text-muted-foreground">Pick a project from the switcher above to see its pages.</p>;
+interface TreeProps {
+  choices: ProjectChoicesProps | undefined;
+  project: Extract<AppLocation, { kind: 'project' }> | null;
+  unread: ReadonlySet<ProjectScreen>;
+  touch: boolean;
+  close: () => void;
+}
+
+function ProjectTree({ choices, project, ...props }: TreeProps) {
+  if (!choices?.projects) return choices?.error ? <p role="alert">{choices.error}</p> : <Skeleton className="h-8" />;
+  if (!choices.projects.length) return <p role="status" className="p-2 text-muted-foreground">No projects yet</p>;
+  return <div>{choices.projects.map(({ projectId, summary }) => (
+    <ProjectBranch key={`${projectId}:${project?.projectId === projectId}`} {...props} id={projectId} summary={summary} active={project?.projectId === projectId ? project.screen : null} />
+  ))}</div>;
+}
+
+type BranchProps = Pick<TreeProps, 'touch' | 'unread' | 'close'> & {
+  id: string;
+  active: ProjectScreen | null;
+  summary: ViewValue<'projects'>['projects'][number]['summary'];
+};
+
+function ProjectBranch({ id, summary, active, touch, unread, close }: BranchProps) {
+  const selected = active !== null;
+  const [expanded, setExpanded] = useState(selected);
+  const title = summary.title || id;
+  const size = touch ? 'touch' : 'sm';
+  const go = (screen: ProjectScreen) => { setExpanded(true); close(); navigate(projectHref(id, screen)); };
+  const pages = PROJECT_NAV.map((item): NavItem => ({
+    id: item.id, label: item.label, icon: NAV_ICON[item.id], unread: selected && unread.has(item.id),
+  }));
+  return (
+    <div className="mb-1">
+      <div className="flex items-center rounded-sm hover:bg-hairline">
+        <IconButton size={size} icon={expanded ? 'CaretDown' : 'CaretRight'} label={`${expanded ? 'Collapse' : 'Expand'} ${title}`} aria-expanded={expanded}
+          className="cursor-pointer text-muted-foreground" onClick={() => setExpanded(!expanded)} />
+        <Button size={size} variant="ghost" className="min-w-0 flex-1 cursor-pointer justify-start px-1" onClick={() => go('lead')}>
+          <span aria-hidden className="grid size-5 shrink-0 place-items-center rounded-sm bg-secondary text-xs">{title[0]?.toUpperCase()}</span>
+          <span className="flex-1 truncate text-left">{title}</span>
+          <ProjectCount {...summary} />
+        </Button>
+      </div>
+      {expanded && <div className="pl-3">
+        <NavGroups groups={[pages]} nested activeId={active ?? ''} touch={touch} onSelect={(value) => {
+          const item = PROJECT_NAV.find(page => page.id === value);
+          if (item) go(item.id);
+        }} />
+      </div>}
+    </div>
+  );
+}
+
+function ProjectCount({ needs, active }: Pick<BranchProps['summary'], 'needs' | 'active'>) {
+  if (!needs && !active) return null;
+  const label = needs ? `${needs} waiting` : `${active} active`;
+  return <span aria-label={label} title={label} className={cn('rounded-sm px-1 text-xs tabular-nums', needs ? 'bg-secondary' : 'text-muted-foreground')}>{needs || active}</span>;
+}
 
 interface PhoneLeadingProps {
   readonly menuDot: boolean;
@@ -280,13 +321,13 @@ function PhoneLeading({ menuDot, drawerOpen, projectTitle, onMenu, onProject }: 
         aria-label="Open navigation"
         aria-expanded={drawerOpen}
         onClick={onMenu}
-        className="relative grid size-11 shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        className="relative grid size-11 cursor-pointer shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
       >
         <Icon name="menu" size={18} />
         {menuDot && <span role="img" aria-label="Needs attention" className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-primary" />}
       </button>
       {projectTitle !== null && (
-        <ContextButton project="Relay" label={projectTitle} aria-haspopup="dialog" aria-label={`Switch project: ${projectTitle}`} onClick={onProject} className="h-11 w-auto max-w-36" />
+        <ContextButton project="Relay" label={projectTitle} aria-haspopup="dialog" aria-label={`Switch project: ${projectTitle}`} onClick={onProject} className="h-11 w-auto max-w-28 cursor-pointer" />
       )}
     </>
   );
@@ -303,14 +344,14 @@ interface VersionLineProps {
 
 /** The running version and, when there is one, the update to take (not while offline, when settings cannot open). */
 function VersionLine({ version, updateTo, offline, href, onOpen }: VersionLineProps) {
-  const pill = 'rounded-full bg-secondary px-2 py-0.5 break-all';
+  const pill = 'break-all';
   const label = shownVersion(version);
   if (updateTo === null) return <span className={pill}>{label}</span>;
   const action = `Update to ${shownVersion(updateTo)}`;
   if (offline) return <span className={pill} aria-disabled="true" title={action}>{label}</span>;
   return (
     <a href={href} aria-label={`${label}, ${action}`} title={action}
-      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md hover:text-foreground md:min-h-0 md:min-w-0"
+      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md hover:text-foreground min-[1000px]:min-h-0 min-[1000px]:min-w-0"
       onClick={(event) => {
         event.preventDefault();
         onOpen(href);

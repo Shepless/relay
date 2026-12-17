@@ -94,16 +94,17 @@ async function mountApp(hash: string) {
   return wire;
 }
 
-test('the workspace picker opens Add project from inside a project', async () => {
+test('the tree reflects live project summaries and opens Add project', async () => {
   const wire = await mountApp('#/p/p1/lead?chat=c1');
   await wire.show('projects', { projects: PROJECTS });
-  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Switch project"]')!;
-  expect(trigger.textContent).toBe('RAlpha');
-  act(() => trigger.click());
-  expect(input()).toBeNull();
-  expect(dialog()?.querySelector('[aria-current]')?.textContent).toBe('Alpha');
-  expect(dialog()?.textContent).toContain('p2');
-  const add = Array.from(dialog()!.querySelectorAll('button')).find((option) => option.textContent === 'Add project')!;
+  const tree = document.querySelector('nav')!;
+  expect(tree.textContent).toContain('Alpha');
+  expect(tree.textContent).toContain('p2');
+  expect(tree.querySelector('[aria-label="2 waiting"]')).toBeTruthy();
+  await wire.show('projects', { projects: [project('p1', 'Alpha', 0), project('p2', '', 4)] });
+  expect(tree.querySelector('[aria-label="2 waiting"]')).toBeNull();
+  expect(tree.querySelector('[aria-label="4 waiting"]')).toBeTruthy();
+  const add = document.querySelector<HTMLButtonElement>('[aria-label="Add project"]')!;
   await act(async () => add.click());
   expect(window.location.hash).toBe('#/home?add=1');
   expect(input()).toBeNull();
