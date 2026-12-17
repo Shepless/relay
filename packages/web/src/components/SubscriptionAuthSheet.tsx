@@ -288,7 +288,7 @@ function buildInteractionFooter(
       return (
         <>
           <Button onClick={onClose}>Close</Button>
-          <Button variant="primary" disabled={pending} onClick={onProbe}>Probe now</Button>
+          <Button variant="primary" disabled={pending} onClick={onProbe}>Refresh now</Button>
         </>
       );
   }
@@ -696,9 +696,9 @@ function ManualCommandSection({ subscription, pending, onProbe }: { readonly sub
       <Divider />
       <CommandFallbackBox
         command={command}
-        prompt="Or run this command in a terminal on the Relay host, then probe again."
+        prompt="Or run this command in a terminal on the Relay host, then refresh again."
       />
-      <Button size="sm" icon="refresh-cw" disabled={pending} onClick={onProbe} className="self-start">Probe now</Button>
+      <Button size="sm" icon="refresh-cw" disabled={pending} onClick={onProbe} className="self-start">Refresh now</Button>
     </>
   );
 }

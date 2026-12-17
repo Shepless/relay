@@ -137,7 +137,7 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
   const logoOf = (scope: ParentNode) => scope.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
   expect([logoOf(card('Claude Code')), logoOf(work)]).toEqual(['claude', 'acp']); // each card wears its provider's logo, a custom tool the ACP glyph
 
-  click(work, 'Probe');
+  click(work, 'Refresh');
   await screen.answer('global.subscriptions.probe', { models: [], subscriptions: [] });
   click(work, 'Carry on');
   await screen.answer('global.subscriptions.change', { ok: true });
@@ -156,7 +156,7 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
   ]);
 
   // the header menu acts on every tool at once
-  await pick('Subscription actions', 'Probe all');
+  await pick('Subscription actions', 'Refresh all');
   await screen.answer('global.subscriptions.probe', { models: [], subscriptions: [] });
   expect(screen.calls('global.subscriptions.probe').at(-1)).toEqual({ force: true });
 

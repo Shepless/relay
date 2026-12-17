@@ -17,7 +17,6 @@ import { isActiveAuthFlow, type AuthSheetTab } from './SubscriptionAuthSheet';
 /** What a card asks the screen to do with its subscription. */
 export type SubscriptionAction =
   | { readonly op: 'probe' }
-  | { readonly op: 'refreshUsage' }
   | { readonly op: 'carryOn' }
   | { readonly op: 'update'; readonly targetVersion: string }
   | { readonly op: 'auth'; readonly tab?: AuthSheetTab }
@@ -129,12 +128,11 @@ function menuItems(
         ]
       : [
           { id: 'secret', label: 'Manage token / API key', icon: 'shield' as const, disabled: busy, onSelect: () => onAction({ op: 'auth', tab: 'secret' }) },
-          // a signed-out card's own action is Sign in, so Probe (to check again once signed in) moves here
-          { id: 'probe', label: 'Probe', icon: 'refresh-cw' as const, disabled: busy, onSelect: () => onAction({ op: 'probe' }) },
+          // a signed-out card's own action is Sign in, so Refresh (to check again once signed in) moves here
+          { id: 'probe', label: 'Refresh', icon: 'refresh-cw' as const, disabled: busy, onSelect: () => onAction({ op: 'probe' }) },
           'separator' as const,
         ]),
     { id: 'edit', label: 'Edit', icon: 'pen-line', onSelect: () => onAction({ op: 'edit' }) },
-    { id: 'usage', label: 'Refresh usage', icon: 'refresh-cw', disabled: busy, onSelect: () => onAction({ op: 'refreshUsage' }) },
     ...(newer === null ? [] : [{ id: 'update', label: `Update to ${versionText(newer)}`, icon: 'arrow-up' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: newer }) }]),
     ...(undo === null ? [] : [{ id: 'undo', label: `Undo to ${versionText(undo)}`, icon: 'undo-2' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: undo }) }]),
     'separator',
@@ -234,7 +232,7 @@ function CardFooter({ subscription, busy, onAction }: { readonly subscription: S
             Continue sign-in
           </Button>
         ) : auth.signedIn ? (
-          <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => onAction({ op: 'probe' })}>Probe</Button>
+          <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => onAction({ op: 'probe' })}>Refresh</Button>
         ) : (
           <Button variant="primary" size="sm" icon="key-round" disabled={busy} onClick={() => onAction({ op: 'auth', tab: 'interactive' })}>
             Sign in

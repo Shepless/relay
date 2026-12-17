@@ -551,6 +551,8 @@ const checkUpdateAvailable = (): void => {
   }).catch(logNotifyFailure);
 };
 const stopUpdateChecks = repeat(15 * 60_000, checkUpdateAvailable);
+// quotas stay current without anyone pressing Refresh; a read still running when the next tick comes is joined, not repeated
+const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
 conn.onChange((change) => {
@@ -621,6 +623,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   stopping = true;
   clearInterval(previewSweep);
   stopUpdateChecks();
+  stopUsageRefresh();
   await server.close();
   // one teardown failing never keeps the others, or the database, from being closed
   for (const result of await Promise.allSettled([supervisor.shutdown(), releases instanceof LocalDockerReleases ? releases.shutdown() : undefined, subscriptions.close(), webProcesses.stopAll(), consoles.stopAll(), previews.closeAll()])) {

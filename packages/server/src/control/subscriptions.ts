@@ -102,6 +102,8 @@ export class SubscriptionService {
   private readonly probing = new Map<string, Promise<void>>();
   private readonly reading = new Map<string, Promise<void>>();
   private readonly updating = new Map<string, Promise<void>>();
+  /** The periodic usage refresh under way, so a slow one is never started a second time. */
+  private idleRefresh: Promise<void> | null = null;
   /** Timestamp of the last fresh sign-in verification per subscription, for the 10s stale-report grace window. */
   private readonly recentlyAuthedAt = new Map<string, number>();
   /** The catalog engines were last given, so workflows are pushed again only when it changed. */
@@ -129,11 +131,9 @@ export class SubscriptionService {
     return this.authFlows.close();
   }
 
-  /** Asks every tool what it offers and reads every usage, in the background: a failure is logged, never thrown. */
+  /** Refreshes every subscription (models, update check, usage) in the background: a failure is logged, never thrown. */
   warmUp(): void {
-    const log = (what: string) => (error: unknown) => console.error(`relay-server: startup ${what}: ${messageOf(error)}`);
-    void this.probe().catch(log('probe'));
-    void this.refreshUsage().catch(log('usage read'));
+    void this.probe().catch((error: unknown) => console.error(`relay-server: startup refresh: ${messageOf(error)}`));
   }
 
   list(): Subscription[] {
@@ -200,13 +200,14 @@ export class SubscriptionService {
   }
 
   /**
-   * Asks the tool of `id` (or of every subscription) what it offers, then checks its connector for a newer version; a
-   * recent probe that found models is reused unless forced. A failed update check is logged: it never fails the probe.
+   * Refreshes `id` (or every subscription): asks its tool what it offers, checks its connector for a newer version and
+   * reads its usage (one whose full windows reset well later is skipped unless forced). A recent probe that found models
+   * is reused unless forced. A failed update check or usage read is logged: it never fails the refresh.
    */
   async probe(id?: string, force = false): Promise<RpcOutput<'global.subscriptions.probe'>> {
     const targets = id === undefined ? this.store.subscriptions.list() : [this.require(id)];
     const listed = this.registryClient.listedVersions(); // read while the tools are probed
-    await Promise.all(targets.map((subscription) => this.probeOne(subscription, force).then(() => this.checkAfterProbe(subscription.id, listed))));
+    await Promise.all(targets.map((subscription) => this.probeOne(subscription, force).then(() => Promise.all([this.checkAfterProbe(subscription.id, listed), this.usageAfterProbe(subscription.id, force)]))));
     this.publish();
     const subscriptions = id === undefined ? this.store.subscriptions.list() : [this.require(id)];
     return { models: [...new Set(subscriptions.flatMap((subscription) => subscription.models.map((model) => model.id)))], subscriptions };
@@ -221,6 +222,26 @@ export class SubscriptionService {
     } finally {
       this.publish();
     }
+  }
+
+  /**
+   * Reads the usage of every subscription that is neither updating nor signing in, unless one full window keeps it
+   * exhausted. A run still under way is joined, so a slow tool never piles up reads. A failure is logged, never thrown.
+   */
+  refreshIdleUsage(): Promise<void> {
+    this.idleRefresh ??= (async () => {
+      const now = this.now();
+      const targets = this.store.subscriptions.list().filter((subscription) => !exhausted(subscription, now) && !this.updating.has(subscription.id) && this.authFlows.get(subscription.id) === null);
+      try {
+        await settleAll(targets.map((subscription) => this.readUsage(subscription)), 'usage reads');
+      } catch (error) {
+        console.error(`relay-server: periodic usage read: ${messageOf(error)}`);
+      } finally {
+        this.idleRefresh = null;
+        this.publish();
+      }
+    })();
+    return this.idleRefresh;
   }
 
   async checkUpdates(id?: string): Promise<void> {
@@ -392,6 +413,17 @@ export class SubscriptionService {
       await this.checkOne(id, await listed);
     } catch (error) {
       console.error(`relay-server: update check of ${id}: ${messageOf(error)}`);
+    }
+  }
+
+  /** Reads the usage of `id` after its probe, skipping one that is exhausted unless forced; a failure is logged. */
+  private async usageAfterProbe(id: string, force: boolean): Promise<void> {
+    const subscription = this.store.subscriptions.get(id);
+    if (!subscription || (!force && exhausted(subscription, this.now()))) return;
+    try {
+      await this.readUsage(subscription);
+    } catch (error) {
+      console.error(`relay-server: usage read of ${id}: ${messageOf(error)}`);
     }
   }
 

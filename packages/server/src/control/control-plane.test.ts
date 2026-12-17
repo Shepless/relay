@@ -159,6 +159,45 @@ test('a usage read is skipped while a window over all models is full well before
   expect(tools.probe).toHaveBeenCalledTimes(2);
 });
 
+test('probe refreshes usage too: a fresh probe still reads it, an exhausted subscription only when forced, and a failed read never fails the probe', async () => {
+  const tools = fakeTools({ probe: vi.fn(async () => probeAnswer(['opus'], { transcript: '' })) });
+  const { store, subscriptions } = plane([], tools);
+  subscriptions.add({ op: 'add', providerKey: 'claude', label: 'Claude Code' });
+
+  await subscriptions.probe('claude'); // asks the tool what it offers, then reads its usage
+  expect(tools.probe).toHaveBeenCalledTimes(2);
+  await subscriptions.probe('claude'); // models are fresh: only the usage is read again
+  expect(tools.probe).toHaveBeenCalledTimes(3);
+
+  store.subscriptions.replaceQuotaWindows('claude', [{ id: 'all', label: 'Week', scope: null, usedPercent: 100, resetsAt: 1_000 + 86_400_000, status: null }], 1_000);
+  await subscriptions.probe('claude');
+  expect(tools.probe).toHaveBeenCalledTimes(3);
+  await expect(subscriptions.probe('claude', true)).resolves.toMatchObject({ models: ['opus'] });
+  expect(tools.probe).toHaveBeenCalledTimes(5);
+});
+
+test('the periodic usage refresh joins a read still under way instead of starting another, and reads again once it is done', async () => {
+  let release = (): void => undefined;
+  const tools = fakeTools({
+    probe: vi.fn(async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return probeAnswer([], { transcript: '' });
+    }),
+  });
+  const { subscriptions } = plane([], tools);
+  subscriptions.add({ op: 'add', providerKey: 'claude', label: 'Claude Code' });
+
+  const first = subscriptions.refreshIdleUsage();
+  expect(subscriptions.refreshIdleUsage()).toBe(first);
+  await vi.waitFor(() => expect(tools.probe).toHaveBeenCalledTimes(1));
+  release();
+  await first; // a failed read is logged, never thrown
+  const next = subscriptions.refreshIdleUsage();
+  await vi.waitFor(() => expect(tools.probe).toHaveBeenCalledTimes(2));
+  release();
+  await next;
+});
+
 test('a full pooled organization window or one that permits paid overage keeps being read, since it can reopen before its reset', async () => {
   const tools = fakeTools({ probe: vi.fn(async () => probeAnswer([], { transcript: '' })) });
   const { store, subscriptions } = plane([], tools);

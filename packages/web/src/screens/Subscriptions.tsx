@@ -52,8 +52,6 @@ function callFor(socket: RelaySocket, id: string, action: Exclude<SubscriptionAc
       return () => socket.call('global.subscriptions.probe', { id, force: true });
     case 'signOut':
       return () => socket.call('global.subscriptions.signIn', { op: 'logout', id });
-    case 'refreshUsage':
-      return change({ op: 'refreshUsage', id, force: true });
     case 'update':
       return change({ op: 'update', id, targetVersion: action.targetVersion });
     case 'carryOn':
@@ -113,9 +111,8 @@ export function Subscriptions({ tab }: SubscriptionsProps) {
         label="Subscription actions"
         size={phone ? 'touch' : 'sm'}
         items={[
-          { id: 'usage', label: 'Refresh usage', icon: 'refresh-cw', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.change', { op: 'refreshUsage', force: true })) },
           { id: 'updates', label: 'Check updates', icon: 'arrow-up', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.change', { op: 'checkUpdates' })) },
-          { id: 'probe', label: 'Probe all', icon: 'search', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.probe', { force: true })) },
+          { id: 'probe', label: 'Refresh all', icon: 'refresh-cw', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.probe', { force: true })) },
         ]}
       />
     </>
