@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { homeHref, navigate, openSettings, parseHash, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useLocation, workHref, type AppLocation } from './nav';
+import { closeSettings, followLink, homeHref, navigate, openSettings, parseHash, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -143,5 +143,24 @@ test('navigate pushes a Back entry, replace swaps the current one, and both noti
     window.dispatchEvent(new HashChangeEvent('hashchange'));
   });
   expect(seen.at(-1)).toBe('p2/triggers');
+  act(() => root.unmount());
+});
+
+const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('a Settings link followed by click is pushed like navigate, and closing twice before Back lands steps back only once', async () => {
+  window.history.replaceState(null, '', '#/home');
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root.render(createElement('a', { href: '#/home?settings=subscriptions', onClick: followLink }, 'Open Subscriptions')));
+  const length = window.history.length;
+  act(() => document.querySelector('a')?.click());
+  expect(window.history.state).toEqual({ relaySettingsPushed: true });
+  expect(window.history.length).toBe(length + 1);
+  const open = parseHash(window.location.hash);
+  closeSettings(open);
+  closeSettings(open);
+  for (let task = 0; task < 3; task += 1) await nextTask();
+  expect(window.location.hash).toBe('#/home');
+  expect(window.history.state).toBeNull();
   act(() => root.unmount());
 });

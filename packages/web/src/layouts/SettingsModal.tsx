@@ -71,8 +71,8 @@ interface SettingsModalProps {
   readonly location: AppLocation;
   /** The newer version waiting, which marks Server & Updates' Updates tab. */
   readonly updateTo: string | null;
-  /** The open section's screen, which the app lazy-loads. */
-  readonly children: ReactNode;
+  /** The shown overlay's screen, which the app lazy-loads; called with the last overlay while the modal fades out, so it never flips to a default. */
+  readonly render: (overlay: SettingsOverlay) => ReactNode;
 }
 
 /** The last non-null `value`, so a closing modal keeps showing what it showed while it fades out. */
@@ -88,12 +88,10 @@ function useLast<T>(value: T | null): T | null {
  * `md` up the scrim covers the page column only, so the sidebar's dock stays in reach: another icon switches section
  * and the open one toggles it closed. Nested sheets and dialogs stack above it, and Esc dismisses only the top one.
  */
-export function SettingsModal({ location, updateTo, children }: SettingsModalProps) {
+export function SettingsModal({ location, updateTo, render }: SettingsModalProps) {
   const phone = useMediaQuery(BELOW_MD);
   const overlay = useLast<SettingsOverlay>(location.settings);
   const open = location.settings !== null;
-  // The app hands over no screen once closed; the last one stays so the modal fades out showing what it showed.
-  const screen = useLast<ReactNode>(open ? children : null);
   const returnFocus = useFocusReturn(open, overlay?.section ?? null);
   const [headerContainer, setHeaderContainer] = useState<HTMLElement | null>(null);
   const [tabActionsContainer, setTabActionsContainer] = useState<HTMLElement | null>(null);
@@ -104,6 +102,7 @@ export function SettingsModal({ location, updateTo, children }: SettingsModalPro
   const { section } = overlay;
   const tabs = SETTINGS_TABS[section];
   const activeTab = overlay.tab ?? tabs[0];
+  const screen = render(overlay);
   return (
     <ChromeContext.Provider value={slots}>
       <Modal

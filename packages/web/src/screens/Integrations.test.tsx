@@ -23,7 +23,7 @@ beforeAll(() => {
 /** The screen inside the real modal, on the hash the app would have, so its tab bar takes the counts and the Add button. */
 function InModal() {
   const location = useLocation();
-  return <SettingsModal location={location} updateTo={null}><Integrations /></SettingsModal>;
+  return <SettingsModal location={location} updateTo={null} render={() => <Integrations />} />;
 }
 
 /** The screen on a socket over a fake wire: `show` pushes the `integrations` view, `calls`/`answer`/`fail` follow RPCs, `drop` loses the wire. */

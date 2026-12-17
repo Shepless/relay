@@ -5,7 +5,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { ConfirmModal } from '../ui/modal';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { AppShell } from './AppShell';
-import { navigate, useLocation } from './nav';
+import { navigate, useLocation, type SettingsOverlay } from './nav';
 import { SettingsModal, SettingsModalChrome } from './SettingsModal';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,23 +25,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** The shell and the modal over it, both read from the hash as the app does; `screen` is the open section's page. */
-function Harness({ updateTo, screen }: { readonly updateTo: string | null; readonly screen: ReactNode }) {
+/** The shell and the modal over it, both read from the hash as the app does; `screen` renders the shown overlay's page. */
+function Harness({ updateTo, screen }: { readonly updateTo: string | null; readonly screen: (overlay: SettingsOverlay) => ReactNode }) {
   const location = useLocation();
   return (
     <>
       <AppShell location={location} sidebarHeader={null} version="3.20.0" updateTo={updateTo}>
         <p>Page beneath</p>
       </AppShell>
-      <SettingsModal location={location} updateTo={updateTo}>{location.settings === null ? null : screen}</SettingsModal>
+      <SettingsModal location={location} updateTo={updateTo} render={screen} />
     </>
   );
 }
 
-function renderAt(hash: string, { updateTo = null, screen = null }: { readonly updateTo?: string | null; readonly screen?: ReactNode } = {}) {
+function renderAt(hash: string, { updateTo = null, screen = null }: { readonly updateTo?: string | null; readonly screen?: ReactNode | ((overlay: SettingsOverlay) => ReactNode) } = {}) {
   window.history.replaceState(null, '', hash);
   root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root?.render(<Harness updateTo={updateTo} screen={screen} />));
+  act(() => root?.render(<Harness updateTo={updateTo} screen={typeof screen === 'function' ? screen : () => screen} />));
 }
 
 const modal = () => document.querySelector<HTMLElement>('[data-slot="modal"]');
@@ -149,16 +149,20 @@ test('the dock icon of the open section closes it the same way Back would', asyn
   expect(modal()).toBeNull();
 });
 
-test('the modal keeps showing its screen while it fades out', async () => {
+test('the modal keeps showing its screen and tab while it fades out', async () => {
   // jsdom has no animations: report one that runs while closed, so Radix holds the modal until its end
   vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => ({ get animationName() { return element.getAttribute('data-state') === 'closed' ? 'out' : 'in'; }, display: 'block' }) as CSSStyleDeclaration);
-  renderAt('#/home?settings=server', { screen: <p>Server screen</p> });
+  // a screen that also reads the hash, as the app's do: the overlay it is handed wins once the hash has none
+  const Screen = ({ tab }: { readonly tab: string | null }) => {
+    const named = useLocation().settings?.tab;
+    return <p>Server screen: {tab ?? named ?? 'first'}</p>;
+  };
+  renderAt('#/home?settings=server.updates', { screen: ({ tab }: SettingsOverlay) => <Screen tab={tab} /> });
   await settle();
-  // the harness hands over no screen once the hash has none; the modal's own last one stays up
   act(() => void window.history.replaceState(null, '', '#/home'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   expect(modal()?.getAttribute('data-state')).toBe('closed');
-  expect(modal()?.textContent).toContain('Server screen');
+  expect(modal()?.textContent).toContain('Server screen: updates');
 });
 
 test('Workflows is one wide panel with no tab bar, its header closed by a rule', () => {

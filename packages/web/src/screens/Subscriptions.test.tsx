@@ -16,7 +16,7 @@ type Sent = { readonly type: string; readonly subId?: string; readonly callId?: 
 /** The screen as the app mounts it: inside the settings modal the hash names, whose tab bar carries its count and actions. */
 function InModal() {
   const location = useLocation();
-  return <SettingsModal location={location} updateTo={null}><Subscriptions /></SettingsModal>;
+  return <SettingsModal location={location} updateTo={null} render={() => <Subscriptions />} />;
 }
 
 /** The Subscriptions page on a socket over a fake wire: `show` pushes the view, `input` reads a call's input, `answer` answers it. */

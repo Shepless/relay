@@ -150,9 +150,7 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
         <Page location={location} projectId={projectId} themePreference={themePreference} />
       </AppShell>
       {/* Beside the shell, not in it: the page beneath stays mounted whatever settings do, and no screen's header can portal into its bar. */}
-      <SettingsModal location={location} updateTo={updateTo}>
-        {location.settings !== null && SETTINGS_PAGES[location.settings.section]({ projectId, themePreference })}
-      </SettingsModal>
+      <SettingsModal location={location} updateTo={updateTo} render={({ section, tab }) => SETTINGS_PAGES[section]({ projectId, themePreference, tab: tab ?? undefined })} />
       {switcher(projectId)}
       <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} location={location} updateTo={updateTo} />
     </FirstRunGate>
@@ -273,13 +271,15 @@ interface SettingsPageProps {
   /** The project the page under the overlay is in, if the host knows it. */
   readonly projectId: string | null;
   readonly themePreference: ThemePreference;
+  /** The overlay's tab, handed down so a screen fading out with the modal keeps it rather than reading the cleared hash. */
+  readonly tab: string | undefined;
 }
 
 /** Each Settings section; Workflows offers the project the owner is in its overrides. */
 const SETTINGS_PAGES: Record<SettingsSection, (props: SettingsPageProps) => ReactNode> = {
-  general: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
-  subscriptions: () => <Subscriptions />,
-  connections: () => <Integrations />,
+  general: ({ themePreference, tab }) => <SystemSettings themePreference={themePreference} section="general" tab={tab} />,
+  subscriptions: ({ tab }) => <Subscriptions tab={tab} />,
+  connections: ({ tab }) => <Integrations tab={tab} />,
   workflows: ({ projectId }) => <Workflows key={projectId ?? 'none'} projectId={projectId} />,
-  server: ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
+  server: ({ themePreference, tab }) => <SystemSettings themePreference={themePreference} section="server" tab={tab} />,
 };

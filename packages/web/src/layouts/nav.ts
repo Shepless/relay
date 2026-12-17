@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { useMemo, useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore, type MouseEvent } from 'react';
 
 /**
  * The location hash is the one source of truth for where the owner is: `#/home` or `#/p/<projectId>/<screen>[?…]`, with
@@ -232,9 +232,28 @@ const SETTINGS_PUSHED = 'relaySettingsPushed';
  * of it), else replaced away (a link that arrived with settings open has no page entry beneath to return to).
  */
 export function closeSettings(location: AppLocation): void {
+  // Back lands asynchronously: a second close before it does would step Back past the page beneath.
+  if (steppingBack) return;
   const state = window.history.state as Record<string, unknown> | null;
-  if (state?.[SETTINGS_PUSHED] === true) window.history.back();
-  else navigate(settingsCloseHref(location), { replace: true });
+  if (state?.[SETTINGS_PUSHED] === true) {
+    steppingBack = true;
+    window.addEventListener('popstate', () => (steppingBack = false), { once: true });
+    window.history.back();
+  } else {
+    navigate(settingsCloseHref(location), { replace: true });
+  }
+}
+
+let steppingBack = false;
+
+/**
+ * Follows an in-app link's unmodified primary click through `navigate`, so it records what `navigate` remembers (such as
+ * settings pushed over the page); a modified click keeps the browser's own handling (new tab, window).
+ */
+export function followLink(event: MouseEvent<HTMLAnchorElement>): void {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  navigate(event.currentTarget.getAttribute('href') ?? '');
 }
 
 const currentHash = () => window.location.hash;

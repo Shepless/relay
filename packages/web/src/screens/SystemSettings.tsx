@@ -65,7 +65,7 @@ const AUTO_SAVED_TABS: ReadonlySet<string> = new Set(['lead', 'notifications']);
  * & Updates (host, access, updates, resources, upkeep) sections: the screen shows the one tab the location names. The
  * settings are read here, above the tabs, so switching tabs never reads them again.
  */
-export function SystemSettings({ themePreference, section, tab }: { readonly themePreference: ThemePreference; readonly section?: Section; readonly tab?: string }) {
+export function SystemSettings({ themePreference, section, tab }: { readonly themePreference: ThemePreference; readonly section?: Section; readonly tab?: string | undefined }) {
   const location = useLocation();
   const shown: Section = section ?? (location.settings?.section === 'server' ? 'server' : 'general');
   const settings = useSettings();

@@ -3,7 +3,7 @@
 // `integrations.mcpBindings`, applied optimistically and rolled back for that server alone when the host refuses.
 import { MCP_ROLE_SCOPES, mcpAttachable, mcpCardStatus, mcpIsLarge, type McpRoleScope, type McpServer, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
-import { openSettings, settingsOverlayHref, useLocation } from '../layouts/nav';
+import { followLink, openSettings, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { cn } from '../ui/cn';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -139,7 +139,7 @@ function useMcpBindings(projectId: string) {
 
 function ManageLink({ className }: { readonly className?: string }) {
   const location = useLocation();
-  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsOverlayHref(location, 'connections', 'tools')}>Manage connections</a>;
+  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsOverlayHref(location, 'connections', 'tools')} onClick={followLink}>Manage connections</a>;
 }
 
 const HEADER = { step: 4, title: 'Agent Tools', sub: 'Connections whose tools this project’s agents may call. Off by default.' } as const;

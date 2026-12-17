@@ -1,6 +1,6 @@
 import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
+import { followLink, settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { messageOf } from '../transport/error';
 import { ConfirmModal } from '../ui/modal';
@@ -394,7 +394,7 @@ function HoldCard({ projectId, detail, status, actions, touch, worktree }: { rea
   return <ReasonCard code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
 }
 
-const go = (href: string, label: string) => <a key={href} href={href} className="inline-flex items-center text-xs text-primary underline-offset-2 hover:underline max-md:min-h-11">{label}</a>;
+const go = (href: string, label: string) => <a key={href} href={href} onClick={followLink} className="inline-flex items-center text-xs text-primary underline-offset-2 hover:underline max-md:min-h-11">{label}</a>;
 const muted = (text: string) => <p className="text-muted-foreground">{text}</p>;
 const of = <C extends HoldDetail['code']>(detail: HoldDetail | null, code: C) => (detail?.code === code ? (detail as Extract<HoldDetail, { code: C }>) : null);
 
