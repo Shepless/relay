@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Button } from './button';
 import { cn } from './cn';
+import { floatingSurface } from './popover';
 
 /** How long an Undo toast stays before it lets the change stand. */
 const UNDO_MS = 6_000;
@@ -15,7 +16,7 @@ export function UndoToast({ text, onUndo, onExpire, className }: { readonly text
     return () => clearTimeout(timer);
   }, [onExpire]);
   return (
-    <div role="status" className={cn('flex items-center gap-3 rounded-md border bg-popover px-3 py-2 text-sm shadow-md', className)}>
+    <div role="status" className={cn(floatingSurface, 'flex max-w-[calc(100vw-1.5rem)] items-center gap-3 rounded-md border px-3 py-2 text-sm', className)}>
       <span className="min-w-0 truncate">{text}</span>
       <Button type="button" size="sm" variant="outline" onClick={onUndo}>Undo</Button>
     </div>

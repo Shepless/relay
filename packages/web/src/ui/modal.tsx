@@ -3,6 +3,7 @@ import { XIcon } from 'lucide-react';
 import type { ComponentProps, ReactNode } from 'react';
 import { Button } from './button';
 import { cn } from './cn';
+import { floatingSurface } from './popover';
 
 /**
  * `full` fills the viewport (file, HTML and image previews); `dialog` is a centred card for forms and confirmations;
@@ -12,11 +13,11 @@ import { cn } from './cn';
 type ModalSize = 'full' | 'dialog' | 'settings' | 'settings-wide';
 
 const SETTINGS_CARD =
-  'inset-0 overflow-hidden bg-popover text-popover-foreground md:inset-auto md:top-1/2 md:left-[calc(var(--container-rail-nav)+(100%-var(--container-rail-nav))/2)] md:h-[calc(100%-3rem)] md:w-[calc(100%-var(--container-rail-nav)-3rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-xl md:border md:shadow-2xl';
+  'inset-0 overflow-hidden md:inset-auto md:top-1/2 md:left-[calc(var(--container-rail-nav)+(100%-var(--container-rail-nav))/2)] md:h-[calc(100%-3rem)] md:w-[calc(100%-var(--container-rail-nav)-3rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-lg md:border';
 
 const CONTENT: Readonly<Record<ModalSize, string>> = {
   full: 'inset-0 bg-background',
-  dialog: 'top-1/2 left-1/2 max-h-[85vh] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-2xl',
+  dialog: 'top-1/2 left-1/2 max-h-[85vh] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border',
   settings: `${SETTINGS_CARD} md:max-w-[55rem]`,
   'settings-wide': `${SETTINGS_CARD} md:max-w-[75rem]`,
 };
@@ -55,7 +56,7 @@ function StandardHeader({ title, description, actions }: { readonly title: strin
       <ModalTitle className="text-sm font-semibold text-foreground">{title}</ModalTitle>
       <ModalDescription className="sr-only">{description}</ModalDescription>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{actions}</div>
-      <ModalClose className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+      <ModalClose className="inline-flex size-7 cursor-pointer pointer-coarse:size-11 items-center justify-center rounded-sm text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
         <XIcon className="size-4" />
         <span className="sr-only">Close</span>
       </ModalClose>
@@ -82,6 +83,7 @@ export function Modal({ open, onOpenChange, children, size = 'full', overlayClas
           onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             'motion-fade fixed z-50 flex flex-col outline-none',
+            size !== 'full' && floatingSurface,
             CONTENT[size],
           )}
         >

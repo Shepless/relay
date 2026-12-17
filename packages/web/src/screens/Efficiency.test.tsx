@@ -101,7 +101,7 @@ const tab = (label: string) => act(() => void body('[role="tab"]').find((node) =
 const refresh = () => document.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]');
 /** The Panel titled `title`: its header starts with it (a count may follow). */
 const panel = (title: string) => body('section').find((node) => node.querySelector(':scope > header')?.textContent?.startsWith(title));
-const skeletons = () => body('[class*="animate-pulse"]').length;
+const skeletons = () => body('.shimmer').length;
 const kpis = () => body('.display').map((value) => value.previousElementSibling?.textContent);
 const checkRows = () => body('table[aria-label="Check telemetry"] tbody tr').map((row) => Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent));
 
@@ -187,7 +187,7 @@ test('Refresh and a new window draw an outline of the screen instead of a bare s
   click(refresh());
   expect(screen.calls('efficiency.report')).toHaveLength(2);
   expect(refresh()?.disabled).toBe(true);
-  expect(body('[aria-busy="true"] [class*="animate-pulse"]').length).toBeGreaterThan(0);
+  expect(body('[aria-busy="true"] .shimmer').length).toBeGreaterThan(0);
   expect(checkRows()).toEqual([]);
   expect(button('Spend & Time')?.getAttribute('aria-selected')).toBe('true');
   await screen.answer('efficiency.report', reportOf({ checkStats: [CHECK] }));

@@ -18,9 +18,9 @@ interface TabsProps {
 }
 
 const LIST = {
-  bar: 'h-full gap-5 self-stretch',
-  row: 'h-11 shrink-0 gap-5 overflow-x-auto border-b border-border px-6',
-  equal: 'h-11 shrink-0 overflow-x-auto border-b border-border px-4',
+  bar: 'h-full gap-4 self-stretch',
+  row: 'h-11 shrink-0 gap-4 overflow-x-auto border-b border-hairline px-4',
+  equal: 'h-11 shrink-0 overflow-x-auto border-b border-hairline px-4',
 } as const;
 
 /** Moves between sibling sections of one screen. On Radix Tabs: arrow keys move, Home and End jump. */

@@ -69,7 +69,7 @@ export function ChoiceCards<T extends string>({ label, value, options, onChoose,
       {options.map((option) => {
         const on = option.value === value;
         return (
-          <div key={option.value} className={cn('flex min-w-0 flex-col rounded-lg border', on ? 'border-primary bg-primary/10' : 'border-border')}>
+          <div key={option.value} className={cn('flex min-w-0 flex-col rounded-lg border', on ? 'border-primary bg-primary/5' : 'border-hairline bg-card')}>
             <button
               type="button"
               role="radio"
@@ -77,7 +77,7 @@ export function ChoiceCards<T extends string>({ label, value, options, onChoose,
               aria-describedby={option.hint === undefined ? undefined : hintId(option)}
               disabled={disabled || option.disabled === true}
               onClick={() => !on && onChoose(option.value)}
-              className="flex min-w-0 items-start gap-3 p-3 text-left focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-60"
+              className="flex min-w-0 items-start cursor-pointer gap-3 rounded-lg p-3 text-left enabled:hover:bg-secondary/50 focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-60"
             >
               <CardFace option={option} on={on} compact={compact} />
             </button>

@@ -416,7 +416,7 @@ test('Modal fills the viewport by default and is a compact centred card as a dia
   act(() => root?.render(<Modal size="dialog" open onOpenChange={() => undefined} title="Ask" description="A form">body</Modal>));
   expect(modalSize()).toBe('dialog');
   expect(content()?.className).toContain('max-w-lg');
-  expect(content()?.className).toContain('rounded-xl');
+  expect(content()?.className).toContain('rounded-lg');
   expect(content()?.className).not.toContain('inset-0');
   act(() => root?.render(<TooltipProvider><ConfirmModal open title="Delete agent" message="Delete it?" action="Delete" onConfirm={() => undefined} onCancel={() => undefined} /></TooltipProvider>));
   expect(modalSize()).toBe('dialog');

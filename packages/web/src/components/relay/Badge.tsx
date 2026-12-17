@@ -9,7 +9,7 @@ interface BadgeProps extends ComponentProps<'span'> {
 export function Badge({ variant = 'neutral', className, ...rest }: BadgeProps) {
   return (
     <span
-      className={cn('inline-flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs font-medium tabular-nums whitespace-nowrap', variant === 'neutral' ? 'bg-secondary text-foreground' : 'text-muted-foreground shadow-[inset_0_0_0_1px_var(--input)]', className)}
+      className={cn('inline-flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs font-medium tabular-nums whitespace-nowrap', variant === 'neutral' ? 'bg-secondary text-foreground' : 'text-muted-foreground border border-raised-edge', className)}
       {...rest}
     />
   );
@@ -23,7 +23,7 @@ interface MonogramProps {
 
 export function Monogram({ name, size = 'sm' }: MonogramProps) {
   return (
-    <span className={cn('grid shrink-0 place-items-center bg-secondary font-bold text-foreground shadow-[inset_0_0_0_1px_var(--border)]', size === 'lg' ? 'size-9 rounded-md text-[15px]' : 'size-[22px] rounded-sm text-xs')} aria-hidden="true">
+    <span className={cn('grid shrink-0 place-items-center bg-secondary font-bold text-foreground border border-hairline', size === 'lg' ? 'size-9 rounded-md text-[15px]' : 'size-[22px] rounded-sm text-xs')} aria-hidden="true">
       {name.charAt(0).toUpperCase()}
     </span>
   );

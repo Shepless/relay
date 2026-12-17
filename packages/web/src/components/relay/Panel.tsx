@@ -30,13 +30,13 @@ interface PanelProps {
 }
 
 const NESTED_SURFACE = 'in-[[data-slot=panel]]:border-0 in-[[data-slot=panel]]:bg-secondary';
-const PANEL_BORDER = { default: 'border-border/60', attention: 'border-warning/35', failed: 'border-destructive/35' } as const;
+const PANEL_BORDER = { default: 'border-hairline', attention: 'border-warning/35', failed: 'border-destructive/35' } as const;
 
 export function Panel({ title, count, actions, tone = 'default', className, children }: PanelProps) {
   return (
     <section data-slot="panel" className={cn('shrink-0 overflow-hidden rounded-lg border bg-card', NESTED_SURFACE, PANEL_BORDER[tone], className)}>
       {title != null ? (
-        <header className="flex min-h-11 items-center gap-2 border-b border-hairline px-4 text-sm font-semibold">
+        <header className="flex min-h-11 items-center gap-2 border-b border-hairline px-4 text-[13px] font-semibold">
           {title}
           {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
           <span className="flex-1" />
@@ -214,7 +214,7 @@ export function EmptyState({ size = 'page', icon, title, description, action, ro
     <div
       role={role}
       {...(size === 'page' ? { 'data-empty-state': 'page' } : {})}
-      className={cn('flex w-full flex-col items-center gap-1 text-center', size === 'panel' ? 'justify-center rounded-lg border border-dashed border-input p-6' : 'flex-1 justify-center px-6 py-8')}
+      className={cn('flex w-full flex-col items-center gap-1 text-center', size === 'panel' ? 'justify-center rounded-lg border border-dashed border-input p-4' : 'flex-1 justify-center px-6 py-8')}
     >
       {icon ? (
         <span className="mb-2">

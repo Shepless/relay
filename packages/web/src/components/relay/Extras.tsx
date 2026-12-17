@@ -77,7 +77,7 @@ export function Pills({ items, value, onValueChange, 'aria-label': ariaLabel }: 
             tabIndex={item.value === tabStop ? 0 : -1}
             onClick={() => onValueChange?.(item.value)}
             onKeyDown={(event) => move(event, index)}
-            className={cn('inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-primary', on ? 'border-transparent bg-foreground/[0.13] text-foreground' : 'border-foreground/12 text-muted-foreground')}
+            className={cn('inline-flex h-8 pointer-coarse:h-11 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-primary', on ? 'border-transparent bg-foreground/[0.13] text-foreground' : 'border-raised-edge text-muted-foreground')}
           >
             {item.leading}
             {item.label}
@@ -100,8 +100,8 @@ interface BannerProps {
 /** A full-width notice under the top bar that applies to the whole page. */
 export function Banner({ icon = 'lightbulb', children, actions }: BannerProps) {
   return (
-    <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-border bg-card px-4 text-[13px]">
-      <Icon name={icon} className="text-primary" />
+    <div className="flex min-h-11 shrink-0 items-center gap-2.5 border-b border-hairline bg-card px-4 text-[13px]">
+      <Icon name={icon} className="text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate">{children}</span>
       {actions}
     </div>
@@ -110,8 +110,8 @@ export function Banner({ icon = 'lightbulb', children, actions }: BannerProps) {
 
 type CalloutTone = 'attention' | 'neutral' | 'destructive';
 
-const CALLOUT_BORDER: Readonly<Record<CalloutTone, string>> = { attention: 'border-warning/35', neutral: 'border-border', destructive: 'border-destructive/35' };
-const CALLOUT_TILE: Readonly<Record<CalloutTone, string>> = { attention: 'bg-warning/12 text-warning', neutral: 'bg-secondary text-primary', destructive: 'bg-destructive/12 text-destructive' };
+const CALLOUT_BORDER: Readonly<Record<CalloutTone, string>> = { attention: 'border-warning/35', neutral: 'border-hairline', destructive: 'border-destructive/35' };
+const CALLOUT_TILE: Readonly<Record<CalloutTone, string>> = { attention: 'bg-warning/12 text-warning', neutral: 'bg-secondary text-muted-foreground', destructive: 'bg-destructive/12 text-destructive' };
 
 interface CalloutProps {
   /** attention: amber border and tile, for something waiting on the owner. destructive: red, for something that failed. */
@@ -135,7 +135,7 @@ interface CalloutProps {
 function CalloutActions({ actions, aside, stacked }: Pick<CalloutProps, 'actions' | 'aside' | 'stacked'>) {
   if (!(stacked ? actions : actions || aside)) return null;
   return (
-    <div className={cn('flex flex-wrap items-center gap-2 px-4', stacked ? 'pb-4 [&>button]:flex-1' : 'border-t border-border py-2.5')}>
+    <div className={cn('flex flex-wrap items-center gap-2 px-4', stacked ? 'pb-4 [&>button]:flex-1' : 'border-t border-hairline py-2.5')}>
       {actions}
       {stacked ? null : <span className="flex-1" />}
       {stacked ? null : aside}
@@ -180,7 +180,7 @@ export function Stat({ label, value, sub, meter, size = 'md' }: StatProps) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <span className="small text-muted-foreground">{label}</span>
-      <span className={cn('tabular-nums text-foreground', size === 'lg' ? 'display' : 'text-[13px] leading-5 font-medium')}>{value}</span>
+      <span className={cn('wrap-anywhere tabular-nums text-foreground', size === 'lg' ? 'display' : 'text-[13px] leading-5 font-medium')}>{value}</span>
       {meter ? <span className="my-1 block">{meter}</span> : null}
       {sub ? <span className="caption text-muted-foreground">{sub}</span> : null}
     </div>
@@ -201,7 +201,7 @@ interface StatGridProps {
 /** Stats side by side with hairlines between them. */
 export function StatGrid({ cols = 4, framed, children }: StatGridProps) {
   return (
-    <div className={cn('grid shrink-0 grid-cols-2 gap-px overflow-hidden bg-border [&>*:last-child:nth-child(odd)]:col-span-2 md:[&>*:last-child:nth-child(odd)]:col-span-1', STAT_COLS[cols], framed && 'rounded-lg border border-border')}>
+    <div className={cn('grid shrink-0 grid-cols-2 gap-px overflow-hidden bg-hairline tabular-nums [&>*:last-child:nth-child(odd)]:col-span-2 md:[&>*:last-child:nth-child(odd)]:col-span-1', STAT_COLS[cols], framed && 'rounded-lg border border-hairline')}>
       {Children.toArray(children).map((child, index) => (
         // the cells are positional: stats are a fixed list, never reordered
         <div key={index} className="bg-card px-4 py-3">
@@ -280,5 +280,5 @@ export function ContextSwitcher({ project, label, type = 'button', className, ..
 
 /** The loading placeholder. Lists load as skeleton rows, never a centred spinner in a populated page. `className` carries the width and height: "h-3 w-1/2". */
 export function Skeleton({ className }: { readonly className?: string }) {
-  return <div className={cn('rounded-sm bg-secondary motion-safe:animate-pulse', className)} aria-hidden="true" />;
+  return <div className={cn('rounded-sm bg-secondary shimmer shrink-0', className)} aria-hidden="true" />;
 }

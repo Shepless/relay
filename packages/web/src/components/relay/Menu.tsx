@@ -25,9 +25,9 @@ interface MenuProps {
 
 function MenuEntry({ item }: { readonly item: MenuItemDef }) {
   return (
-    <DropdownMenuItem disabled={item.disabled} variant={item.destructive ? 'destructive' : 'default'} onSelect={item.onSelect} className="h-8 gap-2 px-2 text-[13px]">
-      {item.icon ? <Icon name={item.icon} size={14} className={item.destructive ? undefined : 'text-muted-foreground'} /> : null}
-      <span className="flex-1">{item.label}</span>
+    <DropdownMenuItem disabled={item.disabled} variant={item.destructive ? 'destructive' : 'default'} onSelect={item.onSelect}>
+      {item.icon ? <Icon name={item.icon} size={16} className={item.destructive ? undefined : 'text-muted-foreground'} /> : null}
+      <span className="min-w-0 flex-1 wrap-anywhere">{item.label}</span>
       {item.trailing}
     </DropdownMenuItem>
   );
@@ -38,7 +38,7 @@ export function Menu({ trigger, items, align = 'end', defaultOpen }: MenuProps) 
   return (
     <DropdownMenu defaultOpen={defaultOpen}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
-      <DropdownMenuContent align={align} className="w-auto min-w-44 border border-border ring-0">
+      <DropdownMenuContent align={align} className="min-w-44">
         {items.map((item, index) => {
           if (item === 'separator') return <DropdownMenuSeparator key={`separator-${index}`} />;
           if ('heading' in item) return <DropdownMenuLabel key={`heading-${item.heading}`}>{item.heading}</DropdownMenuLabel>;

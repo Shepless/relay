@@ -8,7 +8,7 @@ import { Textarea as UiTextarea } from '../../ui/textarea';
 import { Icon, type IconName } from './Icon';
 
 /** `ui/input.tsx` is 32 px tall and 16 px text below `md` (iOS Safari zooms the page on a smaller focused field), so `touch` only adds height and padding. */
-const FIELD_SIZE = { sm: 'h-7', md: '', touch: 'h-11 px-3 md:text-[15px]' } as const;
+const FIELD_SIZE = { sm: 'h-7', md: 'h-[34px]', touch: 'h-11 px-3 md:text-[15px]' } as const;
 
 interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
   readonly icon?: IconName;
@@ -54,7 +54,7 @@ interface SelectProps {
 const ONLY = '__only';
 
 /** `ui/select.tsx` sets its height by `data-size`, so the trigger's size goes through that attribute, not a plain `h-*`. */
-const TRIGGER = { sm: { size: 'sm', className: '' }, md: { size: 'default', className: '' }, touch: { size: 'default', className: 'data-[size=default]:h-11 px-3 text-[15px]' } } as const;
+const TRIGGER = { sm: { size: 'sm', className: '' }, md: { size: 'default', className: 'data-[size=default]:h-[34px]' }, touch: { size: 'default', className: 'data-[size=default]:h-11 px-3 text-[15px]' } } as const;
 
 /** Choose one of many. On Radix Select: type-ahead, arrow keys, Esc. */
 export function Select({ value, onValueChange, options, size = 'md', disabled, className, 'aria-label': ariaLabel }: SelectProps) {
@@ -131,7 +131,7 @@ export function Field({ label, hint, error, children }: FieldProps) {
   const note = error ?? hint;
   return (
     <label className="flex min-w-0 flex-col gap-1.5">
-      <span className="small text-muted-foreground">{label}</span>
+      <span className="small font-medium text-muted-foreground">{label}</span>
       {children}
       {note ? <span className={cn('small', error ? 'text-destructive' : 'text-muted-foreground')}>{note}</span> : null}
     </label>

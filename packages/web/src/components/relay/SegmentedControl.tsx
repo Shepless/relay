@@ -27,9 +27,9 @@ const ITEM = { sm: 'text-xs', md: 'text-[13px]', touch: 'flex-1 text-sm' } as co
 export function SegmentedControl({ items, value, onValueChange, size = 'md', 'aria-label': ariaLabel }: SegmentedControlProps) {
   return (
     // Radix reports '' when the lit segment is pressed again; one segment is always chosen, so that is not a change
-    <ToggleGroup type="single" value={value} aria-label={ariaLabel} onValueChange={(next) => next !== '' && onValueChange?.(next)} className={cn(GROUP[size])}>
+    <ToggleGroup type="single" value={value} aria-label={ariaLabel} onValueChange={(next) => next !== '' && onValueChange?.(next)} className={cn('gap-0 bg-background', GROUP[size])}>
       {items.map((item) => (
-        <ToggleGroupItem key={item.value} value={item.value} disabled={item.disabled} className={ITEM[size]}>
+        <ToggleGroupItem key={item.value} value={item.value} disabled={item.disabled} className={cn('data-[state=on]:bg-foreground/12', ITEM[size])}>
           {item.label}
           {item.count != null ? <span className="text-xs tabular-nums text-muted-foreground">{item.count}</span> : null}
         </ToggleGroupItem>

@@ -20,7 +20,7 @@ interface ButtonProps extends ComponentProps<'button'> {
 export function Button({ variant = 'outline', size = 'md', type = 'button', icon, iconRight, loading, block, className, children, disabled, ...rest }: ButtonProps) {
   const iconSize = size === 'touch' ? 18 : 14;
   return (
-    <UiButton type={type} variant={variant} size={size} className={cn(block && 'flex w-full flex-1', className)} disabled={disabled || loading} aria-busy={loading || undefined} {...rest}>
+    <UiButton type={type} variant={variant} size={size} className={cn('tabular-nums', block && 'flex w-full flex-1', className)} disabled={disabled || loading} aria-busy={loading || undefined} {...rest}>
       {loading ? <Icon name="loader-circle" size={iconSize} className="motion-safe:animate-spin" /> : icon ? <Icon name={icon} size={iconSize} /> : null}
       {children}
       {iconRight ? <Icon name={iconRight} size={iconSize} /> : null}
@@ -52,5 +52,5 @@ interface ButtonGroupProps {
 }
 
 export function ButtonGroup({ children, stretch, className }: ButtonGroupProps) {
-  return <div className={cn('flex items-center gap-2', stretch && '[&>button]:flex-1', className)}>{children}</div>;
+  return <div className={cn('flex flex-wrap items-center gap-2', stretch && '[&>button]:flex-1', className)}>{children}</div>;
 }

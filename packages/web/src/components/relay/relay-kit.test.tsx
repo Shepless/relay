@@ -314,6 +314,8 @@ test('Menu and ActionMenu open with the keyboard, run a choice and list a destru
     />,
   );
   const items = all(document.body, '[role="menuitem"]');
+  expect(one(document.body, '[role="menu"]').className.split(' ')).toEqual(expect.arrayContaining(['bg-popover', 'supports-[backdrop-filter]:bg-popover/90', 'backdrop-blur-md', 'border-raised-edge', 'shadow-lg']));
+  expect(items[0]?.className.split(' ')).toEqual(expect.arrayContaining(['min-h-7', 'pointer-coarse:min-h-11']));
   expect(items.map((item) => [item.textContent, item.getAttribute('data-variant'), item.hasAttribute('data-disabled')])).toEqual([['Rename⌘R', 'default', false], ['Delete…', 'destructive', false], ['Off', 'default', true]]);
   expect(document.body.textContent).toContain('Chat');
   click(items[0]);
@@ -573,7 +575,7 @@ test('Callout shows its action row only when it has something to put there, and 
   expect(rows(<Callout icon="hand" title="Decide" stacked aside={<TextLink>Details</TextLink>} />)).toBe(1); // stacked drops the aside, so no empty row
   const full = mount(<Callout tone="neutral" icon="hand" title="Decide" description="Why" badges={<Badge>Gate</Badge>} actions={<><Button>Approve</Button><Button>Reject</Button></>} aside={<TextLink arrow>Open</TextLink>} />);
   expect(full.textContent).toBe('DecideWhyGateApproveRejectOpen');
-  expect(full.querySelector('section')?.className).toContain('border-border');
+  expect(full.querySelector('section')?.className).toContain('border-hairline');
   const stacked = mount(<Callout icon="hand" title="Decide" badges={<Badge>Gate</Badge>} actions={<Button>Approve</Button>} stacked />);
   expect(one(stacked, 'section > div:last-child').className).toContain('[&>button]:flex-1');
   const failed = mount(<Callout tone="destructive" icon="hand" title="Failed" actions={<Button>Restart</Button>}><pre>tail</pre></Callout>);
@@ -583,7 +585,7 @@ test('Callout shows its action row only when it has something to put there, and 
   const grid = mount(<StatGrid cols={3} framed>{false}<Stat label="Cost" value="$4" sub="today" /><Stat label="Runs" value={9} meter={<Progress value={9} />} size="lg" />{null}</StatGrid>);
   expect(all(grid, '.bg-card')).toHaveLength(2);
   expect(grid.textContent).toBe('Cost$4todayRuns9');
-  expect(one(grid, 'div').className).toEqual(expect.stringContaining('md:grid-cols-3 rounded-lg'));
+  expect(one(grid, 'div').className.split(' ')).toEqual(expect.arrayContaining(['tabular-nums', 'md:grid-cols-3', 'rounded-lg']));
   expect(one(grid, '[role="progressbar"]')).not.toBeNull();
 });
 
@@ -610,7 +612,7 @@ test('Chip, Banner, Section, GroupLabel, TextLink, ContextSwitcher and Skeleton 
   expect(open).toHaveBeenCalledOnce();
   const [project, home] = all(host, 'button.h-9.w-full') as [HTMLElement, HTMLElement];
   expect([project.querySelector('svg[viewBox="0 0 100 100"]') === null, home.querySelector('svg[viewBox="0 0 100 100"]') !== null, home.textContent, home.getAttribute('aria-expanded')]).toEqual([true, true, 'All projects', 'true']);
-  expect(one(host, '[aria-hidden="true"].animate-pulse, [aria-hidden="true"].rounded-sm.bg-secondary')).not.toBeNull();
+  expect(one(host, '.shimmer[aria-hidden="true"]').className.split(' ')).toEqual(expect.arrayContaining(['shrink-0', 'h-3', 'w-1/2']));
 });
 
 test('mobile primitives: PickRow, PickerTitle, a body whose end-pinned feed still scrolls from its top, a footer, and DrillPage going back', () => {
@@ -697,6 +699,8 @@ test('SegmentedControl hugs its options at sm and md, and size touch spans the f
     </>,
   );
   const [md, sm, touch] = all(host, '[data-slot="toggle-group"]') as [HTMLElement, HTMLElement, HTMLElement];
+  expect(md.classList.contains('bg-background')).toBe(true);
+  expect(one(md, '[data-state="on"]').className).toContain('data-[state=on]:bg-foreground/12');
   expect([md, sm].map((el) => el.classList.contains('w-fit'))).toEqual([true, true]);
   expect([touch.classList.contains('w-full'), touch.classList.contains('w-fit')]).toEqual([true, false]);
 });
