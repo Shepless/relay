@@ -23,10 +23,8 @@ import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { PlaybookSlideOver } from '../components/PlaybookSlideOver';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import { Button, IconButton } from '../components/relay/Button';
-import { Icon } from '../components/relay/Icon';
 import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
-import { StatusDot } from '../components/relay/Status';
 import { WorkspaceSplit } from '../components/relay/Templates';
 import { StatusCard } from '../components/StatusCard';
 import { UsageCard } from '../components/UsageCard';
@@ -37,11 +35,8 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { BELOW_MD, useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
-
-const whole = <T,>(value: T): T => value;
 
 /** The Lead chat of `projectId`; remounted per project so no thread state crosses over. */
 export function LeadChat({ projectId }: { readonly projectId: string }) {
@@ -787,13 +782,7 @@ function ChatHeader({ onSearch, activity }: ChatHeaderProps) {
     <>
       <PageHeader
         floating
-        title={
-          <div className="flex min-w-0 items-center gap-2">
-            <ConnectionDot />
-            {!phone && <ProjectCrumb projectId={activity.projectId} />}
-            <h1 className="shrink-0 text-sm font-semibold">Lead</h1>
-          </div>
-        }
+        title={<h1 className="sr-only">Lead</h1>}
         actions={
           <div className="flex shrink-0 items-center gap-1.5">
             {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size={phone ? 'touch' : 'md'} onClick={onSearch} />}
@@ -803,34 +792,6 @@ function ChatHeader({ onSearch, activity }: ChatHeaderProps) {
       />
       <LeadActivity {...activity} open={activityOpen && !docked} onOpenChange={setActivityOpen} />
     </>
-  );
-}
-
-function ProjectCrumb({ projectId }: { readonly projectId: string }) {
-  const projects = useLastReady(useView({ name: 'projects' }));
-  const title = projects?.projects.find((entry) => entry.projectId === projectId)?.summary.title;
-  return (
-    <span className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
-      <span className="truncate">{title || projectId}</span>
-      <Icon name="CaretRight" size={14} className="shrink-0" />
-    </span>
-  );
-}
-
-/** The connection as one pulsing dot, named for assistive tech and in a tooltip. */
-function ConnectionDot() {
-  const socket = useTransport();
-  const online = useStore(socket.connection, whole) === 'open';
-  const word = online ? 'Connected' : 'Reconnecting';
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span role="img" aria-label={word} className="flex shrink-0 items-center">
-          <StatusDot tone={online ? 'completed' : 'retrying'} className="animate-pulse motion-reduce:animate-none" />
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>{word}</TooltipContent>
-    </Tooltip>
   );
 }
 

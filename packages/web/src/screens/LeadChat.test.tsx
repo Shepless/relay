@@ -559,21 +559,15 @@ function showProject(relay: ReturnType<typeof fakeRelay>) {
   relay.say({ type: 'view.patch', subId, rev: 1, view: { name: 'projects', value: { projects: [project] } } });
 }
 
-test('the Lead breadcrumb keeps connection and search without chat controls, and Activity appears below xl', async () => {
-  const dotOf = () => inBar('[role="img"][aria-label]:has([data-tone])');
+test('the Lead header drops the project breadcrumb and connection dot, keeps Search without chat controls, and Activity appears below xl', async () => {
   screenWidth(false);
   const desktop = renderLeadChat(true);
   await openChat(desktop);
   expect(document.querySelectorAll('header')).toHaveLength(1);
-  expect(dotOf()?.getAttribute('aria-label')).toMatch(/^(Connected|Reconnecting)$/);
-  expect(dotOf()?.querySelector('[data-tone]')?.className).toContain('animate-pulse motion-reduce:animate-none');
-  expect(dotOf()!.compareDocumentPosition(inBar('h1')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  showProject(desktop);
   const title = inBar('h1')!;
-  const breadcrumb = title.parentElement!;
   expect(title.textContent).toBe('Lead');
-  expect(breadcrumb.textContent).toBe('AlphaLead');
-  expect(breadcrumb.querySelector('button, [data-slot="popover-trigger"]')).toBeNull();
+  expect(title.className).toContain('sr-only');
+  expect(inBar('[role="img"][aria-label]:has([data-tone])')).toBeNull();
   expect(inBar('[aria-label="New chat"]')).toBeNull();
   expect(inBar('[aria-label="Search this chat"]')?.className).toContain('rounded-full');
   // below xl the rail is not docked: the Activity button is its only way in
@@ -590,12 +584,12 @@ test('the Lead breadcrumb keeps connection and search without chat controls, and
   act(() => docked.root.unmount());
 });
 
-test('the phone header keeps a static Lead title and touch actions, and a bare screen lays its header out inline', async () => {
+test('the phone header keeps a static Lead heading and touch actions, and a bare screen lays its header out inline', async () => {
   screenWidth(false, true);
   const phone = renderLeadChat(true);
   await openChat(phone);
   expect(inBar('[aria-label="Switch project: Alpha"]')).not.toBeNull();
-  expect(inBar('h1')?.parentElement?.textContent).toBe('Lead');
+  expect(inBar('h1')?.textContent).toBe('Lead');
   expect(inBar('h1')?.closest('button')).toBeNull();
   expect(inBar('button[aria-label="Search this chat"]')?.className).toContain('size-11');
   expect(inBar('button[aria-label="Activity"]')?.className).toContain('size-11');
