@@ -205,20 +205,21 @@ test('built-in playbooks show the workflow glyph even when their step names coin
     .toEqual(Array.from(expected.children, svg => svg.innerHTML));
 });
 
-test('active slice shows one code, workflow, provider, effort and a focusable tooltip for each step', async () => {
+test('active repair shows one code, workflow, provider, effort and a focusable tooltip for each step', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const live = railSlice(1, 'A **very long** slice title (M6-1)', {
-    currentStep: 'test', stepStartedAt: Date.now() - 42_000, activeModel: 'gpt-6.3-astra', activeRunner: 'codex',
-    activeEffort: 'medium', stepIndex: 2, stepTotal: 4, stepNames: ['build', 'test', 'review', 'merge'],
+    currentStep: 'repair', stepStartedAt: Date.now() - 42_000, activeModel: 'gpt-6.3-astra', activeRunner: 'codex',
+    activeEffort: 'medium', stepIndex: 4, stepTotal: 5, stepNames: ['build', 'test', 'review', 'repair', 'merge'],
+    stepOutcomes: { build: 'succeeded', test: 'failed' },
   });
   renderRail({ ...BUSY, work: { ...WORK, active: [live] } });
   const [slice] = rows('Active');
   expect(textOf(slice, 'p', 'className')).toContain('line-clamp-2');
-  expect(slice?.textContent).toMatch(/^M6-1 A very long slice title\d+sFeaturegpt-6.3-astra · MediumTest · 2\/4$/);
+  expect(slice?.textContent).toMatch(/^M6-1 A very long slice title\d+sFeaturegpt-6.3-astra · MediumRepair · 4\/5$/);
   expect(slice?.querySelector('[data-provider-logo="codex"]')).not.toBeNull();
   expect(slice?.querySelector('[data-work-type="feature"] svg')).not.toBeNull();
   const icons = Array.from(slice!.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
-  expect(icons.map(icon => icon.ariaLabel)).toEqual(['Build · Done', 'Test · Running', 'Review · Pending', 'Merge · Pending']);
+  expect(icons.map(icon => icon.ariaLabel)).toEqual(['Build · Done', 'Test · Failed', 'Review · Pending', 'Repair · Running', 'Merge · Pending']);
   for (const icon of icons) {
     await act(async () => icon.focus());
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(icon.ariaLabel);

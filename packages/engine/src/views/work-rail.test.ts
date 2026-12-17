@@ -1,4 +1,4 @@
-import { viewPatch, type EngineToServer, type MilestoneId, type SliceId, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, viewPatch, type EngineToServer, type MilestoneId, type SliceId, type ViewPatch } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { saveNoticeCard } from '../pipeline/notice-card';
@@ -296,6 +296,58 @@ test('an active slice carries its running dispatch and its step\'s place among i
   expect(workRailSource(engine.conn).load().active[0]).toMatchObject({
     activeRunner: 'claude', activeModel: 'live-model', activeEffort: 'medium', stepNames: ['investigate', 'approve'], stepStartedAt: 7, stepIndex: 2, stepTotal: 2,
   });
+});
+
+test.each([
+  {
+    scenario: 'a clean merge',
+    currentStep: 'merge',
+    attempts: [['build', 1, 'succeeded'], ['test', 1, 'succeeded'], ['review', 1, 'succeeded', 'approve']],
+    stepNames: ['build', 'test', 'review', 'merge'], stepIndex: 4,
+    stepOutcomes: { build: 'succeeded', test: 'succeeded', review: 'succeeded' },
+  },
+  {
+    scenario: 'repair after a failed check',
+    currentStep: 'repair',
+    attempts: [['build', 1, 'failed'], ['build', 2, 'succeeded'], ['test', 1, 'failed'], ['test', 2, 'failed']],
+    stepNames: ['build', 'test', 'review', 'repair', 'merge'], stepIndex: 4,
+    stepOutcomes: { build: 'succeeded', test: 'failed' },
+  },
+  {
+    scenario: 'repair after a blocking dual review',
+    currentStep: 'repair',
+    attempts: [
+      ['build', 1, 'succeeded'], ['test', 1, 'succeeded'],
+      ['review', 1, 'succeeded', 'changes_needed', '{"round":"r1","merged":1}'],
+      ['review', 2, 'succeeded', 'approve', '{"round":"r1"}'],
+    ],
+    stepNames: ['build', 'test', 'review', 'repair', 'merge'], stepIndex: 4,
+    stepOutcomes: { build: 'succeeded', test: 'succeeded', review: 'failed' },
+  },
+  {
+    scenario: 'a live replan',
+    currentStep: 'replan',
+    attempts: [['build', 1, 'succeeded'], ['test', 2, 'failed'], ['repair', 3, 'failed']],
+    stepNames: ['build', 'test', 'review', 'repair', 'merge', 'replan'], stepIndex: 6,
+    stepOutcomes: { build: 'succeeded', test: 'failed', repair: 'failed' },
+  },
+] as const)('the built-in Feature track shows actual attempts during $scenario', ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes }) => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1, { kind: 'delivery', sliceLess: false, withCard: false });
+  const workflow = DEFAULT_WORKFLOW_TEMPLATES.feature;
+  const { conn } = engine;
+  conn.prepare('UPDATE runs SET pipeline_json = ? WHERE id = ?').run(JSON.stringify(workflow), RUN(1));
+  conn.prepare('UPDATE slices SET current_step = ? WHERE id = ?').run(currentStep, slice(1));
+  conn.prepare('INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, 1)').run(slice(1), RUN(1));
+  const insert = conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, verdict, config_json, created_at, updated_at, ended_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 3, 4, ?)`);
+  for (const [name, attempt, outcome, verdict = null, config = null] of [...attempts, [currentStep, 1, null]] as const) {
+    const type = workflow.steps.find((step) => step.step_name === name)?.step_type ?? 'agent';
+    insert.run(`${name}-${attempt}`, RUN(1), name, type, attempt, outcome === null ? 'running' : 'ended', outcome, verdict, config, outcome === null ? null : 4);
+  }
+  const live = workRailSource(conn).load().active[0];
+  expect(live?.stepOutcomes).toEqual(stepOutcomes);
+  expect(live).toMatchObject({ currentStep, stepNames, stepIndex, stepTotal: stepNames.length });
 });
 
 test("stamping a running slice step's route pushes its runner and model live, though none of the slice's own columns changed", async () => {

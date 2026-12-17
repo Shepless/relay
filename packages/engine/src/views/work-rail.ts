@@ -4,9 +4,10 @@
 // statement reads the Playbook runs (every open one and the 4 last finished, from their chat cards), and runs again only
 // when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A dispatch of an
 // active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
-import { enabledSteps, stepOutputOf, type LifecycleState, type MilestoneId, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
+import { enabledSteps, RESERVED_STEP_NAMES, stepOutputOf, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
+import { approves } from '../pipeline/dual-review';
 import { parkedStepName, stepStatusOf } from '../pipeline/playbook-steps';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 
@@ -27,11 +28,24 @@ const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS miles
     s.queued_seq AS queuedSeq, s.updated_at AS updatedAt`;
 /**
  * An active slice's run, its running dispatch (the run's newest unended one, by `step_dispatches_active`) and its run's
- * workflow snapshot, by primary keys; the other arms carry NULLs. A change to one of that run's dispatches re-reads these.
+ * workflow snapshot, by primary keys. The unique dispatch key supplies the latest attempt per step of that run.
+ * A dual review's merged verdict can be on a different dispatch in that attempt's round.
+ * The other arms carry NULLs. A change to one of that run's dispatches re-reads these.
  */
 const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.effort AS activeEffort, d.created_at AS stepStartedAt,
-    lr.pipeline_json AS pipeline`;
-const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline';
+    lr.pipeline_json AS pipeline,
+    (SELECT json_group_object(step, json_array(outcome, coalesce(
+      CASE WHEN reviewRound IS NOT NULL THEN (
+        SELECT ruling.verdict FROM step_dispatches AS ruling
+        WHERE ruling.run_id = pr.run_id AND ruling.step_name = step
+          AND json_extract(ruling.config_json, '$.round') = reviewRound AND json_extract(ruling.config_json, '$.merged') = 1
+        LIMIT 1
+      ) END, verdict))) FROM (
+      SELECT step_name AS step, CASE WHEN ended_at IS NOT NULL THEN coalesce(outcome, state) END AS outcome,
+        verdict, json_extract(config_json, '$.round') AS reviewRound, max(attempt)
+      FROM step_dispatches WHERE run_id = pr.run_id GROUP BY step_name
+    )) AS attempts`;
+const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS attempts';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -121,6 +135,7 @@ interface RailRow extends HoldColumns {
   readonly activeModel: string | null;
   readonly stepStartedAt: number | null;
   readonly pipeline: string | null;
+  readonly attempts: string | null;
 }
 
 /**
@@ -128,29 +143,36 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, ...shown } = row;
+  const { arm, unifiedCode, holdMessage, holdSince, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, attempts, ...shown } = row;
   return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
     ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
-    ...liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep: shown.currentStep }) }, liveRunId];
+    ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
+    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep) }, liveRunId];
 };
 
-/** The enabled step names of a run's workflow snapshot; none when it holds no step list (a legacy or minimal snapshot). */
-function stepNamesOf(pipeline: string | null): string[] {
+/** The enabled steps of a run's workflow snapshot; none when it holds no step list (a legacy or minimal snapshot). */
+function workflowStepsOf(pipeline: string | null) {
   const workflow = pipeline === null ? null : JSON.parse(pipeline) as Partial<Workflow> | null;
-  return workflow && Array.isArray(workflow.steps) ? enabledSteps(workflow as Workflow).map((step) => step.step_name) : [];
+  return workflow && Array.isArray(workflow.steps) ? enabledSteps({ steps: workflow.steps }) : [];
 }
 
-/** An active slice's running dispatch and its step's 1-based place among its workflow's enabled steps; each field only when known. */
-function liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep }:
-  Pick<RailRow, 'activeRunner' | 'activeModel' | 'stepStartedAt' | 'pipeline' | 'currentStep'>): Partial<RailSlice> {
-  const names = stepNamesOf(pipeline);
+/** Keep workflow order, showing repair only once reached and adding runner-inserted recovery while it is current. */
+function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null): Partial<RailSlice> {
+  const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null]>;
+  const names = workflowStepsOf(pipeline)
+    .filter((step) => step.step_type !== 'repair' || step.step_name === currentStep || Object.hasOwn(attempts, step.step_name))
+    .map((step) => step.step_name);
+  if (currentStep !== null && RESERVED_STEP_NAMES.some((name) => name === currentStep) && !names.includes(currentStep)) names.push(currentStep);
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
-  return {
-    ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
-    ...(stepStartedAt === null ? {} : { stepStartedAt }),
-    ...(names.length ? { stepNames: names } : {}),
-    ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }),
-  };
+  if (names.length === 0) return {};
+  const stepOutcomes = Object.fromEntries(names.flatMap((name) => {
+    const attempt = Object.hasOwn(attempts, name) ? attempts[name] : undefined;
+    if (!attempt || attempt[0] === null || attempt[0] === 'interrupted') return [];
+    const [outcome, verdict] = attempt;
+    const passed = outcome === 'succeeded' && (verdict === null || approves(verdict));
+    return [[name, passed ? 'succeeded' : 'failed'] as const];
+  }));
+  return { stepNames: names, stepOutcomes, ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }) };
 }
 
 /** Whether two field values show the same: equal, or flat objects (a hold) with equal fields. */

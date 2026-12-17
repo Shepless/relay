@@ -3,7 +3,7 @@ import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
 import { STEP_OUTPUT_KINDS } from './pipeline';
 import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, timestamp } from './rpc/common';
-import { array, discriminated, literal, nullable, object, oneOf, optional, string, type Infer, type Schema } from './schema';
+import { array, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
 /**
  * Typed Views: state a screen subscribes to by name, pushed to subscribed sockets only. A view's value is what its
@@ -80,6 +80,8 @@ const workRailSlice = object({
   queuedSeq: nullable(count), updatedAt: timestamp,
   /** Live step metadata of an active slice: the running dispatch's runner and model, when it started, and the step's place in its workflow. */
   sliceCode: optional(string()), activeEffort: optional(string()), stepNames: optional(array(name)),
+  /** Finished outcomes of the latest attempts on the track. Steps with no such outcome are pending or current. */
+  stepOutcomes: optional(record(oneOf(['succeeded', 'failed']))),
   activeRunner: optional(name), activeModel: optional(string()), stepStartedAt: optional(timestamp),
   stepIndex: optional(count), stepTotal: optional(count),
 });

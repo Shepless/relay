@@ -67,6 +67,7 @@ const joined = (parts: readonly (string | undefined)[]): string | undefined => p
 const STEP_ICONS = new Map<string, IconName>([
   ['architecture', 'Blueprint'], ['ui_design', 'Palette'], ['research', 'Binoculars'], ['design', 'Palette'], ['build', 'Wrench'],
   ['review', 'Eye'], ['test', 'Flask'], ['checks', 'Flask'], ['repair', 'FirstAidKit'], ['merge', 'GitMerge'],
+  ['replan', 'Blueprint'], ['resolve_conflict', 'GitMerge'], ['rebase_repair', 'FirstAidKit'],
 ]);
 
 function stepIcon(name: string, workflowSlug?: string) {
@@ -126,23 +127,36 @@ export function SliceCard({ slice, status, cue, now, onOpenSlice }: SliceCardPro
   );
 }
 
+const STEP_OUTCOME_APPEARANCE = {
+  succeeded: { label: 'Done', tone: 'text-success' },
+  failed: { label: 'Failed', tone: 'text-destructive' },
+  pending: { label: 'Pending', tone: 'text-muted-foreground' },
+};
+
+function stepOutcomeOf(outcomes: WorkRailSlice['stepOutcomes'], name: string | undefined) {
+  return name !== undefined && outcomes && Object.hasOwn(outcomes, name) ? outcomes[name] : undefined;
+}
+
 function StepTrack({ slice, status }: RailSlice) {
-  const { currentStep, stepIndex, stepTotal, stepNames, workflowSlug } = slice;
+  const { currentStep, stepIndex, stepTotal, stepNames, stepOutcomes, workflowSlug } = slice;
   if (!currentStep) return null;
   const current = status.kind === 'retrying' ? 'Retrying' : 'Running';
   return (
     <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
       <div className="flex min-w-0 max-w-[63%] flex-1 items-center gap-1 overflow-x-auto p-1">
-        {stepIndex && stepNames?.map((name, i) => {
-          const done = i + 1 < stepIndex;
-          const active = i + 1 === stepIndex;
-          const label = joined([readable(name), done ? 'Done' : active ? current : 'Pending']);
+        {stepNames?.map((name, i) => {
+          const active = name === currentStep;
+          const outcome = stepOutcomeOf(stepOutcomes, name) ?? 'pending';
+          const done = !active && outcome === 'succeeded';
+          const appearance = active ? { label: current, tone: 'text-info' } : STEP_OUTCOME_APPEARANCE[outcome];
+          const label = `${readable(name)} · ${appearance.label}`;
+          const connected = (active || done) && stepOutcomeOf(stepOutcomes, stepNames[i - 1]) === 'succeeded';
           return (
             <Fragment key={name}>
-              {i > 0 && <span className={`h-px min-w-1 flex-1 ${i < stepIndex ? 'bg-success' : 'bg-field-edge'}`} />}
+              {i > 0 && <span className={`h-px min-w-1 flex-1 ${connected ? 'bg-success' : 'bg-field-edge'}`} />}
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <span role="img" tabIndex={0} aria-label={label} className={`relative shrink-0 rounded-sm focus-visible:outline-2 focus-visible:outline-primary ${done ? 'text-success' : active ? 'text-info' : 'text-muted-foreground'}`}>
+                  <span role="img" tabIndex={0} aria-label={label} className={`relative shrink-0 rounded-sm focus-visible:outline-2 focus-visible:outline-primary ${appearance.tone}`}>
                     <Icon name={stepIcon(name, workflowSlug) ?? 'FlowArrow'} size={16} />
                     {done && <Icon name="Check" size={12} className="absolute -right-1 -bottom-1 rounded-full bg-card" />}
                     {active && <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-info ring-2 ring-card" />}
