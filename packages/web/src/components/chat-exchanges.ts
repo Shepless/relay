@@ -1,4 +1,4 @@
-import { isId, type AbTestCard, type AbTestTrial, type MilestoneId, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
+import { isId, recordTitleOf, type AbTestCard, type AbTestTrial, type MilestoneId, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
 
 /** One structured item of a chat, as `chat.transcript` and the `chat` stream give it. */
 export type ChatItem = NonNullable<RpcOutput<'chat.transcript'>['items']>[number];
@@ -454,12 +454,26 @@ function appendRun(entries: Building[], item: WorkItem | QuestionItem): void {
   }
 }
 
+/**
+ * Folds a kept record into the card's row for the same path, if it has one: a file saved (`save_design`, `write_report`) and then
+ * shown (`show_file`) is one row, which keeps the explicit title over the one `show_file` derives from the file name.
+ */
+function mergeRecord(artifacts: TurnArtifact[], artifact: TurnArtifact): boolean {
+  if (!isRecordArtifact(artifact)) return false;
+  const at = artifacts.findIndex((each) => isRecordArtifact(each) && each.path === artifact.path);
+  const kept = artifacts[at];
+  if (kept === undefined || !isRecordArtifact(kept)) return false;
+  if (kept.title === recordTitleOf(kept.path)) artifacts[at] = { ...kept, title: artifact.title };
+  return true;
+}
+
 /** Adds a notice's artifact to its turn's card (opened where the turn's first artifact came); false when it carries none. */
 function appendArtifact(entries: Building[], item: NoticeItem): boolean {
   const artifact = turnArtifactOf(item);
   if (artifact === null) return false;
   const card = entries.findLast((entry) => entry.type === 'artifacts' && entry.items[0]?.turnId === item.turnId);
   if (card?.type === 'artifacts') {
+    if (mergeRecord(card.artifacts, artifact)) return true;
     card.items.push(item);
     card.artifacts.push(artifact);
   } else {

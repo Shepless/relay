@@ -184,3 +184,28 @@ test('a historical proposal is read-only: pending offers no buttons and an answe
   expect(button('Dismiss')).toBeUndefined();
   expect(document.body.textContent).toContain('Dismissed');
 });
+
+test('a design saved and then shown by its path is one row keeping the saved title, and distinct paths keep every row in order', async () => {
+  await render(
+    [
+      artifact(1, { type: 'design', title: 'Home page', path: 'designs/home.html' }),
+      artifact(2, { type: 'report', title: 'Audit', path: 'reports/audit.md' }),
+      artifact(3, { type: 'design', title: 'Home', path: 'designs/home.html' }), // `show_file`'s title, derived from the file name
+    ],
+    { recordUrl: (path) => path },
+  );
+  const rows = Array.from(cards()[0]?.querySelectorAll('li') ?? []).map((row) => row.querySelector('.label')?.textContent);
+  expect(rows).toEqual(['Home page', 'Audit']);
+  clear();
+
+  // shown first, then saved: the saved title still wins, in the row's original place
+  await render(
+    [
+      artifact(1, { type: 'design', title: 'Home', path: 'designs/home.html' }),
+      artifact(2, { type: 'report', title: 'Audit', path: 'reports/audit.md' }),
+      artifact(3, { type: 'design', title: 'Home page', path: 'designs/home.html' }),
+    ],
+    { recordUrl: (path) => path },
+  );
+  expect(Array.from(cards()[0]?.querySelectorAll('li .label') ?? []).map((label) => label.textContent)).toEqual(['Home page', 'Audit']);
+});
