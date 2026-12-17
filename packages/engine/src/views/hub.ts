@@ -32,7 +32,8 @@ export interface ViewSource<V> {
 }
 
 /** The views this engine serves: each makes the source of one view target, given that target. */
-type PushSource<V> = { follow(publish: (value: V) => void): () => void };
+type ViewFollower = { onSubscribe(): void; close(): void };
+type PushSource<V> = { follow(publish: (value: V) => void): ViewFollower };
 export type ViewSources = { readonly [N in ViewName]?: (target: Target<N>) =>
   N extends 'source' ? PushSource<ValueOf<N>> : ViewSource<ValueOf<N>> };
 
@@ -46,7 +47,7 @@ interface LiveView {
   readonly key: string;
   readonly name: ViewName;
   readonly source: ViewSource<unknown> | PushSource<unknown>;
-  stop?: () => void;
+  follower?: ViewFollower;
   value: unknown;
   rev: number;
   readonly dirty: Map<string, Set<string | number>>;
@@ -82,6 +83,7 @@ export class ViewHub {
     view.subs.add(subId);
     this.subs.set(subId, view.key);
     if (view.rev) this.sendTo(subId, view);
+    view.follower?.onSubscribe();
   }
 
   unsubscribe(subId: string): void {
@@ -91,7 +93,7 @@ export class ViewHub {
     const view = this.live.get(key);
     view?.subs.delete(subId);
     if (view?.subs.size === 0) {
-      view.stop?.();
+      view.follower?.close();
       this.live.delete(key);
     }
   }
@@ -124,7 +126,7 @@ export class ViewHub {
 
   close(): void {
     this.stop();
-    for (const view of this.live.values()) view.stop?.();
+    for (const view of this.live.values()) view.follower?.close();
     this.live.clear();
     this.subs.clear();
   }
@@ -166,7 +168,7 @@ export class ViewHub {
     const source = this.source(ref);
     const view: LiveView = { key, name: ref.name, source, value: undefined, rev: 0, dirty: new Map(), subs: new Set() };
     if ('follow' in source) {
-      view.stop = source.follow(value => {
+      view.follower = source.follow(value => {
         view.value = value;
         view.rev++;
         for (const id of view.subs) this.sendTo(id, view);

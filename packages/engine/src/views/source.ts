@@ -18,6 +18,7 @@ export function liveSource(
       let previous: RpcOutput<'git.diff'> | undefined;
       let reading = false;
       let pending = false;
+      let failed = false;
 
       async function read() {
         const next = sliceId ? sliceBuild(places, sliceId).build?.path : repoDir;
@@ -39,7 +40,9 @@ export function liveSource(
         try {
           do {
             pending = false;
+            failed = false;
             const value = await read().catch((error: unknown) => {
+              failed = true;
               if (!stop.signal.aborted) console.error('relay-engine: reading Source failed', error);
               return emptyDiff('none', null, null);
             });
@@ -68,7 +71,13 @@ export function liveSource(
       }
       drain.addEventListener('abort', close, { once: true });
       invalidate();
-      return close;
+      return {
+        close,
+        onSubscribe() {
+          // Joining an active read already shares its result. A failed snapshot needs a new read even without a repo event.
+          if (failed && !reading && !stop.signal.aborted) invalidate();
+        },
+      };
     },
   });
 }

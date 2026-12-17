@@ -1,6 +1,6 @@
 import { DIFF_LIMITS, RPC_CATALOG, viewSub, viewPatch, type ViewPatch } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open, readlink } from 'node:fs/promises';
 import { platform } from 'node:os';
@@ -408,4 +408,45 @@ test('Source shares reads per target, skips identical payloads and releases the 
   drain.abort();
   edit(build.path);
   expect(reads).toHaveLength(5);
+});
+
+test('retrying a failed Source with another subscriber still attached refreshes both without a repo event', async () => {
+  const { root, repo, conn, worktrees } = project();
+  const base = sh(repo, 'rev-parse', 'HEAD');
+  landed(conn, S2, base, commit(repo, { 'landed.txt': 'landed\n' }), ['landed.txt']);
+  const parked = join(root, 'parked');
+  renameSync(repo, parked);
+
+  const reads: Promise<void>[] = [];
+  const sent: ViewPatch[] = [];
+  const source = liveSource(conn, worktrees, repo, new AbortController().signal, call => {
+    reads.push(call);
+    return call;
+  });
+  const hub = new ViewHub(conn, { source }, patch => sent.push(viewPatch.parse(patch)));
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  cleanups.unshift(() => { hub.close(); log.mockRestore(); });
+  const { view } = viewSub.parse({ type: 'view.sub', subId: 'one', view: { name: 'source', projectId: 'p', sliceId: S2 } });
+  hub.subscribe('one', view);
+  hub.subscribe('two', view);
+  await Promise.all(reads);
+  expect(reads).toHaveLength(1);
+  expect(sent.map(patch => [patch.subId, patch.rev])).toEqual([['one', 1], ['two', 1]]);
+  for (const patch of sent) expect(patch.view.value).toMatchObject({ source: 'none' });
+
+  renameSync(parked, repo);
+  const firstRetryCall = vi.mocked(execFile).mock.calls.length;
+  hub.unsubscribe('one');
+  hub.subscribe('retry', view);
+  hub.unsubscribe('retry');
+  hub.subscribe('retry', view);
+  await Promise.all(reads);
+
+  expect(reads).toHaveLength(2);
+  const commitLookups = vi.mocked(execFile).mock.calls.slice(firstRetryCall).filter(([, args]) =>
+    Array.isArray(args) && args.includes('--ignore-missing'));
+  expect(commitLookups).toHaveLength(1);
+  const recovered = sent.filter(patch => patch.rev === 2);
+  expect(recovered.map(patch => patch.subId)).toEqual(['two', 'retry']);
+  for (const patch of recovered) expect(patch.view.value).toMatchObject({ source: 'merged', files: [{ path: 'landed.txt' }] });
 });
