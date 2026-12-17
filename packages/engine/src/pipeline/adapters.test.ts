@@ -756,8 +756,8 @@ const noteContext = (signal = new AbortController().signal, step: WorkflowStep =
 const modelSnapshots = (): LiveDeps['snapshots'] => () =>
   ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('release')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null });
 
-/** A runner that, asked for the notes, says `reply` (and keeps the prompt it was given), or never answers when `reply` is null. */
-function notesRunner(prompts: string[], reply: string | null): LiveDeps['spawn'] {
+/** Record the prompt, then answer with text or signal that the turn has started and leave it pending. */
+function notesRunner(prompts: string[], reply: string | (() => void)): LiveDeps['spawn'] {
   return () => {
     const runner = mockRunner(7, {
       notification: () => undefined,
@@ -765,7 +765,10 @@ function notesRunner(prompts: string[], reply: string | null): LiveDeps['spawn']
         if (method === 'session/new') return Promise.resolve({ sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] });
         if (method !== 'session/prompt') return Promise.resolve({});
         prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
-        if (reply === null) return new Promise(() => undefined);
+        if (typeof reply === 'function') {
+          queueMicrotask(reply);
+          return new Promise(() => undefined);
+        }
         runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } });
         return Promise.resolve({ stopReason: 'end_turn' });
       },
@@ -808,9 +811,9 @@ test('with no model that can run it, the release notes fall back to the structur
 
   // An abort mid-turn while the model is running also propagates without clobbering metadata.
   const controller = new AbortController();
-  const hanging = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { snapshots: modelSnapshots(), spawn: notesRunner([], null) });
+  const spawn = notesRunner([], () => controller.abort(new Error('reaped')));
+  const hanging = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], undefined, { snapshots: modelSnapshots(), spawn });
   const notes = hanging.release.notes(noteContext(controller.signal));
-  setTimeout(() => controller.abort(new Error('reaped')), 50);
   await expect(notes).rejects.toThrow('reaped');
   expect(notesMeta(conn)).toEqual({ source: 'deterministic', model: null });
 
