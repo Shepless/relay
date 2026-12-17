@@ -102,13 +102,15 @@ test('Source renders pushed revisions without focus reads and resubscribes after
   expect(wire.views()).not.toContain('source');
   act(() => source!.click());
   await wire.show('source', clean);
-  expect(document.body.textContent).toContain('No local changes');
+  expect(document.body.textContent).toContain('No files');
   await wire.show('source', { ...clean, worktree: { ...clean.worktree, branch: 'updated' } });
   expect(document.querySelector('[aria-label="Branch / Worktree: updated"]')).not.toBeNull();
   act(() => void window.dispatchEvent(new Event('focus')));
   expect(wire.calls('git.diff')).toEqual([]);
   act(() => agents!.click());
   act(() => source!.click());
+  expect(document.querySelector('[aria-label="Branch / Worktree: updated"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Reading working tree"]')).toBeNull();
   expect(wire.views().filter(name => name === 'source')).toHaveLength(2);
 });
 

@@ -32,28 +32,35 @@ interface SourceActions {
 }
 
 export function LeadSource({ source, loadFullFile, active, sliceId, onTarget, projectId, refresh }: SourceActions & { source: Diff | 'loading' | 'error' }) {
-  const [view, setView] = useState('changes');
+  const [view, setView] = useState('files');
   const diff = typeof source === 'string' ? null : source;
   return (
-    <div className="flex min-w-0 shrink-0 flex-col gap-2 p-1 text-[13px] tabular-nums">
-      <div className="flex min-w-0 items-center gap-1">
-        {sliceId === null
-          ? <TargetMenu active={active} sliceId={null} onTarget={onTarget} label={diff?.worktree?.branch ?? (diff ? 'Detached HEAD' : 'Working tree')} />
-          : <WorktreeMenu projectId={projectId} active={active} sliceId={sliceId} onTarget={onTarget} />}
-        {diff && diff.totalFiles > 0 && <span className="max-w-[30%] truncate">
-          <DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} />
-        </span>}
-        <SegmentedControl aria-label="Source view" size="slim" value={view} onValueChange={setView}
-          items={[{ value: 'changes', label: 'Changes' }, { value: 'files', label: 'Files' }]} />
-      </div>
-      {source === 'loading' && <div role="status" aria-label="Reading working tree"><Skeleton className="h-24" /></div>}
+    <div className="flex min-w-0 flex-auto flex-col gap-2 p-1 text-[13px] tabular-nums">
+      <SourceTarget projectId={projectId} active={active} sliceId={sliceId} onTarget={onTarget} diff={diff} />
+      <SegmentedControl block aria-label="Source view" size="slim" value={view} onValueChange={setView}
+        items={[{ value: 'files', label: 'Files' }, { value: 'changes', label: 'Changes' }, { value: 'commits', label: 'Commits' }]} />
+      {source === 'loading' && <div role="status" aria-label="Reading working tree"><Skeleton className="h-1 w-full" /></div>}
       {source === 'error' && <div role="alert" className="small p-2">Couldn’t read the working tree. <Button onClick={refresh}>Retry</Button></div>}
-      {diff && <WorkingTree loadFullFile={loadFullFile} key={sliceId} projectId={projectId} sliceId={sliceId} diff={diff} files={view === 'files'} />}
+      {diff && (view === 'commits' ? <RecentCommits commits={diff.commits} />
+        : <WorkingTree loadFullFile={loadFullFile} key={sliceId} projectId={projectId} sliceId={sliceId} diff={diff} files={view === 'files'} />)}
     </div>
   );
 }
 
 type Targets = Pick<SourceActions, 'active' | 'sliceId' | 'onTarget'>;
+
+function SourceTarget({ projectId, active, sliceId, onTarget, diff }: Targets & { projectId: string; diff: Diff | null }) {
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      {sliceId === null
+        ? <TargetMenu active={active} sliceId={null} onTarget={onTarget} label={diff?.worktree?.branch ?? (diff ? 'Detached HEAD' : 'Working tree')} />
+        : <WorktreeMenu projectId={projectId} active={active} sliceId={sliceId} onTarget={onTarget} />}
+      {diff && diff.totalFiles > 0 && <span className="max-w-[30%] truncate">
+        <DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} />
+      </span>}
+    </div>
+  );
+}
 
 function WorktreeMenu({ projectId, sliceId, ...props }: Targets & { projectId: string; sliceId: SliceId }) {
   const view = useView({ name: 'plan', projectId });
@@ -76,9 +83,9 @@ function TargetMenu({ active, sliceId, onTarget, label }: Targets & { label: str
   });
   return (
     <Menu align="start" trigger={
-      <Button variant="ghost" size="sm" aria-label={`Branch / Worktree: ${label}`} title={label}
-        icon="GitBranch" iconRight="CaretDown" className="min-w-0 flex-1 justify-start gap-1 px-0.5 text-foreground">
-        <span className="truncate">{label}</span>
+      <Button size="sm" aria-label={`Branch / Worktree: ${label}`} title={label}
+        icon="GitBranch" iconRight="CaretDown" className="min-w-0 flex-1 justify-between border-edge bg-track">
+        <span className="flex-1 truncate text-left">{label}</span>
       </Button>
     } items={[
       { heading: 'Branches' },
@@ -89,7 +96,7 @@ function TargetMenu({ active, sliceId, onTarget, label }: Targets & { label: str
 }
 
 function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<SourceActions, 'projectId' | 'sliceId' | 'loadFullFile'> & { diff: Diff; files: boolean }) {
-  const { files: changes, commits } = diff;
+  const { files: changes } = diff;
   const [selected, select] = useState<string>();
   const byPath = useMemo(() => new Map(changes.map(file => [file.path, file])), [changes]);
   const paths = useMemo(() => diff.paths ?? [...byPath.keys()], [diff.paths, byPath]);
@@ -100,7 +107,6 @@ function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<Sou
       {files ? <SourceTree paths={paths} changes={byPath} onOpen={select} />
         : changes.map(file => <Change key={file.path} file={file} onOpen={() => select(file.path)} />)}
       {!(files ? paths : changes).length && <p className="py-3 text-muted-foreground">{files ? 'No files' : 'No local changes'}</p>}
-      <RecentCommits commits={commits} />
       {selected && <SourceDiffSheet key={selected} path={selected} loadFullFile={loadFullFile}
         projectId={sliceId === null ? projectId : null} onClose={() => select(undefined)} />}
     </>
@@ -108,16 +114,14 @@ function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<Sou
 }
 
 function RecentCommits({ commits }: { commits: Diff['commits'] }) {
-  if (!commits) return null;
+  if (!commits?.length) return <p className="py-3 text-muted-foreground">{commits ? 'No commits yet' : 'Commit history unavailable for this worktree'}</p>;
   return (
-    <details className="border-t border-hairline">
-      <summary className="cursor-pointer py-3 font-medium">Recent commits</summary>
-      {!commits.length && <p>No commits yet</p>}
-      {commits.map(commit => <div key={commit.sha} className="flex items-center gap-2 py-1.5">
+    <ul>
+      {commits.map(commit => <li key={commit.sha} className="flex items-center gap-2 py-1.5">
         <Icon name="GitCommit" /><span className="flex-1 truncate">{plainTitle(commit.subject)}</span>
         <code>{commit.sha.slice(0, 7)}</code><span className="text-muted-foreground">{ago(commit.committedAt)}</span>
-      </div>)}
-    </details>
+      </li>)}
+    </ul>
   );
 }
 

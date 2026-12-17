@@ -39,18 +39,24 @@ const close = () => click('[aria-label="Close"]');
 test('recent commit subjects and ages are formatted', () => {
   vi.spyOn(Date, 'now').mockReturnValue(3600000);
   renderOnWire(<Source {...props} source={snapshot} />);
-  click('details summary');
-  expect(document.querySelector('details[open]')?.textContent).toContain('Releaseabcdef11h ago');
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Source view"] button'));
+  expect(tabs.map(tab => tab.textContent)).toEqual(['Files', 'Changes', 'Commits']);
+  expect(tabs[0]?.dataset.state).toBe('on');
+  expect(document.body.textContent).not.toContain('Release');
+  act(() => tabs[2]!.click());
+  expect(document.querySelector('details, [aria-label="web"]')).toBeNull();
+  expect(document.body.textContent).toContain('Releaseabcdef11h ago');
   vi.restoreAllMocks();
 });
 
-test('one source row pairs the active target and totals with the view switch', () => {
+test('the target and totals share a row above the view switch', () => {
   const select = vi.fn();
   const title = 'Build ' + 'a very long title '.repeat(6).trim();
   renderOnWire(<Source {...props} active={[{ sliceId, title: `**${title}**` }]} onTarget={select} source={snapshot} />);
   const trigger = document.querySelector<HTMLButtonElement>('[aria-label="Branch / Worktree: main"]')!;
   expect(document.querySelector('[aria-label="Source view"]')?.classList.contains('h-7')).toBe(true);
-  expect(trigger.parentElement?.textContent).toBe('main+2−2ChangesFiles');
+  expect(trigger.parentElement?.textContent).toBe('main+2−2');
+  expect(Array.from(trigger.classList)).toEqual(expect.arrayContaining(['justify-between', 'border-edge', 'bg-track']));
   expect(document.querySelector('input, [aria-label="Refresh"]')).toBeNull();
   act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(document.querySelector('[role="menu"]')?.textContent).toBe(`BranchesWorking treeWorktrees${title}`);
@@ -67,7 +73,6 @@ test.each([
 ])('Files previews working-tree images in the drawer including oversized $path', async ({ path, binary }) => {
   const image = { ...file, path, binary, truncated: !binary, truncatedReason: binary ? null : 'file_too_large', hunks: [] };
   const wire = renderOnWire(<Source {...props} source={{ ...snapshot, paths: [path] }} />);
-  click('[data-slot="toggle-group-item"]:last-child');
   click(`[aria-label="${path}"]`);
   await wire.answer('git.diff', { ...snapshot, files: [image] });
   expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe(`/api/file/p/${encodeURIComponent(path)}`);
@@ -78,7 +83,6 @@ test('Files reads an unchanged file and returns focus after close', async () => 
   try {
     const path = 'notes.txt';
     const wire = renderOnWire(<Source {...props} source={{ ...snapshot, paths: [path] }} />);
-    click('[data-slot="toggle-group-item"]:last-child');
     const row = '[aria-label="notes.txt"]';
     const opener = document.querySelector<HTMLElement>(row)!;
     opener.focus();
@@ -102,7 +106,6 @@ test.each([
 ])('Files keeps $status binaries outside the project viewer when unavailable there', async ({ target, status }) => {
   const binary = { ...file, status, binary: true, path: 'art.png', hunks: [] };
   const wire = renderOnWire(<Source {...props} sliceId={target} source={{ ...snapshot, files: [binary] }} />);
-  click('[data-slot="toggle-group-item"]:last-child');
   click(`[aria-label="${status} art.png"]`);
   await wire.answer('git.diff', { ...snapshot, files: [binary] });
   expect(dialog()?.textContent).toContain('Binary file, no text diff.');
@@ -110,7 +113,6 @@ test.each([
 
 test('a slice lists changed paths and loads the full diff from the same worktree', async () => {
   const wire = renderOnWire(<Source {...props} sliceId={sliceId} source={{ ...snapshot, truncatedFiles: true, files: [{ ...file, truncated: true }] }} />);
-  click('[data-slot="toggle-group-item"]:last-child');
   expect(document.body.textContent).toContain('List truncated');
   expect(document.querySelector('[aria-label="src"]')).toBeNull();
   click('[aria-label="web"]');
@@ -137,6 +139,7 @@ test('Changes expands in place, preserves the row across pop-out, and folds away
   }];
   const wire = renderOnWire(<Source {...props} source={{ ...snapshot, files: [{ ...file, hunks }] }} />);
   const row = '[aria-label="modified web/src/file.ts"]';
+  click('[aria-label="Source view"] button:nth-of-type(2)');
   expect(document.body.textContent).not.toContain('unchanged lines');
   click(row);
   expect(dialog()).toBeNull();
@@ -154,6 +157,7 @@ test('Changes expands in place, preserves the row across pop-out, and folds away
 
 test('binary and oversized changes can stay open together with inline explanations', () => {
   renderOnWire(<Source {...props} source={snapshot} />);
+  click('[aria-label="Source view"] button:nth-of-type(2)');
   click('[aria-label="added art.png"]');
   click('[aria-label="deleted big.txt"]');
   expect(document.body.textContent).toContain('Binary file');

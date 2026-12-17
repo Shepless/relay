@@ -1,5 +1,5 @@
 import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
-import { useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
@@ -15,6 +15,7 @@ import { SegmentedControl } from './relay/SegmentedControl';
 import { IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
+import type { Diff } from './diff/diff-state';
 import { LeadSource, useLoadFullFile } from './LeadSource';
 import { plainTitle } from './display-subject';
 import { duration } from './SliceStepTrack';
@@ -242,33 +243,44 @@ function AgentsLabel({ needCount, activeCount }: Pick<RailFacts, 'needCount' | '
 /** The tabs and the open tab's panel, shared by the docked rail and the Activity sheet. */
 function useRailView(props: LeadRailProps) {
   const facts = useRailFacts(props.projectId, props.needs, props.runningAgents);
+  const [last, remember] = useState<{ projectId: string; diff: Diff }>();
   const [tab, setTab] = useState('agents');
   return {
     header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={setTab} items={[
       { value: 'agents', label: <AgentsLabel needCount={facts.needCount} activeCount={facts.activeCount} /> },
       { value: 'source', label: <><Icon name="GitBranch" />Source</> },
     ]} />,
-    panel: tab === 'agents' ? <Agents {...props} facts={facts} /> : <LiveSource key={props.projectId} projectId={props.projectId} />,
+    panel: tab === 'agents' ? <Agents {...props} facts={facts} /> : <LiveSource key={props.projectId} projectId={props.projectId}
+      cached={last?.projectId === props.projectId ? last.diff : undefined} remember={remember} />,
   };
 }
 
-function LiveSource({ projectId }: { projectId: string }) {
+interface SourceCache {
+  cached: Diff | undefined;
+  remember: (snapshot: { projectId: string; diff: Diff }) => void;
+}
+
+function LiveSource({ projectId, ...cache }: SourceCache & { projectId: string }) {
   const work = useLastReady(useView({ name: 'workRail', projectId }));
   const [selected, select] = useState<SliceId | null>(null);
   const active = work?.active ?? [];
   const sliceId = active.find(slice => slice.sliceId === selected)?.sliceId ?? null;
   const [attempt, retry] = useState(0);
-  return <SourceSubscription key={attempt} projectId={projectId} active={active} sliceId={sliceId} onTarget={select}
+  return <SourceSubscription {...cache} key={attempt} projectId={projectId} active={active} sliceId={sliceId} onTarget={select}
     refresh={() => retry(value => value + 1)} />;
 }
 
-function SourceSubscription(props: Omit<React.ComponentProps<typeof LeadSource>, 'source' | 'loadFullFile'>) {
+function SourceSubscription({ cached, remember, ...props }: SourceCache & Omit<React.ComponentProps<typeof LeadSource>, 'source' | 'loadFullFile'>) {
   const { projectId, sliceId } = props;
   const entry = useView({ name: 'source', projectId, ...(sliceId ? { sliceId } : {}) });
-  const snapshot = entry.status === 'ready' ? entry.value : entry.status;
+  // Reopening always starts on the project tree. Never substitute a slice's diff for it.
+  const ready = entry.status === 'ready' && entry.value.source !== 'none' ? entry.value : null;
+  useEffect(() => {
+    if (sliceId === null && ready) remember({ projectId, diff: ready });
+  }, [projectId, sliceId, ready, remember]);
   const loadFullFile = useLoadFullFile(projectId, sliceId);
-  // Only active slices are selectable, so a missing diff is retryable for either target.
-  const source = typeof snapshot !== 'string' && snapshot.source === 'none' ? 'error' : snapshot;
+  const fallback = sliceId === null ? cached : undefined;
+  const source = entry.status === 'loading' ? fallback ?? 'loading' : ready ?? 'error';
   return <LeadSource {...props} loadFullFile={loadFullFile} source={source} />;
 }
 

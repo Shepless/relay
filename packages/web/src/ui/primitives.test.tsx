@@ -51,8 +51,8 @@ test('buttons and choices retain a distinct keyboard outline', () => {
 test('recessed fields share a soft focus ring and mobile type scale', () => {
   for (const field of [<Input key="input" />, <Textarea key="textarea" />, <Select key="select"><SelectTrigger /></Select>]) {
     const markup = renderToStaticMarkup(field);
-    expect(markup).toContain('border-field-edge');
-    expect(markup).toContain('bg-background/70');
+    const styles = field.key === 'select' ? ['justify-between', 'border-edge', 'bg-track'] : ['border-field-edge', 'bg-background/70'];
+    for (const style of styles) expect(markup).toContain(style);
     expect(markup).toContain('focus-visible:ring-2');
     expect(markup).toContain('focus-visible:ring-primary/30');
     expect(markup).toContain('max-md:text-[16px]');
