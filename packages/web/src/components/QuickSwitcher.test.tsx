@@ -3,7 +3,7 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { App } from '../App';
-import { parseHash } from '../layouts/nav';
+import { navigate, parseHash, projectHref } from '../layouts/nav';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { useTransport } from '../transport/react';
 import { useLeadThread } from './lead-chat-state';
@@ -95,22 +95,21 @@ async function mountApp(hash: string) {
   return wire;
 }
 
-test('recent shortcuts open the selected Lead thread and exclude worker sessions', async () => {
+test('Lead opens the latest thread and follows chat links without listing chats in the sidebar', async () => {
   const wire = await mountApp('#/p/p1/lead');
   await wire.show('projects', { projects: PROJECTS });
   const latest = '11111111-2222-4333-8444-555555555555';
   const earlierId = '22222222-2222-4333-8444-555555555555';
   const summary = { role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0 };
   await wire.show('chats', { folders: [], more: false, chats: [
-    { ...summary, sessionId: latest, title: 'Latest' },
     { ...summary, role: 'worker', sessionId: '33333333-2222-4333-8444-555555555555', title: 'Worker' },
-    { ...summary, sessionId: earlierId, title: '**Earlier**' },
+    { ...summary, sessionId: latest, title: 'Latest' },
+    { ...summary, sessionId: earlierId, title: 'Earlier' },
   ] });
-  const nav = document.querySelector('nav')!;
-  expect(nav.textContent).not.toContain('Worker');
+  const nav = document.querySelector('nav[aria-label="Navigation"]')!;
+  expect(nav.textContent).not.toMatch(/Recent chats|Latest|Earlier|Worker/);
   expect(document.querySelector('output')?.textContent).toBe(latest);
-  const earlier = Array.from(nav.querySelectorAll('button')).find(button => button.textContent === 'Earlier')!;
-  await act(async () => earlier.click());
+  act(() => navigate(projectHref('p1', 'lead', { chat: earlierId }), { replace: true }));
   expect(document.querySelector('output')?.textContent).toBe(earlierId);
 });
 
