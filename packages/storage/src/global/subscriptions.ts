@@ -76,8 +76,8 @@ const BUILT_IN_SUBSCRIPTIONS: Readonly<Record<string, Omit<SubscriptionInput, 'i
   },
   codex: {
     label: 'Codex', providerKey: 'codex', signInCommand: 'codex login --device-auth',
-    launch: { command: 'npx', args: ['-y', '@zed-industries/codex-acp'], env: {} },
-    version: { packageName: '@zed-industries/codex-acp', updateKind: 'npm' },
+    launch: { command: 'npx', args: ['-y', '@agentclientprotocol/codex-acp'], env: {} },
+    version: { packageName: '@agentclientprotocol/codex-acp', updateKind: 'npm' },
   },
 };
 

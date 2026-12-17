@@ -8,7 +8,7 @@ import { latestPublished, readCliVersion } from './version';
 /** The npm package each ACP program Relay installs and updates by name ships as (an adapter). */
 export const ADAPTER_PACKAGES: Readonly<Record<string, string>> = {
   'claude-agent-acp': '@agentclientprotocol/claude-agent-acp',
-  'codex-acp': '@zed-industries/codex-acp',
+  'codex-acp': '@agentclientprotocol/codex-acp',
 };
 
 /**

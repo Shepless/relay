@@ -245,7 +245,7 @@ test('a runner starts on its subscription launch, or before the host sends any, 
   writeFileSync(join(bin, 'claude-agent-acp'), '');
   chmodSync(join(bin, 'claude-agent-acp'), 0o755);
   expect(runnerLaunch('claude', null, undefined, bin)).toEqual({ launch: { command: 'claude-agent-acp', args: [], env: {} }, providerKey: 'claude', toolBridge: 'mcp' });
-  expect(runnerLaunch('codex', null, undefined, bin)).toMatchObject({ launch: { command: 'npx', args: ['-y', '@zed-industries/codex-acp'] } });
+  expect(runnerLaunch('codex', null, undefined, bin)).toMatchObject({ launch: { command: 'npx', args: ['-y', '@agentclientprotocol/codex-acp'] } });
   expect(runnerLaunch('opencode', null, undefined, bin)).toMatch(/not set up/);
 
   const launch = { command: 'opencode', args: ['acp'], env: { OPENCODE_PROFILE: 'work', KEEP: '1' } };

@@ -82,7 +82,7 @@ Relay drives each AI tool through ACP, using your own signed-in subscription.
 - **In Docker**, the image already includes the Claude Code and Codex command-line tools and the Claude (`claude-agent-acp`) and
   Codex (`codex-acp`) ACP adapters, so nothing is downloaded on first use.
 - **For local development**, install the tools you use (for example `@anthropic-ai/claude-code`,
-  `@openai/codex`, `@agentclientprotocol/claude-agent-acp` and `@zed-industries/codex-acp`) so they are on your `PATH`.
+  `@openai/codex`, `@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`) so they are on your `PATH`.
 
 Then sign each tool in once, and open **Subscriptions** in Relay. It shows what each tool can do, which models it
 offers, and how much of its allowance is used. Models and effort levels are discovered from the agent itself; any

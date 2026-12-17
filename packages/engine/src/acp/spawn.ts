@@ -14,7 +14,7 @@ import type { RunnerProcess } from './session';
 const BUILT_IN_LAUNCHES: Readonly<Partial<Record<RunnerKind, { readonly installed: readonly string[]; readonly npx: string | null }>>> = {
   claude: { installed: ['claude-agent-acp'], npx: '@agentclientprotocol/claude-agent-acp@0.113.0' },
   agy: { installed: ['agy', 'acp'], npx: null },
-  codex: { installed: ['codex-acp'], npx: '@zed-industries/codex-acp' },
+  codex: { installed: ['codex-acp'], npx: '@agentclientprotocol/codex-acp' },
 };
 
 /** How a runner is started, and the provider whose dialect it is spoken to with. */

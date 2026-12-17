@@ -118,7 +118,7 @@ test('the registry serves the built-in plugins, reading usage with no model call
     ],
   });
   expect(tools.probe).toHaveBeenCalledWith(expect.objectContaining({ command: 'claude-agent-acp' }), { prompt: '/usage' });
-  await expect(registry.get('codex').readUsage(subscription('codex', npx('@zed-industries/codex-acp')))).resolves.toEqual({
+  await expect(registry.get('codex').readUsage(subscription('codex', npx('@agentclientprotocol/codex-acp')))).resolves.toEqual({
     supported: true, signedIn: true, windows: [{ id: 'primary', label: '5-hour limit', scope: null, usedPercent: 12.5, resetsAt: Date.parse('2026-12-07T10:01:00Z'), status: null }],
   });
   const custom = subscription('opencode', { command: 'opencode', args: ['acp'], env: {} });

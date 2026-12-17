@@ -48,6 +48,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 27, name: 'token_usage_ledger' },
     { version: 28, name: 'quota_window_units' },
     { version: 29, name: 'subscription_tool_bridge' },
+    { version: 30, name: 'codex_acp_package' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -567,4 +568,23 @@ test('migration 027 adds the token usage ledger to a pre-027 host cleanly and re
   expect(() => insert('2026-1-1', 'lead')).toThrow(/CHECK/);
   expect(() => insert('2026-12-14', 'qa')).toThrow(/CHECK/);
   expect(() => upgraded.prepare("INSERT INTO token_usage_inflight_turns (project_id, turn_id) VALUES ('nope', 1)").run()).toThrow(/FOREIGN KEY/);
+});
+
+test('migration 030 repoints Codex adapter subscriptions (pinned or not), clears their stale version probe and leaves others alone', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 29));
+  const insert = db.prepare(`INSERT INTO subscriptions (id, label, provider_key, launch_command, launch_args_json, version_package_name,
+    version_available, version_trying, version_note_json) VALUES (?, ?, 'codex', 'npx', ?, ?, '0.17.0', '0.17.0', '{"note":"x"}')`);
+  insert.run('plain', 'Plain', '["-y","@zed-industries/codex-acp"]', '@zed-industries/codex-acp');
+  insert.run('pinned', 'Pinned', '["-y","@zed-industries/codex-acp@0.16.0","--flag"]', '@zed-industries/codex-acp');
+  insert.run('other', 'Other', '["-y","@agentclientprotocol/claude-agent-acp"]', '@agentclientprotocol/claude-agent-acp');
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(db.prepare(`SELECT id, launch_args_json AS args, version_package_name AS pkg, version_available AS available,
+    version_trying AS trying, version_note_json AS note FROM subscriptions ORDER BY id`).all()).toEqual([
+    { id: 'other', args: '["-y","@agentclientprotocol/claude-agent-acp"]', pkg: '@agentclientprotocol/claude-agent-acp', available: '0.17.0', trying: '0.17.0', note: '{"note":"x"}' },
+    { id: 'pinned', args: '["-y","@agentclientprotocol/codex-acp","--flag"]', pkg: '@agentclientprotocol/codex-acp', available: null, trying: null, note: null },
+    { id: 'plain', args: '["-y","@agentclientprotocol/codex-acp"]', pkg: '@agentclientprotocol/codex-acp', available: null, trying: null, note: null },
+  ]);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

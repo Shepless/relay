@@ -35,7 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && apt-get update && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin gh \
   && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp@0.117.1 @zed-industries/codex-acp \
+RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp@0.117.1 @agentclientprotocol/codex-acp \
   && npm cache clean --force
 
 # Debian's UID 1000 `node` becomes `relay` so a bind-mounted /home/relay keeps its owner.

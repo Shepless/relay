@@ -259,6 +259,7 @@ test('CodexAuthDriver parses device-auth verbatim output, maps 403/404 hint, and
         kind: 'device_code',
         url: 'https://auth.openai.com/codex/device',
         code: 'ZDT6-0MOOX',
+        prompt: expect.stringContaining('ChatGPT Settings → Security'),
         expiresAt: 10_000 + 900_000,
       },
     },

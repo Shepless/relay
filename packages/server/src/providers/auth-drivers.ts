@@ -374,7 +374,7 @@ export class CodexAuthDriver implements AuthDriver {
             kind: 'device_code',
             url: foundUrl,
             code: foundCode,
-            prompt: 'Open the verification link and enter this one-time code.',
+            prompt: 'Open the verification link and enter this one-time code. If ChatGPT asks, enable device code sign-in in ChatGPT Settings → Security first.',
             expiresAt: this.now() + DEVICE_CODE_TTL_MS,
           },
           'Waiting for ChatGPT device code approval.',

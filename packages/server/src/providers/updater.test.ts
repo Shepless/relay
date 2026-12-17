@@ -63,8 +63,8 @@ test('a probe checks for updates at once, an installed built-in adapter against 
   expect(store.subscriptions.get('cl')!.version).toMatchObject({ current: '0.115.0', available: '0.115.1', packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'cli' });
 
   await service.probe('cx', true);
-  expect(store.subscriptions.get('cx')!.version).toMatchObject({ current: '0.115.0', available: null, packageName: '@zed-industries/codex-acp', updateKind: 'cli' });
-  expect(fetched).toContain('https://registry.npmjs.org/@zed-industries%2Fcodex-acp/latest');
+  expect(store.subscriptions.get('cx')!.version).toMatchObject({ current: '0.115.0', available: null, packageName: '@agentclientprotocol/codex-acp', updateKind: 'cli' });
+  expect(fetched).toContain('https://registry.npmjs.org/@agentclientprotocol%2Fcodex-acp/latest');
 
   // a path-pinned adapter bypasses PATH, so an install into ~/.npm-global would never run: it is the owner's
   await service.probe('pinned', true);
