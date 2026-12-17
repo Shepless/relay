@@ -144,7 +144,7 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
     </div>
   );
   return (
-    <div className="flex min-h-0 shrink-0 bg-card">
+    <div className="flex min-h-0 shrink-0 bg-background">
       <Rail width="lead" side="right" resize={{ width, handle }} topBarAligned aria-label="Lead panel" header={toolbar}>
         {panel}
       </Rail>
@@ -178,7 +178,7 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
       kind="inspector"
       title="Activity"
       below={<div className="px-4 pb-2">{view.header}</div>}
-      className="bg-card md:w-rail-lead max-md:h-[88%]"
+      className="bg-background md:w-rail-lead max-md:h-[88%]"
     >
       <div className="flex flex-col gap-0.5 p-2">{view.panel}</div>
     </Sheet>
@@ -238,22 +238,39 @@ function useRailView(props: LeadRailProps) {
 }
 
 function LiveSource({ projectId }: { projectId: string }) {
+  const work = useLastReady(useView({ name: 'workRail', projectId }));
+  const [selected, select] = useState<SliceId | null>(null);
+  const active = work?.active ?? [];
+  const sliceId = active.find(slice => slice.sliceId === selected)?.sliceId ?? null;
   const socket = useTransport();
-  const [attempt, setAttempt] = useState(0);
   const [snapshot, setSnapshot] = useState<RpcOutput<'git.diff'> | 'loading' | 'error'>('loading');
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let active = true;
-    socket.call('git.diff', { target: 'working', includeTree: true }, projectId).then(
-      diff => { if (active) setSnapshot(diff); },
-      () => { if (active) setSnapshot('error'); },
-    );
-    return () => { active = false; };
-  }, [socket, projectId, attempt]);
-  const refresh = () => {
+    let mounted = true;
+    let pending = false;
+    const load = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const target = sliceId === null ? { target: 'working' as const, includeTree: true } : { target: 'slice' as const, sliceId };
+        const diff = await socket.call('git.diff', target, projectId);
+        if (mounted) setSnapshot(diff);
+      } catch {
+        if (mounted) setSnapshot('error');
+      } finally {
+        pending = false;
+      }
+    };
     setSnapshot('loading');
-    setAttempt(value => value + 1);
-  };
-  return <LeadSource projectId={projectId} source={snapshot} refresh={refresh} />;
+    void load();
+    window.addEventListener('focus', load);
+    return () => {
+      mounted = false;
+      window.removeEventListener('focus', load);
+    };
+  }, [socket, projectId, sliceId, attempt]);
+  return <LeadSource projectId={projectId} source={snapshot} refresh={() => setAttempt(value => value + 1)}
+    active={active} sliceId={sliceId} onTarget={select} />;
 }
 
 function Agents({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps) {

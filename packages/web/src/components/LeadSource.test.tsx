@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
@@ -6,7 +7,7 @@ import type { Diff, DiffFileData } from './diff/diff-state';
 import { LeadSource } from './LeadSource';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-afterEach(unmountPages);
+afterEach(() => { unmountPages(); vi.unstubAllGlobals(); });
 
 const file: DiffFileData = {
   path: 'web/src/file.ts', oldPath: null, status: 'modified', binary: false, truncated: false, truncatedReason: null,
@@ -15,11 +16,12 @@ const file: DiffFileData = {
     lines: [{ kind: 'del', text: 'old', oldLine: 3, newLine: null }, { kind: 'add', text: 'new', oldLine: null, newLine: 4 }],
   }],
 };
-const props = { projectId: 'p', refresh: () => undefined };
+const sliceId = '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f' as SliceId;
+const props = { projectId: 'p', active: [], sliceId: null, onTarget: () => undefined, refresh: () => undefined };
 const snapshot: Diff = {
   source: 'worktree', baseCommit: null, headCommit: null, worktree: { path: '/repo', branch: 'main' },
   totalFiles: 3, totalAdditions: 2, totalDeletions: 2, truncatedFiles: false, slices: [],
-  paths: [file.path, 'README.md'], files: [
+  files: [
     file, { ...file, status: 'added', path: 'art.png', binary: true, hunks: [], deletions: 0 },
     { ...file, status: 'deleted', path: 'big.txt', truncated: true, hunks: [], additions: 0 },
   ], commits: [{ sha: 'abcdef123', subject: '**Release**', committedAt: 0 }],
@@ -37,32 +39,39 @@ test('recent commit subjects and ages are formatted', () => {
   vi.restoreAllMocks();
 });
 
-test('working tree totals stay stable while the path filter narrows changes or finds nothing', () => {
-  renderOnWire(<LeadSource {...props} source={snapshot} />);
-  expect(Array.from(document.querySelectorAll('span[title]'), node => node.textContent)).toEqual(['M', 'A', 'D']);
-  const input = document.querySelector<HTMLInputElement>('[aria-label="Filter files"]')!;
-  const filter = (value: string) => act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  filter('SRC/');
-  expect(document.body.textContent).toContain('Branchmain3 changed +2−2');
-  expect(document.body.textContent).toContain('file.ts');
-  expect(document.body.textContent).not.toContain('art.png');
-  filter('missing');
-  expect(document.body.textContent).toContain('No matches');
+test('one source row pairs the active target and totals with the view switch', () => {
+  const select = vi.fn();
+  renderOnWire(<LeadSource {...props} active={[{ sliceId, title: 'Build' }]} onTarget={select} source={snapshot} />);
+  const trigger = document.querySelector<HTMLButtonElement>('[aria-label="Branch / Worktree: main"]')!;
+  expect(trigger.parentElement?.textContent).toBe('main+2−2ChangesFiles');
+  expect(document.querySelector('input, [aria-label="Refresh"]')).toBeNull();
+  act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  click('[role="menuitem"]:last-child');
+  expect(select).toHaveBeenCalledWith(sliceId);
 });
 
-test('a nested changed file opens read-only unified lines and returns to the expanded folder', async () => {
-  const wire = renderOnWire(<LeadSource {...props} source={{ ...snapshot, truncatedPaths: true, files: [{ ...file, truncated: true }] }} />);
+test('unchanged paths open the project file viewer', async () => {
+  vi.stubGlobal('fetch', async () => new Response(null, { headers: { 'content-type': 'image/png' } }));
+  renderOnWire(<LeadSource {...props} source={{ ...snapshot, paths: ['a b.png'] }} />);
+  click('[data-slot="toggle-group-item"]:last-child');
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="a b.png"]')!.click());
+  expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe('/api/file/p/a%20b.png');
+});
+
+test('a slice lists changed paths and loads the full diff from the same worktree', async () => {
+  const wire = renderOnWire(<LeadSource {...props} sliceId={sliceId} source={{ ...snapshot, truncatedFiles: true, files: [{ ...file, truncated: true }] }} />);
   click('[data-slot="toggle-group-item"]:last-child');
   expect(document.body.textContent).toContain('List truncated');
   expect(document.querySelector('[aria-label="src"]')).toBeNull();
   click('[aria-label="web"]');
   click('[aria-label="src"]');
   const row = '[aria-label="modified web/src/file.ts"]';
+  const button = document.querySelector(row)!;
+  expect(button.className).toContain('h-6 pointer-coarse:h-11');
+  expect(button.parentElement?.classList.contains('border-l')).toBe(true);
+  expect(button.querySelector('svg')?.classList.contains('text-info')).toBe(true);
   click(row);
-  expect(wire.calls('git.diff')).toEqual([{ target: 'working', path: file.path }]);
+  expect(wire.calls('git.diff')).toEqual([{ target: 'slice', sliceId, path: file.path }]);
   await wire.answer('git.diff', { ...snapshot, files: [file] });
   expect(dialog()?.textContent).not.toContain('excerpt');
   expect(dialog()?.textContent).toContain('3−old4+new');

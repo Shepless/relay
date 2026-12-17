@@ -27,7 +27,7 @@ test('the pill inspector follows the viewport and restores its tab and width aft
   vi.stubGlobal('innerWidth', 1400);
   const rail = dock();
   const tabs = rail.querySelector('[aria-label="Inspector"]')!;
-  expect(rail.parentElement?.classList.contains('bg-card')).toBe(true);
+  expect(rail.parentElement?.classList.contains('bg-background')).toBe(true);
   expect(tabs.className).toContain('rounded-full');
   expect(tabs.className).toContain('bg-track');
   expect(tabs.querySelector('[data-state="on"]')?.className).toContain('data-[state=on]:bg-selected');
@@ -101,9 +101,11 @@ test('the phone inspector loads Source only on activation and recovers through r
     files: [], slices: [], totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
   await wire.answer('git.diff', clean);
   expect(document.body.textContent).toContain('No local changes');
-  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Refresh"]')!.click());
+  act(() => void window.dispatchEvent(new Event('focus')));
   expect(wire.calls('git.diff')).toEqual([request, request, request]);
   await wire.answer('git.diff', { ...clean, worktree: { ...clean.worktree, branch: 'feature' } });
   expect(document.body.textContent).toContain('feature');
-  expect(wire.views()).toEqual(['workRail', 'releases']);
+  act(() => agents!.click());
+  act(() => void window.dispatchEvent(new Event('focus')));
+  expect(wire.calls('git.diff')).toHaveLength(3);
 });
