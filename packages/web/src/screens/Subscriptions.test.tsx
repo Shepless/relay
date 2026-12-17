@@ -338,7 +338,7 @@ test('Accounts is the default tab, counted in the modal\'s tab bar with the Add 
   window.location.hash = '#/home?settings=subscriptions';
   const screen = renderSubscriptions({ inModal: true });
   const tabs = () => Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'));
-  const trailing = () => document.querySelector('[role="tablist"]')?.parentElement?.nextElementSibling as HTMLElement;
+  const trailing = () => document.querySelector('[role="tablist"]')?.nextElementSibling as HTMLElement;
   expect(tabs().map((tab) => tab.textContent)).toEqual(['Accounts', 'Usage & burn']);
   screen.show([subscription('work', 'OpenCode Work'), subscription('codex', 'Codex')]);
   expect(tabs().map((tab) => tab.textContent)).toEqual(['Accounts2', 'Usage & burn']);
