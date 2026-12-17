@@ -12,7 +12,7 @@ export function ToggleGroupItem({ className, ...props }: ComponentProps<typeof T
     <ToggleGroupPrimitive.Item
       data-slot="toggle-group-item"
       className={cn(
-        'inline-flex cursor-pointer pointer-coarse:min-h-11 items-center justify-center gap-1.5 rounded-sm px-2.5 font-medium whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 data-[state=on]:bg-secondary data-[state=on]:inset-ring data-[state=on]:inset-ring-raised-edge data-[state=on]:text-foreground',
+        'inline-flex cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center justify-center gap-1.5 rounded-sm px-2.5 font-medium whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 data-[state=on]:bg-secondary data-[state=on]:inset-ring data-[state=on]:inset-ring-raised-edge data-[state=on]:text-foreground',
         className,
       )}
       {...props}
