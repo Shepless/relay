@@ -265,12 +265,13 @@ function VersionLine({ version, updateTo, offline, href, onOpen }: VersionLinePr
   const action = `Update to ${shownVersion(updateTo)}`;
   if (offline) return <span className={pill} aria-disabled="true" title={action}>{label}</span>;
   return (
-    <a href={href} aria-label={`${label}, ${action}`} title={action} className={cn(pill, 'hover:text-foreground')}
+    <a href={href} aria-label={`${label}, ${action}`} title={action}
+      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md hover:text-foreground md:min-h-0 md:min-w-0"
       onClick={(event) => {
         event.preventDefault();
         onOpen(href);
       }}>
-      {label}
+      <span className={pill}>{label}</span>
     </a>
   );
 }

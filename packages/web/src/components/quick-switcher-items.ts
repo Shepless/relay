@@ -27,6 +27,7 @@ export function buildQuickSwitcherItems({ projects, projectId, location, updateT
   for (const project of projects) {
     items.push({ id: `project:${project.projectId}`, group: 'Go to', label: project.summary.title || project.projectId, icon: 'layers', href: projectHref(project.projectId, 'lead'), needsYou: project.summary.needs > 0 });
   }
+  items.push({ id: 'add-project', group: 'Go to', label: 'Add project', icon: 'plus', href: homeHref({ add: '1' }) });
   if (projectId !== null) {
     for (const screen of PROJECT_NAV) items.push({ id: `screen:${screen.id}`, group: 'This project', label: screen.label, icon: NAV_ICON[screen.id], href: projectHref(projectId, screen.id) });
   }

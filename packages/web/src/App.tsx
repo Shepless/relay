@@ -106,7 +106,8 @@ function projectTitleOf(projects: { readonly projects: readonly { readonly proje
 /** The shell and its page, both read from the location hash alone. */
 function Workspace({ themePreference, offline }: { readonly themePreference: ThemePreference; readonly offline: boolean }) {
   const location = useLocation();
-  const projects = useLastReady(useView(PROJECTS_VIEW));
+  const projectsView = useView(PROJECTS_VIEW);
+  const projects = useLastReady(projectsView);
   const host = useLastReady(useView(HOST_VIEW));
   const projectIds = projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
   const target = redirectOf(location, projectIds);
@@ -138,7 +139,16 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
       </AppShell>
       {/* Beside the shell, not in it: the page beneath stays mounted whatever settings do, and no screen's header can portal into its bar. */}
       <SettingsModal location={location} updateTo={updateTo} render={({ section, tab }) => SETTINGS_PAGES[section]({ projectId, themePreference, tab: tab ?? undefined })} />
-      <QuickSwitcher offline={offline} open={switcherOpen} onOpenChange={setSwitcherOpen} projects={projects?.projects ?? []} projectId={projectId} location={location} updateTo={updateTo} />
+      <QuickSwitcher
+        open={switcherOpen}
+        onOpenChange={setSwitcherOpen}
+        projects={projects?.projects ?? []}
+        unreadProjects={projects === null ? projectsView : null}
+        projectId={projectId}
+        location={location}
+        updateTo={updateTo}
+        offline={offline}
+      />
     </FirstRunGate>
   );
 }

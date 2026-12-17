@@ -1,7 +1,10 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Fragment, useCallback, useEffect, useId, useState, type KeyboardEvent } from 'react';
 import { navigate } from '../layouts/nav';
+import type { TypedViewEntry } from '../transport/react';
 import { cn } from '../ui/cn';
+import { Separator } from '../ui/separator';
+import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { StatusBadge } from './relay/Status';
 import { buildQuickSwitcherItems, filterQuickSwitcherItems, type QuickSwitcherSource } from './quick-switcher-items';
@@ -24,10 +27,12 @@ function useToggleShortcut(open: boolean, setOpen: (open: boolean) => void): voi
 }
 
 /** The Cmd/Ctrl+K quick switcher: type to narrow, arrows to move, Enter to go. Navigation only; fed by views the app already follows. */
-export function QuickSwitcher({ open, onOpenChange, offline, ...source }: QuickSwitcherSource & {
+export function QuickSwitcher({ open, onOpenChange, offline, unreadProjects, ...source }: QuickSwitcherSource & {
   readonly open: boolean;
   readonly offline: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /** The projects view before the first successful read. */
+  readonly unreadProjects: TypedViewEntry<'projects'> | null;
 }) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
@@ -70,7 +75,7 @@ export function QuickSwitcher({ open, onOpenChange, offline, ...source }: QuickS
           className="motion-fade fixed top-[15vh] left-1/2 z-50 flex max-h-[70vh] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-2xl outline-none"
         >
           <DialogPrimitive.Title className="sr-only">Quick switcher</DialogPrimitive.Title>
-          <div className="flex items-center gap-2 border-b px-3">
+          <div className="flex items-center gap-2 px-3">
             <Icon name="search" className="text-muted-foreground" />
             <input
               role="combobox"
@@ -89,8 +94,10 @@ export function QuickSwitcher({ open, onOpenChange, offline, ...source }: QuickS
               onKeyDown={onKeyDown}
             />
           </div>
+          <Separator />
+          <ProjectListFeedback view={unreadProjects} empty={source.projects.length === 0} />
           <div role="listbox" id={listId} aria-label="Places" className="min-h-0 overflow-y-auto p-1.5">
-            {items.length === 0 && <p className="px-2 py-6 text-center text-sm text-muted-foreground">No matching places</p>}
+            {items.length === 0 && unreadProjects === null && <p role="status" className="px-2 py-6 text-center text-sm text-muted-foreground">No matching places</p>}
             {items.map((item, at) => (
               <Fragment key={item.id}>
                 {item.group !== items[at - 1]?.group && <p className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground">{item.group}</p>}
@@ -113,4 +120,13 @@ export function QuickSwitcher({ open, onOpenChange, offline, ...source }: QuickS
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );
+}
+
+function ProjectListFeedback({ view, empty }: { readonly view: TypedViewEntry<'projects'> | null; readonly empty: boolean }) {
+  const row = 'px-3 py-2 text-sm text-muted-foreground';
+  if (view?.status === 'loading') {
+    return <div role="status" className={row}><span className="sr-only">Loading projects…</span><Skeleton className="my-1 h-3 w-32" /></div>;
+  }
+  if (view?.status === 'error') return <p role="alert" className={row}>{view.message}</p>;
+  return empty ? <p role="status" className={row}>No projects yet</p> : null;
 }

@@ -1,23 +1,34 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { App } from '../App';
 import { parseHash } from '../layouts/nav';
+import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { useTransport } from '../transport/react';
 import { QuickSwitcher } from './QuickSwitcher';
 import { buildQuickSwitcherItems, filterQuickSwitcherItems } from './quick-switcher-items';
+import type { ThemePreference } from './theme-preference';
+
+vi.mock('../screens/Home', () => ({ Home: () => null }));
+vi.mock('../screens/LeadChat', () => ({ LeadChat: () => null }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PROJECTS = [
-  { projectId: 'p1', summary: { title: 'Alpha', needs: 2 } },
-  { projectId: 'p2', summary: { title: '', needs: 0 } },
+  project('p1', 'Alpha', 2),
+  project('p2', '', 0),
 ];
+
+function project(projectId: string, title: string, needs: number) {
+  return { projectId, engine: 'cold', summary: { title, active: 0, queued: 0, needs, releaseReady: 0, updatedAt: 1 } };
+}
 
 const LEAD = parseHash('#/p/p1/lead?chat=c1');
 const HOME = parseHash('#/home');
 
 afterEach(() => {
-  document.body.innerHTML = '';
+  unmountPages();
   window.history.replaceState(null, '', '#');
 });
 
@@ -51,7 +62,7 @@ function Harness({ offline }: { offline: boolean }) {
   const [open, setOpen] = useState(false);
   return <>
     <button onClick={() => setOpen(true)}>Open</button>
-    <QuickSwitcher offline={offline} open={open} onOpenChange={setOpen} projects={PROJECTS} projectId="p1" location={LEAD} updateTo="3.21.0" />
+    <QuickSwitcher offline={offline} open={open} onOpenChange={setOpen} projects={PROJECTS} unreadProjects={null} projectId="p1" location={LEAD} updateTo="3.21.0" />
   </>;
 }
 
@@ -63,6 +74,58 @@ function mount(offline = false) {
 const key = (init: KeyboardEventInit, target: EventTarget = document) => act(() => void target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })));
 const input = () => document.querySelector<HTMLInputElement>('input[role="combobox"]');
 const selected = () => document.querySelector('[role="option"][aria-selected="true"]')?.textContent;
+const dialog = () => document.querySelector('[role="dialog"]');
+const type = (value: string) => {
+  const field = input()!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
+
+function LiveApp() {
+  return <App socket={useTransport()} themePreference={{} as ThemePreference} />;
+}
+
+async function mountApp(hash: string) {
+  window.history.replaceState(null, '', hash);
+  const wire = renderOnWire(<LiveApp />);
+  await wire.show('host', { version: '3.20.0', updateAvailable: null });
+  return wire;
+}
+
+test('the workspace picker opens Add project from inside a project', async () => {
+  const wire = await mountApp('#/p/p1/lead?chat=c1');
+  await wire.show('projects', { projects: PROJECTS });
+  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Switch project"]')!;
+  expect(trigger.textContent).toBe('RAlpha');
+  act(() => trigger.click());
+  const add = Array.from(dialog()!.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent === 'Add project')!;
+  await act(async () => add.click());
+  expect(window.location.hash).toBe('#/home?add=1');
+  expect(input()).toBeNull();
+});
+
+test('the workspace picker distinguishes loading, failure and an empty list, and keeps projects on a lost read', async () => {
+  const open = () => act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Switch project"]')!.click());
+  const unread = await mountApp('#/home');
+  open();
+  expect(dialog()?.querySelector('[role="status"]')?.textContent).toBe('Loading projects…');
+  type('Alpha');
+  await unread.failView('projects', 'The connection dropped');
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('The connection dropped');
+  expect(dialog()?.textContent).not.toContain('No matching places');
+  unmountPages();
+
+  const wire = await mountApp('#/home');
+  await wire.show('projects', { projects: [] });
+  open();
+  expect(dialog()?.querySelector('[role="status"]')?.textContent).toBe('No projects yet');
+  await wire.show('projects', { projects: PROJECTS });
+  await wire.failView('projects', 'The connection dropped again');
+  expect(dialog()?.textContent).toContain('Alpha');
+  expect(dialog()?.querySelector('[role="status"], [role="alert"]')).toBeNull();
+});
 
 test('offline the switcher keeps project navigation but omits host settings and updates', () => {
   const root = mount(true);
@@ -110,13 +173,6 @@ test('arrows, Home and End move the selection (wrapping), and Enter navigates an
 test('typing filters live, shows the empty state, and closing by Esc or the shortcut resets query and selection', () => {
   const root = mount();
   key({ key: 'k', ctrlKey: true });
-  const type = (value: string) => {
-    const field = input()!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-  };
   type('effic');
   expect(document.querySelectorAll('[role="option"]')).toHaveLength(1);
   type('nothing here');

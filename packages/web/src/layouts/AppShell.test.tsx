@@ -229,6 +229,15 @@ test('on a phone a project has a menu button and project chip, no tab bar, and a
   click(phoneDock[2] as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/work?settings=connections');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  click(menu);
+  const update = find('a[aria-label="v3.20.0, Update to v3.21.0"]', find('[role="dialog"]'));
+  expect(update.classList.contains('min-h-11')).toBe(true);
+  expect(update.classList.contains('min-w-11')).toBe(true);
+  expect(update.querySelector('span.rounded-full')?.textContent).toBe('v3.20.0');
+  click(update);
+  expect(window.location.hash).toBe('#/p/p1/work?settings=server.updates');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => root.unmount());
 });
 
