@@ -7,7 +7,7 @@ import { Icon } from './relay/Icon';
 import { Pills } from './relay/Extras';
 import { MobileBody } from './relay/Mobile';
 import { Card, EmptyState } from './relay/Panel';
-import { SLICE_STATUS_TONE, StatusBadge, StatusDot, StatusIcon, WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
+import { SLICE_STATUS_TONE, SliceStatusDot, StatusBadge, StatusDot, StatusIcon, WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
 import { duration } from './SliceStepTrack';
 
 /**
@@ -263,10 +263,11 @@ interface CardProps {
   readonly onOpen: (sliceId: SliceId) => void;
 }
 
-/** What a card says of its status: the whole badge, or only the step while its lane already names the status. */
+/** Every card keeps its dot even when the lane already names its status. */
 function CardBadge({ entry: { status }, cue }: Pick<CardProps, 'entry' | 'cue'>) {
-  if (!SAID_BY_LANE.has(status.kind)) return <StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{statusText(status, cue)}</StatusBadge>;
-  return cue?.tone === 'step' ? <StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{cue.text}</StatusBadge> : null;
+  const dot = <SliceStatusDot status={status} />;
+  const label = SAID_BY_LANE.has(status.kind) ? (cue?.tone === 'step' ? cue.text : null) : statusText(status, cue);
+  return label === null ? dot : <StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{dot}{label}</StatusBadge>;
 }
 
 /** A cue that is not a step (that is the badge's): when it waits, is ready or merged. */
@@ -299,10 +300,10 @@ function PhoneCard({ entry, cue, onOpen }: CardProps) {
   return (
     <div data-slice={slice.sliceId}>
       <Card>
-        <div className="flex items-start gap-2">
-          <button type="button" onClick={open} className="flex-1 rounded-sm text-left text-[15px] leading-5 font-medium break-words focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">{slice.title}</button>
-          <Icon name="chevron-right" className="mt-0.5 text-muted-foreground" />
-        </div>
+        <button type="button" onClick={open} className="flex min-h-11 w-full items-center gap-2 rounded-sm text-left text-[15px] leading-5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+          <span className="min-w-0 flex-1 wrap-anywhere">{slice.title}</span>
+          <Icon name="chevron-right" className="text-muted-foreground" />
+        </button>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-xs tabular-nums text-muted-foreground">{place}</span>
           <SliceWorkType slug={slice.workflowSlug} />

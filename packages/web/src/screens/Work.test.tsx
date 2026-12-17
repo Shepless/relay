@@ -204,6 +204,8 @@ test('the Board lanes slices by status from Needs you through In progress to Don
   expect(titlesIn('In progress')).toEqual(['Engine', 'Flaky']);
   expect(titlesIn('Held')).toEqual(['Halted', 'Out of quota']);
   expect(titlesIn('Done')).toEqual(['Contract']);
+  expect(card(READY).querySelector('[data-tone="planned"][aria-hidden="true"]')).toBeTruthy();
+  expect(card(GATE).querySelector('[data-tone="needs_user"][aria-hidden="true"]')).toBeTruthy();
   // a hold names itself, not the step it stopped on; Retrying says its step; Ready matches what Build ready queues
   expect([GATE, DECIDE, STOPPED, QUOTA, RETRY, RUNNING, READY, BLOCKED, QUEUED, MERGED].map(footOf)).toEqual([
     'FeatureM6 · 06At gate', 'FeatureM6 · 07Needs decision', 'FeatureM6 · 08Stoppedat review', 'FeatureM6 · 09Waiting for quota', 'FeatureM6 · 10Retrying · test',
@@ -464,11 +466,18 @@ test('at 390px the Roadmap lists its milestones, a milestone drills into its own
   }
 });
 
-test('at 390px the Board is lane pills, and Build ready is the sticky footer', async () => {
+test('at 390px the Board has lane pills, a touch target spanning title and chevron, and a sticky Build ready footer', async () => {
   window.matchMedia = PHONE;
   try {
     const screen = await render('#/p/p1/work?tab=board');
     expect(Array.from(document.querySelectorAll('[role="radio"]'), (each) => each.textContent)).toEqual(['Needs you2', 'In progress2', 'Held2', 'Queued1', 'Planned3', 'Done1']);
+    await click(seg('Planned'));
+    const opener = button('Screen', card(READY));
+    expect(opener.classList.contains('min-h-11')).toBe(true);
+    act(() => void opener.querySelector('svg')?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await screen.show('slice', { ...DETAIL, sliceId: READY, state: 'planned' });
+    expect(dialog()?.querySelector('header span.tabular-nums')?.textContent).toBe('M6 › 02');
+    await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
     await click(button('Build ready · 1'));
     expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
     await click(byLabel('Filter'));
