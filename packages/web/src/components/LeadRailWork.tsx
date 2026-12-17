@@ -65,17 +65,17 @@ export function useRailWork(projectId: string): RailWork | null {
 const sentence = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 const joined = (parts: readonly (string | undefined)[]): string | undefined => parts.filter(Boolean).join(' · ') || undefined;
 
-const STEP_ICONS = new Map<string, IconName>([
+const PLAYBOOK_STEP_ICONS = new Map<string, IconName>([
   ['architecture', 'Blueprint'], ['ui_design', 'Palette'], ['research', 'Binoculars'], ['design', 'Palette'], ['build', 'Wrench'],
   ['review', 'Eye'], ['test', 'Flask'], ['checks', 'Flask'], ['repair', 'FirstAidKit'], ['merge', 'GitMerge'],
   ['replan', 'Blueprint'], ['resolve_conflict', 'GitMerge'], ['rebase_repair', 'FirstAidKit'],
 ]);
 
-function stepIcon(name: string, workflowSlug?: string) {
+function playbookStepIcon(name: string, workflowSlug?: string) {
   const key = name.toLowerCase().replace(/[ -]/g, '_');
-  if (key === 'design' && (workflowSlug === 'architecture' || workflowSlug === 'ui_design')) return STEP_ICONS.get(workflowSlug);
-  if (key === 'investigate' && workflowSlug === 'research') return STEP_ICONS.get(workflowSlug);
-  return STEP_ICONS.get(key);
+  if (key === 'design' && (workflowSlug === 'architecture' || workflowSlug === 'ui_design')) return PLAYBOOK_STEP_ICONS.get(workflowSlug);
+  if (key === 'investigate' && workflowSlug === 'research') return PLAYBOOK_STEP_ICONS.get(workflowSlug);
+  return PLAYBOOK_STEP_ICONS.get(key);
 }
 
 interface SliceCardProps extends RailSlice {
@@ -117,22 +117,34 @@ export function SliceCard({ slice, status, cue, now, onOpenSlice }: SliceCardPro
     <div {...pressable(() => onOpenSlice(slice.sliceId))} data-kind="slice"
       className="flex min-w-0 cursor-pointer flex-col gap-1 p-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
       <div className="flex items-center gap-1.5">
-        <SliceStatusIcon status={status} size={16} />
+        <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-primary' : ''} />
         <p className="line-clamp-2 text-[13px] leading-snug font-semibold wrap-anywhere">{sliceTitle(slice)}</p>
         <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{cue ?? elapsed}</span>
       </div>
       <SliceMetadata {...slice} />
-      {now !== undefined && slice.currentStep && <StepTrack slice={slice} status={status} />}
+      {(now !== undefined || needsOwner(status)) && slice.currentStep && <StepTrack slice={slice} status={status} />}
       {status.kind === 'waiting_owner' && <span className="text-xs text-warning wrap-anywhere">{joined([status.label, plainTitle(status.reason)])}</span>}
     </div>
   );
 }
 
-const STEP_OUTCOME_APPEARANCE = {
-  succeeded: { label: 'Done', tone: 'text-success' },
-  failed: { label: 'Failed', tone: 'text-destructive' },
-  pending: { label: 'Pending', tone: 'text-muted-foreground' },
+const STEP_STYLE = {
+  succeeded: { label: 'Done', node: 'bg-primary text-primary-foreground' },
+  failed: { label: 'Failed', node: 'border-[1.5px] border-destructive/80 text-destructive' },
+  pending: { label: 'Pending', node: 'border-[1.5px] border-muted-foreground/40' },
+  waiting: { label: 'Needs you', node: 'border-[1.5px] border-warning/80' },
+  active: { label: 'Running', node: 'border-[1.75px] border-primary bg-primary/12 ring-[2.5px] ring-primary/16' },
 };
+
+function StepNode({ state }: { state: keyof typeof STEP_STYLE }) {
+  return (
+    <span className={`inline-flex size-4 items-center justify-center rounded-full ${STEP_STYLE[state].node}`}>
+      {state === 'succeeded' && <Icon name="Check" size={12} />}
+      {state === 'failed' && <Icon name="x" size={12} className="stroke-[2.5]" />}
+      {state === 'active' && <span className="size-[5px] rounded-full bg-primary" />}
+    </span>
+  );
+}
 
 function stepOutcomeOf(outcomes: WorkRailSlice['stepOutcomes'], name: string | undefined) {
   return name !== undefined && outcomes && Object.hasOwn(outcomes, name) ? outcomes[name] : undefined;
@@ -145,40 +157,33 @@ function spent(done: boolean, ms: number | null | undefined) {
 }
 
 function StepTrack({ slice, status }: RailSlice) {
-  const { currentStep, stepIndex, stepTotal, stepNames, stepOutcomes, workflowSlug } = slice;
+  const { currentStep, stepNames, stepOutcomes } = slice;
   if (!currentStep) return null;
-  const current = status.kind === 'retrying' ? 'Retrying' : 'Running';
+  const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
+  const current = needsOwner(status) ? 'waiting' : 'active';
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
-      <div className="flex min-w-0 max-w-[63%] flex-1 items-center gap-1 overflow-x-auto p-1">
-        {stepNames?.map((name, i) => {
-          const active = name === currentStep;
-          const outcome = stepOutcomeOf(stepOutcomes, name) ?? 'pending';
-          const done = !active && outcome === 'succeeded';
-          const appearance = active ? { label: current, tone: 'text-info' } : STEP_OUTCOME_APPEARANCE[outcome];
-          const label = `${readable(name)} · ${appearance.label}${spent(done, slice.stepDurationsMs?.[i])}`;
-          const connected = (active || done) && stepOutcomeOf(stepOutcomes, stepNames[i - 1]) === 'succeeded';
-          return (
-            <Fragment key={name}>
-              {i > 0 && <span className={`h-px min-w-1 flex-1 ${connected ? 'bg-success' : 'bg-field-edge'}`} />}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span role="img" tabIndex={0} aria-label={label} className={`relative shrink-0 rounded-sm focus-visible:outline-2 focus-visible:outline-primary ${appearance.tone}`}>
-                    <Icon name={stepIcon(name, workflowSlug) ?? 'FlowArrow'} size={16} />
-                    {done && <Icon name="Check" size={12} className="absolute -right-1 -bottom-1 rounded-full bg-card" />}
-                    {active && <span className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-info ring-2 ring-card" />}
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent className="tabular-nums">{label}</TooltipContent>
-              </Tooltip>
-            </Fragment>
-          );
-        })}
-      </div>
-      <span className="flex min-w-0 gap-1 font-medium text-info tabular-nums">
-        <span className="truncate">{readable(currentStep)}</span>
-        {stepIndex && stepTotal ? <span className="shrink-0"> · {stepIndex}/{stepTotal}</span> : null}
-      </span>
+    <div className="flex min-w-0 items-start gap-1 overflow-x-auto p-1">
+      {names.map((name, i) => {
+        const state = name === currentStep ? current : stepOutcomeOf(stepOutcomes, name) ?? 'pending';
+        const title = readable(name);
+        const word = state === 'active' && status.kind === 'retrying' ? 'Retrying' : STEP_STYLE[state].label;
+        const label = `${title} · ${word}${spent(state === 'succeeded', slice.stepDurationsMs?.[i])}`;
+        const connected = names[i - 1] !== currentStep && stepOutcomeOf(stepOutcomes, names[i - 1]) === 'succeeded';
+        return (
+          <Fragment key={name}>
+            {i > 0 && <span className={`mt-[7.25px] h-[1.5px] min-w-3 flex-1 rounded-full ${connected ? 'bg-primary/70' : 'bg-muted-foreground/40'}`} />}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span role="img" tabIndex={0} aria-label={label} className="flex shrink-0 flex-col items-center gap-[5px] rounded-sm focus-visible:outline-2 focus-visible:outline-primary">
+                  <StepNode state={state} />
+                  <span className={`text-[10.5px] whitespace-nowrap ${state === 'active' ? 'font-medium text-primary' : 'text-muted-foreground'}`}>{title}</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent className="tabular-nums">{label}</TooltipContent>
+            </Tooltip>
+          </Fragment>
+        );
+      })}
     </div>
   );
 }
@@ -193,7 +198,7 @@ function playbookStatus(run: RailPlaybook, now: number) {
   if (active === undefined || (waiting === undefined && run.state !== 'running')) return { status: { label: RUN_STYLE[run.state].word, ...optionalDetail(plainTitle(run.title)) }, position };
   const elapsed = waiting !== undefined || active.startedAt === null ? undefined : duration(now - active.startedAt);
   const label = waiting === undefined ? sentence(active.name) : 'Waiting at gate';
-  const icon = waiting === undefined ? stepIcon(active.name, run.workflowSlug) : undefined;
+  const icon = waiting === undefined ? playbookStepIcon(active.name, run.workflowSlug) : undefined;
   const detail = joined([plainTitle(run.title), waiting && `${position}/${run.steps.length}`]);
   return { status: { label, icon, ...optionalDetail(detail) }, position, elapsed, model: active.model };
 }

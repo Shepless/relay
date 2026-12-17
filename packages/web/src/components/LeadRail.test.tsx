@@ -7,6 +7,7 @@ import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { XL_UP } from '../ui/use-media-query';
+import { TooltipProvider } from '../ui/tooltip';
 import { LeadActivity, LeadRail } from './LeadRail';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -129,6 +130,7 @@ test('Agents shows live work on Source, prioritizes owner holds and clears when 
   expect(document.querySelector('[data-kind=slice] p')?.textContent).toBe('M127-1 Build');
   expect(document.querySelector('[aria-label=Recent]')).toBeNull();
   expect(agents!.querySelector('.sr-only')?.textContent).toBe('1 active');
+  expect(document.querySelector('[data-kind=slice] [data-tone=building]')?.classList.contains('text-primary')).toBe(true);
   act(() => source!.click());
   const dot = agents!.querySelector('[data-tone="building"]');
   expect(Array.from(dot!.classList)).toEqual(expect.arrayContaining(['text-info', 'animate-pulse', 'motion-reduce:animate-none']));
@@ -140,6 +142,9 @@ test('Agents shows live work on Source, prioritizes owner holds and clears when 
   expect(agents!.querySelector('.text-warning')).not.toBeNull();
   expect(agents!.querySelector('.animate-pulse')).toBeNull();
 
+  act(() => agents!.click());
+  expect(document.querySelector('[aria-label="Build · Needs you"]')?.firstElementChild?.className).toContain('border-warning');
+  act(() => source!.click());
   await wire.show('workRail', { ...work, active: [], queued: [{ ...slice, state: 'queued', currentStep: null, queuedSeq: 1 }] });
   expect(agents!.querySelector('[data-tone], .sr-only')).toBeNull();
   expect(wire.views().filter(name => name === 'workRail')).toHaveLength(1);
@@ -236,7 +241,7 @@ test('a worktree retries the same slice and follows its milestone order after a 
   }));
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   onTestFinished(() => { act(() => root.unmount()); socket.close(); });
-  act(() => root.render(<TransportProvider socket={socket}><LeadRail {...props} /></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><LeadRail {...props} /></TooltipProvider></TransportProvider>));
   act(() => document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')[1]!.click());
   const trigger = document.querySelector('[aria-label="Branch / Worktree: main"]')!;
   act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));

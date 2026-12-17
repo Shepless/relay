@@ -205,6 +205,19 @@ test('built-in playbooks show the workflow glyph even when their step names coin
     .toEqual(Array.from(expected.children, svg => svg.innerHTML));
 });
 
+function expectStepNodes(steps: HTMLElement[]) {
+  const nodes = steps.map(step => step.firstElementChild!);
+  expect(nodes.map(node => node.className)).toEqual(
+    ['bg-primary', 'border-destructive', 'bg-primary', 'border-primary', 'border-muted-foreground'].map(tone => expect.stringContaining(tone)),
+  );
+  expect(nodes[0]?.querySelector('svg')).not.toBeNull();
+  expect(nodes[1]?.querySelector('svg.lucide-x')).not.toBeNull();
+  expect(nodes[3]?.querySelector('.rounded-full.bg-primary')).not.toBeNull();
+  expect(nodes[4]?.childElementCount).toBe(0);
+  expect(steps[3]?.previousElementSibling?.className).toContain('bg-primary/70');
+  expect(steps[4]?.previousElementSibling?.className).toContain('bg-muted-foreground');
+}
+
 test('active repair shows one code, workflow, provider, effort and a focusable tooltip for each step', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const live = railSlice(1, 'A **very long** slice title (M6-1)', {
@@ -216,14 +229,21 @@ test('active repair shows one code, workflow, provider, effort and a focusable t
   renderRail({ ...BUSY, work: { ...WORK, active: [live] } });
   const [slice] = rows('Active');
   expect(textOf(slice, 'p', 'className')).toContain('line-clamp-2');
-  expect(slice?.textContent).toMatch(/^M6-1 A very long slice title\d+sFeaturegpt-6.3-astra · MediumRepair · 4\/5$/);
+  expect(slice?.textContent).toMatch(/^M6-1 A very long slice title\d+sFeaturegpt-6.3-astra · Medium/);
   expect(slice?.querySelector('[data-provider-logo="codex"]')).not.toBeNull();
   expect(slice?.querySelector('[data-work-type="feature"] svg')).not.toBeNull();
-  const icons = Array.from(slice!.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
-  expect(icons.map(icon => icon.ariaLabel)).toEqual(['Build · Done (1m 14s)', 'Test · Failed', 'Review · Done', 'Repair · Running', 'Merge · Pending']);
-  for (const icon of icons) {
-    await act(async () => icon.focus());
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(icon.ariaLabel);
+  const steps = Array.from(slice!.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
+  expect(steps.map(step => step.ariaLabel)).toEqual(['Build · Done (1m 14s)', 'Test · Failed', 'Review · Done', 'Repair · Running', 'Merge · Pending']);
+  expectStepNodes(steps);
+  for (const [i, trigger] of steps.entries()) {
+    expect(trigger.classList.contains('flex-col')).toBe(true);
+    expect(trigger.firstElementChild?.className).toContain('size-4');
+    const label = trigger.lastElementChild!;
+    expect(label.textContent).toBe(trigger.ariaLabel?.split(' · ')[0]);
+    expect(label.className).toContain('text-[10.5px]');
+    expect(label.className).toContain(i === 3 ? 'text-primary' : 'text-muted-foreground');
+    await act(async () => trigger.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(trigger.ariaLabel);
   }
 });
 
