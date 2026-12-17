@@ -1,7 +1,6 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { FirstRunWizard } from './components/FirstRunWizard';
-import { ContextSwitcher, ProjectSwitcherSheet } from './components/ContextSwitcher';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
@@ -14,7 +13,6 @@ import { TransportProvider, useLastReady, useView } from './transport/react';
 import { useStore } from './transport/store';
 import type { RelaySocket, ViewValue } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
-import { BELOW_MD, useMediaQuery } from './ui/use-media-query';
 
 // Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
 const Home = lazy(() => import('./screens/Home').then((module) => ({ default: module.Home })));
@@ -105,16 +103,6 @@ function projectTitleOf(projects: { readonly projects: readonly { readonly proje
   return project === undefined ? null : project.summary.title || project.projectId;
 }
 
-/** The phone's project switcher sheet, rendered by `switcher(selected)` and opened by `openSwitcher`; it never shows, or stays open, once the window is wider than a phone. */
-function usePhoneSwitcher(): readonly [(selected: string | null) => ReactNode, () => void] {
-  const phone = useMediaQuery(BELOW_MD);
-  const [open, setOpen] = useState(false);
-  // Its sheet unmounts on widening without reporting a close, so losing the phone closes it; else it would reopen on return.
-  if (open && !phone) setOpen(false);
-  const switcher = (selected: string | null) => (phone ? <ProjectSwitcherSheet selected={selected} open={open} onOpenChange={setOpen} /> : null);
-  return [switcher, () => setOpen(true)];
-}
-
 /** The shell and its page, both read from the location hash alone. */
 function Workspace({ themePreference, offline }: { readonly themePreference: ThemePreference; readonly offline: boolean }) {
   const location = useLocation();
@@ -129,7 +117,7 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
   const known = (projectId: string | null) => (projectId !== null && projectIds?.has(projectId) === true ? projectId : null);
   const projectId = known(location.kind === 'project' ? location.projectId : null);
   const [unreadScreens, markUnread] = useUnreadScreens();
-  const [switcher, openSwitcher] = usePhoneSwitcher();
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   // Nothing of the app paints before the host answers: on a fresh install the first thing seen is the wizard, never Home.
   if (host === null) return <div className="min-h-dvh bg-background" />;
   const updateTo = host.updateAvailable;
@@ -139,9 +127,8 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
       {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} onChange={markUnread} />}
       <AppShell
         location={location}
-        sidebarHeader={<ContextSwitcher selected={projectId} />}
         projectTitle={projectTitleOf(projects, projectId)}
-        onOpenProjectSwitcher={openSwitcher}
+        onOpenProjectSwitcher={() => setSwitcherOpen(true)}
         unreadScreens={unreadScreens}
         version={version}
         updateTo={updateTo}
@@ -151,8 +138,7 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
       </AppShell>
       {/* Beside the shell, not in it: the page beneath stays mounted whatever settings do, and no screen's header can portal into its bar. */}
       <SettingsModal location={location} updateTo={updateTo} render={({ section, tab }) => SETTINGS_PAGES[section]({ projectId, themePreference, tab: tab ?? undefined })} />
-      {switcher(projectId)}
-      <QuickSwitcher projects={projects?.projects ?? []} projectId={projectId} location={location} updateTo={updateTo} />
+      <QuickSwitcher offline={offline} open={switcherOpen} onOpenChange={setSwitcherOpen} projects={projects?.projects ?? []} projectId={projectId} location={location} updateTo={updateTo} />
     </FirstRunGate>
   );
 }

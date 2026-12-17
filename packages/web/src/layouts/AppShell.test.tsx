@@ -49,7 +49,7 @@ const stubPhone = () => {
 function shellAt(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver />, offline = false, onOpenSwitcher }: ShellOptions = {}) {
   return (
     <SlideOverProvider>
-      <AppShell location={parseHash(hash)} sidebarHeader={<div>Context switcher</div>} projectTitle="Relay" onOpenProjectSwitcher={onOpenSwitcher} unreadScreens={unread} version="3.20.0" updateTo={updateTo} offline={offline}>
+      <AppShell location={parseHash(hash)} projectTitle="Relay" onOpenProjectSwitcher={onOpenSwitcher ?? vi.fn()} unreadScreens={unread} version="3.20.0" updateTo={updateTo} offline={offline}>
         {children}
       </AppShell>
     </SlideOverProvider>
@@ -84,27 +84,34 @@ const dock = (within: ParentNode = document) => buttons(find('[role="toolbar"][a
 
 test('the desktop sidebar is fixed on Home and a project: switcher on top, the five-icon dock and the version pinned below, and the top bar holds only the screens\' slot', () => {
   for (const [hash, updateHref] of [['#/home', '#/home?settings=server.updates'], ['#/p/p1/work?tab=board', '#/p/p1/work?tab=board&settings=server.updates']] as const) {
-    const root = renderShell(hash);
+    const open = vi.fn();
+    const root = renderShell(hash, { onOpenSwitcher: open });
     const sidebar = find('aside[aria-label="Sidebar"]');
     expect(sidebar.className).toContain('w-rail-nav');
-    expect(sidebar.firstElementChild?.textContent).toBe('Context switcher');
-    expect(find('header').textContent).not.toMatch(/Context switcher|v3\.2[01]\.0|Update/);
+    const trigger = find('button[aria-label="Switch project"]', sidebar);
+    expect(trigger.textContent).toBe(hash === '#/home' ? 'RAll projects' : 'RRelay');
+    click(trigger);
+    click(find('button[aria-label="Quick switcher"]', sidebar));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(find('[aria-live="polite"]', sidebar).textContent).toBe('Connected');
+    expect(find('header').textContent).not.toMatch(/Ctrl\+K|⌘K|v3\.2[01]\.0|Update/);
     expect(document.querySelector('header button[aria-label="Settings"]')).toBeNull();
     expect(buttons(sidebar).some((button) => button.textContent === 'System settings')).toBe(false);
     const icons = dock(sidebar);
     expect(icons.map((button) => button.getAttribute('aria-label'))).toEqual([...DOCK.slice(0, 4), 'Server & Updates, update available']);
     expect(icons.map((button) => button.dataset.settingsSection)).toEqual(['general', 'subscriptions', 'connections', 'workflows', 'server']);
     for (const button of icons) {
-      expect(button.className).toContain('size-9');
+      expect(button.className).toContain('h-7');
       expect(button.hasAttribute('title')).toBe(false);
       expect(button.getAttribute('aria-haspopup')).toBe('dialog');
       expect(button.getAttribute('aria-expanded')).toBe('false');
-      expect(button.querySelector('svg')).not.toBeNull();
+      expect(button.className).toContain('text-muted-foreground');
+      expect(button.querySelector('svg')?.getAttribute('fill')).toBe('currentColor');
     }
     expect(icons.map((button) => button.querySelector('[aria-hidden="true"].bg-primary') !== null)).toEqual([false, false, false, false, true]);
     expect(find('[data-settings-dock]', sidebar).className).toContain('pointer-events-auto');
     expect(sidebar.lastElementChild?.textContent).toContain('v3.20.0');
-    expect(links(sidebar).find((link) => link.textContent === 'Update to v3.21.0')?.getAttribute('href')).toBe(updateHref);
+    expect(links(sidebar).find((link) => link.getAttribute('aria-label') === 'v3.20.0, Update to v3.21.0')?.getAttribute('href')).toBe(updateHref);
     act(() => root.unmount());
     document.body.innerHTML = '';
   }
@@ -131,7 +138,7 @@ test('a dock icon is named by a tooltip on focus, opens its area over the page k
   window.history.replaceState(null, '', '#/p/p1/lead?chat=c1&settings=server.updates'); // a link that arrived with Settings open
   const open = renderShell('#/p/p1/lead?chat=c1&settings=server.updates');
   expect(dock().map((button) => button.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false', 'false', 'true']);
-  expect(dock()[4]?.className).toContain('after:bg-primary');
+  expect(dock()[4]?.className).toContain('text-primary');
   const opened = window.history.length;
   click(dock()[1] as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/lead?chat=c1&settings=subscriptions');
@@ -152,18 +159,20 @@ test('the version line opens Updates in place when Settings is already open; off
   expect(dock().map((button) => [button.disabled, button.getAttribute('aria-label')])).toEqual(DOCK.map((name) => [true, `${name}, unavailable while offline`]));
   expect(find('[data-settings-dock]').querySelector('.bg-primary')).toBeNull();
   expect(links(document.body)).toHaveLength(0);
-  expect(find('[aria-disabled="true"]').textContent).toBe('Update to v3.21.0');
+  expect(find('[aria-live="polite"]').textContent).toBe('Offline');
   act(() => offline.unmount());
 });
 
-test('a desktop project has three space-separated page groups with a wrench for Project settings, and a contextual slide-over', () => {
+test('a desktop project has two named groups, separate Project settings, and a contextual slide-over', () => {
   const root = renderShell('#/p/p1/work', { unread: new Set<ProjectScreen>(['triggers']) });
   const rail = find('nav[aria-label="Navigation"]');
   expect(Array.from(rail.children).map((group) => buttons(group).map((button) => button.textContent))).toEqual([['Lead', 'Work', 'Releases', 'Preview'], ['Triggers', 'Documents', 'Efficiency'], ['Project settings']]);
   expect(find('[aria-current="page"]', rail).textContent).toBe('Work');
   expect(buttons(rail).filter((button) => dots(button, 'Unread') > 0).map((button) => button.textContent)).toEqual(['Triggers']);
-  expect(buttons(rail).find((button) => button.textContent === 'Project settings')?.querySelector('svg.lucide-wrench')).not.toBeNull();
-  expect(rail.querySelector('svg.lucide-settings')).toBeNull();
+  expect(Array.from(rail.querySelectorAll('h2'), heading => heading.textContent)).toEqual(['Workspace', 'Insights']);
+  expect(rail.lastElementChild?.firstElementChild?.tagName).toBe('HR');
+  expect(find('[aria-current] svg', rail).getAttribute('class')).toContain('text-primary');
+  expect(buttons(rail).every(button => button.classList.contains('h-7') && button.querySelector('svg[fill="currentColor"]'))).toBe(true);
   expect(document.querySelector('nav[aria-label="Primary navigation"]')).toBeNull();
 
   click(buttons(rail).find((button) => button.textContent === 'Efficiency') ?? rail);
@@ -198,6 +207,7 @@ test('on a phone a project has a menu button and project chip, no tab bar, and a
   expect(drawer.getAttribute('data-side')).toBe('left');
   expect(Array.from(find('nav', drawer).children).map((group) => buttons(group).map((button) => button.textContent))).toEqual([['Lead', 'Work', 'Releases', 'Preview'], ['Triggers', 'Documents', 'Efficiency'], ['Project settings']]);
   expect(find('[aria-current="page"]', drawer).textContent).toBe('Work');
+  expect(find('[aria-current]', drawer).classList.contains('min-h-11')).toBe(true);
   expect(drawer.textContent).toContain('v3.20.0');
   click(buttons(drawer).find((button) => button.textContent === 'Documents') as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/documents');
@@ -212,7 +222,7 @@ test('on a phone a project has a menu button and project chip, no tab bar, and a
   const reopened = find('[role="dialog"]');
   const phoneDock = dock(reopened);
   expect(phoneDock.map((button) => button.getAttribute('aria-label'))).toEqual([...DOCK.slice(0, 4), 'Server & Updates, update available']);
-  expect(phoneDock.every((button) => button.className.includes('size-11'))).toBe(true);
+  expect(phoneDock.every((button) => button.className.includes('h-11'))).toBe(true);
   expect(find('[data-settings-dock]', reopened).className).not.toContain('pointer-events-auto');
   act(() => phoneDock[4]?.focus());
   expect(document.querySelector('[role="tooltip"]')).toBeNull();

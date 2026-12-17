@@ -24,19 +24,23 @@ function useToggleShortcut(open: boolean, setOpen: (open: boolean) => void): voi
 }
 
 /** The Cmd/Ctrl+K quick switcher: type to narrow, arrows to move, Enter to go. Navigation only; fed by views the app already follows. */
-export function QuickSwitcher(source: QuickSwitcherSource) {
-  const [open, setOpen] = useState(false);
+export function QuickSwitcher({ open, onOpenChange, offline, ...source }: QuickSwitcherSource & {
+  readonly open: boolean;
+  readonly offline: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const listId = useId();
   // Every open/close path (Esc, outside click, shortcut, pick) goes through here so a reopen starts fresh.
   const change = useCallback((next: boolean) => {
-    setOpen(next);
+    onOpenChange(next);
     setQuery('');
     setIndex(0);
-  }, []);
+  }, [onOpenChange]);
   useToggleShortcut(open, change);
-  const items = filterQuickSwitcherItems(buildQuickSwitcherItems(source), query);
+  const places = open ? buildQuickSwitcherItems(source) : [];
+  const items = filterQuickSwitcherItems(offline ? places.filter(item => item.id !== 'update' && !item.id.startsWith('settings:')) : places, query);
   const active = Math.min(index, items.length - 1);
   const activeId = items[active] === undefined ? undefined : `${listId}:${items[active].id}`;
   useEffect(() => {
@@ -76,7 +80,7 @@ export function QuickSwitcher(source: QuickSwitcherSource) {
               aria-label="Go to"
               autoComplete="off"
               placeholder="Go to…"
-              className="h-11 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+              className="h-11 w-full bg-transparent text-base md:text-sm outline-none placeholder:text-muted-foreground"
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
@@ -94,7 +98,7 @@ export function QuickSwitcher(source: QuickSwitcherSource) {
                   role="option"
                   id={`${listId}:${item.id}`}
                   aria-selected={at === active}
-                  className={cn('flex h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-sm', at === active && 'bg-accent text-accent-foreground')}
+                  className={cn('flex h-11 md:h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-sm', at === active && 'bg-accent text-accent-foreground')}
                   onMouseMove={() => setIndex(at)}
                   onClick={() => go(item.href)}
                 >

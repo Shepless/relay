@@ -18,7 +18,7 @@ interface NavItemDef {
 const FOCUS_INSET = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary';
 
 interface NavBodyProps {
-  /** Space-separated groups of items, no headings. */
+  readonly headings?: readonly string[] | undefined;
   readonly groups: readonly (readonly NavItemDef[])[];
   readonly activeId: string;
   readonly onSelect?: ((id: string) => void) | undefined;
@@ -28,12 +28,16 @@ interface NavBodyProps {
   readonly touch?: boolean;
 }
 
-function NavGroups({ groups, activeId, onSelect, emptyBody, touch = false }: NavBodyProps) {
+function NavGroups({ groups, headings, activeId, onSelect, emptyBody, touch = false }: NavBodyProps) {
+  const rowSize = touch ? cn('text-sm', headings ? 'min-h-11' : 'min-h-12') : 'h-7 text-[13px]';
   if (groups.length === 0) return <>{emptyBody}</>;
   return (
     <>
-      {groups.map((items) => (
-        <div key={items[0]?.id} className="flex flex-col gap-0.5">
+      {groups.map((items, index) => (
+        <div key={items[0]?.id} className="flex shrink-0 flex-col">
+          {headings && (headings[index]
+            ? <h2 className={cn('px-2.25 pb-1.25 text-[11px] leading-4 font-medium text-muted-foreground', index > 0 && 'mt-4.5')}>{headings[index]}</h2>
+            : <hr className="mx-2.25 mt-2.5 mb-2.25 border-hairline" />)}
           {items.map((item) => {
             const on = item.id === activeId;
             return (
@@ -42,12 +46,17 @@ function NavGroups({ groups, activeId, onSelect, emptyBody, touch = false }: Nav
                 type="button"
                 aria-current={on ? 'page' : undefined}
                 onClick={() => onSelect?.(item.id)}
-                className={cn('flex shrink-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm font-medium transition-colors duration-100', touch ? 'min-h-12' : 'h-9', FOCUS_INSET, on ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-secondary hover:text-foreground')}
+                className={cn(
+                  'group flex shrink-0 items-center gap-2.5 rounded-md px-2.25 text-left font-medium transition-colors duration-100',
+                  rowSize,
+                  FOCUS_INSET,
+                  on ? 'bg-primary/22 font-semibold inset-shadow-[0_1px_var(--hairline)] hover:bg-primary/27' : 'hover:bg-hairline',
+                )}
               >
-                <Icon name={item.icon} />
+                <Icon name={item.icon} size={touch ? 18 : 16} className={on ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.unread && !on ? <span role="img" aria-label={item.unreadLabel ?? 'Unread'} className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
-                {touch && on ? <Icon name="check" className="text-primary" /> : null}
+                {touch && !headings && on ? <Icon name="check" className="text-primary" /> : null}
               </button>
             );
           })}
@@ -56,6 +65,10 @@ function NavGroups({ groups, activeId, onSelect, emptyBody, touch = false }: Nav
     </>
   );
 }
+
+const SURFACE = 'bg-[color-mix(in_srgb,var(--sidebar)_33%,var(--background))]';
+const PAGES = 'flex min-h-0 flex-1 flex-col overflow-y-auto px-2.5 pt-2.25 pb-2';
+const BASE = 'shrink-0 border-t border-hairline bg-linear-to-b from-hairline to-transparent px-2.5 pt-1.5';
 
 interface NavRailProps extends Omit<NavBodyProps, 'touch'> {
   /** The switcher, in the sidebar's top row. */
@@ -69,15 +82,15 @@ interface NavRailProps extends Omit<NavBodyProps, 'touch'> {
 }
 
 /** The fixed, full-height desktop sidebar of Home, a project and Settings. It never collapses. */
-export function NavRail({ header, backAction, groups, activeId, onSelect, label, emptyBody, footer }: NavRailProps) {
+export function NavRail({ header, backAction, groups, headings, activeId, onSelect, label, emptyBody, footer }: NavRailProps) {
   return (
-    <aside aria-label="Sidebar" className="flex w-rail-nav shrink-0 flex-col border-r border-border bg-sidebar">
+    <aside aria-label="Sidebar" className={cn('flex w-rail-nav shrink-0 flex-col border-r border-hairline', SURFACE)}>
       {header ? <div className="flex h-13 shrink-0 items-center px-2">{header}</div> : null}
-      <nav aria-label={label ?? 'Navigation'} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 pt-1 pb-2">
+      <nav aria-label={label ?? 'Navigation'} className={cn(PAGES, !headings && 'gap-4')}>
         {backAction}
-        <NavGroups groups={groups} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} />
+        <NavGroups groups={groups} headings={headings} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} />
       </nav>
-      {footer ? <div className="shrink-0 border-t border-border p-2">{footer}</div> : null}
+      {footer ? <div className={BASE}>{footer}</div> : null}
     </aside>
   );
 }
@@ -91,21 +104,21 @@ interface NavDrawerProps extends Omit<NavBodyProps, 'touch'> {
 }
 
 /** The phone's sidebar: the same groups as `NavRail`, in a slide-over drawer from the left. */
-export function NavDrawer({ open, onOpenChange, header, groups, activeId, onSelect, emptyBody, footer }: NavDrawerProps) {
+export function NavDrawer({ open, onOpenChange, header, groups, headings, activeId, onSelect, emptyBody, footer }: NavDrawerProps) {
   return (
     <UiSheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="left" aria-describedby={undefined} className="gap-0 bg-sidebar p-0">
+      <SheetContent side="left" aria-describedby={undefined} className={cn('gap-0 p-0', SURFACE)}>
         <SheetTitle className="sr-only">Navigation</SheetTitle>
-        <div className="flex h-13 shrink-0 items-center gap-1 pr-1 pl-2">
+        <div className="flex h-15 shrink-0 items-center gap-1 pr-1 pl-2">
           <div className="min-w-0 flex-1">{header}</div>
           <SheetClose asChild>
             <IconButton icon="x" label="Close navigation" size="touch" />
           </SheetClose>
         </div>
-        <nav aria-label="Navigation" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 pt-1 pb-2">
-          <NavGroups groups={groups} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} touch />
+        <nav aria-label="Navigation" className={cn(PAGES, !headings && 'gap-4')}>
+          <NavGroups groups={groups} headings={headings} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} touch />
         </nav>
-        {footer ? <div className="shrink-0 border-t border-border p-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">{footer}</div> : null}
+        {footer ? <div className={cn(BASE, 'pb-[env(safe-area-inset-bottom)]')}>{footer}</div> : null}
       </SheetContent>
     </UiSheet>
   );

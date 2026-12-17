@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
 import { parseHash } from '../layouts/nav';
@@ -47,14 +47,31 @@ test('filter keeps items containing every token, ignoring case', () => {
   expect(filterQuickSwitcherItems(items, 'zzz')).toEqual([]);
 });
 
-function mount() {
+function Harness({ offline }: { offline: boolean }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button onClick={() => setOpen(true)}>Open</button>
+    <QuickSwitcher offline={offline} open={open} onOpenChange={setOpen} projects={PROJECTS} projectId="p1" location={LEAD} updateTo="3.21.0" />
+  </>;
+}
+
+function mount(offline = false) {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<QuickSwitcher projects={PROJECTS} projectId="p1" location={LEAD} updateTo="3.21.0" />));
+  act(() => root.render(<Harness offline={offline} />));
   return root;
 }
 const key = (init: KeyboardEventInit, target: EventTarget = document) => act(() => void target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })));
 const input = () => document.querySelector<HTMLInputElement>('input[role="combobox"]');
 const selected = () => document.querySelector('[role="option"][aria-selected="true"]')?.textContent;
+
+test('offline the switcher keeps project navigation but omits host settings and updates', () => {
+  const root = mount(true);
+  key({ key: 'k', ctrlKey: true });
+  const list = document.querySelector('[role="listbox"]')!;
+  expect(list.textContent).toContain('Project settings');
+  expect(list.textContent).not.toMatch(/System settings|Update to/);
+  act(() => root.unmount());
+});
 
 test('Cmd/Ctrl+K toggles, and never opens over another dialog', () => {
   const root = mount();
@@ -106,13 +123,13 @@ test('typing filters live, shows the empty state, and closing by Esc or the shor
   expect(document.body.textContent).toContain('No matching places');
   key({ key: 'Escape' }, input()!);
   expect(input()).toBeNull();
-  key({ key: 'k', ctrlKey: true });
+  act(() => document.querySelector('button')!.click());
   expect(input()?.value).toBe('');
   type('settings');
   key({ key: 'End' }, input()!);
   key({ key: 'k', ctrlKey: true }, input()!);
   expect(input()).toBeNull();
-  key({ key: 'k', ctrlKey: true });
+  act(() => document.querySelector('button')!.click());
   expect(input()?.value).toBe('');
   expect(selected()).toBe('Home');
   act(() => root.unmount());
