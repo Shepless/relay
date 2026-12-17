@@ -607,22 +607,27 @@ test('the phone header keeps a static Lead heading and touch actions, and a bare
 test('phone Activity opens the rail items with pinned tabs and closes on a row', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat();
-  await openChat(screen);
-  // closed, the sheet subscribes to nothing: its views open with it
-  expect(screen.subOf('workRail')).toBeUndefined();
-  act(() => button('Activity').click());
-  feedRail(screen);
-  const activity = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Activity'))!;
-  // the tabs are the sheet's fixed row, the items scroll under them
-  expect(activity().querySelector('[aria-label="Inspector"]')).not.toBeNull();
-  expect(activity().querySelector('.overflow-y-auto [aria-label="Inspector"]')).toBeNull();
-  expect(Array.from(activity().querySelectorAll('[data-slot="toggle-group-item"]')).map((tab) => tab.textContent)).toEqual(['Agents', 'Source']);
-  expect(Array.from(activity().querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Active']);
-  act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Composer')))!.click());
-  // the row closes the sheet and opens the slice, live
-  expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
-  expect(screen.sent.some((message) => message.view?.name === 'slice' && message.view.sliceId === SLICE)).toBe(true);
-  act(() => screen.root.unmount());
+  try {
+    await openChat(screen);
+    // closed, the sheet subscribes to nothing: its views open with it
+    expect(screen.subOf('workRail')).toBeUndefined();
+    act(() => button('Activity').click());
+    const activity = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Activity'))!;
+    // the tabs are the sheet's fixed row, the items scroll under them
+    expect(activity().querySelector('[aria-label="Inspector"]')).not.toBeNull();
+    expect(activity().querySelector('.overflow-y-auto [aria-label="Inspector"]')).toBeNull();
+    const tabs = activity().querySelectorAll('[data-slot="toggle-group-item"]');
+    expect(Array.from(tabs, tab => tab.textContent)).toEqual(['Agents', 'Source']);
+    feedRail(screen);
+    expect(tabs[0]!.querySelector('.sr-only')?.textContent).toBe('1 needs you');
+    expect(Array.from(activity().querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Active']);
+    act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Composer')))!.click());
+    // the row closes the sheet and opens the slice, live
+    expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
+    expect(screen.sent.some((message) => message.view?.name === 'slice' && message.view.sliceId === SLICE)).toBe(true);
+  } finally {
+    act(() => screen.root.unmount());
+  }
 });
 
 test('toolbar search focuses the input, Escape closes it and Ctrl+F reopens it', async () => {
