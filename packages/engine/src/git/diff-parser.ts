@@ -212,6 +212,7 @@ export function addedFile(path: string, content: string | null, size: number, sp
   const lines = content === '' ? [] : content.replace(/\n$/, '').split('\n');
   const counted = { ...change, additions: lines.length };
   const reason = spender.admit(size, lines.length);
+  if (reason !== null) return fileOf(counted, [], reason);
   const hunks: DiffHunk[] = lines.length === 0 ? [] : [{
     header: `@@ -0,0 +1${lines.length === 1 ? '' : `,${lines.length}`} @@`, oldStart: 0, oldLines: 0, newStart: 1, newLines: lines.length,
     lines: lines.map((text, at) => ({ kind: 'add', oldLine: null, newLine: at + 1, text })),

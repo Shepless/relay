@@ -109,6 +109,27 @@ test('full-file context is restricted to tracked text and bounded by bytes and l
   expect(await readSliceDiff(places, S2, 'shared.txt', true)).toMatchObject(context);
 });
 
+test('full-file selection preserves a landed empty file deletion', async () => {
+  const { repo, places, conn } = project();
+  const base = commit(repo, { placeholder: '' });
+  unlinkSync(join(repo, 'placeholder'));
+  landed(conn, S2, base, commit(repo, {}), ['placeholder']);
+  expect(await readSliceDiff(places, S2, 'placeholder', true)).toMatchObject({
+    files: [{ path: 'placeholder', status: 'deleted', hunks: [] }],
+  });
+});
+
+test('full-file selection excludes an ignored replacement for a deleted empty file', async () => {
+  const { repo, places } = project();
+  commit(repo, { placeholder: '' });
+  sh(repo, 'rm', '--cached', 'placeholder');
+  writeFileSync(join(repo, '.gitignore'), 'placeholder\n');
+  writeFileSync(join(repo, 'placeholder'), 'private contents');
+  expect(await readWorkingDiff(places, 'placeholder', false, true)).toMatchObject({
+    files: [{ path: 'placeholder', status: 'deleted', hunks: [] }],
+  });
+});
+
 test('a path that is not a relative path inside the repository is refused before git runs', async () => {
   const { places } = project();
   for (const path of ['', '/etc/passwd', '../x', 'a/../../x', 'a/./b', 'a\\b', 'a\0b']) {

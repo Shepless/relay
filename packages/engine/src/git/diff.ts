@@ -151,7 +151,8 @@ async function fullSelection(git: Git, cwd: string, revs: readonly [string, stri
     if (!await exceedsBudget(git, cwd, path, head, blob?.size)) return null;
     return { files: [{ ...oversizedFile(path), ...change }], totalFiles: 1, truncatedFiles: false, totalAdditions: change.additions, totalDeletions: change.deletions };
   }
-  if (!blob) return null;
+  // An empty deletion has zero changed lines. Any local replacement must pass Git's ignore filters.
+  if (!blob || change?.status === 'deleted') return null;
   const file = head === undefined
     ? await localFile(await realpath(cwd), path, spender)
     : await committedFile(git, cwd, path, blob.sha, blob.size, spender);
