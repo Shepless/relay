@@ -422,7 +422,7 @@ const phone = (matches: boolean) => vi.stubGlobal('matchMedia', (query: string) 
 
 test('the box has one focus ring, on the card, and its controls are 32 px on a desktop and 44 px on a phone, the meter and the queued bar included', () => {
   const asked = () => {
-    const host = render(<Composer {...BARE} onSend={async () => undefined} running chat={null} meter={<ContextMeter context={{ used: 1, size: 2, quality: 'full' }} running onCompact={async () => undefined} />} />);
+    const host = render(<Composer {...BARE} onSend={async () => undefined} running chat={null} picker={<button aria-label="Model and effort" />} meter={<ContextMeter context={{ used: 1, size: 2, quality: 'full' }} running onCompact={async () => undefined} />} />);
     const box = host.querySelector('textarea')!;
     type(box, 'steer me');
     const sizes = ['Attach files', 'Steer', 'Queue', 'Context 50% used'].map((name) => (host.querySelector(`[aria-label="${name}"]`) ?? Array.from(host.querySelectorAll('button')).find((each) => each.textContent === name))?.className ?? '');
@@ -439,6 +439,9 @@ test('the box has one focus ring, on the card, and its controls are 32 px on a d
 
   phone(true);
   const touch = asked();
+  expect(Array.from(touch.host.querySelectorAll('button'), (button) => button.getAttribute('aria-label') ?? button.textContent)).toEqual([
+    'Attach files', 'Model and effort', 'Context 50% used', 'Steer', 'Queue',
+  ]);
   expect(touch.sizes.map((classes) => /(^| )(size-11|h-11)( |$)/.test(classes))).toEqual([true, true, true, true]);
   phone(false);
 });

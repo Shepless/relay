@@ -222,7 +222,7 @@ export function ChatFeed(props: ChatFeedProps) {
         estimateSize={160}
         getKey={(exchange) => exchange.key}
         renderItem={(exchange) => (
-          <div className="mx-auto w-full max-w-3xl min-w-0 px-4 py-4 md:px-6">
+          <div className="mx-auto w-full max-w-[44rem] min-w-0 px-4 py-[11px] md:px-6">
             <ExchangeView
               exchange={exchange}
               turns={turns}
@@ -269,7 +269,7 @@ function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readon
   const state = useFileMeta(url);
   if (state.status === 'failed') {
     return (
-      <p role="alert" className="caption mx-auto w-full max-w-3xl px-4 pb-2 text-destructive md:px-6">
+      <p role="alert" className="caption mx-auto w-full max-w-[44rem] px-4 pb-2 text-destructive md:px-6">
         {file.path}: {state.error}{' '}
         <button type="button" onClick={onClose} className="underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-primary">
           Dismiss
@@ -477,7 +477,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
   const { prompt } = exchange;
   const edited = wasEdited(prompt?.turnId, replies, turns);
   return (
-    <article className="flex min-w-0 flex-col gap-4">
+    <article className="flex min-w-0 flex-col gap-[22px]">
       {prompt !== null && (
         <Prompt
           text={prompt.text}
@@ -555,9 +555,9 @@ interface ReplyViewProps {
 function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }: ReplyViewProps) {
   return (
     <div className={cn('flex min-w-0 flex-col gap-2.5', replaced !== null && 'opacity-75')}>
-      <div className="caption flex items-center gap-2 text-muted-foreground">
+      <div className="caption flex items-center gap-2 tabular-nums text-muted-foreground">
         <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
-          <Icon name="sparkles" size={12} />
+          <Icon name="Sparkle" size={12} />
         </span>
         <span className="font-medium text-foreground">{author}</span>
         {live && <RelayLoader label="Replying" className="size-3.5" />}

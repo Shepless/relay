@@ -4,7 +4,8 @@ import { useLastReady, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import type { RoadmapItem } from './chat-exchanges';
 import { cardHead, InlineCard } from './InlineCard';
-import { Badge } from './relay/Badge';
+import { Skeleton } from './relay/Extras';
+import { plainTitle } from './display-subject';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { StatusRow } from './relay/Panel';
@@ -75,7 +76,7 @@ interface Opens {
 function OpenInRoadmap({ onOpenRoadmap }: { readonly onOpenRoadmap: () => void }) {
   return (
     <div className="max-md:[&>button]:h-11 max-md:[&>button]:w-full">
-      <Button size="sm" iconRight="arrow-right" onClick={onOpenRoadmap}>
+      <Button size="sm" iconRight="ArrowRight" onClick={onOpenRoadmap}>
         Open in Roadmap
       </Button>
     </div>
@@ -92,11 +93,15 @@ function MarkBadge({ mark }: { readonly mark: Mark }) {
   );
 }
 
-/** A title kept to one line at any width; the whole of it on hover. */
+function SliceFallback({ removed }: { readonly removed: boolean }) {
+  return removed ? <span className="caption">Removed</span> : <div aria-busy="true" aria-label="Loading slice"><Skeleton className="shimmer h-4 w-16 motion-safe:animate-none" /></div>;
+}
+
 function Title({ text, removed, className }: { readonly text: string; readonly removed: boolean; readonly className?: string }) {
+  const title = plainTitle(text);
   return (
-    <span title={text} className={cn('min-w-0 truncate', removed && 'text-muted-foreground line-through', className)}>
-      {text}
+    <span title={title} className={cn('min-w-0 truncate', removed && 'text-muted-foreground line-through', className)}>
+      {title}
     </span>
   );
 }
@@ -117,10 +122,10 @@ function SliceModeCard({ row, milestone, onOpenSlice, onOpenRoadmap }: Opens & {
   const { live, status } = row;
   const aside = row.code ?? undefined;
   return (
-    <InlineCard icon={<Icon name="square-kanban" />} {...cardHead('highlight', 'Slice', aside)}>
+    <InlineCard icon={<Icon name="Kanban" />} {...cardHead('highlight', 'Slice', aside)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {row.workflowSlug !== null && <WorkTypeLabel type={workTypeFromSlug(row.workflowSlug)} />}
-        {status === null ? <Badge>{row.mark === '−' ? 'Removed' : 'Loading…'}</Badge> : <SliceStatusBadge status={status} />}
+        {status === null ? <SliceFallback removed={row.mark === '−'} /> : <SliceStatusBadge status={status} />}
       </div>
       {milestone !== null && <MilestoneLine group={milestone} />}
       <div className="flex min-w-0 items-center gap-2">
@@ -164,7 +169,7 @@ function Stepper({ steps }: { readonly steps: ScopeSlice['steps'] }) {
     <ol aria-label="Steps" className="caption flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
       {shown.map((step, at) => (
         <li key={step.name} data-step={step.name} data-status={step.status} className="flex items-center gap-1.5">
-          {at > 0 && <Icon name="chevron-right" size={12} className="text-muted-foreground" />}
+          {at > 0 && <Icon name="CaretRight" size={12} className="text-muted-foreground" />}
           <StatusDot tone={STEP_STATUS_TONE[step.status]} />
           <span className={cn(step.status === 'running' ? 'font-medium text-foreground' : 'text-muted-foreground')}>{stepLabel(step.name)}</span>
         </li>
@@ -195,7 +200,7 @@ function SliceRow({ row, onOpenSlice }: { readonly row: Row; readonly onOpenSlic
 
 function SliceRows({ rows, onOpenSlice }: { readonly rows: readonly Row[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
   return (
-    <ul className="flex min-w-0 flex-col divide-y divide-border overflow-hidden rounded-md border border-border">
+    <ul className="flex min-w-0 flex-col divide-y divide-hairline overflow-hidden">
       {rows.map((row) => <SliceRow key={row.sliceId} row={row} onOpenSlice={onOpenSlice} />)}
     </ul>
   );
@@ -205,7 +210,7 @@ function SliceRows({ rows, onOpenSlice }: { readonly rows: readonly Row[]; reado
 function ChangesCard({ mode, changes, groups, onOpenSlice, onOpenRoadmap }: Opens & { readonly mode: 'rows' | 'grouped'; readonly changes: Changes; readonly groups: readonly Group[] }) {
   const merged = mergedLine(groups.flatMap((group) => group.rows));
   return (
-    <InlineCard icon={<Icon name="layers" />} {...cardHead('highlight', 'Roadmap changes', merged ?? undefined)}>
+    <InlineCard icon={<Icon name="Kanban" />} {...cardHead('highlight', 'Roadmap changes', merged ?? undefined)}>
       {mode === 'rows' ? (
         <>
           {groups.map((group) => group.mark !== null && <MilestoneLine key={group.milestoneId} group={group} />)}
@@ -250,7 +255,7 @@ function MilestoneGroup({ group, onOpenSlice }: { readonly group: Group; readonl
   return (
     <li data-milestone={group.milestoneId} className="min-w-0">
       <button type="button" aria-expanded={open} className={cn(frame, 'cursor-pointer hover:bg-secondary focus-visible:outline-2 focus-visible:outline-primary')} onClick={() => setOpen(!open)}>
-        <Icon name="chevron-right" className={cn('text-muted-foreground transition-transform', open && 'rotate-90')} />
+        <Icon name="CaretRight" className={cn('text-muted-foreground transition-transform', open && 'rotate-90')} />
         {head}
         <span className="caption shrink-0 text-muted-foreground">{group.rows.length}</span>
       </button>
@@ -281,7 +286,7 @@ function MilestoneModeCard({ group, onOpenRoadmap }: { readonly group: Group; re
   const { live } = group;
   const aside = group.code ?? undefined;
   return (
-    <InlineCard icon={<Icon name="flag" />} {...cardHead('highlight', 'Milestone', aside)}>
+    <InlineCard icon={<Icon name="Kanban" />} {...cardHead('highlight', 'Milestone', aside)}>
       <div className="flex min-w-0 items-center gap-2">
         {group.mark !== null && <MarkBadge mark={group.mark} />}
         <Title text={group.title} removed={group.mark === '−'} className="font-semibold" />

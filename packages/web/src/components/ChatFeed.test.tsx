@@ -331,33 +331,16 @@ test('a tool row whose output was cut short reads its full output only once open
 test("inline cards open the slice slide-over, answer a decision, and release or move only on the owner's click and only in Lead's newest answer; settled or older cards keep their neutral frame with the outcome inside and no buttons", async () => {
   const actions = fakeActions();
   const root = render([answer(1, OLD), owner(2, 'Plan it'), answer(3, CARDS)], actions);
-  const HEAD_TONE = { info: 'info', success: 'success', warning: 'warning', destructive: 'destructive', primary: 'highlight', 'muted-foreground': 'secondary' } as const;
-  const headsOf = () =>
-    Array.from(document.querySelectorAll('[data-slot="card-head"]'), (head) => {
-      const tone = HEAD_TONE[head.className.match(/\btext-(info|success|warning|destructive|primary|muted-foreground)\b/)?.[1] as keyof typeof HEAD_TONE];
-      const badge = Array.from(head.children).find((each) => each.tagName === 'SPAN' && !each.classList.contains('caption'));
-      return { head, tone, badge, frame: head.closest('section') as HTMLElement };
-    });
-  // A card waiting on the owner has an amber frame and a failed one a red frame; settled and calm ones keep the neutral border.
-  const framesMatchTone = () => {
-    for (const { tone, frame } of headsOf()) {
-      const settled = frame.querySelector('[data-slot="settled"]') !== null;
-      const expected = settled ? 'border-border' : tone === 'warning' ? 'border-warning' : tone === 'destructive' ? 'border-destructive' : 'border-border';
-      expect(frame.className).toContain(expected);
-    }
-  };
-  // Each card's badge and icon take one tone from the card colour map; returns the tones by badge text, in feed order.
   const tones = () => {
     const out: Record<string, string[]> = {};
-    for (const { tone, badge } of headsOf()) {
-      const tint = badge?.className.match(/\bbg-(info|success|warning|destructive)\//)?.[1];
-      // a status badge is tinted in its tone (the status tone's own signal colour); highlight and secondary are plain badges
-      expect(tint).toBe(tone === 'highlight' || tone === 'secondary' ? undefined : tone);
-      (out[badge?.textContent ?? ''] ??= []).push(tone);
+    for (const head of document.querySelectorAll<HTMLElement>('[data-slot="card-head"]')) {
+      expect(head.closest('section')?.className).toContain('border-hairline');
+      expect(head.querySelector('.size-8 svg')).not.toBeNull();
+      const label = head.querySelector('span:not(.caption)')?.textContent ?? '';
+      (out[label] ??= []).push(head.dataset.tone ?? '');
     }
     return out;
   };
-  framesMatchTone();
   expect(tones()).toEqual({
     'Answered': ['secondary'], // closed earlier on the server: history
     'Release ready': ['secondary', 'highlight'], // the older offer, then the live one
@@ -383,7 +366,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   expect(document.body.textContent).not.toContain(MILESTONE); // a release card names its milestone by title
   const releases = Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.trim() === 'Release');
   expect(releases).toHaveLength(1); // the older answer's release card has no button
-  const releaseBadge = () => byText('M6 · Web shell', '[data-slot="card"]').querySelector('[data-slot="card-head"] > span:not(.caption)')?.className ?? '';
+  const releaseBadge = () => byText('M6 · Web shell', '[data-slot="card"]').querySelector('[data-slot="card-head"] [data-tone]')?.getAttribute('data-tone');
   const stats = byText('Slices', 'dl');
   expect(stats.className).toContain('flex-wrap'); // wraps on a narrow screen, no empty border-coloured cell
   expect(stats.className).not.toContain('grid-cols-3');
@@ -392,11 +375,11 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   actions.release.mockRejectedValueOnce(new Error('merge queue busy'));
   await click(releases[0] ?? null);
   expect(document.body.textContent).toContain('merge queue busy');
-  expect(releaseBadge()).toContain('bg-destructive'); // a failed release is red
+  expect(releaseBadge()).toBe('failed'); // a failed release is red
   await click(byText('Release'));
   expect(actions.release).toHaveBeenCalledTimes(2);
   expect(actions.release).toHaveBeenCalledWith(MILESTONE);
-  expect(releaseBadge()).toContain('bg-success');
+  expect(releaseBadge()).toBe('completed');
 
   // The older decision is closed on the server: it reads as answered, with nothing to click.
   expect(document.body.textContent).toContain('Which theme first?');
@@ -418,7 +401,6 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   }
   expect(byText('Answered.', '[data-slot="card"]').textContent).toContain('Which theme first?');
   expect(Array.from(document.querySelectorAll('[data-slot="card"]')).filter((each) => each.textContent?.includes('Rate limit'))).toHaveLength(2);
-  framesMatchTone();
   expect(tones()).toMatchObject({ 'Answered': ['secondary', 'success'], 'Release ready': ['secondary'], 'Released': ['success'], 'Rate limit': ['secondary', 'secondary'] });
   expect(document.body.textContent).not.toContain(MILESTONE);
   act(() => root.unmount());
@@ -577,7 +559,7 @@ test('an approval the engine settled because its target changed elsewhere reads 
   const frame = byText('Remove Board?', '[data-slot="card"]');
   const badge = frame.querySelector('[data-slot="card-head"] > span:not(.caption)');
   expect(badge?.textContent).toBe('Settled');
-  expect(badge?.className).toContain('shadow-[inset_0_0_0_1px_var(--input)]');
+  expect(badge?.querySelector('[data-tone]')).toBeNull();
   expect(frame.querySelector('[data-slot="settled"]')?.textContent).toBe('Already removed');
   expect(frame.querySelector('[data-slot="settled"] .text-success')).toBeNull();
   expect(frame.textContent).not.toMatch(/You chose|Needs your answer/);

@@ -4,7 +4,9 @@ import {
   HardDrivesIcon, BlueprintIcon, PaletteIcon, WrenchIcon, EyeIcon, FlaskIcon,
   FirstAidKitIcon, BinocularsIcon, GitMergeIcon, GitBranchIcon, GitDiffIcon, FolderIcon,
   FileCodeIcon, GitCommitIcon, UsersIcon, SparkleIcon, BugIcon, BookOpenIcon,
-  ArrowCounterClockwiseIcon,
+  ArrowCounterClockwiseIcon, TerminalWindowIcon, ImageIcon, MusicNoteIcon, FilmStripIcon, FileIcon, ClockIcon,
+  PaperclipIcon, ArrowUpIcon, StopIcon, CheckIcon, CopyIcon, CaretDownIcon, CaretRightIcon,
+  ArrowRightIcon, ArrowLeftIcon, PencilSimpleIcon, ArrowSquareOutIcon, WarningCircleIcon,
 } from '@phosphor-icons/react';
 import {
   AppWindow, Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
@@ -20,6 +22,25 @@ import {
 
 // PascalCase keeps filled glyphs distinct from legacy Lucide keys. Brand marks stay in BrandIcon.
 export const ICONS = {
+  TerminalWindow: { filled: TerminalWindowIcon },
+  Image: { filled: ImageIcon },
+  MusicNote: { filled: MusicNoteIcon },
+  FilmStrip: { filled: FilmStripIcon },
+  File: { filled: FileIcon },
+  Clock: { filled: ClockIcon },
+  Paperclip: { filled: PaperclipIcon },
+  ArrowUp: { filled: ArrowUpIcon },
+  Stop: { filled: StopIcon },
+  Check: { filled: CheckIcon },
+  Copy: { filled: CopyIcon },
+  CaretDown: { filled: CaretDownIcon },
+  CaretRight: { filled: CaretRightIcon },
+  ArrowRight: { filled: ArrowRightIcon },
+  ArrowLeft: { filled: ArrowLeftIcon },
+  PencilSimple: { filled: PencilSimpleIcon },
+  ArrowSquareOut: { filled: ArrowSquareOutIcon },
+  WarningCircle: { filled: WarningCircleIcon },
+
   ChatCircleDots: { filled: ChatCircleDotsIcon },
   Kanban: { filled: KanbanIcon },
   RocketLaunch: { filled: RocketLaunchIcon },

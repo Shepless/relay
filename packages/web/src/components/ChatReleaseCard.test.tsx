@@ -66,7 +66,7 @@ const click = (label: string) => act(async () => button(label).click());
 test('the card follows the releases view live: Awaiting you, Releasing build → git → push, Failed with Retry, then Released, acting through release.decide and pipeline.retry', async () => {
   const { actions, sub, show } = mount({ cardAt: CARD_AT });
   expect(sub?.view?.name).toBe('releases');
-  expect(badges()).toContain('Loading…'); // calm until the view arrives: no buttons flicker in
+  expect(document.querySelector('[aria-busy="true"] .shimmer')).not.toBeNull(); // calm until the view arrives: no buttons flicker in
   expect(buttons()).toEqual([]);
 
   // at the gate: its three choices, with release notes folded

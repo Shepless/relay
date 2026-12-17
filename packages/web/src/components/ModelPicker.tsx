@@ -107,12 +107,12 @@ const DEFAULT_EFFORT: AcpOptionValue = { id: 'default', label: 'Default' };
 /** The `Model · Effort` pill that opens the picker. A trigger's props (a Radix `asChild` hands them on) land on the button. */
 function Pill({ current, route, labels, ...props }: ComponentProps<'button'> & { readonly current: Provider | undefined; readonly route: LeadRoute; readonly labels: ReturnType<typeof routeLabels> }) {
   return (
-    <Button variant="outline" size="sm" className="h-7 max-w-[60vw] gap-1 rounded-full px-2.5 text-xs font-normal" aria-label="Model and effort" {...props}>
+    <Button variant="ghost" size="sm" className="h-11 min-w-0 max-w-full shrink gap-1 px-2 text-xs font-normal md:h-7 md:max-w-72" aria-label="Model and effort" {...props}>
       <PillLogo current={current} runner={route.runner} />
       <span className="truncate font-medium">{labels.model}</span>
       <span className="text-muted-foreground">·</span>
-      <span className="truncate text-muted-foreground capitalize">{labels.effort}</span>
-      <Icon name="chevron-down" size={12} className="text-muted-foreground" />
+      <span className="shrink-0 text-muted-foreground capitalize">{labels.effort}</span>
+      <Icon name="CaretDown" size={12} className="text-muted-foreground" />
     </Button>
   );
 }
@@ -251,7 +251,7 @@ function RailTab({ label, active, onClick, children }: { readonly label: string;
           aria-label={label}
           aria-pressed={active}
           onClick={onClick}
-          className={cn('relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', active && 'bg-accent text-foreground')}
+          className={cn('relative flex size-11 md:size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', active && 'bg-accent text-foreground')}
         >
           {active && <span aria-hidden="true" className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-primary sm:inset-x-auto sm:inset-y-1.5 sm:left-0 sm:h-auto sm:w-0.5" />}
           {children}
@@ -278,9 +278,9 @@ function SearchBox({ query, onQuery }: { readonly query: string; readonly onQuer
   return (
     <div className="relative shrink-0">
       <Icon name="search" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground" />
-      <Input ref={box} aria-label="Search models" placeholder="Search models..." value={query} onChange={(event) => onQuery(event.target.value)} onKeyDown={keepKeys} className="h-9 pr-8 pl-8 md:h-8" />
+      <Input ref={box} aria-label="Search models" placeholder="Search models..." value={query} onChange={(event) => onQuery(event.target.value)} onKeyDown={keepKeys} className="h-11 pr-11 pl-8 text-base md:h-8 md:text-sm" />
       {query !== '' && (
-        <button type="button" aria-label="Clear search" onClick={clear} className="absolute top-1/2 right-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+        <button type="button" aria-label="Clear search" onClick={clear} className="absolute top-1/2 right-0 flex size-11 md:size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
           <Icon name="x" size={14} />
         </button>
       )}
@@ -311,7 +311,7 @@ function ModelColumn({ provider, route, inStack, onPick }: ModelColumnProps) {
         )}
       </div>
       {words === '' && provider !== undefined && provider.models.length > FOLDED && (
-        <button type="button" className="shrink-0 self-start rounded-sm px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary" onClick={() => setExpanded((now) => !now)}>
+        <button type="button" className="shrink-0 self-start rounded-sm max-md:min-h-11 px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary" onClick={() => setExpanded((now) => !now)}>
           {expanded ? 'Show less' : 'Show more'}
         </button>
       )}
@@ -346,7 +346,7 @@ function ModelList({ provider, models, query, route, inStack, onPick }: ModelLis
             role="radio"
             aria-checked={chosen}
             onClick={() => onPick(model.id)}
-            className={cn('flex min-w-0 items-center gap-2 rounded-md px-2 py-2 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:py-1.5', chosen && 'bg-accent font-medium')}
+            className={cn('flex min-w-0 items-center gap-2 rounded-md max-md:min-h-11 px-2 py-2 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:py-1.5', chosen && 'bg-accent font-medium')}
           >
             <BrandIcon name={modelBrandOf(`${model.label} ${model.id}`, provider.providerKey)} size={14} />
             <span className="min-w-0 flex-1 truncate">{model.label}</span>
@@ -355,7 +355,7 @@ function ModelList({ provider, models, query, route, inStack, onPick }: ModelLis
                 #{rank}
               </Badge>
             )}
-            {chosen && <Icon name="check" size={14} className="text-primary" />}
+            {chosen && <Icon name="Check" size={14} className="text-primary" />}
           </button>
         );
       })}
@@ -381,10 +381,10 @@ function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: read
             role="radio"
             aria-checked={effort.id === chosen}
             onClick={() => onChoose(effort.id)}
-            className={cn('flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2 text-left text-[13px] capitalize hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:flex-none md:py-1.5', effort.id === chosen && 'bg-accent font-medium')}
+            className={cn('flex min-w-0 flex-1 items-center gap-2 rounded-md max-md:min-h-11 px-2 py-2 text-left text-[13px] capitalize hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:flex-none md:py-1.5', effort.id === chosen && 'bg-accent font-medium')}
           >
             <span className="min-w-0 flex-1 truncate">{effort.label}</span>
-            {effort.id === chosen && <Icon name="check" size={14} className="text-primary" />}
+            {effort.id === chosen && <Icon name="Check" size={14} className="text-primary" />}
           </button>
         ))}
       </div>

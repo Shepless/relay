@@ -179,12 +179,12 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
     );
   };
   return (
-    <div {...drop.handlers} className="flex flex-col gap-1.5">
+    <div {...drop.handlers} className="mx-auto flex w-full max-w-[41rem] min-w-0 flex-col gap-1.5">
       {cards}
       {queued}
       <div
         className={cn(
-          'flex flex-col rounded-lg border border-foreground/12 bg-card transition-colors focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
+          'flex min-w-0 flex-col rounded-lg border border-raised-edge bg-card shadow-md transition-colors focus-within:border-primary/70 focus-within:ring-2 focus-within:ring-primary/25',
           drop.highlight,
         )}
       >
@@ -225,13 +225,14 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
             />
           </div>
         </MentionPicker>
-        <div className="flex flex-wrap items-center gap-1 p-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 p-2 tabular-nums">
           {files.element}
-          <IconButton icon="paperclip" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
-          {picker}
-          <div className="flex-1" />
-          {meter}
-          <SendControls touch={touch} running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
+          <IconButton icon="Paperclip" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
+          <div className="flex min-w-0 flex-1 basis-32">{picker}</div>
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {meter}
+            <SendControls touch={touch} running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
+          </div>
         </div>
       </div>
       <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
@@ -277,14 +278,14 @@ function SendControls({ touch, running, hasMessage, canSend, onSubmit, onStop }:
   return (
     <>
       {running && (
-        <Button size={size} icon="zap" disabled={!canSend} onClick={() => onSubmit(true)}>
+        <Button size={size} icon="Lightning" disabled={!canSend} onClick={() => onSubmit(true)}>
           Steer
         </Button>
       )}
       {running && !hasMessage ? (
-        <IconButton icon="square" label="Stop" variant="outline" size={size} onClick={onStop} />
+        <IconButton icon="Stop" label="Stop" variant="outline" size={size} onClick={onStop} />
       ) : (
-        <IconButton icon="arrow-up" label={running ? 'Queue' : 'Send'} variant="primary" size={size} disabled={!canSend} onClick={() => onSubmit(false)} />
+        <IconButton icon="ArrowUp" label={running ? 'Queue' : 'Send'} variant="primary" size={size} disabled={!canSend} onClick={() => onSubmit(false)} />
       )}
     </>
   );
@@ -316,7 +317,7 @@ function ComposerFooter({ error, text, commands, running, provider, canSteer }: 
 }
 
 /** The box's text metrics, shared by the box and the highlight drawn behind it so the two lay out the same. */
-const BOX_TEXT = 'px-3.5 pt-3 pb-2 text-[16px] md:text-sm';
+const BOX_TEXT = 'px-3.5 pt-3 pb-2 text-[16px] leading-[22px] md:text-sm md:leading-[22px]';
 
 /**
  * The message box and its caret, kept to place the `@` and `/` menus; `place` puts the caret at `at` once the text a
@@ -412,7 +413,7 @@ function ComposerHint({ running, provider = 'Lead', canSteer, commands }: { read
 function EditingBanner({ files, onCancel }: { readonly files: number; readonly onCancel: () => void }) {
   return (
     <div role="status" className="caption flex items-center gap-2 border-b border-border px-3.5 py-1.5 text-muted-foreground">
-      <Icon name="pen-line" size={12} />
+      <Icon name="PencilSimple" size={12} />
       <span className="min-w-0 flex-1 truncate">
         Editing last message{files > 0 && ` · keeps ${files} ${files === 1 ? 'file' : 'files'}`}
       </span>
@@ -623,8 +624,8 @@ export function QueuedBar({ queued, onEdit, onRemove, onRewind, onSteerNow }: Qu
                 {message.text}
               </span>
               {message.attachments.length > 0 && <span className="caption shrink-0 text-muted-foreground">+{message.attachments.length}</span>}
-              <IconButton icon="pen-line" label="Edit" size={size} onClick={() => setEditing({ turnId: message.turnId, text: message.text })} />
-              {!message.steer && <IconButton icon="zap" label="Steer now" size={size} onClick={() => onSteerNow(message.turnId)} />}
+              <IconButton icon="PencilSimple" label="Edit" size={size} onClick={() => setEditing({ turnId: message.turnId, text: message.text })} />
+              {!message.steer && <IconButton icon="Lightning" label="Steer now" size={size} onClick={() => onSteerNow(message.turnId)} />}
               <IconButton icon="undo-2" label="Return to composer" size={size} onClick={() => onRewind(message.turnId)} />
               <IconButton icon="x" label="Remove" size={size} onClick={() => onRemove(message.turnId)} />
             </li>

@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { formatBytes } from './files-grouping';
 import { fileKindOf, FileViewerModal, type FileKind, type FileMeta } from './FileViewerModal';
 import { InlineCard } from './InlineCard';
-import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 
@@ -18,14 +17,14 @@ const KIND_LABEL: Readonly<Record<FileKind, string>> = {
 };
 
 const KIND_ICON: Readonly<Record<FileKind, ReactNode>> = {
-  markdown: <Icon name="file-text" />,
-  code: <Icon name="file-code" />,
-  image: <Icon name="image" />,
-  pdf: <Icon name="file-text" />,
-  html: <Icon name="globe" />,
-  audio: <Icon name="music" />,
-  video: <Icon name="film" />,
-  binary: <Icon name="file" />,
+  markdown: <Icon name="FileText" />,
+  code: <Icon name="FileCode" />,
+  image: <Icon name="Image" />,
+  pdf: <Icon name="FileText" />,
+  html: <Icon name="AppWindow" />,
+  audio: <Icon name="MusicNote" />,
+  video: <Icon name="FilmStrip" />,
+  binary: <Icon name="File" />,
 };
 
 /** A shown path may name a line to open at, as `src/app.ts:42`. */
@@ -85,14 +84,14 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
   const size = state.status === 'ready' ? formatBytes(state.meta.size) : null;
   const kind = state.status === 'ready' ? state.meta.kind : null;
   return (
-    <InlineCard icon={kind === null ? <Icon name="file" /> : KIND_ICON[kind]} badge={<Badge>{kind === null ? 'File' : KIND_LABEL[kind]}</Badge>}>
+    <InlineCard icon={kind === null ? <Icon name="File" /> : KIND_ICON[kind]} badge={<span className="text-sm font-semibold">{kind === null ? 'File' : KIND_LABEL[kind]}</span>}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex min-w-0 flex-1 flex-col">
           <FileName path={path} name={name} line={line} size={size} />
         </div>
         {state.status === 'loading' && <span role="img" aria-label="Reading the file" className="text-muted-foreground"><Icon name="loader-circle" className="motion-safe:animate-spin" /></span>}
         {state.status === 'ready' && (
-          <Button size="sm" className="cursor-pointer" onClick={() => setOpen(true)}>
+          <Button size="sm" variant="ghost" className="max-md:h-11" onClick={() => setOpen(true)}>
             Open
           </Button>
         )}

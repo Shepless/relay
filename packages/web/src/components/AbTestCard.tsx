@@ -3,10 +3,11 @@ import { useState, type ReactNode } from 'react';
 import { RelayLoader } from '../ui/relay-logo';
 import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
 import { routeOf, span } from './efficiency/format';
-import { CardActions, CardError, InlineCard, pastOutcome, useCardAction } from './InlineCard';
+import { CardStatus, CardActions, CardError, InlineCard, pastOutcome, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
+import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
-import { StatusBadge, StatusIcon, type StatusTone } from './relay/Status';
+import { StatusIcon, type StatusTone } from './relay/Status';
 
 /** Where a challenger that won goes (`pipeline.abTest` `apply`). */
 export type AbTestTarget = Extract<RpcInput<'pipeline.abTest'>, { op: 'apply' }>['target'];
@@ -98,15 +99,16 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
   const running = run.state === 'running';
   const style = RUN_STYLE[run.state];
   const decided = run.decision?.target ?? applied;
+  const workflowTitle = plainTitle(run.workflowTitle);
   const challenger = slotRoute(run.challenger);
   const controls = [...new Set(run.trials.flatMap((trial) => (trial.control?.route ? [slotRoute(trial.control.route)] : [])))];
   const route = controls.length === 0 ? `Challenger ${challenger}` : `Control ${controls.join(', ')} · Challenger ${challenger}`;
   return (
     <InlineCard
-      icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="flask-conical" />}
+      icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="Flask" />}
       badge={
         <>
-          <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge>
+          <CardStatus tone={style.tone}>{style.word}</CardStatus>
           <span className="caption ml-auto text-muted-foreground">
             {run.summary.completedTrials}/{run.trials.length} trials
           </span>
@@ -115,8 +117,8 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
       settled={decided === null ? undefined : settledOutcome(decided)}
     >
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="label truncate" title={run.workflowTitle}>
-          {run.workflowTitle} · {run.stepName}
+        <span className="label truncate" title={workflowTitle}>
+          {workflowTitle} · {run.stepName}
         </span>
         <span className="caption truncate text-muted-foreground" title={route}>
           {route}
@@ -141,7 +143,7 @@ const settledOutcome = (target: AbTestTarget): ReactNode =>
     pastOutcome(DECISION_WORD.keep)
   ) : (
     <>
-      <Icon name="check" className="text-success" />
+      <Icon name="Check" className="text-success" />
       <span>{DECISION_WORD[target]}</span>
     </>
   );
@@ -154,7 +156,7 @@ function RunActions({ runId, running, actions, onApplied }: { readonly runId: Ru
     <>
       <CardActions>
         {running ? (
-          <Button size="sm" icon="square" disabled={action.pending} onClick={() => action.run(() => actions.stop(runId))}>
+          <Button size="sm" icon="Stop" disabled={action.pending} onClick={() => action.run(() => actions.stop(runId))}>
             {action.pending ? 'Stopping…' : 'Stop'}
           </Button>
         ) : (
@@ -234,7 +236,7 @@ const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-
 
 /** A trial: how it stands, its slice, and how each arm did; it opens the Challenger's transcript once that has a session. */
 function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readonly step: AbTestRun['stepName']; readonly onOpen: (() => void) | null }) {
-  const title = trial.code === null ? trial.title : `${trial.code} ${trial.title}`;
+  const title = plainTitle(trial.code === null ? trial.title : `${trial.code} ${trial.title}`);
   const body = (
     <>
       <span role="img" aria-label={TRIAL_WORD[trial.status]} className="inline-flex">
@@ -243,7 +245,7 @@ function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readon
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="small truncate" title={title}>{title}</span>
         {trial.status === 'completed' && (
-          <span className="caption flex min-w-0 flex-wrap gap-x-3 text-muted-foreground">
+          <span className="caption flex min-w-0 flex-wrap tabular-nums gap-x-3 text-muted-foreground">
             <span>Control {armWord(trial.control, step)}</span>
             <span>Challenger {armWord(trial.challenger, step)}</span>
           </span>
@@ -256,7 +258,7 @@ function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readon
   return (
     <Button variant="ghost" className={`${ROW} h-auto cursor-pointer justify-start font-normal`} onClick={onOpen} aria-label={`Open ${title} Challenger transcript`}>
       {body}
-      <Icon name="chevron-right" className="text-muted-foreground" />
+      <Icon name="CaretRight" className="text-muted-foreground" />
     </Button>
   );
 }

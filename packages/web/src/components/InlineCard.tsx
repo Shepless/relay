@@ -1,44 +1,28 @@
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import type { ChatCard, ModelRoute } from './chat-text';
-import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Panel } from './relay/Panel';
-import { StatusBadge, type StatusTone } from './relay/Status';
+import { StatusDot, type StatusTone } from './relay/Status';
 
-/**
- * The one semantic colour map every inline card uses for its badge and icon: `warning` asks the owner, `destructive` is
- * a rate limit, a failed release or a held slice, `highlight` is on offer (a release, a slice), `info` is for their
- * information, `success` went through, and `secondary` is history (past or settled).
- */
-const CARD_TONE = {
-  warning: 'text-warning',
-  destructive: 'text-destructive',
-  highlight: 'text-primary',
-  info: 'text-info',
-  success: 'text-success',
-  secondary: 'text-muted-foreground',
-} as const;
+export type CardTone = 'warning' | 'destructive' | 'highlight' | 'info' | 'success' | 'secondary';
 
-export type CardTone = keyof typeof CARD_TONE;
-
-/** The status tone a card tone's badge wears; highlight and secondary are facts, not states, so they take a plain Badge. */
 const STATUS_OF: Readonly<Record<CardTone, StatusTone | null>> = {
   warning: 'needs_user', destructive: 'failed', success: 'completed', info: 'retrying', highlight: null, secondary: null,
 };
 
-/** The Panel border a card tone asks for: amber while it waits on the owner, red when it broke. */
-const PANEL_TONE = { warning: 'attention', destructive: 'failed' } as const;
+export function CardStatus({ tone, children }: { readonly tone: StatusTone; readonly children: ReactNode }) {
+  return <span className="inline-flex items-center gap-1.5 text-xs font-medium"><StatusDot tone={tone} />{children}</span>;
+}
 
-/** A card's head in its tone: the badge and the icon colour always agree. `aside` sits quietly at the far end. */
 export const cardHead = (tone: CardTone, label: string, aside?: ReactNode) => {
   const status = STATUS_OF[tone];
   return {
     tone,
     badge: (
       <>
-        {status === null ? <Badge variant={tone === 'secondary' ? 'outline' : 'neutral'} className={tone === 'highlight' ? 'text-primary' : undefined}>{label}</Badge> : <StatusBadge tone={status} icon={false}>{label}</StatusBadge>}
+        {status === null ? <span className="text-sm font-semibold">{label}</span> : <CardStatus tone={status}>{label}</CardStatus>}
         {aside !== undefined && <span className="caption ml-auto text-muted-foreground">{aside}</span>}
       </>
     ),
@@ -48,7 +32,6 @@ export const cardHead = (tone: CardTone, label: string, aside?: ReactNode) => {
 interface InlineCardProps {
   readonly icon: ReactNode;
   readonly badge: ReactNode;
-  /** Colours the icon from the card colour map and frames the card amber (`warning`) or red (`destructive`); give it with its badge through `cardHead`. */
   readonly tone?: CardTone;
   readonly children: ReactNode;
   /** How the card ended (answered, released, moved, or offered earlier); a settled card keeps its frame and offers no actions. */
@@ -57,15 +40,14 @@ interface InlineCardProps {
 
 /** The frame every inline card shares, for life: an icon and a badge on top, its body below, and its outcome once settled. */
 export function InlineCard({ icon, badge, tone = 'secondary', children, settled }: InlineCardProps) {
-  const frame = tone === 'warning' || tone === 'destructive' ? PANEL_TONE[tone] : 'default';
   return (
-    <div data-slot="card" className="min-w-0">
-      <Panel tone={settled === undefined ? frame : 'default'}>
-        <div data-slot="card-head" className={cn('flex min-h-11 min-w-0 items-center gap-2 px-4 py-2 text-sm [&>svg]:size-4 [&>svg]:shrink-0', CARD_TONE[tone])}>
-          {icon}
+    <div data-slot="card" className="min-w-0 tabular-nums [overflow-wrap:anywhere]">
+      <Panel className="border-hairline">
+        <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2.5 px-3 py-2.5 md:px-4">
+          <span className="caption grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-muted-foreground [&>svg]:size-[18px]">{icon}</span>
           {badge}
         </div>
-        <div className="flex min-w-0 flex-col gap-3 px-4 py-3">{children}</div>
+        <div className="flex min-w-0 flex-col gap-3 px-3 py-3 md:px-4">{children}</div>
         {settled !== undefined && (
           <div data-slot="settled" className="flex min-w-0 items-start gap-2 px-4 py-3 text-sm break-words [&>span]:min-w-0 [&>svg]:mt-0.5 [&>svg]:shrink-0">
             {settled}
@@ -78,13 +60,13 @@ export function InlineCard({ icon, badge, tone = 'secondary', children, settled 
 
 /** The buttons a card offers: side by side on a wide screen, stacked full-width 44px below `md`. */
 export function CardActions({ children }: { readonly children: ReactNode }) {
-  return <div className="flex min-w-0 flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch max-md:[&>button]:h-11 max-md:[&>button]:w-full">{children}</div>;
+  return <div className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:max-w-full [&>button]:whitespace-normal max-md:flex-col max-md:items-stretch max-md:[&>button]:h-auto max-md:[&>button]:min-h-11 max-md:[&>button]:w-full">{children}</div>;
 }
 
 /** A settled outcome told quietly: a card offered earlier, or a choice that needs no success mark. */
 export const pastOutcome = (text: string): ReactNode => (
   <>
-    <Icon name="clock" size={16} className="text-muted-foreground" />
+    <Icon name="Clock" size={16} className="text-muted-foreground" />
     <span className="text-muted-foreground">{text}</span>
   </>
 );
@@ -124,10 +106,10 @@ const MARK_COLOUR = { '+': 'text-success', '-': 'text-destructive', '~': 'text-i
 
 export function ReplanCard({ card }: { readonly card: Of<'replan'> }) {
   return (
-    <InlineCard icon={<Icon name="refresh-cw" />} {...cardHead('info', 'Auto-replan')}>
+    <InlineCard icon={<Icon name="ArrowCounterClockwise" />} {...cardHead('info', 'Auto-replan')}>
       {card.summary !== '' && <p className="text-sm">{card.summary}</p>}
       {card.changes.length > 0 && (
-        <ul className="flex flex-col divide-y rounded-md border text-sm">
+        <ul className="flex flex-col divide-y divide-hairline text-sm">
           {card.changes.map((change) => (
             <li key={`${change.mark}${change.name}`} className="flex min-w-0 items-baseline gap-3 px-3 py-2">
               <span className={cn('code w-3 shrink-0', MARK_COLOUR[change.mark])}>{change.mark === '-' ? '−' : change.mark}</span>
@@ -159,7 +141,7 @@ export function HandoffCard({ card, live, resolved, onResolved, move }: Resolvab
   const waitLabel = card.resetsAt === null ? 'Wait for the limit to reset' : `Wait until ${card.resetsAt}`;
   return (
     <InlineCard
-      icon={<Icon name="clock" />}
+      icon={<Icon name="Clock" />}
       {...cardHead(settled === undefined ? 'destructive' : 'secondary', 'Rate limit')}
       settled={settled === undefined ? undefined : pastOutcome(settled)}
     >
@@ -170,10 +152,10 @@ export function HandoffCard({ card, live, resolved, onResolved, move }: Resolvab
       {settled === undefined && (
         <>
           <CardActions>
-            <Button variant="primary" size="sm" icon="zap" disabled={action.pending} onClick={() => action.run(() => move(card.to), () => onResolved(`You moved this chat from ${routeLabel(card.from)} to ${routeLabel(card.to)}.`))}>
+            <Button variant="primary" size="sm" icon="Lightning" disabled={action.pending} onClick={() => action.run(() => move(card.to), () => onResolved(`You moved this chat from ${routeLabel(card.from)} to ${routeLabel(card.to)}.`))}>
               Move chat to {routeLabel(card.to)}
             </Button>
-            <Button size="sm" icon="clock" disabled={action.pending} onClick={() => onResolved(`You chose to wait for ${routeLabel(card.from)}'s limit to reset.`)}>
+            <Button size="sm" icon="Clock" disabled={action.pending} onClick={() => onResolved(`You chose to wait for ${routeLabel(card.from)}'s limit to reset.`)}>
               {waitLabel}
             </Button>
           </CardActions>

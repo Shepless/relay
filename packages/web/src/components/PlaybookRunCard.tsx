@@ -4,11 +4,11 @@ import { messageOf } from '../transport/error';
 import { RelayLoader } from '../ui/relay-logo';
 import { Textarea } from '../ui/textarea';
 import type { PlaybookRun, PlaybookStep } from './chat-exchanges';
-import { CardActions, InlineCard } from './InlineCard';
-import { Badge } from './relay/Badge';
+import { CardStatus, CardActions, InlineCard } from './InlineCard';
+import { plainTitle, remainingMarkdown } from './display-subject';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { STEP_STATUS_TONE, StatusBadge, StatusIcon, type StatusTone } from './relay/Status';
+import { STEP_STATUS_TONE, StatusIcon, type StatusTone } from './relay/Status';
 import { RecordRow } from './TurnArtifactsCard';
 
 /** The owner's answer to a gate: approve it (with an optional steering note), stop the run, or `revise`: send the step before the gate back with the note as feedback. */
@@ -51,18 +51,20 @@ const STEP_WORD: Readonly<Record<PlaybookStep['status'], string>> = { pending: '
  * that ran opens its transcript), what each step kept, and Stop while it runs. The engine rewrites the one card in place.
  */
 export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardProps) {
+  const title = plainTitle(run.title) || run.workflowSlug;
+  const objective = plainTitle(remainingMarkdown(run.objective, title));
   const running = run.state === 'running';
   const waiting = run.state === 'awaiting_gate';
   const style = RUN_STYLE[run.state];
   const done = run.steps.filter((step) => step.status === 'succeeded').length;
   return (
     <InlineCard
-      icon={running ? <RelayLoader label="Playbook running" /> : <Icon name={waiting ? 'hand' : 'workflow'} />}
+      icon={running ? <RelayLoader label="Playbook running" /> : <Icon name="FlowArrow" />}
       tone={waiting ? 'warning' : 'secondary'}
       badge={
         <>
-          <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge>
-          {run.initiatedBy === 'trigger' && <Badge variant="outline">Trigger</Badge>}
+          <CardStatus tone={style.tone}>{style.word}</CardStatus>
+          {run.initiatedBy === 'trigger' && <span className="text-xs text-muted-foreground">Trigger</span>}
           <span className="caption ml-auto text-muted-foreground">
             {done}/{run.steps.length} steps
           </span>
@@ -70,14 +72,14 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
       }
     >
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="label truncate" title={run.title}>
-          {run.title}
+        <span className="label truncate" title={title}>
+          {title}
         </span>
         <span className="caption truncate text-muted-foreground" title={run.workflowSlug}>
           {run.workflowSlug}
         </span>
       </div>
-      {run.objective !== '' && <p className="small line-clamp-3 break-words text-muted-foreground">{run.objective}</p>}
+      {objective !== '' && <p className="small line-clamp-3 break-words text-muted-foreground">{objective}</p>}
       <ol className="-mx-2 flex min-w-0 flex-col gap-0.5" aria-label="Steps">
         {run.steps.map((step) => (
           <li key={step.name} className="min-w-0">
@@ -121,7 +123,7 @@ export function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonl
   return (
     <Button variant="ghost" className={`${ROW} h-auto cursor-pointer justify-start font-normal`} onClick={onOpen} aria-label={`Open ${step.name} transcript`}>
       {body}
-      <Icon name="chevron-right" className="text-muted-foreground" />
+      <Icon name="CaretRight" className="text-muted-foreground" />
     </Button>
   );
 }
@@ -149,7 +151,7 @@ export function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop:
   const { busy, error, ask } = useAsk();
   return (
     <CardActions>
-      <Button size="sm" icon="square" disabled={busy} onClick={() => ask(() => stop(runId))}>
+      <Button size="sm" icon="Stop" disabled={busy} onClick={() => ask(() => stop(runId))}>
         {busy ? 'Stopping…' : 'Stop'}
       </Button>
       {error !== null && <span className="small min-w-0 break-words text-destructive">{error}</span>}
@@ -194,15 +196,15 @@ export function GateControl({ runId, steps, resolveGate }: { readonly runId: Run
         onChange={(event) => { setNote(event.target.value); setNeedsNote(false); }}
       />
       <CardActions>
-        <Button variant="primary" size="sm" icon="check" disabled={busy} onClick={() => answer(true)}>
+        <Button variant="primary" size="sm" icon="Check" disabled={busy} onClick={() => answer(true)}>
           Approve &amp; continue
         </Button>
         {redoStep !== null && (
-          <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={redo}>
+          <Button size="sm" icon="ArrowCounterClockwise" disabled={busy} onClick={redo}>
             Redo {redoStep}
           </Button>
         )}
-        <Button variant="danger" size="sm" icon="square" disabled={busy} onClick={() => answer(false)}>
+        <Button variant="ghost" className="text-destructive" size="sm" icon="Stop" disabled={busy} onClick={() => answer(false)}>
           Stop
         </Button>
       </CardActions>

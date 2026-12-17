@@ -6,6 +6,7 @@ import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attac
 import type { DecisionOption } from './chat-text';
 import { CardActions, CardError, cardHead, InlineCard, pastOutcome, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
+import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
 
 /**
@@ -63,14 +64,14 @@ export function ApprovalCard({ questions, open, resolved, onResolved, answer, up
   const closed = decided || question === undefined;
   return (
     <InlineCard
-      icon={<Icon name="message-square" />}
+      icon={<Icon name="ChatCircleDots" />}
       {...headOf(decided, settledExternally, resolved, questions.length > 1 ? `${step + 1} of ${questions.length}` : undefined)}
       settled={closed ? settledExternally ? pastOutcome(resolved || 'Settled elsewhere.') : <Answered summary={resolved} /> : undefined}
     >
       {closed ? (
         questions.map((each) => (
           <p key={each.key} className="label break-words">
-            {each.title}
+            {plainTitle(each.title)}
           </p>
         ))
       ) : (
@@ -176,7 +177,7 @@ function OpenStep({ wizard, question, lone }: { readonly wizard: Wizard; readonl
   return (
     <div className="flex flex-col gap-3" onKeyDown={wizard.onKeyDown}>
       <div className="flex flex-col gap-0.5">
-        <p className="label break-words">{question.title}</p>
+        <p className="label break-words">{plainTitle(question.title)}</p>
         {kind === 'multi' && <p className="caption text-muted-foreground">Pick any</p>}
       </div>
       <Choices question={question} kind={kind} picked={picks[question.key]} ticks={draft.ticks} other={draft.other} blocked={blocked} onPick={wizard.choose} onTick={wizard.tick} onOther={wizard.toggleOther} />
@@ -225,7 +226,7 @@ interface ChoicesProps {
 function Choices({ question, kind, picked, ticks, other, blocked, onPick, onTick, onOther }: ChoicesProps) {
   if (kind === 'text') return null;
   return (
-    <div role="group" aria-label={question.title} className="flex flex-col gap-1.5">
+    <div role="group" aria-label={plainTitle(question.title)} className="flex flex-col gap-1.5">
       {question.options.map((option, index) =>
         kind === 'multi' ? (
           <TickRow key={option.label} option={option} ticked={ticks.includes(option.label)} disabled={blocked} onTick={onTick} />
@@ -318,7 +319,7 @@ function OtherRow({ open, disabled, onToggle }: { readonly open: boolean; readon
   return (
     <button type="button" disabled={disabled} aria-expanded={open} onClick={onToggle} className={cn(ROW, open && PICKED)}>
       <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm border border-border text-muted-foreground">
-        <Icon name="pen-line" size={12} />
+        <Icon name="PencilSimple" size={12} />
       </span>
       <span className="label">Other…</span>
     </button>
@@ -355,7 +356,7 @@ function WizardNav({ step, lone, last, blocked, ready, sends, skippable, onBack,
   if (lone) return sends ? <CardActions>{send}</CardActions> : null;
   return (
     <div className="flex items-center gap-2 border-t border-border pt-3 max-md:flex-col-reverse max-md:items-stretch max-md:[&>button]:h-11 max-md:[&>button]:w-full">
-      <Button variant="ghost" size="sm" icon="arrow-left" disabled={step === 0 || blocked} onClick={onBack}>
+      <Button variant="ghost" size="sm" icon="ArrowLeft" disabled={step === 0 || blocked} onClick={onBack}>
         Back
       </Button>
       <div className="flex-1 max-md:hidden" />
@@ -371,7 +372,7 @@ function WizardNav({ step, lone, last, blocked, ready, sends, skippable, onBack,
 function Answered({ summary }: { readonly summary: string | undefined }) {
   return (
     <>
-      <Icon name="check" className={summary === undefined ? 'text-muted-foreground' : 'text-success'} />
+      <Icon name="Check" className={summary === undefined ? 'text-muted-foreground' : 'text-success'} />
       <span>
         {summary === undefined || summary === '' ? (
           'Answered.'
@@ -400,7 +401,7 @@ function AnswerBox({ attachments, text, onText }: AnswerBoxProps) {
       <Textarea aria-label="Your answer" placeholder="Write your answer…" value={text} onChange={(event) => onText(event.target.value)} className="min-h-12 resize-none" />
       <AttachmentChips attachments={attachments} />
       {picker.element}
-      <Button variant="ghost" size="sm" icon="arrow-up" className="self-start" onClick={picker.open}>
+      <Button variant="ghost" size="sm" icon="ArrowUp" className="self-start" onClick={picker.open}>
         Drop files or browse
       </Button>
     </div>

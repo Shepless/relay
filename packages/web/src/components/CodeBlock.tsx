@@ -90,8 +90,8 @@ export function CopyButton({ text, label }: { readonly text: string; readonly la
   };
   const said = copied === 'failed' ? 'Copy failed' : copied ? 'Copied' : 'Copy';
   return (
-    <Button variant="ghost" size="sm" icon={copied === true ? 'check' : 'copy'} aria-label={copied === false ? label : said} onClick={copy} onBlur={() => setCopied(false)}>
-      {said}
+    <Button variant="ghost" size="sm" className="max-md:h-11" icon={copied === true ? 'Check' : 'Copy'} aria-label={copied === false ? label : said} onClick={copy} onBlur={() => setCopied(false)}>
+      <span aria-live="polite">{said}</span>
     </Button>
   );
 }
@@ -99,8 +99,8 @@ export function CopyButton({ text, label }: { readonly text: string; readonly la
 /** A framed box with a header bar (a title on the left, the caller's actions on the right): the one frame blocks share. */
 export function BlockFrame({ title, actions, className, children }: { readonly title: ReactNode; readonly actions: ReactNode; readonly className?: string | undefined; readonly children: ReactNode }) {
   return (
-    <div className={cn('min-w-0 overflow-hidden rounded-lg border bg-muted', className)}>
-      <div className="caption flex min-h-9 items-center justify-between border-b py-0.5 pr-1 pl-3 text-muted-foreground">
+    <div className={cn('min-w-0 overflow-hidden rounded-lg border border-hairline bg-card', className)}>
+      <div className="caption flex min-h-9 items-center justify-between border-b border-hairline py-0.5 pr-1 pl-3 text-muted-foreground">
         {title}
         {actions}
       </div>
@@ -135,7 +135,7 @@ export const CodeBlock = memo(function CodeBlock({ lang, text, className, stream
   // Inside the frame (which has no padding of its own) the fold toggle lines up with the text and keeps off the border.
   const toggleClassName = 'mx-1.5 mb-1.5';
   return (
-    <CopyFrame title={<span className="code">{lang || 'text'}</span>} text={terminal ? stripAnsi(text, bareSgr) : text} label="Copy code" className={className}>
+    <CopyFrame title={<span className="code min-w-0 truncate">{lang || 'text'}</span>} text={terminal ? stripAnsi(text, bareSgr) : text} label="Copy code" className={className}>
       {terminal ? (
         <TerminalOutput text={text} className={cn(pre, 'px-3')} streaming={streaming} toggleClassName={toggleClassName} bareSgr={bareSgr} />
       ) : (

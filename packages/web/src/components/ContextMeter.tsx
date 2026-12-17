@@ -113,13 +113,13 @@ export function ContextMeter({ context, running, onCompact, threadUsage, onOpenU
           aria-label={`Context ${percent}% used`}
           data-context-meter={shown}
         >
-          <svg viewBox="0 0 18 18" className="size-4 -rotate-90" aria-hidden="true">
+          <svg viewBox="0 0 18 18" className="size-[18px] -rotate-90" aria-hidden="true">
             <circle cx="9" cy="9" r={RADIUS} fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth="2" />
             <circle cx="9" cy="9" r={RADIUS} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray={CIRCUMFERENCE} strokeDashoffset={CIRCUMFERENCE * (1 - percent / 100)} />
           </svg>
         </UiButton>
       </PopoverTrigger>
-      <PopoverContent side="top" className="small flex flex-col items-start gap-1.5" {...popover.content}>
+      <PopoverContent side="top" className="small flex flex-col items-start gap-1.5 tabular-nums" {...popover.content}>
         <span data-context-summary>
           {compactTokens(context.used)} of {compactTokens(context.size)} tokens ({percent}%){approx}
         </span>

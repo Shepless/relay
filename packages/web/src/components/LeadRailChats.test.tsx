@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
-import { cleanChatTitle, LeadRailChats, openChatTitle } from './LeadRailChats';
+import { LeadRailChats, openChatTitle } from './LeadRailChats';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -59,12 +59,6 @@ function renderBar(props: Partial<Parameters<typeof LeadRailChats>[0]> = {}) {
 const trigger = () => document.querySelector<HTMLButtonElement>('[data-slot="popover-trigger"]')!;
 const popover = () => document.querySelector('[data-slot="popover-content"]');
 
-test('cleanChatTitle drops inline Markdown syntax and keeps the words', () => {
-  expect(cleanChatTitle('I just added **relay** (`/home/relay`)')).toBe('I just added relay (/home/relay)');
-  expect(cleanChatTitle('## Fix the *flaky* test_one and snake_case_name')).toBe('Fix the flaky test_one and snake_case_name');
-  expect(cleanChatTitle('> ~~old~~ [the docs](https://x.dev/a_b) __now__')).toBe('old the docs now');
-  expect(cleanChatTitle('plain title')).toBe('plain title');
-});
 
 test('openChatTitle names the open chat (Markdown stripped), New chat before one is open, else Lead', () => {
   const chats = [chat(A, 'I just added **relay** (`/home/relay`)'), chat(B, '# Plan the release')];

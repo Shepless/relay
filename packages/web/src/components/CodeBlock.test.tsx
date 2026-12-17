@@ -72,6 +72,10 @@ test('Copy on a diff block copies the raw diff verbatim', async () => {
   });
 
   expect(writeText).toHaveBeenCalledWith(`${PATCH}\n`);
+  expect(host.querySelector('[aria-live="polite"]')?.textContent).toBe('Copied');
+  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Copied"]')!.click());
+  expect(host.querySelector('[aria-live="polite"]')?.textContent).toBe('Copy failed');
 });
 
 test.each([

@@ -1,3 +1,4 @@
+import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, needsOwner, sliceStatusOf, type RpcOutput, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useMemo } from 'react';
 import { useLastReady, useView } from '../transport/react';
@@ -85,7 +86,7 @@ export function SliceCard({ slice, status, cue, now, detail, onOpenSlice }: Slic
     <RailCard
       kind="slice"
       tone={SLICE_STATUS_TONE[status.kind]}
-      title={slice.title}
+      title={plainTitle(slice.title)}
       tags={slice.milestoneCode === null ? [] : [slice.milestoneCode]}
       {...(cue === undefined ? {} : { cue })}
       {...(queued ? { dim: true } : { status: { label: live?.label ?? status.label, ...optionalDetail(live === undefined ? detail : live.detail) } })}
@@ -105,13 +106,6 @@ function sliceLiveFacts(slice: WorkRailSlice, now: number | undefined) {
 
 const optionalDetail = (detail: string | undefined) => (detail === undefined ? {} : { detail });
 
-/** The first line of a run's objective, cut to a card's two lines: the run's own subject, not the workflow's name. */
-function subjectOf(run: RailPlaybook): string {
-  const line = run.objective.trim().split('\n')[0] ?? '';
-  return line === '' ? run.title : line.length > SUBJECT_MAX ? `${line.slice(0, SUBJECT_MAX - 1)}…` : line;
-}
-const SUBJECT_MAX = 140;
-
 /** A run's status line: the step it waits at or runs, then its workflow, step counter, model and elapsed time. */
 function playbookStatus(run: RailPlaybook, now: number) {
   const waiting = run.steps.find((step) => step.status === 'waiting');
@@ -130,7 +124,7 @@ export function PlaybookRow({ run, cue, now, onOpenPlaybook }: { readonly run: R
     <RailCard
       kind="playbook"
       tone={RUN_STYLE[run.state].tone}
-      title={subjectOf(run)}
+      title={displaySubject(run.objective, run.title, 140)}
       cue={cue}
       status={status}
       {...(run.state === 'running' && position > 0 ? { progress: { step: position, total: run.steps.length } } : {})}

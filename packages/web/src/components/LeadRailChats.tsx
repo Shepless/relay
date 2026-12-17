@@ -1,3 +1,4 @@
+import { plainTitle } from './display-subject';
 import type { RpcOutput, SessionId } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
@@ -24,23 +25,7 @@ type Shelf = 'active' | 'archived';
 interface Undo { readonly chat: ChatSummary; readonly archived: boolean; readonly text: string; readonly seq: number }
 
 
-/**
- * A chat title as shown: inline Markdown syntax (headings, quotes, bold, italics, strikethrough, code ticks, links)
- * dropped, its words kept. Display only; the stored title is never rewritten.
- */
-export function cleanChatTitle(title: string): string {
-  return title
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^\s{0,3}(?:#{1,6}|>)\s+/, '')
-    .replace(/(\*\*|__)(.+?)\1/g, '$2')
-    .replace(/~~(.+?)~~/g, '$1')
-    .replace(/(^|[^\w*])\*(?!\s)([^*]+?)\*(?!\w)/g, '$1$2')
-    .replace(/(^|\W)_(?!\s)([^_]+?)_(?!\w)/g, '$1$2')
-    .replace(/`+([^`]*)`+/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-const titleOf = (chat: ChatSummary): string => cleanChatTitle(chat.title) || 'Untitled chat';
+const titleOf = (chat: ChatSummary): string => plainTitle(chat.title) || 'Untitled chat';
 const isArchived = (chat: ChatSummary): boolean => (chat.archivedAt ?? null) !== null;
 
 /** Why a chat can be neither archived nor deleted, or null when it can be. */
@@ -293,7 +278,7 @@ export const openChatTitle = (chats: readonly ChatSummary[], opened: SessionId |
 /** The dropdown's one button: how many chats there are (just "Chats" until the list arrives), a dot while another is unread. */
 function ChatsTrigger({ count, unread, ...props }: ComponentProps<typeof Button> & { readonly count: number | null; readonly unread: boolean }) {
   return (
-    <Button variant="ghost" size="sm" iconRight="chevron-down" className="shrink-0 text-muted-foreground" {...props}>
+    <Button variant="ghost" size="sm" iconRight="CaretDown" className="shrink-0 tabular-nums text-muted-foreground" {...props}>
       {count === null ? 'Chats' : `${count} ${count === 1 ? 'chat' : 'chats'}`}
       {unread && <span role="img" aria-label="Other chats unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
     </Button>
@@ -466,7 +451,7 @@ function ChatMenu({ phone, chat, onRename, onArchive, onDelete }: ChatMenuProps)
       {/* focus stays where the chosen action puts it (the rename box), not back on this trigger */}
       <DropdownMenuContent align="end" onCloseAutoFocus={(event) => event.preventDefault()}>
         <DropdownMenuItem onSelect={onRename}>
-          <Icon name="pen-line" /> Rename
+          <Icon name="PencilSimple" /> Rename
         </DropdownMenuItem>
         <DropdownMenuItem disabled={lock !== null} onSelect={() => onArchive(!archivedNow)}>
           <Icon name={archivedNow ? 'rotate-ccw' : 'archive'} /> {archivedNow ? 'Unarchive' : 'Archive'}

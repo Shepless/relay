@@ -1,3 +1,4 @@
+import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
@@ -816,9 +817,21 @@ function ConnectionDot() {
 }
 
 function LeadEmpty({ loading }: { readonly loading: boolean }) {
+  if (loading) return (
+    <div role="region" aria-label="Loading chat" aria-busy="true" className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden px-4 md:px-6">
+      <div className="mx-auto flex w-full flex-col gap-[22px] py-[11px] [max-inline-size:41rem]">
+        <Skeleton className="shimmer h-11 w-2/3 self-end motion-safe:animate-none" />
+        <div className="flex flex-col gap-2.5">
+          <Skeleton className="shimmer h-4 w-24 motion-safe:animate-none" />
+          <Skeleton className="shimmer h-5 motion-safe:animate-none" />
+          <Skeleton className="shimmer h-5 w-3/4 motion-safe:animate-none" />
+        </div>
+      </div>
+    </div>
+  );
   return (
     <div className="chat-scroll flex min-h-0 flex-1 flex-col justify-center overflow-y-auto">
-      <EmptyState icon="sparkles" title={loading ? 'Loading the chat…' : 'Talk to Lead'} description={loading ? '' : 'Plans, decisions and releases show up here as cards.'} />
+      <EmptyState icon="Sparkle" title="Talk to Lead" description="Plans, decisions and releases show up here as cards." />
     </div>
   );
 }
