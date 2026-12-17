@@ -1,9 +1,9 @@
 import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
-import { useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
-import { useLastReady, useView } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { RailGroup, RailNote } from './lead-rail-parts';
 import { ActiveWork, PlaybookRow, QueuedWork, RecentWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
@@ -233,8 +233,27 @@ function useRailView(props: LeadRailProps) {
       { value: 'agents', label: <><Icon name="Users" />Agents</> },
       { value: 'source', label: <><Icon name="GitBranch" />Source</> },
     ]} />,
-    panel: tab === 'agents' ? <Agents {...props} /> : <LeadSource />,
+    panel: tab === 'agents' ? <Agents {...props} /> : <LiveSource key={props.projectId} projectId={props.projectId} />,
   };
+}
+
+function LiveSource({ projectId }: { projectId: string }) {
+  const socket = useTransport();
+  const [attempt, setAttempt] = useState(0);
+  const [snapshot, setSnapshot] = useState<RpcOutput<'git.diff'> | 'loading' | 'error'>('loading');
+  useEffect(() => {
+    let active = true;
+    socket.call('git.diff', { target: 'working', includeTree: true }, projectId).then(
+      diff => { if (active) setSnapshot(diff); },
+      () => { if (active) setSnapshot('error'); },
+    );
+    return () => { active = false; };
+  }, [socket, projectId, attempt]);
+  const refresh = () => {
+    setSnapshot('loading');
+    setAttempt(value => value + 1);
+  };
+  return <LeadSource projectId={projectId} source={snapshot} refresh={refresh} />;
 }
 
 function Agents({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps) {

@@ -45,7 +45,7 @@ test('the pill inspector follows the viewport and restores its tab and width aft
   expect(document.contains(rail)).toBe(false);
   click('Show inspector');
   expect(document.querySelector<HTMLElement>('aside[aria-label="Lead panel"]')?.style.width).toBe('416px');
-  expect(document.body.textContent).toContain('Source unavailable');
+  expect(document.querySelector('[aria-label="Reading working tree"]')).not.toBeNull();
   expect(localStorage.getItem('relay.leadRail.width')).toBeNull();
 });
 
@@ -80,16 +80,30 @@ test('blocked storage leaves keyboard resizing available', () => {
   expect(rail.style.width).toBe('328px');
 });
 
-test('the phone inspector subscribes only when opened and defaults to Agents and shows the missing Source capability', () => {
+test('the phone inspector loads Source only on activation and recovers through retry and refresh', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const mount = (open: boolean) => renderOnWire(<LeadActivity {...props} open={open} onOpenChange={noop} />);
-  expect(mount(false).views()).toEqual([]);
+  const closed = mount(false);
+  expect(closed.views()).toEqual([]);
+  expect(closed.calls('git.diff')).toEqual([]);
   const wire = mount(true);
   expect(document.querySelector('[role="dialog"]')?.getAttribute('data-side')).toBe('bottom');
   const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group-item"]'));
   expect(agents?.textContent).toBe('Agents');
   expect(agents?.dataset.state).toBe('on');
+  expect(wire.calls('git.diff')).toEqual([]);
   act(() => source!.click());
-  expect(document.body.textContent).toContain('Source unavailable');
+  const request = { target: 'working', includeTree: true };
+  expect(wire.calls('git.diff')).toEqual([request]);
+  await wire.fail('git.diff', 'failed');
+  act(() => document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+  const clean = { source: 'worktree', worktree: { path: '/repo', branch: 'main' }, baseCommit: null, headCommit: null,
+    files: [], slices: [], totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
+  await wire.answer('git.diff', clean);
+  expect(document.body.textContent).toContain('No local changes');
+  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Refresh"]')!.click());
+  expect(wire.calls('git.diff')).toEqual([request, request, request]);
+  await wire.answer('git.diff', { ...clean, worktree: { ...clean.worktree, branch: 'feature' } });
+  expect(document.body.textContent).toContain('feature');
   expect(wire.views()).toEqual(['workRail', 'releases']);
 });
