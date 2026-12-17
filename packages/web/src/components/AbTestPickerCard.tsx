@@ -227,7 +227,7 @@ function Slices({ read, step, ticked, full, onToggle }: SlicesProps) {
         const on = ticked.includes(slice.sliceId);
         return (
           <li key={slice.sliceId}>
-            <label className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 px-2 sm:min-h-8">
+            <label className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 px-2 sm:pointer-fine:min-h-8">
               <Checkbox checked={on} disabled={!on && full} onCheckedChange={(next) => onToggle(slice.sliceId, next)} />
               {slice.code !== null && <span className="caption shrink-0 text-muted-foreground">{slice.code}</span>}
               <span className="min-w-0 flex-1 truncate">{slice.title}</span>
