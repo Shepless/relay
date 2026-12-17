@@ -49,7 +49,7 @@ const stubPhone = () => {
 function shellAt(hash: string, { unread = new Set(), updateTo = '3.21.0', children = <OpensSlideOver />, offline = false, onOpenSwitcher }: ShellOptions = {}) {
   return (
     <SlideOverProvider>
-      <AppShell location={parseHash(hash)} projectTitle="Relay" onOpenProjectSwitcher={onOpenSwitcher ?? vi.fn()} unreadScreens={unread} version="3.20.0" updateTo={updateTo} offline={offline}>
+      <AppShell location={parseHash(hash)} projectTitle="Relay" onOpenQuickSwitcher={onOpenSwitcher ?? vi.fn()} unreadScreens={unread} version="3.20.0" updateTo={updateTo} offline={offline}>
         {children}
       </AppShell>
     </SlideOverProvider>
@@ -90,9 +90,12 @@ test('the desktop sidebar is fixed on Home and a project: switcher on top, the f
     expect(sidebar.className).toContain('w-rail-nav');
     const trigger = find('button[aria-label="Switch project"]', sidebar);
     expect(trigger.textContent).toBe(hash === '#/home' ? 'RAll projects' : 'RRelay');
+    expect(buttons(sidebar).every(button => button.classList.contains('cursor-pointer'))).toBe(true);
+    click(trigger);
+    expect(find('[data-slot="popover-content"]').textContent).toContain('Add project');
     click(trigger);
     click(find('button[aria-label="Quick switcher"]', sidebar));
-    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(1);
     expect(find('[aria-live="polite"]', sidebar).textContent).toBe('Connected');
     expect(find('header').textContent).not.toMatch(/Ctrl\+K|⌘K|v3\.2[01]\.0|Update/);
     expect(document.querySelector('header button[aria-label="Settings"]')).toBeNull();
@@ -215,8 +218,9 @@ test('on a phone a project has a menu button and project chip, no tab bar, and a
 
   click(menu);
   click(find('button[aria-label="Switch project"]', find('[role="dialog"]')));
+  click(buttons(find('[data-slot="popover-content"]')).find(button => button.textContent === 'Home')!);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(opened).toHaveBeenCalledTimes(2);
+  expect(opened).toHaveBeenCalledTimes(1);
 
   click(menu);
   const reopened = find('[role="dialog"]');

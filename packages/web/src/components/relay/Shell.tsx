@@ -47,7 +47,7 @@ function NavGroups({ groups, headings, activeId, onSelect, emptyBody, touch = fa
                 aria-current={on ? 'page' : undefined}
                 onClick={() => onSelect?.(item.id)}
                 className={cn(
-                  'group flex shrink-0 items-center gap-2.5 rounded-md px-2.25 text-left font-medium transition-colors duration-100',
+                  'group flex shrink-0 cursor-pointer items-center gap-2.5 rounded-md px-2.25 text-left font-medium transition-colors duration-100',
                   rowSize,
                   FOCUS_INSET,
                   on ? 'bg-primary/22 font-semibold inset-shadow-[0_1px_var(--hairline)] hover:bg-primary/27' : 'hover:bg-hairline',

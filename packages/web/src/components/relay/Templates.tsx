@@ -65,6 +65,7 @@ interface RailProps {
   /** Replaces the label row, e.g. Tabs for LeadRail. */
   readonly header?: ReactNode;
   readonly width?: 'list' | 'lead';
+  readonly resize?: { width: number; handle: ReactNode };
   readonly side?: 'left' | 'right';
   /** The header row is the top bar's 52px, for a rail that sits beside it at full height. */
   readonly topBarAligned?: boolean;
@@ -74,10 +75,10 @@ interface RailProps {
 }
 
 /** Master lists retain their 280px column when Lead opts into the wider inspector. */
-export function Rail({ label, count, action, header, width = 'list', side = 'left', topBarAligned, 'aria-label': ariaLabel, children }: RailProps) {
+export function Rail({ resize, label, count, action, header, width = 'list', side = 'left', topBarAligned, 'aria-label': ariaLabel, children }: RailProps) {
   return (
-    <aside aria-label={ariaLabel ?? label} className={cn('flex min-h-0 shrink-0 flex-col border-hairline', width === 'lead' ? 'w-rail-lead' : 'w-rail-list', side === 'left' ? 'border-r' : 'border-l')}>
-      <div className={cn('flex shrink-0 items-center gap-2 border-b border-border px-4', topBarAligned ? 'h-13' : 'h-11')}>
+    <aside aria-label={ariaLabel ?? label} style={resize && { width: resize.width }} className={cn(resize && 'relative', 'flex min-h-0 shrink-0 flex-col border-hairline', width === 'lead' ? 'w-rail-lead' : 'w-rail-list', side === 'left' ? 'border-r' : 'border-l')}>
+      <div className={cn('flex shrink-0 items-center gap-2', topBarAligned ? 'h-13 [&>[data-slot=toggle-group]]:h-full [&>[data-slot=toggle-group]]:rounded-none' : 'h-11 border-b border-border px-4')}>
         {header ?? (
           <>
             <span className="relay-overline text-muted-foreground">{label}</span>
@@ -88,6 +89,7 @@ export function Rail({ label, count, action, header, width = 'list', side = 'lef
         )}
       </div>
       <div className="chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">{children}</div>
+      {resize?.handle}
     </aside>
   );
 }

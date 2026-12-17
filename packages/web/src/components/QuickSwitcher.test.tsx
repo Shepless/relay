@@ -100,14 +100,17 @@ test('the workspace picker opens Add project from inside a project', async () =>
   const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Switch project"]')!;
   expect(trigger.textContent).toBe('RAlpha');
   act(() => trigger.click());
-  const add = Array.from(dialog()!.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent === 'Add project')!;
+  expect(input()).toBeNull();
+  expect(dialog()?.querySelector('[aria-current]')?.textContent).toBe('Alpha');
+  expect(dialog()?.textContent).toContain('p2');
+  const add = Array.from(dialog()!.querySelectorAll('button')).find((option) => option.textContent === 'Add project')!;
   await act(async () => add.click());
   expect(window.location.hash).toBe('#/home?add=1');
   expect(input()).toBeNull();
 });
 
 test('the workspace picker distinguishes loading, failure and an empty list, and keeps projects on a lost read', async () => {
-  const open = () => act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Switch project"]')!.click());
+  const open = () => act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Quick switcher"]')!.click());
   const unread = await mountApp('#/home');
   open();
   expect(dialog()?.querySelector('[role="status"]')?.textContent).toBe('Loading projects…');

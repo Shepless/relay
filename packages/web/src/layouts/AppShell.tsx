@@ -1,20 +1,24 @@
 import { formatSemver, parseSemver } from '@relay-v3/contract';
 import { Fragment, useState, type ComponentProps, type ReactNode } from 'react';
 import { Icon, type IconName } from '../components/relay/Icon';
-import { ContextSwitcher as ContextButton } from '../components/relay/Extras';
+import { ContextSwitcher as ContextButton, Skeleton } from '../components/relay/Extras';
 import { NavDrawer, NavRail, TopBar } from '../components/relay/Shell';
 import { AppShell as ShellFrame } from '../components/relay/Templates';
+import { Button } from '../components/relay/Button';
+import type { ViewValue } from '../transport/ws';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { cn } from '../ui/cn';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet } from './header-slot';
-import { closeSettings, navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsOverlayHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
+import { closeSettings, homeHref, navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsOverlayHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
 
 interface AppShellProps {
   readonly location: AppLocation;
   readonly sidebarHeader?: ReactNode;
+  readonly projectChoices?: Omit<ProjectChoicesProps, 'onPick'>;
   readonly projectTitle?: string | null;
-  readonly onOpenProjectSwitcher?: () => void;
+  readonly onOpenQuickSwitcher?: () => void;
   /** The project screens with news the owner has not read, each marked with a dot; given by the app, like the switcher. */
   readonly unreadScreens?: ReadonlySet<ProjectScreen>;
   /** The running Relay's version, once the `host` view has it. */
@@ -78,19 +82,18 @@ function useDrawerOpen(available: boolean): readonly [boolean, (open: boolean) =
  * settings are an overlay the app mounts beside the shell, never a page of it. The page column never sets a width of its
  * own, so at 390 px nothing scrolls sideways.
  */
-export function AppShell({ location, sidebarHeader, projectTitle = null, onOpenProjectSwitcher, unreadScreens = NONE, version, updateTo, offline = false, children }: AppShellProps) {
+export function AppShell({ location, sidebarHeader, projectChoices = { projects: null, error: null, selected: null }, projectTitle = null, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, offline = false, children }: AppShellProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone);
   const footer = <SidebarFooter location={location} touch={phone} offline={offline} version={version} updateTo={updateTo} onNavigate={() => setDrawerOpen(false)} />;
   const project = location.kind === 'project' ? location : null;
   const title = project ? projectTitle : null;
   const pages = navigationPages(project, unreadScreens, () => setDrawerOpen(false), footer);
-  const header = onOpenProjectSwitcher ? <WorkspaceSwitcher title={title} touch={phone} onOpen={() => {
-    setDrawerOpen(false);
-    onOpenProjectSwitcher();
-  }} /> : sidebarHeader;
+  const header = onOpenQuickSwitcher ? (
+    <WorkspaceSwitcher title={title} touch={phone} onOpen={onOpenQuickSwitcher} {...projectChoices} onPick={() => setDrawerOpen(false)} />
+  ) : sidebarHeader;
   const leading = phone ? (
-    <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} projectTitle={title} onMenu={() => setDrawerOpen(true)} onProject={() => onOpenProjectSwitcher?.()} />
+    <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} projectTitle={title} onMenu={() => setDrawerOpen(true)} onProject={() => onOpenQuickSwitcher?.()} />
   ) : undefined;
   return (
     <HeaderSlotProvider>
@@ -177,7 +180,7 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
             disabled={offline}
             onClick={() => onPick(item.id)}
             className={cn(
-              'relative grid place-items-center rounded-md text-muted-foreground transition-colors duration-100 hover:bg-hairline hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
+              'relative grid cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-100 hover:bg-hairline hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
               touch ? 'h-11' : 'h-7',
               active && 'bg-primary/22 text-primary hover:text-primary',
             )}
@@ -200,15 +203,56 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
   return touch ? toolbar : <TooltipProvider>{toolbar}</TooltipProvider>;
 }
 
-function WorkspaceSwitcher({ title, touch, onOpen }: { title: string | null; touch: boolean; onOpen: () => void }) {
+interface ProjectChoicesProps {
+  projects: ViewValue<'projects'>['projects'] | null;
+  error: string | null;
+  selected: string | null;
+  onPick: () => void;
+}
+
+const CHOICE_CLASS = 'w-full cursor-pointer justify-start max-md:h-11';
+
+function ProjectChoices({ projects, error, selected, onPick }: ProjectChoicesProps) {
+  const go = (href: string) => {
+    onPick();
+    navigate(href);
+  };
+  return (
+    <>
+      <Button variant="ghost" className={CHOICE_CLASS} icon="house" onClick={() => go(homeHref())}>Home</Button>
+      <div className="max-h-64 overflow-y-auto">
+        {projects === null && (error ? <p role="alert">{error}</p> : <Skeleton className="h-8" />)}
+        {projects?.length === 0 && <p role="status" className="p-2 text-muted-foreground">No projects yet</p>}
+        {projects?.map(({ projectId, summary }) => (
+          <Button key={projectId} variant="ghost" className={CHOICE_CLASS} aria-current={selected === projectId || undefined}
+            onClick={() => go(projectHref(projectId, 'lead'))}>
+            <span className="flex-1 truncate text-left">{summary.title || projectId}</span>
+            {selected === projectId && <Icon name="check" className="text-primary" />}
+          </Button>
+        ))}
+      </div>
+      <Button variant="ghost" className={CHOICE_CLASS} icon="plus" onClick={() => go(homeHref({ add: '1' }))}>Add project</Button>
+    </>
+  );
+}
+
+function WorkspaceSwitcher({ title, touch, onOpen, ...choices }: ProjectChoicesProps & { title: string | null; touch: boolean; onOpen: () => void }) {
+  const [open, setOpen] = useState(false);
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   return (
     <div className="flex w-full min-w-0 items-center gap-1.5 pr-1.5">
-      <ContextButton project="Relay" label={title ?? 'All projects'} aria-label="Switch project" aria-haspopup="dialog" onClick={onOpen}
-        className="h-11 flex-1 font-semibold md:h-8 [&>span:first-child]:size-6 [&>span:first-child]:bg-primary [&>span:first-child]:text-primary-foreground [&>span:nth-child(2)]:flex-initial" />
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <ContextButton project="Relay" label={title ?? 'All projects'} aria-label="Switch project"
+            className="h-11 flex-1 cursor-pointer font-semibold md:h-8 [&>span:first-child]:size-6 [&>span:first-child]:bg-primary [&>span:first-child]:text-primary-foreground [&>span:nth-child(2)]:flex-initial" />
+        </PopoverTrigger>
+        <PopoverContent align="start" aria-label="Switch project" className="w-64 max-w-[calc(100vw-1rem)] p-1">
+          <ProjectChoices {...choices} onPick={() => { setOpen(false); choices.onPick(); }} />
+        </PopoverContent>
+      </Popover>
       {!touch && (
         <button type="button" aria-label="Quick switcher" aria-haspopup="dialog" onClick={onOpen}
-          className="h-7 shrink-0 rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+          className="h-7 shrink-0 cursor-pointer rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
           <kbd className="rounded-sm bg-hairline px-1.5 py-0.5 font-sans text-[11px] font-medium">{mac ? '⌘K' : 'Ctrl+K'}</kbd>
         </button>
       )}

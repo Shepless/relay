@@ -1,10 +1,10 @@
 import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
-import { BELOW_MD, useMediaQuery, XL_UP } from '../ui/use-media-query';
+import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { RailGroup, RailNote } from './lead-rail-parts';
 import { ActiveWork, PlaybookRow, QueuedWork, RecentWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
@@ -54,13 +54,73 @@ export function LeadRail(props: LeadRailProps) {
 function DockedRail(props: LeadRailProps) {
   const view = useRailView(props);
   const slot = useRightRailSlot();
-  const rail = (
-    <Rail width="lead" side="right" topBarAligned aria-label="Lead panel" header={view.header}>
-      {view.panel}
-    </Rail>
-  );
+  const rail = <ResizableRail {...view} />;
   // In the shell the rail takes the full-height column beside the top bar; standalone it stays inline.
   return slot === null ? rail : createPortal(rail, slot);
+}
+
+const WIDTH_KEY = 'relay.leadRail.width';
+const MIN_WIDTH = 280;
+const MAX_WIDTH = 560;
+const clampWidth = (width: number) => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(width)));
+
+function initialWidth() {
+  try {
+    const stored = localStorage.getItem(WIDTH_KEY);
+    if (stored && /^\d+$/.test(stored) && Number.isSafeInteger(Number(stored))) return clampWidth(Number(stored));
+  } catch {
+    // Storage may be blocked by browser policy. Keep resizing available in memory.
+  }
+  return 336;
+}
+
+function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
+  const [width, setWidth] = useState(initialWidth);
+  const drag = useRef<{ id: number; right: number; latest: number } | null>(null);
+  const commit = (next: number) => {
+    const value = clampWidth(next);
+    setWidth(value);
+    try {
+      localStorage.setItem(WIDTH_KEY, String(value));
+    } catch {
+      // A denied write should not undo the user's resize.
+    }
+  };
+  const finish = (event: PointerEvent) => {
+    const capture = drag.current;
+    if (!capture || capture.id !== event.pointerId) return;
+    drag.current = null;
+    // React can batch the last move with pointerup before the new width renders.
+    commit(capture.latest);
+  };
+  const handle = (
+    <div role="separator" tabIndex={0} aria-label="Lead panel width" aria-orientation="vertical"
+      aria-valuemin={MIN_WIDTH} aria-valuemax={MAX_WIDTH} aria-valuenow={width} aria-valuetext={`${width} pixels`}
+      className="absolute inset-y-0 left-0 z-10 w-2 -translate-x-1/2 cursor-col-resize touch-none select-none hover:bg-primary/30 focus-visible:bg-primary focus-visible:outline-none"
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        commit(width + (event.key === 'ArrowLeft' ? 8 : -8));
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || drag.current) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { id: event.pointerId, right: width + event.clientX, latest: width };
+      }}
+      onPointerMove={(event) => {
+        const capture = drag.current;
+        if (!capture || capture.id !== event.pointerId) return;
+        capture.latest = clampWidth(capture.right - event.clientX);
+        setWidth(capture.latest);
+      }}
+      onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
+    />
+  );
+  return (
+    <Rail width="lead" side="right" resize={{ width, handle }} topBarAligned aria-label="Lead panel" header={header}>
+      {panel}
+    </Rail>
+  );
 }
 
 interface LeadActivityProps extends LeadRailProps {
@@ -139,9 +199,8 @@ function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]
 /** The tabs and the open tab's panel, shared by the docked rail and the Activity sheet. */
 function useRailView(props: LeadRailProps) {
   const [tab, setTab] = useState('agents');
-  const phone = useMediaQuery(BELOW_MD);
   return {
-    header: <SegmentedControl aria-label="Inspector" size={phone ? 'touch' : 'md'} value={tab} onValueChange={setTab} items={[
+    header: <SegmentedControl aria-label="Inspector" size="touch" value={tab} onValueChange={setTab} items={[
       { value: 'agents', label: <><Icon name="Users" />Agents</> },
       { value: 'source', label: <><Icon name="GitBranch" />Source</> },
     ]} />,
