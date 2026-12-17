@@ -165,6 +165,16 @@ test('multiline emphasis stays together when deriving the title and removing a c
   expect(objective()?.querySelector('strong')?.textContent).toBe(paragraph);
 });
 
+test('an opening GFM table stays in the objective and the drawer uses the workflow title', () => {
+  const screen = open();
+  screen.show(run('completed', { objective: '| Task | Day |\n| --- | --- |\n| Ship | Fri |' }));
+
+  expect(title()).toBe('UI Design');
+  const table = dialog()?.querySelector('section[aria-label="Objective"] table');
+  expect(Array.from(table?.querySelectorAll('th') ?? [], (cell) => cell.textContent)).toEqual(['Task', 'Day']);
+  expect(Array.from(table?.querySelectorAll('td') ?? [], (cell) => cell.textContent)).toEqual(['Ship', 'Fri']);
+});
+
 test('a shortened subject keeps the full objective available to expand and collapse', () => {
   const screen = open();
   const objective = 'word '.repeat(100).trim();

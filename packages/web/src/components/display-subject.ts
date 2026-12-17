@@ -53,6 +53,21 @@ export function displaySubject(markdown: string, fallback: string, limit = 80): 
 const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const OTHER_BLOCK = /^ {0,3}(?:>|~~~|`{3}|(?:[-*+]|1[.)])(?:[ \t]|$))/;
 
+function tableCells(row: string): string[] {
+  return row.trim().replace(/^\||\|$/g, '').split('|');
+}
+
+function openingText(lines: string[]): string {
+  const [header, delimiter] = lines;
+  // A delimiter needs a pipe or an alignment marker to distinguish it from a Setext heading.
+  if (header !== undefined && delimiter !== undefined && /^ {0,3}[:|-]/.test(delimiter) && /[:|]/.test(delimiter)) {
+    const cells = tableCells(delimiter);
+    const headerCells = tableCells(header.replace(/\\[\\|]/g, 'x'));
+    if (cells.length === headerCells.length && cells.every((cell) => /^:?-+:?$/.test(cell.trim()))) return '';
+  }
+  return lines.join(' ');
+}
+
 /** Soft breaks can fall inside emphasis or links. Join them only for display and keep source offsets for slicing. */
 function openingBlock(markdown: string) {
   const lines: string[] = [];
@@ -74,7 +89,7 @@ function openingBlock(markdown: string) {
     }
     lines.push(line);
   }
-  const text = lines.join(' ');
+  const text = openingText(lines);
   return {
     text,
     // A shortened title leaves the whole block for Markdown rendering.
