@@ -1,7 +1,6 @@
-// The `workRail` view: what Lead Chat's rail shows of the roadmap, bounded whatever its size. One statement of three
-// indexed arms reads it (running and held slices, the first 50 queued, the 4 last finished), so a load costs at most
-// the rows shown plus the held ones. A commit touching neither a shown slice nor its milestone costs one indexed probe
-// of the changed slices, and editing an unheld planned slice, which the rail never shows, pushes nothing. A second
+// The rail reads running and held slices, the first 50 queued and the 4 last finished in one indexed statement.
+// Live codes count preceding siblings within their milestone. A change to an unseen sibling can renumber a visible
+// slice, so recheck ranks on slice changes and reuse unchanged lists to avoid redundant patches. A second
 // statement reads the Playbook runs (every open one and the 4 last finished, from their chat cards), and runs again only
 // when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A dispatch of an
 // active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
@@ -19,16 +18,20 @@ type RailStep = RailPlaybook['steps'][number];
 const QUEUED_SHOWN = 50;
 const RECENT_SHOWN = 4;
 
-const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS milestoneCode, m.title AS milestoneTitle, s.title, s.state,
+// WorkBoard numbers all siblings in plan order, including slices outside this view.
+const RANK = `(SELECT count(*) FROM slices AS sibling WHERE sibling.milestone_id = s.milestone_id
+    AND (sibling.position, sibling.id) <= (s.position, s.id))`;
+const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS milestoneCode, m.title AS milestoneTitle,
+    CASE WHEN m.code IS NOT NULL AND s.state IN ('active', 'planned', 'queued') THEN m.code || '-' || ${RANK} END AS sliceCode, s.title, s.state,
     ${HOLD_COLUMNS}, s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
     s.queued_seq AS queuedSeq, s.updated_at AS updatedAt`;
 /**
  * An active slice's run, its running dispatch (the run's newest unended one, by `step_dispatches_active`) and its run's
  * workflow snapshot, by primary keys; the other arms carry NULLs. A change to one of that run's dispatches re-reads these.
  */
-const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.created_at AS stepStartedAt,
+const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.effort AS activeEffort, d.created_at AS stepStartedAt,
     lr.pipeline_json AS pipeline`;
-const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS stepStartedAt, NULL AS pipeline';
+const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -38,8 +41,6 @@ const FROM = `FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id ${R
  * slice, a cost that grows with history.
  */
 const FINISHED_FROM = `FROM slices AS s INDEXED BY slices_done_recent JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
-/** A slice the rail shows when it is among the queued or finished it has room for: anything but an unheld planned one. */
-const ON_RAIL = "(s.state <> 'planned' OR s.hold_code IS NOT NULL)";
 /**
  * Each arm seeks its own index: `slices_active` for running and held slices, `slices_queued_order`
  * for the queue, `slices_done_recent` for the finished. The arms' orders are applied in code, as a compound select
@@ -51,8 +52,8 @@ const LOAD = `SELECT * FROM (SELECT 0 AS arm, ${COLUMNS}, ${LIVE_COLUMNS} ${FROM
     WHERE s.state = 'queued' AND s.hold_code IS NULL ORDER BY s.queued_seq, s.updated_at LIMIT ${QUEUED_SHOWN})
   UNION ALL SELECT * FROM (SELECT 2 AS arm, ${COLUMNS}, ${NO_LIVE} ${FINISHED_FROM}
     WHERE s.state IN ('completed', 'released') ORDER BY s.updated_at DESC, s.id DESC LIMIT ${RECENT_SHOWN})`;
-/** Whether any changed slice could be on the rail: one primary-key lookup per changed id. */
-const PROBE = `SELECT 1 FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?)) AND ${ON_RAIL} LIMIT 1`;
+/** Whether any changed slice could appear: one primary-key lookup per changed id. */
+const PROBE = `SELECT 1 FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?)) AND (s.state <> 'planned' OR s.hold_code IS NOT NULL) LIMIT 1`;
 
 const PLAYBOOK_COLUMNS = `r.id AS runId, r.objective, r.pipeline_json AS pipeline, r.state, r.ended_at AS endedAt, r.created_at AS createdAt,
     r.updated_at AS updatedAt, i.id AS itemId, i.payload_json AS payload`;
@@ -115,6 +116,8 @@ interface RailRow extends HoldColumns {
   readonly updatedAt: number;
   readonly liveRunId: string | null;
   readonly activeRunner: string | null;
+  readonly sliceCode: string | null;
+  readonly activeEffort: string | null;
   readonly activeModel: string | null;
   readonly stepStartedAt: number | null;
   readonly pipeline: string | null;
@@ -125,8 +128,9 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, liveRunId, activeRunner, activeModel, stepStartedAt, pipeline, ...shown } = row;
+  const { arm, unifiedCode, holdMessage, holdSince, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, ...shown } = row;
   return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
+    ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentStep: shown.currentStep }) }, liveRunId];
 };
 
@@ -144,6 +148,7 @@ function liveOf({ activeRunner, activeModel, stepStartedAt, pipeline, currentSte
   return {
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
     ...(stepStartedAt === null ? {} : { stepStartedAt }),
+    ...(names.length ? { stepNames: names } : {}),
     ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }),
   };
 }
@@ -237,6 +242,8 @@ class WorkRailSource implements ViewSource<WorkRail> {
 
   constructor(private readonly conn: Pick<SqlConnection, 'prepare'>) {}
 
+  private hasRanks = false;
+
   load(): WorkRail {
     return { ...this.readSlices(null), playbooks: this.readPlaybooks([]) };
   }
@@ -255,7 +262,8 @@ class WorkRailSource implements ViewSource<WorkRail> {
   /** Whether `changes` touch a shown slice or milestone, a dispatch of a live slice's run, or a slice that could now be on the rail. */
   private slicesTouched(changes: Changes, owners: readonly string[]): boolean {
     const slices = [...(changes.get('slices') ?? [])].map(String);
-    return slices.some((id) => this.shownSlices.has(id))
+    // A moved or deleted sibling can renumber a visible slice even when its old milestone is no longer known.
+    return (slices.length > 0 && this.hasRanks) || slices.some((id) => this.shownSlices.has(id))
       || [...(changes.get('milestones') ?? [])].some((id) => this.shownMilestones.has(String(id)))
       || owners.some((runId) => this.liveRuns.has(runId))
       || (slices.length > 0 && this.conn.prepare(PROBE).get(JSON.stringify(slices)) !== undefined);
@@ -283,6 +291,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
     const was = old ?? { active: [], queued: [], recent: [] };
     const before = new Map([...was.active, ...was.queued, ...was.recent].map((slice) => [slice.sliceId, slice]));
     const arms: [RailSlice[], RailSlice[], RailSlice[]] = [[], [], []];
+    this.hasRanks = rows.some(row => row.sliceCode !== null);
     this.shownSlices.clear();
     this.shownMilestones.clear();
     this.liveRuns.clear();

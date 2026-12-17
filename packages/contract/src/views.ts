@@ -79,6 +79,7 @@ const workRailSlice = object({
   hold: nullable(sliceHold), nextRetryAt: nullable(timestamp), currentStep: nullable(name), workflowSlug: name,
   queuedSeq: nullable(count), updatedAt: timestamp,
   /** Live step metadata of an active slice: the running dispatch's runner and model, when it started, and the step's place in its workflow. */
+  sliceCode: optional(string()), activeEffort: optional(string()), stepNames: optional(array(name)),
   activeRunner: optional(name), activeModel: optional(string()), stepStartedAt: optional(timestamp),
   stepIndex: optional(count), stepTotal: optional(count),
 });

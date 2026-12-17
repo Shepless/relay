@@ -52,6 +52,7 @@ test('the rail lists running and held slices, the queue in queue order and the 4
   ]);
   const rail = workRailSource(engine.conn).load();
   expect(ids(rail.active)).toEqual([slice(3), slice(2), slice(1), slice(4)]);
+  expect(rail.queued.map(row => row.sliceCode)).toEqual(['M1-6', 'M1-5']);
   expect(ids(rail.queued)).toEqual([slice(7), slice(6)]);
   expect(ids(rail.recent)).toEqual([slice(12), slice(11), slice(10), slice(9)]);
   expect(rail.active[1]).toEqual({
@@ -115,6 +116,13 @@ test('editing a planned slice pushes nothing; a shown slice changing pushes the 
   const pushed = rails(engine.sent);
   expect(pushed).toHaveLength(2);
   expect(ids(pushed[1]?.queued ?? [])).toEqual([slice(2)]);
+
+  edit(`UPDATE slices SET state = 'planned', queued_seq = NULL, position = 0 WHERE id = ?`);
+  await settle();
+  expect(rails(engine.sent).at(-1)?.active[0]?.sliceCode).toBe('M1-2');
+  edit(`DELETE FROM slices WHERE id = ?`);
+  await settle();
+  expect(rails(engine.sent).at(-1)?.active[0]?.sliceCode).toBe('M1-1');
 });
 
 const CHAT = '00000000-0000-4000-8000-000000000001';
@@ -283,10 +291,10 @@ test('an active slice carries its running dispatch and its step\'s place among i
   addRun(1, { sliceLess: false, withCard: false });
   engine.conn.db.exec(`UPDATE slices SET current_step = 'approve' WHERE id = '${slice(1)}';
     INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${slice(1)}', '${RUN(1)}', 1);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, runner_kind, model_id, state, created_at, updated_at) VALUES
-    ('d1', '${RUN(1)}', 'approve', 'gate', 'claude', 'live-model', 'running', 7, 8)`);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, runner_kind, model_id, effort, state, created_at, updated_at) VALUES
+    ('d1', '${RUN(1)}', 'approve', 'gate', 'claude', 'live-model', 'medium', 'running', 7, 8)`);
   expect(workRailSource(engine.conn).load().active[0]).toMatchObject({
-    activeRunner: 'claude', activeModel: 'live-model', stepStartedAt: 7, stepIndex: 2, stepTotal: 2,
+    activeRunner: 'claude', activeModel: 'live-model', activeEffort: 'medium', stepNames: ['investigate', 'approve'], stepStartedAt: 7, stepIndex: 2, stepTotal: 2,
   });
 });
 

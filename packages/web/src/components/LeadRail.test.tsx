@@ -123,8 +123,10 @@ const slice = { ...base, milestoneId: '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b',
 test('Agents shows live work on Source, prioritizes owner holds and clears when only queued work remains', async () => {
   const wire = mountRail();
   const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button'));
-  const work = { active: [slice], queued: [], recent: [], playbooks: [] };
+  const work = { active: [{ ...slice, sliceCode: 'M127-1' }], queued: [], recent: [{ ...slice, state: 'completed' }], playbooks: [] };
   await wire.show('workRail', work);
+  expect(document.querySelector('[data-kind=slice] p')?.textContent).toBe('M127-1 Build');
+  expect(document.querySelector('[aria-label=Recent]')).toBeNull();
   expect(agents!.querySelector('.sr-only')?.textContent).toBe('1 active');
   act(() => source!.click());
   const dot = agents!.querySelector('[data-tone="building"]');

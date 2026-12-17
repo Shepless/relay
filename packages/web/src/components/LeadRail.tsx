@@ -6,7 +6,7 @@ import { navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { RailGroup, RailNote } from './lead-rail-parts';
-import { ActiveWork, PlaybookRow, QueuedWork, RecentWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
+import { ActiveWork, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
 import { StatusRow } from './relay/Panel';
 import { StatusBadge, StatusDot } from './relay/Status';
@@ -22,10 +22,6 @@ import { duration } from './SliceStepTrack';
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
 type Release = RpcOutput<'release.list'>['releases'][number];
-
-
-/** How many shipped releases Recent lists; the Releases screen has the rest. */
-const RECENT_RELEASES = 3;
 
 interface LeadRailProps {
   readonly projectId: string;
@@ -190,39 +186,36 @@ const NO_NEEDS: readonly Need[] = [];
 const NO_SLICES: readonly RailSlice[] = [];
 const NO_PLAYBOOKS: readonly RailPlaybook[] = [];
 
-/** The rail's facts: what needs the owner, what runs and is queued, what just finished. */
+/** The rail's facts: what needs the owner, what runs and what is queued. */
 function useRailFacts(projectId: string, needList: readonly Need[] | null, agents: readonly RunningAgent[]) {
   const work = useRailWork(projectId);
   const releases = useLastReady(useView({ name: 'releases', projectId }))?.releases ?? NO_RELEASES;
   const gates = useMemo(() => releases.filter((release) => release.state === 'awaiting_gate'), [releases]);
-  const shipped = useMemo(() => releases.filter((release) => release.state === 'released').slice(0, RECENT_RELEASES), [releases]);
-  const needs = needList ?? NO_NEEDS;
-  /** An owner-held slice a need already names is shown once, as that need. */
-  const ownerSlices = useMemo(() => {
-    const named = new Set(needs.map((need) => need.sliceId));
-    return (work?.owner ?? NO_SLICES).filter(({ slice }) => !named.has(slice.sliceId));
-  }, [needs, work]);
+  const ownerSlices = work?.owner ?? NO_SLICES;
+  // The inbox also carries held slices. Prefer the full card once its workflow and hold details arrive.
+  const needs = useMemo(() => {
+    const shown = new Set(ownerSlices.map(({ slice }) => slice.sliceId));
+    return (needList ?? NO_NEEDS).filter(need => need.sliceId === null || !shown.has(need.sliceId));
+  }, [needList, ownerSlices]);
   const running = work?.running ?? NO_SLICES;
   const queued = work?.queued ?? NO_SLICES;
-  const { ownerPlaybooks, runningPlaybooks, recentPlaybooks, otherAgents } = usePlaybookFacts(work, agents);
-  const runningCount = running.length + runningPlaybooks.length;
+  const { ownerPlaybooks, runningPlaybooks, otherAgents } = usePlaybookFacts(work, agents);
+  const activeCount = running.length + runningPlaybooks.length + otherAgents.length;
   const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
   return {
-    work, gates, shipped, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount,
-    activeCount: runningCount + otherAgents.filter(agent => agent.state === 'running').length,
-    liveCount: needCount + runningCount + otherAgents.length + queued.length,
-    recentCount: (work?.recent.length ?? 0) + recentPlaybooks.length + shipped.length,
+    gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount,
+    activeCount,
+    liveCount: needCount + activeCount + queued.length,
     loading: needList === null || work === null,
   };
 }
 
 /** The rail's playbook runs by group, and the running agents that are not a playbook step (those show as their run). */
 function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]) {
-  const otherAgents = useMemo(() => (work === null ? agents : agents.filter((agent) => !work.playbookSessions.has(agent.sessionId))), [agents, work]);
+  const otherAgents = useMemo(() => agents.filter(agent => agent.state === 'running' && !work?.playbookSessions.has(agent.sessionId)), [agents, work]);
   return {
     ownerPlaybooks: work?.playbooks.owner ?? NO_PLAYBOOKS,
     runningPlaybooks: work?.playbooks.running ?? NO_PLAYBOOKS,
-    recentPlaybooks: work?.playbooks.recent ?? NO_PLAYBOOKS,
     otherAgents,
   };
 }
@@ -281,26 +274,25 @@ function SourceSubscription(props: Omit<React.ComponentProps<typeof LeadSource>,
 function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {
   const onOpenWork = () => navigate(projectHref(projectId, 'work'));
   const onOpenReleases = () => navigate(projectHref(projectId, 'releases'));
-  const { work, gates, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount } = facts;
+  const { gates, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount } = facts;
 
-  if (!facts.liveCount && !facts.recentCount) {
+  if (!facts.liveCount) {
     return facts.loading ? <Skeleton className="h-20 w-full" /> : <RailNote text="All quiet" onOpenWork={onOpenWork} />;
   }
   return (
-    <div aria-label="Agents" role="region" className="flex shrink-0 flex-col gap-3 divide-y divide-edge px-1 tabular-nums [&>section+section]:pt-2 [&_[data-kind]]:rounded-lg [&_[data-slot=panel]]:border-0 [&_[data-slot=panel]>div]:divide-y-0">
+    <div aria-label="Agents" role="region" className="flex shrink-0 flex-col gap-3 divide-y divide-edge px-1 tabular-nums [&>section+section]:pt-2">
       {needCount > 0 && (
-        <RailGroup title="Needs you" count={needCount} tone="attention">
+        <RailGroup title="Needs you" count={needCount}>
           {gates.map((release) => <GateRow key={release.releaseId} release={release} onOpenReleases={onOpenReleases} />)}
           {facts.needs.map((need) => (
             <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
           ))}
-          {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} {...('reason' in owned.status ? { detail: owned.status.reason } : {})} onOpenSlice={onOpenSlice} />)}
+          {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} onOpenSlice={onOpenSlice} />)}
           {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
         </RailGroup>
       )}
       <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
       <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
-      {work && <RecentWork recent={work.recent} playbooks={work.playbooks.recent} shipped={facts.shipped} onOpenWork={onOpenWork} onOpenReleases={onOpenReleases} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} />}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
+import { TooltipProvider } from '../ui/tooltip';
 import { LeadRail } from './LeadRail';
 import { Icon } from './relay/Icon';
 import type { RunningAgent } from './lead-chat-state';
@@ -18,7 +19,7 @@ const sliceId = (n: number) => `${n.toString(16)}b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d
 const held = (code: string, reason: string) => ({ hold: { code, reason, since: 0 } });
 /** A slice as the `workRail` view carries it. */
 const railSlice = (n: number, title: string, over: object = {}) => ({
-  sliceId: sliceId(n), milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Rail', title, state: 'active', hold: null, nextRetryAt: null,
+  sliceId: sliceId(n), milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Rail', sliceCode: `M6-${n}`, title, state: 'active', hold: null, nextRetryAt: null,
   currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0, ...over,
 });
 const RELEASE = { milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Rail', notes: '', notYet: false, notYetNote: null, steps: [], commitId: null, releasedAt: null, updatedAt: 0 };
@@ -36,7 +37,7 @@ const WORK = {
     railSlice(5, 'Stopped one', held('stopped', 'Stopped by the owner')),
     railSlice(6, 'Quota one', held('quota', 'Out of quota until 3pm')),
   ],
-  queued: [railSlice(7, 'Next up', { state: 'queued', queuedSeq: 1, workflowSlug: 'bugfix' }), railSlice(8, 'After that', { state: 'queued', queuedSeq: 2 })],
+  queued: [railSlice(7, 'Next up (M6-7)', { state: 'queued', queuedSeq: 1, workflowSlug: 'bugfix' }), railSlice(8, 'After that', { state: 'queued', queuedSeq: 2 })],
   recent: [
     railSlice(9, 'Shipped one', { state: 'released' }),
     railSlice(10, 'Merged one', { state: 'completed' }),
@@ -90,10 +91,10 @@ function renderRail(fed: Fed = BUSY, wide = true) {
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
-      <LeadRail
+      <TooltipProvider><LeadRail
         projectId="p1" needs={fed.needs} leadChats={[]} runningAgents={fed.agents}
         onOpenChat={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)} onOpenPlaybook={(id) => void playbooks.push(id)}
-      />
+      /></TooltipProvider>
     </TransportProvider>,
   ));
   const patch = (name: string, value: object) => {
@@ -130,22 +131,19 @@ test('Agents groups work once in priority order with status cues and queue posit
   const { sent } = renderRail();
   expect(sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail', 'releases']);
   expect(rail()?.className).toContain('w-rail-lead');
-  expect(labels()).toEqual(['Needs you', 'Active', 'Queued', 'Recent']);
+  expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
 
-  // a release at its gate, then the need, then an owner-held slice no need names; held for the system or stopped, a slice is off the rail
-  expect(section('Needs you')?.querySelector('section')?.className).toContain('border-warning');
-  expect(texts('Needs you').map((text) => text?.replace(/waiting \S+$/, ''))).toEqual(['Approve release v3.14.0M6Gate', 'Approve the gateWaiting', expect.stringMatching(/^SliceM6Merge oneMerge failed· Main moved under it/)]);
-  // every Needs you row has a leading glyph and a badge in the owner's tone: the gate's and the slice's own are not state glyphs, so their badges carry one
-  expect(rows('Needs you').map(tonesOf)).toEqual([['needs_user'], ['needs_user', 'needs_user'], ['needs_user']]);
-  expect(rows('Needs you').map((row) => row.querySelector('svg')?.parentElement?.getAttribute('data-tone') ?? 'icon')).toEqual(['icon', 'needs_user', 'icon']);
+  // A held slice also present in the inbox keeps its full card and appears once.
+  expect(section('Needs you')?.querySelector('h3')?.textContent).toBe('Needs you · 3');
+  expect(texts('Needs you').map((text) => text?.replace(/waiting \S+$/, ''))).toEqual(['Approve release v3.14.0M6Gate', 'M6-3 Gated oneFeatureAt gate · Ready for review', expect.stringMatching(/^M6-4 Merge oneFeatureMerge failed · Main moved under it/)]);
+  expect(rows('Needs you').map(tonesOf)).toEqual([['needs_user'], ['needs_user'], ['needs_user']]);
+  expect(rows('Needs you').map((row) => row.querySelector('svg')?.parentElement?.getAttribute('data-tone') ?? 'icon')).toEqual(['icon', 'needs_user', 'needs_user']);
   expect(rail()?.textContent).not.toMatch(/Stopped one|Quota one/);
 
   // the slices in flight, then the agents with their run time; a retry waits calmly and only a build spins
-  expect(texts('Active')).toEqual([expect.stringMatching(/^SliceM6ComposerBuild$/), expect.stringMatching(/^SliceM6Retry oneTest$/), expect.stringMatching(/^Fix the parserCoder\d+[smhd]$/)]);
+  expect(texts('Active')).toEqual([expect.stringMatching(/^M6-1 ComposerFeatureBuild$/), expect.stringMatching(/^M6-2 Retry oneFeatureTest$/), expect.stringMatching(/^Fix the parserCoder\d+[smhd]$/)]);
   expect(rows('Active').map((row) => tonesOf(row)[0])).toEqual(['building', 'retrying', 'building']);
-  expect(texts('Queued')).toEqual([expect.stringContaining('Next up'), expect.stringContaining('After that')]);
-  expect(rows('Queued').map((row) => row.querySelector('[role="progressbar"]'))).toEqual([null, null]);
-  expect(rows('Queued').map((row) => row.textContent?.match(/#\d/)?.[0])).toEqual(['#1', '#2']);
+  expect(texts('Queued')).toEqual(['M6-7 Next up#1Bugfix', 'M6-8 After that#2Feature']);
   // the 336 px rail leaves a title its width: rows stack, never title, glyph and badge on one line
   expect(rows('Needs you')[0]?.querySelector('.flex-col')).not.toBeNull();
 });
@@ -161,22 +159,8 @@ test('a row opens what it names: a slice, an agent transcript, the Releases scre
   expect(window.location.hash).toBe('#/p/p1/releases');
 });
 
-test('Recent lists the finished slices with their glyph and age and the shipped releases, with Open Work in its header', () => {
-  const { opened } = renderRail({ work: { ...WORK, active: [], queued: [] }, releases: RELEASES.slice(1), needs: [], agents: [] });
-
-  expect(labels()).toEqual(['Recent']);
-  expect(rail()?.textContent).not.toContain('All quiet');
-  expect(texts('Recent').slice(0, 4).map((text) => text?.replace(/\d+[smhd] ago$/, ''))).toEqual(['SliceM6Shipped oneReleased· ', 'SliceM6Merged oneMerged· ', 'SliceM6Merged twoMerged· ', 'SliceM6Merged threeMerged· ']);
-  expect(texts('Recent')[4]).toMatch(/^v3\.13\.0 · Rail.*e325b03/);
-  expect(rows('Recent').map((row) => tonesOf(row)[0])).toEqual(['released', 'completed', 'completed', 'completed', 'released']);
-  act(() => rows('Recent')[0]!.click());
-  expect(opened).toEqual([sliceId(9)]);
-  act(() => link('Open Work').click());
-  expect(window.location.hash).toBe('#/p/p1/work');
-});
-
-test('with nothing live the rail says one calm "All quiet" with a way to Work, never a run of empty sections', () => {
-  renderRail({ work: { active: [], queued: [], recent: [], playbooks: [] }, releases: [], needs: [], agents: [] });
+test('finished work alone leaves a calm empty state with a way to Work', () => {
+  renderRail({ work: { ...WORK, active: [], queued: [], playbooks: PLAYBOOKS.slice(2) }, releases: RELEASES.slice(1), needs: [], agents: [{ ...AGENT, state: 'done' }] });
   expect(labels()).toEqual([]);
   expect(rail()?.textContent).toContain('All quietOpen Work');
   act(() => link('Open Work').click());
@@ -185,22 +169,17 @@ test('with nothing live the rail says one calm "All quiet" with a way to Work, n
 
 test('playbook runs are grouped by where they stand and open their run; a run\'s step sessions are not listed again as agents', () => {
   const { playbooks, agents } = renderRail({ ...BUSY, work: { ...WORK, playbooks: PLAYBOOKS } });
-  expect(labels()).toEqual(['Needs you', 'Active', 'Queued', 'Recent']);
+  expect(labels()).toEqual(['Needs you', 'Active', 'Queued']);
   // the gate's run waits for the owner, naming the gate, with a Gate badge that is not colour alone
   expect(texts('Needs you')[3]).toMatch(/^Playbookwaiting \S+Look into itWaiting at gate· Plan the launch · 2\/2/);
   expect(rows('Needs you')[3]?.querySelector('[data-tone="needs_user"]')).not.toBeNull();
   // a running run shows its active step and spins; the agent that ran the gate run's step is not a second row
-  expect(texts('Active')).toEqual([expect.stringMatching(/^SliceM6Composer/), expect.stringMatching(/^SliceM6Retry one/), expect.stringMatching(/^Playbook\d+[smhd]Look into itDraft1\/1· Draft the brief$/)]);
+  expect(texts('Active')).toEqual([expect.stringMatching(/^M6-1 Composer/), expect.stringMatching(/^M6-2 Retry one/), expect.stringMatching(/^Playbook\d+[smhd]Look into itDraft1\/1· Draft the brief$/)]);
   expect(tonesOf(rows('Active')[2]!)[0]).toBe('building');
   act(() => rows('Needs you')[3]!.click());
   act(() => rows('Active')[2]!.click());
   expect(playbooks).toEqual([runId(1), runId(2)]);
   expect(agents).toEqual([]);
-
-  expect(texts('Recent').slice(4, 6).map((text) => text?.replace(/\d+[smhd]/, ''))).toEqual(['PlaybookLook into itCompleted· Audit the docs', 'PlaybookLook into itFailed· Bad run'])
-  expect(rows('Recent').slice(4, 6).map((row) => tonesOf(row)[0])).toEqual(['completed', 'failed']);
-  act(() => rows('Recent')[5]!.click());
-  expect(playbooks.at(-1)).toBe(runId(4));
 });
 
 test('built-in playbooks show the workflow glyph even when their step names coincide', () => {
@@ -219,32 +198,36 @@ test('built-in playbooks show the workflow glyph even when their step names coin
     .toEqual(Array.from(expected.children, svg => svg.innerHTML));
 });
 
-test('a running single-step slice has no completed steps', () => {
-  const live = railSlice(1, 'Single step', { currentStep: 'build', stepIndex: 1, stepTotal: 1 });
+test('active slice shows one code, workflow, provider, effort and a focusable tooltip for each step', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const live = railSlice(1, 'A **very long** slice title (M6-1)', {
+    currentStep: 'test', stepStartedAt: Date.now() - 42_000, activeModel: 'gpt-6.3-astra', activeRunner: 'codex',
+    activeEffort: 'medium', stepIndex: 2, stepTotal: 4, stepNames: ['build', 'test', 'review', 'merge'],
+  });
   renderRail({ ...BUSY, work: { ...WORK, active: [live] } });
   const [slice] = rows('Active');
-  expect(slice?.textContent).toContain('Build1/1');
-  expect(slice?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('0');
+  expect(textOf(slice, 'p', 'className')).toContain('line-clamp-2');
+  expect(slice?.textContent).toMatch(/^M6-1 A very long slice title\d+sFeaturegpt-6.3-astra · MediumTest · 2\/4$/);
+  expect(slice?.querySelector('[data-provider-logo="codex"]')).not.toBeNull();
+  expect(slice?.querySelector('[data-work-type="feature"] svg')).not.toBeNull();
+  const icons = Array.from(slice!.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
+  expect(icons.map(icon => icon.ariaLabel)).toEqual(['Build · Done', 'Test · Running', 'Review · Pending', 'Merge · Pending']);
+  for (const icon of icons) {
+    await act(async () => icon.focus());
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(icon.ariaLabel);
+  }
 });
 
-test('slice cards clamp the title to two lines and show the milestone, the live step with its time and model, and a progress track; playbook cards lead with the objective and carry a violet wash', () => {
-  const live = railSlice(1, 'A **very long** slice title', { currentStep: 'test', stepStartedAt: Date.now() - 42_000, activeModel: 'Claude Sonnet', stepIndex: 1, stepTotal: 4 });
+test('playbooks lead with the objective and show step progress', () => {
   const run = playbook(2, 'UI Design', 'running', [
     step('research', 'agent', 'succeeded', { startedAt: 0 }),
     step('draft', 'agent', 'running', { startedAt: Date.now() - 60_000, model: 'Claude Opus' }),
     step('review', 'agent', 'pending'),
   ]);
-  renderRail({ ...BUSY, needs: [], releases: [], agents: [], work: { ...WORK, active: [live], playbooks: [{ ...run, objective: 'Design the daily workspace overhaul\nwith more detail below' }, { ...playbook(3, 'Plain title', 'running', [step('go', 'agent', 'running')]), objective: '  ' }] } });
-  const [slice, withObjective, withoutObjective] = rows('Active');
-  expect(textOf(slice, 'p', 'className')).toContain('line-clamp-2');
-  expect(slice?.textContent).toMatch(/^SliceM6\d+sA very long slice titleTest1\/4Claude Sonnet$/);
-  expect(slice?.querySelector('.ml-auto')?.classList.contains('tabular-nums')).toBe(true);
-  expect(slice?.dataset.kind).toBe('slice');
-  expect(slice?.querySelector('[role="progressbar"]')?.childElementCount).toBe(4);
+  renderRail({ ...BUSY, needs: [], releases: [], agents: [], work: { ...WORK, active: [], playbooks: [{ ...run, objective: 'Design the daily workspace overhaul\nwith more detail below' }, { ...playbook(3, 'Plain title', 'running', [step('go', 'agent', 'running')]), objective: '  ' }] } });
+  const [withObjective, withoutObjective] = rows('Active');
   expect(withoutObjective?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('0');
-  expect(barOf(slice)).toBe('Step 1 of 4');
   expect(withObjective?.dataset.kind).toBe('playbook');
-  expect(withObjective?.className).toContain('bg-primary/6');
   expect(textOf(withObjective, 'p')).toBe('Design the daily workspace overhaul');
   expect(withObjective?.textContent).toMatch(/Draft2\/3Claude Opus· UI Design$/);
   expect(barOf(withObjective)).toBe('Step 2 of 3');
