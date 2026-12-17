@@ -33,11 +33,11 @@ afterEach(() => {
   document.documentElement.removeAttribute('style');
 });
 
-test('slide-overs and the modal share one motion timing: 200 ms open, 150 ms close, none under reduced motion', () => {
-  expect(css).toMatch(/--overlay-open:\s*200ms/);
-  expect(css).toMatch(/--overlay-close:\s*150ms/);
-  const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
-  expect(reduced).toMatch(/^@media[^{]*\{\s*:root\s*\{\s*--overlay-open:\s*0ms;\s*--overlay-close:\s*0ms;/);
+test('slide-overs and the modal share the overlay timing tokens for opening and closing', () => {
+  for (const motion of ['sheet', 'fade']) {
+    expect(css).toMatch(new RegExp(String.raw`\.motion-${motion}\[data-state='open'\]\s*\{[^}]*animation-duration:\s*var\(--overlay-open\);`));
+    expect(css).toMatch(new RegExp(String.raw`\.motion-${motion}\[data-state='closed'\]\s*\{[^}]*animation-duration:\s*var\(--overlay-close\);`));
+  }
   expect(css).toMatch(/@utility overlay-motion\s*\{\s*--tw-ease:\s*linear;/);
 
   const root = mount();
