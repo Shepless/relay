@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, assert, beforeEach, expect, test, vi } from 'vitest';
 import { AttachmentChips, useAttachments, type Upload } from './attachments';
 import type { ChatItem } from './chat-exchanges';
 import { ChatFeed, type ChatActions } from './ChatFeed';
@@ -86,19 +86,21 @@ const actions: ChatActions = {
   loadItemBlob: () => Promise.resolve(''),
 };
 
-test('a file Lead shows is an inline card (name, type, size, Open) that opens the full-screen viewer with Copy path, Download and Open raw', async () => {
+test('a file Lead shows is a clickable row with name, type and size that opens the full-screen viewer with Copy path, Download and Open raw', async () => {
   const root = mount();
   act(() => root.render(<ChatFeed turns={new Map()} items={[notice('docs/notes.md')]} running={false} openNeeds={null} actions={actions} />));
   await settle();
-  const card = document.querySelector<HTMLElement>('[data-slot="card"]') ?? document.body;
-  expect(card.textContent).toContain('notes.md');
-  expect(card.textContent).toContain('Markdown');
-  expect(card.textContent).toContain('24 B');
+  const row = document.querySelector<HTMLButtonElement>('[data-slot="card"] button');
+  assert.isNotNull(row);
+  expect(row.textContent).toContain('notes.md');
+  expect(row.textContent).toContain('Markdown');
+  expect(row.textContent).toContain('24 B');
   expect(requests).toEqual([{ url: '/api/file/p-a/docs/notes.md', method: 'HEAD' }]); // the card reads no bytes
 
-  await act(async () => button('Open', card)?.click());
+  await act(async () => row.click());
   await settle();
-  const modal = dialog() as HTMLElement;
+  const modal = dialog();
+  assert.isNotNull(modal);
   expect(modal.querySelector('h1')?.textContent).toBe('Notes'); // rendered Markdown
   expect(button('Download', modal)?.getAttribute('href')).toBe('/api/file/p-a/docs/notes.md?download=1');
   expect(button('Open raw', modal)?.getAttribute('href')).toBe('/api/file/p-a/docs/notes.md');
