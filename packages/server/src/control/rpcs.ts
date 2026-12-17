@@ -673,6 +673,10 @@ function assertEngineConnectionOp(input: RpcInput<'integrations.connections'>): 
   if ((input.op === 'add' || input.op === 'edit' || input.op === 'test') && input.secret !== undefined) {
     throw new CodedError('invalid', 'A connection\'s access token may only be set or cleared by the owner in System Settings → Integrations');
   }
+  // an unsaved config would aim a stored token at a host the owner never saved it for
+  if (input.op === 'test' && input.config !== undefined) {
+    throw new CodedError('invalid', 'Testing an unsaved connection may only be done by the owner in System Settings → Integrations');
+  }
 }
 
 /** An engine (and so Lead) reads the environment, but installing and signing up AI CLIs and ending the wizard stay the owner's, in the browser. */
@@ -814,7 +818,7 @@ async function releaseJob(
       const { op, connectionId, ...job } = input;
       void op; // the procedure's own discriminant is not part of the sidecar's job
       // a verify job runs the owner's own command: it is never handed a registry credential
-      const auth = connectionId === undefined || job.phase === 'verify' ? undefined : integrations.resolveRegistryAuth(connectionId, job.registry);
+      const auth = connectionId === undefined || job.phase === 'verify' ? undefined : integrations.resolveRegistryAuth(connectionId, job.registry).auth;
       return releases.startReleaseJob(projectId, { ...job, ...(auth === undefined ? {} : { auth }) });
     }
     case 'poll':
@@ -832,8 +836,8 @@ async function releaseProbe(
   { integrations, registryFetch = fetch }: Pick<HostRoutes, 'integrations' | 'registryFetch'>,
   input: Extract<HostCall, { name: 'host.release.probe' }>['input'],
 ): Promise<Extract<HostAnswer, { name: 'host.release.probe' }>['output']> {
-  const auth = input.connectionId === undefined ? undefined : integrations.resolveRegistryAuth(input.connectionId, input.registry);
-  return { results: await probeRegistryTags(registryFetch, input.registry, input.targets, auth) };
+  const access = input.connectionId === undefined ? undefined : integrations.resolveRegistryAuth(input.connectionId, input.registry);
+  return { results: await probeRegistryTags(registryFetch, input.registry, input.targets, access?.auth, access?.scheme) };
 }
 
 /**

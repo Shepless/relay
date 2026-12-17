@@ -276,6 +276,32 @@ test('a RepoDigest names the image bare on Docker Hub (and its aliases) and host
   expect(matchesRepoDigest('org/app@sha256:a', 'ghcr.io', 'org/app')).toBe(false);
   expect(matchesRepoDigest('ghcr.io/org/app@sha256:a', 'docker.io', 'org/app')).toBe(false);
   expect(matchesRepoDigest('other/app@sha256:a', 'docker.io', 'org/app')).toBe(false);
+  expect(matchesRepoDigest('ghcr.io/org/app@sha256:a', 'GHCR.io', 'org/app')).toBe(true);
+});
+
+test('a link-local registry, redirect or token realm is never contacted, while loopback and private registries are', async () => {
+  const metadata = mockRegistry({});
+  for (const host of ['169.254.169.254', '[fe80::1]', '[::ffff:169.254.169.254]', '2852039166']) {
+    expect(await testRegistryConnection(metadata.get, host, undefined, 'http')).toMatchObject({ ok: false, status: null, message: expect.stringContaining('link-local') });
+  }
+  const hop = mockRegistry({ 'https://reg.example/v2/': () => new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data' } }) });
+  expect(await testRegistryConnection(hop.get, 'reg.example')).toMatchObject({ ok: false, message: expect.stringContaining('link-local') });
+  const realm = mockRegistry({ 'https://reg.example/v2/': () => new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer realm="https://[fe80::1]/token"' } }) });
+  expect(await testRegistryConnection(realm.get, 'reg.example')).toMatchObject({ ok: false, message: expect.stringContaining('link-local') });
+  expect([...metadata.calls, ...hop.calls, ...realm.calls].map((call) => call.url)).toEqual(['https://reg.example/v2/', 'https://reg.example/v2/']);
+
+  const local = mockRegistry({ 'http://localhost:5000/v2/': () => new Response('{}'), 'http://10.0.0.5:5000/v2/': () => new Response('{}') });
+  expect((await testRegistryConnection(local.get, 'localhost:5000')).ok).toBe(true);
+  expect((await testRegistryConnection(local.get, '10.0.0.5:5000')).ok).toBe(true);
+});
+
+test('a chunked JSON answer is cut off at the size cap instead of being buffered whole', async () => {
+  const chunk = new Uint8Array(1024 * 1024);
+  let pulled = 0;
+  const endless = new ReadableStream<Uint8Array>({ pull: (controller) => { pulled++; controller.enqueue(chunk); } });
+  const { get } = mockRegistry({ 'https://reg.example/v2/org/app/manifests/sha256:m': () => new Response(endless) });
+  expect(await registryVersion(get, 'reg.example', 'org/app', 'sha256:m')).toBeNull();
+  expect(pulled).toBeLessThan(10);
 });
 
 test('the optional body scheme is auto, http or https; anything else is refused', () => {

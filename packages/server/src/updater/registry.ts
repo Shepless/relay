@@ -54,6 +54,20 @@ function isPrivateHost(host: string): boolean {
   return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
+/**
+ * Link-local addresses (`169.254.0.0/16`, `fe80::/10`, also as IPv4-mapped IPv6): where cloud metadata services answer. A
+ * registry, a redirect or a token realm is never one, whatever it is named. `hostname` is as `URL` normalizes it, so
+ * decimal and hex spellings of an IPv4 address are already dotted. Only literal addresses are caught; a name that
+ * resolves to one is out of reach of a plain `fetch`.
+ */
+function isLinkLocalHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '');
+  if (!host.includes(':')) return /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/i.exec(host);
+  if (mapped !== null) return Number.parseInt(mapped[1]!, 16) === 0xa9fe;
+  return /^fe[89ab][0-9a-f]:/i.test(host);
+}
+
 /** Where `registry` (`host[:port]`) answers and what Docker calls it; `auto` speaks plain HTTP only to private hosts. */
 export function registryEndpoint(registry: string, scheme: RegistryScheme = 'auto'): RegistryEndpoint {
   const host = registry.trim().toLowerCase();
@@ -101,10 +115,13 @@ export function parseSchemeBody(body: Readonly<Record<string, unknown>>): Regist
 
 /**
  * Whether a `RepoDigests` entry names `image` in `registry`. Docker Hub records its digests bare
- * (`shepless/relay@sha256:…`), every other registry prefixed with its host (`ghcr.io/org/app@sha256:…`).
+ * (`shepless/relay@sha256:…`), every other registry prefixed with its host (`ghcr.io/org/app@sha256:…`). Host names
+ * are case-insensitive, so `GHCR.io` matches what Docker recorded as `ghcr.io`.
  */
 export function matchesRepoDigest(digest: string, registry: string, image: string): boolean {
-  return digest.startsWith(`${DOCKER_HUB.has(registry.trim().toLowerCase()) ? '' : `${registry}/`}${image}@`);
+  const host = registry.trim().toLowerCase();
+  const prefix = `${DOCKER_HUB.has(host) ? '' : `${host}/`}${image}@`;
+  return digest.slice(0, prefix.length).toLowerCase() === prefix;
 }
 
 /**
@@ -138,12 +155,14 @@ interface Request {
 
 /**
  * One request, following up to `MAX_REDIRECTS` redirects by hand: a hop to another origin (a CDN serving blobs) drops
- * the `Authorization` header, so credentials only ever go to the registry that asked for them.
+ * the `Authorization` header, so credentials only ever go to the registry that asked for them. No hop, registry or
+ * token realm may be a link-local (cloud metadata) address.
  */
 async function send(get: Fetch, url: string, { method, accept }: Request, authorization?: string): Promise<Response> {
   let target = url;
   let header = authorization;
   for (let hop = 0; ; hop++) {
+    if (isLinkLocalHost(new URL(target).hostname)) throw new Error('registry address is link-local; refusing to connect');
     // a bodiless POST says so (OCI Distribution spec: blob upload start), whatever the runtime's default
     const headers: Record<string, string> = { accept, ...(method === 'POST' ? { 'content-length': '0' } : {}), ...(header === undefined ? {} : { authorization: header }) };
     const answer = await get(target, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
@@ -157,11 +176,22 @@ async function send(get: Fetch, url: string, { method, accept }: Request, author
   }
 }
 
+/** The answer's JSON, read chunk by chunk so a chunked body with no `content-length` is cut off at the cap, never buffered whole. */
 async function boundedJson(answer: Response): Promise<unknown> {
   if (Number(answer.headers.get('content-length') ?? 0) > MAX_JSON_BYTES) throw new Error('registry answer too large');
-  const text = await answer.text();
-  if (text.length > MAX_JSON_BYTES) throw new Error('registry answer too large');
-  return JSON.parse(text) as unknown;
+  const reader = answer.body?.getReader();
+  if (reader === undefined) throw new Error('registry answered no body');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    size += chunk.value.byteLength;
+    if (size > MAX_JSON_BYTES) {
+      await reader.cancel();
+      throw new Error('registry answer too large');
+    }
+    chunks.push(chunk.value);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
 
 interface Challenge {

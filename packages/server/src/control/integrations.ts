@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { assertRepositoryPath, registryEndpoint, sameRegistry, testRegistryConnection, testRegistryRepositories, type RegistryScheme, type RegistryTestResult, type RepositoryTestResult } from '../updater/registry';
 import { CodedError } from '../ws/project-served';
 import type { SecretBox } from './secret-box';
-import type { RegistryCredentials, UpdateSource } from './server-ops';
+import type { RegistryAccess, RegistryCredentials, UpdateSource } from './server-ops';
 
 type Fetch = typeof fetch;
 
@@ -181,9 +181,9 @@ export class IntegrationsService {
   /**
    * The credentials a release job pushes to `registry` with. Refused when the connection is gone, is not a registry
    * connection, or is for another host: an engine can never point a connection's credentials at a registry it was not
-   * saved for.
+   * saved for. The saved scheme goes with them, so an explicit `https` is never downgraded and an `http` host is reached.
    */
-  resolveRegistryAuth(connectionId: string, registry: string): RegistryCredentials {
+  resolveRegistryAuth(connectionId: string, registry: string): RegistryAccess {
     const row = this.store.integrations.secretRow(connectionId);
     if (row === undefined) throw new CodedError('notFound', `Registry connection ${connectionId} was removed: choose another in Project Settings`);
     if (row.integrationKey !== 'docker-registry') throw new CodedError('invalid', `Connection ${row.label} is not a Docker / OCI registry connection`);
@@ -195,7 +195,7 @@ export class IntegrationsService {
       // an invalid host from the engine matches nothing
     }
     if (!matches) throw new CodedError('invalid', `Connection ${row.label} is for ${saved.registry}, not ${registry.slice(0, 100)}`);
-    return this.credentials(row, saved);
+    return { auth: this.credentials(row, saved), ...(saved.scheme === undefined ? {} : { scheme: saved.scheme }) };
   }
 
   /** The registry and credentials the self-update reads Relay's image from: none when no update connection is chosen. */

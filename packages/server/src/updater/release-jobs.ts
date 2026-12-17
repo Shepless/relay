@@ -7,7 +7,7 @@
 // `relay.release.commit` labels, so a build already done (even before this sidecar restarted) is not done again.
 // Only `node:*` modules may be imported here.
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TAIL_BYTES, trimTailBytes, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
@@ -101,6 +101,7 @@ interface BuildSource {
 }
 
 export const MAX_JOBS = 64;
+const SOURCE_PREFIX = 'relay-release-';
 const KEEP_VERSIONS = 3;
 const BUILD_MS = 30 * 60_000;
 const VERIFY_MS = 5 * 60_000;
@@ -295,9 +296,19 @@ interface Workspace {
   readonly context: string;
 }
 
+/** At start-up: removes the source folders a killed process could not clean up. Answers how many it removed. */
+export async function sweepReleaseSources(dir: string = tmpdir()): Promise<number> {
+  const stale = (await readdir(dir)).filter((name) => name.startsWith(SOURCE_PREFIX));
+  await Promise.all(stale.map((name) => rm(join(dir, name), { recursive: true, force: true })));
+  return stale.length;
+}
+
 export class ReleaseJobs {
   /** Jobs in least- to most-recently used order. */
   private readonly jobs = new Map<string, Job>();
+  /** Running jobs' whole lives (command, source and credentials folder removal included), for `shutdown` to wait on. */
+  private readonly lives = new Set<Promise<void>>();
+  private stopped = false;
   private readonly now: () => number;
 
   constructor(private readonly deps: ReleaseJobDeps) {
@@ -311,6 +322,7 @@ export class ReleaseJobs {
    * `verify` job runs the owner's own command, so it refuses `auth` outright rather than ignore it.
    */
   async start(projectId: string, body: Record<string, unknown>, auth?: RegistryAuth): Promise<{ status: 200 | 202; job: ReleaseJobView }> {
+    if (this.stopped) throw new Refusal(409, 'The release service is shutting down');
     const request = releaseRequestOf(body);
     if (request.phase === 'verify' && auth !== undefined) throw new Refusal(400, 'A verify job never takes registry credentials');
     const checkout = checkoutOf(this.deps.projectPath, projectId);
@@ -357,7 +369,7 @@ export class ReleaseJobs {
       if (head.code !== 0 || !head.output.trim().startsWith(request.commitId)) throw new Refusal(400, `The worktree is not at commit ${request.commitId}`);
       return { dir, release: async () => undefined };
     }
-    const parent = await mkdtemp(join(tmpdir(), 'relay-release-'));
+    const parent = await mkdtemp(join(tmpdir(), SOURCE_PREFIX));
     const release = (): Promise<void> => rm(parent, { recursive: true, force: true });
     try {
       const dir = join(parent, 'src');
@@ -367,6 +379,8 @@ export class ReleaseJobs {
       await mkdir(dir);
       const unpacked = await run('tar', ['-xf', tar, '-C', dir], GIT_MS);
       if (unpacked.code !== 0) throw new Refusal(400, `Commit ${request.commitId} could not be unpacked`);
+      // the tree is all a build reads: the archive would otherwise hold a second copy of the repository until the job ends
+      await rm(tar, { force: true });
       return { dir, release };
     } catch (error) {
       await release();
@@ -389,16 +403,15 @@ export class ReleaseJobs {
     this.jobs.delete(id);
     this.jobs.set(id, job);
     this.evict();
-    void withDockerConfig(request.registry, auth, async (extraEnv) => {
-      try {
-        return await this.execute(job, workspace, extraEnv);
-      } finally {
-        await source?.release();
-      }
-    }).then(
-      (done) => this.finish(job, job.cancelled ? 'cancelled' : 'succeeded', done),
-      (error: unknown) => this.finish(job, job.cancelled ? 'cancelled' : 'failed', { message: error instanceof Error ? error.message : String(error) }),
-    );
+    // the source is released out here, so it goes however `withDockerConfig` itself ends (its folder failing to be made too)
+    const life = withDockerConfig(request.registry, auth, (extraEnv) => this.execute(job, workspace, extraEnv))
+      .finally(() => source?.release())
+      .then(
+        (done) => this.finish(job, job.cancelled ? 'cancelled' : 'succeeded', done),
+        (error: unknown) => this.finish(job, job.cancelled ? 'cancelled' : 'failed', { message: error instanceof Error ? error.message : String(error) }),
+      )
+      .finally(() => this.lives.delete(life));
+    this.lives.add(life);
     return { status: 202, job: this.viewOf(job) };
   }
 
@@ -415,6 +428,17 @@ export class ReleaseJobs {
       job.current?.cancel();
     }
     return this.viewOf(job);
+  }
+
+  /** Refuses new jobs, cancels every running one and waits for its command, source and credentials to be gone. */
+  async shutdown(): Promise<void> {
+    this.stopped = true;
+    for (const job of this.jobs.values()) {
+      if (job.view.state !== 'running') continue;
+      job.cancelled = true;
+      job.current?.cancel();
+    }
+    await Promise.all(this.lives);
   }
 
   private own(projectId: string, jobId: string): Job {
@@ -559,7 +583,7 @@ export class ReleaseJobs {
     if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
     for (const tag of request.tags) await this.step(job, this.docker(['push', `${base}:${tag}`], PUSH_MS, env));
     const digest = await this.digestOf(image, request);
-    if (request.pruneOldTags) await this.cleanUp(base, request.tags[0]!);
+    if (request.pruneOldTags) await this.cleanUp(base, request);
     return { digest };
   }
 
@@ -574,12 +598,16 @@ export class ReleaseJobs {
     }
   }
 
-  /** Best effort: removes this repository's semver tags but the newest three (the one just pushed always kept). */
-  private async cleanUp(base: string, current: string): Promise<void> {
+  /**
+   * Best effort: removes this repository's semver tags but the newest three (the one just pushed always kept). A tag built
+   * for this release's own key stays too: a fixed-tag image of the same repository may be built and not yet pushed.
+   */
+  private async cleanUp(base: string, request: ReleaseRequest): Promise<void> {
     try {
       const { code, output } = await this.deps.run('docker', ['image', 'ls', '--format', '{{.Tag}}', base], QUERY_MS);
       if (code !== 0) return;
-      for (const tag of tagsToRemove(output.split('\n').map((line) => line.trim()), current)) {
+      for (const tag of tagsToRemove(output.split('\n').map((line) => line.trim()), request.tags[0]!)) {
+        if ((await this.labelsOf(`${base}:${tag}`))?.[KEY_LABEL] === request.idempotencyKey) continue;
         await this.deps.run('docker', ['rmi', `${base}:${tag}`], QUERY_MS);
       }
     } catch {

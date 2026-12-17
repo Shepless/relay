@@ -38,6 +38,12 @@ export interface RegistryCredentials {
   readonly password: string;
 }
 
+/** A registry connection's credentials and the scheme it was saved and tested with (absent: `auto`). */
+export interface RegistryAccess {
+  readonly auth: RegistryCredentials;
+  readonly scheme?: RegistryScheme;
+}
+
 /** Where Relay's own image is read and pulled from (`host[:port]`), with the credential that reaches it. */
 export interface UpdateSource {
   readonly registry: string;

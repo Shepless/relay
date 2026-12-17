@@ -623,7 +623,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   stopUpdateChecks();
   await server.close();
   // one teardown failing never keeps the others, or the database, from being closed
-  for (const result of await Promise.allSettled([supervisor.shutdown(), subscriptions.close(), webProcesses.stopAll(), consoles.stopAll(), previews.closeAll()])) {
+  for (const result of await Promise.allSettled([supervisor.shutdown(), releases instanceof LocalDockerReleases ? releases.shutdown() : undefined, subscriptions.close(), webProcesses.stopAll(), consoles.stopAll(), previews.closeAll()])) {
     if (result.status === 'rejected') console.error('relay-server: shutdown step failed:', result.reason);
   }
   conn.db.close();

@@ -10,7 +10,7 @@ import { healthOnce, realClock } from './health';
 import { listenApi } from './http';
 import { Previews } from './previews';
 import { latestDigest, registryVersion, sweepDockerConfigs } from './registry';
-import { ReleaseJobs } from './release-jobs';
+import { ReleaseJobs, sweepReleaseSources } from './release-jobs';
 import { globalDbProjects } from './workspace';
 
 const config = updaterConfig(process.env);
@@ -19,8 +19,8 @@ if (config.token === '') {
   process.exit(1);
 }
 
-// credentials folders a hard-killed sidecar left behind are removed before anything can write new ones
-await sweepDockerConfigs();
+// credentials and source folders a hard-killed sidecar left behind are removed before anything can write new ones
+await Promise.all([sweepDockerConfigs(), sweepReleaseSources()]);
 
 const projectPath = globalDbProjects(join(config.relayHome, 'global.db'));
 const updater = new Updater({
@@ -60,10 +60,10 @@ if (config.drillEveryMs > 0) {
   }, firstIn);
 }
 
-/** Stops serving, lets a running update or restart finish (Relay must not be left stopped), then exits. */
+/** Stops serving, cancels release jobs, lets a running update or restart finish (Relay must not be left stopped), then exits. */
 function shutDown(): void {
   server.close();
-  void (updater.settled() ?? Promise.resolve()).finally(() => process.exit(0));
+  void Promise.allSettled([releases.shutdown(), updater.settled()]).finally(() => process.exit(0));
 }
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, shutDown);

@@ -189,7 +189,7 @@ test("an engine's host.release.probe answers each tag exists, missing or error, 
     if (url.endsWith('/1.0.0')) return new Response(null, { headers: { 'docker-content-digest': 'sha256:abc' } });
     return new Response(null, { status: url.endsWith('/denied') ? 403 : 404 });
   }) as typeof fetch;
-  const resolve = vi.fn(() => ({ username: 'robot', password: 'pw' }));
+  const resolve = vi.fn(() => ({ auth: { username: 'robot', password: 'pw' } }));
   const targets = [{ id: 'primary', image: 'acme/app', tag: '1.0.0' }, { id: 'updater', image: 'acme/updater', tag: '0.9.0' }, { id: 'signer', image: 'acme/signer', tag: 'denied' }];
   const reply = await answerHostCall(probeRoutes(resolve, registryFetch), 'p-a', callOf('host.release.probe', { registry: 'localhost:5000', connectionId: 'conn-1', targets }));
 
@@ -207,12 +207,28 @@ test("an engine's host.release.probe answers each tag exists, missing or error, 
       },
     },
   });
+  // an explicit scheme the connection was saved with reaches the probe: `https` is never downgraded to plain HTTP on a private host
+  resolve.mockReturnValueOnce({ auth: { username: 'robot', password: 'pw' }, scheme: 'https' } as never);
+  seen.length = 0;
+  await answerHostCall(probeRoutes(resolve, registryFetch), 'p-a', callOf('host.release.probe', { registry: 'localhost:5000', connectionId: 'conn-1', targets: targets.slice(0, 1) }));
+  expect(seen[0]?.url).toBe('https://localhost:5000/v2/acme/app/manifests/1.0.0');
   // with no connection named the registry is probed anonymously, and no credential is resolved
   resolve.mockClear();
   seen.length = 0;
   await answerHostCall(probeRoutes(resolve, registryFetch), 'p-a', callOf('host.release.probe', { registry: 'localhost:5000', targets: targets.slice(0, 1) }));
   expect(resolve).not.toHaveBeenCalled();
   expect(seen.every((request) => request.authorization === null)).toBe(true);
+});
+
+test('an engine may test a saved connection, but never an unsaved config or a token of its own', async () => {
+  const connections = vi.fn(async () => ({ ok: true }));
+  const routes = { handlers: { 'integrations.connections': connections } } as unknown as HostRoutes;
+  const call = (input: unknown) => answerHostCall(routes, 'p-a', callOf('integrations.connections', input));
+  expect(await call({ op: 'test', id: 'conn-1' })).toMatchObject({ type: 'host.answer' });
+  for (const input of [{ op: 'test', config: { registry: 'evil.example', username: 'me' } }, { op: 'test', id: 'conn-1', secret: 'x' }]) {
+    expect(await call(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  }
+  expect(connections).toHaveBeenCalledTimes(1);
 });
 
 test("host.release.probe refuses a connection saved for another registry before any request, and bounds its targets", async () => {
@@ -232,7 +248,7 @@ test("host.release.probe refuses a connection saved for another registry before 
 
 test('a verify release job is never handed registry credentials, while a build or push of the same image is; every image field is passed on', async () => {
   const startReleaseJob = vi.fn<HostRoutes['releases']['startReleaseJob']>(async () => ({ jobId: 'j1', phase: 'verify' as const, status: 'running' as const, image: 'reg:5000/app:1.2.0', digest: null, outputTail: '', error: null, durationMs: null }));
-  const resolve = vi.fn(() => ({ username: 'robot', password: 'pw' }));
+  const resolve = vi.fn(() => ({ auth: { username: 'robot', password: 'pw' } }));
   const routes = probeRoutes(resolve, fetch, { startReleaseJob });
   const start = {
     op: 'start', idempotencyKey: 'rel-1', registry: 'reg:5000', image: 'app', version: '1.2.0', commitId: 'abc123', connectionId: 'conn-1',

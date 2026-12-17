@@ -4,7 +4,7 @@
 import type { ReleaseJobOutput } from '@relay-v3/contract';
 import { commandRunner, commandSpawner } from '../updater/commands';
 import { sweepDockerConfigs } from '../updater/registry';
-import { ReleaseJobs, type ReleaseJobDeps } from '../updater/release-jobs';
+import { ReleaseJobs, sweepReleaseSources, type ReleaseJobDeps } from '../updater/release-jobs';
 import { Refusal } from '../updater/workspace';
 import { CodedError } from '../ws/project-served';
 import { dockerEnvOf } from '../previews/local-compose';
@@ -18,9 +18,9 @@ export type LocalDockerReleasesOptions = Omit<ReleaseJobDeps, 'run' | 'spawn'> &
 export class LocalDockerReleases implements ReleaseJobsApi {
   private constructor(private readonly jobs: ReleaseJobs) {}
 
-  /** Credentials folders a hard-killed server left behind are removed before any job can write new ones. */
+  /** Credentials and source folders a hard-killed server left behind are removed before any job can write new ones. */
   static async boot({ env = process.env, ...deps }: LocalDockerReleasesOptions): Promise<LocalDockerReleases> {
-    await sweepDockerConfigs();
+    await Promise.all([sweepDockerConfigs(), sweepReleaseSources()]);
     const docker = dockerEnvOf(env);
     return new LocalDockerReleases(new ReleaseJobs({ ...deps, run: commandRunner(docker), spawn: commandSpawner(docker) }));
   }
@@ -36,6 +36,11 @@ export class LocalDockerReleases implements ReleaseJobsApi {
 
   cancelReleaseJob(projectId: string, jobId: string): Promise<ReleaseJobOutput> {
     return this.guard(async () => releaseJobOf({ job: this.jobs.cancel(projectId, jobId) }));
+  }
+
+  /** Cancels the running jobs so no Docker command outlives the server, and waits for their folders to be removed. */
+  shutdown(): Promise<void> {
+    return this.jobs.shutdown();
   }
 
   /** Refusals keep their meaning; any other failure (Docker missing or erroring) is a `failed` call. */

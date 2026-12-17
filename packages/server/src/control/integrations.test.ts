@@ -117,12 +117,14 @@ test('an edit cannot move a kept secret to another endpoint: it needs a new secr
 test('release credentials resolve only for the host the connection was saved for, and never for a removed or unreadable one', async () => {
   const { store, key, integrations } = service();
   integrations.add({ integrationKey: 'docker-registry', label: 'Hub', config: HUB, secret: SECRET });
-  expect(integrations.resolveRegistryAuth('conn-1', 'registry-1.docker.io')).toEqual({ username: 'me', password: SECRET });
+  expect(integrations.resolveRegistryAuth('conn-1', 'registry-1.docker.io')).toEqual({ auth: { username: 'me', password: SECRET } });
   expect(integrations.resolveUpdateAuth('conn-1')).toEqual({ registry: 'docker.io', auth: { username: 'me', password: SECRET } });
   expect(integrations.resolveUpdateAuth(null)).toBeUndefined();
   // the scheme the connection was tested with is the one self-update reads and pulls through
   integrations.add({ integrationKey: 'docker-registry', label: 'Local', config: { registry: '10.0.0.5:5000', username: 'me', scheme: 'http' }, secret: SECRET });
   expect(integrations.resolveUpdateAuth('conn-2')).toEqual({ registry: '10.0.0.5:5000', scheme: 'http', auth: { username: 'me', password: SECRET } });
+  // a job's registry credentials travel with the scheme the connection was saved with
+  expect(integrations.resolveRegistryAuth('conn-2', '10.0.0.5:5000')).toEqual({ auth: { username: 'me', password: SECRET }, scheme: 'http' });
   expect(() => integrations.resolveRegistryAuth('conn-1', 'ghcr.io')).toThrow('Connection Hub is for docker.io, not ghcr.io');
   expect(() => integrations.resolveRegistryAuth('conn-1', 'not a host')).toThrow(/is for docker.io/);
 
@@ -134,7 +136,7 @@ test('release credentials resolve only for the host the connection was saved for
   const record = vi.spyOn(store.integrations, 'recordTest');
   expect(() => elsewhere.resolveUpdateAuth('conn-1')).toThrow(/Re-enter the access token/);
   expect(record).not.toHaveBeenCalled();
-  expect(new IntegrationsService(store, new SecretBox(key)).resolveRegistryAuth('conn-1', 'docker.io').password).toBe(SECRET);
+  expect(new IntegrationsService(store, new SecretBox(key)).resolveRegistryAuth('conn-1', 'docker.io').auth.password).toBe(SECRET);
 
   integrations.remove('conn-1');
   expect(() => integrations.resolveRegistryAuth('conn-1', 'docker.io')).toThrow(/was removed/);

@@ -1,15 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Updater } from './apply';
 import { commandRunner, commandSpawner, TAIL_BYTES, type RunCommand } from './commands';
 import { fakeClock, relayHome, scratch, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
 import { listenApi } from './http';
 import { Previews } from './previews';
-import { expandVerifyCommand, MAX_JOBS, recipeDigest, releaseJobId, ReleaseJobs, tagsToRemove } from './release-jobs';
+import { expandVerifyCommand, MAX_JOBS, recipeDigest, releaseJobId, ReleaseJobs, sweepReleaseSources, tagsToRemove } from './release-jobs';
 
 const REQUEST = {
   phase: 'build',
@@ -67,7 +67,10 @@ function docker(state: { labels?: Record<string, Record<string, string>>; tags?:
  */
 function withArchive(dir: string, run: RunCommand, sources: string[]): RunCommand {
   return async (cmd, args, timeoutMs, env) => {
-    if (cmd === 'git' && args.includes('archive')) return { code: 0, output: '' };
+    if (cmd === 'git' && args.includes('archive')) {
+      writeFileSync(args[args.indexOf('-o') + 1] ?? '', 'archive');
+      return { code: 0, output: '' };
+    }
     if (cmd === 'tar') {
       const target = args[args.indexOf('-C') + 1] ?? '';
       sources.push(target);
@@ -362,6 +365,15 @@ describe('push', () => {
     expect(run.calls).toContain('docker image ls --format {{.Tag}} localhost:5000/relay/app');
   });
 
+  test('cleanup never removes a tag built for this release, which a sibling fixed-tag image may still have to push', async () => {
+    const mine = { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() };
+    const run = docker({ labels: { ...built, 'localhost:5000/relay/app:1.1.0': mine, 'localhost:5000/relay/app:1.0.0': { 'relay.release.key': 'old' } }, tags: ['1.4.0', '1.3.0', '1.2.0', '1.1.0', '1.0.0'] });
+    const { releases } = jobs(checkout(), run.run, scriptedSpawn(() => ({ code: 0, output: '' })));
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await ended(releases, 'p-a', job.id);
+    expect(run.calls.filter((call) => call.startsWith('docker rmi'))).toEqual(['docker rmi localhost:5000/relay/app:1.0.0']);
+  });
+
   test('a cleanup that fails does not fail the push', async () => {
     const base = docker({ labels: built, tags: ['1.0.0', '1.1.0', '1.2.0', '1.4.0'] });
     const run: typeof base.run = async (cmd, args, ms) => (args[0] === 'rmi' ? { code: 1, output: 'image is in use' } : base.run(cmd, args, ms));
@@ -651,6 +663,37 @@ describe('multi-image builds', () => {
     }
     expect(spawn.processes).toEqual([]);
     expect(run.calls).toEqual([]);
+  });
+});
+
+describe('source and shutdown', () => {
+  test('the archive is removed as soon as it is unpacked, and the whole source when the job ends', async () => {
+    const { releases, spawn, sources } = jobs();
+    const { job } = await releases.start('p-a', REQUEST);
+    await spawned(spawn);
+    const source = sources[0] ?? '';
+    expect(readdirSync(dirname(source))).toEqual(['src']);
+    spawn.processes[0]?.exit(0);
+    await ended(releases, 'p-a', job.id);
+    expect(existsSync(dirname(source))).toBe(false);
+  });
+
+  test('shutdown cancels the running job, waits for its source to be removed and refuses new jobs', async () => {
+    const { releases, spawn, sources } = jobs();
+    const { job } = await releases.start('p-a', REQUEST);
+    await spawned(spawn);
+    await releases.shutdown();
+    expect(spawn.processes[0]?.cancelled()).toBe(true);
+    expect(releases.get('p-a', job.id).state).toBe('cancelled');
+    expect(existsSync(dirname(sources[0] ?? ''))).toBe(false);
+    await expect(releases.start('p-b', { ...REQUEST, idempotencyKey: 'again' })).rejects.toMatchObject({ status: 409 });
+  });
+
+  test('the start-up sweep removes only stale relay-release folders', async () => {
+    const dir = scratch();
+    for (const name of ['relay-release-abc', 'relay-release-def', 'keep-me']) mkdirSync(join(dir, name, 'src'), { recursive: true });
+    expect(await sweepReleaseSources(dir)).toBe(2);
+    expect(readdirSync(dir)).toEqual(['keep-me']);
   });
 });
 
