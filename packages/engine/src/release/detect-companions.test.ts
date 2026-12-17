@@ -48,12 +48,12 @@ services:
 const BUILD_FILES = { Dockerfile: 'FROM node', 'updater/Dockerfile.prod': 'FROM node', 'signer/Dockerfile': 'FROM scratch' };
 const PRIMARY = { image: 'acme/tiktok' };
 
-test('a multi-service Compose file suggests each service that builds, skipping the primary and an image-only service', () => {
+test('a multi-service Compose file suggests each service that builds (one platform each), skipping the primary and an image-only service', () => {
   const dir = repoWith({ 'compose.yml': COMPOSE, ...BUILD_FILES });
   expect(detectCompanionCandidates(dir, PRIMARY)).toEqual([
     {
       id: 'updater', label: 'updater', image: 'acme/tiktok-updater', dockerfile: 'updater/Dockerfile.prod', context: 'updater', target: 'runtime',
-      platforms: ['linux/amd64', 'linux/arm64'], tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['updater/'], source: 'compose.yml (service: updater)',
+      platforms: ['linux/amd64'], tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['updater/**'], source: 'compose.yml (service: updater)',
     },
     {
       id: 'signer', label: 'signer', image: 'acme/native-signer', dockerfile: 'signer/Dockerfile', context: 'signer',
@@ -79,7 +79,7 @@ test('the primary is known by its build or by its image, however its service is 
 
 test('a service that names no image goes beside the primary, and a service whose files are missing is left out', () => {
   const dir = repoWith({ 'compose.yaml': 'services:\n  worker:\n    build: ./worker\n  ghost:\n    build: ./ghost\n', 'worker/Dockerfile': 'FROM node' });
-  expect(detectCompanionCandidates(dir, PRIMARY)).toMatchObject([{ id: 'worker', image: 'acme/worker', watchPaths: ['worker/'] }]);
+  expect(detectCompanionCandidates(dir, PRIMARY)).toMatchObject([{ id: 'worker', image: 'acme/worker', watchPaths: ['worker/**'] }]);
   expect(detectCompanionCandidates(dir, { image: 'tiktok' })).toMatchObject([{ image: 'tiktok-worker' }]);
 });
 
@@ -105,11 +105,17 @@ test('without Compose, a root Dockerfile.<name> and each folder\'s Dockerfile ar
   });
   expect(detectCompanionCandidates(dir, PRIMARY)).toEqual([
     { id: 'worker', label: 'worker', image: 'acme/worker', dockerfile: 'Dockerfile.worker', context: '.', tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['**'], source: 'Dockerfile.worker' },
-    { id: 'updater', label: 'updater', image: 'acme/updater', dockerfile: 'updater/Dockerfile', context: 'updater', tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['updater/'], source: 'updater/Dockerfile' },
+    { id: 'updater', label: 'updater', image: 'acme/updater', dockerfile: 'updater/Dockerfile', context: 'updater', tagMode: 'release', publishPolicy: 'on_change', watchPaths: ['updater/**'], source: 'updater/Dockerfile' },
   ]);
 });
 
 test('a repository with nothing to suggest, or none at all, suggests nothing', () => {
   expect(detectCompanionCandidates(repoWith({ Dockerfile: 'FROM node' }), PRIMARY)).toEqual([]);
   expect(detectCompanionCandidates(join(tmpdir(), 'relay-no-such-repo'), PRIMARY)).toEqual([]);
+});
+
+test('a trailing slash on a build context is dropped from the context and its watch path, and an interpolated image name falls back to a sibling', () => {
+  const compose = 'services:\n  app:\n    build: ./\n  updater:\n    build: ./updater/\n    image: ghcr.io/acme/${NAME}:${TAG:-latest}\n';
+  const dir = repoWith({ 'compose.yml': compose, Dockerfile: 'FROM node', 'updater/Dockerfile': 'FROM node' });
+  expect(detectCompanionCandidates(dir, PRIMARY)).toMatchObject([{ id: 'updater', image: 'acme/updater', context: 'updater', dockerfile: 'updater/Dockerfile', tagMode: 'release', watchPaths: ['updater/**'] }]);
 });

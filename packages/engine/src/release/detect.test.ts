@@ -63,6 +63,8 @@ test('detectReleaseRecipe walks its precedence: release.json, relay.registry, RE
 
 test('normalizeRegistry and normalizeImage take a host[:port] and a repository path and refuse the rest', () => {
   expect(normalizeRegistry(' https://reg.example.com:5000/ ')).toBe('reg.example.com:5000');
+  expect(normalizeRegistry('GHCR.io')).toBe('ghcr.io');
+  expect(normalizeRegistry('HTTPS://Reg.Example.com:5000/')).toBe('reg.example.com:5000');
   expect(() => normalizeRegistry('reg.example.com/team')).toThrow('host[:port]');
   expect(() => normalizeRegistry('reg example')).toThrow('host[:port]');
   expect(() => normalizeRegistry('')).toThrow('host[:port]');

@@ -134,7 +134,7 @@ function AdvancedFields({ companion, n, onChange }: RowProps) {
       <CollapsibleContent className="mt-2 flex min-w-0 flex-col gap-2">
         <div className="grid gap-2 md:grid-cols-2">
           <Field label="Target stage"><Input code aria-label={`Companion ${n} Target stage`} placeholder="runtime" value={companion.target ?? ''} onChange={(event) => onChange(withOptionalText(companion, 'target', event.currentTarget.value))} /></Field>
-          <Field label="Platforms"><ListInput aria-label={`Companion ${n} Platforms`} placeholder="linux/amd64, linux/arm64" value={companion.platforms ?? []} onChange={(list) => onChange(withList(companion, 'platforms', list))} /></Field>
+          <Field label="Platforms"><ListInput aria-label={`Companion ${n} Platforms`} placeholder="linux/amd64" value={companion.platforms ?? []} onChange={(list) => onChange(withList(companion, 'platforms', list))} /></Field>
         </div>
         <Field label="Verify command" hint="Runs after the build and before anything is pushed; {{image}} is the built image.">
           <Input code aria-label={`Companion ${n} Verify command`} placeholder="docker run --rm {{image}} --version" value={companion.verifyCommand ?? ''} onChange={(event) => onChange(withOptionalText(companion, 'verifyCommand', event.currentTarget.value))} />

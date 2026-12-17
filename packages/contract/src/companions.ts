@@ -7,7 +7,6 @@ import { array, boolean, object, oneOf, optional, refine, string, type Infer } f
 
 export const MAX_COMPANION_IMAGES = 16;
 const MAX_WATCH_PATHS = 32;
-const MAX_PLATFORMS = 4;
 const MAX_VERIFY_COMMAND_CHARS = 1024;
 export const COMPANION_TAG_MODES = ['release', 'fixed'] as const;
 export const COMPANION_PUBLISH_POLICIES = ['always', 'on_change', 'if_missing', 'manual'] as const;
@@ -57,7 +56,6 @@ const ID = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const STAGE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const PLATFORM = /^[a-z0-9]+\/[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)?$/;
 const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
-const IMAGE_REF = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,380}$/;
 const CONTROL = /[\x00-\x1f\x7f]/;
 const VERIFY_CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/;
 const DRIVE = /^[A-Za-z]:/;
@@ -87,7 +85,8 @@ function pathProblems({ dockerfile, context, target }: CompanionImage): string |
 
 function platformProblem({ platforms }: CompanionImage): string | null {
   if (platforms === undefined) return null;
-  if (platforms.length < 1 || platforms.length > MAX_PLATFORMS) return `platforms takes 1 to ${MAX_PLATFORMS} entries`;
+  // A local Build-Verify-Push loads the image into the daemon to verify it, and a multi-platform image cannot be loaded.
+  if (platforms.length !== 1) return 'platforms takes exactly 1 entry: a local build verifies one platform before it pushes';
   const bad = platforms.find((platform) => !PLATFORM.test(platform));
   return bad === undefined ? null : `platform ${JSON.stringify(bad)} is not an OS/architecture like linux/amd64`;
 }
@@ -162,7 +161,7 @@ function collisionProblem(companions: readonly CompanionImage[], primaryImage: s
   return null;
 }
 
-/** `companions` as kept: images and labels normalized, platforms and the verify command trimmed, or why the list cannot ship. */
+/** `companions` as kept: images and labels normalized, the verify command trimmed, or why the list cannot ship. */
 export function validateCompanionImages(
   companions: readonly CompanionImage[], primaryImage?: string,
 ): { readonly ok: true; readonly companions: readonly CompanionImage[] } | { readonly ok: false; readonly reason: string } {
@@ -179,17 +178,55 @@ export function validateCompanionImages(
     ok: true,
     companions: companions.map((companion) => ({
       ...companion, label: companion.label.trim(), image: imageOf(companion.image),
-      ...(companion.platforms === undefined ? {} : { platforms: [...new Set(companion.platforms)] }),
       ...(companion.verifyCommand === undefined ? {} : { verifyCommand: companion.verifyCommand.trim() }),
     })),
   };
 }
 
-/** A watch pattern as a regular expression over `/`-separated paths: `**` crosses folders, `*` and `?` stay within one. */
-function patternOf(pattern: string): RegExp {
-  const source = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*\/|\*\*|\*|\?/g, (glob) =>
-    glob === '**/' ? '(?:.*/)?' : glob === '**' ? '.*' : glob === '*' ? '[^/]*' : '[^/]');
-  return new RegExp(`^${source}$`);
+/** Whether `text` fits `pattern`, where `*` is any run and `?` one character. Greedy with one backtrack point, so crafted patterns cannot blow up. */
+function matchSegment(pattern: string, text: string): boolean {
+  let p = 0, t = 0, star = -1, resume = 0;
+  while (t < text.length) {
+    if (pattern[p] === '*') {
+      star = p;
+      resume = t;
+      p += 1;
+    } else if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+      p += 1;
+      t += 1;
+    } else if (star !== -1) {
+      p = star + 1;
+      resume += 1;
+      t = resume;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === '*') p += 1;
+  return p === pattern.length;
+}
+
+/** A watch pattern over `/`-separated paths, matched segment by segment: a `**` segment crosses folders, `*` and `?` stay within one. Same single-backtrack-point walk as `matchSegment`, so the work is bounded by pattern times path. */
+function matchesGlob(pattern: readonly string[], path: readonly string[]): boolean {
+  let p = 0, t = 0, star = -1, resume = 0;
+  while (t < path.length) {
+    if (pattern[p] === '**') {
+      star = p;
+      resume = t;
+      p += 1;
+    } else if (p < pattern.length && matchSegment(pattern[p] as string, path[t] as string)) {
+      p += 1;
+      t += 1;
+    } else if (star !== -1) {
+      p = star + 1;
+      resume += 1;
+      t = resume;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === '**') p += 1;
+  return p === pattern.length;
 }
 
 /**
@@ -201,12 +238,6 @@ export function matchesWatchPath(filePath: string, patterns: readonly string[]):
   return patterns.some((raw) => {
     const pattern = raw.replace(/^\.\//, '');
     if (pattern.endsWith('/')) return file.startsWith(pattern);
-    return file === pattern || file.startsWith(`${pattern}/`) || patternOf(pattern).test(file);
+    return file === pattern || file.startsWith(`${pattern}/`) || matchesGlob(pattern.split('/'), file.split('/'));
   });
-}
-
-/** `command` with each `{{image}}` replaced by the built image's reference; refused when the reference holds anything a shell could act on. */
-export function expandVerifyCommand(command: string, imageRef: string): string {
-  if (!IMAGE_REF.test(imageRef)) throw new Error(`The image reference ${JSON.stringify(imageRef)} is not a plain Docker reference`);
-  return command.replaceAll('{{image}}', imageRef);
 }

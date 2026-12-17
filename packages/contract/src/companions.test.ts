@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { companionImageSchema, companionImagesSchema, expandVerifyCommand, matchesWatchPath, MAX_COMPANION_IMAGES, validateCompanionImages, type CompanionImage } from './companions';
+import { companionImageSchema, companionImagesSchema, matchesWatchPath, MAX_COMPANION_IMAGES, validateCompanionImages, type CompanionImage } from './companions';
 
 const updater: CompanionImage = { id: 'updater', label: 'Updater', image: 'acme/updater', tagMode: 'release', publishPolicy: 'always' };
 const signer: CompanionImage = { id: 'signer', label: 'Signer', image: 'acme/native-signer', tagMode: 'fixed', fixedTag: '46.2.3', publishPolicy: 'if_missing' };
@@ -8,11 +8,11 @@ const problemOf = (companions: readonly CompanionImage[], primary?: string): str
   return checked.ok ? null : checked.reason;
 };
 
-test('a valid list is kept normalized: image and label trimmed, platforms and verify command deduplicated and trimmed', () => {
-  const checked = validateCompanionImages([{ ...updater, label: ' Updater ', image: '/acme/updater/', platforms: ['linux/amd64', 'linux/amd64', 'linux/arm64'], verifyCommand: ' ./verify.sh {{image}} ' }, signer], 'acme/app');
+test('a valid list is kept normalized: image and label trimmed, verify command trimmed', () => {
+  const checked = validateCompanionImages([{ ...updater, label: ' Updater ', image: '/acme/updater/', platforms: ['linux/amd64'], verifyCommand: ' ./verify.sh {{image}} ' }, signer], 'acme/app');
   expect(checked).toEqual({
     ok: true,
-    companions: [{ ...updater, platforms: ['linux/amd64', 'linux/arm64'], verifyCommand: './verify.sh {{image}}' }, signer],
+    companions: [{ ...updater, platforms: ['linux/amd64'], verifyCommand: './verify.sh {{image}}' }, signer],
   });
 });
 
@@ -28,8 +28,8 @@ test.each<[string, Partial<CompanionImage>, string]>([
   ['a Windows drive context', { context: 'C:\\x' }, 'inside the repository'],
   ['a context with a NUL', { context: 'a\0b' }, 'inside the repository'],
   ['a stage with a flag prefix', { target: '--x' }, 'build stage'],
-  ['five platforms', { platforms: ['linux/a', 'linux/b', 'linux/c', 'linux/d', 'linux/e'] }, 'platforms takes'],
-  ['an empty platform list', { platforms: [] }, 'platforms takes'],
+  ['two platforms', { platforms: ['linux/amd64', 'linux/arm64'] }, 'exactly 1 entry'],
+  ['an empty platform list', { platforms: [] }, 'exactly 1 entry'],
   ['a platform that is not os/arch', { platforms: ['amd64'] }, 'OS/architecture'],
   ['a release tag mode with a fixed tag', { fixedTag: '1' }, 'fixedTag belongs'],
   ['a fixed tag mode without a tag', { tagMode: 'fixed' }, 'needs a fixedTag'],
@@ -91,10 +91,16 @@ test('matchesWatchPath takes files, folders and globs over git\'s --no-renames p
   expect(matchesWatchPath('a+b.md', ['a+b.md'])).toBe(true);
   expect(matchesWatchPath('./updater/x', ['updater/'])).toBe(true);
   expect(matchesWatchPath('x', [])).toBe(false);
+  expect(matchesWatchPath('a/b/c.md', ['**/c.md'])).toBe(true);
+  expect(matchesWatchPath('c.md', ['**/c.md'])).toBe(true);
+  expect(matchesWatchPath('a/b/d.md', ['**/c.md'])).toBe(false);
+  expect(matchesWatchPath('a/x/y/b.ts', ['a/**/b.*'])).toBe(true);
 });
 
-test('expandVerifyCommand fills {{image}} and refuses a reference a shell could act on', () => {
-  expect(expandVerifyCommand('docker run --rm {{image}} --version && echo {{image}}', 'localhost:5000/acme/updater:1.2.3'))
-    .toBe('docker run --rm localhost:5000/acme/updater:1.2.3 --version && echo localhost:5000/acme/updater:1.2.3');
-  for (const bad of ['a;rm -rf /', 'a b', '$(x)', '`x`', 'a|b', '-rf', '', 'a\nb', 'a&b', "a'b"]) expect(() => expandVerifyCommand('run {{image}}', bad), bad).toThrow('not a plain Docker reference');
+test('matchesWatchPath stays linear on crafted patterns that backtrack catastrophically in a regular expression', () => {
+  const start = performance.now();
+  expect(matchesWatchPath(`${'a'.repeat(200)}b`, [`${'*a'.repeat(120)}c`])).toBe(false);
+  expect(matchesWatchPath(`${'a/'.repeat(120)}b`, [`${'**/a/'.repeat(40)}c`])).toBe(false);
+  expect(matchesWatchPath('a'.repeat(5000), ['*?'.repeat(128)])).toBe(true);
+  expect(performance.now() - start).toBeLessThan(500);
 });

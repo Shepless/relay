@@ -97,14 +97,14 @@ function readCompose(repoDir: string): { readonly file: string; readonly text: s
   return undefined;
 }
 
-/** A repository-relative POSIX path from a Compose path (`./updater` is `updater`), or undefined for a URL, an absolute path or one climbing out. */
+/** A repository-relative POSIX path from a Compose path (`./updater/` is `updater`, `./` is `.`), or undefined for a URL, an absolute path or one climbing out. */
 function repoPath(raw: string): string | undefined {
   if (raw.includes('://') || raw.startsWith('git@') || raw.includes('$')) return undefined;
-  const path = posix.normalize(raw.replaceAll('\\', '/'));
+  const path = posix.normalize(raw.replaceAll('\\', '/')).replace(/(?<=.)\/+$/, '');
   return posix.isAbsolute(path) || path === '..' || path.startsWith('../') ? undefined : path;
 }
 
-/** An image reference as a repository path and its tag: the registry host and any digest dropped; no tag for an interpolated one (`${TAG}`). */
+/** An image reference as a repository path and its tag: the registry host and any digest dropped; no tag for an interpolated one (`${TAG}`), no name for an interpolated repository. */
 function parseImageRef(ref: string): { readonly repo: string; readonly tag?: string } {
   const [named = ''] = ref.split('@');
   // The tag's colon is the first one after the last slash, so a `${TAG:-latest}` default stays whole inside the tag.
@@ -114,7 +114,9 @@ function parseImageRef(ref: string): { readonly repo: string; readonly tag?: str
   const [head] = path;
   const repo = (path.length > 1 && head !== undefined && (head.includes('.') || head.includes(':') || head === 'localhost') ? path.slice(1) : path).join('/');
   const tag = hasTag ? named.slice(colon + 1) : undefined;
-  return tag === undefined || tag.includes('$') ? { repo: repo.replaceAll('$', '') } : { repo, tag };
+  // An interpolated repository (`acme/${NAME}`) is unknowable here: no name, so the caller falls back to a sibling of the primary.
+  if (repo.includes('$')) return { repo: '' };
+  return tag === undefined || tag.includes('$') ? { repo } : { repo, tag };
 }
 
 /** The slug a folder or service name is an id and an image name by. */
@@ -145,7 +147,7 @@ function candidateOf(build: Build, primary: Primary): DetectedCompanion | undefi
   const { dockerfile, context, target, platforms, source } = build;
   const common = { id, label: build.name, image, dockerfile, context, ...(target ? { target } : {}), ...(platforms?.length ? { platforms } : {}), source };
   return fixedTag === undefined
-    ? { ...common, tagMode: 'release', publishPolicy: 'on_change', watchPaths: [context === '.' ? '**' : `${context}/`] }
+    ? { ...common, tagMode: 'release', publishPolicy: 'on_change', watchPaths: [context === '.' ? '**' : `${context}/**`] }
     : { ...common, tagMode: 'fixed', fixedTag, publishPolicy: 'if_missing' };
 }
 
@@ -154,11 +156,11 @@ const textOf = (map: ReadonlyMap<string, Node> | undefined, key: string): { [K i
   return value === undefined ? {} : { [key]: value };
 };
 
-/** The platforms a service builds for: its build's own list, else the service's single `platform`. */
+/** The platform a service builds for: the first of its build's own list, else the service's `platform` (a companion builds for exactly one). */
 function platformsOf(service: ReadonlyMap<string, Node> | undefined, build: ReadonlyMap<string, Node> | undefined): readonly string[] {
   const listed = asList(build?.get('platforms'));
   const single = asText(service?.get('platform'));
-  return listed.length > 0 || single === undefined ? listed : [single];
+  return listed.length > 0 || single === undefined ? listed.slice(0, 1) : [single];
 }
 
 /** The build one Compose service declares (`build: ./dir`, or `build:` with its context, Dockerfile, stage and platforms), or undefined when it builds nothing usable. */

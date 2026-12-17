@@ -369,11 +369,11 @@ test('Advanced companion fields keep what is typed, spaces included, and save it
   expect(field('Companion 1 Verify command').value).toBe('docker run '); // a trailing space is not stripped mid-typing
   type('Companion 1 Verify command', ' docker run --rm {{image}} --version ');
   type('Companion 1 Target stage', ' runtime ');
-  type('Companion 1 Platforms', 'linux/amd64, linux/arm64');
+  type('Companion 1 Platforms', 'linux/amd64');
   act(() => save(2).click());
   expect(lastSave(screen)).toEqual({
     op: 'save',
-    binding: { area: 'deployment', ...LOCAL_TARGET, companions: [{ ...UPDATER, target: 'runtime', platforms: ['linux/amd64', 'linux/arm64'], verifyCommand: 'docker run --rm {{image}} --version' }] },
+    binding: { area: 'deployment', ...LOCAL_TARGET, companions: [{ ...UPDATER, target: 'runtime', platforms: ['linux/amd64'], verifyCommand: 'docker run --rm {{image}} --version' }] },
   });
 });
 
