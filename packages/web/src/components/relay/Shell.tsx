@@ -30,7 +30,7 @@ interface NavBodyProps {
 }
 
 export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, compact, touch = false }: NavBodyProps) {
-  const rowSize = touch ? cn('text-sm', compact || headings ? 'min-h-11' : 'min-h-12') : 'h-7 text-[13px]';
+  const rowSize = touch ? cn('text-sm', compact || headings ? 'min-h-11' : 'min-h-12') : 'h-[34px] text-sm';
   if (groups.length === 0) return <>{emptyBody}</>;
   return (
     <>
@@ -48,13 +48,13 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
                 aria-current={on ? 'page' : undefined}
                 onClick={() => onSelect?.(item.id)}
                 className={cn(
-                  'group flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.25 text-left font-medium transition-colors duration-100',
+                  'group flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 text-left font-medium transition-colors duration-100',
                   rowSize,
                   FOCUS_INSET,
                   on ? 'bg-sidebar-accent font-semibold text-foreground' : 'hover:bg-hairline',
                 )}
               >
-                <Icon name={item.icon} size={touch ? 18 : 16} className={on ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'} />
+                <Icon name={item.icon} size={18} className={on ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.unread && !on ? <span role="img" aria-label={item.unreadLabel ?? 'Unread'} className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
                 {touch && !compact && !headings && on ? <Icon name="check" className="text-primary" /> : null}

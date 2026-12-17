@@ -34,12 +34,8 @@ type NavItem = ComponentProps<typeof NavRail>['groups'][number][number];
 const NONE: ReadonlySet<ProjectScreen> = new Set();
 
 export const NAV_ICON: Readonly<Record<ProjectScreen | SettingsSection, IconName>> = {
-  lead: 'ChatCircleDots', work: 'Kanban', releases: 'RocketLaunch', preview: 'AppWindow', triggers: 'Lightning', documents: 'FileText', efficiency: 'Gauge', settings: 'SlidersHorizontal',
-  general: 'sliders-horizontal', subscriptions: 'key-round', connections: 'plug', workflows: 'workflow', server: 'server',
-};
-
-const DOCK_ICON: Readonly<Record<SettingsSection, IconName>> = {
-  general: 'GearSix', subscriptions: 'Key', connections: 'PlugsConnected', workflows: 'FlowArrow', server: 'HardDrives',
+  lead: 'message-square', work: 'square-kanban', releases: 'rocket', preview: 'app-window', triggers: 'zap', documents: 'file-text', efficiency: 'gauge', settings: 'sliders-horizontal',
+  general: 'settings', subscriptions: 'key-round', connections: 'plug', workflows: 'workflow', server: 'server',
 };
 
 /** `3.20.0` as `v3.20.0`; a version that is not semver is shown as it is. */
@@ -184,7 +180,7 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
               active && 'bg-sidebar-accent text-foreground',
             )}
           >
-            <Icon name={DOCK_ICON[item.id]} size={18} />
+            <Icon name={NAV_ICON[item.id]} size={18} />
             {item.id === 'server' && updateAvailable && !offline && <span aria-hidden="true" className="absolute top-1 left-[calc(50%+4px)] size-1.5 rounded-full bg-primary ring-2 ring-sidebar" />}
           </button>
         );

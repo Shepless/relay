@@ -2,8 +2,6 @@
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { Icon } from '../components/relay/Icon';
 import { Button } from '../ui/button';
 import { AppShell } from './AppShell';
 import { parseHash, type ProjectScreen } from './nav';
@@ -86,6 +84,13 @@ afterEach(() => {
 });
 
 const DOCK = ['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates'];
+function expectLineIcons(items: readonly HTMLElement[], names: string[]) {
+  expect(items).toHaveLength(names.length);
+  items.forEach((item, index) => {
+    expect(item.querySelector(`svg.lucide-${names[index]}[width="18"][stroke-width="1.75"][fill="none"]`)).not.toBeNull();
+  });
+}
+
 const dock = (within: ParentNode = document) => buttons(find('[role="toolbar"][aria-label="System settings"]', within));
 
 test('one sidebar holds Search and the horizontal settings dock beside a flush canvas', () => {
@@ -108,14 +113,13 @@ test('one sidebar holds Search and the horizontal settings dock beside a flush c
     const icons = dock(sidebar);
     expect(icons.map((button) => button.getAttribute('aria-label'))).toEqual([...DOCK.slice(0, 4), 'Server & Updates, update available']);
     expect(icons.map((button) => button.dataset.settingsSection)).toEqual(['general', 'subscriptions', 'connections', 'workflows', 'server']);
-    expect(icons[1]?.innerHTML).toBe(renderToStaticMarkup(<Icon name="Key" size={18} />));
+    expectLineIcons(icons, ['settings', 'key-round', 'plug', 'workflow', 'server']);
     for (const button of icons) {
       expect(button.className).toContain('size-9');
       expect(button.hasAttribute('title')).toBe(false);
       expect(button.getAttribute('aria-haspopup')).toBe('dialog');
       expect(button.getAttribute('aria-expanded')).toBe('false');
       expect(button.className).toContain('text-muted-foreground');
-      expect(button.querySelector('svg')?.getAttribute('fill')).toBe('currentColor');
     }
     expect(icons.map((button) => button.querySelector('[aria-hidden="true"].bg-primary') !== null)).toEqual([false, false, false, false, true]);
     expect(find('[data-settings-dock]', sidebar).className).toContain('pointer-events-auto');
@@ -181,7 +185,7 @@ test('the current project shows all project pages and supports a contextual slid
   expect(buttons(rail).filter((button) => dots(button, 'Unread') > 0).map((button) => button.textContent)).toEqual(['Triggers']);
   expect(find('[aria-current]', rail).className).toContain('bg-sidebar-accent');
   expect(find('[aria-current] svg', rail).getAttribute('class')).toContain('text-foreground');
-  expect(buttons(pages).every(button => button.classList.contains('h-7') && button.querySelector('svg[fill="currentColor"]'))).toBe(true);
+  expectLineIcons(buttons(pages), ['message-square', 'square-kanban', 'rocket', 'app-window', 'zap', 'file-text', 'gauge', 'sliders-horizontal']);
   expect(document.querySelector('nav[aria-label="Primary navigation"]')).toBeNull();
 
   click(buttons(rail).find((button) => button.textContent === 'Efficiency') ?? rail);

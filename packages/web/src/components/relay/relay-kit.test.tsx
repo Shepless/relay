@@ -428,6 +428,7 @@ test('NavRail is a fixed Sidebar landmark with a header, groups, back action and
   expect(empty.textContent).toBe('Pick a project');
   expect(all(rail, 'nav > div').map((group) => group.textContent)).toEqual(['LeadWork', 'Docs']);
   expect(all(rail, 'nav > button').map((button) => button.textContent)).toEqual(['Back']);
+  expect(Array.from(one(rail, '[aria-current="page"]').classList)).toEqual(expect.arrayContaining(['h-[34px]', 'text-sm', 'px-2.5', 'gap-2.5', 'rounded-[10px]']));
   expect(all(rail, '[aria-current="page"]').map((button) => button.textContent)).toEqual(['Work']);
   expect(all(rail, '[role="img"]').map((dot) => dot.getAttribute('aria-label'))).toEqual(['Unread', 'Update available']); // the open item's dot is hidden
   expect([rail.firstElementChild?.textContent, rail.lastElementChild?.textContent]).toEqual(['Switcher', 'v3.26']);
