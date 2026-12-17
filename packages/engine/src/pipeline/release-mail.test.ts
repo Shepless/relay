@@ -1,14 +1,20 @@
 import { BlobStore } from '@relay-v3/storage';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
 import type { ReleaseAdapters } from '../release/runner';
 import { addSlice, testClock, testProject, workflow } from './fixture';
 import { Releases } from './releases';
+import { RuntimeStore } from './runtime';
 
 const ASSIGNED = 'chat-assigned';
 const PRIMARY = 'chat-primary';
+
+const blobDirs: string[] = [];
+afterEach(() => {
+  for (const dir of blobDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 /** A release of one completed slice (queued from `queuedBy`, when given), cut and started on the release workflow, its steps answering from `adapters`. */
 function cut(adapters: Partial<ReleaseAdapters>, queuedBy: string | null = null) {
@@ -18,7 +24,9 @@ function cut(adapters: Partial<ReleaseAdapters>, queuedBy: string | null = null)
   addSlice(conn, 's1', 'completed');
   if (queuedBy) conn.prepare('UPDATE slices SET queued_by_session_id = ? WHERE id = ?').run(queuedBy, 's1');
   const woken: string[] = [];
-  const blobs = new BlobStore(mkdtempSync(join(tmpdir(), 'release-mail-')));
+  const blobDir = mkdtempSync(join(tmpdir(), 'release-mail-'));
+  blobDirs.push(blobDir);
+  const blobs = new BlobStore(blobDir);
   const releases = new Releases({
     conn, blobs, now: testClock().now, workflows: () => [workflow('release')], onMail: (sessionId) => woken.push(sessionId),
     adapters: {
@@ -32,7 +40,7 @@ function cut(adapters: Partial<ReleaseAdapters>, queuedBy: string | null = null)
   if (releaseId === null || !releases.prepare(releaseId)) throw new Error('the release should be cut and started');
   const mail = (): { toSession: string; kind: string; body: string; hash: string | null }[] =>
     conn.prepare('SELECT recipient_session_id AS toSession, kind, body, body_hash AS hash FROM agent_mail ORDER BY id').all() as never;
-  return { releases, releaseId, woken, mail, blobs };
+  return { conn, releases, releaseId, woken, mail, blobs };
 }
 
 test('a release held at verify mails the Lead that queued its slice and wakes it, once however often it is driven again, and again when a retry fails anew', async () => {
@@ -69,4 +77,28 @@ test('a release held at publish with no queuing chat mails the current Lead chat
   expect(mail()[0]?.body.length).toBeLessThan(300);
   expect(blobs.read(mail()[0]?.hash ?? '')).toBe(`Release "v1.0.0" held at publish: ${error}`);
   expect(woken).toEqual([PRIMARY]);
+});
+
+test('a release whose step the watchdog reaped as timed out is mailed as held at that step, not at an earlier retried failure', async () => {
+  let attempt = 0;
+  const held = cut({
+    check: () => {
+      attempt += 1;
+      if (attempt === 1) return Promise.reject(new Error('first verify failed'));
+      const open = held.conn.prepare('SELECT id FROM step_dispatches WHERE ended_at IS NULL').get() as { id: string };
+      new RuntimeStore(held.conn).endDispatches([open.id], 'timed_out', 'Step timed out', 2_000_000);
+      return Promise.reject(new Error('aborted by the watchdog'));
+    },
+  }, ASSIGNED);
+  const { releases, releaseId, woken, mail } = held;
+
+  await releases.advance(releaseId, () => true);
+  await releases.retryHeld(releaseId);
+  await releases.advance(releaseId, () => true);
+
+  expect(mail().map((m) => m.body)).toEqual([
+    'Release "v1.0.0" held at verify: first verify failed',
+    'Release "v1.0.0" held at verify: Step timed out',
+  ]);
+  expect(woken).toEqual([ASSIGNED, ASSIGNED]);
 });
