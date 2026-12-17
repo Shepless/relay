@@ -3,7 +3,9 @@ import { useEffect, useRef, useState, type ComponentProps, type PointerEvent, ty
 import { cn } from './cn';
 
 // Keep the base fill opaque on browsers without backdrop filtering.
-export const floatingSurface = 'border-raised-edge bg-popover text-popover-foreground shadow-lg supports-[backdrop-filter]:bg-popover/90 backdrop-blur-md';
+const glass = 'bg-popover text-popover-foreground supports-[backdrop-filter]:bg-popover/90 backdrop-blur-md';
+export const floatingSurface = cn(glass, 'border-raised-edge shadow-lg');
+export const menuSurface = cn(glass, 'rounded-lg border border-glass-edge shadow-glass');
 
 /** How long a mouse rests on (or leaves) a hover popover before it opens (or closes). */
 const HOVER_DELAY_MS = 150;
@@ -33,9 +35,9 @@ export function PopoverContent({ className, variant = 'default', align = variant
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          floatingSurface,
-          'z-50 w-fit max-w-[calc(100vw-1.5rem)] rounded-md border px-3 py-2 text-xs outline-hidden animate-in fade-in-0 zoom-in-95',
-          variant === 'menu' && 'w-64 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-[15px] p-1.5 text-[13px]',
+          menuSurface,
+          'z-50 w-fit max-w-[calc(100vw-1.5rem)] px-3 py-2 text-xs outline-hidden animate-in fade-in-0 zoom-in-95',
+          variant === 'menu' && 'w-64 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1.5 text-[13px]',
           className,
         )}
         {...props}

@@ -414,7 +414,26 @@
 body { --workspace-left: 0px; }
 body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
 
+/* Extend the fade beyond the sticky header without intercepting the first row. */
+.top-fade-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--background);
+}
+
+.top-fade-header::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 1.5rem;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--background), transparent);
+}
+
 @theme {
+  --color-glass-edge: rgb(255 255 255 / 12%);
+  --shadow-glass: 0 8px 24px rgb(0 0 0 / 32%), 0 2px 6px rgb(0 0 0 / 16%);
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 14px;

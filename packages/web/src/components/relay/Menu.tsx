@@ -1,12 +1,14 @@
 import type { ReactElement, ReactNode } from 'react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../../ui/dropdown-menu';
 import { IconButton } from './Button';
+import { Kbd } from './Badge';
 import { Icon, type IconName } from './Icon';
 
 interface MenuItemDef {
   readonly id: string;
   readonly label: ReactNode;
   readonly icon?: IconName;
+  readonly shortcut?: string;
   /** A node at the far right: a check for the current choice, a badge. */
   readonly trailing?: ReactNode;
   /** Listed last, under a separator, in red. Always opens a confirm dialog. */
@@ -29,6 +31,7 @@ function MenuEntry({ item }: { readonly item: MenuItemDef }) {
       {item.icon ? <Icon name={item.icon} size={16} className={item.destructive ? undefined : 'text-muted-foreground'} /> : null}
       <span className="min-w-0 flex-1 wrap-anywhere">{item.label}</span>
       {item.trailing}
+      {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
     </DropdownMenuItem>
   );
 }

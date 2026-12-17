@@ -28,3 +28,14 @@ export function Monogram({ name, size = 'sm' }: MonogramProps) {
     </span>
   );
 }
+
+/** Visual hint only. The action owns the keyboard binding and accessible label. */
+export function Kbd({ children }: { readonly children: string }) {
+  return (
+    <span aria-hidden="true" className="inline-flex shrink-0 gap-0.5">
+      {Array.from(children, (key, index) => (
+        <kbd key={index} className="grid size-[18px] place-items-center rounded-[5px] border border-current/25 font-sans text-[11px] leading-none font-medium tabular-nums opacity-75">{key}</kbd>
+      ))}
+    </span>
+  );
+}

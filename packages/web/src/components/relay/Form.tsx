@@ -111,8 +111,8 @@ interface CheckboxProps {
 /** Selects an option that applies on submit. On Radix Checkbox; what it shows is always `checked`. */
 export function Checkbox({ checked, onCheckedChange, children, disabled }: CheckboxProps) {
   return (
-    <label className={cn('inline-flex min-h-8 cursor-pointer items-center gap-2 text-sm pointer-coarse:min-h-11', disabled && 'cursor-not-allowed opacity-50')}>
-      <UiCheckbox checked={checked} disabled={disabled} onCheckedChange={(next) => onCheckedChange?.(next)} />
+    <label className={cn('inline-flex min-h-8 cursor-pointer items-center gap-2 text-[13px] leading-[18px] wrap-anywhere pointer-coarse:min-h-11', disabled && 'cursor-not-allowed opacity-50')}>
+      <UiCheckbox className="disabled:opacity-100" checked={checked} disabled={disabled} onCheckedChange={(next) => onCheckedChange?.(next)} />
       {children}
     </label>
   );

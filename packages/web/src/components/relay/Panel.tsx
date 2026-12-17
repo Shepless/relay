@@ -43,7 +43,7 @@ export function Panel({ title, count, actions, tone = 'default', className, chil
           {actions}
         </header>
       ) : null}
-      <div className="divide-y divide-hairline">{children}</div>
+      <div className="flex flex-col divide-y divide-hairline">{children}</div>
     </section>
   );
 }

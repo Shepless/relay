@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from 'react';
 import { Button as UiButton } from '../../ui/button';
 import { cn } from '../../ui/cn';
+import { Kbd } from './Badge';
 import { Icon, type IconName } from './Icon';
 
 interface ButtonProps extends ComponentProps<'button'> {
@@ -9,6 +10,7 @@ interface ButtonProps extends ComponentProps<'button'> {
   /** sm 28 (toolbars), md 32 (default), touch 44 (mobile). */
   readonly size?: 'sm' | 'md' | 'touch';
   readonly icon?: IconName;
+  readonly shortcut?: string;
   readonly iconRight?: IconName;
   /** Keeps width and label; a spinner replaces the leading icon. */
   readonly loading?: boolean;
@@ -17,18 +19,19 @@ interface ButtonProps extends ComponentProps<'button'> {
 }
 
 /** The text button, on `ui/button`. It never submits an enclosing form unless it says `type="submit"`. */
-export function Button({ variant = 'outline', size = 'md', type = 'button', icon, iconRight, loading, block, className, children, disabled, ...rest }: ButtonProps) {
+export function Button({ variant = 'outline', size = 'md', type = 'button', icon, iconRight, shortcut, loading, block, className, children, disabled, ...rest }: ButtonProps) {
   const iconSize = size === 'touch' ? 18 : 14;
   return (
     <UiButton type={type} variant={variant} size={size} className={cn('tabular-nums', block && 'flex w-full flex-1', className)} disabled={disabled || loading} aria-busy={loading || undefined} {...rest}>
       {loading ? <Icon name="loader-circle" size={iconSize} className="motion-safe:animate-spin" /> : icon ? <Icon name={icon} size={iconSize} /> : null}
       {children}
       {iconRight ? <Icon name={iconRight} size={iconSize} /> : null}
+      {shortcut && <Kbd>{shortcut}</Kbd>}
     </UiButton>
   );
 }
 
-interface IconButtonProps extends Omit<ButtonProps, 'icon' | 'iconRight' | 'children' | 'block' | 'loading'> {
+interface IconButtonProps extends Omit<ButtonProps, 'icon' | 'iconRight' | 'children' | 'block' | 'loading' | 'shortcut'> {
   readonly icon: IconName;
   /** Required: names the action for assistive tech, e.g. "Slice actions". */
   readonly label: string;

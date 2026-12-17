@@ -189,15 +189,16 @@ test('the project menu opens start-aligned with a frosted surface and opaque fal
   );
   const menu = one(document, '[data-slot="popover-content"]');
   expect(menu.dataset.align).toBe('start');
-  expect(menu.className.split(' ')).toEqual(expect.arrayContaining(['bg-popover', 'supports-[backdrop-filter]:bg-popover/90', 'backdrop-blur-md', 'overflow-y-auto']));
+  expect(menu.className.split(' ')).toEqual(expect.arrayContaining(['bg-popover', 'supports-[backdrop-filter]:bg-popover/90', 'backdrop-blur-md', 'rounded-lg', 'border-glass-edge', 'overflow-y-auto']));
 });
 
 test('toolbar actions share the same pill chrome with a square target for icons', () => {
-  const host = mount(<><Button variant="toolbar">Search</Button><IconButton variant="toolbar" icon="plus" label="Add" /></>);
+  const host = mount(<><Button variant="toolbar" shortcut="⌘K">Search</Button><IconButton variant="toolbar" icon="plus" label="Add" /></>);
   const buttons = all(host, 'button');
   for (const button of buttons) {
-    expect(button.className.split(' ')).toEqual(expect.arrayContaining(['rounded-full', 'border-raised-edge', 'bg-edge', 'hover:bg-white/[0.12]']));
+    expect(button.className.split(' ')).toEqual(expect.arrayContaining(['rounded-full', 'border-raised-edge', 'bg-edge', 'hover:bg-glass-edge', 'cursor-pointer']));
   }
+  expect(all(host, 'kbd').map((key) => key.textContent)).toEqual(['⌘', 'K']);
   expect(buttons[1]?.classList.contains('size-8')).toBe(true);
 });
 
@@ -332,21 +333,22 @@ test('Menu and ActionMenu open with the keyboard, run a choice and list a destru
     <Menu
       defaultOpen
       trigger={<Button>Open</Button>}
-      items={[{ heading: 'Chat' }, { id: 'rename', label: 'Rename', icon: 'pen-line', trailing: <Badge>⌘R</Badge>, onSelect: rename }, 'separator', { id: 'delete', label: 'Delete…', destructive: true, onSelect: remove }, { id: 'off', label: 'Off', disabled: true }]}
+      items={[{ heading: 'Chat' }, { id: 'rename', label: 'Rename', icon: 'pen-line', shortcut: '⌘R', onSelect: rename }, 'separator', { id: 'delete', label: 'Delete…', destructive: true, onSelect: remove }, { id: 'off', label: 'Off', disabled: true }]}
     />,
   );
   const items = all(document.body, '[role="menuitem"]');
-  expect(one(document.body, '[role="menu"]').className.split(' ')).toEqual(expect.arrayContaining(['bg-popover', 'supports-[backdrop-filter]:bg-popover/90', 'backdrop-blur-md', 'border-raised-edge', 'shadow-lg']));
+  expect(one(document.body, '[role="menu"]').className.split(' ')).toEqual(expect.arrayContaining(['bg-popover', 'supports-[backdrop-filter]:bg-popover/90', 'backdrop-blur-md', 'rounded-lg', 'border-glass-edge', 'shadow-glass']));
   expect(items[0]?.className.split(' ')).toEqual(expect.arrayContaining(['min-h-7', 'pointer-coarse:min-h-11']));
   expect(items.map((item) => [item.textContent, item.getAttribute('data-variant'), item.hasAttribute('data-disabled')])).toEqual([['Rename⌘R', 'default', false], ['Delete…', 'destructive', false], ['Off', 'default', true]]);
   expect(document.body.textContent).toContain('Chat');
   click(items[0]);
   expect(rename).toHaveBeenCalledOnce();
-  const actions = mount(<ActionMenu label="Slice actions" items={[{ id: 'x', label: 'Go' }]} />);
+  const actions = mount(<ActionMenu label="Slice actions" items={[{ id: 'x', label: 'Go', shortcut: '⇧⌘D' }]} />);
   const trigger = one(actions, 'button');
   press(trigger, 'Enter');
   expect(trigger.getAttribute('aria-expanded')).toBe('true');
   expect(trigger.getAttribute('aria-label')).toBe('Slice actions');
+  expect(all(document.body, '[role=menuitem] kbd').map((key) => key.textContent)).toEqual(['⇧', '⌘', 'D']);
 });
 
 test('Panel, rows, cards and states lay out their parts; a pressable row answers Enter and Space; a repeated step label keys cleanly', () => {
