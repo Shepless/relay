@@ -1,7 +1,7 @@
 import type { SliceId } from '@relay-v3/contract';
 import { useCallback, useMemo, useState } from 'react';
-import { useTransport, useView } from '../transport/react';
-import { ago, indexOf } from './WorkBoard';
+import { useTransport } from '../transport/react';
+import { ago } from './WorkBoard';
 import { Menu } from './relay/Menu';
 import { ChangeBadge, DiffStat } from './diff/DiffFile';
 import type { Diff, DiffFileData } from './diff/diff-state';
@@ -26,17 +26,20 @@ interface SourceActions {
   loadFullFile: ReturnType<typeof useLoadFullFile>;
   projectId: string;
   refresh: () => void;
-  active: readonly { sliceId: SliceId; title: string }[];
+  cachedWorktree?: Diff['worktree'] | undefined;
+  active: readonly { sliceId: SliceId; title: string; sliceCode?: string | undefined }[];
   sliceId: SliceId | null;
   onTarget: (id: SliceId | null) => void;
 }
 
-export function LeadSource({ source, loadFullFile, active, sliceId, onTarget, projectId, refresh }: SourceActions & { source: Diff | 'loading' | 'error' }) {
+export function LeadSource({ source, cachedWorktree, loadFullFile, active, sliceId, onTarget, projectId, refresh }: SourceActions & { source: Diff | 'loading' | 'error' }) {
   const [view, setView] = useState('files');
   const diff = typeof source === 'string' ? null : source;
+  const primary = sliceId === null && diff ? diff.worktree : cachedWorktree;
+  const branch = primary ? primary.branch ?? 'Detached HEAD' : 'Primary checkout';
   return (
     <div className="flex min-w-0 flex-auto flex-col gap-2 p-1 text-[13px] tabular-nums">
-      <SourceTarget projectId={projectId} active={active} sliceId={sliceId} onTarget={onTarget} diff={diff} />
+      <SourceTarget branch={branch} active={active} sliceId={sliceId} onTarget={onTarget} diff={diff} />
       <SegmentedControl block aria-label="Source view" size="slim" value={view} onValueChange={setView}
         items={[{ value: 'files', label: 'Files' }, { value: 'changes', label: 'Changes' }, { value: 'commits', label: 'Commits' }]} />
       {source === 'loading' && <div role="status" aria-label="Reading working tree"><Skeleton className="h-1 w-full" /></div>}
@@ -47,14 +50,12 @@ export function LeadSource({ source, loadFullFile, active, sliceId, onTarget, pr
   );
 }
 
-type Targets = Pick<SourceActions, 'active' | 'sliceId' | 'onTarget'>;
+type Targets = Pick<SourceActions, 'active' | 'sliceId' | 'onTarget'> & { branch: string };
 
-function SourceTarget({ projectId, active, sliceId, onTarget, diff }: Targets & { projectId: string; diff: Diff | null }) {
+function SourceTarget({ diff, ...targets }: Targets & { diff: Diff | null }) {
   return (
     <div className="flex min-w-0 items-center gap-1">
-      {sliceId === null
-        ? <TargetMenu active={active} sliceId={null} onTarget={onTarget} label={diff?.worktree?.branch ?? (diff ? 'Detached HEAD' : 'Working tree')} />
-        : <WorktreeMenu projectId={projectId} active={active} sliceId={sliceId} onTarget={onTarget} />}
+      <TargetMenu {...targets} />
       {diff && diff.totalFiles > 0 && <span className="max-w-[30%] truncate">
         <DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} />
       </span>}
@@ -62,18 +63,19 @@ function SourceTarget({ projectId, active, sliceId, onTarget, diff }: Targets & 
   );
 }
 
-function WorktreeMenu({ projectId, sliceId, ...props }: Targets & { projectId: string; sliceId: SliceId }) {
-  const view = useView({ name: 'plan', projectId });
-  const plan = view.status === 'ready' ? view.value : null;
-  const index = useMemo(() => indexOf(plan), [plan]);
-  const entry = index.entries.get(sliceId);
-  const label = entry?.milestone.code ? `${entry.milestone.code}-${Number(entry.code)}` : `Slice ${sliceId.slice(0, 8)}`;
-  return <TargetMenu {...props} sliceId={sliceId} label={label} />;
+function worktreeTitle({ title, sliceCode }: Targets['active'][number]) {
+  const clean = plainTitle(title);
+  if (!sliceCode) return clean;
+  const suffix = `(${sliceCode})`;
+  const body = clean.endsWith(suffix) ? clean.slice(0, -suffix.length).trimEnd() : clean;
+  return body ? `${sliceCode} · ${body}` : sliceCode;
 }
 
-function TargetMenu({ active, sliceId, onTarget, label }: Targets & { label: string }) {
+function TargetMenu({ active, sliceId, onTarget, branch }: Targets) {
+  const label = sliceId === null ? branch
+    : active.find(slice => slice.sliceId === sliceId)?.sliceCode ?? `Slice ${sliceId.slice(0, 8)}`;
   const worktrees = active.map(slice => {
-    const title = plainTitle(slice.title);
+    const title = worktreeTitle(slice);
     return {
       id: slice.sliceId,
       label: <span className="pointer-events-auto block max-w-64 truncate" title={title}>{title}</span>,
@@ -89,7 +91,7 @@ function TargetMenu({ active, sliceId, onTarget, label }: Targets & { label: str
       </Button>
     } items={[
       { heading: 'Branches' },
-      { id: 'working', label: 'Working tree', disabled: sliceId === null, onSelect: () => onTarget(null) },
+      { id: 'working', label: branch, disabled: sliceId === null, onSelect: () => onTarget(null) },
       ...(worktrees.length ? ['separator' as const, { heading: 'Worktrees' }, ...worktrees] : []),
     ]} />
   );

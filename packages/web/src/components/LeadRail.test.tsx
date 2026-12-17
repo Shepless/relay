@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { viewSub, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { viewSub, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -18,7 +18,6 @@ afterEach(() => {
 });
 
 const noop = () => undefined;
-type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
 const props = { projectId: 'p', needs: [], runningAgents: [], leadChats: [],
   onOpenSlice: noop, onOpenAgent: noop, onOpenChat: noop, onOpenPlaybook: noop };
 
@@ -148,11 +147,7 @@ test('Agents shows live work on Source, prioritizes owner holds and clears when 
 
 test('a worktree retries the same slice and follows its milestone order after a move', ({ onTestFinished }) => {
   desktop();
-  const planSlice: PlanSlice = { ...base, releaseId: null, deps: [] };
-  const planned = { ...planSlice, state: 'planned' as const, currentStep: null };
-  const first = { ...planned, sliceId: '19ca7531-7d2f-4e8a-9c6b-1a2b3c4d5e60' as SliceId, title: 'Move me' };
-  const last = { ...planned, sliceId: '42c37857-7d2f-4e8a-9c6b-1a2b3c4d5e61' as SliceId, title: 'Follow-up' };
-  let showPlan: ((slices: readonly PlanSlice[]) => void) | undefined;
+  let updateCode: ((code: string) => void) | undefined;
   const replies = [
     { ...clean, source: 'none', worktree: null },
     { ...clean, worktree: { path: '/build', branch: 'relay/build' } },
@@ -165,12 +160,11 @@ test('a worktree retries the same slice and follows its milestone order after a 
       if (message.type !== 'view.sub') return;
       const { subId, view } = viewSub.parse(message);
       const patch = (value: unknown, rev = 1) => events.message(JSON.stringify({ type: 'view.patch', subId, rev, view: { name: view.name, value } }));
-      if (view.name === 'plan') {
+      if (view.name === 'workRail') {
         let rev = 0;
-        showPlan = (slices) => patch({ milestones: [{ milestoneId: slice.milestoneId, code: slice.milestoneCode,
-          title: slice.milestoneTitle, purpose: '', status: 'active', slices }] }, ++rev);
+        updateCode = sliceCode => patch({ active: [{ ...slice, sliceCode }], queued: [], recent: [], playbooks: [] }, ++rev);
+        updateCode('M127-2');
       }
-      if (view.name === 'workRail') patch({ active: [slice], queued: [], recent: [], playbooks: [] });
       if (view.name === 'source') patch(view.sliceId === slice.sliceId ? replies.shift() : clean);
     },
   }));
@@ -185,13 +179,15 @@ test('a worktree retries the same slice and follows its milestone order after a 
   expect(retry?.textContent).toBe('Retry');
   act(() => retry!.click());
   expect(document.querySelector('[role="alert"]')).toBeNull();
-  const label = () => document.querySelector('[aria-label^="Branch / Worktree:"]')?.textContent;
-  expect(label()).toBe('Slice 1b5c3a1e');
-  act(() => showPlan?.([first, planSlice, last]));
-  expect(label()).toBe('M127-2');
-  // Moving the first slice out leaves stored positions 2 and 3 in this milestone.
-  act(() => showPlan?.([planSlice, last]));
-  expect(label()).toBe('M127-1');
+  const selected = document.querySelector('[aria-label="Branch / Worktree: M127-2"]')!;
+  act(() => void selected.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const checkout = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  expect(checkout.textContent).toBe('main');
+  act(() => updateCode?.('M127-1'));
+  expect(selected.textContent).toBe('M127-1');
+  expect(document.querySelector('[role="menuitem"]:last-child')?.textContent).toBe('M127-1 · Build');
+  act(() => checkout.click());
+  expect(document.querySelector('[aria-label="Branch / Worktree: main"]')).not.toBeNull();
 });
 
 test('the phone inspector subscribes only on activation and retries a failed view', async () => {

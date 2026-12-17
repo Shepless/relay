@@ -52,19 +52,26 @@ test('recent commit subjects and ages are formatted', () => {
 test('the target and totals share a row above the view switch', () => {
   const select = vi.fn();
   const title = 'Build ' + 'a very long title '.repeat(6).trim();
-  renderOnWire(<Source {...props} active={[{ sliceId, title: `**${title}**` }]} onTarget={select} source={snapshot} />);
+  renderOnWire(<Source {...props} active={[{ sliceId, sliceCode: 'M130-2', title: `**${title}** (M130-2)` }]} onTarget={select} source={snapshot} />);
   const trigger = document.querySelector<HTMLButtonElement>('[aria-label="Branch / Worktree: main"]')!;
   expect(document.querySelector('[aria-label="Source view"]')?.classList.contains('h-7')).toBe(true);
   expect(trigger.parentElement?.textContent).toBe('main+2−2');
   expect(Array.from(trigger.classList)).toEqual(expect.arrayContaining(['justify-between', 'border-edge', 'bg-track']));
   expect(document.querySelector('input, [aria-label="Refresh"]')).toBeNull();
   act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  expect(document.querySelector('[role="menu"]')?.textContent).toBe(`BranchesWorking treeWorktrees${title}`);
+  expect(document.querySelector('[role="menu"]')?.textContent).toBe(`BranchesmainWorktreesM130-2 · ${title}`);
   const worktree = document.querySelector('[role="menuitem"] [title]');
-  expect(worktree?.getAttribute('title')).toBe(title);
+  expect(worktree?.getAttribute('title')).toBe(`M130-2 · ${title}`);
   expect(worktree?.classList.contains('truncate')).toBe(true);
   click('[role="menuitem"]:last-child');
   expect(select).toHaveBeenCalledWith(sliceId);
+});
+
+test('a detached checkout is identified in the trigger and menu', () => {
+  renderOnWire(<Source {...props} source={{ ...snapshot, worktree: { path: '/repo', branch: null } }} />);
+  const trigger = document.querySelector('[aria-label="Branch / Worktree: Detached HEAD"]')!;
+  act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(document.querySelector('[role="menuitem"]')?.textContent).toBe('Detached HEAD');
 });
 
 test.each([

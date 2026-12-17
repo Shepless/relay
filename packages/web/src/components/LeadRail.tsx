@@ -281,7 +281,7 @@ function SourceSubscription({ cached, remember, ...props }: SourceCache & Omit<R
   const loadFullFile = useLoadFullFile(projectId, sliceId);
   const fallback = sliceId === null ? cached : undefined;
   const source = entry.status === 'loading' ? fallback ?? 'loading' : ready ?? 'error';
-  return <LeadSource {...props} loadFullFile={loadFullFile} source={source} />;
+  return <LeadSource {...props} cachedWorktree={cached?.worktree} loadFullFile={loadFullFile} source={source} />;
 }
 
 function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {
