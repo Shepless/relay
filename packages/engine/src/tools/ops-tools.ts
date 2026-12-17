@@ -80,15 +80,16 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
   const efficiency = projectHandlers(conn, now);
 
   const diffOf = (args: Parameters<ToolHandler>[0]) => {
-    const { sliceId, releaseId, path, includeTree } = args;
+    const { sliceId, releaseId, path, includeTree, fullFile } = args;
     const schema = RPC_CATALOG['git.diff'].input;
     if (args.target === 'working') {
       if (sliceId !== undefined || releaseId !== undefined) throw new Error('Working diff cannot take sliceId or releaseId');
-      return places.procedures['git.diff'](schema.parse({ target: 'working', path, includeTree }));
+      return places.procedures['git.diff'](schema.parse({ target: 'working', path, includeTree, fullFile }));
     }
+    if (releaseId !== undefined && fullFile !== undefined) throw new Error('fullFile needs target working or sliceId');
     if (includeTree !== undefined) throw new Error('includeTree needs target working');
     if (releaseId === undefined && sliceId === undefined) throw new Error('includeDiff needs a sliceId');
-    const target = releaseId === undefined ? { target: 'slice', sliceId } : { target: 'release', releaseId };
+    const target = releaseId === undefined ? { target: 'slice', sliceId, fullFile } : { target: 'release', releaseId };
     return places.procedures['git.diff'](schema.parse({ ...target, path }));
   };
 
@@ -96,7 +97,7 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
     const sliceId = optionalId(args, 'sliceId', 'slice');
     const releaseId = optionalText(args, 'releaseId');
     if (sliceId !== undefined && releaseId !== undefined) throw new Error('Give a sliceId or a releaseId, not both');
-    if (args.target === 'working' || args.includeTree !== undefined || releaseId !== undefined || args.includeDiff === true) return diffOf(args);
+    if (args.target === 'working' || args.includeTree !== undefined || args.fullFile !== undefined || releaseId !== undefined || args.includeDiff === true) return diffOf(args);
     if (sliceId !== undefined) {
       const copy = conn.prepare(SLICE_COPY).get(sliceId) as Worktree | undefined;
       if (!copy) return { sliceId, copy: null };

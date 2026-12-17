@@ -6,6 +6,7 @@ import { open, readlink } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import { gitHandlers } from '../views/git-handlers';
 import { readReleaseDiff, readSliceDiff, readWorkingDiff, type DiffPlaces } from './diff';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
 import { gitRecords } from './git';
@@ -64,6 +65,48 @@ test('a slice in its copy shows committed, uncommitted and untracked work, files
 
   const one = await readSliceDiff(places, S1, 'new.txt');
   expect([one.totalFiles, one.files.map((file) => file.path)]).toEqual([1, ['new.txt']]);
+});
+
+test('the working tree lists active copies and full-file reads preserve inline edits in the selected copy', async () => {
+  const { places, worktrees, repo, conn } = project();
+  const lines = Array.from({ length: 12 }, (_, i) => String(i + 1));
+  commit(repo, { 'long.txt': lines.join('\n') });
+  const copy = await worktrees.createBuild(RUN, 'relay/one');
+  const diff = gitHandlers(places)['git.diff'];
+  const tree = RPC_CATALOG['git.diff'].output.parse(await diff({ target: 'working', includeTree: true }));
+  expect(tree.worktrees).toEqual([{ sliceId: S1, title: 'One', code: 'M1/01', branch: 'relay/one' }]);
+  writeFileSync(join(copy.path, 'long.txt'), lines.join('\n').replace('6', 'six'));
+  const input = RPC_CATALOG['git.diff'].input.parse({ target: 'slice', sliceId: S1, path: 'long.txt', fullFile: true });
+  const result = await diff(input);
+  expect(result.files[0]?.hunks[0]?.lines.map(({ kind, text }) => [kind, text])).toEqual(
+    lines.flatMap(line => line === '6' ? [['del', line], ['add', 'six']] : [['context', line]]),
+  );
+  symlinkSync(repo, join(copy.path, 'outside'));
+  await expect(diff({ ...input, path: 'outside/long.txt' })).rejects.toThrow('Invalid diff path');
+  conn.prepare("UPDATE slices SET state = 'completed' WHERE id = ?").run(S1);
+  expect((await readWorkingDiff(places, undefined, true)).worktrees).toEqual([]);
+});
+
+test('full-file context is restricted to tracked text and bounded by bytes and lines', async () => {
+  const { repo, places, conn } = project();
+  const base = commit(repo, {
+    'binary': 'a\0b', 'big': 'x'.repeat(DIFF_LIMITS.maxSingleFileBytes + 1),
+    'many': 'x\n'.repeat(DIFF_LIMITS.maxSingleFileLines + 1), '.gitignore': 'private\n',
+  });
+  const head = commit(repo, { 'other': 'new' });
+  landed(conn, S2, base, head, ['other']);
+  writeFileSync(join(repo, 'private'), 'secret');
+  const view = (path: string) => gitHandlers(places)['git.diff']({ target: 'working', fullFile: true, path });
+  const context = { totalAdditions: 0, totalDeletions: 0, files: [{ hunks: [{ lines:
+    ['one', 'two', 'three'].map((text, i) => ({ kind: 'context', text, oldLine: i + 1, newLine: i + 1 })),
+  }] }] };
+  expect(await view('shared.txt')).toMatchObject(context);
+  expect(await view('private')).toMatchObject({ files: [] });
+  expect(await view('binary')).toMatchObject({ files: [{ binary: true, hunks: [] }] });
+  for (const path of ['big', 'many']) expect(await view(path)).toMatchObject({ files: [{ truncated: true, hunks: [] }] });
+  writeFileSync(join(repo, 'shared.txt'), 'x'.repeat(DIFF_LIMITS.maxSingleFileBytes + 1));
+  expect(await view('shared.txt')).toMatchObject({ files: [{ truncated: true, hunks: [] }] });
+  expect(await readSliceDiff(places, S2, 'shared.txt', true)).toMatchObject(context);
 });
 
 test('a path that is not a relative path inside the repository is refused before git runs', async () => {
@@ -229,7 +272,7 @@ test('project paths cannot traverse or follow a link outside the repository', as
   const { places, repo, root } = project();
   symlinkSync(root, join(repo, 'outside'));
   for (const path of ['../project.db', 'outside', 'outside/project.db']) {
-    await expect(readWorkingDiff(places, path)).rejects.toThrow('Invalid diff path');
+    await expect(readWorkingDiff(places, path, false, true)).rejects.toThrow('Invalid diff path');
   }
 });
 

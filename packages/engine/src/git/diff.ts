@@ -36,7 +36,7 @@ const BINARY_SAMPLE = 8192;
 const INVALID_PATH = 'Invalid diff path: must be a relative path inside the repository';
 
 const SLICE = 'SELECT state, landed_from AS landedFrom, landed_to AS landedTo FROM slices WHERE id = ?';
-const LATEST_RUN = 'SELECT id FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT 1';
+const latestRun = (slice: '?' | 's.id') => `SELECT id FROM runs WHERE slice_id = ${slice} ORDER BY created_at DESC, id DESC LIMIT 1`;
 const RUN_BASE = "SELECT base_commit AS sha FROM worktrees WHERE run_id = ? AND kind = 'build' ORDER BY created_at DESC LIMIT 1";
 const RUN_HEAD = 'SELECT head_commit AS sha FROM step_dispatches WHERE run_id = ? AND head_commit IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1';
 const RELEASE = 'SELECT milestone_id AS milestoneId, commit_id AS commitId, released_at AS releasedAt FROM releases WHERE id = ?';
@@ -86,7 +86,7 @@ const budgetFor = (path: string | undefined): DiffBudget => path === undefined
 // exposes only O_NOFOLLOW, so on Linux also check where the opened descriptor points.
 const DARWIN_NOFOLLOW_ANY = 0x20000000;
 
-async function openUntracked(full: string, os: NodeJS.Platform): Promise<FileHandle | null> {
+async function openLocalFile(full: string, os: NodeJS.Platform): Promise<FileHandle | null> {
   if (os !== 'linux' && os !== 'darwin') throw new Error('Cannot safely open untracked files on this platform');
   const flags = constants.O_RDONLY | constants.O_NONBLOCK | (os === 'darwin' ? DARWIN_NOFOLLOW_ANY : constants.O_NOFOLLOW);
   try {
@@ -110,10 +110,10 @@ async function readBounded(file: FileHandle, size: number): Promise<Buffer> {
 }
 
 /** Read at most the opened file's size, even if a writer keeps appending to it. */
-async function untrackedFile(root: string, path: string, spender: BudgetSpender): Promise<DiffFile | null> {
+async function localFile(root: string, path: string, spender: BudgetSpender): Promise<DiffFile | null> {
   const full = join(root, path);
   const os = platform();
-  const file = await openUntracked(full, os);
+  const file = await openLocalFile(full, os);
   if (!file) return null;
   try {
     const info = await file.stat();
@@ -125,6 +125,51 @@ async function untrackedFile(root: string, path: string, spender: BudgetSpender)
   } finally {
     await file.close();
   }
+}
+
+async function treeBlob(git: Git, cwd: string, revision: string, path: string) {
+  const entry = await git.run(cwd, ['ls-tree', '-lz', revision, '--', path]);
+  const blob = /^100[0-7]{3} blob ([a-f0-9]+) +(\d+)\t/.exec(entry);
+  if (!blob || entry.slice(blob[0].length, -1) !== path) return null;
+  return { sha: blob[1] as string, size: Number(blob[2]) };
+}
+
+async function exceedsBudget(git: Git, cwd: string, path: string, head: string | undefined, baseSize = 0) {
+  if (baseSize > DIFF_LIMITS.maxSingleFileBytes) return true;
+  const current = head ? await treeBlob(git, cwd, head, path) : await pathInfo(join(cwd, path));
+  return (current?.size ?? 0) > DIFF_LIMITS.maxSingleFileBytes;
+}
+
+// Skip a full-context patch if either side alone already exceeds its budget.
+// For unchanged files, require a tracked regular blob before reading local text.
+async function fullSelection(git: Git, cwd: string, revs: readonly [string, string?], path: string, tracked: ReturnType<typeof listChanges>, spender: BudgetSpender): Promise<Changes | null> {
+  const [base, head] = revs;
+  const change = tracked.changes[0];
+  if (change?.binary) return null;
+  const blob = await treeBlob(git, cwd, base, path);
+  if (change && change.additions + change.deletions > 0) {
+    if (!await exceedsBudget(git, cwd, path, head, blob?.size)) return null;
+    return { files: [{ ...oversizedFile(path), ...change }], totalFiles: 1, truncatedFiles: false, totalAdditions: change.additions, totalDeletions: change.deletions };
+  }
+  if (!blob) return null;
+  const file = head === undefined
+    ? await localFile(await realpath(cwd), path, spender)
+    : await committedFile(git, cwd, path, blob.sha, blob.size, spender);
+  if (!file) return null;
+  const context: DiffFile = {
+    ...file, status: 'modified', additions: 0,
+    hunks: file.hunks.map(({ newLines, lines }) => ({
+      header: `@@ -1,${newLines} +1,${newLines} @@`, oldStart: 1, oldLines: newLines, newStart: 1, newLines,
+      lines: lines.map(({ text, newLine }) => ({ kind: 'context', oldLine: newLine, newLine, text })),
+    })),
+  };
+  return { files: [context], totalFiles: 1, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
+}
+
+async function committedFile(git: Git, cwd: string, path: string, sha: string, size: number, spender: BudgetSpender) {
+  if (size > DIFF_LIMITS.maxSingleFileBytes) return oversizedFile(path);
+  const text = await git.run(cwd, ['cat-file', 'blob', sha]);
+  return addedFile(path, text.slice(0, BINARY_SAMPLE).includes('\0') ? null : text, size, spender);
 }
 
 // Even a literal git pathspec can match descendants of a deleted directory.
@@ -149,19 +194,24 @@ async function untrackedNames(git: Git, cwd: string, path: string | undefined, e
  * file counted. Only the shown text files whose counts fit the line bound are patched, so a huge or binary file never reaches
  * the output buffer; a rename names both its paths so `-M` still pairs them.
  */
-async function readChanges(git: Git, cwd: string, revs: readonly string[], path: string | undefined, source: 'working' | 'slice' | 'commits'): Promise<Changes> {
+async function readChanges(git: Git, cwd: string, revs: readonly [string] | readonly [string, string], path: string | undefined, source: 'working' | 'slice' | 'commits', fullFile = false): Promise<Changes> {
   const budget = budgetFor(path);
   const spender = new BudgetSpender(budget);
   const range = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '-M'];
   const spec = [...revs, '--', ...(path === undefined ? [] : [path])];
   const [numstat, nameStatus] = await Promise.all([git.run(cwd, [...range, '--numstat', '-z', ...spec]), git.run(cwd, [...range, '--name-status', '-z', ...spec])]);
-  const exact = source === 'working' ? path : undefined;
+  const whole = fullFile ? path : undefined;
+  const exact = source === 'working' ? path : whole;
   const tracked = selectedChanges(numstat, nameStatus, exact);
+  if (whole) {
+    const result = await fullSelection(git, cwd, revs, whole, tracked, spender);
+    if (result) return result;
+  }
   const shown = tracked.changes.slice(0, DIFF_LIMITS.maxFiles);
   const patched = shown.filter((change) => wantsPatch(change, budget.maxFileLines)).flatMap((change) => change.oldPath === null ? [change.path] : [change.oldPath, change.path]);
   // Fixed prefixes and unquoted paths, whatever the user's git config, so the patch's headers name files as `-z` does.
   const patch = patched.length === 0 ? ''
-    : await git.run(cwd, ['-c', 'core.quotePath=false', ...range, '--unified=3', '--src-prefix=a/', '--dst-prefix=b/', ...revs, '--', ...patched]);
+    : await git.run(cwd, ['-c', 'core.quotePath=false', ...range, whole ? '-U99999' : '--unified=3', '--src-prefix=a/', '--dst-prefix=b/', ...revs, '--', ...patched]);
   const files = parseDiff(shown, patch, spender);
   let totalFiles = tracked.changes.length;
   let totalAdditions = tracked.additions;
@@ -170,7 +220,7 @@ async function readChanges(git: Git, cwd: string, revs: readonly string[], path:
     const { records, count } = await untrackedNames(git, cwd, path, exact, DIFF_LIMITS.maxFiles - files.length);
     totalFiles += count;
     for (const name of records) {
-      const file = await untrackedFile(root, name, spender);
+      const file = await localFile(root, name, spender);
       if (file === null) {
         totalFiles -= 1; // not a file to show: a symlink, or gone
         continue;
@@ -199,11 +249,18 @@ const emptyTree = async (git: Git, cwd: string): Promise<string> =>
   (await git.run(cwd, ['hash-object', '-t', 'tree', devNull])).trim();
 
 /** A commit range of the repository: its changes, with the untracked files of none. */
-async function commitDiff(git: Git, repoDir: string, source: Diff['source'], base: string | null, head: string, path: string | undefined, slices: readonly SliceTag[] = []): Promise<Diff> {
+async function commitDiff(git: Git, repoDir: string, source: Diff['source'], base: string | null, head: string, path: string | undefined, slices: readonly SliceTag[] = [], fullFile = false): Promise<Diff> {
   // A root commit is diffed against the empty tree, which git has no name for but can compute.
   const from = base ?? await emptyTree(git, repoDir);
-  const changes = await readChanges(git, repoDir, [from, head], path, 'commits');
+  const changes = await readChanges(git, repoDir, [from, head], path, 'commits', fullFile);
   return { source, baseCommit: base, headCommit: head, worktree: null, slices, ...changes };
+}
+
+function pathInfo(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
 }
 
 // Deleted paths are valid. Stop at the first missing component, never descend through a link.
@@ -216,19 +273,31 @@ async function workingPath(root: string, rawPath?: string): Promise<string | und
   for (const part of path.split('/')) {
     if (!part) throw new Error(INVALID_PATH);
     current = join(current, part);
-    const info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    const info = await pathInfo(current);
     if (!info) break;
     if (info.isSymbolicLink() || (current === full && info.isDirectory())) throw new Error(INVALID_PATH);
   }
   return path;
 }
 
-async function workingTree(git: Git, cwd: string) {
+const ACTIVE_BUILDS = `SELECT s.id AS sliceId, s.title, m.code AS milestoneCode, s.position, w.branch, w.path
+  FROM worktrees w JOIN runs r ON r.id = w.run_id JOIN slices s ON s.id = r.slice_id
+  LEFT JOIN milestones m ON m.id = s.milestone_id
+  WHERE w.kind = 'build' AND w.removed_at IS NULL AND s.state = 'active'
+    AND r.id = (${latestRun('s.id')})
+  ORDER BY m.position, s.position, s.id`;
+
+function activeBuilds(conn: SqlConnection) {
+  type Row = Pick<SliceTag, 'sliceId' | 'title'> & Pick<ReleaseSlice, 'milestoneCode' | 'position'> & { branch: string | null; path: string };
+  const rows = conn.prepare(ACTIVE_BUILDS).all() as unknown as Row[];
+  return rows.filter(({ path }) => existsSync(path)).map(({ sliceId, title, branch, milestoneCode, position }) => ({
+    sliceId, title, branch, code: tagCode(position, milestoneCode),
+  }));
+}
+
+async function workingTree(git: Git, cwd: string, conn: SqlConnection) {
   const { records, count } = await git.records(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '--deduplicate', '-z'], DIFF_LIMITS.maxPaths + 1);
-  return { paths: records.slice(0, DIFF_LIMITS.maxPaths), truncatedPaths: count > DIFF_LIMITS.maxPaths };
+  return { worktrees: activeBuilds(conn), paths: records.slice(0, DIFF_LIMITS.maxPaths), truncatedPaths: count > DIFF_LIMITS.maxPaths };
 }
 
 async function recentCommits(git: Git, cwd: string, head: string | null) {
@@ -241,7 +310,7 @@ async function recentCommits(git: Git, cwd: string, head: string | null) {
   });
 }
 
-export async function readWorkingDiff(places: DiffPlaces, rawPath?: string, includeTree = false): Promise<Diff> {
+export async function readWorkingDiff(places: DiffPlaces, rawPath?: string, includeTree = false, fullFile = false): Promise<Diff> {
   const { repoDir } = places;
   const path = await workingPath(repoDir, rawPath);
   const git = gitOf(places);
@@ -251,8 +320,8 @@ export async function readWorkingDiff(places: DiffPlaces, rawPath?: string, incl
   const commit = head === '(initial)' ? null : head;
   const base = commit ?? await emptyTree(git, repoDir);
   const [changes, tree, commits] = await Promise.all([
-    readChanges(git, repoDir, [base], path, 'working'),
-    includeTree ? workingTree(git, repoDir) : {},
+    readChanges(git, repoDir, [base], path, 'working', fullFile),
+    includeTree ? workingTree(git, repoDir, places.conn) : {},
     recentCommits(git, repoDir, commit),
   ]);
   return {
@@ -262,9 +331,9 @@ export async function readWorkingDiff(places: DiffPlaces, rawPath?: string, incl
 }
 
 /** A slice built in a copy still on disk: everything it changed since its base, committed or not, and the files git does not track yet. */
-async function liveSliceDiff(git: Git, build: { path: string; branch: string | null; baseCommit: string }, path: string | undefined): Promise<Diff> {
+async function liveSliceDiff(git: Git, build: { path: string; branch: string | null; baseCommit: string }, path: string | undefined, fullFile: boolean): Promise<Diff> {
   const head = await git.run(build.path, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).then((out) => out.trim(), () => null);
-  const changes = await readChanges(git, build.path, [build.baseCommit], path, 'slice');
+  const changes = await readChanges(git, build.path, [build.baseCommit], path, 'slice', fullFile);
   return { source: 'worktree', baseCommit: build.baseCommit, headCommit: head, worktree: { path: build.path, branch: build.branch }, slices: [], ...changes };
 }
 
@@ -281,26 +350,30 @@ async function landedRange(git: Git, places: DiffPlaces, slice: SliceRow, runId:
   return known.has(runBase) && known.has(runHead) ? { base: known.full(runBase as string), head: known.full(runHead as string) } : null;
 }
 
-export async function readSliceDiff(places: DiffPlaces, sliceId: string, rawPath?: string): Promise<Diff> {
+export async function readSliceDiff(places: DiffPlaces, sliceId: string, rawPath?: string, fullFile = false): Promise<Diff> {
   const path = checkedPath(rawPath);
   const git = gitOf(places);
   const slice = places.conn.prepare(SLICE).get(sliceId) as SliceRow | undefined;
   if (!slice) throw new Error(`No slice ${sliceId}`);
-  const runId = (places.conn.prepare(LATEST_RUN).get(sliceId) as { id: string } | undefined)?.id;
+  const runId = (places.conn.prepare(latestRun('?')).get(sliceId) as { id: string } | undefined)?.id;
   const build = runId === undefined ? undefined : places.worktrees.buildFor(runId);
-  if (build && existsSync(build.path)) return liveSliceDiff(git, build, path);
+  if (build && existsSync(build.path)) return liveSliceDiff(git, build, fullFile ? await workingPath(build.path, path) : path, fullFile);
   const landed = await landedRange(git, places, slice, runId);
-  if (landed) return commitDiff(git, places.repoDir, 'merged', landed.base, landed.head, path);
+  if (landed) return commitDiff(git, places.repoDir, 'merged', landed.base, landed.head, path, [], fullFile);
   if (slice.state === 'planned' || slice.state === 'queued') return emptyDiff('none', null, null);
   throw new Error('Worktree and merge commits for this slice are no longer available in git.');
+}
+
+function tagCode(position: number, milestoneCode: string | null) {
+  const place = String(position).padStart(2, '0');
+  return milestoneCode ? `${milestoneCode}/${place}` : place;
 }
 
 /** Each slice's code: its two-digit place in its milestone, led by the milestone's code only when the slices come from several. */
 function tagsOf(slices: readonly ReleaseSlice[]): SliceTag[] {
   const several = new Set(slices.map((slice) => slice.milestoneId)).size > 1;
   return slices.map((slice) => {
-    const place = String(slice.position).padStart(2, '0');
-    return { sliceId: slice.id, code: several && slice.milestoneCode ? `${slice.milestoneCode}/${place}` : place, title: slice.title };
+    return { sliceId: slice.id, code: tagCode(slice.position, several ? slice.milestoneCode : null), title: slice.title };
   });
 }
 

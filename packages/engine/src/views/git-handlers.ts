@@ -5,8 +5,8 @@ import { readReleaseDiff, readSliceDiff, readWorkingDiff, type DiffPlaces } from
 export function gitHandlers(places: DiffPlaces): Pick<RpcHandlerMap, 'git.diff'> {
   return {
     'git.diff': (input) => {
-      if (input.target === 'working') return readWorkingDiff(places, input.path, input.includeTree);
-      return input.target === 'slice' ? readSliceDiff(places, input.sliceId, input.path) : readReleaseDiff(places, input.releaseId, input.path);
+      if (input.target === 'working') return readWorkingDiff(places, input.path, input.includeTree, input.fullFile);
+      return input.target === 'slice' ? readSliceDiff(places, input.sliceId, input.path, input.fullFile) : readReleaseDiff(places, input.releaseId, input.path);
     },
   };
 }
