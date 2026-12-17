@@ -307,6 +307,13 @@ test.each([
     stepOutcomes: { build: 'succeeded', test: 'succeeded', review: 'succeeded' },
   },
   {
+    scenario: 'a merge after an approved human gate (no dispatch of its own)',
+    currentStep: 'merge', gated: true,
+    attempts: [['build', 1, 'succeeded'], ['test', 1, 'succeeded'], ['review', 1, 'succeeded', 'approve']],
+    stepNames: ['build', 'test', 'review', 'human_gate', 'merge'], stepIndex: 5,
+    stepOutcomes: { build: 'succeeded', test: 'succeeded', review: 'succeeded', human_gate: 'succeeded' },
+  },
+  {
     scenario: 'repair after a failed check',
     currentStep: 'repair',
     attempts: [['build', 1, 'failed'], ['build', 2, 'succeeded'], ['test', 1, 'failed'], ['test', 2, 'failed']],
@@ -331,10 +338,11 @@ test.each([
     stepNames: ['build', 'test', 'review', 'repair', 'merge', 'replan'], stepIndex: 6,
     stepOutcomes: { build: 'succeeded', test: 'failed', repair: 'failed' },
   },
-] as const)('the built-in Feature track shows actual attempts during $scenario', ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes }) => {
+] as const)('the built-in Feature track shows actual attempts during $scenario', ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes, ...rest }) => {
   const { engine, addRun } = playbookEngine();
   addRun(1, { kind: 'delivery', sliceLess: false, withCard: false });
-  const workflow = DEFAULT_WORKFLOW_TEMPLATES.feature;
+  const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
+  const workflow = 'gated' in rest ? { ...feature, steps: feature.steps.map((step) => (step.step_type === 'gate' ? { ...step, enabled: true } : step)) } : feature;
   const { conn } = engine;
   conn.prepare('UPDATE runs SET pipeline_json = ? WHERE id = ?').run(JSON.stringify(workflow), RUN(1));
   conn.prepare('UPDATE slices SET current_step = ? WHERE id = ?').run(currentStep, slice(1));

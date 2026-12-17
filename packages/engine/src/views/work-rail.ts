@@ -159,14 +159,17 @@ function workflowStepsOf(pipeline: string | null) {
 /** Keep workflow order, showing repair only once reached and adding runner-inserted recovery while it is current. */
 function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null): Partial<RailSlice> {
   const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null]>;
-  const names = workflowStepsOf(pipeline)
-    .filter((step) => step.step_type !== 'repair' || step.step_name === currentStep || Object.hasOwn(attempts, step.step_name))
-    .map((step) => step.step_name);
+  const steps = workflowStepsOf(pipeline)
+    .filter((step) => step.step_type !== 'repair' || step.step_name === currentStep || Object.hasOwn(attempts, step.step_name));
+  const names = steps.map((step) => step.step_name);
+  const gates = new Set(steps.filter((step) => step.step_type === 'gate').map((step) => step.step_name));
   if (currentStep !== null && RESERVED_STEP_NAMES.some((name) => name === currentStep) && !names.includes(currentStep)) names.push(currentStep);
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
   if (names.length === 0) return {};
   const stepOutcomes = Object.fromEntries(names.flatMap((name) => {
     const attempt = Object.hasOwn(attempts, name) ? attempts[name] : undefined;
+    // Approving a gate advances the slice without a dispatch, so a gate behind the current step passed with no attempt to show.
+    if (!attempt && gates.has(name) && names.indexOf(name) < at) return [[name, 'succeeded'] as const];
     if (!attempt || attempt[0] === null || attempt[0] === 'interrupted') return [];
     const [outcome, verdict] = attempt;
     const passed = outcome === 'succeeded' && (verdict === null || approves(verdict));
