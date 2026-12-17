@@ -9,7 +9,7 @@ import { RailGroup, RailNote } from './lead-rail-parts';
 import { ActiveWork, PlaybookRow, QueuedWork, RecentWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
 import { StatusRow } from './relay/Panel';
-import { StatusBadge } from './relay/Status';
+import { StatusBadge, StatusDot } from './relay/Status';
 import { Rail, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { IconButton } from './relay/Button';
@@ -205,10 +205,12 @@ function useRailFacts(projectId: string, needList: readonly Need[] | null, agent
   const running = work?.running ?? NO_SLICES;
   const queued = work?.queued ?? NO_SLICES;
   const { ownerPlaybooks, runningPlaybooks, recentPlaybooks, otherAgents } = usePlaybookFacts(work, agents);
+  const runningCount = running.length + runningPlaybooks.length;
   const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
   return {
     work, gates, shipped, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount,
-    liveCount: needCount + running.length + runningPlaybooks.length + otherAgents.length + queued.length,
+    activeCount: runningCount + otherAgents.filter(agent => agent.state === 'running').length,
+    liveCount: needCount + runningCount + otherAgents.length + queued.length,
     recentCount: (work?.recent.length ?? 0) + recentPlaybooks.length + shipped.length,
     loading: needList === null || work === null,
   };
@@ -225,15 +227,34 @@ function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]
   };
 }
 
+type RailFacts = ReturnType<typeof useRailFacts>;
+
+function AgentsLabel({ needCount, activeCount }: Pick<RailFacts, 'needCount' | 'activeCount'>) {
+  const waiting = needCount > 0;
+  return (
+    <>
+      <Icon name="Users" />Agents
+      {(waiting || activeCount > 0) && (
+        <>
+          <StatusDot tone={waiting ? 'needs_user' : 'building'}
+            className={waiting ? 'rounded-full' : 'animate-pulse motion-reduce:animate-none'} />
+          <span className="sr-only">{waiting ? `${needCount} ${needCount === 1 ? 'needs' : 'need'} you` : `${activeCount} active`}</span>
+        </>
+      )}
+    </>
+  );
+}
+
 /** The tabs and the open tab's panel, shared by the docked rail and the Activity sheet. */
 function useRailView(props: LeadRailProps) {
+  const facts = useRailFacts(props.projectId, props.needs, props.runningAgents);
   const [tab, setTab] = useState('agents');
   return {
     header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={setTab} items={[
-      { value: 'agents', label: <><Icon name="Users" />Agents</> },
+      { value: 'agents', label: <AgentsLabel needCount={facts.needCount} activeCount={facts.activeCount} /> },
       { value: 'source', label: <><Icon name="GitBranch" />Source</> },
     ]} />,
-    panel: tab === 'agents' ? <Agents {...props} /> : <LiveSource key={props.projectId} projectId={props.projectId} />,
+    panel: tab === 'agents' ? <Agents {...props} facts={facts} /> : <LiveSource key={props.projectId} projectId={props.projectId} />,
   };
 }
 
@@ -257,8 +278,7 @@ function SourceSubscription(props: Omit<React.ComponentProps<typeof LeadSource>,
   return <LeadSource {...props} loadFullFile={loadFullFile} source={source} />;
 }
 
-function Agents({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps) {
-  const facts = useRailFacts(projectId, needs, runningAgents);
+function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {
   const onOpenWork = () => navigate(projectHref(projectId, 'work'));
   const onOpenReleases = () => navigate(projectHref(projectId, 'releases'));
   const { work, gates, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount } = facts;

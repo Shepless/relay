@@ -112,15 +112,38 @@ test('Source renders pushed revisions without focus reads and resubscribes after
   expect(wire.views().filter(name => name === 'source')).toHaveLength(2);
 });
 
+const base = {
+  sliceId: '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f' as SliceId,
+  title: 'Build', state: 'active' as const, hold: null, nextRetryAt: null,
+  currentStep: 'build', workflowSlug: 'feature',
+};
+const slice = { ...base, milestoneId: '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b',
+  milestoneCode: 'M127', milestoneTitle: 'Source', queuedSeq: null, updatedAt: 0 };
+
+test('Agents shows live work on Source, prioritizes owner holds and clears when only queued work remains', async () => {
+  const wire = mountRail();
+  const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button'));
+  const work = { active: [slice], queued: [], recent: [], playbooks: [] };
+  await wire.show('workRail', work);
+  expect(agents!.querySelector('.sr-only')?.textContent).toBe('1 active');
+  act(() => source!.click());
+  const dot = agents!.querySelector('[data-tone="building"]');
+  expect(Array.from(dot!.classList)).toEqual(expect.arrayContaining(['text-info', 'animate-pulse', 'motion-reduce:animate-none']));
+  expect(agents!.classList.contains('items-center')).toBe(true);
+
+  const held = { ...slice, sliceId: '19ca7531-7d2f-4e8a-9c6b-1a2b3c4d5e60', hold: { code: 'waiting_owner', reason: 'Approve', since: 0 } };
+  await wire.show('workRail', { ...work, active: [slice, held] });
+  expect(agents!.querySelector('.sr-only')?.textContent).toBe('1 needs you');
+  expect(agents!.querySelector('.text-warning')).not.toBeNull();
+  expect(agents!.querySelector('.animate-pulse')).toBeNull();
+
+  await wire.show('workRail', { ...work, active: [], queued: [{ ...slice, state: 'queued', currentStep: null, queuedSeq: 1 }] });
+  expect(agents!.querySelector('[data-tone], .sr-only')).toBeNull();
+  expect(wire.views().filter(name => name === 'workRail')).toHaveLength(1);
+});
+
 test('a worktree retries the same slice and follows its milestone order after a move', ({ onTestFinished }) => {
   desktop();
-  const base = {
-    sliceId: '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f' as SliceId,
-    title: 'Build', state: 'active' as const, hold: null, nextRetryAt: null,
-    currentStep: 'build', workflowSlug: 'feature',
-  };
-  const slice = { ...base, milestoneId: '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b',
-    milestoneCode: 'M127', milestoneTitle: 'Source', queuedSeq: null, updatedAt: 0 };
   const planSlice: PlanSlice = { ...base, releaseId: null, deps: [] };
   const planned = { ...planSlice, state: 'planned' as const, currentStep: null };
   const first = { ...planned, sliceId: '19ca7531-7d2f-4e8a-9c6b-1a2b3c4d5e60' as SliceId, title: 'Move me' };
