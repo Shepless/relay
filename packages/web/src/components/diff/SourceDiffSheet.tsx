@@ -1,31 +1,78 @@
+import { useEffect, useRef, useState } from 'react';
+import { Button } from '../relay/Button';
+import { Skeleton } from '../relay/Extras';
+import { CodeMinimap } from './CodeMinimap';
+import { isImageFile } from './file-icons';
 import { Sheet } from '../relay/Templates';
 import { DiffStat, Hunks } from './DiffFile';
 import type { DiffFileData } from './diff-state';
 
-function notice(file: DiffFileData) {
+function notice(file: DiffFileData, empty = 'No text changes available.') {
   if (file.binary) return 'Binary file, no text diff.';
   if (file.truncated) return file.hunks.length ? 'Truncated diff · excerpt only' : 'Diff too large to display.';
-  return file.hunks.length ? null : 'No text changes available.';
+  return file.hunks.length ? null : empty;
 }
 
-export function SourceDiffSheet({ file, onClose }: { file: DiffFileData; onClose: () => void }) {
-  const split = file.path.lastIndexOf('/') + 1;
+interface SheetProps {
+  path: string;
+  projectId: string | null;
+  loadFullFile: (path: string) => Promise<DiffFileData | undefined>;
+  onClose: () => void;
+}
+
+export function SourceDiffSheet({ path, projectId, loadFullFile, onClose }: SheetProps) {
+  const [attempt, setAttempt] = useState(0);
+  const [file, setFile] = useState<DiffFileData | 'loading' | 'error'>('loading');
+  useEffect(() => {
+    let active = true;
+    loadFullFile(path).then(
+      result => { if (active) setFile(result ?? 'error'); },
+      () => { if (active) setFile('error'); },
+    );
+    return () => { active = false; };
+  }, [loadFullFile, path, attempt]);
+  const split = path.lastIndexOf('/') + 1;
   return (
-    <Sheet open kind="inspector" className="md:w-full md:max-w-full" onOpenChange={(open) => !open && onClose()}
-      title={file.path.slice(split)} wrapTitle
-      breadcrumb={<span className="wrap-anywhere">{file.path.slice(0, split)}</span>}
-      badges={<DiffStat {...file} />}>
-      <SourceDiff file={file} />
+    <Sheet open kind="inspector" className="max-md:h-[90dvh] md:w-[50vw] md:min-w-[520px] md:max-w-[960px]"
+      onOpenChange={open => !open && onClose()} title={path.slice(split)} wrapTitle
+      breadcrumb={<span className="wrap-anywhere">{path.slice(0, split)}</span>}
+      badges={typeof file !== 'string' && <DiffStat {...file} />}>
+      {file === 'loading' ? <div role="status" aria-label="Reading file"><Skeleton className="h-24" /></div>
+        : file === 'error' ? <div className="p-3" role="alert">Couldn’t load this file. <Button onClick={() => {
+          setFile('loading');
+          setAttempt(value => value + 1);
+        }}>Retry</Button></div>
+        : <FullFile file={file} projectId={projectId} />}
     </Sheet>
   );
 }
 
-export function SourceDiff({ file, compact = false }: { file: DiffFileData; compact?: boolean }) {
+function FullFile({ file, projectId }: { file: DiffFileData; projectId: string | null }) {
+  const scroll = useRef<HTMLDivElement>(null);
+  const [imageFailed, setImageFailed] = useState(false);
+  const preview = projectId && file.status !== 'deleted' && (file.binary || file.truncated) && isImageFile(file.path);
+  const message = notice(file, 'Empty file.');
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      {message && <p className="small p-3 text-muted-foreground">{message}</p>}
+      {preview && !imageFailed && <img className="min-h-0 object-contain" alt={file.path} onError={() => setImageFailed(true)}
+        src={`/api/file/${encodeURIComponent(projectId)}/${file.path.split('/').map(encodeURIComponent).join('/')}`} />}
+      {!file.binary && file.hunks.length > 0 && <div className="flex min-h-0 flex-1">
+        <div ref={scroll} tabIndex={0} className="min-w-0 flex-1 overflow-auto md:whitespace-pre md:[&_code]:whitespace-pre">
+          <Hunks id="source" file={file} controls={null} />
+        </div>
+        <CodeMinimap file={file} scroll={scroll} />
+      </div>}
+    </div>
+  );
+}
+
+export function SourceDiff({ file }: { file: DiffFileData }) {
   const message = notice(file);
   return (
     <div className="min-w-0 overflow-x-auto">
       {message && <p className="small p-3 text-muted-foreground">{message}</p>}
-      {!file.binary && <Hunks id="source" compact={compact} file={file} controls={null} />}
+      {!file.binary && <Hunks id="source" compact file={file} controls={null} />}
     </div>
   );
 }

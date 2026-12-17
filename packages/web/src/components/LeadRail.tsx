@@ -15,7 +15,7 @@ import { SegmentedControl } from './relay/SegmentedControl';
 import { IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
-import { LeadSource } from './LeadSource';
+import { LeadSource, useLoadFullFile } from './LeadSource';
 import { plainTitle } from './display-subject';
 import { duration } from './SliceStepTrack';
 
@@ -275,7 +275,8 @@ function LiveSource({ projectId }: { projectId: string }) {
       window.removeEventListener('focus', load);
     };
   }, [socket, projectId, sliceId, attempt]);
-  return <LeadSource projectId={projectId} source={snapshot} refresh={() => setAttempt(value => value + 1)}
+  const loadFullFile = useLoadFullFile(projectId, sliceId);
+  return <LeadSource loadFullFile={loadFullFile} projectId={projectId} source={snapshot} refresh={() => setAttempt(value => value + 1)}
     active={active} sliceId={sliceId} onTarget={select} />;
 }
 

@@ -1,7 +1,6 @@
 import type { SliceId } from '@relay-v3/contract';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
-import { Sheet } from './relay/Templates';
 import { ago } from './WorkBoard';
 import { Menu } from './relay/Menu';
 import { ChangeBadge, DiffStat } from './diff/DiffFile';
@@ -14,7 +13,17 @@ import { Icon } from './relay/Icon';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { SourceTree } from './SourceTree';
 
+export function useLoadFullFile(projectId: string, sliceId: SliceId | null) {
+  const socket = useTransport();
+  return useCallback(async (path: string) => {
+    const target = sliceId === null ? { target: 'working' as const } : { target: 'slice' as const, sliceId };
+    const diff = await socket.call('git.diff', { ...target, path, fullFile: true }, projectId);
+    return diff.files.find(item => item.path === path);
+  }, [socket, projectId, sliceId]);
+}
+
 interface SourceActions {
+  loadFullFile: ReturnType<typeof useLoadFullFile>;
   projectId: string;
   refresh: () => void;
   active: readonly { sliceId: SliceId; title: string }[];
@@ -22,7 +31,7 @@ interface SourceActions {
   onTarget: (id: SliceId | null) => void;
 }
 
-export function LeadSource({ source, active, sliceId, onTarget, projectId, refresh }: SourceActions & { source: Diff | 'loading' | 'error' }) {
+export function LeadSource({ source, loadFullFile, active, sliceId, onTarget, projectId, refresh }: SourceActions & { source: Diff | 'loading' | 'error' }) {
   const [view, setView] = useState('changes');
   const diff = typeof source === 'string' ? null : source;
   return (
@@ -37,7 +46,7 @@ export function LeadSource({ source, active, sliceId, onTarget, projectId, refre
       </div>
       {source === 'loading' && <div role="status" aria-label="Reading working tree"><Skeleton className="h-24" /></div>}
       {source === 'error' && <div role="alert" className="small p-2">Couldn’t read the working tree. <Button onClick={refresh}>Retry</Button></div>}
-      {diff && <WorkingTree key={sliceId} projectId={projectId} sliceId={sliceId} diff={diff} files={view === 'files'} />}
+      {diff && <WorkingTree loadFullFile={loadFullFile} key={sliceId} projectId={projectId} sliceId={sliceId} diff={diff} files={view === 'files'} />}
     </div>
   );
 }
@@ -58,9 +67,9 @@ function TargetMenu({ active, sliceId, onTarget, diff }: Pick<SourceActions, 'ac
   );
 }
 
-function WorkingTree({ projectId, sliceId, diff, files }: Pick<SourceActions, 'projectId' | 'sliceId'> & { diff: Diff; files: boolean }) {
+function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<SourceActions, 'projectId' | 'sliceId' | 'loadFullFile'> & { diff: Diff; files: boolean }) {
   const { files: changes, commits } = diff;
-  const [selected, select] = useState<DiffFileData>();
+  const [selected, select] = useState<string>();
   const byPath = useMemo(() => new Map(changes.map(file => [file.path, file])), [changes]);
   const paths = useMemo(() => diff.paths ?? [...byPath.keys()], [diff.paths, byPath]);
   if (diff.source === 'none') return <p className="text-muted-foreground">No worktree available for this slice.</p>;
@@ -68,12 +77,12 @@ function WorkingTree({ projectId, sliceId, diff, files }: Pick<SourceActions, 'p
     <>
       <ListLimit diff={diff} files={files && !!diff.paths} />
       {files && sliceId && <p className="text-muted-foreground">Only changed files are available for this slice.</p>}
-      {files ? <SourceTree projectId={sliceId === null ? projectId : null} paths={paths} changes={byPath} onOpen={select} />
-        : changes.map(file => <Change key={file.path} file={file} onOpen={() => select(file)} />)}
+      {files ? <SourceTree paths={paths} changes={byPath} onOpen={select} />
+        : changes.map(file => <Change key={file.path} file={file} onOpen={() => select(file.path)} />)}
       {!(files ? paths : changes).length && <p className="py-3 text-muted-foreground">{files ? 'No files' : 'No local changes'}</p>}
       <RecentCommits commits={commits} />
-      {selected && (selected.truncated ? <FullDiff sliceId={sliceId} key={selected.path} projectId={projectId} path={selected.path} onClose={() => select(undefined)} />
-        : <SourceDiffSheet file={selected} onClose={() => select(undefined)} />)}
+      {selected && <SourceDiffSheet key={selected} path={selected} loadFullFile={loadFullFile}
+        projectId={sliceId === null ? projectId : null} onClose={() => select(undefined)} />}
     </>
   );
 }
@@ -97,31 +106,6 @@ function ListLimit({ diff, files }: { diff: Diff; files: boolean }) {
   return <p className="text-muted-foreground">List truncated. Showing the first {files ? diff.paths?.length : diff.files.length} files.</p>;
 }
 
-function FullDiff({ projectId, sliceId, path, onClose }: { sliceId: SliceId | null; projectId: string; path: string; onClose: () => void }) {
-  const socket = useTransport();
-  const [attempt, setAttempt] = useState(0);
-  const [file, setFile] = useState<DiffFileData | 'loading' | 'error'>('loading');
-  useEffect(() => {
-    let active = true;
-    socket.call('git.diff', sliceId ? { target: 'slice', sliceId, path } : { target: 'working', path }, projectId).then(
-      diff => { if (active) setFile(diff.files.find(item => item.path === path) ?? 'error'); },
-      () => { if (active) setFile('error'); },
-    );
-    return () => { active = false; };
-  }, [socket, projectId, sliceId, path, attempt]);
-  if (typeof file !== 'string') return <SourceDiffSheet file={file} onClose={onClose} />;
-  return (
-    <Sheet open kind="inspector" className="md:w-full md:max-w-full" title={path} wrapTitle onOpenChange={open => !open && onClose()}>
-      {file === 'loading' ? <Skeleton className="h-24" /> : (
-        <div role="alert">Couldn’t load this diff. <Button onClick={() => {
-          setFile('loading');
-          setAttempt(value => value + 1);
-        }}>Retry</Button></div>
-      )}
-    </Sheet>
-  );
-}
-
 function Change({ file, onOpen }: { file: DiffFileData; onOpen: () => void }) {
   const [expanded, setExpanded] = useState(false);
   const split = file.path.lastIndexOf('/') + 1;
@@ -141,7 +125,7 @@ function Change({ file, onOpen }: { file: DiffFileData; onOpen: () => void }) {
         <IconButton icon="ArrowSquareOut" label={`Open full diff for ${file.path}`} onClick={onOpen}
           className="text-muted-foreground max-md:size-11" />
       </div>
-      {expanded && <SourceDiff file={file} compact />}
+      {expanded && <SourceDiff file={file} />}
     </div>
   );
 }

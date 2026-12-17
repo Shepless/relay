@@ -3,12 +3,7 @@ import { ChangeBadge } from './diff/DiffFile';
 import type { DiffFileData } from './diff/diff-state';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { FileIcon, isImageFile } from './diff/file-icons';
-import { useFileMeta } from './FileCard';
-import { FileViewerModal } from './FileViewerModal';
-import { Sheet } from './relay/Templates';
-import { Skeleton } from './relay/Extras';
-
+import { FileIcon } from './diff/file-icons';
 interface Folder {
   folders: Map<string, Folder>;
   files: string[];
@@ -30,8 +25,7 @@ function foldersOf(paths: readonly string[]) {
 
 interface TreeProps {
   changes: ReadonlyMap<string, DiffFileData>;
-  onOpen: (file: DiffFileData) => void;
-  openPath: ((path: string) => void) | null;
+  onOpen: (path: string) => void;
 }
 
 interface BranchProps extends TreeProps {
@@ -65,14 +59,7 @@ function Branch({ folder, ...props }: BranchProps) {
         const name = path.slice(path.lastIndexOf('/') + 1);
         return (
           <Button key={path} variant="ghost" size="sm" title={path} aria-label={change ? change.status + ' ' + path : path}
-            className={row} onClick={() => {
-              const oversizedImage = change?.truncatedReason === 'file_too_large' && isImageFile(name);
-              if (props.openPath && (!change || (change.status !== 'deleted' && (change.binary || oversizedImage)))) {
-                props.openPath(path);
-              } else if (change) {
-                props.onOpen(change);
-              }
-            }}>
+            className={row} onClick={() => props.onOpen(path)}>
             <span className="w-4 shrink-0" /><FileIcon name={name} />
             <span className="min-w-0 flex-1 truncate text-left">{name}</span>
             {change && <ChangeBadge status={change.status} />}
@@ -83,21 +70,7 @@ function Branch({ folder, ...props }: BranchProps) {
   );
 }
 
-export function SourceTree({ paths, projectId, ...props }: Omit<TreeProps, 'openPath'> & { paths: readonly string[]; projectId: string | null }) {
+export function SourceTree({ paths, ...props }: TreeProps & { paths: readonly string[] }) {
   const root = useMemo(() => foldersOf(paths), [paths]);
-  const [path, openPath] = useState<string>();
-  return <div className="min-w-0 text-[13px]">
-    <Branch folder={root} openPath={projectId === null ? null : openPath} {...props} />
-    {projectId !== null && path && <ProjectFile key={path} path={path} projectId={projectId} close={() => openPath(undefined)} />}
-  </div>;
-}
-
-function ProjectFile({ projectId, path, close }: { projectId: string; path: string; close: () => void }) {
-  const url = `/api/file/${encodeURIComponent(projectId)}/${path.split('/').map(encodeURIComponent).join('/')}`;
-  const state = useFileMeta(url);
-  const onOpenChange = (open: boolean) => { if (!open) close(); };
-  if (state.status === 'ready') return <FileViewerModal open onOpenChange={onOpenChange} path={path} url={url} meta={state.meta} line={null} />;
-  return <Sheet open kind="inspector" title={path} wrapTitle onOpenChange={onOpenChange}>
-    {state.status === 'loading' ? <Skeleton className="h-24" /> : <p role="alert">{state.error}</p>}
-  </Sheet>;
+  return <div className="min-w-0 text-[13px]"><Branch folder={root} {...props} /></div>;
 }
