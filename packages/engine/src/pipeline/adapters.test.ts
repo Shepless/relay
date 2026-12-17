@@ -363,6 +363,27 @@ test('the live gate plans companion images by the files changed since the last r
   expect(new ReleaseStore(conn).publishedImages('r1').map(({ id, status }) => [id, status])).toEqual([['docs', 'skipped'], ['primary', 'pushed'], ['updater', 'pushed'], ['signer', 'pushed']]);
 });
 
+test('the live gate pins an unpinned release to the project\'s deployment and announces it even with no companions, and never overwrites a deployment saved meanwhile', async () => {
+  const { conn, repo, root } = registryRelease();
+  const changes: string[] = [];
+  conn.onChange(({ table, entityId }) => changes.push(`${table}:${entityId}`));
+  const targetOf = (): string => (conn.prepare("SELECT target FROM releases WHERE id = 'r1'").get() as { target: string }).target;
+  conn.prepare("UPDATE releases SET target = '' WHERE id = 'r1'").run();
+  const plain = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
+  expect(await plain.release.prepareGate(new ReleaseStore(conn).load('r1')!, null)).toBeNull();
+  expect(targetOf()).toBe(JSON.stringify({ integrationKey: 'relay', mode: 'none' }));
+  expect(changes).toContain('releases:r1');
+
+  // The owner saves a deployment while the project's one is still being read: the stale one must not replace it.
+  conn.prepare("UPDATE releases SET target = '' WHERE id = 'r1'").run();
+  const racing = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, [], { integrationKey: 'relay', mode: 'none' }, {
+    deployment: () => { conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(COMPANION_DEPLOYMENT), 'r1'); return Promise.resolve({ integrationKey: 'relay', mode: 'none' }); },
+  });
+  const facts = await racing.release.prepareGate(new ReleaseStore(conn).load('r1')!, null);
+  expect(targetOf()).toBe(JSON.stringify(COMPANION_DEPLOYMENT));
+  expect(facts?.target).toEqual(COMPANION_DEPLOYMENT);
+});
+
 test('an aborted live registry publish cancels its sidecar job, releases its lease and keeps the phase it stopped in', async () => {
   const { conn, repo, root } = registryRelease();
   const events: string[] = [];

@@ -334,6 +334,8 @@ test('integration bind never sets or changes a companion verifyCommand, which ru
   expect(await companionOf()).toMatchObject({ label: 'Updater 3', verifyCommand: verify });
   await expect(call('integration', { ...bind, companions: [{ ...updater, verifyCommand: 'rm -rf ~' }] })).rejects.toThrow('Only the owner');
   expect(await companionOf()).toMatchObject({ label: 'Updater 3', verifyCommand: verify });
+  // A malformed entry is the schema's to report, not a crash in the guard.
+  await expect(call('integration', { ...bind, companions: [null] })).rejects.not.toBeInstanceOf(TypeError);
 });
 
 test('workflow remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {

@@ -521,7 +521,10 @@ type SavedCompanion = { readonly id: string; readonly verifyCommand?: string };
 function withOwnerVerifyCommands(companions: unknown, saved: readonly SavedCompanion[]): unknown {
   if (!Array.isArray(companions)) return companions;
   const owned = new Map(saved.map(({ id, verifyCommand }) => [id, verifyCommand]));
-  return companions.map((entry: Record<string, unknown>) => {
+  return companions.map((item: unknown) => {
+    // Not an object: left for the schema parse to report.
+    if (typeof item !== 'object' || item === null) return item;
+    const entry = item as Record<string, unknown>;
     const kept = owned.get(String(entry.id));
     if (entry.verifyCommand === undefined) return kept === undefined ? entry : { ...entry, verifyCommand: kept };
     if (typeof entry.verifyCommand !== 'string' || entry.verifyCommand.trim() !== kept) {

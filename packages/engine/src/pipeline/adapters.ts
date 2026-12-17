@@ -896,12 +896,15 @@ async function gateFacts(deps: LiveDeps, releaseId: string, baseCommitId: string
   const { conn, worktrees, bridge } = deps;
   // A held release whose retry unpinned its recipe takes the project's current one again, as its publish would.
   await pinDeployment(deps, releaseId);
-  const row = conn.prepare('SELECT target, commit_id AS commitId FROM releases WHERE id = ?').get(releaseId) as { target: string; commitId: string | null } | undefined;
+  const commit = conn.prepare('SELECT commit_id AS commitId FROM releases WHERE id = ?').get(releaseId) as { commitId: string | null } | undefined;
+  const headCommitId = commit?.commitId ?? await worktrees.mainHead();
+  // Read after the last await: the caller snapshots the plan's basis right after this returns, so a deployment saved meanwhile
+  // is seen by both and the plan is never made from one recipe and saved against another.
+  const row = conn.prepare('SELECT target FROM releases WHERE id = ?').get(releaseId) as { target: string } | undefined;
   const target = parsePinnedDeployment(row?.target ?? null);
   if (!('registry' in target) || !target.companions?.length) return null;
   const { registry } = target;
   const connectionId = target.integrationKey === 'docker-registry' ? target.connectionId : undefined;
-  const headCommitId = row?.commitId ?? await worktrees.mainHead();
   return {
     target, headCommitId,
     changedFiles: () => (baseCommitId === null ? Promise.resolve([]) : changedPaths(worktrees.project.repoDir, baseCommitId, headCommitId)),
@@ -1011,7 +1014,12 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
 async function pinDeployment(deps: LiveDeps, releaseId: string): Promise<void> {
   const row = deps.conn.prepare('SELECT target FROM releases WHERE id = ?').get(releaseId) as { target: string } | undefined;
   if (!row || row.target.startsWith('{')) return;
-  deps.conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(await deps.deployment()), releaseId);
+  const suggested = JSON.stringify(await deps.deployment());
+  // Guarded again after the await: a deployment the owner saved meanwhile (already pinned) is never overwritten by this stale one.
+  deps.conn.transaction(() => {
+    const { changes } = deps.conn.prepare("UPDATE releases SET target = ? WHERE id = ? AND target NOT LIKE '{%'").run(suggested, releaseId);
+    if (changes !== 0) deps.conn.changed('releases', releaseId);
+  });
 }
 
 /** The target a release pinned (a historical recipe pin reads the same); one that never pinned any publishes nothing beyond its version. */
