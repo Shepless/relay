@@ -9,7 +9,7 @@ import { RUN_STYLE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
 import { Icon, type IconName } from './relay/Icon';
 import { pressable, StatusRow } from './relay/Panel';
-import { SliceStatusIcon, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { SliceStatusIcon, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { BrandIcon } from './relay/BrandIcon';
 import { modelBrandOf } from './relay/brands';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
@@ -194,6 +194,7 @@ export function PlaybookRow({ run, cue, now, onOpenPlaybook }: { readonly run: R
 }
 
 interface ActiveProps {
+  readonly ticking: boolean;
   readonly running: readonly RailSlice[];
   readonly playbooks: readonly RailPlaybook[];
   readonly agents: readonly RunningAgent[];
@@ -203,9 +204,9 @@ interface ActiveProps {
 }
 
 /** Active: the slices in flight, the playbook runs, then the other agents working for Lead; a click opens the slice, the run or the agent's transcript. */
-export function ActiveWork({ running, playbooks, agents, onOpenSlice, onOpenPlaybook, onOpenAgent }: ActiveProps) {
+export function ActiveWork({ running, playbooks, agents, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent }: ActiveProps) {
   const count = running.length + playbooks.length + agents.length;
-  const now = useNow(count > 0);
+  const now = useNow(ticking);
   if (count === 0) return null;
   return (
     <RailGroup title="Active" count={count}>
@@ -215,17 +216,19 @@ export function ActiveWork({ running, playbooks, agents, onOpenSlice, onOpenPlay
       {playbooks.map((run) => (
         <PlaybookRow key={run.runId} run={run} cue={duration(now - run.createdAt)} now={now} onOpenPlaybook={onOpenPlaybook} />
       ))}
-      {agents.map((agent) => (
-        <StatusRow
+      {agents.map((agent) => {
+        const tone = STEP_STATUS_TONE[agent.state === 'done' ? 'succeeded' : agent.state];
+        return <StatusRow
           key={agent.sessionId}
           layout="stacked"
-          tone="building"
+          tone={tone}
           title={plainTitle(agent.title)}
           meta={agent.agent}
           cue={elapsedOf(agent, now)}
+          badge={agent.state === 'running' ? undefined : <StatusBadge tone={tone} icon={false}>{agent.state}</StatusBadge>}
           onClick={() => onOpenAgent(agent)}
-        />
-      ))}
+        />;
+      })}
     </RailGroup>
   );
 }

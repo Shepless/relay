@@ -200,19 +200,20 @@ function useRailFacts(projectId: string, needList: readonly Need[] | null, agent
   const running = work?.running ?? NO_SLICES;
   const queued = work?.queued ?? NO_SLICES;
   const { ownerPlaybooks, runningPlaybooks, otherAgents } = usePlaybookFacts(work, agents);
-  const activeCount = running.length + runningPlaybooks.length + otherAgents.length;
+  const runningCount = running.length + runningPlaybooks.length;
   const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
   return {
     gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount,
-    activeCount,
-    liveCount: needCount + activeCount + queued.length,
+    activeCount: runningCount + otherAgents.filter(agent => agent.state === 'running').length,
+    liveCount: needCount + runningCount + otherAgents.length + queued.length,
     loading: needList === null || work === null,
   };
 }
 
 /** The rail's playbook runs by group, and the running agents that are not a playbook step (those show as their run). */
 function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]) {
-  const otherAgents = useMemo(() => agents.filter(agent => agent.state === 'running' && !work?.playbookSessions.has(agent.sessionId)), [agents, work]);
+  // The chats view keeps each worker until its run closes, even after its own dispatch ends.
+  const otherAgents = useMemo(() => work === null ? agents : agents.filter(agent => !work.playbookSessions.has(agent.sessionId)), [agents, work]);
   return {
     ownerPlaybooks: work?.playbooks.owner ?? NO_PLAYBOOKS,
     runningPlaybooks: work?.playbooks.running ?? NO_PLAYBOOKS,
@@ -291,7 +292,7 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
           {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
         </RailGroup>
       )}
-      <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
+      <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
       <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
     </div>
   );

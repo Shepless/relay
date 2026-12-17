@@ -159,8 +159,15 @@ test('a row opens what it names: a slice, an agent transcript, the Releases scre
   expect(window.location.hash).toBe('#/p/p1/releases');
 });
 
+test('an open run keeps its finished worker visible without signalling running work on the tab', () => {
+  renderRail({ work: { ...WORK, active: [], queued: [] }, releases: [], needs: [], agents: [{ ...AGENT, state: 'done', endedAt: 60_000 }] });
+  expect(labels()).toEqual(['Active']);
+  expect(tonesOf(rows('Active')[0]!)[0]).toBe('completed');
+  expect(rail()?.querySelector('[aria-label="Inspector"] button .animate-pulse')).toBeNull();
+});
+
 test('finished work alone leaves a calm empty state with a way to Work', () => {
-  renderRail({ work: { ...WORK, active: [], queued: [], playbooks: PLAYBOOKS.slice(2) }, releases: RELEASES.slice(1), needs: [], agents: [{ ...AGENT, state: 'done' }] });
+  renderRail({ work: { ...WORK, active: [], queued: [], playbooks: PLAYBOOKS.slice(2) }, releases: RELEASES.slice(1), needs: [], agents: [] });
   expect(labels()).toEqual([]);
   expect(rail()?.textContent).toContain('All quietOpen Work');
   act(() => link('Open Work').click());
