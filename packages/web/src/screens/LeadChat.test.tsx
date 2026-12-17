@@ -544,7 +544,7 @@ test('on a phone a playbook run in the Activity sheet closes it and opens the pl
 /** What the app's one top bar holds. */
 const inBar = (selector: string) => document.querySelector(`header[class*="bg-background"] ${selector}`);
 
-/** The docked rail is a full-height column after the top bar + page, its tab bar the top bar's height and hairline. */
+/** The docked rail's tabs match the top bar's height without continuing its divider. */
 function expectRailBesideTopBar() {
   const leadRail = document.querySelector('aside[aria-label="Lead panel"]')!;
   const column = document.querySelector('header[class*="bg-background"]')!.parentElement!;
@@ -553,7 +553,7 @@ function expectRailBesideTopBar() {
   expect(column.querySelector('main')).not.toBeNull();
   expect(column.nextElementSibling?.contains(leadRail)).toBe(true);
   expect(tabBar.className).toMatch(/\bh-13\b/);
-  expect(tabBar.className).toContain('border-b border-border');
+  expect(tabBar.className).not.toMatch(/\bborder-b\b/);
   expect(tabBar.textContent).toMatch(/Agents.*Source/);
 }
 

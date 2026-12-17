@@ -459,7 +459,7 @@ test('a right rail portals into the full-height outlet beside the top bar and pa
   expect(column?.parentElement?.lastElementChild).toBe(column); // trailing sibling of the top bar + page column
   expect(shell.querySelector('main aside')).toBeNull();
   expect(one(shell, 'aside > div').className).toEqual(expect.stringContaining('h-13'));
-  expect(one(shell, 'aside > div').className).toEqual(expect.stringContaining('border-b border-border'));
+  expect(one(shell, 'aside > div').className).not.toMatch(/\bborder-b\b/);
   const empty = mount(<HeaderSlotProvider><AppShell topBar={<TopBar>x</TopBar>} aside={<RightRailSlotOutlet />}>page</AppShell></HeaderSlotProvider>);
   expect(empty.querySelector('aside')).toBeNull();
   expect(mount(<PortaledRail />).querySelector('#inline aside')).not.toBeNull();
