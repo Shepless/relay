@@ -6,6 +6,8 @@ test('plainTitle drops inline Markdown syntax and keeps the words', () => {
   expect(plainTitle('## Fix the *flaky* test_one and snake_case_name')).toBe('Fix the flaky test_one and snake_case_name');
   expect(plainTitle('> ~~old~~ [the docs](https://x.dev/a_b) __now__')).toBe('old the docs now');
   expect(plainTitle('plain title')).toBe('plain title');
+  expect(plainTitle('Delete the `__init__.py` file?')).toBe('Delete the __init__.py file?');
+  expect(plainTitle('**Rename `*.ts` and `_a_`**')).toBe('Rename *.ts and _a_');
 });
 
 test('only removes a fully represented heading and preserves indented Markdown', () => {
@@ -22,4 +24,5 @@ test('shortens at a word boundary, normalizes stops and uses a clean fallback', 
   expect(displaySubject('One, two three', '', 8)).toBe('One…');
   expect(displaySubject('See this....', '')).toBe('See this…');
   expect(displaySubject('### ** **', '**Review**')).toBe('Review');
+  expect(displaySubject('Review.... Then ship', 'Workflow')).toBe('Review…');
 });
