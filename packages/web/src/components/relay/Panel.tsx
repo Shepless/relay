@@ -29,20 +29,21 @@ interface PanelProps {
   readonly children: ReactNode;
 }
 
-const PANEL_BORDER = { default: 'border-border', attention: 'border-warning/35', failed: 'border-destructive/35' } as const;
+const NESTED_SURFACE = 'in-[[data-slot=panel]]:border-0 in-[[data-slot=panel]]:bg-secondary';
+const PANEL_BORDER = { default: 'border-border/60', attention: 'border-warning/35', failed: 'border-destructive/35' } as const;
 
 export function Panel({ title, count, actions, tone = 'default', className, children }: PanelProps) {
   return (
-    <section className={cn('shrink-0 overflow-hidden rounded-lg border bg-card', PANEL_BORDER[tone], className)}>
+    <section data-slot="panel" className={cn('shrink-0 overflow-hidden rounded-lg border bg-card', NESTED_SURFACE, PANEL_BORDER[tone], className)}>
       {title != null ? (
-        <header className="flex min-h-11 items-center gap-2 border-b border-border px-4 text-sm font-semibold">
+        <header className="flex min-h-11 items-center gap-2 border-b border-hairline px-4 text-sm font-semibold">
           {title}
           {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
           <span className="flex-1" />
           {actions}
         </header>
       ) : null}
-      <div className="divide-y divide-border">{children}</div>
+      <div className="divide-y divide-hairline">{children}</div>
     </section>
   );
 }
@@ -97,7 +98,7 @@ interface CardProps {
 }
 
 export function Card({ dashed, 'aria-label': ariaLabel, className, children }: CardProps) {
-  return <article aria-label={ariaLabel} className={cn('flex min-w-0 shrink-0 flex-col gap-3 rounded-lg p-4', dashed ? 'items-center justify-center border border-dashed border-input text-muted-foreground' : 'border border-border bg-card', className)}>{children}</article>;
+  return <article aria-label={ariaLabel} className={cn('flex min-w-0 shrink-0 flex-col gap-3 rounded-lg p-4', dashed ? 'items-center justify-center border border-dashed border-input text-muted-foreground' : 'border border-hairline bg-card', !dashed && NESTED_SURFACE, className)}>{children}</article>;
 }
 
 const TILE_SIZE = { sm: 'size-6', md: 'size-7', lg: 'size-10 text-foreground' } as const;

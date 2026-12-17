@@ -127,9 +127,18 @@ test('every pair of the five chart series stays apart for typical vision and und
   }
 });
 
-test('the theme names the three radii, the three named widths and nine type styles, and retires every per-status, per-work-type and per-brand token', () => {
-  expect(css).toMatch(/@theme\s*\{[^}]*--radius-sm:\s*3px;[^}]*--radius-md:\s*4px;[^}]*--radius-lg:\s*6px;/);
-  expect(css).toMatch(/--container-rail-nav:\s*14rem;[^}]*--container-rail-list:\s*17\.5rem;[^}]*--container-sheet-lg:\s*42\.5rem;/);
+test('original uses the approved tonal ladder and shared edges', () => {
+  const original = tintBlock('original');
+  expect([...SURFACES, 'foreground', 'muted-foreground', 'border', 'input'].map((name) => token(original, name))).toEqual([
+    '#17171a', '#1e1e22', '#28282e', '#111113', '#f0eff3', '#a3a3af', '#313137', '#777780',
+  ]);
+  expect(rootBlock).toContain('--hairline: rgb(255 255 255 / 6%)');
+  expect(rootBlock).toContain('--raised-edge: rgb(255 255 255 / 11%)');
+});
+
+test('the theme names the three radii, the four named widths and nine type styles, and retires every per-status, per-work-type and per-brand token', () => {
+  expect(css).toMatch(/@theme\s*\{[^}]*--radius-sm:\s*6px;[^}]*--radius-md:\s*8px;[^}]*--radius-lg:\s*12px;/);
+  expect(css).toMatch(/--container-rail-nav:\s*14\.5rem;[^}]*--container-rail-lead:\s*21rem;[^}]*--container-rail-list:\s*17\.5rem;[^}]*--container-sheet-lg:\s*42\.5rem;/);
   expect(css).toMatch(/--font-sans:\s*'Inter Variable'/);
   expect([...css.matchAll(/@utility ([a-z-]+) \{/g)].map(([, name]) => name).filter((name) => name !== 'overlay-motion')).toEqual([
     'display', 'title', 'heading', 'label', 'body', 'small', 'caption', 'relay-overline', 'code',
@@ -140,6 +149,10 @@ test('the theme names the three radii, the three named widths and nine type styl
 const keyframes = [...css.matchAll(/@keyframes ((?:sheet|overlay)-[a-z-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
 
 test('sheet and overlay motion is compositor-only: translate3d for drawers, opacity for overlays, no filter and no var() in any keyframe', () => {
+  expect(css).toContain('--default-transition-duration: 140ms');
+  expect(rootBlock).toContain('--overlay-open: 160ms');
+  expect(rootBlock).toContain('--overlay-close: 140ms');
+  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*:root\s*\{\s*--default-transition-duration: 0ms;\s*--overlay-open: 0ms;\s*--overlay-close: 0ms;/);
   expect(keyframes.map(([, name]) => name)).toEqual([
     'sheet-in-right', 'sheet-out-right', 'sheet-in-left', 'sheet-out-left', 'sheet-in-bottom', 'sheet-out-bottom', 'overlay-fade-in', 'overlay-fade-out',
   ]);
@@ -182,11 +195,11 @@ const sources = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
 const offenders = (pattern: RegExp, scope = (path: string) => !path.endsWith('.css')) =>
   sources.filter(({ path }) => scope(path)).flatMap(({ path, lines }) => lines.flatMap((line, at) => (pattern.test(line) ? [`${path}:${at + 1}`] : [])));
 
-test('no source paints a raw hex colour or a fixed pixel rail or sheet width: colours are tokens and widths are the three named ones', () => {
+test('no source paints a raw hex colour or a fixed pixel rail or sheet width: colours are tokens and widths are named tokens', () => {
   // The brand marks are third-party artwork, so their own colours stay literal.
   const artwork = new Set(['ui/relay-logo.tsx', 'components/relay/brands.ts']);
   expect(offenders(/-\[#[0-9a-fA-F]{3,8}\]/, (path) => !path.endsWith('.css') && !artwork.has(path))).toEqual([]);
-  expect(offenders(/(?:w-\[(?:220|248|280|320|384|680)px\]|grid-cols-\[220px_)/, () => true)).toEqual([]);
+  expect(offenders(/(?:w-\[(?:220|232|248|280|320|336|384|680)px\]|grid-cols-\[220px_)/, () => true)).toEqual([]);
 });
 
 test('no TSX paints a raw hex colour: the picker swatches take their colours from the scoped tint and accent tokens', () => {

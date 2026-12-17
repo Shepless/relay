@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { sliceStatusOf } from '@relay-v3/contract';
-import { act, type ReactNode } from 'react';
+import { act, type ReactNode, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -317,7 +317,7 @@ test('Panel, rows, cards and states lay out their parts; a pressable row answers
   const host = mount(
     <>
       <Panel title="Milestones" count={3} actions={<Badge>x</Badge>} tone="attention"><PanelRow touch top onClick={opened}>Row</PanelRow><PanelRow>Plain</PanelRow></Panel>
-      <Panel tone="failed">Bare</Panel>
+      <Panel tone="failed"><Panel>Bare</Panel></Panel>
       <SettingRow label="Theme" description="Surface" control={<Button>Change</Button>} />
       <Card dashed>Add</Card>
       <Card>Info</Card>
@@ -326,6 +326,10 @@ test('Panel, rows, cards and states lay out their parts; a pressable row answers
       <StepTrack steps={[{ label: 'Build', state: 'done' }, { label: 'Review', state: 'active' }, { label: 'Review', state: 'pending' }, { label: 'Merge', state: 'needs_user' }, { label: 'Done', state: 'failed' }]} />
     </>,
   );
+  expect(one(host, 'section > div').className).toContain('divide-hairline');
+  const nested = one(host, '[data-slot="panel"] [data-slot="panel"]');
+  expect(nested.className).toContain('in-[[data-slot=panel]]:border-0');
+  expect(nested.className).toContain('in-[[data-slot=panel]]:bg-secondary');
   const panels = all(host, 'section');
   expect([panels[0]?.className.includes('border-warning/35'), panels[1]?.className.includes('border-destructive/35'), panels[0]?.querySelector('header')?.textContent]).toEqual([true, true, 'Milestones3x']);
   const row = one(host, '[role="button"]');
@@ -426,7 +430,7 @@ test('PageHeader lays out inline with no outlet, and portals into the HeaderSlot
 
 function PortaledRail() {
   const slot = useRightRailSlot();
-  const rail = <Rail side="right" topBarAligned label="Lead panel">items</Rail>;
+  const rail = <Rail side="right" width="lead" topBarAligned label="Lead panel">items</Rail>;
   return slot === null ? <div id="inline">{rail}</div> : createPortal(rail, slot);
 }
 
@@ -436,6 +440,7 @@ test('a right rail portals into the full-height outlet beside the top bar and pa
       <AppShell topBar={<TopBar><HeaderSlotOutlet /></TopBar>} aside={<RightRailSlotOutlet />}><PortaledRail /></AppShell>
     </HeaderSlotProvider>,
   );
+  expect(one(shell, 'aside').classList.contains('w-rail-lead')).toBe(true);
   const column = one(shell, 'aside').parentElement;
   expect(column?.parentElement?.lastElementChild).toBe(column); // trailing sibling of the top bar + page column
   expect(shell.querySelector('main aside')).toBeNull();
@@ -467,6 +472,7 @@ test('the four templates lay out; the feed sits at the bottom with mt-auto, neve
   const split = mount(
     <MasterDetail toolbar={<Banner>note</Banner>} rail={<Rail label="Milestones" header={undefined}><RailLabel>Needs you · 1</RailLabel><RailItem selected onClick={() => undefined}>One</RailItem><RailItem>Two</RailItem></Rail>} detailHeader={<h2>Detail</h2>}>body</MasterDetail>,
   );
+  expect(one(split, 'aside').classList.contains('w-rail-list')).toBe(true);
   expect(split.textContent).toBe('noteMilestonesNeeds you · 1OneTwoDetailbody');
   expect(all(split, '[aria-current="true"]')).toHaveLength(1);
   expect(all(split, '[role="button"]')).toHaveLength(1); // only an item with a click is a button
@@ -476,7 +482,7 @@ test('the four templates lay out; the feed sits at the bottom with mt-auto, neve
 test('a desktop Sheet is a side drawer with its actions; a 680px inspector overrides the primitive’s width', () => {
   const onOpenChange = vi.fn();
   mount(
-    <Sheet open onOpenChange={onOpenChange} kind="inspector" title="Slice 02" breadcrumb="M65 › 02" badges={<Badge>Idle</Badge>} actions={<Button>Stop</Button>} below={<span>steps</span>} footer={<Button>Save</Button>}>
+    <Sheet open onOpenChange={onOpenChange} kind="inspector" wrapTitle title="Slice 02" breadcrumb="M65 › 02" badges={<Badge>Idle</Badge>} actions={<Button>Stop</Button>} below={<span>steps</span>} footer={<Button>Save</Button>}>
       body
     </Sheet>,
   );
@@ -487,10 +493,39 @@ test('a desktop Sheet is a side drawer with its actions; a 680px inspector overr
   expect(dialog.className).toContain('bg-background');
   expect(dialog.textContent).toBe('M65 › 02Slice 02StopIdlestepsbodySave');
   expect(one(dialog, 'footer').className).toContain('pb-5');
-  expect(one(dialog, '[data-slot="sheet-title"]').className).toEqual(expect.stringContaining('truncate'));
+  expect(one(dialog, '[data-slot="sheet-title"]').className).toContain('wrap-anywhere');
   expect(dialog.querySelector('[aria-hidden="true"].rounded-full')).toBeNull(); // no drag handle on a drawer
   click(one(dialog, 'button[aria-label="Close"]'));
   expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+test('Sheet focuses its heading, contains focus and returns it to the opener after Escape', () => {
+  vi.useFakeTimers();
+  try {
+    function Inspector() {
+      const [open, setOpen] = useState(false);
+      return <>
+        <Button onClick={() => setOpen(true)}>Inspect</Button>
+        <Sheet open={open} kind="inspector" title="Activity" onOpenChange={setOpen}>Details</Sheet>
+      </>;
+    }
+    const opener = one(mount(<Inspector />), 'button');
+    opener.focus();
+    click(opener);
+    const title = one(document, '[data-slot="sheet-title"]');
+    expect(document.activeElement).toBe(title);
+    const close = one(document, 'button[aria-label="Close"]');
+    expect(close.className).toContain('focus-visible:outline-2');
+    expect(close.className).not.toMatch(/\bfocus:/);
+    act(() => close.focus());
+    act(() => opener.focus());
+    expect(document.activeElement).toBe(close);
+    press(close, 'Escape');
+    act(() => vi.runOnlyPendingTimers());
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('below md every Sheet is a bottom sheet: drag handle, 44px close, no desktop actions, a truncating title and one bottom inset under its footer', () => {

@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from 'react';
+import { useRef, type ComponentProps, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -64,6 +64,7 @@ interface RailProps {
   readonly action?: ReactNode;
   /** Replaces the label row, e.g. Tabs for LeadRail. */
   readonly header?: ReactNode;
+  readonly width?: 'list' | 'lead';
   readonly side?: 'left' | 'right';
   /** The header row is the top bar's 52px, for a rail that sits beside it at full height. */
   readonly topBarAligned?: boolean;
@@ -72,10 +73,10 @@ interface RailProps {
   readonly children: ReactNode;
 }
 
-/** The 280px list rail used by every master list and by LeadRail. */
-export function Rail({ label, count, action, header, side = 'left', topBarAligned, 'aria-label': ariaLabel, children }: RailProps) {
+/** Master lists retain their 280px column when Lead opts into the wider inspector. */
+export function Rail({ label, count, action, header, width = 'list', side = 'left', topBarAligned, 'aria-label': ariaLabel, children }: RailProps) {
   return (
-    <aside aria-label={ariaLabel ?? label} className={cn('flex min-h-0 w-rail-list shrink-0 flex-col border-border', side === 'left' ? 'border-r' : 'border-l')}>
+    <aside aria-label={ariaLabel ?? label} className={cn('flex min-h-0 shrink-0 flex-col border-hairline', width === 'lead' ? 'w-rail-lead' : 'w-rail-list', side === 'left' ? 'border-r' : 'border-l')}>
       <div className={cn('flex shrink-0 items-center gap-2 border-b border-border px-4', topBarAligned ? 'h-13' : 'h-11')}>
         {header ?? (
           <>
@@ -104,7 +105,7 @@ interface RailItemProps {
 
 export function RailItem({ selected, onClick, children }: RailItemProps) {
   return (
-    <div {...pressable(onClick)} aria-current={selected || undefined} className={cn('flex min-w-0 items-start gap-2.5 rounded-md p-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', onClick && 'cursor-pointer', selected ? 'bg-secondary' : 'hover:bg-secondary')}>
+    <div {...pressable(onClick)} aria-current={selected || undefined} className={cn('flex min-w-0 items-start gap-2.5 rounded-md p-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', onClick && 'cursor-pointer', selected ? 'bg-selection' : 'hover:bg-secondary')}>
       {children}
     </div>
   );
@@ -199,6 +200,8 @@ interface SheetProps {
   /** right on desktop (448, or 680 for an inspector); a bottom sheet below md whatever this says. */
   readonly side?: 'right' | 'bottom';
   readonly title: ReactNode;
+  /** Allow long inspector subjects to wrap beside the close control. */
+  readonly wrapTitle?: boolean;
   /** Muted caption above the title: "M65 › 03". */
   readonly breadcrumb?: ReactNode;
   /** A row under the title. */
@@ -215,24 +218,47 @@ interface SheetProps {
   readonly children: ReactNode;
 }
 
-type SheetHeadProps = Pick<SheetProps, 'title' | 'breadcrumb' | 'badges' | 'actions'> & { readonly bottom: boolean };
+type SheetHeadProps = Pick<SheetProps, 'title' | 'wrapTitle' | 'breadcrumb' | 'badges' | 'actions'> & { readonly bottom: boolean };
 
-function SheetHead({ bottom, title, breadcrumb, badges, actions }: SheetHeadProps) {
+function SheetHead({ bottom, title, wrapTitle, breadcrumb, badges, actions }: SheetHeadProps) {
   return (
     <header className={cn('flex shrink-0 flex-col gap-2', bottom ? 'px-4 pt-1 pb-2' : 'px-6 pt-4 pb-3.5')}>
       <div className="flex min-h-11 items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-col">
           {breadcrumb ? <span className="text-xs tabular-nums text-muted-foreground">{breadcrumb}</span> : null}
-          <SheetTitle className="title truncate">{title}</SheetTitle>
+          <SheetTitle tabIndex={-1} className={cn('title outline-none', wrapTitle ? 'line-clamp-3 wrap-anywhere' : 'truncate')}>{title}</SheetTitle>
         </div>
         {bottom ? null : actions}
         <SheetClose asChild>
-          <IconButton icon="x" label="Close" size={bottom ? 'touch' : 'md'} className={bottom ? '-mr-3' : undefined} />
+          <IconButton icon="x" label="Close" size={bottom ? 'touch' : 'md'} className={cn('rounded-sm outline-none focus-visible:-outline-offset-2', bottom && '-mr-3')} />
         </SheetClose>
       </div>
-      {badges ? <div className="flex items-center gap-2">{badges}</div> : null}
+      {badges ? <div className="flex flex-wrap items-center gap-2">{badges}</div> : null}
     </header>
   );
+}
+
+// Controlled sheets have no Radix Trigger. A replacement dialog may already own focus on dismissal.
+function useSheetFocus(onCloseAutoFocus: SheetProps['onCloseAutoFocus']) {
+  const opener = useRef<HTMLElement | null>(null);
+  return {
+    onOpenAutoFocus(event: Event) {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const title = event.target instanceof HTMLElement && event.target.querySelector<HTMLElement>('[data-slot="sheet-title"]');
+      if (title) {
+        event.preventDefault();
+        title.focus({ preventScroll: true });
+      }
+    },
+    onCloseAutoFocus(event: Event) {
+      onCloseAutoFocus?.(event);
+      if (!event.defaultPrevented && document.activeElement === document.body && opener.current?.isConnected) {
+        event.preventDefault();
+        opener.current.focus({ preventScroll: true });
+      }
+      opener.current = null;
+    },
+  };
 }
 
 /**
@@ -240,7 +266,8 @@ function SheetHead({ bottom, title, breadcrumb, badges, actions }: SheetHeadProp
  * it. Below `md` it is always a bottom sheet (`ui/sheet.tsx` docks every side there), so it always has the drag
  * handle, a touch-size close and no desktop actions.
  */
-export function Sheet({ open, onOpenChange, kind, side = 'right', title, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
+export function Sheet({ open, onOpenChange, kind, side = 'right', title, wrapTitle = false, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
+  const focus = useSheetFocus(onCloseAutoFocus);
   const phone = useMediaQuery(BELOW_MD);
   const bottom = side === 'bottom' || phone;
   return (
@@ -248,15 +275,15 @@ export function Sheet({ open, onOpenChange, kind, side = 'right', title, breadcr
       <SheetContent
         side={bottom ? 'bottom' : side}
         aria-describedby={undefined}
-        onCloseAutoFocus={onCloseAutoFocus}
+        {...focus}
         // the footer carries the bottom inset itself, so the sheet adds none under it
         className={cn('gap-0 overflow-hidden', kind === 'inspector' ? 'bg-background md:w-sheet-lg md:max-w-sheet-lg' : 'bg-card', bottom && footer && 'pb-0', className)}
       >
         {bottom ? <span aria-hidden="true" className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-input" /> : null}
-        <SheetHead bottom={bottom} title={title} breadcrumb={breadcrumb} badges={badges} actions={actions} />
+        <SheetHead bottom={bottom} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
         {below}
         <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
-        {footer ? <footer className={cn('flex shrink-0 gap-2 border-t border-border px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}
+        {footer ? <footer className={cn('flex shrink-0 flex-wrap gap-2 border-t border-hairline px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}
       </SheetContent>
     </UiSheet>
   );

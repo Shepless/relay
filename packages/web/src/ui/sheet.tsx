@@ -7,15 +7,15 @@ export function Sheet(props: ComponentProps<typeof SheetPrimitive.Root>) {
 }
 
 /** A bottom sheet: full width, up to 92% of the screen tall, rounded at the top. */
-const BOTTOM_SHEET = 'inset-x-0 bottom-0 top-auto w-full max-h-[92vh] overflow-y-auto rounded-t-lg border-t';
+const BOTTOM_SHEET = 'inset-x-0 bottom-0 top-auto w-full max-h-[92dvh] overflow-y-auto rounded-t-lg border-t';
 
 /**
  * Below `md` `right` and `bottom` are the one bottom sheet (callers scope their widths to `md:` so they never fight it); from
  * `md` up, `right` is a side drawer. `left` is a full-height slide-over drawer at every width. Motion for each is in tokens.css, keyed on `data-side`.
  */
 const SIDES = {
-  right: 'max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:w-full max-md:max-h-[92vh] max-md:overflow-y-auto max-md:rounded-t-lg max-md:border-t max-md:pb-[env(safe-area-inset-bottom)] md:inset-y-0 md:right-0 md:h-full md:w-3/4 md:max-w-md md:border-l',
-  left: 'inset-y-0 left-0 h-full w-[min(20rem,calc(100vw-3.5rem))] border-r border-border pb-[env(safe-area-inset-bottom)]',
+  right: 'max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:w-full max-md:max-h-[92dvh] max-md:overflow-y-auto max-md:rounded-t-lg max-md:border-t max-md:pb-[env(safe-area-inset-bottom)] md:inset-y-0 md:right-0 md:h-full md:w-3/4 md:max-w-md md:border-l',
+  left: 'inset-y-0 left-0 h-full w-[min(20rem,calc(100vw-3.5rem))] border-r pb-[env(safe-area-inset-bottom)]',
   bottom: `${BOTTOM_SHEET} pb-[max(1rem,env(safe-area-inset-bottom))]`,
 } as const;
 
@@ -35,7 +35,7 @@ export function SheetContent({ className, children, side = 'right', ...props }: 
         data-slot="sheet-content"
         data-side={side}
         className={cn(
-          'motion-sheet fixed z-50 flex flex-col gap-4 bg-background shadow-lg',
+          'motion-sheet fixed z-50 flex flex-col gap-4 border-hairline bg-background shadow-lg',
           SIDES[side],
           className,
         )}
