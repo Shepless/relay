@@ -350,13 +350,18 @@ function LoadingOlder() {
   );
 }
 
-/** A round down-arrow centred at the foot of the feed, just above the composer; a dot marks what arrived while scrolled up. */
+/** A round down-arrow at the foot of the feed, flush with the composer's right edge; a dot marks what arrived while scrolled up. */
 function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonly onClick: () => void }) {
   return (
-    <span className="absolute bottom-3 left-1/2 -translate-x-1/2">
-      <IconButton icon="chevron-down" label="Scroll to latest" variant="outline" onClick={onClick} className="size-11 rounded-full bg-card md:size-9" />
-      {unread && <span aria-label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background" />}
-    </span>
+    // The wrapper mirrors the composer's column (41rem, same side padding) and lets clicks through; only the button takes them.
+    <div className="pointer-events-none absolute inset-x-0 bottom-3 px-[13px] md:px-6">
+      <div className="mx-auto flex w-full justify-end [max-inline-size:41rem]">
+        <span className="pointer-events-auto relative">
+          <IconButton icon="chevron-down" label="Scroll to latest" variant="outline" onClick={onClick} className="size-11 rounded-full bg-card md:size-9" />
+          {unread && <span aria-label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background" />}
+        </span>
+      </div>
+    </div>
   );
 }
 

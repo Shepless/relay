@@ -218,6 +218,10 @@ test('scrolled up, a round "Scroll to latest" button shows, marked once anything
   expect(button()).toBeNull();
   scrollTop(1000);
   expect(button()?.className).toContain('rounded-full');
+  const wrapper = button()?.closest('.pointer-events-none') as HTMLElement;
+  expect(wrapper.className).toContain('md:px-6'); // the composer's side padding, so the button sits on its right edge
+  expect(wrapper.firstElementChild?.className).toContain('justify-end');
+  expect(button()?.parentElement?.className).toContain('pointer-events-auto'); // clicks elsewhere reach the chat beneath
   expect(marked()).toBe(false);
   render(chat(41), undefined, root); // Lead writes while the reader is up the thread
   expect(marked()).toBe(true);
