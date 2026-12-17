@@ -167,7 +167,7 @@ export function assembleEngine(options: {
     ...(options.pipelineLeases ? { leases: options.pipelineLeases } : {}),
   });
   const coordinator = new PipelineCoordinator({
-    conn, worktrees, snapshots, ...adapters,
+    conn, blobs, worktrees, snapshots, onMail: (sessionId) => scheduler.notify(sessionId), ...adapters,
   });
   return {
     conn, blobs, worktrees, tools, chat, queue, scheduler, coordinator, leadToken,

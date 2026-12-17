@@ -139,7 +139,7 @@ const CODE_DONE = 'Leave your work in this folder, then end your reply saying wh
 
 const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NULL';
 /** The most recently updated open, unarchived top-level Lead chat: the one the owner is in, not the onboarding chat still flagged primary. */
-const LEAD_CHAT = `SELECT id FROM sessions WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL
+export const LEAD_CHAT = `SELECT id FROM sessions WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL
   AND (is_primary_lead = 1 OR lower(agent_name) = 'lead') ORDER BY updated_at DESC, is_primary_lead DESC LIMIT 1`;
 const ADD_RUN = `INSERT INTO runs (id, lead_session_id, trigger_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;

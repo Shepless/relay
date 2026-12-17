@@ -215,6 +215,7 @@ export class PipelineCoordinator {
     this.runner = new WorkflowRunner({ conn, adapters: options.steps, now: this.now, get replanStep() { return replanStepOf(options.snapshots()); } });
     this.releases = new Releases({
       conn, adapters: options.release, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
+      ...(options.blobs ? { blobs: options.blobs } : {}), ...(options.onMail ? { onMail: options.onMail } : {}),
       ...(options.onReleased ? { onReleased: options.onReleased } : {}),
       onStateChange: (release, state, at) => options.onNotify?.(releaseStateEvent(release, state === 'held', at)),
     });
