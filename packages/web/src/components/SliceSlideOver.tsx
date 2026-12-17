@@ -7,11 +7,12 @@ import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ActionMenu } from './relay/Menu';
 import { Button, ButtonGroup } from './relay/Button';
-import { Callout, Chip } from './relay/Extras';
+import { plainTitle } from './display-subject';
+import { Callout, Chip, Skeleton } from './relay/Extras';
 import { Textarea } from './relay/Form';
 import type { IconName } from './relay/Icon';
 import { Panel, PanelRow } from './relay/Panel';
-import { SliceStatusBadge, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { SliceStatusDot, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { Tabs } from './relay/Tabs';
 import { PrBadge } from './PrBadge';
@@ -26,8 +27,7 @@ import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, typ
 
 /**
  * One slice in the inspector sheet: a header that stays put (where it sits, its title, the actions its state allows),
- * its work type and state, the track of its steps and its tab row, then the body: a card for whatever it waits on the
- * owner for, and the tab shown. Below `md` the actions move to the sheet's sticky footer. The `slice` view is
+ * its work type and state, the track of its steps and its tab row, then the body: the selected tab. The footer pins owner decisions. Below `md` the actions move to the sheet's sticky footer. The `slice` view is
  * followed only while it is open; its plan is read once when it opens, its runs again as it moves.
  */
 
@@ -107,6 +107,8 @@ const breadcrumbOf = (place: string | undefined): string | undefined =>
 
 const tabOf = (value: string): SliceTab => (value === 'plan' || value === 'checks' || value === 'changes' || value === 'timeline' ? value : 'overview');
 
+const sliceTitle = (item: { readonly title: string } | null) => plainTitle(item?.title ?? '') || 'Slice';
+
 function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
   const socket = useTransport();
   const phone = useMediaQuery(BELOW_MD);
@@ -128,19 +130,20 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
   ) : null;
   const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
-  const title = item.value === null ? 'Slice' : item.value.title;
+  const title = sliceTitle(item.value);
+  const hold = holdOf({ tab, shown, projectId, actions, phone, changes });
   return (
     <>
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]"
-      breadcrumb={breadcrumbOf(place)} title={title}
+      breadcrumb={breadcrumbOf(place)} wrapTitle title={title}
       badges={shown === null ? undefined : <SliceBadges {...shown} pr={pr} />}
-      {...placeActions(phone, controls, note)}
+      {...placeActions(phone, controls, note, hold)}
       below={<SliceBelow failed={failed} shown={shown} phone={phone} tab={tab} onTab={setTab} diff={changes.diff} onOpenTranscript={setOpened} />}>
       <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
         {shown !== null ? (
           <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} onTab={setTab} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
             place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
-        ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
+        ) : entry.status !== 'error' && <div aria-busy="true" aria-label="Loading slice"><Skeleton className="shimmer h-24" /></div>}
       </div>
     </Sheet>
     <AgentTranscriptSlideOver projectId={projectId} agent={stepTranscriptOf(title, liveStepOf(opened, detail))} onClose={() => setOpened(null)} />
@@ -180,12 +183,11 @@ interface SliceContentProps {
   readonly onOpenTranscript: (step: TranscriptStep) => void;
 }
 
-/** The tab shown, with the hold's card heading the overview. */
+/** The selected tab and any desktop put-back form. */
 function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, note, plan, runs, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
   return (
     <>
       {note !== null && !phone && <Panel title="Put back"><PanelRow top>{note}</PanelRow></Panel>}
-      {tab === 'overview' && <HoldCard {...shown} projectId={projectId} actions={actions} touch={phone} worktree={changes.diff?.worktree ?? null} />}
       {tab === 'changes' && (
         <SliceChangesTab projectId={projectId} sliceId={sliceId} changes={changes} review={reviewOf(shown.status)} busy={actions.busy} looks={lookItemsOf(shown.detail.evidence)} attachments={shown.detail.attachments}
           onReview={(approve, note) => actions.resolve(resolveReview(shown.status, approve, note))} />
@@ -199,7 +201,8 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, n
 /** Its work type, its one status, then its pull request when it has one. */
 const SliceBadges = ({ detail, status, pr }: Shown & { readonly pr: PlanSlice | undefined }) => (
   <>
-    <WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} /><SliceStatusBadge status={status} />
+    <WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} /> ·
+    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums"><SliceStatusDot status={status} />{status.label}</span>
     {pr?.prUrl ? <PrBadge url={pr.prUrl} number={pr.prNumber} state={pr.prState} /> : null}
   </>
 );
@@ -208,9 +211,9 @@ const SliceBadges = ({ detail, status, pr }: Shown & { readonly pr: PlanSlice | 
  * Where the slice's actions sit: the header's group on desktop, the sticky footer below `md`, where the put-back note
  * (when asked for) takes their place.
  */
-function placeActions(phone: boolean, controls: ReactNode, note: ReactNode): { readonly actions?: ReactNode; readonly footer?: ReactNode } {
+function placeActions(phone: boolean, controls: ReactNode, note: ReactNode, hold: ReactNode): { readonly actions?: ReactNode; readonly footer?: ReactNode } {
   if (controls === null) return {};
-  return phone ? { footer: note ?? controls } : { actions: <ButtonGroup>{controls}</ButtonGroup> };
+  return phone ? { footer: note ?? <>{hold}{controls}</> } : { actions: <ButtonGroup>{controls}</ButtonGroup>, footer: hold };
 }
 
 interface SliceBelowProps {
@@ -312,7 +315,7 @@ const allowed = (status: SliceStatus): readonly Act[] => {
  * wait behind the `⋯` menu.
  */
 const FORWARD: ReadonlySet<Act> = new Set<Act>(['Build', 'Retry']);
-const FORWARD_ICON: Readonly<Record<'Build' | 'Retry', IconName>> = { Build: 'play', Retry: 'rotate-ccw' };
+const FORWARD_ICON: Readonly<Record<'Build' | 'Retry', IconName>> = { Build: 'Wrench', Retry: 'ArrowCounterClockwise' };
 
 interface SliceActionsProps {
   readonly status: SliceStatus;
@@ -364,8 +367,8 @@ function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) 
 
 /** The icon on a hold's card: what kind of wait it is. */
 const HOLD_ICON: Readonly<Record<CardCode | 'waiting_owner', IconName>> = {
-  waiting_owner: 'hand', needs_decision: 'hand', owner_requested: 'hand', no_model: 'plug', no_reviewer: 'plug', escalation_exhausted: 'triangle-alert',
-  check_did_not_run: 'triangle-alert', merge_failed: 'git-merge', quota: 'clock', baseline_failing: 'octagon-x', stopped: 'circle-pause',
+  waiting_owner: 'WarningCircle', needs_decision: 'WarningCircle', owner_requested: 'WarningCircle', no_model: 'PlugsConnected', no_reviewer: 'PlugsConnected', escalation_exhausted: 'WarningCircle',
+  check_did_not_run: 'WarningCircle', merge_failed: 'GitMerge', quota: 'Clock', baseline_failing: 'WarningCircle', stopped: 'Stop',
 };
 
 interface HoldProps {
@@ -379,17 +382,18 @@ interface HoldProps {
 /** The slice's one card for what it waits on: its heading and what it carries, then the controls that move it on (the header never repeats them). */
 function Hold({ code, heading, children, actions, touch }: HoldProps) {
   return (
-    <div role="region" aria-label={heading}>
+    <div role="region" aria-label={heading} className="w-full min-w-0 wrap-anywhere [&>section]:border-0 [&>section>div:first-child]:max-h-[22dvh] [&>section>div:first-child]:overflow-y-auto">
       <Callout tone="attention" icon={HOLD_ICON[code]} title={heading} description={children} actions={actions} stacked={touch} />
     </div>
   );
 }
 
 /** What holds the slice, with the way on that resolves it: the gate's own card, else the hold's reason and its controls. */
-function HoldCard({ projectId, detail, status, actions, touch, worktree }: { readonly projectId: string; readonly detail: Detail; readonly status: SliceStatus; readonly actions: Actions; readonly touch: boolean; readonly worktree: { readonly path: string } | null }) {
-  if (!('code' in status)) return null;
+function holdOf({ tab, shown, projectId, actions, phone: touch, changes }: Pick<SliceContentProps, 'tab' | 'projectId' | 'actions' | 'phone' | 'changes'> & { readonly shown: Shown | null }) {
+  if (tab !== 'overview' || shown === null || !('code' in shown.status)) return null;
+  const { detail, status } = shown;
   const { code } = status;
-  if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={worktree} actions={actions} touch={touch} />;
+  if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={changes.diff?.worktree ?? null} actions={actions} touch={touch} />;
   const found = detail.holdDetail;
   return <ReasonCard code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
 }

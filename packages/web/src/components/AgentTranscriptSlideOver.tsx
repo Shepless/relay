@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
-import { Button } from '../ui/button';
+import { Button } from './relay/Button';
+import { Skeleton } from './relay/Extras';
+import { plainTitle } from './display-subject';
 import { ChatFeed } from './ChatFeed';
 import { feedReads, useChatItems, type RunningAgent } from './lead-chat-state';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
-import { StatusBadge, type StatusTone } from './relay/Status';
+import { StatusDot, type StatusTone } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { duration } from './SliceStepTrack';
 
@@ -28,11 +30,6 @@ export function useNow(ticking: boolean): number {
 export const elapsedOf = (agent: RunningAgent, now: number): string => duration((agent.endedAt ?? now) - agent.startedAt);
 
 const AGENT_STATE_TONE: Readonly<Record<RunningAgent['state'], StatusTone>> = { running: 'building', done: 'completed', failed: 'failed' };
-
-/** How an agent stands: `running`, `done` or `failed`, in its status tone. */
-function AgentStateCue({ state }: { readonly state: RunningAgent['state'] }) {
-  return <StatusBadge tone={AGENT_STATE_TONE[state]}>{state}</StatusBadge>;
-}
 
 /** No decision of a watched agent's is answered from here: each shows as settled. */
 const NO_OPEN_NEEDS: ReadonlySet<string> = new Set();
@@ -59,28 +56,30 @@ function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: str
   const running = agent.state === 'running';
   const now = useNow(running);
   return (
-    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]" title={agent.title}
+    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]" wrapTitle title={plainTitle(agent.title) || 'Transcript'}
       badges={(
-        <>
-          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+          <span className="flex min-w-0 items-center gap-1.5">
             <BrandIcon name={brandOfProvider(agent.agent)} size={14} />
             <span className="truncate">{agent.agent}</span>
           </span>
-          <AgentStateCue state={agent.state} />
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{elapsedOf(agent, now)}</span>
-        </>
+          · <StatusDot tone={AGENT_STATE_TONE[agent.state]} /><span className="capitalize">{agent.state}</span> ·
+          <span className="shrink-0">{elapsedOf(agent, now)}</span>
+        </div>
       )}>
       <div className="flex h-full min-h-0 flex-col">
         {stream.items.length > 0 ? (
           <ChatFeed items={stream.items} turns={stream.turns} running={running} openNeeds={NO_OPEN_NEEDS} author={agent.agent} readOnly actions={reads} history={stream} />
+        ) : stream.caughtUp || stream.ended !== null ? (
+          <p className="p-4 text-sm text-muted-foreground">Nothing said yet</p>
         ) : (
-          <p className="p-4 text-sm text-muted-foreground">{stream.caughtUp || stream.ended !== null ? 'Nothing said yet' : 'Loading…'}</p>
+          <div aria-busy="true" aria-label="Loading transcript" className="p-4"><Skeleton className="shimmer h-20" /></div>
         )}
         {(stream.ended ?? stream.pageError) !== null && (
           <div role="alert" className="flex items-center gap-2 border-t p-3 text-sm text-muted-foreground">
             <span className="min-w-0 flex-1">{stream.ended ?? stream.pageError}</span>
             {stream.ended !== null && (
-              <Button size="sm" variant="outline" onClick={stream.retry}>
+              <Button size="sm" className="max-md:min-h-11" onClick={stream.retry}>
                 Reconnect
               </Button>
             )}

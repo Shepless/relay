@@ -31,7 +31,7 @@ const card = (heading: string) => document.querySelector(`[role="region"][aria-l
 /** A Panel by the start of its header: its title and count. */
 const panel = (title: string) => Array.from(document.querySelectorAll('[role="dialog"] section')).find((each) => each.querySelector(':scope > header')?.textContent?.startsWith(title));
 /** The header's work type and state, in order. */
-const badges = () => Array.from(document.querySelectorAll('[role="dialog"] header [data-work-type], [role="dialog"] header [data-tone]'), (each) => each.textContent);
+const badges = () => Array.from(document.querySelectorAll('[role="dialog"] header [data-work-type], [role="dialog"] header [data-tone]'), (each) => each.hasAttribute('data-tone') ? each.parentElement?.textContent : each.textContent);
 /** Below `md` the one media query the sheet asks, `BELOW_MD`, matches: a phone. */
 const stubPhone = () => void ((window as { matchMedia?: unknown }).matchMedia = (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} }));
 
@@ -85,7 +85,7 @@ async function open(plan = PLAN) {
     showPlan: (over: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'plan')?.subId, rev: (rev += 1), view: { name: 'plan', value: { milestones: [{ milestoneId: '33333333-3333-4333-8333-333333333333', code: 'M6', title: 'Work', purpose: '', status: 'active', slices: [{ sliceId: SLICE, title: 'Gate cards', state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [], ...over }] }] } } }),
     show: (value: Detail) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'slice')?.subId, rev: (rev += 1), view: { name: 'slice', value } }),
   };
-  await screen.answer('roadmap.item', { title: 'Gate cards', plan });
+  if (named('roadmap.item').length > 0) await screen.answer('roadmap.item', { title: '**Gate cards**', plan });
   return screen;
 }
 
@@ -422,7 +422,7 @@ test('Checks shows each check with its evidence folded; Timeline lists each run 
   const steps = (n: number) => Array.from(document.querySelectorAll(`ol[aria-label="Attempt ${n} steps"] li`), (each) => each.textContent);
   expect(steps(1)).toEqual(['Buildsonnet · claude50s100k in · 88% cached · 3.1k out', 'Reviewopus · claude1mHandoff · 1.2k tokens · diff + commitAdd a test']);
   expect(screen.calls('pipeline.dispatchHandoff')).toEqual([]); // read only when a handoff is opened
-  expect(steps(2)).toEqual(['Buildsonnet · claudeView transcript']);
+  expect(steps(2)).toEqual(['Buildsonnet · claudeTranscript']);
 });
 
 test('a by-hand check says so; Timeline waits for the runs, then reads an interrupted or timed-out step as failed', async () => {
@@ -432,7 +432,7 @@ test('a by-hand check says so; Timeline waits for the runs, then reads an interr
   expect(document.querySelector('[data-check="gate-check"]')?.textContent).toContain('By hand');
   tab('Timeline');
   const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? '';
-  expect(dialog()).toContain('Loading the runs');
+  expect(document.querySelector('[aria-label="Loading runs"]')).not.toBeNull();
   expect(dialog()).not.toContain('No runs yet');
   await screen.answer('pipeline.runs', { more: false, runs: [
     { runId: '55555555-5555-4555-8555-555555555555', sliceId: SLICE, sessionId: null, step: 'test', status: 'failed', startedAt: 100_000, endedAt: 280_000, steps: [
@@ -450,7 +450,7 @@ test('the hold card and its controls belong to Overview; the tab row counts the 
     checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
   }));
   expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Plan', 'Checks1/1', 'Changes', 'Timeline']);
-  expect(card('Changes asked for at the gate')).not.toBeNull();
+  expect(card('Changes asked for at the gate')?.closest('footer')).not.toBeNull();
   tab('Timeline');
   expect(card('Changes asked for at the gate')).toBeNull();
   expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Timeline');
@@ -516,13 +516,23 @@ test('a step with a session opens its transcript from the track and from each la
   ] }] });
   const track = Array.from(document.querySelectorAll('[aria-label="Steps"] button'), (each) => each.textContent);
   expect(track).toEqual(['build']); // merge has no session
-  act(() => (document.querySelector('[aria-label="Steps"] button') as HTMLButtonElement).click());
+  const opener = document.querySelector<HTMLButtonElement>('[aria-label="Steps"] button')!;
+  opener.focus();
+  act(() => opener.click());
   expect(document.body.textContent).toContain('Gate cards · build');
   expect(screen.transcripts()).toEqual([S1]);
+  vi.useFakeTimers();
+  try {
+    act(() => document.querySelectorAll<HTMLButtonElement>('button[aria-label="Close"]')[1]!.click());
+    act(() => vi.runOnlyPendingTimers());
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    vi.useRealTimers();
+  }
 
   tab('Timeline');
   const views = Array.from(document.querySelectorAll('ol[aria-label="Attempt 1 steps"] button'));
-  expect(views.map((each) => each.textContent)).toEqual(['View transcript', 'View transcript']);
+  expect(views.map((each) => each.textContent)).toEqual(['Transcript', 'Transcript']);
   act(() => (views[1] as HTMLButtonElement).click());
   expect(document.body.textContent).toContain('Gate cards · review-2');
   expect(screen.transcripts()).toEqual([S1, S2]);

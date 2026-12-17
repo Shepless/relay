@@ -3,16 +3,17 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { optimistic } from '../transport/rpc';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
+import { displaySubject, plainTitle } from './display-subject';
 import { ChatMarkdown } from './ChatMarkdown';
 import { AttachmentChips } from './RecordAttachments';
-import { Chip, Stat, StatGrid } from './relay/Extras';
+import { Chip, Skeleton, Stat, StatGrid } from './relay/Extras';
 import { Checkbox } from './relay/Form';
 import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
 import { SliceStatusBadge, StatusBadge, StatusIcon, STEP_STATUS_TONE, type StatusTone } from './relay/Status';
 import { DiffCount, type SliceDiff } from './diff/SliceChangesTab';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
-import { duration, type TranscriptStep } from './SliceStepTrack';
+import { duration, ModelPill, StepGlyph, TimelineRow, TranscriptButton, type TranscriptStep } from './SliceStepTrack';
 import { messageOf } from '../transport/error';
 
 /**
@@ -73,7 +74,7 @@ export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, run
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
   if (tab === 'timeline') return <TimelineTab projectId={projectId} runs={runs} onOpenTranscript={onOpenTranscript} />;
   if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
-  if (read === null) return <p className="text-muted-foreground">Loading the plan…</p>;
+  if (read === null) return <div aria-busy="true" aria-label="Loading plan"><Skeleton className="shimmer h-24" /></div>;
   if (tab === 'checks') return <ChecksTab detail={detail} checks={read.checkItems} />;
   if (tab === 'plan') {
     return (
@@ -99,7 +100,7 @@ const Label = ({ children }: { readonly children: ReactNode }) => <span classNam
 const Outcome = ({ text }: { readonly text: string }) =>
   text !== '' && (
     <section aria-label="Outcome" className="flex flex-col gap-1 text-[13.5px] leading-relaxed">
-      <Label>Outcome</Label><p className="whitespace-pre-wrap">{text}</p>
+      <Label>Outcome</Label><ChatMarkdown text={text} streaming={false} renderCard={noCards} />
     </section>
   );
 
@@ -221,8 +222,6 @@ function VerdictCard({ detail }: { readonly detail: Detail }) {
   );
 }
 
-/** `model · runner`, as a step or reviewer is said everywhere in the drawer. */
-const ModelPill = ({ model, runner }: { readonly model: string; readonly runner: string | null | undefined }) => <Chip code>{runner == null ? model : `${model} · ${runner}`}</Chip>;
 
 function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly checks: Plan['checkItems'] }) {
   const planned = new Map(checks.map((item) => [item.id, item]));
@@ -306,8 +305,7 @@ const cap = (word: string): string => word.charAt(0).toUpperCase() + word.slice(
 function outcomeOf(summary: string | null | undefined): { readonly line: string; readonly full: string | null } {
   const text = (summary ?? '').trim();
   const long = text.length > LONG || text.includes('\n');
-  const [first = ''] = text.split('\n', 1);
-  return { line: long ? `${first.slice(0, LONG)}…` : first, full: long ? text : null };
+  return { line: long ? displaySubject(text, '', LONG) : plainTitle(text), full: long ? text : null };
 }
 
 /** A step's heading line: its name, which attempt it was, the model that ran it and how long it took. */
@@ -315,7 +313,8 @@ function TimelineStepHeader({ step }: { readonly step: RunStep }) {
   const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <b className="text-[13px]">{cap(step.name)}</b>
+      <StepGlyph name={step.name} type={step.type} />
+      <b className="wrap-anywhere text-[13px]">{cap(plainTitle(step.name))}</b>
       {(step.attempt ?? 1) > 1 && <span className="text-xs text-muted-foreground">{`attempt ${step.attempt}`}</span>}
       {step.model != null && <ModelPill model={step.model} runner={step.runner} />}
       {took !== null && <span className="text-xs text-muted-foreground tabular-nums">{took}</span>}
@@ -327,23 +326,22 @@ function TimelineStepHeader({ step }: { readonly step: RunStep }) {
 function TimelineStep({ projectId, step, onOpen }: { readonly projectId: string; readonly step: RunStep; readonly onOpen: (step: TranscriptStep) => void }) {
   const outcome = outcomeOf(step.summary);
   return (
-    <li data-step={step.name} className="relative flex flex-col gap-1 pb-4 pl-7 last:pb-0">
-      <span className="absolute top-0.5 left-0"><StatusIcon tone={STEP_TONE[step.status] ?? 'planned'} /></span>
+    <TimelineRow name={step.name} marker={<StatusIcon tone={STEP_TONE[step.status] ?? 'planned'} />}>
       <TimelineStepHeader step={step} />
       <StepTokenBadge step={step} className="self-start" />
       {step.handoff != null && step.dispatchId != null && <StepHandoffPill projectId={projectId} dispatchId={step.dispatchId} handoff={step.handoff} />}
       {outcome.line !== '' && <p className="text-xs text-muted-foreground">{outcome.line}</p>}
       <div className="flex flex-wrap gap-2">
-        {step.sessionId != null && <button type="button" className={pill} onClick={() => onOpen(step)}>View transcript</button>}
+        {step.sessionId != null && <TranscriptButton name={step.name} onOpen={() => onOpen(step)} />}
         {outcome.full !== null && <Disclosure summary="View log"><pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{outcome.full}</pre></Disclosure>}
       </div>
-    </li>
+    </TimelineRow>
   );
 }
 
 /** Every run, oldest first, as a vertical stepper of the steps it dispatched: what happened, in the order it happened. */
 function TimelineTab({ projectId, runs, onOpenTranscript }: { readonly projectId: string; readonly runs: readonly Run[] | null; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
-  if (runs === null) return <p className="text-muted-foreground">Loading the runs…</p>;
+  if (runs === null) return <div aria-busy="true" aria-label="Loading runs"><Skeleton className="shimmer h-24" /></div>;
   if (runs.length === 0) return <EmptyState size="inline" description="No runs yet." />;
   return (
     <>

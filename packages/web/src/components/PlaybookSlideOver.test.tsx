@@ -64,7 +64,7 @@ function open(runId: RunId | null = RUN) {
     act(async () => {
       const callId = calls().at(-1)?.callId;
       events?.message(JSON.stringify(steps instanceof Error
-        ? { type: 'rpc.error', callId, error: { code: 'internal', message: steps.message } }
+        ? { type: 'rpc.error', callId, error: { code: 'failed', message: steps.message } }
         : { type: 'rpc.answer', callId, answer: { name: 'pipeline.runs', output: { runs: [{ runId: RUN, sliceId: null, sessionId: null, step: 'research', status: 'succeeded', startedAt: 1, endedAt: 2, steps }], more: false } } }));
       await Promise.resolve();
     });
@@ -84,6 +84,7 @@ const sheetClass = () => dialog()?.className ?? '';
 test('no run shown means no sheet and no subscription', () => {
   const screen = open(null);
   expect(dialog()).toBeNull();
+  expect(screen.calls()).toEqual([]);
   expect(screen.sent.filter((message) => message.type === 'view.sub')).toEqual([]);
 });
 
@@ -91,7 +92,7 @@ test('a run opens as an inspector sheet that follows the workRail view: loading,
   const screen = open();
   expect(sheetClass()).toContain('md:w-sheet-lg');
   expect(sheetClass()).toContain('max-md:h-[92vh]');
-  expect(text()).toContain('Loading the playbook…');
+  expect(dialog()?.querySelector('[aria-label="Loading playbook"]')).not.toBeNull();
   expect(screen.sent.filter((message) => message.type === 'view.sub').map((message) => message.view?.name)).toEqual(['workRail']);
 
   screen.show(run('awaiting_gate'));
@@ -100,9 +101,10 @@ test('a run opens as an inspector sheet that follows the workRail view: loading,
   expect(header()).toContain('1/2 steps');
   expect(header()).toContain('UI Design');
   expect(header()).not.toContain('ui_design');
-  expect(header()).toContain('opus-5 · claude'); // the latest routed step, while the run waits at its gate
-  expect(dialog()?.querySelector('section[aria-label="Objective"]')?.textContent).toContain('Find the best launch week');
-  expect(text()).toContain('opus-5 · claude');
+  expect(header()).not.toContain('opus-5');
+  expect(text()?.split('opus-5 · claude')).toHaveLength(2);
+  expect(dialog()?.querySelectorAll('button[aria-label$=" transcript"]')).toHaveLength(1);
+  expect(dialog()?.querySelector('section[aria-label="Objective"]')?.textContent).toContain('Then plan around it.');
   expect(text()).toContain('Found week 12');
   expect(text()).not.toContain('agent');
   const steps = Array.from(dialog()!.querySelectorAll('ol[aria-label="Steps"] > li'));
@@ -137,13 +139,27 @@ test('a kept record opens in the viewer from its row, and a step that ran opens 
   expect(sheets).toEqual(['Find the best launch week.', 'Find the best launch week. · research']);
 });
 
-test('a long objective is whole in the card and folds on ask', () => {
+test('the subject consumes only a fully represented line and leaves safe Markdown', () => {
+  const screen = open();
+  const heading = '# **Launch**....';
+  screen.show(run('completed', { objective: heading + '\n\nUse **Friday** and [skip](javascript:alert).' }));
+  expect(title()).toBe('Launch…');
+  const body = dialog()?.querySelector('section[aria-label="Objective"]');
+  expect(body?.textContent).not.toContain('Launch');
+  expect(body?.querySelector('strong')?.textContent).toBe('Friday');
+  expect(body?.querySelector('[href^="javascript:"]')).toBeNull();
+  screen.show(run('completed', { objective: heading }));
+  expect(dialog()?.querySelector('section[aria-label="Objective"]')).toBeNull();
+});
+
+test('a shortened subject keeps the full objective available to expand and collapse', () => {
   const screen = open();
   const objective = 'word '.repeat(100).trim();
   screen.show(run('completed', { objective }));
   expect(dialog()?.querySelector('section[aria-label="Objective"]')?.textContent).toContain(objective);
-  act(() => button('Show all').click());
-  expect(button('Show less')).toBeDefined();
+  act(() => button('Show more').click());
+  act(() => button('Show less').click());
+  expect(button('Show more').getAttribute('aria-expanded')).toBe('false');
 });
 
 test('at its gate the sticky bar asks Approve, Request changes to the step before it (note required) or Stop, then offers Stop alone once running again', async () => {
@@ -206,8 +222,4 @@ test('pipeline.runs is read once on open, re-read only when a step transitions, 
   expect(screen.calls()).toHaveLength(2);
   await screen.answerRuns([dispatch('research', { inputTokens: 10 })]);
   expect(text()).not.toContain('unavailable');
-});
-
-test('a closed slide-over never calls pipeline.runs', () => {
-  expect(open(null).calls()).toEqual([]);
 });

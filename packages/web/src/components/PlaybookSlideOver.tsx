@@ -5,12 +5,14 @@ import type { ViewValue } from '../transport/ws';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
 import { GateBar, StopBar } from './PlaybookGateBar';
 import { RUN_STYLE, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
-import { Badge } from './relay/Badge';
+import { ChatMarkdown } from './ChatMarkdown';
+import { displaySubject, plainTitle, remainingMarkdown } from './display-subject';
+import { Skeleton } from './relay/Extras';
 import { Button } from './relay/Button';
-import { StatusBadge, StatusIcon, STEP_STATUS_TONE } from './relay/Status';
+import { StatusDot, StatusIcon, STEP_STATUS_TONE } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { OpenedRecord } from './records';
-import { duration } from './SliceStepTrack';
+import { duration, ModelPill, StepGlyph, TimelineRow, TranscriptButton } from './SliceStepTrack';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
 import { RecordRow } from './TurnArtifactsCard';
@@ -41,7 +43,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
   const run = rail?.playbooks.find((each) => each.runId === runId) ?? null;
   const [openedStep, setOpenedStep] = useState<Step | null>(null);
   const { record, recordError, setRecordError, openRecord, closeRecord } = useOpenedRecord();
-  const title = run === null ? 'Playbook' : subjectOf(run);
+  const title = run === null ? 'Playbook' : displaySubject(run.objective, workflowName(run));
   const watched = useWatchedStep(run, openedStep, title);
   const details = usePlaybookRunDetails(projectId, runId, runKeyOf(run));
   return (
@@ -51,15 +53,15 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
         onOpenChange={(open) => !open && onClose()}
         kind="inspector"
         className="max-md:h-[92vh]"
-        title={title}
-        badges={run === null ? undefined : <RunBadges run={run} />}
+        wrapTitle title={title}
+        badges={run === null ? undefined : <RunMetadata run={run} title={title} />}
         footer={run === null ? undefined : runFooter(run, actions)}
       >
         <div className="flex min-w-0 flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
           {run === null ? (
-            <p className="text-muted-foreground">{rail === null ? 'Loading the playbook…' : 'This run is no longer on the rail.'}</p>
+            rail === null ? <div aria-busy="true" aria-label="Loading playbook"><Skeleton className="shimmer h-20" /></div> : <p className="text-muted-foreground">This run is no longer on the rail.</p>
           ) : (
-            <RunBody projectId={projectId} run={run} details={details} openRecord={openRecord} onOpenStep={setOpenedStep} />
+            <RunBody title={title} projectId={projectId} run={run} details={details} openRecord={openRecord} onOpenStep={setOpenedStep} />
           )}
           {recordError !== null && <p role="alert" className="small break-words text-destructive">{recordError}</p>}
         </div>
@@ -122,42 +124,22 @@ function useWatchedStep(run: Run | null, openedStep: Step | null, title: string)
   }, [openedStep, run, title]);
 }
 
-const SUBJECT_MAX = 80;
-
-/** The run's subject for the heading: the objective's first line, up to its first sentence, cut at a word when long;
- * the workflow's title when there is no objective. (`run.title` is the workflow's title, so it goes in the pill.) */
-function subjectOf(run: Run) {
-  const line = run.objective.trim().split('\n')[0]?.trim() ?? '';
-  const sentence = line.split(/(?<=[.!?])\s/)[0] ?? '';
-  if (sentence === '') return run.title;
-  if (sentence.length <= SUBJECT_MAX) return sentence;
-  const cut = sentence.slice(0, SUBJECT_MAX);
-  const space = cut.lastIndexOf(' ');
-  return `${space > 0 ? cut.slice(0, space) : cut}…`;
+function workflowName(run: Run) {
+  const words = run.workflowSlug.replace(/[_-]+/g, ' ').trim();
+  return plainTitle(run.title) || words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** `ui_design` → `Ui design`: the workflow's slug as a readable pill, when the run carries no workflow title. */
-const workflowWord = (slug: string) => {
-  const words = slug.replace(/[_-]+/g, ' ').trim();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-};
-
-/** The step whose route the header shows: the running one, else the latest that ran on a model (at a gate, once done). */
-const routedStep = (run: Run) => run.steps.find((step) => step.status === 'running') ?? run.steps.findLast((step) => step.model !== undefined);
-const routeOf = (step: Step) => (step.model === undefined ? null : step.runner === undefined ? step.model : `${step.model} · ${step.runner}`);
-
-function RunBadges({ run }: { readonly run: Run }) {
+function RunMetadata({ run, title }: { readonly run: Run; readonly title: string }) {
   const style = RUN_STYLE[run.state];
   const now = useNow(run.state === 'running');
-  const routed = routedStep(run);
-  const route = routed === undefined ? null : routeOf(routed);
+  const workflow = workflowName(run);
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <Badge variant="outline">{run.title === '' ? workflowWord(run.workflowSlug) : run.title}</Badge>
-      <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge>
-      <span className="caption text-muted-foreground">{duration((run.state === 'running' ? now : run.updatedAt) - run.createdAt)}</span>
-      <span className="caption text-muted-foreground">{run.steps.filter((step) => step.status === 'succeeded').length}/{run.steps.length} steps</span>
-      {route !== null && <Badge variant="outline">{route}</Badge>}
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+      <StepGlyph name={run.workflowSlug} />
+      {title !== workflow && <><span className="wrap-anywhere">{workflow}</span> · </>}
+      <span className="inline-flex items-center gap-1"><StatusDot tone={style.tone} />{style.word}</span> ·
+      <span>{duration((run.state === 'running' ? now : run.updatedAt) - run.createdAt)}</span> ·
+      <span>{run.steps.filter((step) => step.status === 'succeeded').length}/{run.steps.length} steps</span>
     </div>
   );
 }
@@ -169,20 +151,24 @@ function runFooter(run: Run, actions: PlaybookSlideOverProps['actions']): ReactN
   return undefined;
 }
 
-/** The whole objective in a framed card; a long one folds to a few lines (at a word, never mid-word) and unfolds on ask. */
-function ObjectiveCard({ objective }: { readonly objective: string }) {
+const noCards = () => null;
+
+function Objective({ objective }: { readonly objective: string }) {
   const [expanded, setExpanded] = useState(false);
-  const long = objective.length > 280;
+  if (!objective.trim()) return null;
+  const long = objective.length > 280 || objective.split('\n').length > 4;
   return (
-    <section aria-label="Objective" className="flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card px-3 py-2.5">
-      <h3 className="caption uppercase tracking-wide text-muted-foreground">Objective</h3>
-      <p className={`small whitespace-pre-wrap [overflow-wrap:anywhere] ${long && !expanded ? 'line-clamp-4' : ''}`}>{objective}</p>
-      {long && <Button variant="ghost" size="sm" className="self-start" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'Show all'}</Button>}
+    <section aria-label="Objective" className="min-w-0 wrap-anywhere">
+      <div className={long && !expanded ? 'max-h-28 overflow-hidden' : undefined}>
+        <ChatMarkdown text={objective} streaming={false} renderCard={noCards} />
+      </div>
+      {long && <Button variant="ghost" size="sm" className="text-primary max-md:min-h-11" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'Show more'}</Button>}
     </section>
   );
 }
 
 interface RunBodyProps {
+  readonly title: string;
   readonly projectId: string;
   readonly run: Run;
   readonly details: RunDetails;
@@ -190,15 +176,15 @@ interface RunBodyProps {
   readonly onOpenStep: (step: Step) => void;
 }
 
-function RunBody({ projectId, run, details, openRecord, onOpenStep }: RunBodyProps) {
+function RunBody({ title, projectId, run, details, openRecord, onOpenStep }: RunBodyProps) {
   const now = useNow(run.steps.some((step) => step.status === 'running'));
   return (
     <>
-      {run.objective !== '' && <ObjectiveCard objective={run.objective} />}
+      <Objective objective={remainingMarkdown(run.objective, title)} />
       {details.failed && <p className="caption text-muted-foreground">Token and handoff details are unavailable right now.</p>}
       <ol className="flex min-w-0 flex-col" aria-label="Steps">
         {run.steps.map((step, index) => (
-          <StepItem key={step.name} step={step} dispatch={details.byStep.get(step.name)} projectId={projectId} number={index + 1} last={index === run.steps.length - 1} now={now} openRecord={openRecord} onOpen={step.sessionId === null ? null : () => onOpenStep(step)} />
+          <StepItem key={step.name} step={step} dispatch={details.byStep.get(step.name)} projectId={projectId} number={index + 1} now={now} openRecord={openRecord} onOpen={step.sessionId === null ? null : () => onOpenStep(step)} />
         ))}
       </ol>
       {run.error !== null && <p role="alert" className="small break-words text-destructive">{run.error}</p>}
@@ -211,7 +197,6 @@ interface StepItemProps {
   readonly projectId: string;
   readonly dispatch: Dispatch | undefined;
   readonly number: number;
-  readonly last: boolean;
   readonly now: number;
   readonly openRecord: (path: string) => void;
   readonly onOpen: (() => void) | null;
@@ -230,35 +215,29 @@ function StepDispatchDetails({ projectId, dispatch }: { readonly projectId: stri
 }
 
 /** One step on the vertical stepper: status icon on the connector line, name, route pill, time, what it said and kept. */
-function StepItem({ step, projectId, dispatch, number, last, now, openRecord, onOpen }: StepItemProps) {
-  const route = routeOf(step);
+function StepItem({ step, projectId, dispatch, number, now, openRecord, onOpen }: StepItemProps) {
   return (
-    <li className="flex min-w-0 gap-3">
-      <div className="flex flex-col items-center">
-        <span role="img" aria-label={STEP_WORD[step.status]} className="inline-flex pt-0.5"><StatusIcon tone={STEP_STATUS_TONE[step.status]} /></span>
-        {!last && <span aria-hidden="true" className="mt-1 w-px flex-1 bg-border" />}
+    <TimelineRow name={step.name} marker={<span role="img" aria-label={STEP_WORD[step.status]}><StatusIcon tone={STEP_STATUS_TONE[step.status]} /></span>}>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <StepGlyph name={step.name} />
+        <span className="small min-w-0 wrap-anywhere font-medium">{number}. {plainTitle(step.name)}</span>
+        {step.model !== undefined && <ModelPill model={step.model} runner={step.runner} />}
+        {step.startedAt !== null && <span className="caption text-muted-foreground">{duration((step.endedAt ?? now) - step.startedAt)}</span>}
+        {onOpen !== null && <TranscriptButton name={step.name} onOpen={onOpen} />}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-1 pb-4">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="small min-w-0 break-words font-medium">{number}. {step.name}</span>
-          {route !== null && <Badge variant="outline">{route}</Badge>}
-          {step.startedAt !== null && <span className="caption text-muted-foreground">{duration((step.endedAt ?? now) - step.startedAt)}</span>}
-          {onOpen !== null && <Button variant="ghost" size="sm" className="ml-auto" onClick={onOpen} aria-label={`Open ${step.name} transcript`}>Transcript</Button>}
-        </div>
-        {dispatch !== undefined && <StepDispatchDetails projectId={projectId} dispatch={dispatch} />}
-        {step.summary !== undefined && step.summary !== '' && <p className="small break-words text-muted-foreground">{step.summary}</p>}
-        {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
-        {step.artifacts.length > 0 && (
-          <ul className="flex min-w-0 flex-col gap-1">
-            {step.artifacts.map((artifact) => (
-              <li key={artifact.path} className="flex min-w-0 items-center gap-1 rounded-md border border-border bg-card pr-1">
-                <div className="min-w-0 flex-1"><RecordRow artifact={artifact} openRecord={null} /></div>
-                <Button variant="ghost" size="sm" onClick={() => openRecord(artifact.path)} aria-label={`Open ${artifact.title}`}>Open</Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </li>
+      {dispatch !== undefined && <StepDispatchDetails projectId={projectId} dispatch={dispatch} />}
+      {step.summary !== undefined && step.summary !== '' && <p className="small break-words text-muted-foreground">{plainTitle(step.summary)}</p>}
+      {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
+      {step.artifacts.length > 0 && (
+        <ul className="flex min-w-0 flex-col gap-1">
+          {step.artifacts.map((artifact) => (
+            <li key={artifact.path} className="flex min-w-0 items-center gap-1 rounded-md bg-card pr-1">
+              <div className="min-w-0 flex-1"><RecordRow artifact={artifact} openRecord={null} /></div>
+              <Button variant="ghost" size="sm" onClick={() => openRecord(artifact.path)} aria-label={`Open ${artifact.title}`}>Open</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </TimelineRow>
   );
 }

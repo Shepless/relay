@@ -1,3 +1,7 @@
+import type { ReactNode } from 'react';
+import { Button } from './relay/Button';
+import { Chip } from './relay/Extras';
+import { Icon, type IconName } from './relay/Icon';
 import type { RpcOutput, SliceStatus } from '@relay-v3/contract';
 import type { RunningAgent } from './lead-chat-state';
 import { StepTrack } from './relay/Panel';
@@ -68,8 +72,36 @@ export function SliceStepTrack({ detail, status, onOpenTranscript }: SliceStepTr
     .map(({ step, mark }) => ({ label: step.name, state: TRACK_STATE[mark], ...(step.sessionId == null ? {} : { onClick: () => onOpenTranscript(step) }) }));
   if (steps.length === 0) return null;
   return (
-    <div role="group" aria-label="Steps" className="shrink-0 overflow-x-auto px-4 pb-3.5 md:px-6">
+    <div role="group" aria-label="Steps" className="shrink-0 overflow-x-auto tabular-nums px-4 pb-3.5 md:px-6">
       <StepTrack steps={steps} />
     </div>
   );
+}
+
+const GLYPHS = new Map<string, IconName>([
+  ['architecture', 'Blueprint'], ['ui_design', 'Palette'], ['design', 'Palette'], ['build', 'Wrench'],
+  ['review', 'Eye'], ['test', 'Flask'], ['tests', 'Flask'], ['check', 'Flask'], ['repair', 'FirstAidKit'],
+  ['research', 'Binoculars'], ['merge', 'GitMerge'], ['release', 'RocketLaunch'],
+]);
+
+export function StepGlyph({ name, type }: { readonly name: string; readonly type?: string }) {
+  const glyph = GLYPHS.get(name.toLowerCase().replace(/[ -]/g, '_')) ?? GLYPHS.get(type ?? '') ?? 'FlowArrow';
+  return <Icon name={glyph} size={14} className="text-muted-foreground" />;
+}
+
+export function TimelineRow({ name, marker, children }: { readonly name: string; readonly marker: ReactNode; readonly children: ReactNode }) {
+  return (
+    <li data-step={name} className="relative flex min-w-0 flex-col gap-1.5 pb-5 pl-7 tabular-nums last:pb-0 before:absolute before:top-5 before:bottom-0 before:left-2 before:w-px before:bg-border last:before:hidden">
+      <span className="absolute top-0.5 left-0 inline-flex">{marker}</span>
+      {children}
+    </li>
+  );
+}
+
+export function TranscriptButton({ name, onOpen }: { readonly name: string; readonly onOpen: () => void }) {
+  return <Button size="sm" iconRight="ArrowRight" className="ml-auto bg-secondary max-md:min-h-11" aria-label={`Open ${name} transcript`} onClick={onOpen}>Transcript</Button>;
+}
+
+export function ModelPill({ model, runner }: { readonly model: string; readonly runner: string | null | undefined }) {
+  return <Chip code>{runner == null ? model : `${model} · ${runner}`}</Chip>;
 }
