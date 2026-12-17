@@ -182,6 +182,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     await runGit(build.path, ['reset', '--hard', '--quiet'], signal);
     await runGit(build.path, ['clean', '-fd', '--quiet'], signal);
     await runGit(build.path, ['checkout', '--quiet', '-B', branch], signal);
+    this.options.worktrees.events.emit({ type: 'branch.moved', branch });
     return this.finish(context, build, lane, await revParse(build.path, 'HEAD'), true);
   }
 
@@ -239,8 +240,11 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       summary = delivered.summary;
       landed = delivered.landed && { sliceId: context.sliceId, ...delivered.landed };
     } else {
-      const refused = lane.branch && tip !== from ? await fastForwardBranch(worktrees.project.repoDir, lane.branch, from, tip, lane.worktreeDir) : null;
-      if (refused) return failed(refused);
+      if (lane.branch && tip !== from) {
+        const refused = await fastForwardBranch(worktrees.project.repoDir, lane.branch, from, tip, lane.worktreeDir);
+        if (refused) return failed(refused);
+        worktrees.events.emit({ type: 'branch.moved', branch: lane.branch });
+      }
       conn.transaction(() => (conn.prepare(SET_LANDED).run(lane.branch ?? lane.target, context.sliceId), conn.changed('slices', context.sliceId)));
       if (lane.mode === 'direct') landed = { sliceId: context.sliceId, from, to: tip, paths: tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip) };
     }
@@ -280,6 +284,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       });
       const moved = state === 'merged' ? await syncTargetBranch(repo, run, lane.target) : null;
       if (!moved) return { ok: true, summary, landed: null };
+      this.options.worktrees.events.emit({ type: 'branch.moved', branch: lane.target });
       // A local target lagging behind the base this lane pushed onto (an earlier pull request not yet synced) would
       // otherwise credit that earlier work to this slice: the range starts at the base when the move passed it.
       const from = lane.base !== moved.to && (await isAncestor(repo, lane.base, moved.to)) && (await isAncestor(repo, moved.from, lane.base)) ? lane.base : moved.from;

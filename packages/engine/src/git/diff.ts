@@ -74,7 +74,7 @@ function gitOf({ signal }: DiffPlaces): Git {
   };
 }
 
-const emptyDiff = (source: Diff['source'], baseCommit: string | null, headCommit: string | null, slices: readonly SliceTag[] = []): Diff =>
+export const emptyDiff = (source: Diff['source'], baseCommit: string | null, headCommit: string | null, slices: readonly SliceTag[] = []): Diff =>
   ({ source, baseCommit, headCommit, worktree: null, totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0, slices, files: [] });
 
 /** The bounds of an answer: a file asked for by `path` may be bigger than one of many. */
@@ -333,7 +333,7 @@ export async function readWorkingDiff(places: DiffPlaces, rawPath?: string, incl
   const { repoDir } = places;
   const path = await workingPath(repoDir, rawPath);
   const git = gitOf(places);
-  const status = await git.run(repoDir, ['status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-uno', '-z']);
+  const status = await git.run(repoDir, ['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-uno', '-z']);
   const [, head, branch] = /^# branch\.oid (\S+?)\0# branch\.head (\S+?)\0/.exec(status) ?? [];
   if (!head || !branch || (head !== '(initial)' && !SHA.test(head))) throw new Error('Invalid git branch status');
   const commit = head === '(initial)' ? null : head;
@@ -369,13 +369,18 @@ async function landedRange(git: Git, places: DiffPlaces, slice: SliceRow, runId:
   return known.has(runBase) && known.has(runHead) ? { base: known.full(runBase as string), head: known.full(runHead as string) } : null;
 }
 
+export function sliceBuild(places: DiffPlaces, sliceId: string) {
+  const runId = (places.conn.prepare(latestRun('?')).get(sliceId) as { id: string } | undefined)?.id;
+  const build = runId === undefined ? undefined : places.worktrees.buildFor(runId);
+  return { runId, build };
+}
+
 export async function readSliceDiff(places: DiffPlaces, sliceId: string, rawPath?: string, fullFile = false): Promise<Diff> {
   const path = checkedPath(rawPath);
   const git = gitOf(places);
   const slice = places.conn.prepare(SLICE).get(sliceId) as SliceRow | undefined;
   if (!slice) throw new Error(`No slice ${sliceId}`);
-  const runId = (places.conn.prepare(latestRun('?')).get(sliceId) as { id: string } | undefined)?.id;
-  const build = runId === undefined ? undefined : places.worktrees.buildFor(runId);
+  const { runId, build } = sliceBuild(places, sliceId);
   if (build && existsSync(build.path)) return liveSliceDiff(git, build, fullFile ? await workingPath(build.path, path) : path, fullFile);
   const landed = await landedRange(git, places, slice, runId);
   if (landed) return commitDiff(git, places.repoDir, 'merged', landed.base, landed.head, path, [], fullFile);

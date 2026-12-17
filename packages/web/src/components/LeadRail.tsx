@@ -1,9 +1,9 @@
 import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
+import { useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useLastReady, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { RailGroup, RailNote } from './lead-rail-parts';
 import { ActiveWork, PlaybookRow, QueuedWork, RecentWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
@@ -242,42 +242,17 @@ function LiveSource({ projectId }: { projectId: string }) {
   const [selected, select] = useState<SliceId | null>(null);
   const active = work?.active ?? [];
   const sliceId = active.find(slice => slice.sliceId === selected)?.sliceId ?? null;
-  const socket = useTransport();
-  const [snapshot, setSnapshot] = useState<RpcOutput<'git.diff'> | 'loading' | 'error'>('loading');
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    let mounted = true;
-    let pending = false;
-    let queued = false;
-    const load = async () => {
-      if (pending) {
-        queued = true;
-        return;
-      }
-      pending = true;
-      queued = false;
-      try {
-        const target = sliceId === null ? { target: 'working' as const, includeTree: true } : { target: 'slice' as const, sliceId };
-        const diff = await socket.call('git.diff', target, projectId);
-        if (mounted) setSnapshot(diff);
-      } catch {
-        if (mounted) setSnapshot('error');
-      } finally {
-        pending = false;
-        if (mounted && queued) void load();
-      }
-    };
-    setSnapshot('loading');
-    void load();
-    window.addEventListener('focus', load);
-    return () => {
-      mounted = false;
-      window.removeEventListener('focus', load);
-    };
-  }, [socket, projectId, sliceId, attempt]);
+  const [attempt, retry] = useState(0);
+  return <SourceSubscription key={attempt} projectId={projectId} active={active} sliceId={sliceId} onTarget={select}
+    refresh={() => retry(value => value + 1)} />;
+}
+
+function SourceSubscription(props: Omit<React.ComponentProps<typeof LeadSource>, 'source' | 'loadFullFile'>) {
+  const { projectId, sliceId } = props;
+  const entry = useView({ name: 'source', projectId, ...(sliceId ? { sliceId } : {}) });
+  const snapshot = entry.status === 'ready' ? entry.value : entry.status;
   const loadFullFile = useLoadFullFile(projectId, sliceId);
-  return <LeadSource loadFullFile={loadFullFile} projectId={projectId} source={snapshot} refresh={() => setAttempt(value => value + 1)}
-    active={active} sliceId={sliceId} onTarget={select} />;
+  return <LeadSource {...props} loadFullFile={loadFullFile} source={typeof snapshot !== 'string' && snapshot.source === 'none' && !sliceId ? 'error' : snapshot} />;
 }
 
 function Agents({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps) {

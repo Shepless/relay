@@ -1,4 +1,4 @@
-import { DIFF_LIMITS, RPC_CATALOG } from '@relay-v3/contract';
+import { DIFF_LIMITS, RPC_CATALOG, viewSub, viewPatch, type ViewPatch } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -6,6 +6,8 @@ import { open, readlink } from 'node:fs/promises';
 import { platform } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import { ViewHub } from '../views/hub';
+import { liveSource } from '../views/source';
 import { gitHandlers } from '../views/git-handlers';
 import { readReleaseDiff, readSliceDiff, readWorkingDiff, type DiffPlaces } from './diff';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
@@ -368,4 +370,42 @@ test('an unfiltered working diff counts untracked output past the Git buffer lim
     expect(result.files).toHaveLength(DIFF_LIMITS.maxFiles);
     expect(result.paths).toHaveLength(DIFF_LIMITS.maxPaths);
   });
+});
+
+test('Source shares reads per target, skips identical payloads and releases the last subscriber', async () => {
+  const { conn, repo, worktrees } = project();
+  const build = await worktrees.createBuild(RUN, 'relay/one');
+  const drain = new AbortController();
+  const reads: Promise<void>[] = [];
+  const sent: ViewPatch[] = [];
+  const source = liveSource(conn, worktrees, repo, drain.signal, call => {
+    reads.push(call);
+    return call;
+  });
+  const hub = new ViewHub(conn, { source }, patch => sent.push(viewPatch.parse(patch)));
+  cleanups.unshift(() => hub.close());
+  const target = (sliceId?: string) => viewSub.parse({ type: 'view.sub', subId: 'v', view: { name: 'source', projectId: 'p', sliceId } }).view;
+  const edit = (path: string) => worktrees.events.emit({ type: 'working_tree.dirty', path });
+  hub.subscribe('one', target());
+  hub.subscribe('two', target());
+  hub.subscribe('slice', target(S1));
+  await Promise.all(reads);
+  expect(reads).toHaveLength(2);
+  expect(sent).toHaveLength(3);
+  edit(repo);
+  await Promise.all(reads);
+  expect(sent).toHaveLength(3);
+  hub.unsubscribe('one');
+  for (const path of [repo, build.path]) {
+    writeFileSync(join(path, 'live.txt'), 'edit');
+    edit(path);
+  }
+  await Promise.all(reads);
+  expect(sent.slice(3).map(patch => patch.subId).sort()).toEqual(['slice', 'two']);
+  for (const patch of sent.slice(3)) expect(patch).toMatchObject({ rev: 2, view: { value: { totalFiles: 1 } } });
+  hub.unsubscribe('two');
+  edit(repo);
+  drain.abort();
+  edit(build.path);
+  expect(reads).toHaveLength(5);
 });

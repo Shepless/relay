@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearResolutionRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
+import { RepoEventBus } from './events';
 import { prepareWorktree, readBuildRecipe, type InstallOptions } from './worktree-setup';
 
 /**
@@ -63,6 +64,8 @@ interface WorktreeSpec {
 
 /** The project's git service: its main branch, and the worktrees made from it. */
 export class Worktrees {
+  readonly events = new RepoEventBus();
+
   /** Milestone worktrees being made, by milestone: parallel slices of one milestone share the one in flight rather than each clearing the other's half-made folder. */
   private readonly milestoneBuilds = new Map<string, Promise<Worktree>>();
 
@@ -192,17 +195,14 @@ export class Worktrees {
       this.conn.prepare(SET_STATE).run(state, worktree.id);
       this.conn.changed('worktrees', worktree.id);
     });
+    this.events.emit({ type: 'worktree.changed', path: worktree.path });
   }
 
   /** Puts the worktree back at `commit`: tracked changes reset, untracked files removed, ignored ones (its dependencies) kept. */
   async resetTo(worktree: Worktree, commit: string = worktree.baseCommit): Promise<Worktree> {
     await runGit(worktree.path, ['reset', '--hard', '--quiet', commit]);
     await runGit(worktree.path, ['clean', '-fd', '--quiet']);
-    this.conn.transaction(() => {
-      this.conn.prepare(SET_BASE).run(commit, worktree.id);
-      this.conn.changed('worktrees', worktree.id);
-    });
-    return { ...worktree, baseCommit: commit };
+    return this.setBase(worktree, commit);
   }
 
   /** Records that the worktree's work now sits on `commit` (rebased onto it), its files left as they are. */
@@ -211,6 +211,7 @@ export class Worktrees {
       this.conn.prepare(SET_BASE).run(commit, worktree.id);
       this.conn.changed('worktrees', worktree.id);
     });
+    this.events.emit({ type: 'worktree.changed', path: worktree.path });
     return { ...worktree, baseCommit: commit };
   }
 
@@ -219,6 +220,7 @@ export class Worktrees {
     if ((await runGit(worktree.path, ['status', '--porcelain'])).trim() === '') return;
     await runGit(worktree.path, ['add', '-A']);
     await runGit(worktree.path, ['commit', '--quiet', '--no-verify', '-m', message]);
+    if (worktree.branch) this.events.emit({ type: 'branch.moved', branch: worktree.branch });
   }
 
   /** The paths the worktree has changed since its base: committed, staged, unstaged and untracked. */
@@ -343,5 +345,6 @@ export class Worktrees {
       this.conn.prepare(MARK_REMOVED).run(final, this.now(), worktree.id);
       this.conn.changed('worktrees', worktree.id);
     });
+    this.events.emit({ type: 'worktree.changed', path: worktree.path });
   }
 }

@@ -31,6 +31,7 @@ const systemView = <const N extends string, V>(view: N, value: Schema<V>) => ({
   value: object({ name: literal(view), value }),
 });
 
+const source = projectView('source', { sliceId: optional(sliceId) }, RPC_CATALOG['git.diff'].output);
 const plan = projectView('plan', {}, RPC_CATALOG['roadmap.get'].output);
 const slice = projectView('slice', { sliceId }, RPC_CATALOG['pipeline.slice'].output);
 const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);
@@ -114,7 +115,7 @@ const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
-  plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, baseline.ref, releases.ref, preview.ref,
+  source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, baseline.ref, releases.ref, preview.ref,
   projectWorkflows.ref, triggers.ref,
   all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref,
 );
@@ -122,7 +123,7 @@ const viewRef = discriminated(
 /** A view's name with its current value. */
 const viewValue = discriminated(
   'name',
-  plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, baseline.value, releases.value,
+  source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, baseline.value, releases.value,
   preview.value, projectWorkflows.value, triggers.value,
   all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value,
 );

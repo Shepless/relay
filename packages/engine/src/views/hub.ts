@@ -32,7 +32,9 @@ export interface ViewSource<V> {
 }
 
 /** The views this engine serves: each makes the source of one view target, given that target. */
-export type ViewSources = { readonly [N in ViewName]?: (target: Target<N>) => ViewSource<ValueOf<N>> };
+type PushSource<V> = { follow(publish: (value: V) => void): () => void };
+export type ViewSources = { readonly [N in ViewName]?: (target: Target<N>) =>
+  N extends 'source' ? PushSource<ValueOf<N>> : ViewSource<ValueOf<N>> };
 
 /** Where the hub hears of committed changes: `SqlConnection`'s post-commit bus. */
 interface ChangeBus {
@@ -43,7 +45,8 @@ interface ChangeBus {
 interface LiveView {
   readonly key: string;
   readonly name: ViewName;
-  readonly source: ViewSource<unknown>;
+  readonly source: ViewSource<unknown> | PushSource<unknown>;
+  stop?: () => void;
   value: unknown;
   rev: number;
   readonly dirty: Map<string, Set<string | number>>;
@@ -78,7 +81,7 @@ export class ViewHub {
     const view = this.view(ref);
     view.subs.add(subId);
     this.subs.set(subId, view.key);
-    this.sendTo(subId, view);
+    if (view.rev) this.sendTo(subId, view);
   }
 
   unsubscribe(subId: string): void {
@@ -87,17 +90,22 @@ export class ViewHub {
     this.subs.delete(subId);
     const view = this.live.get(key);
     view?.subs.delete(subId);
-    if (view?.subs.size === 0) this.live.delete(key); // nobody watches it: stop keeping it current
+    if (view?.subs.size === 0) {
+      view.stop?.();
+      this.live.delete(key);
+    }
   }
 
   /** The view target's current value, kept current while it has subscribers, else read once. */
-  value<N extends ViewName>(ref: Target<N> & { readonly name: N }): ValueOf<N> {
+  value<N extends Exclude<ViewName, 'source'>>(ref: Target<N> & { readonly name: N }): ValueOf<N> {
     const view = this.live.get(keyOf(ref));
     if (view) {
       this.flush();
       return view.value as ValueOf<N>;
     }
-    return this.source(ref).load() as ValueOf<N>;
+    const source = this.source(ref);
+    if (!('load' in source)) throw new Error('This view requires a subscription');
+    return source.load() as ValueOf<N>;
   }
 
   /** Applies every pending change now and pushes each view that changed. */
@@ -116,6 +124,7 @@ export class ViewHub {
 
   close(): void {
     this.stop();
+    for (const view of this.live.values()) view.stop?.();
     this.live.clear();
     this.subs.clear();
   }
@@ -123,7 +132,7 @@ export class ViewHub {
   private noteChange(table: string, entityId: string | number): void {
     let any = false;
     for (const view of this.live.values()) {
-      if (!view.source.tables.has(table)) continue;
+      if (!('tables' in view.source) || !view.source.tables.has(table)) continue;
       const ids = view.dirty.get(table) ?? new Set();
       view.dirty.set(table, ids.add(entityId));
       any = true;
@@ -142,7 +151,7 @@ export class ViewHub {
   }
 
   private apply(view: LiveView): void {
-    if (view.dirty.size === 0) return;
+    if (view.dirty.size === 0 || !('update' in view.source)) return;
     const next = view.source.update(view.value, view.dirty);
     view.dirty.clear();
     if (next === view.value) return;
@@ -155,13 +164,23 @@ export class ViewHub {
     const existing = this.live.get(key);
     if (existing) return existing;
     const source = this.source(ref);
-    const view: LiveView = { key, name: ref.name, source, value: source.load(), rev: 1, dirty: new Map(), subs: new Set() };
+    const view: LiveView = { key, name: ref.name, source, value: undefined, rev: 0, dirty: new Map(), subs: new Set() };
+    if ('follow' in source) {
+      view.stop = source.follow(value => {
+        view.value = value;
+        view.rev++;
+        for (const id of view.subs) this.sendTo(id, view);
+      });
+    } else {
+      view.value = source.load();
+      view.rev = 1;
+    }
     this.live.set(key, view);
     return view;
   }
 
-  private source(ref: Target<ViewName>): ViewSource<unknown> {
-    const make = this.sources[ref.name] as ((target: Target<ViewName>) => ViewSource<unknown>) | undefined;
+  private source(ref: Target<ViewName>): LiveView['source'] {
+    const make = this.sources[ref.name] as ((target: Target<ViewName>) => LiveView['source']) | undefined;
     if (!make) throw new Error(`This engine does not serve the ${ref.name} view`);
     return make(ref);
   }

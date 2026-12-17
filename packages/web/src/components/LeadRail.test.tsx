@@ -87,27 +87,23 @@ test('blocked storage leaves keyboard resizing available', () => {
 const clean = { source: 'worktree', worktree: { path: '/repo', branch: 'main' }, baseCommit: null, headCommit: null,
   files: [], slices: [], totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
 
-test('focus during a Source read queues one fresh snapshot only while Source stays open', async () => {
+test('Source renders pushed revisions without focus reads and resubscribes after leaving', async () => {
   const wire = mountRail();
   const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button'));
-  const focus = () => act(() => void window.dispatchEvent(new Event('focus')));
+  expect(wire.views()).not.toContain('source');
   act(() => source!.click());
-  focus();
-  focus();
-  expect(wire.calls('git.diff')).toHaveLength(1);
-  await wire.answer('git.diff', clean);
-  expect(wire.calls('git.diff')).toHaveLength(2);
-  await wire.answer('git.diff', { ...clean, worktree: { ...clean.worktree, branch: 'updated' } });
+  await wire.show('source', clean);
+  expect(document.body.textContent).toContain('No local changes');
+  await wire.show('source', { ...clean, worktree: { ...clean.worktree, branch: 'updated' } });
   expect(document.querySelector('[aria-label="Branch / Worktree: updated"]')).not.toBeNull();
-  expect(wire.calls('git.diff')).toHaveLength(2);
-  focus();
-  focus();
+  act(() => void window.dispatchEvent(new Event('focus')));
+  expect(wire.calls('git.diff')).toEqual([]);
   act(() => agents!.click());
-  await wire.answer('git.diff', clean);
-  expect(wire.calls('git.diff')).toHaveLength(3);
+  act(() => source!.click());
+  expect(wire.views().filter(name => name === 'source')).toHaveLength(2);
 });
 
-test('the phone inspector loads Source only on activation and recovers through retry and refresh', async () => {
+test('the phone inspector subscribes only on activation and retries a failed view', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const mount = (open: boolean) => renderOnWire(<LeadActivity {...props} open={open} onOpenChange={noop} />);
   const closed = mount(false);
@@ -118,19 +114,10 @@ test('the phone inspector loads Source only on activation and recovers through r
   const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group-item"]'));
   expect(agents?.textContent).toBe('Agents');
   expect(agents?.dataset.state).toBe('on');
-  expect(wire.calls('git.diff')).toEqual([]);
+  expect(wire.views()).not.toContain('source');
   act(() => source!.click());
-  const request = { target: 'working', includeTree: true };
-  expect(wire.calls('git.diff')).toEqual([request]);
-  await wire.fail('git.diff', 'failed');
+  await wire.failView('source', 'failed');
   act(() => document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
-  await wire.answer('git.diff', clean);
-  expect(document.body.textContent).toContain('No local changes');
-  act(() => void window.dispatchEvent(new Event('focus')));
-  expect(wire.calls('git.diff')).toEqual([request, request, request]);
-  await wire.answer('git.diff', { ...clean, worktree: { ...clean.worktree, branch: 'feature' } });
-  expect(document.body.textContent).toContain('feature');
-  act(() => agents!.click());
-  act(() => void window.dispatchEvent(new Event('focus')));
-  expect(wire.calls('git.diff')).toHaveLength(3);
+  expect(wire.views().filter(name => name === 'source')).toHaveLength(2);
+  expect(document.querySelector('[aria-label="Reading working tree"]')).not.toBeNull();
 });

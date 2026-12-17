@@ -79,7 +79,10 @@ test('the merge queue keeps FIFO order across a crash, holds a conflict, release
 
   const after = openProjectDatabase(path);
   reconcileAfterRestart(after, clock.now());
-  const { queue, landed, retested } = testQueue(after, testWorktrees(after, repo.root, repo.repo));
+  const trees = testWorktrees(after, repo.root, repo.repo);
+  const events: import('./events').RepoEvent[] = [];
+  trees.events.on(event => events.push(event));
+  const { queue, landed, retested } = testQueue(after, trees);
   const runner = testRunner(after, { ...scriptedAdapters().adapters, merge: queue }, clock);
   const timers = [vi.spyOn(globalThis, 'setInterval'), vi.spyOn(globalThis, 'setTimeout')];
   const woken: string[] = [];
@@ -98,6 +101,8 @@ test('the merge queue keeps FIFO order across a crash, holds a conflict, release
   expect(after.prepare('SELECT count(*) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL').get()).toEqual({ n: 0 });
   expect([read(repo.repo, 'shared.txt'), read(repo.repo, 's3.txt')]).toEqual(['one\nONE\nthree\n', 'three']);
   for (const timer of timers) expect(timer).not.toHaveBeenCalled();
+  expect(events).toContainEqual({ type: 'branch.moved', branch: 'main' });
+  expect(events).toContainEqual(expect.objectContaining({ type: 'worktree.changed' }));
   after.db.close();
 });
 

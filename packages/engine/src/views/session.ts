@@ -14,6 +14,7 @@ import { backfillTurnUsage, type UsageWatermark } from '../acp/usage-sync';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
+import { liveSource } from './source';
 import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSources } from './hub';
 import type { MergedPullRequests } from '../git/milestone-branch';
@@ -222,11 +223,17 @@ export class EngineSession {
     backfillToolCallSummaries(conn, options.blobs); // reads only the blobs of tool calls still lacking their summary
     const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
     const queue = new ChatQueue(conn, options.blobs, this.now);
+    const { worktrees, repoDir } = options;
+    const git = worktrees && repoDir ? {
+      views: { source: liveSource(conn, worktrees, repoDir, this.stopCalls.signal, call => this.track(call)) },
+      handlers: gitHandlers({ conn, repoDir, worktrees, signal: this.stopCalls.signal }),
+    } : { views: {}, handlers: {} };
     this.hub = new ViewHub(conn, {
       plan: () => planSource(conn),
       slice: ({ sliceId }) => sliceSource(conn, sliceId, options.blobs),
       roadmapScope: (scope) => roadmapScopeSource(conn, scope, () => this.snapshots.workflows?.workflows ?? null),
       workRail: () => workRailSource(conn),
+      ...git.views,
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
       ...(triggers ? { triggers: () => triggersSource(triggers) } : {}),
@@ -256,7 +263,7 @@ export class EngineSession {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
       }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
-      ...(options.repoDir && options.worktrees ? gitHandlers({ conn, repoDir: options.repoDir, worktrees: options.worktrees, signal: this.stopCalls.signal }) : {}),
+      ...git.handlers,
       ...recordsHandlers(options, this.now, onDeleted, chat),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
@@ -415,6 +422,7 @@ export class EngineSession {
     this.leases.clear();
     this.abandonedLeases.clear();
     this.stopCalls.abort();
+    this.options.worktrees?.events.close();
     this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
     try {
       try {
