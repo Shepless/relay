@@ -2,11 +2,11 @@ import { createContext, Suspense, useCallback, useContext, useEffect, useLayoutE
 import { createPortal } from 'react-dom';
 import { Icon } from '../components/relay/Icon';
 import { Modal, ModalClose, ModalDescription, ModalTitle } from '../ui/modal';
-import { Tabs, TabsList, TabsTrigger } from '../ui/tabs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cn } from '../ui/cn';
 import { NAV_ICON } from './AppShell';
-import { navigate, SETTINGS_NAV, SETTINGS_TABS, settingsCloseHref, settingsOverlayHref, type AppLocation, type SettingsOverlay, type SettingsSection } from './nav';
+import { closeSettings, navigate, SETTINGS_NAV, SETTINGS_TABS, settingsOverlayHref, type AppLocation, type SettingsOverlay, type SettingsSection } from './nav';
 
 /** What each tab is called; `nav.ts` names the tabs, the modal words them. */
 const TAB_LABEL: Readonly<Record<string, string>> = {
@@ -92,6 +92,8 @@ export function SettingsModal({ location, updateTo, children }: SettingsModalPro
   const phone = useMediaQuery(BELOW_MD);
   const overlay = useLast<SettingsOverlay>(location.settings);
   const open = location.settings !== null;
+  // The app hands over no screen once closed; the last one stays so the modal fades out showing what it showed.
+  const screen = useLast<ReactNode>(open ? children : null);
   const returnFocus = useFocusReturn(open, overlay?.section ?? null);
   const [headerContainer, setHeaderContainer] = useState<HTMLElement | null>(null);
   const [tabActionsContainer, setTabActionsContainer] = useState<HTMLElement | null>(null);
@@ -106,25 +108,22 @@ export function SettingsModal({ location, updateTo, children }: SettingsModalPro
     <ChromeContext.Provider value={slots}>
       <Modal
         open={open}
-        onOpenChange={(next) => !next && navigate(settingsCloseHref(location), { replace: true })}
+        onOpenChange={(next) => !next && closeSettings(location)}
         size={phone ? 'full' : section === 'workflows' ? 'settings-wide' : 'settings'}
         overlayClassName="md:left-[var(--container-rail-nav)]"
         onPointerDownOutside={keepDockClicks}
         onCloseAutoFocus={returnFocus}
         header={<SettingsHeader section={section} bordered={tabs.length === 0} statusRef={setHeaderContainer} />}
       >
-        {activeTab !== undefined && (
-          <TabBar
-            section={section}
-            tabs={tabs}
-            active={activeTab}
-            counts={tabCounts}
-            updateDot={section === 'server' && updateTo !== null}
-            onChange={(tab) => navigate(settingsOverlayHref(location, section, tab), { replace: true })}
-            actionsRef={setTabActionsContainer}
-          />
+        {activeTab === undefined ? (
+          <Body section={section} tabs={tabs} tab={undefined}>{screen}</Body>
+        ) : (
+          // One Tabs root over the bar and the panels, so each tab's `aria-controls` names a panel that exists.
+          <Tabs value={activeTab} onValueChange={(tab) => navigate(settingsOverlayHref(location, section, tab), { replace: true })}>
+            <TabBar section={section} tabs={tabs} counts={tabCounts} updateDot={section === 'server' && updateTo !== null} actionsRef={setTabActionsContainer} />
+            <Body section={section} tabs={tabs} tab={activeTab}>{screen}</Body>
+          </Tabs>
         )}
-        <Body section={section} tab={activeTab}>{children}</Body>
       </Modal>
     </ChromeContext.Provider>
   );
@@ -193,30 +192,26 @@ function SettingsHeader({ section, bordered, statusRef }: SettingsHeaderProps) {
 interface TabBarProps {
   readonly section: SettingsSection;
   readonly tabs: readonly string[];
-  readonly active: string;
   readonly counts: TabCounts;
   /** Marks the Updates tab while an update waits. */
   readonly updateDot: boolean;
-  readonly onChange: (tab: string) => void;
   readonly actionsRef: (element: HTMLElement | null) => void;
 }
 
 /** The section's tabs, which scroll sideways rather than wrap, and the screen's actions at the trailing end. */
-function TabBar({ section, tabs, active, counts, updateDot, onChange, actionsRef }: TabBarProps) {
+function TabBar({ section, tabs, counts, updateDot, actionsRef }: TabBarProps) {
   const label = SETTINGS_NAV.find((item) => item.id === section)?.label ?? section;
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border pr-3 md:pr-5">
-      <Tabs value={active} onValueChange={onChange}>
-        <TabsList aria-label={label} className="h-full min-w-0 flex-1 gap-4 overflow-x-auto pl-3 [scrollbar-width:none] md:gap-5 md:pl-5 [&::-webkit-scrollbar]:hidden">
-          {tabs.map((tab) => (
-            <TabsTrigger key={tab} value={tab} className="text-sm md:text-[13px]">
-              {TAB_LABEL[tab] ?? tab}
-              {counts[tab] !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{counts[tab]}</span>}
-              {updateDot && tab === 'updates' && <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" />}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
+      <TabsList aria-label={label} className="h-full min-w-0 flex-1 gap-4 overflow-x-auto pl-3 [scrollbar-width:none] md:gap-5 md:pl-5 [&::-webkit-scrollbar]:hidden">
+        {tabs.map((tab) => (
+          <TabsTrigger key={tab} value={tab} className="text-sm md:text-[13px]">
+            {TAB_LABEL[tab] ?? tab}
+            {counts[tab] !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{counts[tab]}</span>}
+            {updateDot && tab === 'updates' && <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" />}
+          </TabsTrigger>
+        ))}
+      </TabsList>
       <div ref={actionsRef} className="flex shrink-0 items-center gap-1.5" />
     </div>
   );
@@ -224,18 +219,26 @@ function TabBar({ section, tabs, active, counts, updateDot, onChange, actionsRef
 
 interface BodyProps {
   readonly section: SettingsSection;
+  readonly tabs: readonly string[];
   /** The shown tab; none for a section with a single panel. */
   readonly tab: string | undefined;
   readonly children: ReactNode;
 }
 
-/** The screen's room: a scrolling panel under the tabs, or for a canvas section the whole body. A section's screen mounts afresh, so no chrome outlives it. */
-function Body({ section, tab, children }: BodyProps) {
+/**
+ * The screen's room: a scrolling panel under the tabs, or for a canvas section the whole body. A section's screen mounts afresh, so no chrome outlives it.
+ * Every tab has its panel, so its trigger's `aria-controls` resolves. The shown tab's panel keeps one key whichever tab it is, so switching tabs never remounts
+ * the screen; the others are hidden and empty.
+ */
+function Body({ section, tabs, tab, children }: BodyProps) {
   const screen = <Suspense key={section} fallback={null}>{children}</Suspense>;
   if (tab === undefined) return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{screen}</div>;
   return (
-    <div role="tabpanel" aria-label={TAB_LABEL[tab] ?? tab} className="chat-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3 md:p-5">
-      {screen}
-    </div>
+    <>
+      <TabsContent key="shown" value={tab} aria-label={TAB_LABEL[tab] ?? tab} className="chat-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3 md:p-5">
+        {screen}
+      </TabsContent>
+      {tabs.filter((each) => each !== tab).map((each) => <TabsContent key={each} value={each} forceMount className="hidden" />)}
+    </>
   );
 }

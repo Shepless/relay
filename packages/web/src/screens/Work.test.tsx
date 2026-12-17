@@ -532,6 +532,15 @@ test('a ?slice= deep link opens that slice and closing it clears only ?slice', a
   expect(window.location.hash).toBe('#/p/p1/work?tab=board');
 });
 
+test('a slice opened while System settings are open waits behind them, keeping its link and the settings, and returns when they close', async () => {
+  const screen = await render(`#/p/p1/work?tab=board&slice=${BLOCKED}&settings=server`);
+  expect(dialog()).toBeNull(); // its scrim would cover the Settings Dock
+  expect(window.location.hash).toBe(`#/p/p1/work?tab=board&slice=${BLOCKED}&settings=server`);
+  go(`#/p/p1/work?tab=board&slice=${BLOCKED}`);
+  await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
+  expect(dialog()?.querySelector('header span.tabular-nums')?.textContent).toBe('M6 › 03');
+});
+
 test('a ?slice= that is no slice id opens nothing', async () => {
   await render('#/p/p1/work?tab=board&slice=not-a-slice');
   expect(dialog()).toBeNull();

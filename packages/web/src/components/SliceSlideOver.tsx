@@ -53,7 +53,10 @@ interface SliceSlideOverProps {
 }
 
 export function SliceSlideOver({ sliceId, ...body }: SliceSlideOverProps) {
-  return sliceId === null ? null : <SliceBody key={sliceId} sliceId={sliceId} {...body} />;
+  // System settings take the screen: this sheet's scrim would otherwise cover the Settings Dock and its modal focus trap would
+  // keep the dock from being used. The page keeps the slice, so the sheet returns when settings close.
+  const settingsOpen = useLocation().settings !== null;
+  return sliceId === null || settingsOpen ? null : <SliceBody key={sliceId} sliceId={sliceId} {...body} />;
 }
 
 /** One read made when the component mounts; its answer, or why it failed. */

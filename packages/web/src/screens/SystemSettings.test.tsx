@@ -106,7 +106,7 @@ test('General opens on Appearance alone, as grey bars until the settings are rea
   expect(radios('Surface tint')).toEqual(['OriginalNeutral*', 'GraphiteWarm stone', 'CarbonOLED black', 'MidnightSlate navy', 'ForestDeep pine', 'EspressoDark umber']);
   expect(document.body.textContent).not.toMatch(/From the logo|Calm/);
   expect(['Appearance', 'Lead', 'Notifications', 'Global house rules', 'Host'].map((title) => region(title) !== null)).toEqual([true, false, false, false, false]);
-  expect(chrome()).toBe('Saved');
+  expect(chrome() ?? '').toBe(''); // Appearance is not an auto-saved global.settings tab
 
   pick('Carbon');
   expect(radios('Surface tint')).toContain('CarbonOLED black*');
@@ -126,15 +126,15 @@ test('General shows only the tab named, keeps the settings it read across tab sw
   expect(shown()).toEqual(['Appearance']);
   expect(screen.calls('global.rules')).toEqual([]);
 
-  for (const [tab, title] of [['lead', 'Lead'], ['notifications', 'Notifications'], ['rules', 'Global house rules']] as const) {
+  for (const [tab, title, status] of [['lead', 'Lead', 'Saved'], ['notifications', 'Notifications', 'Saved'], ['rules', 'Global house rules', '']] as const) {
     screen.showTab(tab);
     expect(shown()).toEqual([title]);
+    expect(chrome() ?? '').toBe(status); // only the auto-saved tabs say Saved; House rules saves by its own button
   }
   expect(screen.calls('global.rules')).toEqual([{ op: 'get' }]);
   screen.showTab('bogus'); // a tab the section lacks is its first
   expect(shown()).toEqual(['Appearance']);
   expect(screen.calls('global.settings.get')).toHaveLength(1);
-  expect(chrome()).toBe('Saved');
 });
 
 test('General says why the settings could not be read and reads them again on Retry', async () => {
@@ -151,7 +151,7 @@ test('General says why the settings could not be read and reads them again on Re
   expect(document.querySelector('[role="alert"]')).toBeNull();
   expect(screen.calls('global.settings.get')).toHaveLength(2);
   await screen.answer('global.settings.get', { settings: SETTINGS });
-  expect(chrome()).toBe('Saved');
+  expect(radios('Highlight')).toHaveLength(6);
 });
 
 test('Global house rules load from global.rules, save only once edited, and say why a refused save failed', async () => {
@@ -321,6 +321,7 @@ test('Server & Updates shows only the tab named, each with its own panels, witho
   for (const [tab, titles] of tabs) {
     screen.showTab(tab);
     expect(shownPanels()).toEqual(titles);
+    expect(chrome() ?? '').toBe(''); // the server's tabs act by their own buttons, so none says Saved
   }
   expect(screen.calls('global.server.status')).toEqual([]);
 });

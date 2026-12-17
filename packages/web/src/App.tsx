@@ -78,6 +78,13 @@ const whole = <T,>(state: T): T => state;
 const homeKeeping = (location: AppLocation): string =>
   location.settings === null ? homeHref() : settingsOverlayHref({ kind: 'home', params: new URLSearchParams(), settings: null }, location.settings.section, location.settings.tab);
 
+/** The same page of the host's only project, with `location`'s open settings kept over it. */
+function onlyProjectHref(projectId: string, location: Extract<AppLocation, { readonly kind: 'legacyProject' }>): string {
+  if (location.settings === null) return projectHref(projectId, location.screen, Object.fromEntries(location.params));
+  const page: AppLocation = { kind: 'project', projectId, screen: location.screen, params: location.params, settings: null };
+  return settingsOverlayHref(page, location.settings.section, location.settings.tab);
+}
+
 /**
  * Where the location must be replaced to, if anywhere: an alias by its canonical hash; once the projects are known,
  * an old project-less link by the same page of the only project (else Home) and a project that is gone by Home (its open settings kept).
@@ -87,7 +94,7 @@ function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | nul
   if (projectIds === null) return null;
   if (location.kind === 'legacyProject') {
     const [only, ...others] = projectIds;
-    return only !== undefined && others.length === 0 ? projectHref(only, location.screen, Object.fromEntries(location.params)) : homeKeeping(location);
+    return only !== undefined && others.length === 0 ? onlyProjectHref(only, location) : homeKeeping(location);
   }
   return location.kind === 'project' && !projectIds.has(location.projectId) ? homeKeeping(location) : null;
 }

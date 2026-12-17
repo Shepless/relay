@@ -96,6 +96,11 @@ test('an old project-less link opens the only project, else Home', async () => {
   expect(window.location.hash).toBe('#/p/p1/releases');
   act(() => app.root.unmount());
 
+  app = renderApp('#/work?tab=releases&settings=server.updates');
+  await app.projects('p1');
+  expect(window.location.hash).toBe('#/p/p1/releases?settings=server.updates');
+  act(() => app.root.unmount());
+
   app = renderApp('#/lead');
   await app.projects('p1', 'p2');
   expect(window.location.hash).toBe('#/home');

@@ -57,6 +57,9 @@ function activeTab(section: Section, named: string | null | undefined): string {
   return tabs.find((each) => each === named) ?? tabs[0] ?? '';
 }
 
+/** The General tabs whose controls save the moment they change; the others save by their own action, so `Saved` would mislead there. */
+const AUTO_SAVED_TABS: ReadonlySet<string> = new Set(['lead', 'notifications']);
+
 /**
  * Relay's host-wide settings for the Settings modal's General (theme, Lead, notifications, global house rules) and Server
  * & Updates (host, access, updates, resources, upkeep) sections: the screen shows the one tab the location names. The
@@ -69,7 +72,7 @@ export function SystemSettings({ themePreference, section, tab }: { readonly the
   const current = activeTab(shown, tab ?? location.settings?.tab);
   return (
     <>
-      <SettingsModalChrome header={<SavedStatus settings={settings} />} />
+      <SettingsModalChrome header={shown === 'general' && AUTO_SAVED_TABS.has(current) ? <SavedStatus settings={settings} /> : undefined} />
       {settings.loadError !== null && <SettingsLoadError message={settings.loadError} onRetry={settings.retry} />}
       {shown === 'general' ? <General tab={current} themePreference={themePreference} settings={settings} /> : <Server tab={current} settings={settings} />}
     </>

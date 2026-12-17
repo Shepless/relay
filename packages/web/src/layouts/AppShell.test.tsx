@@ -123,9 +123,12 @@ test('a dock icon is named by a tooltip on focus, opens its area over the page k
   click(dock()[3] as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/lead?chat=c1&settings=workflows');
   expect(window.history.length).toBe(length + 1);
+  // the entry says the owner opened it, so closing steps Back over it instead of stacking another copy of the page
+  expect(window.history.state).toEqual({ relaySettingsPushed: true });
   act(() => root.unmount());
   document.body.innerHTML = '';
 
+  window.history.replaceState(null, '', '#/p/p1/lead?chat=c1&settings=server.updates'); // a link that arrived with Settings open
   const open = renderShell('#/p/p1/lead?chat=c1&settings=server.updates');
   expect(dock().map((button) => button.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'false', 'false', 'true']);
   expect(dock()[4]?.className).toContain('after:bg-primary');

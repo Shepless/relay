@@ -214,9 +214,27 @@ function subscribe(listener: () => void): () => void {
  */
 export function navigate(href: string, options: { readonly replace?: boolean } = {}): void {
   if (href === window.location.hash) return;
-  if (options.replace === true) window.history.replaceState(window.history.state, '', href);
-  else window.location.hash = href;
+  if (options.replace === true) {
+    window.history.replaceState(window.history.state, '', href);
+  } else {
+    const opensSettings = parseHash(window.location.hash).settings === null && parseHash(href).settings !== null;
+    window.location.hash = href;
+    // Remembered on the entry itself, so closing can step Back over it instead of stacking a copy of the page beneath.
+    if (opensSettings) window.history.replaceState({ ...(window.history.state as object | null), [SETTINGS_PUSHED]: true }, '', href);
+  }
   for (const listener of listeners) listener();
+}
+
+const SETTINGS_PUSHED = 'relaySettingsPushed';
+
+/**
+ * Closes the open settings: Back when the owner's own navigation pushed them over the page (so Back never lands on a duplicate
+ * of it), else replaced away (a link that arrived with settings open has no page entry beneath to return to).
+ */
+export function closeSettings(location: AppLocation): void {
+  const state = window.history.state as Record<string, unknown> | null;
+  if (state?.[SETTINGS_PUSHED] === true) window.history.back();
+  else navigate(settingsCloseHref(location), { replace: true });
 }
 
 const currentHash = () => window.location.hash;

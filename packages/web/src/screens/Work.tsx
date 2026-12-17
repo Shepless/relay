@@ -14,7 +14,7 @@ import type { SliceDep } from '../components/SliceTabs';
 import { WorkBoard, ago, indexOf, isReady, type Plan, type PlanIndex } from '../components/WorkBoard';
 import { FilterButton, FilterSheet, NO_FILTER, WorkToolbar, cleared, narrowed, narrows, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { WorkRoadmap } from '../components/WorkRoadmap';
-import { navigate, projectHref, useLocation } from '../layouts/nav';
+import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
@@ -67,7 +67,14 @@ function useWorkLocation(projectId: string) {
     // clearing a highlight replaces the link's entry, so Back does not return to it
     clearHighlight: () => navigate(projectHref(projectId, 'work'), { replace: true }),
     // the slide-over's close drops only `slice`, so the tab and milestone the link also named stay
-    clearSlice: () => navigate(projectHref(projectId, 'work', Object.fromEntries([...params].filter(([key]) => key !== 'slice'))), { replace: true }),
+    clearSlice: () => {
+      const kept = new URLSearchParams([...params].filter(([key]) => key !== 'slice'));
+      // settings opened over the slide-over stay open when it closes
+      const href = location.settings === null
+        ? projectHref(projectId, 'work', Object.fromEntries(kept))
+        : settingsOverlayHref({ kind: 'project', projectId, screen: 'work', params: kept, settings: null }, location.settings.section, location.settings.tab);
+      navigate(href, { replace: true });
+    },
   };
 }
 

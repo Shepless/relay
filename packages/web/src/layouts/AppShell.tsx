@@ -9,7 +9,7 @@ import { cn } from '../ui/cn';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet } from './header-slot';
-import { navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
+import { closeSettings, navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsOverlayHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
 
 interface AppShellProps {
   readonly location: AppLocation;
@@ -110,9 +110,14 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onNavigate
     onNavigate();
     navigate(href, { replace: activeSection !== null });
   };
+  // The open section's icon toggles it closed the way Back would, not by stacking another copy of the page.
+  const close = () => {
+    onNavigate();
+    closeSettings(location);
+  };
   return (
     <div data-settings-dock className={cn('flex flex-col gap-1.5', !touch && 'pointer-events-auto')}>
-      <SettingsDock activeSection={activeSection} touch={touch} offline={offline} updateAvailable={updateTo !== null} onPick={(id) => go(activeSection === id ? settingsCloseHref(location) : settingsOverlayHref(location, id))} />
+      <SettingsDock activeSection={activeSection} touch={touch} offline={offline} updateAvailable={updateTo !== null} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
       {version !== null && (
         <div className="px-1 text-xs text-muted-foreground">
           <VersionLine version={version} updateTo={updateTo} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} />

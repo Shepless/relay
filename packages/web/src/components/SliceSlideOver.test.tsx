@@ -173,6 +173,20 @@ test('the drawer header says where the slice sits, its title, type and state onc
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Already running');
 });
 
+test('System settings take the screen from the drawer, so its scrim never covers the Settings Dock, and it returns when they close', async () => {
+  window.location.hash = '#/p/p1/work?settings=server';
+  try {
+    const screen = await open();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(screen.calls('roadmap.item')).toEqual([]);
+    window.location.hash = '#/p/p1/work';
+    await act(async () => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  } finally {
+    window.location.hash = '';
+  }
+});
+
 test('a planned slice is deleted only after a confirmation, then the drawer closes; a failure stays in the header', async () => {
   const screen = await open();
   await screen.show(detail({ state: 'planned' }));

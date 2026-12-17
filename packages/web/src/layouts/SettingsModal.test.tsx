@@ -5,7 +5,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { ConfirmModal } from '../ui/modal';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { AppShell } from './AppShell';
-import { useLocation } from './nav';
+import { navigate, useLocation } from './nav';
 import { SettingsModal, SettingsModalChrome } from './SettingsModal';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -22,6 +22,7 @@ afterEach(() => {
   document.body.innerHTML = '';
   window.history.replaceState(null, '', '#');
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 /** The shell and the modal over it, both read from the hash as the app does; `screen` is the open section's page. */
@@ -64,6 +65,10 @@ const pressOn = (element: HTMLElement) =>
   });
 /** Radix listens for a press outside only from the task after the modal mounts. */
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+/** Closing an overlay the owner opened steps Back, which the browser performs in a task of its own, and Radix returns focus in another. */
+const settleBack = async () => {
+  for (let task = 0; task < 3; task += 1) await settle();
+};
 
 test('the modal has the section\'s icon tile, title and scope, Close with its Esc hint, and Radix tabs with the Updates dot', () => {
   renderAt('#/p/p1/lead?chat=c1&settings=server.access', { updateTo: '3.21.0' });
@@ -81,6 +86,9 @@ test('the modal has the section\'s icon tile, title and scope, Close with its Es
   expect(find('[aria-label="Update available"]', tabs()[2] as HTMLElement)).not.toBeNull();
   expect(find('[role="tabpanel"]', card).getAttribute('aria-label')).toBe('Access & Network');
   expect(find('[role="tabpanel"]', card).className).toContain('chat-scroll');
+  // every tab's aria-controls names a panel that exists, and only the shown one is visible
+  for (const tab of tabs()) expect(find(`[role="tabpanel"][id="${tab.getAttribute('aria-controls')}"]`, card)).not.toBeNull();
+  expect(Array.from(card.querySelectorAll('[role="tabpanel"]'), (panel) => panel.getAttribute('data-state'))).toEqual(['active', 'inactive', 'inactive', 'inactive', 'inactive']);
 });
 
 test('a tab switches in place, and Close, Esc and a press on the scrim each drop only the overlay', async () => {
@@ -108,6 +116,51 @@ test('a tab switches in place, and Close, Esc and a press on the scrim each drop
   }
 });
 
+test('opening Settings over a page is one Back entry and closing steps back over it, so Back never lands on a copy of the page; a link that arrived open replaces', async () => {
+  renderAt('#/p/p1/work?tab=board');
+  const length = window.history.length;
+  act(() => navigate('#/p/p1/work?tab=board&settings=server'));
+  expect(window.history.length).toBe(length + 1);
+  expect(modal()).not.toBeNull();
+  click(buttonNamed('Close', modal() as HTMLElement));
+  await settleBack();
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board');
+  expect(modal()).toBeNull();
+  // Back from here leaves the page rather than needing a second press
+  expect(window.history.length).toBe(length + 1);
+  expect(window.history.state).toBeNull();
+
+  window.history.replaceState(null, '', '#/p/p1/work?tab=board&settings=server');
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  click(buttonNamed('Close', modal() as HTMLElement));
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board');
+  expect(window.history.length).toBe(length + 1);
+});
+
+test('the dock icon of the open section closes it the same way Back would', async () => {
+  renderAt('#/home');
+  await settle();
+  act(() => dockIcon('server').click());
+  expect(window.history.state).toEqual({ relaySettingsPushed: true });
+  act(() => dockIcon('server').click());
+  await settleBack();
+  expect(window.location.hash).toBe('#/home');
+  expect(window.history.state).toBeNull(); // on the page's own entry, not a replaced copy of the overlay's
+  expect(modal()).toBeNull();
+});
+
+test('the modal keeps showing its screen while it fades out', async () => {
+  // jsdom has no animations: report one that runs while closed, so Radix holds the modal until its end
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => ({ get animationName() { return element.getAttribute('data-state') === 'closed' ? 'out' : 'in'; }, display: 'block' }) as CSSStyleDeclaration);
+  renderAt('#/home?settings=server', { screen: <p>Server screen</p> });
+  await settle();
+  // the harness hands over no screen once the hash has none; the modal's own last one stays up
+  act(() => void window.history.replaceState(null, '', '#/home'));
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  expect(modal()?.getAttribute('data-state')).toBe('closed');
+  expect(modal()?.textContent).toContain('Server screen');
+});
+
 test('Workflows is one wide panel with no tab bar, its header closed by a rule', () => {
   renderAt('#/home?settings=workflows');
   expect(modal()?.getAttribute('data-size')).toBe('settings-wide');
@@ -125,7 +178,7 @@ test('a screen fills the modal\'s header, tab actions and tab counts through its
   const Screen = () => <SettingsModalChrome header={<span>Saved</span>} tabActions={<button type="button">Add</button>} tabCounts={{ accounts: 3, usage: undefined }} />;
   renderAt('#/home?settings=subscriptions', { screen: <Screen /> });
   expect(find('header', modal() as HTMLElement).textContent).toContain('Saved');
-  expect(find('button', find('[role="tablist"]', modal() as HTMLElement).parentElement?.nextElementSibling as HTMLElement).textContent).toBe('Add');
+  expect(find('button', find('[role="tablist"]', modal() as HTMLElement).nextElementSibling as HTMLElement).textContent).toBe('Add');
   expect(tabs().map((tab) => tab.textContent)).toEqual(['Accounts3', 'Usage & burn']);
 
   act(() => root?.unmount());
@@ -198,7 +251,7 @@ test('closing returns focus to what opened the modal, else to the dock icon of t
   await settle();
   expect(modal()?.contains(document.activeElement)).toBe(true);
   press('Escape');
-  await settle(); // the focus scope returns focus a task after it unmounts
+  await settleBack();
   expect(document.activeElement).toBe(dockIcon('subscriptions'));
 
   const opener = document.body.appendChild(document.createElement('button'));
