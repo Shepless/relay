@@ -1,13 +1,26 @@
 // node --test relay-v3/scripts/: `npm run check` skips the slow phase after a failed fast gate, and prints failures last.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { finalReport, gateLine, runPhases } from './check-run.mjs';
+import { checkPhases, finalReport, gateLine, runPhases } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
 const fakeRun = (failing, ran) => async ({ script }) => {
   ran.push(script);
   return { script, ok: !failing.includes(script), seconds: '1.0', output: `output of ${script}\n` };
 };
+
+test('--static omits only Vitest and preserves both phases and their CPU weights', () => {
+  const [fast, slow] = checkPhases([], 3, 2);
+  assert.deepEqual(fast.map(({ script, weight }) => [script, weight]), [
+    ['build', 1], ['typecheck', 1], ['lint', 1], ['knip', 1],
+  ]);
+  assert.deepEqual(slow, [
+    { script: 'test', weight: 3, args: ['--maxWorkers=3', '--minWorkers=1'] },
+    { script: 'check:fitness', weight: 2, args: [] },
+    { script: 'check:scripts', weight: 2, args: [] },
+  ]);
+  assert.deepEqual(checkPhases(['--static'], 3, 2), [fast, slow.slice(1)]);
+});
 
 test('a failed fast gate lets its phase finish but skips the slow phase', async () => {
   const ran = [];

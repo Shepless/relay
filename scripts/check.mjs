@@ -8,7 +8,7 @@
 // Exits 1 if any gate fails.
 import { spawn } from 'node:child_process';
 import { checkBudget, slotPool } from './check-budget.mjs';
-import { finalReport, gateLine, runPhases } from './check-run.mjs';
+import { checkPhases, finalReport, gateLine, runPhases } from './check-run.mjs';
 
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
@@ -23,14 +23,7 @@ const env = {
   GOMAXPROCS: process.env.GOMAXPROCS || String(budget),
 };
 
-const vitestArgs = [`--maxWorkers=${workers}`, '--minWorkers=1'];
-const PHASES = [
-  ['build', 'typecheck', 'lint', 'knip'].map((script) => ({ script, weight: 1, args: [] })),
-  [
-    { script: 'test', weight: workers, args: vitestArgs },
-    ...['check:fitness', 'check:scripts'].map((script) => ({ script, weight: nodeTestWidth, args: [] })),
-  ],
-];
+const phases = checkPhases(process.argv.slice(2), workers, nodeTestWidth);
 
 /** Runs one npm script with its output captured, and prints one line when it ends. */
 function gate({ script, args }) {
@@ -55,6 +48,6 @@ function gate({ script, args }) {
 
 console.log(`v3 check: CPU budget ${budget}, Vitest workers ${workers}, node --test files at once ${nodeTestWidth} (RELAY_CPU_BUDGET / VITEST_MAX_WORKERS to change)`);
 const started = performance.now();
-const report = await runPhases(PHASES, (item) => pool.run(item.weight, () => gate(item)));
+const report = await runPhases(phases, (item) => pool.run(item.weight, () => gate(item)));
 console.log(finalReport(report, ((performance.now() - started) / 1000).toFixed(1)));
 process.exitCode = report.results.every((result) => result.ok) ? 0 : 1;

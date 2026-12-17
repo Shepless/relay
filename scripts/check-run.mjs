@@ -1,5 +1,14 @@
 // The scheduling and reporting rules of `npm run check` (see check.mjs), kept free of processes so they are testable.
 
+export function checkPhases(argv, workers, nodeTestWidth) {
+  const fast = ['build', 'typecheck', 'lint', 'knip'].map((script) => ({ script, weight: 1, args: [] }));
+  const slow = ['check:fitness', 'check:scripts'].map((script) => ({ script, weight: nodeTestWidth, args: [] }));
+  if (!argv.includes('--static')) {
+    slow.unshift({ script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1'] });
+  }
+  return [fast, slow];
+}
+
 /**
  * Runs the phases in order, each one's gates side by side, and stops at the first phase with a failed gate: the
  * later phases are the slow ones (Vitest) and their result would not change the outcome. `run(gate)` resolves to
