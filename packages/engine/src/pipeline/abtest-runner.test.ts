@@ -31,7 +31,7 @@ type Turn = 'build' | 'build-game' | 'approve' | 'hang' | 'reap';
  * and main moved on after; S1's own run recorded a build (whose first check failed, so it was repaired once) and a review.
  * Each replayed turn, picked by the slice its prompt names, does what `turns` says, in order.
  */
-function harness(turns: Record<string, Turn[]>) {
+function harness(turns: Record<string, Turn[]>, flow: Workflow = FEATURE) {
   const { root, repo, cleanup } = tempRepo();
   const conn = testProject(join(root, 'project.db'));
   const base = sh(repo, 'rev-parse', 'HEAD');
@@ -102,11 +102,11 @@ function harness(turns: Record<string, Turn[]>) {
   const bridge = {
     host: (name: string, input: unknown) => {
       hostCalls.push({ name, input });
-      return Promise.resolve(name === 'global.workflows.list' ? { workflows: [{ workflow: FEATURE, scope: 'global', overridden: false }] } : { ok: true });
+      return Promise.resolve(name === 'global.workflows.list' ? { workflows: [{ workflow: flow, scope: 'global', overridden: false }] } : { ok: true });
     },
   } as never;
   const snapshots = () => ({
-    workflows: { workflows: [FEATURE], catalog: [OPUS, GPT].map((slot) => ({ ...slot, available: true })) },
+    workflows: { workflows: [flow], catalog: [OPUS, GPT].map((slot) => ({ ...slot, available: true })) },
     quota: { subscriptions: [subscription('claude', 0), subscription('codex', 0)] }, agents: null, config: null,
   });
   const mailed: string[] = [];
@@ -259,4 +259,14 @@ test('a build replay runs only the checks its changed files call for, as the Con
   await waitUntil(ended(h, runId));
 
   expect(await cardOf(h, runner, runId)).toMatchObject({ trials: [{ challenger: { route: GPT, passed: true, error: null } }] });
+});
+
+test('a build replay holds the project check to the workflow\'s command step limits, not the build step\'s', async () => {
+  const h = harness({ S1: ['build'] }, workflow('feature', {}, { test: { timeout_ms: 200 }, build: { timeout_ms: 600_000, idle_timeout_ms: 600_000 } }));
+  h.conn.db.exec("DELETE FROM project_checks; INSERT INTO project_checks (position, command) VALUES (0, 'sleep 30')");
+  const runner = h.start();
+  const runId = await h.begin(runner, { workflowSlug: 'feature', stepName: 'build', challenger: GPT, sliceIds: [S1 as never], initiatedBy: 'lead' });
+  await waitUntil(ended(h, runId), 20_000);
+
+  expect(await cardOf(h, runner, runId)).toMatchObject({ trials: [{ challenger: { route: GPT, passed: false } }] });
 });

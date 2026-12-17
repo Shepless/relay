@@ -529,16 +529,20 @@ export class AbTestRunner {
     const { sessionId } = opened;
     if (signal.aborted) return { result: { ...failed(reasonOf(signal.reason), turn.route ?? challenger), ...(turn.usage ? { usage: turn.usage } : {}) }, ran: true, sessionId };
     if (turn.outcome === 'failed') return { result: turn, ran: true, sessionId };
-    const outcome = await (builds ? this.checked(worktree, step, dispatchId, signal) : this.judged(dispatchId));
+    const outcome = await (builds ? this.checked(run.stored.workflow, worktree, step, dispatchId, signal) : this.judged(dispatchId));
     return { result: { ...outcome, ...(turn.route ? { route: turn.route } : {}), ...(turn.usage ? { usage: turn.usage } : {}) }, ran: true, sessionId };
   }
 
-  /** A replayed build's outcome: refused when it changed nothing, else the project check on it, recorded nowhere on the slice. */
-  private async checked(worktree: Worktree, step: WorkflowStep, dispatchId: string, signal: AbortSignal): Promise<StepResult> {
+  /**
+   * A replayed build's outcome: refused when it changed nothing, else the project check on it, recorded nowhere on the slice.
+   * The check is held to the workflow's enabled `command` step's limits, as the Control's was; the build's own idle limit is
+   * far shorter than a test run's. A workflow with no such step falls back to `step`.
+   */
+  private async checked(workflow: Workflow, worktree: Worktree, step: WorkflowStep, dispatchId: string, signal: AbortSignal): Promise<StepResult> {
     const changed = await this.options.worktrees.changedFiles(worktree);
     if (changed.length === 0) return { ...failed('The build made no changes: an empty build is not a build'), failureKind: 'empty_build' };
     const { conn, blobs, worktrees, leases } = this.options;
-    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step });
+    const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step: workflow.steps.find((s) => s.enabled && s.step_type === 'command') ?? step });
     return ran.passed ? { outcome: 'succeeded', summary: `${changed.length} files changed; ${ran.summary}` } : { ...failed(ran.summary), ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) };
   }
 

@@ -142,6 +142,12 @@ test('archiving a milestone is refused while a slice is queued or active or a re
   expect(() => store.archiveMilestone('m07', 2, true)).toThrow(RevisionConflict);
 });
 
+test('an annotation screenshot attaches as a jpg', () => {
+  const store = new RoadmapStore(plainConnection(roadmapDb()), () => 5);
+  expect(store.attachRecord('slices', 's001', 1, 'qa/annotate-1.jpg')).toBe(2);
+  expect(() => store.attachRecord('slices', 's001', 2, 'qa/annotate-1.gif')).toThrow(/qa\/<name>\.jpg/);
+});
+
 test('records attach to a milestone or a slice under its revision, notes upsert in place, and a slice inherits its milestone\'s without copies, its own path winning', async () => {
   const db = roadmapDb();
   const announced: Announced[] = [];

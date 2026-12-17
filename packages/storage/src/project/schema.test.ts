@@ -59,6 +59,7 @@ test('project.db migrates once, idempotently, into 30 strict tables and one FTS5
     { version: 27, name: 'decoupled_releases_and_delivery' },
     { version: 28, name: 'dispatch_handoff_blob' },
     { version: 29, name: 'project_checks' },
+    { version: 30, name: 'qa_jpg_attachments' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -648,7 +649,7 @@ test('022 carries a 021 project over: an attachment belongs to one milestone or 
   const refusals = [
     "INSERT INTO record_attachments (path, created_at) VALUES ('designs/x.html', 1)",
     "INSERT INTO record_attachments (milestone_id, slice_id, path, created_at) VALUES ('m1', 's1', 'designs/x.html', 1)",
-    ...['designs/a/b.html', 'designs/.x.html', 'designs/x.md', 'qa/x.jpg', 'reports\\x.md', 'records/x.md', '../designs/x.html']
+    ...['designs/a/b.html', 'designs/.x.html', 'designs/x.md', 'qa/x.gif', 'reports\\x.md', 'records/x.md', '../designs/x.html']
       .map((path) => `INSERT INTO record_attachments (slice_id, path, created_at) VALUES ('s1', '${path}', 1)`),
     `INSERT INTO record_attachments (slice_id, path, note, created_at) VALUES ('s1', 'qa/x.png', '${'n'.repeat(281)}', 1)`,
   ];
@@ -714,7 +715,7 @@ test('025 carries a 024 project over: attachments keep their rows, all 5 file ki
   const insert = (path: string): void => {
     db.prepare("INSERT INTO record_attachments (slice_id, path, created_at) VALUES ('s2', ?, 1)").run(path);
   };
-  for (const path of ['docs/guide.md', 'designs/a.html', 'reports/a.md', 'qa/a.png', 'uploads/photo.jpeg', 'uploads/notes.txt']) expect(() => insert(path), path).not.toThrow();
+  for (const path of ['docs/guide.md', 'designs/a.html', 'reports/a.md', 'qa/a.png', 'qa/a.jpg', 'uploads/photo.jpeg', 'uploads/notes.txt']) expect(() => insert(path), path).not.toThrow();
   for (const path of ['uploads/photo.png.relay-media', 'uploads/.hidden', 'docs/.hidden.md', 'uploads/a/b.png', 'docs/a/b.md', 'uploads\\x.png', 'docs/x.txt', 'uploads/', `uploads/${'x'.repeat(213)}`, 'records/x.md']) {
     expect(() => insert(path), path).toThrow(/CHECK/);
   }

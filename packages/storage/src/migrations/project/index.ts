@@ -28,6 +28,7 @@ import pipelineRepairLanes from './026_pipeline_repair_lanes';
 import decoupledReleasesAndDelivery from './027_decoupled_releases_and_delivery';
 import dispatchHandoffBlob from './028_dispatch_handoff_blob';
 import projectChecks from './029_project_checks';
+import qaJpgAttachments from './030_qa_jpg_attachments';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -60,4 +61,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 27, name: 'decoupled_releases_and_delivery', sql: decoupledReleasesAndDelivery, disableForeignKeys: true },
   { version: 28, name: 'dispatch_handoff_blob', sql: dispatchHandoffBlob },
   { version: 29, name: 'project_checks', sql: projectChecks },
+  { version: 30, name: 'qa_jpg_attachments', sql: qaJpgAttachments },
 ];

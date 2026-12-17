@@ -305,7 +305,7 @@ export class RoadmapStore {
    * there: one row per owner and path, however often it is attached. Returns the owner's new revision.
    */
   attachRecord(table: Revised, id: string, revision: number, path: string, note = ''): number {
-    if (recordKindOf(path) === undefined) throw new RangeError(`${path} is not a project file: docs/<name>.md, designs/<name>.html, reports/<name>.md, qa/<name>.png or uploads/<name>`);
+    if (recordKindOf(path) === undefined) throw new RangeError(`${path} is not a project file: docs/<name>.md, designs/<name>.html, reports/<name>.md, qa/<name>.png, qa/<name>.jpg or uploads/<name>`);
     if ([...note].length > ATTACHMENT_NOTE_MAX_CHARS) throw new RangeError(`An attachment note is at most ${ATTACHMENT_NOTE_MAX_CHARS} characters`);
     return this.editRow(table, id, revision, () => {
       const owner = OWNER_COLUMN[table];

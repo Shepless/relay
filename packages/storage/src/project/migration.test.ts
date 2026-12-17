@@ -61,6 +61,20 @@ test.each([[null], ['   ']])('029 backfills no check from a project whose check 
   db.close();
 });
 
+test('030 carries a 029 project over: attachments keep their ids and notes, and a qa jpg is now allowed', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 29));
+  seedProject(db);
+  db.exec("INSERT INTO record_attachments (id, slice_id, path, note, created_at) VALUES (7, 's1', 'qa/home.png', 'Before', 3)");
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 29);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('SELECT id, slice_id, path, note FROM record_attachments').all()).toEqual([{ id: 7, slice_id: 's1', path: 'qa/home.png', note: 'Before' }]);
+  db.exec("INSERT INTO record_attachments (slice_id, path, created_at) VALUES ('s1', 'qa/annotate-1.jpg', 4)");
+  expect(() => db.exec("INSERT INTO record_attachments (slice_id, path, created_at) VALUES ('s1', 'qa/x.gif', 4)")).toThrow(/CHECK/);
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = 'record_attachments' AND type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name").all())
+    .toEqual([{ name: 'record_attachments_milestone' }, { name: 'record_attachments_path' }, { name: 'record_attachments_slice' }]);
+  db.close();
+});
+
 test('a foreign-key-disabling migration that leaves a dangling reference rolls back entirely and turns foreign keys back on', () => {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON');
