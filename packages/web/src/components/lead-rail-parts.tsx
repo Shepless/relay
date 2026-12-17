@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { cn } from '../ui/cn';
-import { Icon } from './relay/Icon';
+import { Icon, type IconName } from './relay/Icon';
 import { Panel, pressable } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { RailLabel } from './relay/Templates';
@@ -57,7 +57,7 @@ const SIGNAL: Readonly<Record<StatusTone, { readonly stripe: string; readonly te
   };
 })();
 
-export interface RailCardProps {
+interface RailCardProps {
   /** A slice or a Thinking Playbook run: playbooks get a violet wash and border so the two never read alike. */
   readonly kind: 'slice' | 'playbook';
   readonly tone: StatusTone;
@@ -65,36 +65,51 @@ export interface RailCardProps {
   /** Short chips after the type, such as the milestone code. */
   readonly tags?: readonly string[];
   /** Far right of the top line: an age, a queue position. */
-  readonly cue?: string;
+  readonly cue?: string | undefined;
+  readonly model?: string | undefined;
   /** The status line: what the work is doing, then what is known of it. Absent for queued work. */
-  readonly status?: { readonly label: string; readonly detail?: string };
+  readonly status?: { readonly label: string; readonly detail?: string } | undefined;
   /** The active step's place in its workflow: draws the thin bottom track. */
-  readonly progress?: { readonly step: number; readonly total: number };
+  readonly progress?: { readonly step: number; readonly total: number } | undefined;
   /** Quiets the title, for work that has not started. */
   readonly dim?: boolean;
   readonly onClick: () => void;
 }
 
-function StatusLine({ tone, label, detail }: { readonly tone: StatusTone; readonly label: string; readonly detail: string | undefined }) {
+const STEP_ICONS = new Map<string, IconName>([
+  ['architecture', 'Blueprint'], ['ui design', 'Palette'], ['design', 'Palette'], ['build', 'Wrench'],
+  ['review', 'Eye'], ['test', 'Flask'], ['checks', 'Flask'], ['repair', 'FirstAidKit'], ['merge', 'GitMerge'],
+]);
+
+function StatusLine({ tone, status, model, progress }: Pick<RailCardProps, 'tone' | 'status' | 'model' | 'progress'>) {
+  if (!status) return null;
+  const glyph = STEP_ICONS.get(status.label.toLowerCase().replace(/[_-]/g, ' '));
   return (
-    <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <StatusIcon tone={tone} size={14} />
-      <span className={cn('shrink-0 font-medium', SIGNAL[tone].text)}>{label}</span>
-      {detail === undefined ? null : <span className="truncate">· {detail}</span>}
+    <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+      {glyph ? <span data-tone={tone} className={SIGNAL[tone].text}><Icon name={glyph} size={14} /></span> : <StatusIcon tone={tone} size={14} />}
+      <span className={cn('truncate font-medium', SIGNAL[tone].text)}>{status.label}</span>
+      {progress && <span className="shrink-0">{progress.step}/{progress.total}</span>}
+      {model && <span title={model} className="truncate rounded-sm bg-secondary px-1 font-mono text-[11px]">{model}</span>}
+      {status.detail && <span className="truncate">· {status.detail}</span>}
     </div>
   );
 }
 
-function ProgressTrack({ step, total, playbook }: NonNullable<RailCardProps['progress']> & { readonly playbook: boolean }) {
+function ProgressTrack({ step, total }: NonNullable<RailCardProps['progress']>) {
+  // Keep even unusually long workflows within the width of the track.
+  const segments = Math.min(total, 48);
+  const current = Math.floor((step - 1) * segments / total);
   return (
-    <div role="progressbar" aria-label={`Step ${step} of ${total}`} aria-valuenow={step} aria-valuemin={0} aria-valuemax={total} className="mt-2 h-0.5 overflow-hidden rounded-sm bg-secondary">
-      <div className={cn('h-full rounded-sm', playbook ? 'bg-primary' : 'bg-info')} style={{ width: `${Math.min(100, (step / total) * 100)}%` }} />
+    <div role="progressbar" aria-label={`Step ${step} of ${total}`} aria-valuenow={step - 1} aria-valuemin={0} aria-valuemax={total} className="mt-2 flex h-1 gap-1">
+      {Array.from({ length: segments }, (_, index) => (
+        <span key={index} className={cn('flex-1 rounded-sm', index < current ? 'bg-success' : index === current ? 'bg-primary' : 'bg-secondary')} />
+      ))}
     </div>
   );
 }
 
 /** One rail card: type, tags and cue over a 2-line title, a status line and, while a step runs, a thin progress track. */
-export function RailCard({ kind, tone, title, tags = [], cue, status, progress, dim = false, onClick }: RailCardProps) {
+export function RailCard({ kind, tone, title, tags = [], cue, model, status, progress, dim = false, onClick }: RailCardProps) {
   const playbook = kind === 'playbook';
   return (
     <div
@@ -108,15 +123,15 @@ export function RailCard({ kind, tone, title, tags = [], cue, status, progress, 
       <span aria-hidden="true" className={cn('absolute top-2.5 bottom-2.5 left-0 w-0.5 rounded-sm', SIGNAL[tone].stripe)} />
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <span className={cn('inline-flex items-center gap-1', playbook && 'text-primary')}>
-          <Icon name={playbook ? 'workflow' : 'square'} size={12} />
+          <Icon name={playbook ? 'FlowArrow' : 'Kanban'} size={12} />
           {playbook ? 'Playbook' : 'Slice'}
         </span>
         {tags.map((tag) => <span key={tag} className="rounded-sm bg-secondary px-1 tabular-nums">{tag}</span>)}
-        {cue === undefined ? null : <span className="ml-auto tabular-nums">{cue}</span>}
+        {cue === undefined ? null : <span className="ml-auto shrink-0 tabular-nums">{cue}</span>}
       </div>
-      <p className={cn('mt-0.5 line-clamp-2 text-[13px] leading-snug font-medium', dim && 'font-normal text-muted-foreground')}>{title}</p>
-      {status === undefined ? null : <StatusLine tone={tone} label={status.label} detail={status.detail} />}
-      {progress === undefined ? null : <ProgressTrack {...progress} playbook={playbook} />}
+      <p className={cn('mt-0.5 line-clamp-2 break-words text-[13px] leading-snug font-medium', dim && 'font-normal text-muted-foreground')}>{title}</p>
+      <StatusLine tone={tone} status={status} progress={progress} model={model} />
+      {progress === undefined ? null : <ProgressTrack {...progress} />}
     </div>
   );
 }

@@ -11,13 +11,17 @@ import type { RunningAgent } from './lead-chat-state';
 import { StatusRow } from './relay/Panel';
 import { StatusBadge } from './relay/Status';
 import { Rail, Sheet } from './relay/Templates';
-import { Tabs } from './relay/Tabs';
+import { SegmentedControl } from './relay/SegmentedControl';
+import { Icon } from './relay/Icon';
+import { Skeleton } from './relay/Extras';
+import { LeadSource } from './LeadSource';
+import { plainTitle } from './display-subject';
 import { duration } from './SliceStepTrack';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
 type Release = RpcOutput<'release.list'>['releases'][number];
-type Tab = 'live' | 'recent';
+
 
 /** How many shipped releases Recent lists; the Releases screen has the rest. */
 const RECENT_RELEASES = 3;
@@ -38,7 +42,7 @@ interface LeadRailProps {
 }
 
 /**
- * The Lead rail, all work and no chats: Live (Needs you, Active, Queued) or Recent, docked beside the chat from `xl` up.
+ * Agents and Source, docked beside the chat from `xl` up.
  * Narrower screens mount nothing, so no live `workRail`/`releases` subscription or timer runs for a rail nobody sees;
  * they open the same items in `LeadActivity`.
  */
@@ -51,7 +55,7 @@ function DockedRail(props: LeadRailProps) {
   const view = useRailView(props);
   const slot = useRightRailSlot();
   const rail = (
-    <Rail side="right" topBarAligned aria-label="Lead panel" header={<Tabs variant="bar" items={view.tabs} value={view.tab} onValueChange={view.select} />}>
+    <Rail width="lead" side="right" topBarAligned aria-label="Lead panel" header={view.header}>
       {view.panel}
     </Rail>
   );
@@ -70,7 +74,7 @@ export function LeadActivity({ open, ...props }: LeadActivityProps) {
 }
 
 function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook, ...rail }: Omit<LeadActivityProps, 'open'>) {
-  const phone = useMediaQuery(BELOW_MD);
+
   const closeThen =
     <A extends unknown[]>(act: (...args: A) => void) =>
     (...args: A) => {
@@ -84,8 +88,8 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
       onOpenChange={onOpenChange}
       kind="inspector"
       title="Activity"
-      below={<Tabs variant={phone ? 'equal' : 'row'} items={view.tabs} value={view.tab} onValueChange={view.select} />}
-      className="max-md:h-[88%]"
+      below={<div className="px-4 pb-2">{view.header}</div>}
+      className="md:w-rail-lead max-md:h-[88%]"
     >
       <div className="flex flex-col gap-0.5 p-2">{view.panel}</div>
     </Sheet>
@@ -97,7 +101,7 @@ const NO_NEEDS: readonly Need[] = [];
 const NO_SLICES: readonly RailSlice[] = [];
 const NO_PLAYBOOKS: readonly RailPlaybook[] = [];
 
-/** The rail's facts: what needs the owner, what runs and is queued, what just finished, with each tab's count. */
+/** The rail's facts: what needs the owner, what runs and is queued, what just finished. */
 function useRailFacts(projectId: string, needList: readonly Need[] | null, agents: readonly RunningAgent[]) {
   const work = useRailWork(projectId);
   const releases = useLastReady(useView({ name: 'releases', projectId }))?.releases ?? NO_RELEASES;
@@ -133,46 +137,45 @@ function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]
 }
 
 /** The tabs and the open tab's panel, shared by the docked rail and the Activity sheet. */
-function useRailView({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps) {
-  const [tab, setTab] = useState<Tab>('live');
+function useRailView(props: LeadRailProps) {
+  const [tab, setTab] = useState('agents');
+  const phone = useMediaQuery(BELOW_MD);
+  return {
+    header: <SegmentedControl aria-label="Inspector" size={phone ? 'touch' : 'md'} value={tab} onValueChange={setTab} items={[
+      { value: 'agents', label: <><Icon name="Users" />Agents</> },
+      { value: 'source', label: <><Icon name="GitBranch" />Source</> },
+    ]} />,
+    panel: tab === 'agents' ? <Agents {...props} /> : <LeadSource />,
+  };
+}
+
+function Agents({ projectId, needs, leadChats, runningAgents, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps) {
   const facts = useRailFacts(projectId, needs, runningAgents);
   const onOpenWork = () => navigate(projectHref(projectId, 'work'));
   const onOpenReleases = () => navigate(projectHref(projectId, 'releases'));
   const { work, gates, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount } = facts;
 
-  const live =
-    facts.liveCount === 0 ? (
-      facts.loading ? <Loading /> : <RailNote text="All quiet" onOpenWork={onOpenWork} />
-    ) : (
-      <>
-        {needCount > 0 && (
-          <RailGroup title="Needs you" count={needCount} tone="attention">
-            {gates.map((release) => <GateRow key={release.releaseId} release={release} onOpenReleases={onOpenReleases} />)}
-            {facts.needs.map((need) => (
-              <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
-            ))}
-            {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} {...('reason' in owned.status ? { detail: owned.status.reason } : {})} onOpenSlice={onOpenSlice} />)}
-            {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
-          </RailGroup>
-        )}
-        <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
-        <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
-      </>
-    );
-  const recent = work === null ? <Loading /> : <RecentWork recent={work.recent} playbooks={work.playbooks.recent} shipped={facts.shipped} onOpenWork={onOpenWork} onOpenReleases={onOpenReleases} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} />;
-  return {
-    tab,
-    select: (value: string) => setTab(value === 'recent' ? 'recent' : 'live'),
-    tabs: [{ value: 'live', label: 'Live', count: facts.liveCount }, { value: 'recent', label: 'Recent', count: facts.recentCount }],
-    panel: (
-      <div role="tabpanel" aria-label={tab === 'live' ? 'Live' : 'Recent'} className="flex flex-col gap-3">
-        {tab === 'live' ? live : recent}
-      </div>
-    ),
-  };
+  if (!facts.liveCount && !facts.recentCount) {
+    return facts.loading ? <Skeleton className="h-20 w-full" /> : <RailNote text="All quiet" onOpenWork={onOpenWork} />;
+  }
+  return (
+    <div aria-label="Agents" role="region" className="flex shrink-0 flex-col gap-3 px-1 tabular-nums">
+      {needCount > 0 && (
+        <RailGroup title="Needs you" count={needCount} tone="attention">
+          {gates.map((release) => <GateRow key={release.releaseId} release={release} onOpenReleases={onOpenReleases} />)}
+          {facts.needs.map((need) => (
+            <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
+          ))}
+          {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} {...('reason' in owned.status ? { detail: owned.status.reason } : {})} onOpenSlice={onOpenSlice} />)}
+          {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
+        </RailGroup>
+      )}
+      <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
+      <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
+      {work && <RecentWork recent={work.recent} playbooks={work.playbooks.recent} shipped={facts.shipped} onOpenWork={onOpenWork} onOpenReleases={onOpenReleases} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} />}
+    </div>
+  );
 }
-
-const Loading = () => <p className="small px-2 py-3 text-muted-foreground">Loading…</p>;
 
 const waiting = (since: number): string => `waiting ${duration(Date.now() - since)}`;
 
@@ -181,9 +184,9 @@ function GateRow({ release, onOpenReleases }: { readonly release: Release; reado
   return (
     <StatusRow
       layout="stacked"
-      icon="rocket"
+      icon="RocketLaunch"
       code={release.milestoneCode}
-      title={`Approve release ${release.version ?? release.milestoneTitle}`}
+      title={`Approve release ${release.version ?? plainTitle(release.milestoneTitle)}`}
       badge={<StatusBadge tone="needs_user">Gate</StatusBadge>}
       cue={waiting(release.updatedAt)}
       onClick={onOpenReleases}
@@ -208,8 +211,8 @@ function NeedRow({ need, leadChat, onOpenChat, onOpenSlice }: NeedRowProps) {
   return (
     <StatusRow
       layout="stacked"
-      {...(asks ? { icon: 'message-square' as const } : { tone: 'needs_user' as const })}
-      title={need.title}
+      {...(asks ? { icon: 'ChatCircleDots' as const } : { tone: 'needs_user' as const })}
+      title={plainTitle(need.title)}
       badge={<StatusBadge tone="needs_user" icon={asks}>{asks ? 'Ask' : 'Waiting'}</StatusBadge>}
       cue={waiting(need.at)}
       {...(open === undefined ? {} : { onClick: open })}

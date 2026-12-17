@@ -63,6 +63,7 @@ const popover = () => document.querySelector('[data-slot="popover-content"]');
 test('openChatTitle names the open chat (Markdown stripped), New chat before one is open, else Lead', () => {
   const chats = [chat(A, 'I just added **relay** (`/home/relay`)'), chat(B, '# Plan the release')];
   expect(openChatTitle(chats, A)).toBe('I just added relay (/home/relay)');
+  expect(openChatTitle(chats, B)).toBe('Plan the release');
   expect(openChatTitle(chats, null)).toBe('New chat');
   expect(openChatTitle(chats, '99999999-0000-4000-8000-000000000000' as SessionId)).toBe('Lead');
 });

@@ -52,7 +52,7 @@ const KIND = {
   added: ['A', 'text-success'], modified: ['M', 'text-warning'], deleted: ['D', 'text-destructive'], renamed: ['R', 'text-info'],
 } as const;
 
-function ChangeBadge({ status }: { readonly status: DiffFileData['status'] }) {
+export function ChangeBadge({ status }: { readonly status: DiffFileData['status'] }) {
   const [letter, tone] = KIND[status];
   return <span title={status} className={`inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-secondary font-mono text-[11px] font-bold ${tone}`}>{letter}</span>;
 }
@@ -75,9 +75,11 @@ const lineId = (fileId: string, line: number | null | undefined): string => `${f
 
 const REASON = { file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.' } as const;
 
-type HunksProps = Pick<DiffFileProps, 'id' | 'file' | 'controls' | 'onLine' | 'looks' | 'layout' | 'search'>;
+type HunksProps = Pick<DiffFileProps, 'id' | 'file' | 'controls' | 'looks' | 'layout' | 'search'> & {
+  readonly onLine?: DiffFileProps['onLine'];
+};
 
-function Hunks({ id, file, controls, onLine, looks = [], layout = 'unified', search }: HunksProps) {
+export function Hunks({ id, file, controls, onLine, looks = [], layout = 'unified', search }: HunksProps) {
   const { path } = file;
   const marked = (side: Side, n: number) => controls !== null && (controls.composer !== null && covers(controls.composer, path, side, n) || controls.drafts.some((draft) => covers(draft, path, side, n)));
   const endsHere = (side: Side, n: number) => ({
@@ -99,7 +101,7 @@ function Hunks({ id, file, controls, onLine, looks = [], layout = 'unified', sea
     );
   };
   // stable so the memoized rows skip re-rendering while a comment is typed or the search steps elsewhere
-  const comment = useCallback((side: Side, n: number) => onLine(path, side, n), [onLine, path]);
+  const comment = useCallback((side: Side, n: number) => onLine?.(path, side, n), [onLine, path]);
   const onComment = controls === null ? undefined : comment;
   const pairs = useMemo(() => (layout === 'split' ? file.hunks.map((hunk) => pairSplitLines(hunk.lines)) : null), [file.hunks, layout]);
   const selectedOf = (line: DiffLineData) => { const anchor = lineAnchor(line); return anchor !== null && marked(anchor.side, anchor.n); };
@@ -126,7 +128,7 @@ function Hunks({ id, file, controls, onLine, looks = [], layout = 'unified', sea
             const here = marksOf(line);
             return (
               <div key={at} id={here.length > 0 ? lineId(id, line.newLine) : undefined}>
-                <DiffRow line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} highlights={hitsOf(hunkAt, at, true)} onComment={onComment} />
+                <DiffRow compact={onLine === undefined} line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} highlights={hitsOf(hunkAt, at, true)} onComment={onComment} />
                 {under(line, here)}
               </div>
             );

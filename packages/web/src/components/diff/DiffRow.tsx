@@ -4,6 +4,7 @@ import type { DiffLineData, Side } from './diff-state';
 import { lineAnchor } from './diff-state';
 
 interface DiffRowProps {
+  readonly compact?: boolean;
   readonly line: DiffLineData;
   /** Part of an open composer or a draft's lines. */
   readonly selected: boolean;
@@ -37,17 +38,20 @@ function withHighlights(text: string, highlights: readonly Highlight[]): ReactNo
 
 /** Added and removed lines: a ~20% wash, a 2px gutter stripe, and a sign and line numbers in the same signal colour. */
 const TONE = { add: 'border-l-2 border-success bg-success/20', del: 'border-l-2 border-destructive bg-destructive/20', context: 'border-l-2 border-transparent' } as const;
+const COMPACT = { add: 'bg-success/10', del: 'bg-destructive/10', context: '' } as const;
 const SIGN = { add: '+', del: '−', context: ' ' } as const;
 const INK = { add: 'text-success', del: 'text-destructive', context: 'text-muted-foreground' } as const;
 
 /** One unified-diff line: both line numbers, the `+` that comments on it, the sign and the code. */
-function DiffRowView({ line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
+function DiffRowView({ compact, line, selected, onComment, marks = [], highlights = [] }: DiffRowProps) {
   const anchor = lineAnchor(line);
   return (
-    <div className={cn('group grid min-w-max grid-cols-[3rem_3rem_2rem_1fr] items-center font-mono text-[11px] leading-5 max-md:grid-cols-[2.25rem_2rem_1fr]', TONE[line.kind], selected && 'bg-primary/15')}>
-      <span className={cn('pr-2 text-right tabular-nums select-none max-md:hidden', INK[line.kind])}>{line.oldLine}</span>
+    <div className={cn('group grid items-center font-mono text-[11px] leading-5', TONE[line.kind],
+      compact ? 'grid-cols-[3rem_3rem_minmax(0,1fr)] [&_code]:whitespace-pre-wrap [&_code]:wrap-anywhere' : 'min-w-max grid-cols-[3rem_3rem_2rem_1fr] max-md:grid-cols-[2.25rem_2rem_1fr]',
+      compact && COMPACT[line.kind], selected && 'bg-primary/15')}>
+      <span className={cn('pr-2 text-right tabular-nums select-none', !compact && 'max-md:hidden', INK[line.kind])}>{line.oldLine}</span>
       <span className={cn('pr-2 text-right tabular-nums select-none', INK[line.kind])}>{line.newLine}</span>
-      {anchor !== null && onComment !== undefined ? (
+      {compact ? null : anchor !== null && onComment !== undefined ? (
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
           className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:size-7 max-md:opacity-100">+</button>
       ) : <span />}

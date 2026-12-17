@@ -17,6 +17,7 @@ import { Icon } from './relay/Icon';
 import { PickerTitle } from './relay/Mobile';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusDot } from './relay/Status';
+import { Skeleton } from './relay/Extras';
 import { Sheet } from './relay/Templates';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
@@ -122,7 +123,7 @@ function shelfState(
   error: string | null,
 ) {
   if (shelf === 'active') return { shown: leadChats, empty: 'No chats yet', alert: error };
-  const empty = archived.chats === null ? (archived.error ?? 'Loading…') : 'No archived chats';
+  const empty = archived.chats === null ? archived.error : 'No archived chats';
   // a refresh failing once the archived list is shown is said here (the empty line only says the first read's)
   const alert = error ?? (archived.chats !== null ? archived.error : null);
   return { shown: archived.chats ?? [], empty, alert };
@@ -350,7 +351,7 @@ function ShelfPicker({ phone, shelf, onShelf, active, archived }: ShelfPickerPro
 interface ChatListProps {
   readonly phone: boolean;
   readonly shown: readonly ChatSummary[];
-  readonly empty: string;
+  readonly empty: string | null;
   readonly opened: SessionId | null;
   readonly renaming: SessionId | null;
   /** The archive holds more than is shown. */
@@ -366,6 +367,7 @@ interface ChatListProps {
 
 /** The shelf's chats, each a row to open with its `⋯` menu, or the shelf's empty line. */
 function ChatList({ phone, shown, empty, opened, renaming, more, onLoadMore, onOpen, onRenameStart, onRename, onRenameCancel, onArchive, onDelete }: ChatListProps) {
+  if (empty === null) return <Skeleton className="h-11 w-full" />;
   if (shown.length === 0) return <p className="caption px-2 py-1 text-muted-foreground">{empty}</p>;
   return (
     <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
@@ -412,7 +414,7 @@ function ChatRow({ phone, chat, current, onOpen, children }: ChatRowProps) {
           current && 'bg-secondary',
         )}
       >
-        <Icon name="messages-square" size={14} className="text-muted-foreground" />
+        <Icon name="ChatCircleDots" size={14} className="text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">{titleOf(chat)}</span>
         {chat.state === 'running' && (
           <span role="img" aria-label="Running" className="flex">

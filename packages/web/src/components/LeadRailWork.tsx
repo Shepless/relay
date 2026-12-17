@@ -4,7 +4,7 @@ import { useMemo } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
-import { RailCard, RailGroup, RailNote } from './lead-rail-parts';
+import { RailCard, RailGroup } from './lead-rail-parts';
 import { RUN_STYLE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
 import { StatusRow } from './relay/Panel';
@@ -88,8 +88,9 @@ export function SliceCard({ slice, status, cue, now, detail, onOpenSlice }: Slic
       tone={SLICE_STATUS_TONE[status.kind]}
       title={plainTitle(slice.title)}
       tags={slice.milestoneCode === null ? [] : [slice.milestoneCode]}
-      {...(cue === undefined ? {} : { cue })}
-      {...(queued ? { dim: true } : { status: { label: live?.label ?? status.label, ...optionalDetail(live === undefined ? detail : live.detail) } })}
+      cue={cue ?? live?.elapsed}
+      model={live?.model}
+      {...(queued ? { dim: true } : { status: { label: live?.label ?? status.label, ...optionalDetail(live === undefined ? detail : undefined) } })}
       {...(live?.progress === undefined ? {} : { progress: live.progress })}
       onClick={() => onOpenSlice(slice.sliceId)}
     />
@@ -101,7 +102,7 @@ function sliceLiveFacts(slice: WorkRailSlice, now: number | undefined) {
   if (now === undefined || slice.currentStep === null) return undefined;
   const elapsed = slice.stepStartedAt === undefined ? undefined : duration(now - slice.stepStartedAt);
   const progress = slice.stepIndex !== undefined && slice.stepTotal ? { step: slice.stepIndex + 1, total: slice.stepTotal } : undefined;
-  return { label: sentence(slice.currentStep), detail: joined([elapsed, slice.activeModel]), progress };
+  return { label: sentence(slice.currentStep), elapsed, model: slice.activeModel, progress };
 }
 
 const optionalDetail = (detail: string | undefined) => (detail === undefined ? {} : { detail });
@@ -111,21 +112,22 @@ function playbookStatus(run: RailPlaybook, now: number) {
   const waiting = run.steps.find((step) => step.status === 'waiting');
   const active = waiting ?? run.steps.find((step) => step.status === 'running');
   const position = active === undefined ? 0 : run.steps.indexOf(active) + 1;
-  if (active === undefined || (waiting === undefined && run.state !== 'running')) return { status: { label: RUN_STYLE[run.state].word, ...optionalDetail(run.title) }, position };
+  if (active === undefined || (waiting === undefined && run.state !== 'running')) return { status: { label: RUN_STYLE[run.state].word, ...optionalDetail(plainTitle(run.title)) }, position };
   const elapsed = waiting !== undefined || active.startedAt === null ? undefined : duration(now - active.startedAt);
   const label = waiting === undefined ? sentence(active.name) : 'Waiting at gate';
-  return { status: { label, ...optionalDetail(joined([run.title, `${position}/${run.steps.length}`, active.model, elapsed])) }, position };
+  return { status: { label, ...optionalDetail(joined([plainTitle(run.title), waiting && `${position}/${run.steps.length}`])) }, position, elapsed, model: active.model };
 }
 
 /** A playbook run as a rail card, opening its inspector; `cue` is what the group says of it (its wait, its age). */
 export function PlaybookRow({ run, cue, now, onOpenPlaybook }: { readonly run: RailPlaybook; readonly cue: string; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void }) {
-  const { status, position } = playbookStatus(run, now);
+  const { status, position, elapsed, model } = playbookStatus(run, now);
   return (
     <RailCard
       kind="playbook"
       tone={RUN_STYLE[run.state].tone}
       title={displaySubject(run.objective, run.title, 140)}
-      cue={cue}
+      cue={elapsed ?? cue}
+      model={model}
       status={status}
       {...(run.state === 'running' && position > 0 ? { progress: { step: position, total: run.steps.length } } : {})}
       onClick={() => onOpenPlaybook(run.runId)}
@@ -161,7 +163,7 @@ export function ActiveWork({ running, playbooks, agents, onOpenSlice, onOpenPlay
           key={agent.sessionId}
           layout="stacked"
           tone={AGENT_TONE[agent.state]}
-          title={agent.title}
+          title={plainTitle(agent.title)}
           meta={agent.agent}
           cue={elapsedOf(agent, now)}
           badge={agent.state === 'running' ? undefined : <StatusBadge tone={AGENT_TONE[agent.state]} icon={false}>{agent.state}</StatusBadge>}
@@ -200,7 +202,7 @@ interface RecentProps {
 export function RecentWork({ recent, playbooks, shipped, onOpenWork, onOpenReleases, onOpenSlice, onOpenPlaybook }: RecentProps) {
   const now = Date.now();
   const count = recent.length + playbooks.length + shipped.length;
-  if (count === 0) return <RailNote text="Nothing finished yet" onOpenWork={onOpenWork} />;
+  if (count === 0) return null;
   return (
     <RailGroup title="Recent" count={count} action={<TextLink onClick={onOpenWork}>Open Work</TextLink>}>
       {recent.map((item) => (
@@ -214,7 +216,7 @@ export function RecentWork({ recent, playbooks, shipped, onOpenWork, onOpenRelea
           key={release.releaseId}
           layout="stacked"
           tone="released"
-          title={`${release.version ?? 'Release'} · ${release.milestoneTitle}`}
+          title={`${release.version ?? 'Release'} · ${plainTitle(release.milestoneTitle)}`}
           meta={release.commitId?.slice(0, 7)}
           cue={duration(now - (release.releasedAt ?? release.updatedAt))}
           onClick={onOpenReleases}

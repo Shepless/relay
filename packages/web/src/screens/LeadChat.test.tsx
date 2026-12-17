@@ -477,7 +477,7 @@ test("New chat from a chat already on a model starts on the owner's Lead default
 
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
 const railSections = () => Array.from(rail()?.querySelectorAll('section[aria-label]') ?? []).map((section) => section.getAttribute('aria-label'));
-/** Live's groups for a chat need and a running slice: no chats, and no group left empty. */
+/** Agents groups for a chat need and a running slice: no chats, and no group left empty. */
 const RAIL_SECTIONS = ['Needs you', 'Active'];
 
 /** What the rail lists: a chat need, and a slice running on the bounded work rail. */
@@ -554,7 +554,7 @@ function expectRailBesideTopBar() {
   expect(column.nextElementSibling?.contains(leadRail)).toBe(true);
   expect(tabBar.className).toMatch(/\bh-13\b/);
   expect(tabBar.className).toContain('border-b border-border');
-  expect(tabBar.textContent).toMatch(/Live.*Recent/);
+  expect(tabBar.textContent).toMatch(/Agents.*Source/);
 }
 
 test('inside the app the one top bar holds a pulsing connection dot, the ellipsized title and the chats dropdown, tightly grouped, with no desktop rail toggle (an Activity button below xl)', async () => {
@@ -624,9 +624,9 @@ test('on a phone the title opens the Chats sheet with New chat and Search this c
   feedRail(screen);
   const activity = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Activity'))!;
   // the tabs are the sheet's fixed row, the items scroll under them
-  expect(activity().querySelector('[role="tablist"]')).not.toBeNull();
-  expect(activity().querySelector('.overflow-y-auto [role="tablist"]')).toBeNull();
-  expect(Array.from(activity().querySelectorAll('[role="tab"]')).map((tab) => tab.textContent)).toEqual(['Live2', 'Recent0']);
+  expect(activity().querySelector('[aria-label="Inspector"]')).not.toBeNull();
+  expect(activity().querySelector('.overflow-y-auto [aria-label="Inspector"]')).toBeNull();
+  expect(Array.from(activity().querySelectorAll('[data-slot="toggle-group-item"]')).map((tab) => tab.textContent)).toEqual(['Agents', 'Source']);
   expect(Array.from(activity().querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Active']);
   act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Composer')))!.click());
   // the row closes the sheet and opens the slice, live
