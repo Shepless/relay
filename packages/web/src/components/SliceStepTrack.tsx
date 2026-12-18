@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Button } from './relay/Button';
 import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
-import type { RpcOutput, SliceStatus } from '@relay-v3/contract';
+import { RESERVED_STEP_NAMES, type RpcOutput, type SliceStatus } from '@relay-v3/contract';
 import type { RunningAgent } from './lead-chat-state';
 import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack } from './StepTrack';
@@ -82,12 +82,17 @@ function undispatchedMark(name: string, index: number, progress: number, current
   return index < progress ? 'done' : 'pending';
 }
 
+/** Repair and Relay's own recovery steps (`replan` after `merge`) can run at any point, so they never prove progress. */
+function isRecovery(name: string, step: Step | undefined): boolean {
+  return step?.type === 'repair' || name === 'repair' || RESERVED_STEP_NAMES.some((reserved) => reserved === name);
+}
+
 export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
   const reached = new Map(detail.steps.map((step) => [step.name, step]));
   // The workflow's own order first, then any dispatched step it does not list (a run-inserted recovery step).
   const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
   // Gates and queued steps have no dispatch; reaching a later normal step is what proves an earlier one passed.
-  const progress = names.findLastIndex((name) => reached.get(name)?.type !== 'repair' && (name === detail.currentStep || reached.has(name)));
+  const progress = names.findLastIndex((name) => !isRecovery(name, reached.get(name)) && (name === detail.currentStep || reached.has(name)));
   const steps = names.map((name, index) => {
     const step = reached.get(name);
     return { name, step, mark: step === undefined ? undispatchedMark(name, index, progress, detail.currentStep, status) : markOf(step, status) };

@@ -320,6 +320,13 @@ test('the step track shows an undispatched current step as it stands and a passe
 
   await screen.show(detail({ stepNames, currentStep: 'review', steps: [built, { name: 'review', type: 'review', status: 'running' }] }));
   expect(marks()).toEqual(['Build, done4m 00s', 'Human gate, done—', 'Review, active—', 'Merge, pending—']);
+  // Recovery steps run out of order, so neither a live replan nor a repair still waiting for its dispatch passes the steps after them.
+  const tested = { name: 'test', type: 'tests', status: 'succeeded', durationMs: 40000 };
+  await screen.show(detail({ stepNames: ['build', 'test', 'review', 'merge', 'replan'], currentStep: 'replan', steps: [built, tested, { name: 'replan', type: 'agent', status: 'running' }] }));
+  expect(marks()).toEqual(['Build, done4m 00s', 'Test, done40s', 'Review, pending—', 'Merge, pending—', 'Replan, active—']);
+
+  await screen.show(detail({ stepNames: ['build', 'test', 'review', 'repair', 'merge'], currentStep: 'repair', steps: [built] }));
+  expect(marks()).toEqual(['Build, done4m 00s', 'Test, pending—', 'Review, pending—', 'Repair, active—', 'Merge, pending—']);
 });
 
 test('Overview isolates four facts from Plan tasks, criteria and Checks evidence', async () => {
