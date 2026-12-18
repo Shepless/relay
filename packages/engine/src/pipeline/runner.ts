@@ -644,8 +644,9 @@ export class WorkflowRunner {
       // With no replan step configured there is nothing to replan on: the owner decides instead.
       replanUsed: counters.replanDispatchId !== null || this.options.replanStep === null,
     });
-    // A step over its budget is not tried again by any route: the owner decides at once, with no backoff first.
-    const breach = proposed.kind === 'owner' ? null : this.budgetBreach(rt, step);
+    // A final attempt can exhaust both limits. Record the cap so a retry that resets it requires inspection.
+    const breach = proposed.kind !== 'owner' || proposed.hold.code === 'escalation_exhausted'
+      ? this.budgetBreach(rt, step) : null;
     this.apply(rt, step, counters, failure, breach ? { kind: 'owner', hold: holdOf(breach) } : proposed, at);
   }
 

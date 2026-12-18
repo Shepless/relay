@@ -36,6 +36,8 @@ const empty: Workflow = { ...docs, id: 'wf-empty', slug: 'empty', steps: docs.st
 const inPlace: Workflow = { ...docs, id: 'wf-in-place', slug: 'in-place', usesWorktree: false };
 /** Docs built in place whose build may spend at most 1 before the owner decides. */
 const capped = workflow('docs', { id: 'wf-capped', slug: 'capped', usesWorktree: false }, { build: { token_or_cost_cap: 1 } });
+const cappedWithoutRetries = workflow('docs', { id: 'wf-capped-no-retries', slug: 'capped-no-retries', usesWorktree: false },
+  { build: { token_or_cost_cap: 1, max_retries: 0 } });
 const CODEX = [{ runner: 'codex', model: 'gpt-5' }];
 /** Docs built in place on codex that replans once its repairs run out, on the architecture design step's claude. */
 const replanning = workflow('docs', { id: 'wf-replanning', slug: 'replanning', usesWorktree: false, onFailure: 'repair_then_replan' }, { build: { models: CODEX }, repair: { models: CODEX } });
@@ -49,7 +51,7 @@ const dualOnCodex: Workflow = workflow('bugfix', { id: 'wf-dual-codex', slug: 'd
   { build: { models: CODEX }, repair: { models: CODEX }, review: { models: [OPUS, ...CODEX], parallelReviewers: 2 } });
 /** Bug fix built in place whose review may spend at most 1 before the owner decides. */
 const reviewCapped: Workflow = workflow('bugfix', { id: 'wf-review-capped', slug: 'review-capped', usesWorktree: false }, { review: { models: CODEX, token_or_cost_cap: 1 } });
-const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release')];
+const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, cappedWithoutRetries, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release')];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -724,9 +726,12 @@ describe('Work mutations run live through relay-engine', () => {
     });
   });
 
-  test('retrying a slice held at its step\'s budget cap gives the step a fresh budget, rather than holding it again at once', async () => {
+  test.each([
+    ['with retries left', capped.slug],
+    ['on the last allowed attempt', cappedWithoutRetries.slug],
+  ])('reports a budget hold to the rail %s and gives an explicit retry a fresh budget', async (_case, slug) => {
     const costly = { outcome: 'failed', summary: 'Broke', usage: { inputTokens: 10, outputTokens: 10, costUsd: 1.5 } } as const;
-    const e = await engine(project({ s1: 'capped' }), { build: [costly] });
+    const e = await engine(project({ s1: slug }), { build: [costly] });
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => sliceRow(e.conn, ids.s1).hold !== null);
