@@ -38,7 +38,7 @@ function csvField(value: Cell) {
   const text = String(scalar(value));
   // Spreadsheet readers can execute formulas even inside quoted fields.
   const safe = /^\s*[=+@-]/.test(text) ? "'" + text : text;
-  return /[",\r\n]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
+  return safe === '' || /[",\r\n]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
 }
 
 function csv(columns: TableSpec['columns'], rows: TableSpec['rows']) {

@@ -4,6 +4,11 @@ import { parseTableSpec, tableSpec } from './index';
 const column = { key: 'state', label: 'State' };
 const columns = [column];
 
+test('rejects oversized dimensions before collecting errors for malformed columns', () => {
+  const result = tableSpec.safeParse({ columns: Array(80_000).fill({}), rows: [] });
+  expect(result).toMatchObject({ ok: false, issues: [{ message: 'table exceeds 5000 cells' }] });
+});
+
 test('accepts empty tables and each status tone', () => {
   expect(tableSpec.parse({ columns, rows: [] }).rows).toEqual([]);
   const rows = ['good', 'warn', 'bad', 'neutral'].map(tone => ({ state: { text: 'Ready', tone } }));
