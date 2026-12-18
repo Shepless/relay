@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useReducer, useState } from 'react';
 import { TINTS, type Tint } from '../styles/theme';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
@@ -77,7 +77,7 @@ export function PreviewToolbar({ value, onChange }: { readonly value: PreviewOpt
 function Body({ html, options, fill }: { readonly html: string; readonly options: PreviewOptions; readonly fill: boolean }) {
   const fills = 'min-h-0 flex-1';
   return options.view === 'preview' ? (
-    <HtmlFrame html={html} device={options.device} title="Inline preview" className={fill ? fills : 'h-80'} />
+    <HtmlFrame html={html} device={options.device} theme="relay" title="Inline preview" className={fill ? fills : 'h-80'} />
   ) : (
     <CodeBlock lang="html" text={html} className={cn('rounded-none border-0', fill && `${fills} overflow-auto`)} />
   );
@@ -88,7 +88,7 @@ const SERIES = ['series-1', 'series-2', 'series-3', 'series-4', 'series-5'] as c
 const THEME_TOKENS = [
   'background', 'foreground', 'card', 'popover', 'secondary', 'muted', 'muted-foreground', 'accent', 'border', 'input',
   'primary', 'primary-foreground', 'destructive', 'warning', 'success', 'info', 'font-sans', 'font-mono', 'radius',
-  ...SERIES,
+  ...SERIES, 'series-6', 'series-7', 'series-8',
 ] as const;
 type ThemeToken = (typeof THEME_TOKENS)[number];
 type ThemeTokens = Readonly<Partial<Record<ThemeToken, string>>>;
@@ -97,8 +97,7 @@ type ThemeTokens = Readonly<Partial<Record<ThemeToken, string>>>;
  * Relay's live theme tokens, read once from the root element so a page or diagram follows the chosen tint and highlight.
  * A token that is missing (never in the app, but possible in a bare page) is left out.
  */
-export function readThemeTokens(): ThemeTokens {
-  const css = getComputedStyle(document.documentElement);
+export function readThemeTokens(css = getComputedStyle(document.documentElement)): ThemeTokens {
   const tokens: Partial<Record<ThemeToken, string>> = {};
   for (const name of THEME_TOKENS) {
     const value = css.getPropertyValue(`--${name}`).trim();
@@ -126,20 +125,29 @@ function withTintedRoot(html: string, tint: Tint): string {
   return `${doctype}<html${attributes}>${html.slice(doctype.length)}`;
 }
 
-/**
- * `html` in the app's own tint, with Relay's tokens and dark defaults ahead of its own styles: before `</head>`, else just inside
- * `<html>` (so a doctype keeps standards mode). The tokens sit on `:root[data-tint]` so they outrank the bare `:root`
- * fallbacks a mock-up declares for standalone viewing (and the toolbar's tint shows), while the page's own tint-keyed
- * rules still win by source order; the base defaults keep zero specificity through `:where()`.
- */
-function themedPage(html: string, tokens: ThemeTokens): string {
-  const variables = Object.entries(tokens).map(([name, value]) => `--${name}:${value};`).join('');
-  const style = `<style data-relay-theme>:root[data-tint]{color-scheme:dark;${variables}}:where(html,body){background:var(--background);color:var(--foreground);font-family:var(--font-sans)}</style>`;
-  const page = withTintedRoot(html, appTint());
-  const head = page.search(/<\/head\s*>/i);
-  if (head !== -1) return page.slice(0, head) + style + page.slice(head);
+/** Relay ships five chart colours. Continue the cycle unless the host supplies more. */
+function readFrameTheme() {
+  const css = getComputedStyle(document.documentElement);
+  const tokens = readThemeTokens(css);
+  const variables = Object.entries({
+    ...tokens,
+    'series-6': tokens['series-6'] ?? 'var(--series-1)',
+    'series-7': tokens['series-7'] ?? 'var(--series-2)',
+    'series-8': tokens['series-8'] ?? 'var(--series-3)',
+  }).map(([name, value]) => `--${name}:${value};`).join('');
+  const scheme = css.colorScheme === 'normal' ? 'dark' : css.colorScheme || 'dark';
+  // Outrank standalone :root fallbacks while letting later tint-specific page rules win.
+  const style = `<style data-relay-theme>:root[data-tint]{color-scheme:${scheme};${variables}}:where(html,body){background:var(--background);color:var(--foreground);font-family:var(--font-sans)}</style>`;
+  return { tint: appTint(), style };
+}
+
+function themedPage(html: string, { tint, style }: ReturnType<typeof readFrameTheme>): string {
+  const page = withTintedRoot(html, tint);
   const root = HTML_TAG.exec(page);
-  const at = root === null ? 0 : root.index + root[0].length; // never null: withTintedRoot always leaves one
+  const start = root === null ? 0 : root.index + root[0].length;
+  // Only match a leading head, never markup inside a fragment's scripts or templates.
+  const head = /^(?:\s|<!--(?:(?!-->)[\s\S])*-->)*<head(?=\s|>)[^>]*>/i.exec(page.slice(start));
+  const at = start + (head?.[0].length ?? 0);
   return page.slice(0, at) + style + page.slice(at);
 }
 
@@ -186,7 +194,15 @@ export function HtmlFrame({
   readonly theme?: FrameTheme;
 }) {
   const themed = shouldApplyRelayTheme(html, theme);
-  const page = useMemo(() => (themed ? themedPage(html, readThemeTokens()) : html) + ANCHOR_SCRIPT, [html, themed]);
+  const [revision, refresh] = useReducer((current: number) => current + 1, 0);
+  useEffect(() => {
+    if (!themed) return;
+    const observer = new MutationObserver(refresh);
+    observer.observe(document.documentElement, { attributeFilter: ['data-tint', 'data-accent', 'class', 'style'] });
+    return () => observer.disconnect();
+  }, [themed]);
+  const liveTheme = useMemo(() => themed ? readFrameTheme() : null, [themed, revision]);
+  const page = useMemo(() => (liveTheme ? themedPage(html, liveTheme) : html) + ANCHOR_SCRIPT, [html, liveTheme]);
   const width = VIEWPORT_WIDTHS[device];
   return (
     <div className={cn('flex justify-center', themed ? 'bg-background' : 'bg-muted', className)}>

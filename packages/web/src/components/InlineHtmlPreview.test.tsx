@@ -65,10 +65,11 @@ test('slide-overs and the modal share the overlay timing tokens for opening and 
 });
 
 test('an interactive page runs as written in Relay theme tokens, scripts allowed but never same-origin, inline and in the full-screen modal', () => {
-  const tokens = document.documentElement.style;
-  tokens.setProperty('--foreground', '#fafafa');
-  tokens.setProperty('--card', '#262626');
-  for (let at = 1; at <= 5; at++) tokens.setProperty(`--series-${at}`, `#00000${at}`);
+  const names = [
+    'background', 'card', 'secondary', 'foreground', 'muted-foreground', 'border', 'primary', 'success', 'warning', 'destructive',
+    ...Array.from({ length: 8 }, (_, i) => `series-${i + 1}`),
+  ];
+  names.forEach((name, i) => document.documentElement.style.setProperty(`--${name}`, `rgb(${i} 0 0)`));
   const root = mount();
   act(() => root.render(<InlineHtmlPreview html={APP} />));
   click(document.querySelector('button[aria-label="Expand"]'));
@@ -79,22 +80,51 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
     const style = /^<html data-tint="original" data-theme="original"><style data-relay-theme>(.*?)<\/style>/.exec(page)?.[1] ?? '';
     expect(page.slice(page.indexOf('</style>') + 8)).toBe(APP); // the page itself, untouched, after the theme
     expect(style).toMatch(/^:root\[data-tint\]\{color-scheme:dark;/); // outranks a page's bare `:root` fallbacks
-    expect(style).toContain('--foreground:#fafafa;--card:#262626;');
-    expect(style).toContain('--series-1:#000001;--series-2:#000002;--series-3:#000003;--series-4:#000004;--series-5:#000005;');
+    names.forEach((name, i) => expect(style).toContain(`--${name}:rgb(${i} 0 0);`));
     expect(style).toContain('background:var(--background);color:var(--foreground)');
   }
   act(() => root.unmount());
 
-  // A page with a head gets the theme just before its close, so the page's own styles stay in charge; a doctype stays first,
+  // A page with a head gets the theme before its contents, so the page's own styles stay in charge; a doctype stays first,
   // and the page's root carries the tint in place of its own.
   const headed = '<!DOCTYPE html><html lang="en" data-tint="carbon" data-theme="light"><head><title>t</title></head><body>x</body></html>';
   const bare = '<!doctype html><p>x</p>';
   const again = mount();
   act(() => again.render(<><InlineHtmlPreview html={headed} /><InlineHtmlPreview html={bare} /></>));
   const [first, second] = Array.from(document.querySelectorAll('iframe'), srcdocOf);
-  expect(first).toMatch(/^<!DOCTYPE html><html data-tint="original" data-theme="original" lang="en"><head><title>t<\/title><style data-relay-theme>.*<\/style><\/head><body>x<\/body><\/html>$/);
+  expect(first).toMatch(/^<!DOCTYPE html><html data-tint="original" data-theme="original" lang="en"><head><style data-relay-theme>.*<\/style><title>t<\/title><\/head><body>x<\/body><\/html>$/);
   expect(second).toMatch(/^<!doctype html><html data-tint="original" data-theme="original"><style data-relay-theme>.*<\/style><p>x<\/p>$/);
   act(() => again.unmount());
+});
+
+test('mounted inline documents follow tint, accent, mode and inline token changes', async () => {
+  const host = document.documentElement;
+  const sheet = document.body.appendChild(document.createElement('style'));
+  sheet.textContent = `
+    :root[data-tint="pine"] { --background: green }
+    :root[data-accent="sky"] { --primary: blue }
+    :root.light { color-scheme: light; --foreground: black }
+  `;
+  const root = mount();
+  try {
+    act(() => root.render(<InlineHtmlPreview html="<html><head></head><body>Chart</body></html>" />));
+    const frame = document.querySelector('iframe');
+    await act(async () => { host.dataset['tint'] = 'pine'; });
+    expect(srcdocOf(frame)).toContain('data-tint="pine"');
+    expect(srcdocOf(frame)).toContain('--background:green;');
+    await act(async () => { host.dataset['accent'] = 'sky'; });
+    expect(srcdocOf(frame)).toContain('--primary:blue;');
+    await act(async () => { host.classList.add('light'); });
+    expect(srcdocOf(frame)).toContain('color-scheme:light;');
+    expect(srcdocOf(frame)).toContain('--foreground:black;');
+    await act(async () => { host.style.setProperty('--series-8', 'purple'); });
+    expect(srcdocOf(frame)).toContain('--series-8:purple;');
+  } finally {
+    act(() => root.unmount());
+    host.classList.remove('light');
+    delete host.dataset['tint'];
+    delete host.dataset['accent'];
+  }
 });
 
 test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/Mobile toggles, closed by Esc or Close', () => {
