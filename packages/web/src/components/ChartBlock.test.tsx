@@ -265,3 +265,21 @@ test('stat cards pair each reading with its semantic delta and optional trend', 
   expect(cards[1]?.querySelector('svg')).toBeNull();
   expect(cards[2]?.querySelector('svg path')?.getAttribute('d')).toMatch(/^M[\d.]+,([\d.]+)L[\d.]+,\1$/);
 });
+
+test('heatmap shares stepped shading across rows and identifies hovered and focused cells', () => {
+  const host = draw(spec('heatmap', [one[0], { name: 'Delta', values: [-5, 0, 3.1] }], { unit: 'ms' }));
+  expect(host.querySelector('.overflow-x-auto table')).toBeTruthy();
+  expect(all(host, 'th').map((node) => node.textContent)).toEqual([...x, 'Merged', 'Delta']);
+  const cells = all(host, '[data-mark="heatmap"]');
+  const colours = cells.map((node) => (node as HTMLElement).style.backgroundColor);
+  const steps = all(host, '[aria-label="Legend"] span span').map((node) => (node as HTMLElement).style.backgroundColor);
+  expect(steps).toHaveLength(5);
+  expect(new Set(steps).size).toBe(5);
+  expect(colours).toEqual([steps[3], steps[4], steps[3], steps[0], steps[2], steps[3]]);
+  fire(cells[3], 'pointerover');
+  expect(host.querySelector('[role="tooltip"]')?.textContent).toBe('Delta · Mon: -5 ms');
+  fire(cells[1], 'focusin');
+  expect(host.querySelector('[role="tooltip"]')?.textContent).toBe('Merged · Tue: 5 ms');
+  fire(cells[1], 'focusout');
+  expect(host.querySelector('[role="tooltip"]')).toBeNull();
+});

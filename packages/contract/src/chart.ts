@@ -5,7 +5,7 @@ import { array, number, object, oneOf, optional, SchemaError, string, type Infer
  * they share one validator. Series colours are the web's `--series-1..8` tokens, hence at most 8 series.
  */
 
-export const CHART_TYPES = ['bar', 'hbar', 'line', 'area', 'stacked-bar', 'donut', 'stat'] as const;
+export const CHART_TYPES = ['bar', 'hbar', 'line', 'area', 'stacked-bar', 'donut', 'stat', 'heatmap'] as const;
 type ChartType = (typeof CHART_TYPES)[number];
 
 const MAX_SERIES = 8;

@@ -111,3 +111,9 @@ test('stat metadata must match the labels and contain valid tones and finite sam
   }
   expect(chartSpec.safeParse(spec({ tones: ['neutral', 'bad'] })).ok).toBe(false);
 });
+
+test('heatmaps accept signed intensity and require every row to span all columns', () => {
+  const parse = (values: number[]) => chartSpec.safeParse(spec({ type: 'heatmap', series: [...valid.series, { name: 'Delta', values }] }));
+  expect(parse([-2, 0]).ok).toBe(true);
+  expect(parse([-2])).toMatchObject({ ok: false, issues: [{ path: '$.series[1].values' }] });
+});

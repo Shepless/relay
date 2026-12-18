@@ -143,6 +143,7 @@ function ChartView({ spec, height, onSelect }: { readonly spec: ChartSpec; reado
   const [active, setActive] = useState<number | null>(null);
   // A tap keeps its tooltip after the finger lifts (touch fires pointerleave then); tapping the same item again, or away, hides it.
   const pick: Pick = (index) => ({ onPointerEnter: () => setActive(index), onPointerDown: (event) => setActive((at) => (event.pointerType === 'touch' && at === index ? null : index)), onClick: () => onSelect?.(index) });
+  if (spec.type === 'heatmap') return <Heatmap spec={spec} />;
   if (spec.type === 'stat') return <StatGrid spec={spec} />;
   const drawing = DRAW[spec.type]({ spec, width, height, active, pick });
   const step = (event: KeyboardEvent) => {
@@ -477,4 +478,63 @@ function StatGrid({ spec }: { readonly spec: ChartSpec }) {
   );
 }
 
-const DRAW: Readonly<Record<Exclude<ChartSpec['type'], 'stat'>, (frame: Frame) => Drawing>> = { bar: cartesian, 'stacked-bar': cartesian, line: cartesian, area: cartesian, hbar: horizontal, donut };
+const HEAT_STEPS = [12, 32, 52, 72, 92] as const;
+const heatColour = (percent: number) => `color-mix(in srgb, var(--primary) ${percent}%, var(--card))`;
+
+function heatScale(spec: ChartSpec) {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const { values } of spec.series) {
+    for (const value of values) {
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+  }
+  const steps = min === max ? HEAT_STEPS.slice(0, 1) : HEAT_STEPS;
+  // Halve opposite extremes before subtraction if the finite endpoints span more than Number.MAX_VALUE.
+  const divisor = Number.isFinite(max - min) ? 1 : 2;
+  const position = min === max ? () => 0 : linear(min / divisor, max / divisor, 0, steps.length - 1);
+  const colour = (value: number) => heatColour(steps[Math.round(position(value / divisor))] ?? HEAT_STEPS[0]);
+  return { min, max, steps, colour };
+}
+
+function Heatmap({ spec }: { readonly spec: ChartSpec }) {
+  const [tip, setTip] = useState<string | null>(null);
+  const scale = useMemo(() => heatScale(spec), [spec]);
+  // Keep pointer and focus changes independent of the size of the matrix.
+  const matrix = useMemo(() => (
+    <table aria-label={spec.title} className="w-full border-separate border-spacing-0.5 whitespace-nowrap">
+      <thead><tr><td />{spec.x.map((label, i) => (
+        <th key={i} scope="col" className="min-w-11 px-1 pb-1 font-normal md:min-w-8">{label}</th>
+      ))}</tr></thead>
+      <tbody>{spec.series.map(({ name, values }, row) => (
+        <tr key={row}>
+          <th scope="row" className="sticky left-0 max-w-32 truncate bg-card pr-2 text-right font-normal">{name}</th>
+          {values.map((value, col) => {
+            const label = `${name} · ${spec.x[col]}: ${format(value, spec.unit)}`;
+            return (
+              <td key={col} data-mark="heatmap" tabIndex={0} aria-label={label} style={{ backgroundColor: scale.colour(value) }}
+                className="h-11 rounded-sm hover:ring-1 hover:ring-inset hover:ring-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:h-8"
+                onPointerEnter={(event) => event.pointerType !== 'touch' && setTip(label)}
+                onPointerLeave={(event) => event.pointerType !== 'touch' && setTip(null)}
+                onClick={() => setTip(label)} onFocus={() => setTip(label)} onBlur={() => setTip(null)} />
+            );
+          })}
+        </tr>
+      ))}</tbody>
+    </table>
+  ), [spec, scale]);
+  return (
+    <div className="min-w-0 p-3 text-xs text-muted-foreground tabular-nums" onKeyDown={(event) => event.key === 'Escape' && setTip(null)}>
+      <div className="overflow-x-auto">{matrix}</div>
+      <div className="relative mt-2 flex min-h-6 items-center justify-end gap-2" aria-label="Legend" role="group">
+        {NUMBER.format(scale.min)}
+        <span className="flex gap-0.5">{scale.steps.map((step) => <span key={step} className="size-3 rounded-xs" style={{ backgroundColor: heatColour(step) }} />)}</span>
+        {scale.min !== scale.max && NUMBER.format(scale.max)}
+        {tip && <div role="tooltip" className="pointer-events-none absolute inset-x-0 bottom-0 rounded-md bg-popover px-2 py-1 text-center text-popover-foreground wrap-anywhere">{tip}</div>}
+      </div>
+    </div>
+  );
+}
+
+const DRAW: Readonly<Record<Exclude<ChartSpec['type'], 'stat' | 'heatmap'>, (frame: Frame) => Drawing>> = { bar: cartesian, 'stacked-bar': cartesian, line: cartesian, area: cartesian, hbar: horizontal, donut };
