@@ -169,9 +169,12 @@ function workflowStepsOf(pipeline: string | null) {
   return workflow && Array.isArray(workflow.steps) ? enabledSteps({ steps: workflow.steps }) : [];
 }
 
-/** The workflow's steps in order, showing repair only once reached (`reached`) or current. */
+/**
+ * The workflow's steps in order. Repair shows only while it is the current step: once the pipeline loops back to an
+ * earlier step it is off the forward track. A slice with no current step (finished) shows a repair it reached.
+ */
 function trackSteps(pipeline: string | null, reached: (name: string) => boolean, currentStep: string | null) {
-  return workflowStepsOf(pipeline).filter((step) => step.step_type !== 'repair' || step.step_name === currentStep || reached(step.step_name));
+  return workflowStepsOf(pipeline).filter((step) => step.step_type !== 'repair' || (currentStep === null ? reached(step.step_name) : step.step_name === currentStep));
 }
 
 /** Their names, plus a runner-inserted recovery step while it is current. */
@@ -186,7 +189,13 @@ export function stepNamesOf(pipeline: string | null, reached: (name: string) => 
   return trackNames(trackSteps(pipeline, reached, currentStep), currentStep);
 }
 
-/** Keep workflow order, showing repair only once reached and adding runner-inserted recovery while it is current. */
+/** How a finished attempt ended, for the track; none while it runs or was interrupted. */
+function attemptOutcome([outcome, verdict]: [string | null, ReviewVerdict | null, number | null]): 'succeeded' | 'failed' | null {
+  if (outcome === null || outcome === 'interrupted') return null;
+  return outcome === 'succeeded' && (verdict === null || approves(verdict)) ? 'succeeded' : 'failed';
+}
+
+/** Keep workflow order, adding runner-inserted recovery while it is current; steps after the current one are still to come, so carry no earlier pass's outcome. */
 function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null): Partial<RailSlice> {
   const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
   const reached = (name: string) => Object.hasOwn(attempts, name);
@@ -197,12 +206,12 @@ function trackOf(pipeline: string | null, attemptsJson: string | null, currentSt
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
   if (names.length === 0) return {};
   const stepOutcomes = Object.fromEntries(names.flatMap((name, index) => {
+    // Steps after the current one are still to come: an earlier pass's outcome there is stale.
+    if (at >= 0 && index > at) return [];
     const attempt = Object.hasOwn(attempts, name) ? attempts[name] : undefined;
     if (!attempt && index < progress && steps[index]?.step_type === 'gate') return [[name, 'succeeded'] as const];
-    if (!attempt || attempt[0] === null || attempt[0] === 'interrupted') return [];
-    const [outcome, verdict] = attempt;
-    const passed = outcome === 'succeeded' && (verdict === null || approves(verdict));
-    return [[name, passed ? 'succeeded' : 'failed'] as const];
+    const outcome = attempt && attemptOutcome(attempt);
+    return outcome ? [[name, outcome] as const] : [];
   }));
   const stepDurationsMs = names.map(name => Object.hasOwn(stepOutcomes, name) ? attempts[name]?.[2] ?? null : null);
   return { stepNames: names, stepOutcomes, stepDurationsMs, ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }) };

@@ -96,12 +96,15 @@ export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
   const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
   // Gates and queued steps have no dispatch; reaching a later normal step is what proves an earlier one passed.
   const progress = names.findLastIndex((name) => !isRecovery(name, reached.get(name)) && (name === detail.currentStep || reached.has(name)));
-  const steps = names.map((name, index) => {
+  // A slice looped back to an earlier step (after a repair) has the steps after it still to come and repair off the track.
+  const at = detail.currentStep === null ? -1 : names.indexOf(detail.currentStep);
+  const steps = names.flatMap((name, index) => {
     const step = reached.get(name);
-    return { name, step, mark: step === undefined ? undispatchedMark(name, index, progress, detail.currentStep, status) : markOf(step, status) };
-  })
-    .filter(({ step, mark }) => !(step?.type === 'repair' && mark === 'pending'))
-    .map(({ name, step, mark }) => ({ label: stepLabel(name), state: TRACK_STATE[mark], duration: step === undefined ? '—' : stepTime(step, now) }));
+    const mark = step === undefined ? undispatchedMark(name, index, progress, detail.currentStep, status) : markOf(step, status);
+    if (step?.type === 'repair' && (at >= 0 ? name !== detail.currentStep : mark === 'pending')) return [];
+    const looped = at >= 0 && index > at;
+    return [{ label: stepLabel(name), state: TRACK_STATE[looped ? 'pending' : mark], duration: step === undefined || looped ? '—' : stepTime(step, now) }];
+  });
   return <S1StepTrack steps={steps} />;
 }
 

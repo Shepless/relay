@@ -285,7 +285,7 @@ test('a hold on unruled checks offers Approve checks, which accepts them', async
 
 test('the step track draws each step in the shared track\'s states and leaves out a repair step that never ran', async () => {
   const screen = await open();
-  await screen.show(detail({ steps: [
+  await screen.show(detail({ currentStep: null, steps: [
     { name: 'build', type: 'agent', status: 'succeeded', durationMs: 240_000 },
     { name: 'review', type: 'review', status: 'running', durationMs: null },
     { name: 'repair', type: 'repair', status: 'pending' },

@@ -350,11 +350,18 @@ test.each([
     stepOutcomes: { build: 'succeeded', test: 'succeeded', review: 'failed' },
   },
   {
-    scenario: 'a live replan before review and human approval',
+    scenario: 'a live replan before review and human approval (the failed repair is off the track)',
     currentStep: 'replan', gated: true,
     attempts: [['build', 1, 'succeeded'], ['test', 2, 'failed'], ['repair', 3, 'failed']],
-    stepNames: ['build', 'test', 'review', 'repair', 'human_gate', 'merge', 'replan'], stepIndex: 7,
-    stepOutcomes: { build: 'succeeded', test: 'failed', repair: 'failed' },
+    stepNames: ['build', 'test', 'review', 'human_gate', 'merge', 'replan'], stepIndex: 6,
+    stepOutcomes: { build: 'succeeded', test: 'failed' },
+  },
+  {
+    scenario: 'Test re-running after merge failed and repair succeeded (downstream steps and repair reset)',
+    currentStep: 'test',
+    attempts: [['build', 1, 'succeeded'], ['test', 1, 'succeeded'], ['review', 1, 'succeeded', 'approve'], ['merge', 1, 'failed'], ['repair', 1, 'succeeded']],
+    stepNames: ['build', 'test', 'review', 'merge'], stepIndex: 2,
+    stepOutcomes: { build: 'succeeded' },
   },
 ] as const)('the built-in Feature track shows actual attempts during $scenario', ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes, ...rest }) => {
   const { engine, addRun } = playbookEngine();
@@ -367,13 +374,13 @@ test.each([
   conn.prepare('INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, 1)').run(slice(1), RUN(1));
   const insert = conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, verdict, config_json, created_at, updated_at, ended_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 3, 4, ?)`);
-  for (const [name, attempt, outcome, verdict = null, config = null] of [...attempts, [currentStep, 1, null]] as const) {
+  for (const [name, attempt, outcome, verdict = null, config = null] of [...attempts, [currentStep, 1 + Math.max(0, ...attempts.filter(([step]) => step === currentStep).map(([, attempt]) => attempt)), null]] as const) {
     const type = workflow.steps.find((step) => step.step_name === name)?.step_type ?? 'agent';
     insert.run(`${name}-${attempt}`, RUN(1), name, type, attempt, outcome === null ? 'running' : 'ended', outcome, verdict, config, outcome === null ? null : 3 + attempt);
   }
   const live = workRailSource(conn).load().active[0];
   expect(live?.stepOutcomes).toEqual(stepOutcomes);
-  expect(live?.stepDurationsMs).toEqual(stepNames.map(name => attempts.findLast(([step]) => step === name)?.[1] ?? null));
+  expect(live?.stepDurationsMs).toEqual(stepNames.map(name => name in stepOutcomes ? attempts.findLast(([step]) => step === name)?.[1] ?? null : null));
   expect(live).toMatchObject({ currentStep, stepNames, stepIndex, stepTotal: stepNames.length });
 });
 
