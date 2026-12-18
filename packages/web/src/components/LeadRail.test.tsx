@@ -95,6 +95,7 @@ test('blocked storage leaves keyboard resizing available', () => {
 
 const clean = { source: 'worktree', worktree: { path: '/repo', branch: 'main' }, baseCommit: null, headCommit: null,
   files: [], slices: [], totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0 };
+const build = (sliceId: SliceId) => ({ sliceId, title: 'Build', code: 'M127/01', branch: 'relay/build' });
 
 test('Source renders pushed revisions without focus reads and resubscribes after leaving', async () => {
   const wire = mountRail();
@@ -218,28 +219,31 @@ test.each([false, true])('Agents expands and collapses the Active heading above 
   }
 });
 
-test('selecting a slice before the first primary diff arrives preserves the checkout branch', async () => {
+test('selecting a slice keeps the checkout branch while its own diff loads', async () => {
   const wire = mountRail();
   await wire.show('workRail', { active: [{ ...slice, sliceCode: 'M127-2' }], queued: [], recent: [], playbooks: [] });
   act(() => document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')[1]!.click());
+  await wire.show('source', { ...clean, worktrees: [build(slice.sliceId)] });
   const openMenu = () => act(() => void document.querySelector('[aria-label^="Branch / Worktree:"]')!
     .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   openMenu();
   act(() => document.querySelector<HTMLElement>('[role="menuitem"]:last-child')!.click());
-  await wire.show('source', clean);
   expect(document.querySelector('[aria-label="Branch / Worktree: M127-2"]')).not.toBeNull();
   expect(document.querySelector('[aria-label="Reading working tree"]')).not.toBeNull();
   openMenu();
   expect(document.querySelector('[role="menuitem"]')?.textContent).toBe('main');
 });
 
-test('a worktree retries the same slice and follows its milestone order after a move', ({ onTestFinished }) => {
+test('only a slice with a live build is selectable; retry stays on it and its removal returns to the checkout', ({ onTestFinished }) => {
   desktop();
+  const held = { ...slice, sliceId: '2c6d4b2f-8e3a-4f9b-8d7c-2b3c4d5e6f70' as SliceId, state: 'queued' as const, queuedSeq: 1 };
   let updateCode: ((code: string) => void) | undefined;
-  const replies = [
-    { ...clean, source: 'none', worktree: null },
-    { ...clean, worktree: { path: '/build', branch: 'relay/build' } },
-  ];
+  const patches = new Map<string, (value: unknown, rev: number) => void>();
+  const subscribed: (string | undefined)[] = [];
+  let builds = [build(slice.sliceId)];
+  const live = () => ({ ...clean, worktree: { path: '/build', branch: 'relay/build' }, worktrees: builds });
+  const failed = () => ({ ...clean, source: 'none', worktree: null, worktrees: builds });
+  const replies = [failed];
   // Each target change and retry gets a new subscription id.
   const socket = new RelaySocket(events => ({
     close: noop,
@@ -250,32 +254,48 @@ test('a worktree retries the same slice and follows its milestone order after a 
       const patch = (value: unknown, rev = 1) => events.message(JSON.stringify({ type: 'view.patch', subId, rev, view: { name: view.name, value } }));
       if (view.name === 'workRail') {
         let rev = 0;
-        updateCode = sliceCode => patch({ active: [{ ...slice, sliceCode }], queued: [], recent: [], playbooks: [] }, ++rev);
+        updateCode = sliceCode => patch({ active: [{ ...slice, sliceCode }, held], queued: [], recent: [], playbooks: [] }, ++rev);
         updateCode('M127-2');
       }
-      if (view.name === 'source') patch(view.sliceId === slice.sliceId ? replies.shift() : clean);
+      if (view.name === 'source') {
+        subscribed.push(view.sliceId);
+        patches.set(view.sliceId ?? '', patch);
+        patch(view.sliceId === slice.sliceId ? (replies.shift() ?? live)() : { ...clean, worktrees: builds });
+      }
     },
   }));
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   onTestFinished(() => { act(() => root.unmount()); socket.close(); });
   act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><LeadRail {...props} /></TooltipProvider></TransportProvider>));
   act(() => document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')[1]!.click());
-  const trigger = document.querySelector('[aria-label="Branch / Worktree: main"]')!;
-  act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const openMenu = (label: string) => act(() => void document.querySelector(`[aria-label="Branch / Worktree: ${label}"]`)!
+    .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  openMenu('main');
+  const items = () => Array.from(document.querySelectorAll('[role="menuitem"]'), item => item.textContent);
+  expect(items()).toEqual(['main', 'M127-2 · Build']);
   act(() => document.querySelector<HTMLElement>('[role="menuitem"]:last-child')!.click());
   const retry = document.querySelector<HTMLButtonElement>('[role="alert"] button');
   expect(retry?.textContent).toBe('Retry');
   act(() => retry!.click());
   expect(document.querySelector('[role="alert"]')).toBeNull();
-  const selected = document.querySelector('[aria-label="Branch / Worktree: M127-2"]')!;
-  act(() => void selected.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(subscribed.filter(id => id === slice.sliceId)).toHaveLength(2);
+  openMenu('M127-2');
   const checkout = document.querySelector<HTMLElement>('[role="menuitem"]')!;
   expect(checkout.textContent).toBe('main');
   act(() => updateCode?.('M127-1'));
-  expect(selected.textContent).toBe('M127-1');
+  expect(document.querySelector('[aria-label^="Branch / Worktree:"]')?.textContent).toBe('M127-1');
   expect(document.querySelector('[role="menuitem"]:last-child')?.textContent).toBe('M127-1 · Build');
   act(() => checkout.click());
   expect(document.querySelector('[aria-label="Branch / Worktree: main"]')).not.toBeNull();
+  openMenu('main');
+  act(() => document.querySelector<HTMLElement>('[role="menuitem"]:last-child')!.click());
+  expect(document.querySelector('[aria-label="Branch / Worktree: M127-1"]')).not.toBeNull();
+  builds = [];
+  act(() => patches.get(slice.sliceId)!(failed(), 2));
+  expect(document.querySelector('[aria-label="Branch / Worktree: main"]')).not.toBeNull();
+  openMenu('main');
+  expect(items()).toEqual(['main']);
+  act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 });
 
 test('the phone inspector subscribes only on activation and retries a failed view', async () => {

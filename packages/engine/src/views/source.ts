@@ -1,10 +1,20 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
-import { emptyDiff, readSliceDiff, readWorkingDiff, sliceBuild } from '../git/diff';
+import { activeBuilds, emptyDiff, readSliceDiff, readWorkingDiff, sliceBuild } from '../git/diff';
 import { RepoWatcher } from '../git/watcher';
 import type { Worktrees } from '../git/worktrees';
 import type { ViewSources } from './hub';
+
+/** The live build list, or none when it cannot be read: a failed read of one target must still say which targets exist. */
+function liveBuilds(conn: SqlConnection): RpcOutput<'git.diff'>['worktrees'] {
+  try {
+    return activeBuilds(conn);
+  } catch (error) {
+    console.error('relay-engine: listing live worktrees failed', error);
+    return undefined;
+  }
+}
 
 export function liveSource(
   conn: SqlConnection, worktrees: Worktrees, repoDir: string, drain: AbortSignal, track: (call: Promise<void>) => Promise<void>,
@@ -31,7 +41,8 @@ export function liveSource(
           }
         }
         stop.signal.throwIfAborted();
-        return sliceId ? readSliceDiff(places, sliceId) : readWorkingDiff(places, undefined, true);
+        // A primary read carries the list already; a slice read adds it so the menu can tell which targets have a checkout.
+        return sliceId ? { ...await readSliceDiff(places, sliceId), worktrees: activeBuilds(conn) } : readWorkingDiff(places, undefined, true);
       }
 
       // One in-flight read and one trailing refresh, even during a burst of lifecycle events.
@@ -44,7 +55,8 @@ export function liveSource(
             const value = await read().catch((error: unknown) => {
               failed = true;
               if (!stop.signal.aborted) console.error('relay-engine: reading Source failed', error);
-              return emptyDiff('none', null, null);
+              const worktrees = liveBuilds(conn);
+              return { ...emptyDiff('none', null, null), ...(worktrees ? { worktrees } : {}) };
             });
             if (!stop.signal.aborted && !isDeepStrictEqual(previous, value)) {
               previous = value;

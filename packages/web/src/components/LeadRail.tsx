@@ -262,17 +262,30 @@ interface SourceCache {
   remember: (snapshot: { projectId: string; diff: Diff }) => void;
 }
 
+const buildIds = (worktrees: readonly { sliceId: SliceId }[]): ReadonlySet<SliceId> => new Set(worktrees.map(build => build.sliceId));
+
 function LiveSource({ projectId, ...cache }: SourceCache & { projectId: string }) {
   const work = useLastReady(useView({ name: 'workRail', projectId }));
   const [selected, select] = useState<SliceId | null>(null);
-  const active = work?.active ?? [];
+  // The engine's on-disk builds, from the last Source snapshot (null until one arrives). The rail only labels and orders them:
+  // a held planned or queued slice is on the rail but has no checkout to read.
+  const [live, setLive] = useState<ReadonlySet<SliceId> | null>(() => cache.cached?.worktrees ? buildIds(cache.cached.worktrees) : null);
+  const active = useMemo(() => (work?.active ?? []).filter(slice => live?.has(slice.sliceId)), [work, live]);
   const sliceId = active.find(slice => slice.sliceId === selected)?.sliceId ?? null;
+  const gone = selected !== null && live !== null && !live.has(selected);
+  // Only a list that omits the selected build confirms it is gone; loading or an unknown list keeps the selection.
+  useEffect(() => {
+    if (gone) select(null);
+  }, [gone]);
   const [attempt, retry] = useState(0);
-  return <SourceSubscription {...cache} key={attempt} projectId={projectId} active={active} sliceId={sliceId} onTarget={select}
-    refresh={() => retry(value => value + 1)} />;
+  return <SourceSubscription {...cache} key={attempt} projectId={projectId} active={active} sliceId={gone ? null : sliceId} onTarget={select}
+    onLive={setLive} refresh={() => retry(value => value + 1)} />;
 }
 
-function SourceSubscription({ cached, remember, ...props }: SourceCache & Omit<React.ComponentProps<typeof LeadSource>, 'source' | 'loadFullFile'>) {
+type SourceSubscriptionProps = SourceCache & Omit<React.ComponentProps<typeof LeadSource>, 'source' | 'loadFullFile'>
+  & { onLive: (live: ReadonlySet<SliceId>) => void };
+
+function SourceSubscription({ cached, remember, onLive, ...props }: SourceSubscriptionProps) {
   const { projectId } = props;
   // Keep the first checkout subscription alive even if workRail offers a slice before its patch arrives.
   const [readingPrimary, setReadingPrimary] = useState(!cached && props.sliceId === null);
@@ -285,6 +298,11 @@ function SourceSubscription({ cached, remember, ...props }: SourceCache & Omit<R
     if (ready) remember({ projectId, diff: ready });
     setReadingPrimary(false);
   }, [projectId, sliceId, entry.status, ready, remember]);
+  // A failed read of an existing target still lists the builds, so Retry stays on it; a snapshot without the list changes nothing.
+  const worktrees = entry.status === 'ready' ? entry.value.worktrees : undefined;
+  useEffect(() => {
+    if (worktrees) onLive(buildIds(worktrees));
+  }, [worktrees, onLive]);
   const loadFullFile = useLoadFullFile(projectId, sliceId);
   const fallback = sliceId === null ? cached : undefined;
   const source = entry.status === 'loading' ? fallback ?? 'loading' : ready ?? 'error';

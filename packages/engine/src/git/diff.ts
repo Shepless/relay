@@ -306,7 +306,8 @@ const ACTIVE_BUILDS = `SELECT s.id AS sliceId, s.title, m.code AS milestoneCode,
     AND r.id = (${latestRun('s.id')})
   ORDER BY m.position, s.position, s.id`;
 
-function activeBuilds(conn: SqlConnection) {
+/** The slices whose build copy is still on disk: the targets Source can read live. */
+export function activeBuilds(conn: SqlConnection) {
   type Row = Pick<SliceTag, 'sliceId' | 'title'> & Pick<ReleaseSlice, 'milestoneCode' | 'position'> & { branch: string | null; path: string };
   const rows = conn.prepare(ACTIVE_BUILDS).all() as unknown as Row[];
   return rows.filter(({ path }) => existsSync(path)).map(({ sliceId, title, branch, milestoneCode, position }) => ({

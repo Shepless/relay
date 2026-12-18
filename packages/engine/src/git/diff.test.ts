@@ -450,3 +450,21 @@ test('retrying a failed Source with another subscriber still attached refreshes 
   expect(recovered.map(patch => patch.subId)).toEqual(['two', 'retry']);
   for (const patch of recovered) expect(patch.view.value).toMatchObject({ source: 'merged', files: [{ path: 'landed.txt' }] });
 });
+
+test('Source snapshots of a slice list the live builds, also when reading that slice fails', async () => {
+  const { conn, repo, worktrees } = project();
+  await worktrees.createBuild(RUN, 'relay/one');
+  const reads: Promise<void>[] = [];
+  const sent: ViewPatch[] = [];
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const hub = new ViewHub(conn, { source: liveSource(conn, worktrees, repo, new AbortController().signal, call => (reads.push(call), call)) }, patch => sent.push(viewPatch.parse(patch)));
+  cleanups.unshift(() => { hub.close(); log.mockRestore(); });
+  const { view: built } = viewSub.parse({ type: 'view.sub', subId: 'built', view: { name: 'source', projectId: 'p', sliceId: S1 } });
+  const { view: unreadable } = viewSub.parse({ type: 'view.sub', subId: 'gone', view: { name: 'source', projectId: 'p', sliceId: S2 } });
+  hub.subscribe('built', built);
+  hub.subscribe('gone', unreadable);
+  await Promise.all(reads);
+  const builds = [{ sliceId: S1, title: 'One', code: 'M1/01', branch: 'relay/one' }];
+  expect(sent.find(patch => patch.subId === 'built')?.view.value).toMatchObject({ source: 'worktree', worktrees: builds });
+  expect(sent.find(patch => patch.subId === 'gone')?.view.value).toMatchObject({ source: 'none', worktrees: builds });
+});
