@@ -366,7 +366,7 @@ test('Overview isolates four facts from Plan tasks, criteria and Checks evidence
   type Waterfall = RpcOutput<'efficiency.sliceWaterfall'>;
   type Check = Waterfall['steps'][number]['checkRuns'][number];
   const checkRun = (checkRunId: number, phase: Check['phase'], outcome = 'passed'): Check => ({
-    checkRunId, command: 'npm run check:static', outcome, classification: null, phase, durationMs: 45000,
+    checkRunId, cwd: 'web', command: 'npm run check:static', outcome, classification: null, phase, durationMs: 45000,
     leaseWaitMs: null, cpuMs: null, peakRssMb: null, peakProcs: null,
   });
   const checkStep = {
@@ -383,15 +383,20 @@ test('Overview isolates four facts from Plan tasks, criteria and Checks evidence
       { ...checkStep, dispatchId: 'd3', stepName: 'merge', stepType: 'merge', attempt: 1, checkRuns: [checkRun(4, 'merge_retest')] },
     ],
   } satisfies Waterfall);
-  expect(Array.from(panel('Project checks')!.querySelectorAll('[data-tone]'), badge => badge.parentElement?.textContent)).toEqual([
-    'npm run check:staticInitial · Attempt 1Failed45s',
-    'npm run check:staticBaseline · Attempt 1Passed45s',
-    'npm run check:staticInitial · Attempt 2Passed45s',
-    'npm run check:staticMerge retest · Attempt 1Passed45s',
+  expect(Array.from(panel('Project checks')!.querySelectorAll('[data-tone]'), node => [
+    node.getAttribute('aria-label'), node.nextElementSibling?.getAttribute('title'), node.parentElement?.textContent,
+  ])).toEqual([
+    ['Failed', 'Initial', 'web/npm run check:staticAttempt 1 · 45s'],
+    ['Passed', 'Baseline', 'web/npm run check:staticAttempt 1 · 45s'],
+    ['Passed', 'Initial', 'web/npm run check:staticAttempt 2 · 45s'],
+    ['Passed', 'Merge retest', 'web/npm run check:staticAttempt 1 · 45s'],
   ]);
-  expect(panel('Code review')?.textContent).toBe('Code review1 findingApprovedRev 2 · e0a3aa6opus · claudeReads well');
-  expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('gate-check1Met'); // a ruled check with no reason says nothing more
-  expect(Array.from(document.querySelectorAll('[data-check="gate-check"] [data-tone]'), (each) => each.getAttribute('data-tone'))).toEqual(['completed', 'completed']);
+  const review = panel('Code review')!;
+  expect(review.textContent).toBe('Code review1 findingApprovedRev 2 · e0a3aa6 · opusReads well');
+  expect(review.querySelector('[data-provider-logo="claude"]')?.parentElement?.textContent).toBe('opus');
+  const ruled = document.querySelector('[data-check="gate-check"]')!;
+  expect(ruled.textContent).toBe('gate-checkMet');
+  expect(ruled.querySelectorAll('[data-tone]')).toHaveLength(1);
 });
 
 test('Plan lists the designs and specs between the tasks and the notes: own ones detachable, the milestone\'s marked and read-only', async () => {
@@ -459,7 +464,7 @@ test('Checks shows each check with its evidence folded; Timeline lists each run 
   ] });
   tab('Checks');
   const check = document.querySelector('[data-check="gate-check"]') as HTMLElement;
-  expect(check.textContent).toContain('gate-check1Not metNo test yet');
+  expect(check.textContent).toContain('gate-checkUnmetNo test yet');
   expect(check.querySelector('details')?.hasAttribute('open')).toBe(false);
   expect(check.querySelector('details pre')?.textContent).toBe('gate.test.ts failed');
   // a review's findings are a list in its evidence, not spliced into its text

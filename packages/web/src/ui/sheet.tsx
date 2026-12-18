@@ -37,7 +37,7 @@ export function SheetContent({ className, children, side = 'right', ...props }: 
         data-side={side}
         className={cn(
           floatingSurface,
-          'motion-sheet fixed z-50 flex flex-col gap-4',
+          'motion-sheet bg-background supports-[backdrop-filter]:bg-background fixed z-50 flex flex-col gap-4',
           SIDES[side],
           className,
         )}

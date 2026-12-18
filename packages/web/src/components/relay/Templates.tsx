@@ -279,7 +279,7 @@ export function Sheet({ open, onOpenChange, kind, side = 'right', title, wrapTit
         aria-describedby={undefined}
         {...focus}
         // the footer carries the bottom inset itself, so the sheet adds none under it
-        className={cn('gap-0 overflow-hidden', kind === 'inspector' ? 'bg-background md:w-sheet-lg md:max-w-sheet-lg' : 'bg-card', bottom && footer && 'pb-0', className)}
+        className={cn('gap-0 overflow-hidden', kind === 'inspector' && 'md:w-sheet-lg md:max-w-sheet-lg', bottom && footer && 'pb-0', className)}
       >
         {bottom ? <span aria-hidden="true" className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-input" /> : null}
         <SheetHead bottom={bottom} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />

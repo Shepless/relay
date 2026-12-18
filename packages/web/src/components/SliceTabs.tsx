@@ -9,10 +9,11 @@ import { diffTotals, type Diff } from './diff/diff-state';
 import { AttachmentChips } from './RecordAttachments';
 import { Chip, Skeleton } from './relay/Extras';
 import { Checkbox } from './relay/Form';
-import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
-import { SliceStatusBadge, SliceStatusDot, StatusBadge, StatusDot, type StatusTone } from './relay/Status';
+import { EmptyState, Panel, PanelRow } from './relay/Panel';
+import { SliceStatusBadge, SliceStatusDot, StatusIcon, StatusDot, type StatusTone } from './relay/Status';
 import { useNow } from './AgentTranscriptSlideOver';
 import { useDrilldown } from './efficiency/drilldown';
+import { StepNode } from './StepTrack';
 import { CheckCommand } from './efficiency/CheckTelemetry';
 import { checkRunPhaseLabel } from './efficiency/format';
 import { Button } from './relay/Button';
@@ -168,13 +169,12 @@ function ProjectChecks({ projectId, sliceId }: { projectId: string; sliceId: Sli
     {error ? <div role="alert">{error} <Button onClick={retry}>Try again</Button></div>
       : !checks ? <Skeleton className="shimmer h-11" />
         : checks.length === 0 ? <EmptyState size="inline" description="No project checks yet." />
-          : checks.map(({ attempt, check }) => <PanelRow key={check.checkRunId}>
-            <div className="min-w-0 flex-1 wrap-anywhere">
+          : checks.map(({ attempt, check }) => <PanelRow key={check.checkRunId} className="min-h-9 gap-2 text-xs">
+            <StepNode state={check.outcome === 'passed' ? 'done' : 'failed'} label={cap(check.outcome)} />
+            <span className="min-w-0 flex-1" title={checkRunPhaseLabel(check.phase)}>
               <CheckCommand cwd={check.cwd} command={check.command} />
-              <p className="text-xs text-muted-foreground tabular-nums">{checkRunPhaseLabel(check.phase)} · Attempt {attempt}</p>
-            </div>
-            <StatusBadge tone={check.outcome === 'passed' ? 'completed' : 'failed'}>{cap(check.outcome)}</StatusBadge>
-            <span className="tabular-nums">{elapsed(check.durationMs)}</span>
+            </span>
+            <span className="shrink-0 text-muted-foreground tabular-nums">Attempt {attempt} · {elapsed(check.durationMs)}</span>
           </PanelRow>)}
     {value?.truncated && <p>Showing checks from the first {value.steps.length} steps.</p>}
   </Section>;
@@ -228,12 +228,15 @@ type Said = readonly [word: string, tone: StatusTone];
 const OUTCOME: Readonly<Record<NonNullable<Revision['outcome']>, Said>> = {
   approved: ['Approved', 'completed'], approved_with_fixes: ['Approved with fixes', 'completed'], changes: ['Changes', 'retrying'], needs_decision: ['Needs decision', 'needs_user'],
 };
-const CHECK: Readonly<Record<Detail['checks'][number]['status'], Said>> = { met: ['Met', 'completed'], 'not-met': ['Not met', 'failed'], unknown: ['Pending', 'planned'] };
-/** A word in its tone, as every status in the drawer is said (its glyph already leads the row). */
-const SaidBadge = ({ said: [word, tone] }: { readonly said: Said }) => <StatusBadge tone={tone} icon={false}>{word}</StatusBadge>;
-
-/** What sits under a row's line: its own text and evidence, inset to the row's padding. */
-const Under = ({ children }: { readonly children: ReactNode }) => <div className="flex flex-col gap-2 px-4 pt-0 pb-3 text-[13px]">{children}</div>;
+const CHECK: Readonly<Record<Detail['checks'][number]['status'], Said>> = { met: ['Met', 'completed'], 'not-met': ['Unmet', 'failed'], unknown: ['Pending', 'planned'] };
+function CheckRow({ tone, title, metadata, children }: { tone: StatusTone; title: string; metadata: ReactNode; children?: ReactNode }) {
+  return <PanelRow className="grid min-h-9 grid-cols-[auto_minmax(30%,1fr)_auto] gap-x-2 gap-y-1 text-[13px]">
+    <StatusIcon tone={tone} />
+    <span className="font-medium">{title}</span>
+    <span className="flex min-w-0 items-center justify-end gap-1 text-xs text-muted-foreground tabular-nums">{metadata}</span>
+    {children && <div className="col-span-2 col-start-2 flex min-w-0 flex-col gap-1">{children}</div>}
+  </PanelRow>;
+}
 
 /** The newest review's verdict with who gave it and how many findings it left. */
 function VerdictCard({ detail }: { readonly detail: Detail }) {
@@ -244,11 +247,12 @@ function VerdictCard({ detail }: { readonly detail: Detail }) {
     item.current && item.kind === 'review' ? count + (item.findings?.length ?? 0) : count, 0);
   return (
     <Section title="Code review" {...(findings > 0 ? { count: `${findings} ${findings === 1 ? 'finding' : 'findings'}` } : {})}>
-      <div>
-        <StatusRow layout="stacked" tone={OUTCOME[verdict.outcome][1]} title={OUTCOME[verdict.outcome][0]} code={revisionName(verdict)}
-          {...(reviewer?.model == null ? {} : { badge: <ModelPill model={reviewer.model} runner={reviewer.runner} /> })} />
-        {verdict.outcomeText !== null && <Under><p className="whitespace-pre-wrap">{inlineCode(verdict.outcomeText)}</p></Under>}
-      </div>
+      <CheckRow tone={OUTCOME[verdict.outcome][1]} title={OUTCOME[verdict.outcome][0]} metadata={<>
+        <span className="shrink-0">{revisionName(verdict)}</span>
+        {reviewer?.model && <> · <ModelPill inline model={reviewer.model} runner={reviewer.runner} /></>}
+      </>}>
+        {verdict.outcomeText !== null && <p className="whitespace-pre-wrap">{inlineCode(verdict.outcomeText)}</p>}
+      </CheckRow>
     </Section>
   );
 }
@@ -273,20 +277,19 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
             const item = planned.get(check.checkId);
             return (
               <div key={check.checkId} data-check={check.checkId}>
-                <StatusRow layout="stacked" tone={CHECK[check.status][1]} code={check.n} title={check.checkId}
-                  badge={<span className="flex flex-wrap items-center gap-1.5">{item?.proof === 'by hand' && <Chip>By hand</Chip>}<SaidBadge said={CHECK[check.status]} /></span>} />
-                {(reason !== null || items.length > 0) && (
-                  <Under>
+                <CheckRow tone={CHECK[check.status][1]} title={check.checkId}
+                  metadata={<>{item?.proof === 'by hand' && 'By hand · '}{CHECK[check.status][0]}</>}>
+                  {(reason !== null || items.length > 0) && <>
                     {reason !== null && <span className="text-xs text-muted-foreground">{inlineCode(reason)}</span>}
                     <Evidence items={items} />
-                  </Under>
-                )}
+                  </>}
+                </CheckRow>
               </div>
             );
           })}
         </Section>
       )}
-      {loose.length > 0 && <Section title="Slice evidence"><Under><Evidence items={loose} /></Under></Section>}
+      {loose.length > 0 && <Section title="Slice evidence"><PanelRow><Evidence items={loose} /></PanelRow></Section>}
     </>
   );
 }

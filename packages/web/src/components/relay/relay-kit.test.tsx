@@ -583,7 +583,7 @@ test('below md every Sheet is a bottom sheet: drag handle, 44px close, no deskto
   );
   const dialog = one(document.body, '[role="dialog"]');
   expect(dialog.getAttribute('data-side')).toBe('bottom');
-  expect(dialog.className).toEqual(expect.stringContaining('bg-card'));
+  expect(dialog.className).toContain('bg-background');
   expect(dialog.className).not.toContain('pb-[max(1rem');
   expect(dialog.className.split(' ')).toContain('pb-0');
   expect(dialog.querySelector('[aria-hidden="true"].rounded-full')).not.toBeNull();

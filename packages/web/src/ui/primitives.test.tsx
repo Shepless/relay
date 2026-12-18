@@ -185,7 +185,9 @@ test('SheetContent is the bare motion shell, and a SheetClose inside it is the o
     </Sheet>,
   );
   expect(document.body.textContent).toBe('TitleDone');
-  expect(document.querySelector('[data-slot="sheet-content"]')?.className).toContain('motion-sheet');
+  const surface = document.querySelector('[data-slot="sheet-content"]')!.className;
+  expect(surface.split(' ')).toEqual(expect.arrayContaining(['motion-sheet', 'bg-background', 'text-popover-foreground', 'border-raised-edge', 'shadow-lg']));
+  expect(surface).not.toContain('bg-popover');
   expect(document.querySelector('[data-slot="sheet-overlay"]')?.className).toContain('motion-fade');
 });
 

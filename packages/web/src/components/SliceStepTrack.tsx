@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { Button } from './relay/Button';
+import { BrandIcon } from './relay/BrandIcon';
+import { modelBrandOf } from './relay/brands';
 import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
 import { RESERVED_STEP_NAMES, type RpcOutput, type SliceStatus } from '@relay-v3/contract';
@@ -129,6 +131,10 @@ export function TranscriptButton({ name, onOpen, inline = false }: { readonly in
   return <Button size="sm" iconRight="arrow-right" variant={inline ? 'ghost' : 'outline'} className={cn('ml-auto max-md:min-h-11', inline ? 'shrink-0 px-1 text-xs text-primary' : 'bg-secondary')} aria-label={`Open ${name} transcript`} onClick={onOpen}>Transcript</Button>;
 }
 
-export function ModelPill({ model, runner }: { readonly model: string; readonly runner: string | null | undefined }) {
+export function ModelPill({ model, runner, inline = false }: { readonly inline?: boolean; readonly model: string; readonly runner: string | null | undefined }) {
+  if (inline) return <span className="inline-flex min-w-0 items-center gap-1">
+    <BrandIcon name={modelBrandOf(model, runner ?? '')} size={14} />
+    <span className="truncate" title={model}>{model}</span>
+  </span>;
   return <Chip code>{runner == null ? model : `${model} · ${runner}`}</Chip>;
 }
