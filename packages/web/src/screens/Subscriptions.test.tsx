@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { SettingsModal } from '../layouts/SettingsModal';
 import { useLocation } from '../layouts/nav';
@@ -10,6 +10,9 @@ import { RelaySocket } from '../transport/ws';
 import { Subscriptions } from './Subscriptions';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** Every root a test mounts, so `afterEach` unmounts them all even when an assertion threw first. */
+const roots: Root[] = [];
 
 type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
 
@@ -30,6 +33,7 @@ function renderSubscriptions({ inModal = false, otherReader = false, tab }: { re
   act(() => events?.opened());
   if (otherReader) socket.subscribeView({ name: 'subscriptions' });
   const root = createRoot(document.body.appendChild(document.createElement('div')));
+  roots.push(root);
   act(() =>
     root.render(
       <TransportProvider socket={socket}>{inModal ? <InModal /> : <Subscriptions tab={tab} />}</TransportProvider>,
@@ -79,7 +83,11 @@ const pick = async (menu: string, item: string) => {
 };
 const drawer = () => document.querySelector<HTMLElement>('[role="dialog"]') ?? (() => { throw new Error('no drawer open'); })();
 
-afterEach(() => {
+afterEach(async () => {
+  // Unmount inside act so effects clean up and React's scheduler has no work left to fire once jsdom is torn down.
+  await act(async () => {
+    for (const root of roots.splice(0)) root.unmount();
+  });
   document.body.innerHTML = '';
   window.location.hash = '';
   vi.unstubAllGlobals();
@@ -163,7 +171,6 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
   click(card('ChatGPT Pro'), 'Sign in');
   expect(drawer().textContent).toContain('Subscriptions · codex');
   expect(drawer().textContent).toContain('Manage token / API key');
-  act(() => screen.root.unmount());
 });
 
 test('signed-in cards show secretHints badges, Re-authenticate, Manage token / API key, confirmed Sign out, and Continue sign-in for active flows', async () => {
@@ -234,7 +241,6 @@ test('signed-in cards show secretHints badges, Re-authenticate, Manage token / A
   const codex = card('Codex');
   click(codex, 'Continue sign-in');
   expect(drawer().textContent).toContain('ABCD-1234');
-  act(() => screen.root.unmount());
 });
 
 test('a tool is added from a preset, the ACP Registry or a command of the owner’s own, and edited, from sheets; with none the page says how to add one', async () => {
@@ -285,7 +291,6 @@ test('a tool is added from a preset, the ACP Registry or a command of the owner�
   fill('Command', 'opencode');
   click(drawer(), 'Save');
   expect(screen.calls('global.subscriptions.change').at(-1)).toEqual({ op: 'edit', id: 'work', label: 'OpenCode Team', launch: { command: 'opencode', args: ['-y', 'work-acp'], env: {} }, toolBridge: 'mcp' });
-  act(() => screen.root.unmount());
 });
 
 test('the Tool bridge is chosen in the editor and a card on the CLI bridge says so', async () => {
@@ -303,7 +308,6 @@ test('the Tool bridge is chosen in the editor and a card on the CLI bridge says 
   expect(card('Claude Plain').textContent).not.toContain('CLI bridge');
   await pick('Copilot Work actions', 'Edit');
   expect(drawer().querySelector('[data-state="on"]')?.textContent).toBe('CLI bridge (no MCP)'); // the editor opens on what the card runs
-  act(() => screen.root.unmount());
 });
 
 test('an Antigravity card shows only its Gemini usage, never a Claude or GPT window', () => {
@@ -321,7 +325,6 @@ test('an Antigravity card shows only its Gemini usage, never a Claude or GPT win
   expect(usage?.textContent).toContain('Daily · Gemini 3 Pro40%');
   expect(usage?.textContent).not.toContain('Claude');
   expect(usage?.querySelectorAll('li')).toHaveLength(1);
-  act(() => screen.root.unmount());
 });
 
 test('a custom own binary offers no Update action even when a newer version is known', async () => {
@@ -331,7 +334,6 @@ test('a custom own binary offers no Update action even when a newer version is k
   const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((item) => item.textContent ?? '');
   expect(items.length).toBeGreaterThan(0);
   expect(items.some((text) => text.startsWith('Update'))).toBe(false);
-  act(() => screen.root.unmount());
 });
 
 test('Accounts is the default tab, counted in the modal\'s tab bar with the Add action and menu at its trailing end; Usage & burn hides them', () => {
@@ -354,17 +356,15 @@ test('Accounts is the default tab, counted in the modal\'s tab bar with the Add 
   expect(screen.calls('global.usage.summary')).toEqual([{ days: 30 }]);
   expect(document.body.textContent).not.toContain('Add subscription');
   expect(document.querySelector('[aria-label="Subscription actions"]')).toBeNull();
-  act(() => screen.root.unmount());
 });
 
 test('on a phone the Add action is a touch icon button beside a touch menu', () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
-  const screen = renderSubscriptions();
+  renderSubscriptions();
   const add = buttonIn(document, 'Add subscription');
   expect(add.textContent).toBe('');
   expect(add.className).toContain('size-11');
   expect(buttonIn(document, 'Subscription actions').className).toContain('size-11');
-  act(() => screen.root.unmount());
 });
 
 test('a view that cannot be read says so with a Retry that subscribes again, and the tab bar keeps no count', () => {
@@ -377,7 +377,6 @@ test('a view that cannot be read says so with a Retry that subscribes again, and
   expect(screen.subscribed()).toBe(1);
   click(document, 'Retry');
   expect(screen.subscribed()).toBe(2);
-  act(() => screen.root.unmount());
 });
 
 test('Retry still subscribes again when another reader (Lead Chat) shares the view', () => {
@@ -386,15 +385,12 @@ test('Retry still subscribes again when another reader (Lead Chat) shares the vi
   expect(screen.subscribed()).toBe(1);
   click(document, 'Retry');
   expect(screen.subscribed()).toBe(2);
-  act(() => screen.root.unmount());
 });
 
 test('the old tab name `subscriptions` opens Accounts, and `usage` opens Usage & burn, when a screen is given its tab', () => {
   const screen = renderSubscriptions({ tab: 'subscriptions' });
   screen.show([subscription('work', 'OpenCode Work')]);
   expect(card('OpenCode Work')).toBeDefined();
-  act(() => screen.root.unmount());
   const usage = renderSubscriptions({ tab: 'usage' });
   expect(usage.calls('global.usage.summary')).toEqual([{ days: 30 }]);
-  act(() => usage.root.unmount());
 });
