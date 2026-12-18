@@ -98,7 +98,7 @@ function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<Sou
       <ListLimit diff={diff} files={files && !!diff.paths} />
       {files && sliceId && <p className="text-muted-foreground">Only changed files are available for this slice.</p>}
       {files ? <SourceTree paths={paths} changes={byPath} onOpen={select} />
-        : <ChangedFilesList files={changes} projectId={sliceId === null ? projectId : null} loadFullFile={loadFullFile} />}
+        : <ChangedFilesList files={changes} onOpen={select} />}
       {!(files ? paths : changes).length && <p className="py-3 text-muted-foreground">{files ? 'No files' : 'No local changes'}</p>}
       {selected && <SourceDiffSheet key={selected} path={selected} loadFullFile={loadFullFile}
         projectId={sliceId === null ? projectId : null} onClose={() => select(undefined)} />}

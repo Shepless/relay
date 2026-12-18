@@ -7,7 +7,7 @@ import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { DiffStat } from './DiffFile';
 import { ChangedFilesList } from './ChangedFilesList';
-import { useLoadFullFile } from './SourceDiffSheet';
+import { SourceDiffSheet, useLoadFullFile } from './SourceDiffSheet';
 import { diffTotals, extend, formatDrafts, useDrafts, useFullFiles, type Composer, type Diff, type DiffFileData, type Draft, type Drafts, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
 import { enqueueLeadDiffHandoff } from './lead-handoff';
@@ -117,6 +117,7 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
   const [composer, setComposer] = useState<Composer | null>(null);
   const [looking, setLooking] = useState(true);
   const [focus, setFocus] = useState<Focus | null>(null);
+  const [selected, select] = useState<string>();
   const loadFullFile = useLoadFullFile(projectId, sliceId);
   const onCancel = useCallback(() => setComposer(null), []);
   // once a hold the owner was answering ends (answered, or stopped), what was written for it is stale
@@ -157,8 +158,10 @@ function Changes({ projectId, sliceId, diff, review, busy, looks, attachments, o
       {diff.worktree !== null && <div className="flex justify-end"><PreviewSliceButton projectId={projectId} worktree={diff.worktree} /></div>}
       <QaProofStrip projectId={projectId} attachments={attachments} />
       <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
-      <ChangedFilesList files={full.files} projectId={null} loadFullFile={loadFullFile} focus={focus}
+      <ChangedFilesList files={full.files} onOpen={select} focus={focus}
         review={{ full, load, controls, onLine, looks: looking ? looks : NO_LOOKS }} />
+      {selected && <SourceDiffSheet key={selected} path={selected} loadFullFile={loadFullFile}
+        projectId={null} onClose={() => select(undefined)} />}
       {footer}
     </>
   );

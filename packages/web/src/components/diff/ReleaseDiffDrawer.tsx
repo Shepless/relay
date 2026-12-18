@@ -4,7 +4,7 @@ import { useTransport } from '../../transport/react';
 import { Badge } from '../relay/Badge';
 import { Button } from '../relay/Button';
 import { EmptyState } from '../relay/Panel';
-import { DiffFile } from './DiffFile';
+import { ChangedFilesList } from './ChangedFilesList';
 import { FullScreenDiffModal } from './FullScreenDiffModal';
 import { chipLabel, useDrafts, useFullFiles, type Composer, type Diff, type DiffFileData, type Side } from './diff-state';
 import { enqueueLeadDiffHandoff } from './lead-handoff';
@@ -110,12 +110,8 @@ function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; re
         <Button icon="maximize-2" onClick={() => setExpanded(true)}>Expand</Button>
       </div>
       {/* one diff tree at a time: the full-screen modal shows its own */}
-      {!expanded && full.files.map((file, at) => (
-        <div key={file.path} className="flex min-w-0 flex-col gap-1">
-          <SliceTags file={file} />
-          <DiffFile id={fileId(at, releaseId)} file={file} loaded={full.loaded.has(file.path)} onLoaded={full.onLoaded} controls={controls} onLine={onLine} load={load} viewed={viewed.has(file.path)} onViewed={onViewed} />
-        </div>
-      ))}
+      {!expanded && <ChangedFilesList files={full.files} review={{ controls, onLine, full, load, looks: NO_LOOKS }}
+        release={{ fileId: index => fileId(index, releaseId), tags: file => <SliceTags file={file} />, viewed, onViewed }} />}
       <LeadPreview controls={controls} />
       {!expanded && <div className="-mx-4 -mb-3 border-t border-border">{footer}</div>}
       <FullScreenDiffModal open={expanded} onClose={() => setExpanded(false)} diff={diff} full={full} controls={controls} onLine={onLine} load={load} looks={NO_LOOKS} looking={false} onLooking={() => undefined}

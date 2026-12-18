@@ -70,7 +70,9 @@ test.each([0, 1])('source header and gutter with %i additions', async additions 
   expect(sheet.querySelector('[data-slot="sheet-title"] svg')?.textContent).toBe('TS');
   expect(sheet.textContent?.includes('@@')).toBe(Boolean(additions));
   expect(sheet.textContent?.includes('−0')).toBe(Boolean(additions));
-  const code = sheet.querySelector('code')!;
+  const region = sheet.querySelector('section[aria-label="src/a.ts"]')!;
+  expect(region.querySelector('button[aria-expanded]')).toBeNull();
+  const code = region.querySelector('code')!;
   expect(code.parentElement?.textContent?.match(/79/g)).toHaveLength(additions ? 2 : 1);
   expect(code.textContent?.trim()).toBe(line.text);
   await act(async () => {

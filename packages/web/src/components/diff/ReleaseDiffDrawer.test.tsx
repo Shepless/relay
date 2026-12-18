@@ -72,6 +72,8 @@ test('the combined release diff tags each file with its slices, expands full scr
   expect(document.querySelector('ul[aria-label="Slices that changed src/b.ts"]')).toBeNull();
   expect(button('Send to Lead (0)').disabled).toBe(true);
 
+  expect(button('modified src/a.ts').getAttribute('aria-expanded')).toBe('false');
+  click('modified src/a.ts');
   click('Comment on line 84');
   const box = document.querySelector('textarea[aria-label="Comment"]') as HTMLTextAreaElement;
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, 'Why here?');
@@ -109,4 +111,11 @@ test('the drawer fills a PanelRow, aligns its inline footer to the panel without
   expect(scroll).toHaveBeenCalledOnce();
   expect(scroll.mock.instances[0]).toBe(document.getElementById('changes-file-rel-2-0'));
   expect(scroll.mock.instances[0]).not.toBe(document.getElementById('changes-file-rel-1-0'));
+});
+
+test('an empty release shows its empty state without review controls', async () => {
+  const screen = mount();
+  await screen.answer({ ...DIFF, totalFiles: 0, totalAdditions: 0, files: [], slices: [] });
+  expect(text()).toContain('No changes');
+  expect(screen.container.querySelector('[role="toolbar"]')).toBeNull();
 });
