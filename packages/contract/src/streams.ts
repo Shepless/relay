@@ -1,6 +1,6 @@
 import { RPC_CATALOG } from './rpc/catalog';
 import { count, limit, name, runId, sessionId, sliceId, timestamp } from './rpc/common';
-import { array, discriminated, literal, object, optional, string, type Infer } from './schema';
+import { array, boolean, discriminated, literal, object, optional, string, type Infer } from './schema';
 
 /**
  * Scoped Streams: append-only output (chat turns, check and preview logs, pipeline events) sent to the sockets
@@ -19,6 +19,7 @@ const pipelineEvent = object({ sliceId, at: timestamp, kind: name, detail: strin
 const streamRef = discriminated(
   'name',
   object({ name: literal('chat'), projectId: name, sessionId, after: optional(count), tail: optional(limit) }),
+  object({ name: literal('terminal'), projectId: name }),
   object({ name: literal('checkLog'), projectId: name, runId }),
   object({ name: literal('pipeline'), projectId: name, sliceId: optional(sliceId), after: optional(timestamp) }),
   object({ name: literal('previewLog'), projectId: name, service: optional(name) }),
@@ -31,6 +32,8 @@ const streamRef = discriminated(
 const streamChunk = discriminated(
   'name',
   object({ name: literal('chat'), chunk: RPC_CATALOG['chat.transcript'].output }),
+  // Raw PTY bytes may split a UTF-8 character. A snapshot replaces the client buffer.
+  object({ name: literal('terminal'), chunk: object({ base64: string(), snapshot: boolean(), running: boolean() }) }),
   object({ name: literal('checkLog'), chunk: logLines }),
   object({ name: literal('pipeline'), chunk: object({ events: array(pipelineEvent) }) }),
   object({ name: literal('previewLog'), chunk: logLines }),

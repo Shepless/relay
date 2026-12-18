@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -125,6 +125,7 @@ const GOVERNOR = {
 };
 
 const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; bad: unknown; badPath: string }[] = [
+  { name: 'terminal.resize', input: { rows: 24, cols: 80 }, output: { ok: true }, bad: { rows: 0, cols: 80 }, badPath: '$.rows' },
   { name: 'global.projects.add', input: { op: 'clone', url: 'https://github.com/o/r.git', folder: 'r', branch: 'dev' }, output: { projectId: 'p1', said: null }, bad: { op: 'clone', url: 'https://github.com/o/r.git', branch: 1 }, badPath: '$.branch' },
   { name: 'global.projects.add', input: { op: 'init', path: '/w/new', name: 'New' }, output: { projectId: 'p1', said: null }, bad: { op: 'init', name: 'New' }, badPath: '$.path' },
   { name: 'roadmap.tick', input: { sliceId: SLICE, task: 2, done: true }, output: { ok: true }, bad: { sliceId: 'S-1', task: 2, done: true }, badPath: '$.sliceId' },
@@ -858,8 +859,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 97, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(97);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 102, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(102);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

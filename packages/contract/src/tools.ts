@@ -154,6 +154,11 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = Object.fr
 
 /** The few RPCs only the owner's own window uses: each reason says why the Lead has no tool for it. */
 export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
+  { rpc: 'terminal.open', reason: 'Interactive shell access belongs exclusively to the owner.' },
+  { rpc: 'terminal.input', reason: 'Interactive shell access belongs exclusively to the owner.' },
+  { rpc: 'terminal.resize', reason: 'Interactive shell access belongs exclusively to the owner.' },
+  { rpc: 'terminal.restart', reason: 'Interactive shell access belongs exclusively to the owner.' },
+  { rpc: 'terminal.close', reason: 'Interactive shell access belongs exclusively to the owner.' },
   { rpc: 'global.projects.add', reason: 'Adding a project is the owner\'s: it chooses a folder or clone on their host.' },
   { rpc: 'global.projects.browse', reason: 'The folder picker of adding a project, a window-only helper.' },
   { rpc: 'global.projects.restartEngine', reason: 'Restarting a project\'s engine is a server restart: it would end the Lead\'s own session.' },

@@ -11,6 +11,7 @@ import { chatHandlers, chatViews, type ChatTurns, type SideQuestions } from './c
 import { ChatQueue } from './chat-queue';
 import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
 import { backfillTurnUsage, type UsageWatermark } from '../acp/usage-sync';
+import { ProjectTerminal } from '../terminal/terminal';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
@@ -197,6 +198,7 @@ export class EngineSession {
   /** The ledger watermark of a `lifecycle.wake` whose backfill waits for the quota snapshot. */
   private wakeWatermark: UsageWatermark | null = null;
   private readonly hub: ViewHub;
+  private readonly terminal: ProjectTerminal;
   private readonly streams: ChatStreams;
   /** Settles the chats' approval cards whose targets were settled elsewhere. */
   private readonly cards: CardReconciler;
@@ -224,6 +226,7 @@ export class EngineSession {
     const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
     const queue = new ChatQueue(conn, options.blobs, this.now);
     const { worktrees, repoDir } = options;
+    this.terminal = new ProjectTerminal(repoDir, send);
     const git = worktrees && repoDir ? {
       views: { source: liveSource(conn, worktrees, repoDir, this.stopCalls.signal, call => this.track(call)) },
       handlers: gitHandlers({ conn, repoDir, worktrees, signal: this.stopCalls.signal }),
@@ -264,6 +267,28 @@ export class EngineSession {
       }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...git.handlers,
+      'terminal.open': async size => {
+        await this.terminal.open(size);
+        return { ok: true };
+      },
+      'terminal.input': async input => {
+        this.terminal.write(input);
+        return { ok: true };
+      },
+      'terminal.resize': async size => {
+        this.terminal.write(size);
+        return { ok: true };
+      },
+      'terminal.restart': async size => {
+        await this.terminal.close();
+        this.stopCalls.signal.throwIfAborted();
+        await this.terminal.open(size);
+        return { ok: true };
+      },
+      'terminal.close': async () => {
+        await this.terminal.close();
+        return { ok: true };
+      },
       ...recordsHandlers(options, this.now, onDeleted, chat),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
@@ -315,8 +340,14 @@ export class EngineSession {
     },
     'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
-    'stream.sub': ({ subId, stream }) => (this.streams.serves(stream) ? this.streams.subscribe(subId, stream) : undefined),
-    'stream.unsub': ({ subId }) => this.streams.unsubscribe(subId),
+    'stream.sub': ({ subId, stream }) => {
+      if (stream.name === 'terminal') this.terminal.subscribe(subId);
+      else if (this.streams.serves(stream)) this.streams.subscribe(subId, stream);
+    },
+    'stream.unsub': ({ subId }) => {
+      this.terminal.unsubscribe(subId);
+      this.streams.unsubscribe(subId);
+    },
     // Each settles the agent's tool call that waits on it; a reply for none is dropped by the bridge.
     'preview.answer': (reply) => this.options.bridge?.receive(reply),
     'preview.error': (reply) => this.options.bridge?.receive(reply),
@@ -426,7 +457,7 @@ export class EngineSession {
     this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
     try {
       try {
-        await Promise.all([this.options.runner?.close(), this.options.btw?.close()]);
+        await Promise.all([this.terminal.close(), this.options.runner?.close(), this.options.btw?.close()]);
         await this.options.tools?.drain();
         await this.options.pipeline?.close();
         await Promise.allSettled(this.calls);

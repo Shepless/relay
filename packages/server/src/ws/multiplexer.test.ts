@@ -379,3 +379,19 @@ test('disconnectRemote closes only the sockets that are not direct local ones, t
   mux.disconnectRemote(4401, 'Access token rotated');
   expect(closed).toEqual([['there', 4401, 'Access token rotated']]);
 });
+
+test('terminal controls and output share the selected project engine', async () => {
+  const { tab, sent, settle, engine } = host();
+  const client = tab();
+  const call = { name: 'terminal.open', input: { rows: 24, cols: 80 } };
+  client.say({ type: 'rpc.call', projectId: 'p', callId: 1, call });
+  client.say({ type: 'stream.sub', subId: 'shell', stream: { name: 'terminal', projectId: 'p' } });
+  await settle();
+  expect(sent[0]).toMatchObject(['p', { type: 'rpc.call', call }]);
+  const subscription = sent[1]?.[1];
+  if (subscription?.type !== 'stream.sub') throw new Error('Missing terminal subscription');
+  const stream = { name: 'terminal', chunk: { snapshot: true, running: true, base64: 'JA==' } } as const;
+  engine('p', { type: 'stream.delta', subId: subscription.subId, seq: 1, stream });
+  expect(client.got).toEqual([{ type: 'stream.delta', subId: 'shell', seq: 1, stream }]);
+  client.close();
+});

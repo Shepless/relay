@@ -9,6 +9,7 @@ import { PIPELINE_PROCEDURES } from './pipeline';
 import { PREVIEW_PROCEDURES } from './preview';
 import { RELEASE_PROCEDURES } from './release';
 import { ROADMAP_PROCEDURES } from './roadmap';
+import { TERMINAL_PROCEDURES } from './terminal';
 import { TRIGGER_PROCEDURES } from './triggers';
 
 /** The one typed RPC catalog: every procedure the web app (and Lead's tools) may call, by `namespace.procedure`. */
@@ -20,6 +21,7 @@ export const RPC_CATALOG = {
   ...PREVIEW_PROCEDURES,
   ...RELEASE_PROCEDURES,
   ...EFFICIENCY_PROCEDURES,
+  ...TERMINAL_PROCEDURES,
   ...TRIGGER_PROCEDURES,
   ...FILES_PROCEDURES,
   ...GIT_PROCEDURES,
