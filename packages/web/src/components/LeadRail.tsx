@@ -60,8 +60,8 @@ function DockedRail(props: LeadRailProps) {
 }
 
 const WIDTH_KEY = 'relay.leadRail.width';
-const MIN_WIDTH = 280;
-const MAX_WIDTH = 560;
+const MIN_WIDTH = 340;
+const MAX_WIDTH = 720;
 const clampWidth = (width: number) => Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(width)));
 
 function initialWidth() {
@@ -74,8 +74,8 @@ function initialWidth() {
   return null;
 }
 
-// Numeric equivalent of clamp(336px, 28vw, 416px) for Rail, drag origins and aria-valuenow.
-const defaultWidth = () => Math.min(416, Math.max(336, Math.round(window.innerWidth * 0.28)));
+// Numeric equivalent of clamp(340px, 28vw, 416px) for Rail, drag origins and aria-valuenow.
+const defaultWidth = () => Math.min(416, Math.max(340, Math.round(window.innerWidth * 0.28)));
 function watchWidth(update: () => void) {
   window.addEventListener('resize', update);
   return () => window.removeEventListener('resize', update);

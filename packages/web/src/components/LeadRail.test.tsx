@@ -72,25 +72,25 @@ test('the left separator clamps pointer drags and restores keyboard changes afte
   ]));
   handle.setPointerCapture = noop;
   const pointer = (type: string, clientX: number) => void handle.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId: 1 }));
-  expect(rail.style.width).toBe('336px');
+  expect(rail.style.width).toBe('340px');
   act(() => {
     pointer('pointerdown', 800);
     pointer('pointermove', 100);
   });
-  expect(rail.style.width).toBe('560px');
+  expect(rail.style.width).toBe('720px');
   act(() => {
     pointer('pointermove', 1000);
     pointer('pointerup', 1000);
   });
-  expect(localStorage.getItem('relay.leadRail.width')).toBe('280');
+  expect(localStorage.getItem('relay.leadRail.width')).toBe('340');
   act(() => void handle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' })));
-  expect(handle.getAttribute('aria-valuenow')).toBe('288');
+  expect(handle.getAttribute('aria-valuenow')).toBe('348');
   unmountPages();
   const restored = dock();
-  expect(restored.style.width).toBe('288px');
+  expect(restored.style.width).toBe('348px');
   act(() => void restored.querySelector('[role="separator"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
   expect(localStorage.getItem('relay.leadRail.width')).toBeNull();
-  expect(restored.style.width).toBe('336px');
+  expect(restored.style.width).toBe('340px');
 });
 
 test('blocked storage leaves keyboard resizing available', () => {
@@ -98,7 +98,7 @@ test('blocked storage leaves keyboard resizing available', () => {
   const rail = dock();
   const handle = rail.querySelector('[role="separator"]')!;
   act(() => void handle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' })));
-  expect(rail.style.width).toBe('328px');
+  expect(rail.style.width).toBe('340px');
 });
 
 const clean = { source: 'worktree', worktree: { path: '/repo', branch: 'main' }, baseCommit: null, headCommit: null,
