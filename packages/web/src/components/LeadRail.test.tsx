@@ -36,7 +36,7 @@ function dock() {
   return document.querySelector<HTMLElement>('aside[aria-label="Lead panel"]')!;
 }
 
-test('the pill inspector follows the viewport and restores its tab and width after expanding and collapsing', () => {
+test('the pill inspector follows the viewport and restores its tab and width after hiding and reopening', () => {
   vi.stubGlobal('innerWidth', 1400);
   const rail = dock();
   const tabs = rail.querySelector('[aria-label="Inspector"]')!;
@@ -51,9 +51,7 @@ test('the pill inspector follows the viewport and restores its tab and width aft
   expect(rail.style.width).toBe('416px');
   const click = (label: string) => act(() => document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
   act(() => tabs.querySelectorAll('button')[1]!.click());
-  click('Expand inspector');
-  expect(rail.style.width).toBe('560px');
-  click('Restore inspector width');
+  expect(rail.querySelector('[aria-label="Expand inspector"], [aria-label="Restore inspector width"]')).toBeNull();
   click('Collapse inspector');
   expect(document.contains(rail)).toBe(false);
   click('Show inspector');
@@ -66,6 +64,11 @@ test('the left separator clamps pointer drags and restores keyboard changes afte
   localStorage.setItem('relay.leadRail.width', 'invalid');
   const rail = dock();
   const handle = rail.querySelector<HTMLElement>('[role="separator"][aria-orientation="vertical"]')!;
+  const capsule = handle.querySelector('.bg-card')!;
+  expect(Array.from(capsule.classList)).toEqual(expect.arrayContaining(['rounded-full', 'border', 'border-edge', 'w-[7px]', 'h-7']));
+  expect(Array.from(capsule.firstElementChild!.classList)).toEqual(expect.arrayContaining([
+    'w-[1.5px]', 'h-3', 'group-hover:bg-foreground', 'group-active:bg-foreground', 'group-focus-visible:bg-foreground',
+  ]));
   handle.setPointerCapture = noop;
   const pointer = (type: string, clientX: number) => void handle.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId: 1 }));
   expect(rail.style.width).toBe('336px');
@@ -82,7 +85,11 @@ test('the left separator clamps pointer drags and restores keyboard changes afte
   act(() => void handle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' })));
   expect(handle.getAttribute('aria-valuenow')).toBe('288');
   unmountPages();
-  expect(dock().style.width).toBe('288px');
+  const restored = dock();
+  expect(restored.style.width).toBe('288px');
+  act(() => void restored.querySelector('[role="separator"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+  expect(localStorage.getItem('relay.leadRail.width')).toBeNull();
+  expect(restored.style.width).toBe('336px');
 });
 
 test('blocked storage leaves keyboard resizing available', () => {

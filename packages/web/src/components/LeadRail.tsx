@@ -82,17 +82,16 @@ function watchWidth(update: () => void) {
 
 function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
   const [saved, setWidth] = useState(initialWidth);
-  const [expanded, setExpanded] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const responsive = useSyncExternalStore(watchWidth, defaultWidth);
-  const width = expanded ? MAX_WIDTH : saved ?? responsive;
+  const width = saved ?? responsive;
   const drag = useRef<{ id: number; right: number; latest: number } | null>(null);
-  const commit = (next: number) => {
-    const value = clampWidth(next);
-    setExpanded(false);
+  const commit = (next: number | null) => {
+    const value = next === null ? null : clampWidth(next);
     setWidth(value);
     try {
-      localStorage.setItem(WIDTH_KEY, String(value));
+      if (value === null) localStorage.removeItem(WIDTH_KEY);
+      else localStorage.setItem(WIDTH_KEY, String(value));
     } catch {
       // A denied write should not undo the user's resize.
     }
@@ -107,7 +106,8 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
   const handle = (
     <div role="separator" tabIndex={0} aria-label="Lead panel width" aria-orientation="vertical"
       aria-valuemin={MIN_WIDTH} aria-valuemax={MAX_WIDTH} aria-valuenow={width} aria-valuetext={`${width} pixels`}
-      className="absolute inset-y-0 left-0 z-10 w-2 -translate-x-1/2 cursor-col-resize touch-none select-none hover:bg-primary/30 focus-visible:bg-primary focus-visible:outline-none"
+      className="group absolute inset-y-0 -left-[5px] z-10 flex w-[9px] cursor-col-resize touch-none select-none items-center justify-center focus-visible:outline-none"
+      onDoubleClick={() => commit(null)}
       onKeyDown={(event) => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         event.preventDefault();
@@ -122,11 +122,15 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
         const capture = drag.current;
         if (!capture || capture.id !== event.pointerId) return;
         capture.latest = clampWidth(capture.right - event.clientX);
-        setExpanded(false);
         setWidth(capture.latest);
       }}
       onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
-    />
+    >
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-px group-hover:bg-foreground/20 group-active:bg-foreground/20" />
+      <span aria-hidden="true" className="pointer-events-none relative flex h-7 w-[7px] items-center justify-center rounded-full border border-edge bg-card group-focus-visible:ring-2 group-focus-visible:ring-primary">
+        <span className="h-3 w-[1.5px] rounded-full bg-muted-foreground group-hover:bg-foreground group-active:bg-foreground group-focus-visible:bg-foreground" />
+      </span>
+    </div>
   );
   if (collapsed) return (
     <div className="p-2">
@@ -136,8 +140,6 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
   const toolbar = (
     <div className="flex w-full min-w-0 items-center gap-2 px-2.5">
       <div className="flex min-w-0 flex-1 items-center [&_button]:px-1">{header}</div>
-      <IconButton variant="toolbar" size="sm" icon={expanded ? 'arrow-right' : 'maximize-2'}
-        label={expanded ? 'Restore inspector width' : 'Expand inspector'} onClick={() => setExpanded(!expanded)} />
       <IconButton variant="toolbar" size="sm" icon="panel-right" label="Collapse inspector" onClick={() => setCollapsed(true)} />
     </div>
   );
