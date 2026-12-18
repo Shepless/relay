@@ -128,11 +128,14 @@ function splitDocument(html: string) {
 }
 
 /** The parser keeps the first of duplicate attributes, so the page's own `data-tint`/`data-theme` go before Relay's are added. */
-const TINT_ATTRIBUTE = /\s+data-(?:tint|theme)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?/gi;
+const TINT_ATTRIBUTE = /"[^"]*"|'[^']*'|\s+data-(tint|theme)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?(?=[\s/>]|$)/gi;
+
+/** Quoted values are consumed whole first, so text inside a value (`title="a data-theme=x"`) is never taken for an attribute. */
+const hasRootTint = (tag: string): boolean => Array.from(tag.matchAll(TINT_ATTRIBUTE)).some((match) => match[1]?.toLowerCase() === 'tint');
 
 function withTintedRoot(root: string, tint: Tint): string {
   const attributes = ` data-tint="${tint}" data-theme="${tint}"`;
-  const tag = (root || '<html>').replace(TINT_ATTRIBUTE, '');
+  const tag = (root || '<html>').replace(TINT_ATTRIBUTE, (match, name?: string) => (name === undefined ? match : ''));
   return tag.slice(0, 5) + attributes + tag.slice(5);
 }
 
@@ -176,7 +179,7 @@ type FrameTheme = 'auto' | 'relay' | 'none';
  */
 function shouldApplyRelayTheme(tag: string, theme: FrameTheme): boolean {
   if (theme !== 'auto') return theme === 'relay';
-  return tag === '' || /\sdata-tint\b/i.test(tag);
+  return tag === '' || hasRootTint(tag);
 }
 
 /**

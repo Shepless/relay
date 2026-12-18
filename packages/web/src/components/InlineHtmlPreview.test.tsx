@@ -109,6 +109,26 @@ test('the theme lands in the head when opening tags contain quoted greater-than 
   expect(page.head.firstElementChild?.matches('style[data-relay-theme]')).toBe(true);
 });
 
+test('attribute-looking text inside a quoted root value is kept and never mistaken for the tint', () => {
+  const title = 'A > data-theme=dark data-tint="x"';
+  const render = (html: string) => {
+    const root = mount();
+    act(() => root.render(<HtmlFrame html={html} device="desktop" title="t" className="h-80" />));
+    const page = new DOMParser().parseFromString(srcdocOf(document.querySelector('iframe')), 'text/html');
+    act(() => root.unmount());
+    return page;
+  };
+  const themed = render(`<html title='${title}' data-theme=light data-tint=carbon lang="en"><head></head><body>x</body></html>`);
+  expect(themed.documentElement.getAttribute('title')).toBe(title);
+  expect(themed.documentElement.getAttribute('data-theme')).toBe('original');
+  expect(themed.documentElement.getAttribute('lang')).toBe('en');
+  expect(themed.head.firstElementChild?.matches('style[data-relay-theme]')).toBe(true);
+
+  // `auto` leaves a standalone document alone: the tint text in its title does not opt it in.
+  const standalone = `<html title="${title.replace(/"/g, '&quot;')}"><head></head><body>x</body></html>`;
+  expect(render(standalone).querySelector('style[data-relay-theme]')).toBeNull();
+});
+
 test('inline fragments receive the theme before scripts containing a quoted HTML document', () => {
   const script = '<script>const page = "<html><body>x</body></html>"</script>';
   const root = mount();
