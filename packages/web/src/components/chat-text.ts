@@ -5,7 +5,7 @@ import { isId, isValidRunnerId, type MilestoneId, type RunnerKind, type SliceId 
  * as many): ```` ```thinking ```` is a collapsible thinking
  * block, ```` ```tool <name> <summary> ```` a tool-call row whose body is its detail, ```` ```card ```` an inline
  * card written as JSON, ```` ```html ```` a live preview of the page it holds, ```` ```mermaid ```` a diagram,
- * ```` ```chart ```` a chart spec, any other fence a code block, and the text between them prose. A fence still open
+ * ```` ```chart ```` a chart spec, ```` ```table ```` a data table, any other fence a code block, and the text between them prose. A fence still open
  * (the turn is streaming) runs to the end of the text; visual blocks retain their kind so the renderer can defer drawing
  * them until the fence closes. Unrecognised cards show as code.
  */
@@ -14,7 +14,7 @@ export type ChatBlock =
   | { readonly kind: 'code'; readonly lang: string; readonly text: string }
   | { readonly kind: 'thinking'; readonly text: string }
   | { readonly kind: 'tool'; readonly name: string; readonly summary: string; readonly detail: string }
-  | { readonly kind: 'html' | 'mermaid' | 'chart'; readonly text: string; readonly closed: boolean }
+  | { readonly kind: 'html' | 'mermaid' | 'chart' | 'table'; readonly text: string; readonly closed: boolean }
   | { readonly kind: 'card'; readonly card: ChatCard };
 
 export interface ModelRoute {
@@ -90,7 +90,7 @@ function closingLine(lines: readonly string[], from: number, ticks: string): num
 
 function fenced(lang: string, info: string, body: string, closed: boolean): ChatBlock {
   if (lang === 'thinking') return { kind: 'thinking', text: body.trim() };
-  if (lang === 'html' || lang === 'mermaid' || lang === 'chart') return { kind: lang, text: body, closed };
+  if (lang === 'html' || lang === 'mermaid' || lang === 'chart' || lang === 'table') return { kind: lang, text: body, closed };
   if (lang === 'tool') {
     const [name, ...summary] = info.split(/\s+/);
     return { kind: 'tool', name: name || 'tool', summary: summary.join(' '), detail: body };

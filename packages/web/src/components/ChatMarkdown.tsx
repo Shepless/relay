@@ -5,6 +5,7 @@ import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { Modal } from '../ui/modal';
 import { ChartBlock } from './ChartBlock';
+import { ChatTable } from './ChatTable';
 import { CodeBlock, CopyFrame } from './CodeBlock';
 import { ThinkingRow, ToolDetailRow } from './ChatWork';
 import { parseTurn, type ChatBlock, type ChatCard } from './chat-text';
@@ -50,6 +51,7 @@ export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdow
               return <CodeBlock key={index} lang={block.lang} text={block.text} streaming={growing} />;
             case 'html':
             case 'mermaid':
+            case 'table':
             case 'chart':
               return <Visual key={index} block={block} streaming={growing} />;
             case 'thinking':
@@ -80,6 +82,8 @@ function Visual({ block, streaming }: { readonly block: VisualBlock; readonly st
       return <InlineHtmlPreview html={block.text} />;
     case 'mermaid':
       return <MermaidBlock text={block.text} />;
+    case 'table':
+      return <ChatTable text={block.text} />;
     case 'chart':
       return <ChartBlock text={block.text} />;
   }
@@ -87,6 +91,7 @@ function Visual({ block, streaming }: { readonly block: VisualBlock; readonly st
 
 const GENERATING_LABEL = {
   html: 'Generating preview…',
+  table: 'Generating table…',
   chart: 'Generating chart…',
   mermaid: 'Drawing diagram…',
 };
