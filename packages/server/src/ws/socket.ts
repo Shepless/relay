@@ -67,7 +67,7 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
     const bytes = header.length + length;
     const large = bytes > MAX_QUEUED_BYTES;
     if (large) {
-      if (bytes > MAX_REPLY_BYTES || socket.writableLength > 0) return destroy();
+      if (bytes > MAX_REPLY_BYTES || largeReplyBytes > 0 || socket.writableLength > MAX_QUEUED_BYTES) return destroy();
       largeReplyBytes = bytes;
     } else if (socket.writableLength + bytes > MAX_QUEUED_BYTES + largeReplyBytes) return destroy();
     socket.cork();
