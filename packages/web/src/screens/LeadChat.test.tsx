@@ -617,7 +617,7 @@ test('phone Activity opens the rail items with pinned tabs and closes on a row',
     expect(activity().querySelector('[aria-label="Inspector"]')).not.toBeNull();
     expect(activity().querySelector('.overflow-y-auto [aria-label="Inspector"]')).toBeNull();
     const tabs = activity().querySelectorAll('[data-slot="toggle-group-item"]');
-    expect(Array.from(tabs, tab => tab.textContent)).toEqual(['Agents', 'Source']);
+    expect(Array.from(tabs, tab => tab.textContent)).toEqual(['Agents', 'Source', 'Terminal']);
     feedRail(screen);
     expect(tabs[0]!.querySelector('.sr-only')?.textContent).toBe('1 needs you');
     expect(Array.from(activity().querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Active']);
