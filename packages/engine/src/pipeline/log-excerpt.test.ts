@@ -60,3 +60,9 @@ test('a single very long line is cut and still within budget', () => {
   expect(excerpt.length).toBeLessThanOrEqual(1_000);
   expect(excerpt.endsWith('last')).toBe(true);
 });
+
+test('one huge line without a newline keeps most of the budget rather than 300 characters', () => {
+  const excerpt = excerptFailures('x'.repeat(30_000), 12_000);
+  expect(excerpt.length).toBeGreaterThan(11_000);
+  expect(excerpt.length).toBeLessThanOrEqual(12_000);
+});

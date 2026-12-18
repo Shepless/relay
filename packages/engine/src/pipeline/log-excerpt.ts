@@ -8,7 +8,7 @@ const CONTEXT_BEFORE = 2;
 const CONTEXT_AFTER = 6;
 /** Failure blocks kept, first ones first; the rest are omitted. */
 const MAX_BLOCKS = 8;
-/** A longer line (minified output, a serialised diff) is cut here, only when the output is over budget. */
+/** A longer line (minified output, a serialised diff) is cut here, only when the output is over budget; a log of few lines may keep more of each (`cap`). */
 const MAX_LINE = 300;
 /** What one `… N lines omitted …` separator may cost; each block and the tail can be preceded by one. */
 const GAP_CHARS = 32;
@@ -22,8 +22,12 @@ export const stripAnsi = (text: string): string => text.replace(ANSI, '');
  */
 export function excerptFailures(text: string, budget: number): string {
   if (text.length <= budget) return text;
-  const lines = stripAnsi(text).split('\n').map((line) => (line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}…` : line));
   const room = Math.max(0, budget - (MAX_BLOCKS + 2) * GAP_CHARS);
+  const all = stripAnsi(text).split('\n');
+  // Few lines share the room evenly, so one huge line (a minified bundle, a single-line report) is not cut to 300 characters.
+  // (-2: the `…` a cut line ends with and its newline, which `fill` counts too.)
+  const cap = Math.max(MAX_LINE, Math.floor(room / all.length) - 2);
+  const lines = all.map((line) => (line.length > cap ? `${line.slice(0, cap)}…` : line));
   const tailRoom = Math.floor(room / 3);
   const keep = new Array<boolean>(lines.length).fill(false);
   const backwards = lines.map((_, index) => lines.length - 1 - index);
