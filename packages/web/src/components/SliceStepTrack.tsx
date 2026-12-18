@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { cn } from '../ui/cn';
 import { Button } from './relay/Button';
 import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
@@ -19,7 +20,7 @@ type TrackState = Parameters<typeof S1StepTrack>[0]['steps'][number]['state'];
 
 const MARK_OF: Readonly<Record<string, Mark>> = {
   succeeded: 'done', passed: 'done', ok: 'done', done: 'done', completed: 'done', approved: 'done', approved_with_fixes: 'done',
-  running: 'active',
+  running: 'active', active: 'active', needs_user: 'held', timed_out: 'failed',
   waiting: 'held', held: 'held', awaiting_gate: 'held', needs_decision: 'held',
   failed: 'failed', error: 'failed', stopped: 'failed', interrupted: 'failed', changes: 'failed', cancelled: 'failed',
 };
@@ -113,17 +114,35 @@ export function StepGlyph({ name, type }: { readonly name: string; readonly type
   return <Icon name={glyph} size={14} className="text-muted-foreground" />;
 }
 
-export function TimelineRow({ name, marker, children }: { readonly name: string; readonly marker: ReactNode; readonly children: ReactNode }) {
+function TimelineNode({ status }: { status: string }) {
+  const state = TRACK_STATE[MARK_OF[status] ?? 'pending'];
+  return <span role="img" aria-label={status} data-tone={state} className={cn(
+    'grid size-4 place-items-center rounded-full border-2 border-muted-foreground/50',
+    state === 'done' && 'border-0 bg-primary text-primary-foreground',
+    state === 'active' && 'border-primary',
+    state === 'needs_user' && 'border-warning text-warning',
+    state === 'failed' && 'border-destructive text-destructive',
+  )}>
+    {state === 'done' && <Icon name="check" className="size-[13px]" />}
+    {state === 'active' && <span className="size-[5px] rounded-full bg-primary" />}
+    {state === 'needs_user' && <span className="size-[5px] rounded-full bg-warning" />}
+    {state === 'failed' && <Icon name="x" size={12} />}
+  </span>;
+}
+
+type TimelineMarker = { marker: ReactNode; status?: never } | { status: string; marker?: never };
+
+export function TimelineRow({ name, marker, status, children }: TimelineMarker & { readonly name: string; readonly children: ReactNode }) {
   return (
-    <li data-step={name} className="relative flex min-w-0 flex-col gap-1.5 pb-5 pl-7 tabular-nums last:pb-0 before:absolute before:top-5 before:bottom-0 before:left-2 before:w-px before:bg-border last:before:hidden">
-      <span className="absolute top-0.5 left-0 inline-flex">{marker}</span>
+    <li data-step={name} className="relative flex min-w-0 flex-col gap-1.5 pb-5 pl-7 wrap-anywhere tabular-nums last:pb-0 before:absolute before:top-6 before:-bottom-1 before:left-2 before:w-px before:bg-hairline [&:not(:has(+[data-step]))]:before:hidden">
+      <span className="absolute top-1.5 left-0 inline-flex">{status === undefined ? marker : <TimelineNode status={status} />}</span>
       {children}
     </li>
   );
 }
 
-export function TranscriptButton({ name, onOpen }: { readonly name: string; readonly onOpen: () => void }) {
-  return <Button size="sm" iconRight="ArrowRight" className="ml-auto bg-secondary max-md:min-h-11" aria-label={`Open ${name} transcript`} onClick={onOpen}>Transcript</Button>;
+export function TranscriptButton({ name, onOpen, inline = false }: { readonly inline?: boolean; readonly name: string; readonly onOpen: () => void }) {
+  return <Button size="sm" iconRight="ArrowRight" variant={inline ? 'ghost' : 'outline'} className={cn('ml-auto max-md:min-h-11', inline ? 'shrink-0 px-1 text-xs text-primary' : 'bg-secondary')} aria-label={`Open ${name} transcript`} onClick={onOpen}>Transcript</Button>;
 }
 
 export function ModelPill({ model, runner }: { readonly model: string; readonly runner: string | null | undefined }) {
