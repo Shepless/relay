@@ -34,6 +34,7 @@ import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { Leased, ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
+import { excerptFailures } from './log-excerpt';
 import { insertCheckRun, rollupOf, runChecks, type RanCheck } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
@@ -81,7 +82,7 @@ interface LiveAdapters {
   settled(key?: string): Promise<void>;
 }
 
-/** How much of a check's output is kept to say why it failed. */
+/** How much of a failing check's output is kept to say why it failed (its failure blocks and its end). */
 const OUTPUT_TAIL = 4_000;
 /** A check's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
 const HEARTBEAT_EVERY_MS = 5_000;
@@ -269,7 +270,7 @@ async function docsFastCheck(deps: CheckDeps, record: CheckRecord, diff: Changed
   const summary = `Docs-scoped check passed (${changed.length} doc file${changed.length === 1 ? '' : 's'}; skipped project check)`;
   const ran: RanCheck['result'] = {
     passed: true, classification: 'passed', exitCode: 0, signal: null,
-    output: summary, outputTail: summary, counts: null, durationMs: Math.max(0, deps.now() - started), summary,
+    output: summary, counts: null, durationMs: Math.max(0, deps.now() - started), summary,
   };
   recordChecks(deps, record, [{ check: { cwd: '.', command: 'docs-scoped-check' }, result: ran }]);
   ruleDocsProofs(deps, record, changed);
@@ -351,7 +352,7 @@ function outcomeOf(ran: readonly RanCheck[]): CheckRun {
   if (failing.length === 0) return { passed: true, summary: 'The project check passed' };
   const tail = Math.floor(OUTPUT_TAIL / failing.length);
   const summary = failing.map(({ check, result }) =>
-    `The project check${check.cwd === '.' ? '' : ` in ${check.cwd}`}: ${result.summary}\n${result.outputTail.trim().slice(-tail)}`).join('\n\n');
+    `The project check${check.cwd === '.' ? '' : ` in ${check.cwd}`}: ${result.summary}\n${excerptFailures(result.output.trim(), tail)}`).join('\n\n');
   return { passed: false, failureKind: rollupOf(ran) as FailureKind, summary };
 }
 

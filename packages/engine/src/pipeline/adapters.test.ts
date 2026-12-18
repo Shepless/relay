@@ -507,6 +507,17 @@ test('a slice build runs the root checks and the subfolder checks its diff touch
   expect(met()).toBe(0);
 });
 
+test('a failing check whose early backend failure is followed by a long passing frontend build still tells the repair the failure', async () => {
+  const command = 'echo "FAIL backend/orders.test.ts > adds tax"; echo "AssertionError: expected 12 to be 13"; seq 1 3000 | sed "s/^/[frontend] built chunk /"; echo "[frontend] build complete"; exit 1';
+  const { run } = checkStepOver([{ cwd: '.', command }], () => []);
+  const failed = await run();
+  expect(failed).toMatchObject({ outcome: 'failed', failureKind: 'tests_failed' });
+  expect(failed.summary).toContain('FAIL backend/orders.test.ts > adds tax');
+  expect(failed.summary).toContain('AssertionError: expected 12 to be 13');
+  expect(failed.summary).toContain('[frontend] build complete');
+  expect(failed.summary).toMatch(/lines omitted/);
+});
+
 test('every failing check is told to the repair, and one that could not run (a missing folder) is did_not_run, never a test failure', async () => {
   const { conn, run } = checkStepOver([{ cwd: 'game', command: 'echo game broke; exit 1' }, { cwd: 'ticket fetcher', command: 'echo fetcher broke; exit 2' }], () => []);
   const failed = await run();

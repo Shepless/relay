@@ -77,7 +77,7 @@ const telemetryColumns = (telemetry: CheckResult['telemetry']): (number | null)[
 /** A check that ran, with how it ended. */
 export interface RanCheck {
   readonly check: ProjectCheck;
-  readonly result: CheckResult & Pick<CommandResult, 'outputTail' | 'summary'>;
+  readonly result: CheckResult & Pick<CommandResult, 'summary'>;
 }
 
 /**
@@ -103,7 +103,7 @@ export function resolveCheckCwd(rootDir: string, cwd: string): { readonly ok: tr
 }
 
 const notRun = (classification: 'did_not_run' | 'timed_out', summary: string): RanCheck['result'] =>
-  ({ passed: false, classification, exitCode: null, signal: null, output: summary, outputTail: summary, counts: null, durationMs: 0, summary });
+  ({ passed: false, classification, exitCode: null, signal: null, output: summary, counts: null, durationMs: 0, summary });
 
 interface RunChecksOptions {
   readonly checks: readonly ProjectCheck[];

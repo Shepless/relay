@@ -1,5 +1,5 @@
-// The one runner for shell checks: spawns `sh -c <command>` as its own process group, keeps the head and tail of its
-// output, reads vitest's pass/fail counts, and says how the run ended — passed, tests failed, the command could not run
+// The one runner for shell checks: spawns `sh -c <command>` as its own process group, keeps the failure blocks and end of its
+// output (`log-excerpt`), reads vitest's pass/fail counts, and says how the run ended — passed, tests failed, the command could not run
 // (a missing tool, package or install; a broken import of the project's own code is a failure), or it timed out. Stopping or timing out kills the whole group, so no subshell or
 // background process outlives the run. Given a lease's budget, the shell is contained (`containment`: `taskset`, `nice`,
 // `ionice`, concurrency hints, `shell: false` wrappers) and its process tree sampled (`proc-metrics`) for `check_runs`.
@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
+import { excerptFailures, stripAnsi } from './log-excerpt';
 import { NO_METRICS, ProcSampler, type ProcMetrics, type SamplerOptions } from './proc-metrics';
 
 /** How a command run ended. Only `passed` passes; `did_not_run` and `timed_out` are never test failures. */
@@ -58,7 +59,7 @@ export interface CommandResult {
   readonly classification: CommandClassification;
   readonly exitCode: number | null;
   readonly signal: NodeJS.Signals | null;
-  /** The output's head and tail, with a marker where the middle was cut. */
+  /** The output as is when short; otherwise its failure blocks and its end (`excerptFailures`), with a marker where lines were left out. */
   readonly output: string;
   readonly outputTail: string;
   /** vitest's counts summed over every summary it printed, or null when it printed none. */
@@ -69,6 +70,10 @@ export interface CommandResult {
 }
 
 const HEAD_CHARS = 4_000;
+/** How much of the end of the output is held while it runs, so a failure early in a long log is still found when it ends. */
+const KEPT_CHARS = 200_000;
+/** What `output` may hold, and what `outputTail` is. */
+const OUTPUT_CHARS = 12_000;
 const TAIL_CHARS = 8_000;
 /** How long the group has after SIGTERM before it is sent SIGKILL. */
 const KILL_GRACE_MS = 2_000;
@@ -79,7 +84,6 @@ const MISSING_COMMAND = /command not found|: not found/;
 const MISSING_MODULE = /Cannot find (?:module|package) '([^']+)'/g;
 /** A specifier in the project's own source (relative, a workspace path, or a resolved path outside `node_modules`): the code is broken, not the install. */
 const OWN_SOURCE = /^(?:\.{1,2}\/|src\/|packages\/|\/(?!.*\/node_modules\/))/;
-const ANSI = /\u001b\[[0-9;]*m/g;
 const VITEST_TESTS_LINE = /^\s*Tests\s+(.*)$/gm;
 
 /** Runs `command` and resolves however it ends; it never rejects. */
@@ -151,7 +155,7 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
         classification,
         exitCode: exit.code,
         signal: exit.signal,
-        output: text,
+        output: excerptFailures(text, OUTPUT_CHARS),
         outputTail: output.tail(),
         counts: parseTestCounts(text),
         durationMs,
@@ -221,7 +225,7 @@ function summarise(
 
 /** vitest's `Tests  N failed | M passed (T)` lines summed, or null when there are none: never a made-up 0/0. */
 function parseTestCounts(text: string): TestCounts | null {
-  const lines = [...text.replace(ANSI, '').matchAll(VITEST_TESTS_LINE)].map(([, rest = '']) => rest).filter((rest) => /\d+ (passed|failed)/.test(rest));
+  const lines = [...stripAnsi(text).matchAll(VITEST_TESTS_LINE)].map(([, rest = '']) => rest).filter((rest) => /\d+ (passed|failed)/.test(rest));
   if (lines.length === 0) return null;
   const sum = (word: string): number => lines.reduce((total, rest) => total + Number(new RegExp(`(\\d+) ${word}`).exec(rest)?.[1] ?? 0), 0);
   return { passed: sum('passed'), failed: sum('failed') };
@@ -244,7 +248,7 @@ function notRun(summary: string, started: number, options: Pick<CommandOptions, 
   };
 }
 
-/** The first `HEAD_CHARS` and last `TAIL_CHARS` of the output, so the first error and the final summary both survive. */
+/** The first `HEAD_CHARS` and last `KEPT_CHARS` of the output, so the first error and the final summary both survive until the run ends. */
 class HeadTail {
   private head = '';
   private last = '';
@@ -257,8 +261,8 @@ class HeadTail {
       chunk = chunk.slice(room);
     }
     const joined = this.last + chunk;
-    this.cut += Math.max(0, joined.length - TAIL_CHARS);
-    this.last = joined.slice(-TAIL_CHARS);
+    this.cut += Math.max(0, joined.length - KEPT_CHARS);
+    this.last = joined.slice(-KEPT_CHARS);
   }
 
   text(): string {

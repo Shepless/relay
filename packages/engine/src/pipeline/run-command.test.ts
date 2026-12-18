@@ -139,12 +139,20 @@ describe('classification', () => {
     expect(result).toMatchObject({ classification: 'tests_failed', counts: null });
   });
 
-  test('long output keeps its head and its tail', async () => {
-    const result = await runCommand({ command: 'echo FIRST-ERROR; seq 1 20000; echo LAST-LINE; exit 1', cwd: dir });
-    expect(result.output).toContain('FIRST-ERROR');
-    expect(result.output).toContain('characters cut');
+  test('long output without a failure marker keeps its start and its end', async () => {
+    const result = await runCommand({ command: 'echo FIRST-LINE; seq 1 20000; echo LAST-LINE; exit 1', cwd: dir });
+    expect(result.output).toContain('FIRST-LINE');
+    expect(result.output).toContain('lines omitted');
+    expect(result.output.length).toBeLessThanOrEqual(12_000);
     expect(result.outputTail.endsWith('LAST-LINE\n')).toBe(true);
-    expect(result.outputTail).not.toContain('FIRST-ERROR');
+    expect(result.outputTail).not.toContain('FIRST-LINE');
+  });
+
+  test('an early failure survives a long passing tail in output', async () => {
+    const result = await runCommand({ command: 'echo "FAIL backend > totals"; seq 1 20000; echo LAST-LINE; exit 1', cwd: dir });
+    expect(result.output).toContain('FAIL backend > totals');
+    expect(result.output.length).toBeLessThanOrEqual(12_000);
+    expect(result.outputTail).not.toContain('FAIL backend');
   });
 });
 
