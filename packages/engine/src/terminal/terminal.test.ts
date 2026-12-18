@@ -195,25 +195,45 @@ test('the shell resolves from SHELL, then the login shell, then bash, and only l
   expect(resolve(undefined, undefined, false)).toBe('sh');
 });
 
-test.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))('an unset SHELL starts interactive bash that completes file names on Tab', async () => {
+test.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))('an unset SHELL resolves to a real login shell or bash, never bare sh', () => {
   vi.stubEnv('SHELL', undefined);
+  try {
+    expect(resolveShell()).not.toBe('sh');
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))('an interactive bash PTY reports its shell and completes file names on Tab', async () => {
+  vi.stubEnv('SHELL', '/bin/bash');
   const repoDir = realpathSync(mkdtempSync(join(tmpdir(), 'relay-pty-')));
   writeFileSync(join(repoDir, 'tab-completion-target.txt'), '');
-  const completed = gate();
   let output = '';
+  let check: (() => void) | undefined;
   const terminal = new ProjectTerminal(repoDir, ({ stream }) => {
     if (stream.name !== 'terminal') return;
     output += Buffer.from(stream.chunk.base64, 'base64').toString();
-    if (output.includes('ls tab-completion-target.txt')) completed.resolve();
+    check?.();
   });
+  const type = (data: string, marker: RegExp) => {
+    const seen = new Promise<void>(resolve => {
+      check = () => {
+        if (marker.test(output)) resolve();
+      };
+    });
+    terminal.write({ data });
+    return seen;
+  };
   try {
     terminal.subscribe('t');
     await terminal.open({});
-    terminal.write({ data: 'echo "shell=$0 $SHELL"\n' });
-    terminal.write({ data: 'ls tab-comp\t' });
-    await completed.promise;
-    expect(output).toMatch(/shell=\S*bash \S*bash/);
+    // The typed command echoes `$0 $SHELL` literally, so only the expanded output matches.
+    await type('echo "shell=$0 $SHELL"\n', /shell=\S*bash \/bin\/bash\r\n/);
+    await type('ls tab-comp\t', /pletion-target\.txt/);
+    // Only a completed name lists the file: the echoed command line follows the prompt, not a carriage return.
+    await type('\n', /\rtab-completion-target\.txt\r\n/);
   } finally {
+    check = undefined;
     await terminal.close();
     vi.unstubAllEnvs();
     rmSync(repoDir, { recursive: true, force: true });
