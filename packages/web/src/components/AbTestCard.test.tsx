@@ -189,6 +189,8 @@ test('an ended review test is settled by one click: Apply to project, Apply glob
   await click('Apply to project');
   expect(apply).toHaveBeenLastCalledWith(RUN, 'project');
   expect(settled()).toBe('Applied· Challenger for this project');
+  act(() => card()?.querySelector('summary')?.click());
+  expect(textOf('[data-slot="settled"]')).toContain('Standard delivery · review model comparison');
   expect(button('Apply')).toBeUndefined();
   expect(button('Keep control')).toBeUndefined();
 });

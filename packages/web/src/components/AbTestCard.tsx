@@ -56,6 +56,7 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
   const style = RUN_STYLE[run.state];
   const decided = run.decision?.target ?? applied;
   const workflowTitle = plainTitle(run.workflowTitle);
+  const heading = <strong className="min-w-0 flex-1">{workflowTitle} · {run.stepName} model comparison</strong>;
   const details = (
     <>
       <Scorecard run={run} />
@@ -72,13 +73,18 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
   if (decided !== null) {
     const kept = decided === 'keep';
     const summary = kept ? workflowTitle : decided === 'project' ? 'Challenger for this project' : 'Challenger globally';
-    return <InlineCard label={kept ? 'Control kept' : 'Applied'} summary={summary} success>{details}</InlineCard>;
+    return (
+      <InlineCard label={kept ? 'Control kept' : 'Applied'} summary={summary} success>
+        {heading}
+        {details}
+      </InlineCard>
+    );
   }
   return (
     <InlineCard
       icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="Flask" />}
       badge={<>
-        <strong className="min-w-0 flex-1">{workflowTitle} · {run.stepName} model comparison</strong>
+        {heading}
         <CardStatus tone={style.tone}>{style.word}</CardStatus>
       </>}
     >

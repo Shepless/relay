@@ -93,13 +93,15 @@ function Decision({ projectId, sliceId }: { projectId: string; sliceId: SliceId 
   const action = useCardAction();
   const [resolved, setResolved] = useState(false);
   const disabled = action.pending || resolved;
+  const resolve = (settle: 'retry' | 'accept') => action.run(
+    () => socket.call('pipeline.resolve', { sliceId, of: 'failure', settle }, projectId), () => setResolved(true),
+  );
   return <>
-    <p className="caption text-muted-foreground">Allow accepts the work as is. Switch model opens workflow settings.</p>
+    <p className="caption text-muted-foreground">Save model changes in workflow settings, then retry here. Allow accepts the work as is.</p>
     <CardActions>
-      <Button size="sm" variant="primary" disabled={disabled} title="Change the model in workflow settings" onClick={() => openSettings('workflows')}>Switch model</Button>
-      <Button size="sm" disabled={disabled} title="Accept as is" onClick={() => action.run(
-        () => socket.call('pipeline.resolve', { sliceId, of: 'failure', settle: 'accept' }, projectId), () => setResolved(true),
-      )}>Allow</Button>
+      <Button size="sm" disabled={disabled} title="Change the model in workflow settings" onClick={() => openSettings('workflows')}>Switch model</Button>
+      <Button size="sm" disabled={disabled} onClick={() => resolve('retry')}>Retry with updated models</Button>
+      <Button size="sm" variant="primary" disabled={disabled} title="Accept as is" onClick={() => resolve('accept')}>Allow</Button>
       <Button size="sm" variant="ghost" disabled={disabled} onClick={() => action.run(
         () => socket.call('pipeline.putBack', { sliceId, reason: 'Put back by owner from Lead Chat' }, projectId), () => setResolved(true),
       )}>Put back</Button>

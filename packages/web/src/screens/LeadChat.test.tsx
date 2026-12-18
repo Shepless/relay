@@ -789,6 +789,33 @@ test("a turn's roadmap changes show as one live card, and a slice card that card
   act(() => screen.root.unmount());
 });
 
+test('Switch model opens workflow settings and waits for an explicit retry of the held slice', async () => {
+  followChat(CHAT);
+  const screen = renderLeadChat();
+  const update = await roadmapTurn(screen);
+  update(1, true);
+  act(() => textButton('Switch model').click());
+  expect(parseHash(window.location.hash).settings?.section).toBe('workflows');
+  followChat(CHAT);
+  expect(screen.callOf('pipeline.resolve')).toBeUndefined();
+
+  const retry = () => textButton('Retry with updated models');
+  act(() => retry().click());
+  const call = screen.callOf('pipeline.resolve');
+  expect(call).toMatchObject({ projectId: 'p-a', call: { input: { sliceId: THIRD_SLICE, of: 'failure', settle: 'retry' } } });
+  expect(textButton('Allow').disabled).toBe(true);
+  await act(async () => void screen.say({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message: 'Retry failed' } }));
+  expect(feedText()).toContain('Retry failed');
+  act(() => retry().click());
+  await screen.answer('pipeline.resolve', { ok: true });
+  expect(feedText()).not.toContain('Retry failed');
+  expect(retry().disabled).toBe(true);
+  update(2, false);
+  expect(maybeButton('Retry with updated models')).toBeUndefined();
+  act(() => screen.root.unmount());
+  window.location.hash = '';
+});
+
 test('a live card row and a slice card open the slice slide-over in Lead Chat, and Open roadmap goes to exactly the card\'s items', async () => {
   const screen = renderLeadChat();
   await roadmapTurn(screen);
