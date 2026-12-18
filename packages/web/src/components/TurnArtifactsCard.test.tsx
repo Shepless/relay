@@ -79,29 +79,29 @@ async function render(items: readonly ChatItem[], artifactActions: ArtifactActio
   await settle();
 }
 
-test('one file shown is its own File card; several in a turn are one "Files" card, each row opening the viewer at its line', async () => {
+test('a lone nested file opens at its line and exposes the full path as a description', async () => {
   await render([artifact(1, { type: 'file', path: 'docs/guide.txt', line: 7 })]);
   expect(cards()).toHaveLength(1);
-  expect(cards()[0]?.textContent).toContain('guide.txt:7');
   const open = button('guide.txt:7', cards()[0]) as HTMLElement;
   expect(open.className).toContain('cursor-pointer');
+  expect(open.textContent).not.toContain('docs/guide.txt');
+  expect(document.getElementById(open.getAttribute('aria-describedby') ?? '')?.textContent).toBe('docs/guide.txt');
   await act(async () => open.click());
   await settle();
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('7line 7');
   closeDialog();
-  clear();
+});
 
-  // a lone code file is a File card, never "Text": its name at its line, then its folder path
-  await render([artifact(1, { type: 'file', path: 'src/screens/App.tsx', line: 12 })]);
-  expect(cards()[0]?.querySelector('.caption')?.textContent).toBe('File');
-  expect(cards()[0]?.textContent).toContain('App.tsx:12src/screens/App.tsx');
-  clear();
-
-  // a lone file at the project's top is named once: no path line repeating it
+test('a ready single file keeps its truncating name, size, type and chevron in one row', async () => {
   await render([artifact(1, { type: 'file', path: 'README.md' })]);
-  expect(cards()[0]?.textContent?.match(/README\.md/g)).toHaveLength(1);
-  clear();
+  const ready = cards()[0]?.querySelector('button');
+  expect(ready?.disabled).toBe(false);
+  expect(Array.from(ready?.children ?? []).map((child) => child.textContent)).toEqual(['', 'README.md', '8.7 KB', 'File', '']);
+  expect(ready?.querySelector('.truncate')?.textContent).toBe('README.md');
+  expect(ready?.lastElementChild?.tagName).toBe('svg');
+});
 
+test('several files in a turn share one Files card and each row opens the viewer at its line', async () => {
   // a reply between them does not split the turn's card; the same file shown twice is two rows, each keyed by its own notice
   const keyClash = vi.spyOn(console, 'error');
   const again = artifact(4, { type: 'file', path: 'src/app.ts', line: 42 });
@@ -118,6 +118,18 @@ test('one file shown is its own File card; several in a turn are one "Files" car
   await act(async () => button('app.ts:42', card)?.click());
   await settle();
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('42line 42');
+});
+
+test('grouped files show the shortest distinguishing path suffix for a shared basename', async () => {
+  await render([
+    artifact(1, { type: 'file', path: 'packages/web/src/index.ts', line: 12 }),
+    artifact(2, { type: 'file', path: 'packages/engine/src/index.ts' }),
+    artifact(3, { type: 'file', path: 'packages/web/test/index.ts' }),
+    artifact(4, { type: 'file', path: 'packages/web/src/index.ts', line: 18 }),
+  ]);
+  const labels = Array.from(cards()[0]?.querySelectorAll('li button .label') ?? []);
+  expect(labels.map((label) => label.textContent)).toEqual(['web/src/index.ts:12', 'engine/src/index.ts', 'test/index.ts', 'web/src/index.ts:18']);
+  expect(labels[0]?.getAttribute('title')).toBe('packages/web/src/index.ts');
 });
 
 test('a turn that shows a file, keeps a report, a design and a screenshot, and proposes knowledge draws one card of five rows, each opening (a proposal is read-only)', async () => {

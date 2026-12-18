@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { baseName, type TurnArtifact } from './chat-exchanges';
+import type { TurnArtifact } from './chat-exchanges';
 import { FileCard } from './FileCard';
 import { chatSurface } from './InlineCard';
 import { Button } from './relay/Button';
@@ -23,6 +23,24 @@ interface TurnArtifactsCardProps {
   readonly openRecord: ((path: string) => void) | null;
 }
 
+function fileLabels(artifacts: readonly TurnArtifact[]): ReadonlyMap<string, string> {
+  // Repeated references to the same file (including different lines) share a label.
+  const paths = new Set(artifacts.filter((artifact) => artifact.type === 'file').map((artifact) => artifact.path));
+  const suffixCounts = new Map<string, number>();
+  const suffixesByPath = new Map<string, string[]>();
+  for (const path of paths) {
+    const suffixes: string[] = [];
+    let suffix = '';
+    for (const part of path.split('/').filter(Boolean).reverse()) {
+      suffix = suffix === '' ? part : `${part}/${suffix}`;
+      suffixes.push(suffix);
+      suffixCounts.set(suffix, (suffixCounts.get(suffix) ?? 0) + 1);
+    }
+    suffixesByPath.set(path, suffixes);
+  }
+  return new Map(Array.from(suffixesByPath, ([path, suffixes]) => [path, suffixes.find((suffix) => suffixCounts.get(suffix) === 1) ?? path]));
+}
+
 /**
  * One turn's files, reports, designs and proposals as one card: a lone file is its own File card (type, size, Open);
  * several are `Files`, and a turn that kept anything is `Saved & shared`, one row each.
@@ -31,12 +49,13 @@ export function TurnArtifactsCard({ artifacts, ids, fileUrl, openFile, openRecor
   const [lone] = artifacts;
   if (artifacts.length === 1 && lone?.type === 'file') return <FileCard shown={lone.line === null ? lone.path : `${lone.path}:${lone.line}`} fileUrl={fileUrl} />;
   const onlyFiles = artifacts.every((artifact) => artifact.type === 'file');
+  const labels = fileLabels(artifacts);
   return (
     <ul data-slot="card" aria-label={onlyFiles ? 'Files' : 'Saved & shared'} className={`${chatSurface} divide-y divide-hairline py-0.5`}>
       {artifacts.map((artifact, index) => (
         <li key={ids[index]} className="min-w-0">
           {artifact.type === 'file' && (
-            <OpenRow icon={<Icon name="file-code" />} title={`${baseName(artifact.path)}${artifact.line === null ? '' : `:${artifact.line}`}`} detail="File" hint={artifact.path} onOpen={() => openFile(artifact.path, artifact.line)} />
+            <OpenRow icon={<Icon name="file-code" />} title={`${labels.get(artifact.path) ?? artifact.path}${artifact.line === null ? '' : `:${artifact.line}`}`} detail="File" hint={artifact.path} onOpen={() => openFile(artifact.path, artifact.line)} />
           )}
           {isRecord(artifact) && <RecordRow artifact={artifact} openRecord={openRecord} />}
           {artifact.type === 'proposal' && <ProposalRow proposal={artifact} />}
