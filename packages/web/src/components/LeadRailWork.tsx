@@ -144,8 +144,8 @@ interface MetadataProps {
 
 function WorkMetadata({ workflow, attention, activeModel, activeRunner, activeEffort }: MetadataProps) {
   return (
-    <div className={`flex min-w-0 items-center gap-x-2 gap-y-1 text-xs text-muted-foreground ${attention ? '' : 'flex-wrap'}`}>
-      <span className="inline-flex max-w-full overflow-hidden rounded-md bg-edge px-1.5 py-0.5">
+    <div className={`flex min-w-0 items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground ${attention ? '' : 'flex-wrap'}`}>
+      <span className="inline-flex max-w-full overflow-hidden text-foreground/80 *:text-inherit">
         {workflow}
       </span>
       {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : activeModel && <span className="flex min-w-0 items-center gap-1">

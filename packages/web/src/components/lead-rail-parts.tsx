@@ -50,7 +50,7 @@ interface RailCardProps {
 export function RailCard({ kind, indicator, title, cue, onClick, children }: RailCardProps) {
   return (
     <div {...pressable(onClick)} data-kind={kind}
-      className="flex min-w-0 cursor-pointer flex-col gap-1 p-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+      className="flex min-w-0 cursor-pointer flex-col gap-4 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
       <div className="flex items-center gap-1.5">
         {indicator}
         <p className="line-clamp-2 text-[13px] leading-snug font-semibold wrap-anywhere">{title}</p>

@@ -240,7 +240,7 @@ test('built-in playbooks show the workflow glyph even when their step names coin
   const active = rows('Active');
   expect(active).toHaveLength(cases.length);
   cases.forEach(([, glyph], index) => {
-    expect(active[index]!.querySelector(`.bg-edge svg.lucide-${glyph}`)).not.toBeNull();
+    expect(active[index]!.querySelector(`.justify-between svg.lucide-${glyph}`)).not.toBeNull();
   });
 });
 
@@ -269,7 +269,11 @@ test('active repair shows one code, workflow, provider, effort and a focusable t
   const [slice] = rows('Active');
   expect(textOf(slice, 'p', 'className')).toContain('line-clamp-2');
   expect(slice?.textContent).toMatch(/^M6-1 A very long slice title\d+sFeaturegpt-6.3-astra · Medium/);
-  expect(slice?.querySelector('[data-provider-logo="codex"]')).not.toBeNull();
+  expect(slice?.matches('.flex-col.gap-4.p-4')).toBe(true);
+  const workflow = slice!.querySelector('[data-work-type="feature"]')!;
+  expect(workflow.parentElement?.classList.contains('text-foreground/80')).toBe(true);
+  expect(workflow.closest('.bg-edge')).toBeNull();
+  expect(workflow.closest('.justify-between')?.querySelector('[data-provider-logo="codex"]')).not.toBeNull();
   expect(slice?.querySelector('[data-work-type="feature"] svg')).not.toBeNull();
   const steps = Array.from(slice!.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
   expect(steps.map(step => step.ariaLabel)).toEqual(['Build · Done (1m 14s)', 'Test · Failed', 'Review · Done', 'Repair · Running (42s)', 'Merge · Pending']);
