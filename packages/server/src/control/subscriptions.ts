@@ -494,7 +494,6 @@ export class SubscriptionService {
     if (probe.signedIn && (!subscription.auth.signedIn || subscription.status === 'auth_required')) {
       this.recentlyAuthedAt.set(subscription.id, this.now());
     }
-    if (probe.signedIn !== subscription.auth.signedIn) this.reading.delete(subscription.id); // a read made under the other auth state
     this.store.subscriptions.recordProbe(subscription.id, probeRecord(subscription, this.providers.serving(subscription), probe));
     const first = this.store.subscriptions.get(subscription.id)?.models[0];
     if (first) seedEmptySlots(this.store, { runner: subscription.id, model: first.id });
