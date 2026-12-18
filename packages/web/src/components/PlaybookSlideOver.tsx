@@ -181,7 +181,10 @@ function Overview({ run, details, objective, actions }: RunPanelProps & {
   readonly actions: PlaybookSlideOverProps['actions'];
 }) {
   const now = useNow(run.state === 'running');
-  const summary = run.steps.findLast((step) => step.summary?.trim())?.summary;
+  // A revision can leave the previous dispatch's summary on a reset step or gate.
+  const summary = run.steps.findLast((step) =>
+    step.type !== 'gate' && (step.status === 'succeeded' || step.status === 'failed' || step.status === 'stopped') && step.summary?.trim(),
+  )?.summary;
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {run.steps.length > 1 && <S1StepTrack steps={run.steps.map((step) => ({

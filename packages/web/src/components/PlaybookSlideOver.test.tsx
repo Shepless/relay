@@ -17,12 +17,14 @@ const step = (name: string, type: string, status: string, over: object = {}) => 
   name, type, output: 'report', status, sessionId: null, artifacts: [], startedAt: null, endedAt: null, ...over,
 });
 const REPORT = { type: 'report', title: 'Launch research', path: 'reports/launch-research.md' };
-/** A playbook run as the `workRail` view carries it: one step done (kept a report, ran in a session), then the gate. */
+/** After revision, the waiting gate still carries the previous dispatch's feedback. */
 const run = (state: string, over: object = {}) => ({
   runId: RUN, workflowSlug: 'ui_design', title: 'UI Design', objective: 'Find the best launch week. Then plan around it.', state, error: null, createdAt: 0, updatedAt: 0,
   steps: [
     step('research', 'agent', 'succeeded', { sessionId: SESSION, artifacts: [REPORT], startedAt: 1_000, endedAt: 66_000, model: 'opus-5', runner: 'claude', summary: 'Found week 12' }),
-    step('approve plan', 'gate', state === 'awaiting_gate' ? 'waiting' : 'succeeded', { gateNote: state === 'awaiting_gate' ? undefined : 'Go' }),
+    state === 'awaiting_gate'
+      ? step('approve plan', 'gate', 'waiting', { summary: 'The owner sent the step before this gate back with this feedback:\nCheck week 12' })
+      : step('approve plan', 'gate', 'succeeded', { endedAt: 70_000, summary: 'Approved by the owner.\n\nOwner guidance:\nGo', gateNote: 'Go' }),
   ],
   ...over,
 });
@@ -114,9 +116,14 @@ test('a run opens as an inspector sheet that follows the workRail view: loading,
   expect(steps[1]?.getAttribute('aria-current')).toBe('step');
   expect(steps[1]?.textContent).toContain('Waiting');
   expect(steps[0]?.textContent).toContain('1m'); // endedAt - startedAt
+  expect(text()).not.toContain('Check week 12');
+  act(() => button('Transcript').click());
+  expect(text()).toContain('Check week 12');
+  act(() => button('Overview').click());
 
   screen.show(run('completed'));
   expect(header()).toContain('Completed');
+  expect(text()).toContain('Found week 12');
   expect(dialog()?.querySelector('footer')).toBeNull();
   act(() => button('Transcript').click());
   expect(text()).toContain('Your note: Go');
