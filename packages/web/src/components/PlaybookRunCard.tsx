@@ -1,5 +1,5 @@
 import type { RpcOutput, RunId } from '@relay-v3/contract';
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
 import { formatElapsed } from './update-splash-state';
 import { stepLabel } from './roadmap-card-model';
@@ -63,16 +63,24 @@ export function playbookStepMs({ status, startedAt, endedAt }: Pick<PlaybookStep
   return startedAt === null || end === null ? null : end - startedAt;
 }
 
-function RunProgress({ run, actions, attachments, children }: Omit<PlaybookRunCardProps, 'openRecord'> & { attachments: string; children: ReactElement }) {
-  const running = run.state === 'running';
-  const prompt = running ? '' : objectiveOf(run);
-  const start = running ? run.steps.find(step => step.startedAt !== null)?.startedAt : null;
+/** Ticks once a second while the run has started, so elapsed times stay live; null before any step started. */
+function useNow(start: number | null | undefined) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (start == null) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [start]);
+  return now;
+}
+
+function RunProgress({ run, actions, openRecord, attachments }: PlaybookRunCardProps & { attachments: string }) {
+  const running = run.state === 'running';
+  const prompt = running ? '' : objectiveOf(run);
+  const start = running ? run.steps.find(step => step.startedAt !== null)?.startedAt : null;
+  const now = useNow(start);
+  const [only] = run.steps.length === 1 ? run.steps : [];
+  if (only) return <SingleStepRun run={run} step={only} actions={actions} openRecord={openRecord} now={now} />;
   return <>
     {run.steps.length > 1 && <S1StepTrack steps={run.steps.map(step => {
       const label = stepLabel(step.name);
@@ -88,11 +96,47 @@ function RunProgress({ run, actions, attachments, children }: Omit<PlaybookRunCa
           <RunRoute run={run} attachments={attachments} />
           {start != null && <> · <span className="shrink-0 tabular-nums">{formatElapsed(now - start)}</span></>}
         </summary>
-        {children}
+        <RunDetails run={run} actions={actions} openRecord={openRecord} track />
       </details>
       {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
     </div>
   </>;
+}
+
+/** A one-step run flat: the step and its route on one row (the step's own node is the run's only indicator), then what it kept and how to reach or stop it. */
+function SingleStepRun({ run, step, actions, openRecord, now }: PlaybookRunCardProps & { step: PlaybookStep; now: number }) {
+  const objective = run.state === 'awaiting_gate' ? '' : objectiveOf(run);
+  const elapsed = step.startedAt !== null && run.state === 'running' ? formatElapsed(now - step.startedAt) : null;
+  const open = actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null;
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="caption flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-2">
+          <StepNode state={TRACK_STATE[step.status]} label={STEP_WORD[step.status]} />
+          <span className="truncate font-medium text-foreground">{stepLabel(step.name)}</span>
+        </span>
+        <span className="flex min-w-0 shrink-0 items-center gap-1"><StepRoute step={step} elapsed={elapsed} /></span>
+      </div>
+      {objective !== '' && <p className="small break-words text-muted-foreground">{objective}</p>}
+      <StepKept step={step} openRecord={openRecord} />
+      {run.state === 'running' && actions !== null
+        ? <StopRun runId={run.runId} stop={actions.stop} lead={open && <OpenAgent onOpen={open} />} />
+        : open && <CardActions><OpenAgent onOpen={open} /></CardActions>}
+    </div>
+  );
+}
+
+/** `model · effort · elapsed`, whichever the step has. */
+function StepRoute({ step: { model, effort }, elapsed }: { readonly step: PlaybookStep; readonly elapsed: string | null }) {
+  return <>
+    {model}
+    {effort && <>{model && ' · '}<span className="capitalize">{effort}</span></>}
+    {elapsed && <>{(model || effort) && ' · '}<span className="tabular-nums">{elapsed}</span></>}
+  </>;
+}
+
+function OpenAgent({ onOpen }: { readonly onOpen: () => void }) {
+  return <Button size="sm" variant="ghost" onClick={onOpen}>Open agent →</Button>;
 }
 
 export function PlaybookRunCard(props: PlaybookRunCardProps) {
@@ -121,33 +165,43 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
         </>
       }
     >
-      <RunProgress run={run} actions={actions} attachments={attachments}>
-        <RunDetails {...props} />
-      </RunProgress>
+      <RunProgress {...props} attachments={attachments} />
       {waiting && actions !== null && <GateControl compact runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
     </InlineCard>
   );
 }
 
 function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string }) {
-  const single = run.steps.length === 1 ? run.steps[0] : undefined;
-  const { model, effort } = single ?? run.steps.find((step) => step.status === 'running') ?? {};
-  return <>
-    {single && <>
-      <StepNode state={TRACK_STATE[single.status]} label={STEP_WORD[single.status]} />
-      <span className="truncate font-medium text-foreground">{stepLabel(single.name)}</span>
-    </>}
+  const { model, effort } = run.steps.find((step) => step.status === 'running') ?? {};
+  return (
     <span className="truncate">
-      {model ? <>{single && ' · '}{model}</> : !single && run.workflowSlug}
+      {model ?? run.workflowSlug}
       {model && effort && <> · <span className="capitalize">{effort}</span></>}
       {attachments}
     </span>
-  </>;
+  );
 }
 
 const objectiveOf = (run: PlaybookRun) => plainTitle(remainingMarkdown(run.objective, plainTitle(run.title) || run.workflowSlug));
 
-function RunDetails({ run, actions, openRecord }: PlaybookRunCardProps) {
+/** What a step kept: the owner's note at its gate, and its artifacts. */
+function StepKept({ step, openRecord }: { readonly step: PlaybookStep; readonly openRecord: PlaybookRunCardProps['openRecord'] }) {
+  return <>
+    {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
+    {step.artifacts.length > 0 && (
+      <ul className="flex min-w-0 flex-col gap-0.5">
+        {step.artifacts.map((artifact) => (
+          <li key={artifact.path} className="min-w-0">
+            <RecordRow artifact={artifact} openRecord={openRecord} />
+          </li>
+        ))}
+      </ul>
+    )}
+  </>;
+}
+
+/** `track`: the run's step track already spins for the active step, so its row here does not spin a second time. */
+function RunDetails({ run, actions, openRecord, track = false }: PlaybookRunCardProps & { readonly track?: boolean }) {
   const objective = run.state === 'awaiting_gate' ? '' : objectiveOf(run);
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -155,17 +209,10 @@ function RunDetails({ run, actions, openRecord }: PlaybookRunCardProps) {
       <ol className="-mx-2 flex min-w-0 flex-col gap-0.5" aria-label="Steps">
         {run.steps.map((step) => (
           <li key={step.name} className="min-w-0">
-            <StepRow step={step} onOpen={actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null} />
-            {step.gateNote !== undefined && <p className="caption pl-4 break-words text-muted-foreground">Your note: {step.gateNote}</p>}
-            {step.artifacts.length > 0 && (
-              <ul className="flex min-w-0 flex-col gap-0.5 pl-4">
-                {step.artifacts.map((artifact) => (
-                  <li key={artifact.path} className="min-w-0">
-                    <RecordRow artifact={artifact} openRecord={openRecord} />
-                  </li>
-                ))}
-              </ul>
-            )}
+            <StepRow step={step} quiet={track} onOpen={actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null} />
+            <div className="flex min-w-0 flex-col gap-0.5 pl-4">
+              <StepKept step={step} openRecord={openRecord} />
+            </div>
           </li>
         ))}
       </ol>
@@ -176,15 +223,16 @@ function RunDetails({ run, actions, openRecord }: PlaybookRunCardProps) {
 
 const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left md:min-h-7';
 
-/** A step: how it stands, its name and kind; it opens its transcript once it has one. */
-export function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonly onOpen: (() => void) | null }) {
+/** A step: how it stands, its name and kind; it opens its transcript once it has one. `quiet` leaves a running step's spinner to a step track elsewhere on the card and says so in words instead. */
+export function StepRow({ step, onOpen, quiet = false }: { readonly step: PlaybookStep; readonly onOpen: (() => void) | null; readonly quiet?: boolean }) {
+  const hushed = quiet && step.status === 'running';
   const body = (
     <>
-      <StepNode state={TRACK_STATE[step.status]} label={STEP_WORD[step.status]} />
+      {hushed ? <span className="size-4 shrink-0" /> : <StepNode state={TRACK_STATE[step.status]} label={STEP_WORD[step.status]} />}
       <span className="small min-w-0 flex-1 truncate" title={step.name}>
         {step.name}
       </span>
-      <span className="caption shrink-0 text-muted-foreground">{step.type}</span>
+      <span className="caption shrink-0 text-muted-foreground">{hushed ? STEP_WORD.running : step.type}</span>
     </>
   );
   if (onOpen === null) return <div className={ROW}>{body}</div>;
@@ -215,10 +263,11 @@ export function useAsk() {
 }
 
 /** Stop, disabled while asked; why it failed if it did. The card itself shows the run stopped once the engine says so. */
-export function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop: PlaybookActions['stop'] }) {
+export function StopRun({ runId, stop, lead }: { readonly runId: RunId; readonly stop: PlaybookActions['stop']; readonly lead?: ReactNode }) {
   const { busy, error, ask } = useAsk();
   return (
     <CardActions>
+      {lead}
       <Button size="sm" icon="square" disabled={busy} onClick={() => ask(() => stop(runId))}>
         {busy ? 'Stopping…' : 'Stop'}
       </Button>

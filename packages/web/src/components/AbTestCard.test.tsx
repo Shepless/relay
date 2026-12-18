@@ -96,7 +96,7 @@ test('a running build test shows the Challenger route, the head-to-head totals w
   })], { stop, apply, openTrial });
 
   expect(badge()).toBe('Running');
-  expect(card()?.querySelector('.relay-loader')).not.toBeNull();
+  expect(card()?.querySelector('.relay-loader')).toBeNull();
   expect(card()?.textContent).toContain('Standard delivery · build');
   expect(cells('Model')).toEqual(['—', 'claude/sonnet@high']);
   expect(card()?.textContent).toContain('1/2 trials');

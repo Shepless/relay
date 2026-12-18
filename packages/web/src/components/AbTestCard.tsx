@@ -1,6 +1,5 @@
 import type { AbTestArm, AbTestCard as AbTestRun, AbTestTrial, CostSource, RpcInput, RunId } from '@relay-v3/contract';
 import { useState } from 'react';
-import { RelayLoader } from '../ui/relay-logo';
 import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
 import { routeOf, span } from './efficiency/format';
 import { CardStatus, CardActions, CardError, InlineCard, useCardAction } from './InlineCard';
@@ -82,7 +81,7 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
   }
   return (
     <InlineCard
-      icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="flask-conical" />}
+      icon={<Icon name="flask-conical" />}
       badge={<>
         {heading}
         <CardStatus tone={style.tone}>{style.word}</CardStatus>

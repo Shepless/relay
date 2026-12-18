@@ -51,9 +51,9 @@ const STEP_SESSION = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const step = (name: string, status: string, more: Record<string, unknown> = {}) => ({ name, type: 'agent', output: 'report', status, artifacts: [], sessionId: null, startedAt: null, endedAt: null, ...more });
 
 /** The engine's `playbook_run` notice (item 1), as `PlaybookRunner.saveCard` writes it. */
-const notice = (state: string, steps: readonly object[], error: string | null = null, initiatedBy = 'owner'): ChatItem => ({
+const notice = (state: string, steps: readonly object[], error: string | null = null, initiatedBy = 'owner', objective = 'Why is the build slow?'): ChatItem => ({
   kind: 'notice', id: 1, ordinal: 1, turnId: null, at: 1_796_637_600_000, streaming: false, noticeKind: 'playbook_run', state,
-  text: JSON.stringify({ runId: RUN, workflowSlug: 'investigate', title: 'Investigate', objective: 'Why is the build slow?', initiatedBy, state, steps, error }),
+  text: JSON.stringify({ runId: RUN, workflowSlug: 'investigate', title: 'Investigate', objective, initiatedBy, state, steps, error }),
 });
 
 const settle = () => act(async () => { await Promise.resolve(); });
@@ -71,11 +71,21 @@ function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null
   };
 }
 
-test('a single running step shares the route and elapsed row without a track', async () => {
-  await mount()([notice('running', [step('draft_brief', 'running', { startedAt: 5, model: 'gpt-5.4', effort: 'high' })])]);
-  expect(card()?.querySelector('ol:not(details ol)')).toBeNull();
-  expect(card()?.querySelector('summary [data-tone="active"]')?.classList.contains('border-t-foreground')).toBe(true);
-  expect(text('summary')).toMatch(/^Draft brief · gpt-5\.4 · high · \d+/);
+test('a single running step is one flat row with one spinner: step and route apart, a markdown-free objective, Open agent and Stop', async () => {
+  const stop = vi.fn<PlaybookActions['stop']>(() => Promise.resolve());
+  const openStep = vi.fn<PlaybookActions['openStep']>();
+  const run = notice('running', [step('investigate', 'running', { startedAt: 5, sessionId: STEP_SESSION, model: 'gpt-5.4', effort: 'high' })], null, 'owner', 'Find **why** the `build` is *slow*');
+  await mount()([run], { stop, resolveGate: vi.fn(), openStep });
+
+  expect(card()?.querySelector('details')).toBeNull();
+  expect(card()?.querySelectorAll('[data-tone="active"]')).toHaveLength(1);
+  expect(card()?.textContent?.match(/Investigate/gi)?.length).toBe(2); // the card title and the one step row
+  expect(text('.justify-between')).toMatch(/^Investigategpt-5\.4 · high · \d+/);
+  expect(card()?.textContent).toContain('Find why the build is slow');
+  await act(async () => button('Open agent')?.click());
+  expect(openStep).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN }), expect.objectContaining({ sessionId: STEP_SESSION }));
+  await act(async () => button('Stop')?.click());
+  expect(stop).toHaveBeenCalledWith(RUN);
 });
 
 test('a running playbook shows its routed model, effort and elapsed time, opens a step transcript, and stops; completed, it opens what each step kept', async () => {
@@ -94,6 +104,9 @@ test('a running playbook shows its routed model, effort and elapsed time, opens 
   expect(text('summary')).toMatch(/^gpt-5\.4 · high · \d+/);
   await act(async () => card()?.querySelector('summary')?.click());
   expect(card()?.textContent).toContain('Why is the build slow?');
+  // the track owns the one spinner; the open step row says Running in words
+  expect(card()?.querySelectorAll('[data-tone="active"]')).toHaveLength(1);
+  expect(text('details li')).toContain('Running');
 
   // only a step with a session opens its transcript
   expect(button('draft')).toBeUndefined();
