@@ -34,10 +34,15 @@ const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS miles
 /**
  * An active slice's run, its running dispatch (the run's newest unended one, by `step_dispatches_active`) and its run's
  * workflow snapshot, by primary keys. The unique dispatch key supplies the latest attempt per step of that run.
+ * During retry backoff the dispatch has closed, but its start still anchors the current step's elapsed time.
  * A dual review's merged verdict can be on a different dispatch in that attempt's round.
  * The other arms carry NULLs. A change to one of that run's dispatches re-reads these.
  */
-const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.effort AS activeEffort, d.created_at AS stepStartedAt,
+const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.effort AS activeEffort,
+    coalesce(d.created_at, CASE WHEN pr.next_retry_at IS NOT NULL THEN (
+      SELECT created_at FROM step_dispatches WHERE run_id = pr.run_id AND step_name = s.current_step
+      ORDER BY attempt DESC LIMIT 1
+    ) END) AS stepStartedAt,
     lr.pipeline_json AS pipeline,
     (SELECT json_group_object(step, json_array(outcome, coalesce(
       CASE WHEN reviewRound IS NOT NULL THEN (

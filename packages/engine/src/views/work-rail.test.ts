@@ -298,6 +298,24 @@ test('an active slice carries its running dispatch and its step\'s place among i
   });
 });
 
+test('during retry backoff the rail keeps the latest start for the current step without showing a live runner', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1, { kind: 'delivery', sliceLess: false, withCard: false });
+  const { conn } = engine;
+  conn.db.exec(`UPDATE slices SET current_step = 'investigate' WHERE id = '${slice(1)}';
+    INSERT INTO pipeline_runtime (slice_id, run_id, next_retry_at, updated_at) VALUES ('${slice(1)}', '${RUN(1)}', 20, 8);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, runner_kind, state, outcome, created_at, updated_at, ended_at) VALUES
+    ('d1', '${RUN(1)}', 'investigate', 'agent', 1, 'claude', 'ended', 'failed', 3, 4, 4),
+    ('d2', '${RUN(1)}', 'investigate', 'agent', 2, 'codex', 'ended', 'failed', 5, 8, 8)`);
+  const source = workRailSource(conn);
+  const [retrying] = source.load().active;
+  expect(retrying).toMatchObject({ nextRetryAt: 20, stepStartedAt: 5 });
+  expect(retrying).not.toHaveProperty('activeRunner');
+
+  conn.prepare('UPDATE pipeline_runtime SET next_retry_at = NULL WHERE slice_id = ?').run(slice(1));
+  expect(source.load().active[0]).not.toHaveProperty('stepStartedAt');
+});
+
 test.each([
   {
     scenario: 'a clean merge',
