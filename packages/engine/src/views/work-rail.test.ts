@@ -2,8 +2,10 @@ import { DEFAULT_WORKFLOW_TEMPLATES, viewPatch, type EngineToServer, type Milest
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { saveNoticeCard } from '../pipeline/notice-card';
+import { scriptedAdapters, testClock, testRunner, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { testEngine } from './fixture';
+import { projectHandlers } from './project-handlers';
 import { workRailSource } from './work-rail';
 
 const made: ReturnType<typeof testEngine>[] = [];
@@ -364,20 +366,13 @@ test.each([
     stepOutcomes: { build: 'succeeded', repair: 'succeeded' },
   },
   {
-    scenario: 'Build after an inserted replan',
-    currentStep: 'build',
-    attempts: [['test', 1, 'failed'], ['replan', 1, 'succeeded']],
-    stepNames: ['build', 'test', 'review', 'merge', 'replan'], stepIndex: 1,
-    stepOutcomes: { replan: 'succeeded' },
-  },
-  {
     scenario: 'Merge after repeated repair',
     currentStep: 'merge',
     attempts: [['repair', 1, 'succeeded'], ['repair', 2, 'succeeded'], ['review', 2, 'succeeded']],
     stepNames: ['build', 'test', 'review', 'repair', 'merge'], stepIndex: 5,
     stepOutcomes: { review: 'succeeded', repair: 'succeeded' },
   },
-] as const)('the built-in Feature track shows actual attempts during $scenario', ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes, ...rest }) => {
+] as const)('the built-in Feature track shows actual attempts during $scenario', async ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes, ...rest }) => {
   const { engine, addRun } = playbookEngine();
   addRun(1, { kind: 'delivery', sliceLess: false, withCard: false });
   const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
@@ -396,6 +391,78 @@ test.each([
   expect(live?.stepOutcomes).toEqual(stepOutcomes);
   expect(live?.stepDurationsMs).toEqual(stepNames.map(name => name in stepOutcomes ? attempts.findLast(([step]) => step === name)?.[1] ?? null : null));
   expect(live).toMatchObject({ currentStep, stepNames, stepIndex, stepTotal: stepNames.length });
+  await expectReviewOutcome(conn, stepOutcomes);
+});
+
+async function expectReviewOutcome(conn: ReturnType<typeof testEngine>['conn'], outcomes: Readonly<Record<string, string>>) {
+  if (outcomes.review === undefined) return;
+  const detail = await projectHandlers(conn, () => 10)['pipeline.slice']({ sliceId: slice(1) });
+  expect(detail.steps.find(step => step.name === 'review')?.status).toBe(outcomes.review);
+}
+
+async function expectTracks(engine: ReturnType<typeof testEngine>, currentStep: string, origin: string) {
+  const { conn } = engine;
+  const rail = workRailSource(conn).load().active[0];
+  const detail = await projectHandlers(conn, () => 10)['pipeline.slice']({ sliceId: slice(1), limit: 1 });
+  expect(rail).toMatchObject({ currentStep, stepOutcomes: { [origin]: 'succeeded' } });
+  expect(detail.stepNames).toEqual(rail?.stepNames);
+  expect(detail.steps).toContainEqual(expect.objectContaining({ name: origin, status: 'succeeded' }));
+  return { rail, detail };
+}
+
+test('Replan carries across the runner’s restart and sits before Merge after re-verification', async () => {
+  const engine = engineWith([{ n: 1, state: 'queued', updatedAt: 1 }]);
+  const { conn } = engine;
+  const id = slice(1);
+  const clock = testClock();
+  const { adapters } = scriptedAdapters({
+    test: [{ outcome: 'failed', summary: '1 test failed', failureKind: 'tests_failed' }],
+  });
+  const runner = testRunner(conn, adapters, clock);
+  runner.start(id, workflow('feature', {}, { test: { max_retries: 0 }, repair: { enabled: false } }));
+
+  for (const step of ['build', 'test', 'replan']) {
+    expect(workRailSource(conn).load().active[0]?.currentStep).toBe(step);
+    clock.add(10);
+    expect(await runner.advance(id)).toEqual({ status: 'progressed' });
+  }
+  expect(conn.prepare(`SELECT d.step_name, d.outcome FROM pipeline_runtime AS pr
+    JOIN step_dispatches AS d ON d.id = pr.replan_dispatch_id WHERE pr.slice_id = ? AND d.run_id <> pr.run_id`).get(id))
+    .toEqual({ step_name: 'replan', outcome: 'succeeded' });
+  const { rail, detail } = await expectTracks(engine, 'build', 'replan');
+  expect(rail?.stepOutcomes).toEqual({ replan: 'succeeded' });
+  expect(detail.steps.map(step => step.name)).toEqual(['replan']);
+  expect(conn.prepare('SELECT state FROM runs WHERE slice_id = ? ORDER BY created_at').all(id))
+    .toEqual([{ state: 'replanned' }, { state: 'active' }]);
+
+  for (const step of ['test', 'review', 'merge']) {
+    clock.add(10);
+    await runner.advance(id);
+    const { rail } = await expectTracks(engine, step, 'replan');
+    expect(rail?.stepNames).toEqual(['build', 'test', 'review', 'replan', 'merge']);
+  }
+});
+
+test('revising a real gate without Repair uses the event until the pipeline reaches the gate again', async () => {
+  const engine = engineWith([{ n: 1, state: 'queued', updatedAt: 1 }]);
+  const { conn } = engine;
+  const id = slice(1);
+  const runner = testRunner(conn, scriptedAdapters().adapters);
+  runner.start(id, workflow('feature', {}, { human_gate: { enabled: true }, repair: { enabled: false } }));
+  expect(await runner.run(id)).toEqual({ status: 'held' });
+  runner.resolveGate(id, false, 'Revise the build', true);
+
+  for (const step of ['build', 'test', 'review']) {
+    const { rail, detail } = await expectTracks(engine, step, 'human_gate');
+    expect(detail.steps.find(entry => entry.name === 'human_gate')?.dispatchId).toBeUndefined();
+    expect(rail?.stepOutcomes?.merge).toBeUndefined();
+    await runner.advance(id);
+  }
+  expect(await runner.advance(id)).toEqual({ status: 'held' });
+  expect(workRailSource(conn).load().active[0]?.stepOutcomes?.human_gate).toBeUndefined();
+  const detail = await projectHandlers(conn, () => 10)['pipeline.slice']({ sliceId: id });
+  expect(detail.steps.some(step => step.name === 'human_gate')).toBe(false);
+  expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_type = 'gate'").get()).toEqual({ n: 0 });
 });
 
 test("stamping a running slice step's route pushes its runner and model live, though none of the slice's own columns changed", async () => {

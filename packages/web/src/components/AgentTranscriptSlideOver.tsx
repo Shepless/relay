@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
@@ -12,22 +12,9 @@ import { Icon } from './relay/Icon';
 import { modelBrandOf } from './relay/brands';
 import { StatusDot, type StatusTone } from './relay/Status';
 import { Sheet } from './relay/Templates';
-import { duration, type TranscriptAgent } from './SliceStepTrack';
+import { duration, useNow, type TranscriptAgent } from './SliceStepTrack';
 
-/**
- * Now, once a second while `ticking` (a running agent is shown), so its elapsed time counts up on screen. Only the
- * clock ticks: what the agents are doing still arrives by view patch, never by asking again.
- */
-export function useNow(ticking: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!ticking) return undefined;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking]);
-  return now;
-}
+export { useNow };
 
 /** How long an agent has worked: until now while it runs, until it ended once it has. */
 export const elapsedOf = (agent: RunningAgent, now: number): string => duration((agent.endedAt ?? now) - agent.startedAt);

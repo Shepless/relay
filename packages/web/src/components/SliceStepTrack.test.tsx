@@ -34,10 +34,10 @@ test('Repair shows while it is the current step, with the steps after it still p
   }, { kind: 'building', label: 'Running' })).toEqual(['Build, done4m 00s', 'Repair, active—', 'Merge, pending—']);
 });
 
-test.each([['replan', 'agent', 'Replan'], ['approval', 'gate', 'Approval']])('%s can return to Build', (name, type, label) => {
+test('a carried Replan can return to Build', () => {
   expect(marks({
-    stepNames: ['build', name], currentStep: 'build', steps: [ran(name, type, 'succeeded', 1000)],
-  }, { kind: 'building', label: 'Running' })).toEqual(['Build, active—', label + ', looped1s']);
+    stepNames: ['build', 'replan', 'merge'], currentStep: 'build', steps: [ran('replan', 'agent', 'succeeded', 1000)],
+  }, { kind: 'building', label: 'Running' })).toEqual(['Build, active—', 'Replan, looped1s', 'Merge, pending—']);
 });
 
 test('a completed slice keeps a successful repair without the return arrow', () => {

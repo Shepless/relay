@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { TooltipProvider } from '../ui/tooltip';
 import type { ViewValue } from '../transport/ws';
 import { spent } from './PlaybookRunCard';
@@ -31,6 +31,18 @@ const MARK_OF: Readonly<Record<string, Mark>> = {
 
 /** The track's own state names: a held step is the one waiting on the owner. */
 const TRACK_STATE: Readonly<Record<Mark, TrackState>> = { done: 'done', active: 'active', held: 'needs_user', failed: 'failed', pending: 'pending' };
+
+/** Updates elapsed time once a second while work is visible, independently of view patches. */
+export function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return undefined;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
 
 /** A span of time in its largest whole unit: `40s`, `4m`, `2h`, `3d`. */
 export function duration(ms: number): string {
@@ -162,7 +174,10 @@ export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
   const reached = new Map(detail.steps.map(step => [step.name, step]));
   const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
   // Recovery can bypass gates, so only a later normal step proves approval.
-  const progress = names.findLastIndex(name => !recovery(reached.get(name) ?? { name }) && (name === detail.currentStep || reached.has(name)));
+  const progress = names.findLastIndex(name => {
+    const step = reached.get(name);
+    return name === detail.currentStep || (step !== undefined && step.type !== 'gate' && !recovery(step));
+  });
   const entries = names.map((name, index) => {
     const step = reached.get(name);
     if (!step) return { name, status: undispatchedMark(name, index, progress, detail.currentStep, status) };

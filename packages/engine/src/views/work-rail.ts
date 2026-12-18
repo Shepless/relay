@@ -9,6 +9,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 import { approves } from '../pipeline/dual-review';
 import { parkedStepName, stepStatusOf } from '../pipeline/playbook-steps';
+import { REPLAN } from '../pipeline/policy';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 
 type WorkRail = Extract<ViewPatch['view'], { name: 'workRail' }>['value'];
@@ -31,6 +32,32 @@ const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS miles
       json_extract(s.hold_detail_json, '$.lastError') GLOB 'Budget cap [0-9]* reached: spent [0-9]*'
     ) END AS budgetCapReached,
     s.queued_seq AS queuedSeq, s.updated_at AS updatedAt`;
+/** A merged review verdict can be on a different dispatch in the latest attempt's round. */
+export const trackVerdict = (run: string, step: string, round: string, verdict: string) => `coalesce(
+  CASE WHEN ${round} IS NOT NULL THEN (
+    SELECT ruling.verdict FROM step_dispatches AS ruling
+    WHERE ruling.run_id = ${run} AND ruling.step_name = ${step}
+      AND json_extract(ruling.config_json, '$.round') = ${round} AND json_extract(ruling.config_json, '$.merged') = 1
+    LIMIT 1
+  ) END, ${verdict})`;
+
+/** Replan closes its run. Follow the runtime's dispatch pointer, never the slice's run history. */
+export const carriedReplan = (run: string, dispatch: string) => `SELECT recovery.id FROM step_dispatches AS recovery
+  WHERE recovery.id = ${dispatch} AND recovery.run_id <> ${run}
+    AND recovery.ended_at IS NOT NULL AND recovery.outcome = 'succeeded'`;
+
+/** A gate has no dispatch. Its revision stays live until the same gate is entered again. */
+export const revisedGate = (run: string) => `SELECT json_extract(revision.data_json, '$.from')
+  FROM pipeline_events AS revision
+  WHERE revision.id = (
+    SELECT id FROM pipeline_events WHERE run_id = ${run} AND kind = 'gate_changes_requested' AND json_valid(data_json)
+    ORDER BY id DESC LIMIT 1
+  )
+    AND NOT EXISTS (
+      SELECT 1 FROM pipeline_events AS entered WHERE entered.run_id = ${run} AND entered.id > revision.id AND entered.kind = 'gate'
+        AND (entered.data_json IS NULL OR json_extract(entered.data_json, '$.step') = json_extract(revision.data_json, '$.from'))
+    )`;
+
 /**
  * An active slice's run, its running dispatch (the run's newest unended one, by `step_dispatches_active`) and its run's
  * workflow snapshot, by primary keys. The unique dispatch key supplies the latest attempt per step of that run.
@@ -44,19 +71,18 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.m
       ORDER BY attempt DESC LIMIT 1
     ) END) AS stepStartedAt,
     lr.pipeline_json AS pipeline,
-    (SELECT json_group_object(step, json_array(outcome, coalesce(
-      CASE WHEN reviewRound IS NOT NULL THEN (
-        SELECT ruling.verdict FROM step_dispatches AS ruling
-        WHERE ruling.run_id = pr.run_id AND ruling.step_name = step
-          AND json_extract(ruling.config_json, '$.round') = reviewRound AND json_extract(ruling.config_json, '$.merged') = 1
-        LIMIT 1
-      ) END, verdict), elapsedMs)) FROM (
-      SELECT step_name AS step, CASE WHEN ended_at IS NOT NULL THEN coalesce(outcome, state) END AS outcome,
-        CASE WHEN ended_at >= created_at THEN ended_at - created_at END AS elapsedMs,
-        verdict, json_extract(config_json, '$.round') AS reviewRound, max(attempt)
-      FROM step_dispatches WHERE run_id = pr.run_id GROUP BY step_name
+    (${revisedGate('pr.run_id')}) AS gateOrigin,
+    (SELECT json_group_object(step, json_array(outcome, resolvedVerdict, elapsedMs)) FROM (
+      SELECT a.step_name AS step, CASE WHEN a.ended_at IS NOT NULL THEN coalesce(a.outcome, a.state) END AS outcome,
+        CASE WHEN a.ended_at IS NOT NULL THEN max(0, a.ended_at - a.created_at) END AS elapsedMs,
+        ${trackVerdict('a.run_id', 'a.step_name', "json_extract(a.config_json, '$.round')", 'a.verdict')} AS resolvedVerdict,
+        max(a.attempt)
+      FROM step_dispatches AS a WHERE a.run_id = pr.run_id GROUP BY a.step_name
+      UNION ALL
+      SELECT step_name, outcome, max(0, ended_at - created_at) AS elapsedMs, verdict AS resolvedVerdict, attempt
+      FROM step_dispatches WHERE id = (${carriedReplan('pr.run_id', 'pr.replan_dispatch_id')})
     )) AS attempts`;
-const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS attempts';
+const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS gateOrigin, NULL AS attempts';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -147,6 +173,7 @@ interface RailRow extends HoldColumns {
   readonly activeModel: string | null;
   readonly stepStartedAt: number | null;
   readonly pipeline: string | null;
+  readonly gateOrigin: string | null;
   readonly attempts: string | null;
 }
 
@@ -155,12 +182,12 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, attempts, ...shown } = row;
+  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, gateOrigin, attempts, ...shown } = row;
   return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
     ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
     ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
-    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep) }, liveRunId];
+    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, gateOrigin) }, liveRunId];
 };
 
 /** The enabled steps of a run's workflow snapshot; none when it holds no step list (a legacy or minimal snapshot). */
@@ -177,7 +204,10 @@ function trackSteps(pipeline: string | null, includeRepair: (name: string) => bo
 function trackNames(steps: ReturnType<typeof trackSteps>, currentStep: string | null, includeRecovery: (name: string) => boolean): string[] {
   const names = steps.map(step => step.step_name);
   for (const name of RESERVED_STEP_NAMES) {
-    if ((name === currentStep || includeRecovery(name)) && !names.includes(name)) names.push(name);
+    if ((name !== currentStep && !includeRecovery(name)) || names.includes(name)) continue;
+    // Replan restarts verification. Once that pass reaches Merge the recovery is behind it.
+    const merge = name === REPLAN && name !== currentStep ? steps.findIndex(step => step.step_type === 'merge') : -1;
+    names.splice(merge < 0 ? names.length : merge, 0, name);
   }
   return names;
 }
@@ -187,32 +217,37 @@ export function stepNamesOf(pipeline: string | null, reached: (name: string) => 
   return trackNames(trackSteps(pipeline, reached, currentStep), currentStep, reached);
 }
 
+export function ruledTrackStatus(outcome: string, verdict: ReviewVerdict | null): string {
+  return outcome === 'succeeded' && verdict !== null && !approves(verdict) ? 'failed' : outcome;
+}
+
 /** How a finished attempt ended, for the track; none while it runs or was interrupted. */
 function attemptOutcome([outcome, verdict]: [string | null, ReviewVerdict | null, number | null]): 'succeeded' | 'failed' | null {
   if (outcome === null || outcome === 'interrupted') return null;
-  return outcome === 'succeeded' && (verdict === null || approves(verdict)) ? 'succeeded' : 'failed';
+  return ruledTrackStatus(outcome, verdict) === 'succeeded' ? 'succeeded' : 'failed';
 }
 
 /** Only successful recovery attempts survive a return to an earlier step. */
-function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null): Partial<RailSlice> {
+function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null, gateOrigin: string | null): Partial<RailSlice> {
   const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
   const reached = (name: string) => Object.hasOwn(attempts, name);
   const succeeded = (name: string) => reached(name) && attempts[name] != null && attemptOutcome(attempts[name]) === 'succeeded';
   const steps = trackSteps(pipeline, succeeded, currentStep);
   const names = trackNames(steps, currentStep, succeeded);
   // Gates advance without a dispatch. Only reaching a later normal step proves approval, since recovery can bypass a gate.
-  const progress = steps.findLastIndex((step) => step.step_type !== 'repair' && (step.step_name === currentStep || reached(step.step_name)));
+  const types = new Map(steps.map(step => [step.step_name, step.step_type]));
+  const progress = names.findLastIndex(name => types.has(name) && types.get(name) !== 'repair'
+    && (name === currentStep || reached(name)));
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
   if (names.length === 0) return {};
-  const keepDownstream = (index: number, name: string) => {
-    const type = steps[index]?.step_type;
-    return (type === undefined || type === 'repair' || type === 'gate') && succeeded(name);
-  };
+  const keepDownstream = (name: string) => (types.get(name) === 'repair' || !types.has(name)) && succeeded(name);
   const stepOutcomes = Object.fromEntries(names.flatMap((name, index) => {
+    const gate = types.get(name) === 'gate';
+    const downstream = at >= 0 && index > at;
+    if (gate && (downstream ? name === gateOrigin : index < progress)) return [[name, 'succeeded'] as const];
     // Steps after the current one are still to come: an earlier pass's outcome there is stale.
-    if (at >= 0 && index > at && !keepDownstream(index, name)) return [];
+    if (downstream && !keepDownstream(name)) return [];
     const attempt = reached(name) ? attempts[name] : undefined;
-    if (!attempt && index < progress && steps[index]?.step_type === 'gate') return [[name, 'succeeded'] as const];
     const outcome = attempt && attemptOutcome(attempt);
     return outcome ? [[name, outcome] as const] : [];
   }));

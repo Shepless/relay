@@ -334,7 +334,7 @@ export class WorkflowRunner {
   private enterGate(rt: SliceRuntime, step: WorkflowStep): Advance {
     const at = this.now();
     const hold: UnifiedHold = { code: 'waiting_owner', reason: `Waiting for approval at ${step.step_name}` };
-    this.conn.transaction(() => writeMove(this.conn, { sliceId: rt.sliceId, event: 'gate', runId: rt.runId, at, hold }));
+    this.conn.transaction(() => writeMove(this.conn, { sliceId: rt.sliceId, event: 'gate', runId: rt.runId, at, hold, data: { step: step.step_name } }));
     return { status: 'held' };
   }
 

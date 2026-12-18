@@ -1,12 +1,12 @@
 import { HoldHints } from './HoldHints';
-import { sliceStatusOf, type SliceId } from '@relay-v3/contract';
+import { isInFlight, sliceStatusOf, type SliceId } from '@relay-v3/contract';
 import { openSettings } from '../layouts/nav';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
-import { RailSliceTrack, SliceTrack } from './SliceStepTrack';
+import { RailSliceTrack, SliceTrack, useNow } from './SliceStepTrack';
 import { timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { useSlideOver } from '../layouts/slide-over';
@@ -63,11 +63,12 @@ function ActiveTrack({ slice, projectId }: { slice: ScopeSlice; projectId: strin
   const rail = useView({ name: 'workRail', projectId });
   const live = rail.status === 'ready' && rail.value.active.find(item => item.sliceId === slice.sliceId);
   const status = sliceStatusOf(slice);
+  const now = useNow(Boolean(live && live.stepStartedAt != null && isInFlight(status)));
   if (!live || !live.stepNames || live.currentStep !== slice.currentStep) {
     return <SliceTrack entries={slice.steps} current={slice.currentStep} status={status} />;
   }
   return <RailSliceTrack slice={live} status={status}
-    elapsedMs={live.stepStartedAt == null ? undefined : Date.now() - live.stepStartedAt} />;
+    elapsedMs={live.stepStartedAt == null ? undefined : now - live.stepStartedAt} />;
 }
 
 export function LiveSliceCard({ slice, code, projectId, open, children }: {

@@ -1,6 +1,6 @@
 // The project's roadmap, pipeline and efficiency procedures and its `slice` and `releases` views, answered from `project.db`
 // through indexed, bounded reads.
-import { formatCheckLabel, type DispatchId, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
+import { formatCheckLabel, type DispatchId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { MOST_LOOK_CLOSELY, type LookClosely } from '../pipeline/dual-review';
 import { efficiencyReport } from '../efficiency/report';
@@ -9,7 +9,7 @@ import { assertSavedRecord } from '../tools/records';
 import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { searchRoadmap } from './roadmap-search';
-import { stepNamesOf } from './work-rail';
+import { carriedReplan, revisedGate, ruledTrackStatus, stepNamesOf, trackVerdict } from './work-rail';
 
 type Target = RpcInput<'roadmap.item'>;
 /** Where a check run's output is kept; without it a failed check shows the failure its step recorded. */
@@ -26,8 +26,9 @@ const SHIPPED_PAGE = 50;
 const ITEM = { slice: 'SELECT title, spec_markdown AS plan, revision FROM slices WHERE id = ?',
   milestone: 'SELECT title, goal AS plan, revision FROM milestones WHERE id = ?' } as const;
 const SLICE = `SELECT s.id AS sliceId, s.state, s.hold_detail_json AS holdDetail,
-    ${HOLD_COLUMNS}, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.current_step AS currentStep FROM slices AS s ${RUNTIME_JOIN} WHERE s.id = ?`;
-type SliceRow = Omit<SliceDetail, 'hold' | 'holdDetail'> & HoldColumns & { readonly holdDetail: string | null };
+    ${HOLD_COLUMNS}, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.current_step AS currentStep,
+    pr.replan_dispatch_id AS replanDispatchId FROM slices AS s ${RUNTIME_JOIN} WHERE s.id = ?`;
+type SliceRow = Omit<SliceDetail, 'hold' | 'holdDetail'> & HoldColumns & { readonly holdDetail: string | null; readonly replanDispatchId: string | null };
 const parsed = <T>(json: string | null): T | null => (json === null ? null : JSON.parse(json) as T);
 const TASKS_DONE = 'SELECT position FROM slice_checklist WHERE slice_id = ? AND done = 1 ORDER BY position';
 const TASK = 'SELECT c.id, s.revision FROM slice_checklist AS c JOIN slices AS s ON s.id = c.slice_id WHERE c.slice_id = ? AND c.position = ?';
@@ -149,7 +150,9 @@ const [PASSED, FAILED] = ['passed', 'failed'] as const;
 export const resultOf = (outcome: string | null): Result => (outcome === PASSED || outcome === FAILED ? outcome : 'unknown');
 
 /** The slice's latest run, through `runs_slice`. */
-const LATEST_RUN = 'SELECT id, pipeline_json AS pipeline FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT 1';
+const LATEST_RUN = `SELECT r.id, r.pipeline_json AS pipeline, (${revisedGate('r.id')}) AS gateOrigin
+  FROM runs AS r WHERE r.slice_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT 1`;
+type LatestRun = { id: string; pipeline: string; gateOrigin: string | null };
 /** A dispatch's standing: running until it ends, then how it ended. */
 const statusSql = (alias = ''): string => {
   const column = (name: string): string => `${alias}${name}`;
@@ -166,10 +169,12 @@ const STEP_SESSION = 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) A
   + "json_extract(d.config_json, '$.handoff.preview') AS handoffPreview, json_extract(d.config_json, '$.handoff.fromStep') AS handoffFrom";
 /** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
 const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${statusSql('d.')} AS status,
+    ${trackVerdict('d.run_id', 'd.step_name', "json_extract(d.config_json, '$.round')", 'd.verdict')} AS verdict,
     CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs, ${STEP_SESSION}
   FROM step_dispatches AS d
   LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
-  WHERE d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name)
+  WHERE (d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name))
+    OR d.id = (${carriedReplan('?1', '?2')})
   ORDER BY (SELECT created_at FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name ORDER BY attempt LIMIT 1), d.step_name`;
 /** Every dispatch of every listed run (both dual-review lanes and earlier attempts too, so each transcript can be opened), in one
  * batch (`run_id` seeks the dispatch key). */
@@ -240,11 +245,18 @@ const REVIEW_OUTCOME: Record<string, Revision['outcome']> = {
 
 /** The latest run's steps and its workflow's full ordered step names; a slice put back to planned (or queued again) waits to be built
  * afresh, so its stopped run's steps are not its track. */
-function latestTrack(conn: Pick<SqlConnection, 'prepare'>, row: Pick<SliceRow, 'state' | 'currentStep'>, run: { id: string; pipeline: string } | undefined) {
+function latestTrack(conn: Pick<SqlConnection, 'prepare'>, row: SliceRow, run: LatestRun | undefined) {
   if (run === undefined || row.state === 'planned' || row.state === 'queued') return { steps: [], stepNames: [] };
-  const steps = (conn.prepare(STEPS).all(run.id) as StepRow[]).map(stepOf);
-  const reached = new Set(steps.map((step) => step.name));
-  return { steps, stepNames: stepNamesOf(run.pipeline, (name) => reached.has(name), row.currentStep) };
+  const steps: SliceDetail['steps'][number][] = (conn.prepare(STEPS).all(run.id, row.replanDispatchId) as (StepRow & { verdict: ReviewVerdict | null })[])
+    .map(({ verdict, ...step }) => stepOf({ ...step, status: ruledTrackStatus(step.status, verdict) }));
+  const reached = new Set(steps.map(step => step.name));
+  const names = stepNamesOf(run.pipeline, name => reached.has(name), row.currentStep);
+  const { gateOrigin } = run;
+  const at = row.currentStep === null ? -1 : names.indexOf(row.currentStep);
+  if (gateOrigin !== null && at >= 0 && names.indexOf(gateOrigin) > at) {
+    steps.push({ name: gateOrigin, type: 'gate', status: 'succeeded' });
+  }
+  return { steps, stepNames: names };
 }
 
 /** Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions, its ticked tasks and
@@ -252,7 +264,7 @@ function latestTrack(conn: Pick<SqlConnection, 'prepare'>, row: Pick<SliceRow, '
 function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>, blobs: Blobs): SliceDetail | null {
   const row = conn.prepare(SLICE).get(sliceId) as SliceRow | undefined;
   if (!row) return null;
-  const run = conn.prepare(LATEST_RUN).get(sliceId) as { id: string; pipeline: string } | undefined;
+  const run = conn.prepare(LATEST_RUN).get(sliceId) as LatestRun | undefined;
   const latest = run?.id ?? null;
   const tasks = conn.prepare(TASKS_DONE).all(sliceId) as { position: number }[];
   const events = (before === undefined
