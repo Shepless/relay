@@ -62,6 +62,11 @@
   --sidebar-ring: var(--ring);
 }
 
+@keyframes lead-dot-wave {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+
 /* Reduced motion: overlays appear and go at once, with no slide or fade. */
 @media (prefers-reduced-motion: reduce) {
   :root {

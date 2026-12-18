@@ -233,6 +233,26 @@ test('scrolled up, a round "Scroll to latest" button shows, marked once anything
   act(() => root.unmount());
 });
 
+test('Lead shows waiting dots only until the first activity or text arrives or the turn stops', () => {
+  const prompt = owner(1, 'Check the build');
+  const actions = fakeActions();
+  const waiting = () => document.querySelector('[aria-label="Waiting for reply"]');
+  const root = render([prompt], actions, undefined, { running: true });
+  expect(waiting()?.previousElementSibling?.textContent).toBe('Lead');
+  expect(waiting()?.children).toHaveLength(3);
+
+  render([prompt, { kind: 'reasoning', ...base(2, true), text: 'Checking' }], actions, root, { running: true });
+  expect(byText('Working…')).toBeTruthy();
+  expect(waiting()).toBeNull();
+
+  render([prompt, answer(2, 'Ready', true)], actions, root, { running: true });
+  expect(waiting()).toBeNull();
+
+  render([prompt], actions, root);
+  expect(waiting()).toBeNull();
+  act(() => root.unmount());
+});
+
 test('an exchange shows its work live and folds it once answered, summarises commands and notices in plain words, and streams Markdown with copyable code', async () => {
   const writeText = vi.fn(() => Promise.resolve());
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -241,7 +261,6 @@ test('an exchange shows its work live and folds it once answered, summarises com
   const feed = () => document.querySelector('[role="list"]')?.textContent ?? '';
   expect(feed()).toContain('Plan the Lead Chat screen');
   expect(byText('Working…').getAttribute('aria-expanded')).toBe('true');
-  expect(document.querySelector('[aria-label="Replying"]')).toBeNull(); // Working… says it; no loader beside Lead
   expect(feed()).toContain('Ran git status');
   expect(feed()).not.toContain('--short');
   expect(writing()).toBe(0); // the first answer is done though its turn still runs

@@ -566,6 +566,17 @@ function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }
           <Icon name="sparkles" size={12} />
         </span>
         <span className="font-medium text-foreground">{author}</span>
+        {live && entries.length === 0 && (
+          <span role="status" aria-label="Waiting for reply" className="flex items-center gap-1">
+            {['0s', '0.14s', '0.28s'].map((animationDelay) => (
+              <span
+                key={animationDelay}
+                className="size-[3.5px] animate-[lead-dot-wave_1.2s_ease-in-out_infinite_both] rounded-full bg-muted-foreground motion-reduce:animate-none"
+                style={{ animationDelay }}
+              />
+            ))}
+          </span>
+        )}
         {replaced === 'retried' && <Badge>Retried</Badge>}
       </div>
       {entries.map(entryView)}
