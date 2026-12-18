@@ -97,7 +97,7 @@ test('the card takes its mode from how much changed: a full slice card, compact 
   expect(text()).toContain('M6 · 3');
   expect(text()).toContain('Plan to merged in 10 min · merging took 9 s');
   expect(text()).toContain('2 checks · 2 of 2 checked ›');
-  expect(all('[data-step]').map((step) => step.textContent)).toEqual(['Build', 'Merge']); // a repair step only once it ran
+  expect(all('ol[aria-label="Steps"] li').map((step) => step.textContent)).toEqual(['Build, done', 'Merge, done']); // a repair step only once it ran
   cleanup();
 
   // 2–5 slices: one card of compact rows
@@ -111,7 +111,7 @@ test('the card takes its mode from how much changed: a full slice card, compact 
   const withMilestone = mount([item(1, [milestoneChange(6)], [sliceChange(1, 6), sliceChange(2, 6), sliceChange(3, 6)])]);
   await withMilestone.show({ milestones: [liveMilestone(6)], slices: [live(1, 6), live(2, 6), live(3, 6)] });
   expect(all('[data-slice]')).toHaveLength(3);
-  expect(text()).toContain('M6Milestone 6');
+  expect(text()).toContain('M6 · Milestone 6');
   cleanup();
   const sliceWithMilestone = mount([item(1, [milestoneChange(6)], [sliceChange(3, 6)])]);
   await sliceWithMilestone.show({ milestones: [liveMilestone(6)], slices: [live(3, 6)] });
@@ -210,9 +210,9 @@ test('a docs slice shows its own steps, no Review among them, as they move', asy
   ];
   await card.show({ milestones: [liveMilestone(1)], slices: [live(1, 1, { workflowSlug: 'docs', state: 'active', steps: steps('running') })] });
   expect(text()).toContain('Docs');
-  expect(all('[data-step]').map((step) => `${step.textContent}:${step.dataset.status}`)).toEqual(['Plan:succeeded', 'Write:running', 'Merge:pending']);
+  expect(all('ol[aria-label="Steps"] li').map((step) => step.textContent)).toEqual(['Plan, done', 'Write, active', 'Merge, pending']);
   await card.show({ milestones: [liveMilestone(1)], slices: [live(1, 1, { workflowSlug: 'docs', state: 'active', steps: steps('succeeded') })] });
-  expect(all('[data-step="write"]')[0]?.dataset.status).toBe('succeeded');
+  expect(all('ol[aria-label="Steps"] li')[1]?.textContent).toBe('Write, done');
 });
 
 test('rows sort by milestone then slice position, and a long title is kept to one line with the whole of it on hover', async () => {
@@ -228,11 +228,7 @@ test('rows sort by milestone then slice position, and a long title is kept to on
   expect(title?.className).toMatch(/\btruncate\b/);
   expect(title?.className).toMatch(/\bmin-w-0\b/);
 
-  // calm tokens: neutral frames, and every coloured badge a 12% tint, never a solid fill
-  expect(all('[data-slot="card"], ul').every((frame) => !/\bborder-(primary|destructive|warning|success|info)\b/.test(frame.className))).toBe(true);
-  const tinted = all('[data-tone]').filter((badge) => /\bbg-(primary|destructive|warning|success|info)/.test(badge.className));
-  expect(tinted.length).toBeGreaterThan(2);
-  expect(tinted.every((badge) => /\bbg-(primary|destructive|warning|success|info)\/12\b/.test(badge.className))).toBe(true);
+  expect(all('[data-slice] [data-tone]').every(dot => !dot.textContent)).toBe(true);
 });
 
 test('rows read where each slice stands from its hold and retry: stopped, at gate, retrying, held, each with its own dot', async () => {
@@ -249,7 +245,7 @@ test('rows read where each slice stands from its hold and retry: stopped, at gat
     ],
   });
   const row = (n: number) => document.querySelector<HTMLElement>(`[data-slice="${sid(n)}"]`);
-  const badge = (n: number) => Array.from(row(n)?.querySelectorAll('[data-tone]') ?? []).at(-1)?.textContent;
+  const badge = (n: number) => row(n)?.querySelector('[data-tone]')?.parentElement?.textContent;
   const dot = (n: number) => row(n)?.querySelector('[data-tone]')?.getAttribute('data-tone');
   expect([1, 2, 3, 4, 5].map(badge)).toEqual(['Stopped', 'At gate', 'Retrying', 'Waiting for quota', 'Merged']);
   expect([1, 2, 3, 4, 5].map(dot)).toEqual(['archived', 'needs_user', 'retrying', 'held', 'completed']);

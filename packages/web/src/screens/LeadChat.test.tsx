@@ -30,7 +30,7 @@ type Sent = {
   readonly callId?: number;
   readonly projectId?: string;
   readonly call?: { readonly name: string; readonly input: unknown };
-  readonly view?: { readonly name: string; readonly sliceId?: string };
+  readonly view?: { readonly name: string; readonly sliceId?: string; readonly sliceIds?: string[] };
   readonly stream?: { readonly after?: number };
 };
 
@@ -756,26 +756,45 @@ async function roadmapTurn(screen: ReturnType<typeof renderLeadChat>) {
   });
   const counts = { total: 2, planned: 2, queued: 0, active: 0, waitingOwner: 0, stopped: 0, held: 0, completed: 0, released: 0 };
   const milestones = [{ milestoneId: MILESTONE, code: 'M6', title: 'M6', position: 1, status: 'active', stateCounts: counts }];
-  screen.say({ type: 'view.patch', subId: screen.subOf('roadmapScope'), rev: 1, view: { name: 'roadmapScope', value: { milestones, slices: [live(SLICE, 0), live(OTHER_SLICE, 1)] } } });
+  screen.say({ type: 'view.patch', subId: screen.sent.find(message => message.view?.sliceIds?.includes(SLICE))?.subId, rev: 1, view: { name: 'roadmapScope', value: { milestones, slices: [live(SLICE, 0), live(OTHER_SLICE, 1)] } } });
+  const subId = screen.sent.find(message => message.view?.sliceIds?.includes(THIRD_SLICE))?.subId;
+  return (rev: number, held: boolean) => {
+    const slice = {
+      ...live(THIRD_SLICE, 3), state: 'active', currentStep: 'build',
+      steps: [{ name: 'build', type: 'build', status: 'running' }],
+      hold: held ? { code: 'needs_decision', reason: `Review change ${rev}`, since: rev } : null,
+    };
+    screen.say({ type: 'view.patch', subId, rev, view: { name: 'roadmapScope', value: { milestones, slices: [slice] } } });
+  };
 }
 
 test("a turn's roadmap changes show as one live card, and a slice card that card already shows is not drawn again; others stay", async () => {
   const screen = renderLeadChat();
-  await roadmapTurn(screen);
-  expect(screen.sent.filter((message) => message.view?.name === 'roadmapScope')).toHaveLength(1);
+  const update = await roadmapTurn(screen);
+  expect(screen.sent.filter((message) => message.view?.name === 'roadmapScope')).toHaveLength(2);
   expect(Array.from(document.querySelectorAll('[data-slice]')).map((row) => row.getAttribute('data-slice'))).toEqual([SLICE, OTHER_SLICE]);
   expect(feedText()).not.toContain('Static twin');
   expect(feedText()).toContain('Older slice');
+  update(1, false);
+  expect(document.querySelector('ol[aria-label="Steps"] [aria-current="step"]')?.textContent).toBe('Build, active');
+  update(2, true);
+  act(() => textButton('Allow').click());
+  expect(screen.callOf('pipeline.resolve')?.call?.input).toEqual({ sliceId: THIRD_SLICE, of: 'failure', settle: 'accept' });
+  expect(textButton('Switch model').disabled).toBe(true);
+  await screen.answer('pipeline.resolve', { ok: true });
+  update(3, true);
+  act(() => textButton('Put back').click());
+  expect(screen.callOf('pipeline.putBack')?.call?.input).toMatchObject({ sliceId: THIRD_SLICE });
   expect(feedText()).toContain('Which theme first?');
   act(() => screen.root.unmount());
 });
 
-test('a live card row and a slice card open the slice slide-over in Lead Chat, and Open in Roadmap goes to exactly the card\'s items', async () => {
+test('a live card row and a slice card open the slice slide-over in Lead Chat, and Open roadmap goes to exactly the card\'s items', async () => {
   const screen = renderLeadChat();
   await roadmapTurn(screen);
-  act(() => textButton('Open in Roadmap').click());
+  act(() => textButton('Open roadmap').click());
   expect(window.location.hash).toBe(`#/p/p-a/work?tab=roadmap&milestone=${MILESTONE}&hl=${SLICE}%2C${OTHER_SLICE}&hlm=${MILESTONE}`);
-  act(() => (document.querySelector(`[data-slice="${OTHER_SLICE}"] [role="button"]`) as HTMLElement).click());
+  act(() => (document.querySelector(`[data-slice="${OTHER_SLICE}"] button`) as HTMLElement).click());
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: OTHER_SLICE });
   act(() => textButton('Open slice').click());

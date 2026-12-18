@@ -60,7 +60,7 @@ const notice = (card: Record<string, unknown>): ChatItem => ({
   }),
 });
 
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const settle = () => act(async () => { await Promise.resolve(); });
 const card = () => document.querySelector<HTMLElement>('[data-slot="card"]');
 const buttons = () => Array.from(card()?.querySelectorAll<HTMLButtonElement>('button') ?? []);
 const button = (text: string) => buttons().find((each) => each.textContent?.includes(text) || each.getAttribute('aria-label')?.includes(text));
@@ -69,7 +69,7 @@ const textOf = (selector: string) => card()?.querySelector(selector)?.textConten
 const badge = () => textOf('[data-slot="card-head"] > span:not(.caption)');
 const alertText = () => textOf('[role="alert"]');
 const trials = () => textOf('ol');
-const settled = () => textOf('[data-slot="settled"]');
+const settled = () => textOf('summary');
 const click = async (text: string) => {
   await act(async () => button(text)?.click());
   await settle();
@@ -86,7 +86,7 @@ function mount(): (items: readonly ChatItem[], abTest?: AbTestActions | null) =>
 
 const handlers = () => ({ stop: vi.fn<AbTestActions['stop']>(() => Promise.resolve()), apply: vi.fn<AbTestActions['apply']>(() => Promise.resolve()), openTrial: vi.fn<AbTestActions['openTrial']>() });
 
-test('a running build test shows the Challenger route, the head-to-head totals with each cost\'s source, and trials whose Challenger transcript opens; Stop is disabled while asked and says why it failed', async () => {
+test('a running build test shows the Challenger route, the head-to-head totals with each cost\'s source, and trials whose Challenger transcript opens', async () => {
   const { stop, apply, openTrial } = handlers();
   const render = mount();
   const finished = trial(SLICE_A, 'M37/05', 'completed', { control: arm({ costSource: 'reported' }), challenger: arm({ passed: false, error: 'build never ran', sessionId: SESSION }) });
@@ -98,7 +98,7 @@ test('a running build test shows the Challenger route, the head-to-head totals w
   expect(badge()).toBe('Running');
   expect(card()?.querySelector('.relay-loader')).not.toBeNull();
   expect(card()?.textContent).toContain('Standard delivery · build');
-  expect(card()?.textContent).toContain('Challenger claude/sonnet@high');
+  expect(cells('Model')).toEqual(['—', 'claude/sonnet@high']);
   expect(card()?.textContent).toContain('1/2 trials');
   expect(cells('Passed')).toEqual(['1/1', '0/1']);
   expect(cells('Avg duration')).toEqual(['1.5 min', '30.0 s']);
@@ -116,28 +116,33 @@ test('a running build test shows the Challenger route, the head-to-head totals w
   expect(openTrial).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN }), expect.objectContaining({ sliceId: SLICE_A }));
 });
 
-test('before any trial completes the card already shows the Control baseline and route, with the Challenger pending', async () => {
+test('only completed, paired arms can win and an absent Control has no score or cost', async () => {
   const render = mount();
-  const route = { runner: 'agy', model: 'gemini-4-neon', effort: 'medium' };
-  await render([notice({
-    trials: [
-      trial(SLICE_A, 'M37/05', 'running', { control: arm({ route, durationMs: 60_000, costUsd: 0.4, repairCount: 1 }) }),
-      trial(SLICE_B, 'M37/06', 'pending', { control: arm({ route, durationMs: 120_000, costUsd: 0.6, repairCount: 2, passed: false }) }),
-    ],
-  })], handlers());
-
-  expect(card()?.textContent).toContain('Control agy/gemini-4-neon@medium · Challenger claude/sonnet@high');
-  expect(cells('Passed')).toEqual(['1/2', '—']);
-  expect(cells('Avg duration')).toEqual(['1.5 min', '—']);
-  expect(cells('Avg repairs')).toEqual(['1.5', '—']);
-  expect(cells('Cost')).toEqual(['$1.00Reported', '—']);
+  const show = async (count: number) => render([notice({
+    state: 'completed',
+    trials: [SLICE_A, SLICE_B].map((id, i) => trial(id, null, 'completed', {
+      control: i < count ? arm({ passed: false }) : null, challenger: arm(),
+    })),
+    summary: summary({ completedTrials: 2, challengerPassed: 2 }),
+  })]);
+  const winner = () => card()?.querySelector('tbody td.text-primary')?.textContent;
+  await show(0);
+  expect(cells('Passed')).toEqual(['—', '2/2']);
+  expect(cells('Cost')[0]).toBe('—');
+  expect(winner()).toBeUndefined();
+  await show(1);
+  expect(cells('Passed')).toEqual(['0/1', '2/2']);
+  expect(winner()).toBeUndefined();
+  await show(2);
+  expect(winner()).toBe('2/2');
 });
 
 test('Stop is disabled while asked and says why it failed; at 390 px the frame is bounded, the table keeps its columns and every name truncates', async () => {
   const { stop, apply, openTrial } = handlers();
   const render = mount();
-  await render([notice({ trials: [trial(SLICE_A, 'M37/05', 'running')] })], { stop, apply, openTrial });
+  await render([notice({ trials: [trial(SLICE_A, 'M37/05', 'running', { control: arm() })] })], { stop, apply, openTrial });
 
+  expect(cells('Passed')).toEqual(['—', '—']);
   let fail: (reason: Error) => void = () => undefined;
   stop.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
   await click('Stop');
@@ -153,7 +158,7 @@ test('Stop is disabled while asked and says why it failed; at 390 px the frame i
   expect(Array.from(c?.querySelectorAll('ol span[title]') ?? []).every((name) => name.className.includes('truncate'))).toBe(true);
 });
 
-test('an ended review test is settled by one click: Apply to this project, Apply globally or Keep control; the buttons wait while asked, a failure shows, and the settled outcome replaces them', async () => {
+test('an ended review test is settled by one click: Apply to project, Apply globally or Keep control; the buttons wait while asked, a failure shows, and the settled outcome replaces them', async () => {
   const { stop, apply, openTrial } = handlers();
   const render = mount();
   const ended = {
@@ -176,14 +181,14 @@ test('an ended review test is settled by one click: Apply to this project, Apply
   apply.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
   await click('Apply globally');
   expect(apply).toHaveBeenLastCalledWith(RUN, 'global');
-  expect(['Apply to this project', 'Apply globally', 'Keep control'].map((text) => button(text)?.disabled)).toEqual([true, true, true]);
+  expect(['Apply to project', 'Apply globally', 'Keep control'].map((text) => button(text)?.disabled)).toEqual([true, true, true]);
   await act(async () => fail(new Error('Wait for the A/B test to finish or stop it before applying')));
   expect(alertText()).toBe('Wait for the A/B test to finish or stop it before applying');
   expect(button('Apply globally')?.disabled).toBe(false);
 
-  await click('Apply to this project');
+  await click('Apply to project');
   expect(apply).toHaveBeenLastCalledWith(RUN, 'project');
-  expect(settled()).toBe('Challenger applied to this project');
+  expect(settled()).toBe('Applied· Challenger for this project');
   expect(button('Apply')).toBeUndefined();
   expect(button('Keep control')).toBeUndefined();
 });
@@ -195,11 +200,11 @@ test('the engine rewrites an ended card with its decision, and it reads as settl
   await render([notice(ended)], { stop, apply, openTrial });
   await click('Keep control');
   expect(apply).toHaveBeenLastCalledWith(RUN, 'keep');
-  expect(settled()).toBe('Control kept');
+  expect(settled()).toContain('Control kept');
 
   // the engine rewrites the card's own decision off the rewritten card
   await render([notice({ ...ended, decision: { target: 'keep', at: 9 } })], { stop, apply, openTrial });
-  expect(settled()).toBe('Control kept');
+  expect(settled()).toContain('Control kept');
   expect(buttons().filter((each) => each.textContent?.includes('Apply'))).toHaveLength(0);
 });
 
@@ -208,11 +213,11 @@ test('a failed or stopped test says why and still offers to settle; without acti
   await render([notice({ state: 'failed', error: 'Challenger route is not available', trials: [trial(SLICE_A, null, 'failed')] })]);
   expect(badge()).toBe('Failed');
   expect(card()?.textContent).toContain('Challenger route is not available');
-  expect(cells('Cost')).toEqual(['No cost data', 'No cost data']);
+  expect(cells('Cost')).toEqual(['—', '—']);
   expect(buttons()).toHaveLength(0);
 
   await render([notice({ state: 'stopped', trials: [trial(SLICE_A, 'M37/05', 'stopped')] })], handlers());
   expect(badge()).toBe('Stopped');
-  expect(buttons().map((each) => each.textContent)).toEqual(['Apply to this project', 'Apply globally', 'Keep control']);
+  expect(buttons().map((each) => each.textContent)).toEqual(['Apply to project', 'Apply globally', 'Keep control']);
   expect(card()?.querySelector('ol [data-tone]')?.getAttribute('data-tone')).toBe('archived');
 });

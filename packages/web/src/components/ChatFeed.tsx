@@ -712,11 +712,11 @@ interface EntryProps {
 }
 
 /** A turn's roadmap changes as one live card; nothing where slices cannot be opened live. */
-function RoadmapEntry({ items, roadmap }: { readonly items: readonly RoadmapItem[]; readonly roadmap: RoadmapOpens | null }) {
+function RoadmapEntry({ items, roadmap, readOnly }: { readonly readOnly: boolean; readonly items: readonly RoadmapItem[]; readonly roadmap: RoadmapOpens | null }) {
   if (roadmap === null) return null;
   return (
     <CardFrame>
-      <LiveRoadmapCard projectId={roadmap.projectId} items={items} onOpenSlice={roadmap.openSlice} onOpenRoadmap={roadmap.openRoadmap} />
+      <LiveRoadmapCard readOnly={readOnly} projectId={roadmap.projectId} items={items} onOpenSlice={roadmap.openSlice} onOpenRoadmap={roadmap.openRoadmap} />
     </CardFrame>
   );
 }
@@ -725,7 +725,7 @@ function RoadmapEntry({ items, roadmap }: { readonly items: readonly RoadmapItem
 function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswer, context }: EntryProps) {
   switch (entry.type) {
     case 'roadmap':
-      return <RoadmapEntry items={entry.items} roadmap={context.roadmap} />;
+      return <RoadmapEntry readOnly={context.readOnly} items={entry.items} roadmap={context.roadmap} />;
     case 'work':
       return <WorkGroup items={entry.items} live={live} loadOutput={context.actions.loadItemBlob} />;
     case 'switch':
@@ -848,7 +848,7 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
   const onResolved = (choice: string) => context.onResolve(resolveKey, choice);
   switch (card.type) {
     case 'slice':
-      return <SliceCard card={card} loadPlan={actions.loadSlicePlan} onOpen={context.roadmap?.openSlice} />;
+      return <SliceCard projectId={readOnly ? undefined : context.roadmap?.projectId} card={card} loadPlan={actions.loadSlicePlan} onOpen={context.roadmap?.openSlice} />;
     case 'decision':
       return (
         <ApprovalCard

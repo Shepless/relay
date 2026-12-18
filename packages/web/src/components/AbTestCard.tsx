@@ -1,9 +1,9 @@
 import type { AbTestArm, AbTestCard as AbTestRun, AbTestTrial, CostSource, RpcInput, RunId } from '@relay-v3/contract';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { RelayLoader } from '../ui/relay-logo';
 import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
 import { routeOf, span } from './efficiency/format';
-import { CardStatus, CardActions, CardError, InlineCard, pastOutcome, useCardAction } from './InlineCard';
+import { CardStatus, CardActions, CardError, InlineCard, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
@@ -32,54 +32,10 @@ const RUN_STYLE: Readonly<Record<AbTestRun['state'], { readonly tone: StatusTone
 const TRIAL_TONE: Readonly<Record<AbTestTrial['status'], StatusTone>> = { pending: 'planned', running: 'building', completed: 'completed', failed: 'failed', stopped: 'archived' };
 const TRIAL_WORD: Readonly<Record<AbTestTrial['status'], string>> = { pending: 'Pending', running: 'Running', completed: 'Completed', failed: 'Failed', stopped: 'Stopped' };
 
-const DECISION_WORD: Readonly<Record<AbTestTarget, string>> = {
-  project: 'Challenger applied to this project',
-  global: 'Challenger applied globally',
-  keep: 'Control kept',
-};
-
 const DASH = '—';
 const tenths = (value: number | null): string => (value === null ? DASH : value.toFixed(1));
 
 const slotRoute = (slot: AbTestRun['challenger']): string => routeOf({ ...slot, effort: slot.effort ?? null, speed: slot.speed ?? null });
-
-const orNull = (values: readonly (number | undefined)[]): number | null => {
-  const known = values.filter((value): value is number => value !== undefined);
-  return known.length === 0 ? null : known.reduce((sum, value) => sum + value, 0) / known.length;
-};
-
-/** One arm's side of the scorecard: how many it passed of how many it covers, its averages and what it cost. */
-interface Totals {
-  readonly passed: number;
-  readonly of: number;
-  readonly avgMs: number | null;
-  readonly avgRepairs: number | null;
-  readonly avgFindings: number | null;
-  readonly costUsd: number;
-  readonly costSource: CostSource | null;
-}
-
-/**
- * The Control's side. The engine's totals only cover completed trials, so before any has completed the Control's own
- * recorded runs (known from the start) stand in as its baseline; a test whose slices recorded no Control has none.
- */
-function controlTotals({ summary, trials }: AbTestRun): Totals {
-  const arms = summary.completedTrials > 0 ? [] : trials.flatMap((trial) => (trial.control === null ? [] : [trial.control]));
-  if (arms.length === 0) {
-    return { passed: summary.controlPassed, of: summary.completedTrials, avgMs: summary.controlAvgMs, avgRepairs: summary.controlAvgRepairs, avgFindings: summary.controlAvgFindings, costUsd: summary.controlTotalCostUsd, costSource: summary.controlCostSource };
-  }
-  // Arms with no cost source carry no cost, so only the known sources decide whether the total is mixed.
-  const sources = new Set(arms.flatMap((arm) => (arm.costSource === null ? [] : [arm.costSource])));
-  return {
-    passed: arms.filter((arm) => arm.passed).length,
-    of: arms.length,
-    avgMs: arms.reduce((sum, arm) => sum + arm.durationMs, 0) / arms.length,
-    avgRepairs: orNull(arms.map((arm) => arm.repairCount)),
-    avgFindings: orNull(arms.map((arm) => arm.findingsCount)),
-    costUsd: arms.reduce((sum, arm) => sum + arm.costUsd, 0),
-    costSource: sources.size === 0 ? null : sources.size === 1 ? ([...sources][0] ?? null) : 'mixed',
-  };
-}
 
 /** How one arm of a trial ended, in a word: a build passed or not; a review's verdict, or that it gave none. */
 function armWord(arm: AbTestArm | null, step: AbTestRun['stepName']): string {
@@ -100,30 +56,8 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
   const style = RUN_STYLE[run.state];
   const decided = run.decision?.target ?? applied;
   const workflowTitle = plainTitle(run.workflowTitle);
-  const challenger = slotRoute(run.challenger);
-  const controls = [...new Set(run.trials.flatMap((trial) => (trial.control?.route ? [slotRoute(trial.control.route)] : [])))];
-  const route = controls.length === 0 ? `Challenger ${challenger}` : `Control ${controls.join(', ')} · Challenger ${challenger}`;
-  return (
-    <InlineCard
-      icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="Flask" />}
-      badge={
-        <>
-          <CardStatus tone={style.tone}>{style.word}</CardStatus>
-          <span className="caption ml-auto text-muted-foreground">
-            {run.summary.completedTrials}/{run.trials.length} trials
-          </span>
-        </>
-      }
-      settled={decided === null ? undefined : settledOutcome(decided)}
-    >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="label truncate" title={workflowTitle}>
-          {workflowTitle} · {run.stepName}
-        </span>
-        <span className="caption truncate text-muted-foreground" title={route}>
-          {route}
-        </span>
-      </div>
+  const details = (
+    <>
       <Scorecard run={run} />
       <ol className="-mx-2 flex min-w-0 flex-col gap-0.5" aria-label="Trials">
         {run.trials.map((trial) => (
@@ -133,20 +67,26 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
         ))}
       </ol>
       {run.error !== null && <p className="small break-words text-destructive">{run.error}</p>}
-      {actions !== null && decided === null && <RunActions runId={run.runId} running={running} actions={actions} onApplied={setApplied} />}
+    </>
+  );
+  if (decided !== null) {
+    const kept = decided === 'keep';
+    const summary = kept ? workflowTitle : decided === 'project' ? 'Challenger for this project' : 'Challenger globally';
+    return <InlineCard label={kept ? 'Control kept' : 'Applied'} summary={summary} success>{details}</InlineCard>;
+  }
+  return (
+    <InlineCard
+      icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="Flask" />}
+      badge={<>
+        <strong className="min-w-0 flex-1">{workflowTitle} · {run.stepName} model comparison</strong>
+        <CardStatus tone={style.tone}>{style.word}</CardStatus>
+      </>}
+    >
+      {details}
+      {actions && <RunActions runId={run.runId} running={running} actions={actions} onApplied={setApplied} />}
     </InlineCard>
   );
 }
-
-const settledOutcome = (target: AbTestTarget): ReactNode =>
-  target === 'keep' ? (
-    pastOutcome(DECISION_WORD.keep)
-  ) : (
-    <>
-      <Icon name="Check" className="text-success" />
-      <span>{DECISION_WORD[target]}</span>
-    </>
-  );
 
 /** Stop while the run goes; once it ended, where the Challenger goes. One action at a time, and why it failed if it did. */
 function RunActions({ runId, running, actions, onApplied }: { readonly runId: RunId; readonly running: boolean; readonly actions: AbTestActions; readonly onApplied: (target: AbTestTarget) => void }) {
@@ -161,13 +101,13 @@ function RunActions({ runId, running, actions, onApplied }: { readonly runId: Ru
           </Button>
         ) : (
           <>
-            <Button variant="primary" size="sm" disabled={action.pending} onClick={() => apply('project')}>
-              Apply to this project
+            <Button variant="primary" icon="Check" size="sm" disabled={action.pending} onClick={() => apply('project')}>
+              Apply to project
             </Button>
             <Button size="sm" disabled={action.pending} onClick={() => apply('global')}>
               Apply globally
             </Button>
-            <Button size="sm" disabled={action.pending} onClick={() => apply('keep')}>
+            <Button variant="ghost" size="sm" disabled={action.pending} onClick={() => apply('keep')}>
               Keep control
             </Button>
           </>
@@ -182,39 +122,48 @@ const COST_SOURCE = (source: CostSource | null): CostSource => source ?? 'unknow
 
 /** The two arms' totals side by side; a metric only one arm has (a Control's repairs) leaves the other's cell empty. */
 function Scorecard({ run }: { readonly run: AbTestRun }) {
-  const { summary, stepName } = run;
+  const { summary, stepName, state } = run;
   const built = stepName === 'build';
-  const control = controlTotals(run);
-  // nothing of the Challenger is known until a trial completes, so it reads as pending rather than as zeros
-  const pending = run.state === 'running' && summary.completedTrials === 0;
-  const challenger = (value: string): string => (pending ? DASH : value);
+  const completed = run.trials.filter(trial => trial.status === 'completed');
+  const controls = completed.filter(trial => trial.control !== null).length;
+  const challengers = completed.filter(trial => trial.challenger !== null).length;
+  const routes = new Set(completed.flatMap(({ control }) => control?.route ? [slotRoute(control.route)] : []));
+  const comparable = state === 'completed' && controls > 0 && controls === summary.completedTrials
+    && challengers === controls && completed.length === controls;
+  const lead = comparable ? summary.challengerPassed - summary.controlPassed : 0;
+  const winner = 'font-semibold text-primary';
   const rows: readonly (readonly [string, string, string])[] = [
-    [built ? 'Passed' : 'Verdicts', `${control.passed}/${control.of}`, challenger(`${summary.challengerPassed}/${summary.completedTrials}`)],
-    ['Avg duration', span(control.avgMs), challenger(span(summary.challengerAvgMs))],
-    built ? ['Avg repairs', tenths(control.avgRepairs), DASH] : ['Avg findings', tenths(control.avgFindings), challenger(tenths(summary.challengerAvgFindings))],
+    [built ? 'Passed' : 'Verdicts', `${summary.controlPassed}/${controls}`, `${summary.challengerPassed}/${challengers}`],
+    ['Avg duration', span(summary.controlAvgMs), span(summary.challengerAvgMs)],
+    built ? ['Avg repairs', tenths(summary.controlAvgRepairs), DASH] : ['Avg findings', tenths(summary.controlAvgFindings), tenths(summary.challengerAvgFindings)],
   ];
   return (
-    <table className="small w-full table-fixed">
+    <table className="small w-full table-fixed tabular-nums [overflow-wrap:anywhere] [&_tr]:border-b [&_tr]:border-hairline">
       <caption className="sr-only">Control against Challenger</caption>
       <thead>
         <tr className="caption text-left text-muted-foreground">
-          <th scope="col" className="w-[28%] font-normal" />
+          <th scope="col" className="w-[28%] py-1.5 font-normal">{summary.completedTrials}/{run.trials.length} trials</th>
           <th scope="col" className="font-medium">Control</th>
           <th scope="col" className="font-medium">Challenger</th>
         </tr>
       </thead>
-      <tbody className="tabular-nums">
-        {rows.map(([label, control, challenger]) => (
+      <tbody>
+        <tr>
+          <th scope="row" className="caption py-1 text-left font-normal text-muted-foreground">Model</th>
+          <td className="py-1">{[...routes].join(', ') || DASH}</td>
+          <td className="py-1">{slotRoute(run.challenger)}</td>
+        </tr>
+        {rows.map(([label, control, challenger], index) => (
           <tr key={label}>
             <th scope="row" className="py-1 caption text-left font-normal text-muted-foreground">{label}</th>
-            <td className="py-1">{control}</td>
-            <td className="py-1">{challenger}</td>
+            <td className={index === 0 && lead < 0 ? winner : undefined}>{controls ? control : DASH}</td>
+            <td className={index === 0 && lead > 0 ? winner : undefined}>{challengers ? challenger : DASH}</td>
           </tr>
         ))}
         <tr>
           <th scope="row" className="py-1 caption text-left font-normal text-muted-foreground">Cost</th>
-          <CostCell usd={control.costUsd} source={COST_SOURCE(control.costSource)} />
-          {pending ? <td className="py-1 align-top">{DASH}</td> : <CostCell usd={summary.challengerTotalCostUsd} source={COST_SOURCE(summary.challengerCostSource)} />}
+          {controls ? <CostCell usd={summary.controlTotalCostUsd} source={COST_SOURCE(summary.controlCostSource)} /> : <td>{DASH}</td>}
+          {!challengers ? <td className="py-1 align-top">{DASH}</td> : <CostCell usd={summary.challengerTotalCostUsd} source={COST_SOURCE(summary.challengerCostSource)} />}
         </tr>
       </tbody>
     </table>

@@ -1,14 +1,22 @@
-import type { SliceId } from '@relay-v3/contract';
-import { SquareKanban } from 'lucide-react';
+import { sliceStatusOf, type SliceId } from '@relay-v3/contract';
+import { openSettings } from '../layouts/nav';
+import { useTransport, useView } from '../transport/react';
+import { plainTitle } from './display-subject';
+import { Icon } from './relay/Icon';
+import { Skeleton } from './relay/Extras';
+import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
+import { S1StepTrack } from './StepTrack';
+import { checksLine, stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { useSlideOver } from '../layouts/slide-over';
 import { Button } from './relay/Button';
 import type { ChatCard } from './chat-text';
-import { cardHead, InlineCard } from './InlineCard';
+import { CardActions, CardError, CardStatus, InlineCard, useCardAction } from './InlineCard';
 
 type SliceCardData = Extract<ChatCard, { type: 'slice' }>;
 
 interface SliceCardProps {
+  readonly projectId?: string | undefined;
   readonly card: SliceCardData;
   /** Reads the slice's plan when the owner opens it, not before; used only without `onOpen`. */
   readonly loadPlan: (sliceId: SliceId) => Promise<string>;
@@ -22,22 +30,82 @@ function useOpenSlice(loadPlan: (sliceId: SliceId) => Promise<string>) {
   return (sliceId: SliceId, title: string) => slideOver.open({ title, description: sliceId, body: <SlicePlan sliceId={sliceId} loadPlan={loadPlan} /> });
 }
 
-/** A compact slice card in the feed; Open shows the slice in the screen's slide-over. */
-export function SliceCard({ card, loadPlan, onOpen = null }: SliceCardProps) {
+function OpenSlice({ open }: { readonly open: () => void }) {
+  return <Button variant="ghost" size="sm" className="self-start rounded-full max-md:h-11" iconRight="ArrowRight" onClick={open}>Open slice</Button>;
+}
+
+export function SliceCard({ projectId, card, loadPlan, onOpen = null }: SliceCardProps) {
   const openPlan = useOpenSlice(loadPlan);
-  const open = () => (onOpen === null ? openPlan(card.sliceId, card.title) : onOpen(card.sliceId));
-  return (
-    <InlineCard icon={<SquareKanban />} {...cardHead('highlight', 'Slice')}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="font-mono text-xs text-muted-foreground">{card.sliceId}</span>
-          <span className="font-semibold break-words">{card.title}</span>
-          {card.summary !== '' && <span className="text-sm text-muted-foreground">{card.summary}</span>}
-        </div>
-        <Button size="sm" onClick={open}>Open slice</Button>
-      </div>
+  const title = plainTitle(card.title);
+  const open = () => (onOpen === null ? openPlan(card.sliceId, title) : onOpen(card.sliceId));
+  const fallback = (
+    <InlineCard icon={<Icon name="Kanban" />} tone="highlight" badge={<span className="font-semibold">Slice</span>}>
+      <strong>{title}</strong>
+      {card.summary && <p className="text-muted-foreground">{plainTitle(card.summary)}</p>}
+      <OpenSlice open={open} />
     </InlineCard>
   );
+  return projectId === undefined ? fallback : <SubscribedSlice projectId={projectId} card={card} open={open} fallback={fallback} />;
+}
+
+function SubscribedSlice({ projectId, card, open, fallback }: Pick<SliceCardProps, 'card'> & { projectId: string; open: () => void; fallback: React.ReactElement }) {
+  const view = useView({ name: 'roadmapScope', projectId, sliceIds: [card.sliceId], milestoneIds: [] });
+  if (view.status !== 'ready') return fallback;
+  const slice = view.value.slices.find((item) => item.sliceId === card.sliceId);
+  if (!slice) return fallback;
+  const code = view.value.milestones.find((item) => item.milestoneId === slice.milestoneId)?.code;
+  return <LiveSliceCard slice={slice} code={code ? `${code} · ${slice.position}` : null} projectId={projectId} open={open} />;
+}
+
+const STEP_STATE = { running: 'active', succeeded: 'done', waiting: 'needs_user', failed: 'failed', pending: 'pending', skipped: 'done' } as const;
+
+export function LiveSliceCard({ slice, code, projectId, open, children }: {
+  slice: ScopeSlice; code: string | null; projectId: string | null; open: () => void; children?: React.ReactNode;
+}) {
+  const status = sliceStatusOf(slice);
+  const timing = timingLine(slice, status, Date.now());
+  const checks = checksLine(slice.checks);
+  const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
+  const steps = slice.steps.filter(step => step.type !== 'repair' || step.status !== 'pending');
+  return (
+    <InlineCard icon={<Icon name="Kanban" />} badge={<>
+      <strong className="min-w-0 flex-1">{code && `${code} · `}{plainTitle(slice.title)}</strong>
+      <CardStatus tone={SLICE_STATUS_TONE[status.kind]}>{status.label}</CardStatus>
+    </>}>
+      <div className="caption flex flex-wrap items-center gap-2 text-muted-foreground">
+        <WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} />
+        {children}
+        {timing}
+      </div>
+      {decision ? <p>{plainTitle(status.reason)}</p> : <>
+        {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
+        <S1StepTrack steps={steps.map(step => ({ label: stepLabel(step.name), state: STEP_STATE[step.status] }))} />
+      </>}
+      {checks && <Button variant="ghost" size="sm" className="self-start max-md:h-11" onClick={open}>{checks} ›</Button>}
+      {decision && projectId && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
+      <OpenSlice open={open} />
+    </InlineCard>
+  );
+}
+
+function Decision({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
+  const socket = useTransport();
+  const action = useCardAction();
+  const [resolved, setResolved] = useState(false);
+  const disabled = action.pending || resolved;
+  return <>
+    <p className="caption text-muted-foreground">Allow accepts the work as is. Switch model opens workflow settings.</p>
+    <CardActions>
+      <Button size="sm" variant="primary" disabled={disabled} title="Change the model in workflow settings" onClick={() => openSettings('workflows')}>Switch model</Button>
+      <Button size="sm" disabled={disabled} title="Accept as is" onClick={() => action.run(
+        () => socket.call('pipeline.resolve', { sliceId, of: 'failure', settle: 'accept' }, projectId), () => setResolved(true),
+      )}>Allow</Button>
+      <Button size="sm" variant="ghost" disabled={disabled} onClick={() => action.run(
+        () => socket.call('pipeline.putBack', { sliceId, reason: 'Put back by owner from Lead Chat' }, projectId), () => setResolved(true),
+      )}>Put back</Button>
+    </CardActions>
+    <CardError error={action.error} />
+  </>;
 }
 
 type PlanState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly plan: string } | { readonly status: 'error'; readonly message: string };
@@ -54,7 +122,7 @@ function SlicePlan({ sliceId, loadPlan }: { readonly sliceId: SliceId; readonly 
       current = false;
     };
   }, [sliceId, loadPlan]);
-  if (state.status === 'loading') return <p className="text-sm text-muted-foreground">Loading the plan…</p>;
+  if (state.status === 'loading') return <Skeleton className="shimmer h-16 w-full" />;
   if (state.status === 'error') return <p className="text-sm text-destructive">{state.message}</p>;
   return <div className="text-sm leading-relaxed break-words whitespace-pre-wrap">{state.plan}</div>;
 }
