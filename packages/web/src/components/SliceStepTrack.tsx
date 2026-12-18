@@ -8,7 +8,7 @@ import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack } from './StepTrack';
 
 /**
- * A slice's latest run as the shared `StepTrack`: one entry per step it has reached, each with how it stands (done,
+ * A slice's latest run as the shared `StepTrack`: its whole workflow in order, each step with how it stands (done,
  * running, held, failed, still to come). `duration` is the one way a span of time is said across the work screens.
  */
 
@@ -76,13 +76,21 @@ function stepTime(step: Step, now: number) {
   return elapsed((step.endedAt ?? now) - step.startedAt);
 }
 
+/** A step with no dispatch: the current one stands as the slice does; a gate passed before a later reached step is done. */
+function undispatchedMark(name: string, index: number, progress: number, currentStep: string | null, status: SliceStatus): Mark {
+  if (name === currentStep) return status.kind === 'stopped' ? 'failed' : status.kind === 'building' ? 'active' : 'held';
+  return index < progress ? 'done' : 'pending';
+}
+
 export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
   const reached = new Map(detail.steps.map((step) => [step.name, step]));
   // The workflow's own order first, then any dispatched step it does not list (a run-inserted recovery step).
   const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
-  const steps = names.map((name) => {
+  // Gates and queued steps have no dispatch; reaching a later normal step is what proves an earlier one passed.
+  const progress = names.findLastIndex((name) => reached.get(name)?.type !== 'repair' && (name === detail.currentStep || reached.has(name)));
+  const steps = names.map((name, index) => {
     const step = reached.get(name);
-    return { name, step, mark: step === undefined ? 'pending' as const : markOf(step, status) };
+    return { name, step, mark: step === undefined ? undispatchedMark(name, index, progress, detail.currentStep, status) : markOf(step, status) };
   })
     .filter(({ step, mark }) => !(step?.type === 'repair' && mark === 'pending'))
     .map(({ name, step, mark }) => ({ label: stepLabel(name), state: TRACK_STATE[mark], duration: step === undefined ? '—' : stepTime(step, now) }));

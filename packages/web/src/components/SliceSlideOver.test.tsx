@@ -310,6 +310,18 @@ test('the step track lists the whole workflow, with the steps not yet reached pe
     .toEqual(['Build, active—', 'Test, pending—', 'Review, pending—', 'Merge, pending—']);
 });
 
+test('the step track shows an undispatched current step as it stands and a passed gate as done', async () => {
+  const screen = await open();
+  const marks = () => Array.from(document.querySelectorAll('[aria-label="Steps"] li'), row => row.textContent);
+  const stepNames = ['build', 'human_gate', 'review', 'merge'];
+  const built = { name: 'build', type: 'agent', status: 'succeeded', durationMs: 240000 };
+  await screen.show(detail({ ...held('waiting_owner', 'Waiting at the gate'), stepNames, currentStep: 'human_gate', steps: [built] }));
+  expect(marks()).toEqual(['Build, done4m 00s', 'Human gate, needs your input—', 'Review, pending—', 'Merge, pending—']);
+
+  await screen.show(detail({ stepNames, currentStep: 'review', steps: [built, { name: 'review', type: 'review', status: 'running' }] }));
+  expect(marks()).toEqual(['Build, done4m 00s', 'Human gate, done—', 'Review, active—', 'Merge, pending—']);
+});
+
 test('Overview isolates four facts from Plan tasks, criteria and Checks evidence', async () => {
   const screen = await open();
   await screen.show(detail({
