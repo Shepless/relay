@@ -234,6 +234,11 @@ test('a gate with a step before it offers to revise that step: it needs a note, 
   expect(button('Approve')).toBeDefined();
 });
 
+test('a single-step run waiting at its gate still shows its objective', async () => {
+  await mount()([notice('awaiting_gate', [step('approve', 'waiting', { type: 'gate' })], null, 'owner', 'Why is the build **slow**?')]);
+  expect(card()?.textContent).toContain('Why is the build slow?');
+});
+
 test('an open running tooltip counts from the step start independently of total run time', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });

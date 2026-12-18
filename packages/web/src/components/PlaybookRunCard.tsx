@@ -105,7 +105,7 @@ function RunProgress({ run, actions, openRecord, attachments }: PlaybookRunCardP
 
 /** A one-step run flat: the step and its route on one row (the step's own node is the run's only indicator), then what it kept and how to reach or stop it. */
 function SingleStepRun({ run, step, actions, openRecord, now }: PlaybookRunCardProps & { step: PlaybookStep; now: number }) {
-  const objective = run.state === 'awaiting_gate' ? '' : objectiveOf(run);
+  const objective = objectiveOf(run);
   const elapsed = step.startedAt !== null && run.state === 'running' ? formatElapsed(now - step.startedAt) : null;
   const open = actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null;
   return (
