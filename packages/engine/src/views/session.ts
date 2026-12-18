@@ -119,6 +119,35 @@ function recordsHandlers(
   return { ...filesHandlers({ conn, recordsDir, now, onDeleted }), ...(bridge ? previewHandlers({ bridge, chat, recordsDir }) : {}) };
 }
 
+function terminalSession({ repoDir, sendTerminal, send }: EngineSessionOptions, signal: AbortSignal) {
+  const terminal = new ProjectTerminal(repoDir, sendTerminal ?? send);
+  const handlers = {
+    'terminal.open': async size => {
+      await terminal.open(size);
+      return { ok: true };
+    },
+    'terminal.input': async input => {
+      terminal.write(input);
+      return { ok: true };
+    },
+    'terminal.resize': async size => {
+      terminal.write(size);
+      return { ok: true };
+    },
+    'terminal.restart': async size => {
+      await terminal.close();
+      signal.throwIfAborted();
+      await terminal.open(size);
+      return { ok: true };
+    },
+    'terminal.close': async () => {
+      await terminal.close();
+      return { ok: true };
+    },
+  } satisfies Partial<RpcHandlerMap>;
+  return { terminal, handlers };
+}
+
 /** The host's latest pushes: null until the server has sent each one. */
 export interface Snapshots {
   workflows: Snapshot<'snapshot.workflows'> | null;
@@ -228,7 +257,8 @@ export class EngineSession {
     const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
     const queue = new ChatQueue(conn, options.blobs, this.now);
     const { worktrees, repoDir } = options;
-    this.terminal = new ProjectTerminal(repoDir, options.sendTerminal ?? send);
+    const { terminal, handlers: terminalHandlers } = terminalSession(options, this.stopCalls.signal);
+    this.terminal = terminal;
     const git = worktrees && repoDir ? {
       views: { source: liveSource(conn, worktrees, repoDir, this.stopCalls.signal, call => this.track(call)) },
       handlers: gitHandlers({ conn, repoDir, worktrees, signal: this.stopCalls.signal }),
@@ -269,28 +299,7 @@ export class EngineSession {
       }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...git.handlers,
-      'terminal.open': async size => {
-        await this.terminal.open(size);
-        return { ok: true };
-      },
-      'terminal.input': async input => {
-        this.terminal.write(input);
-        return { ok: true };
-      },
-      'terminal.resize': async size => {
-        this.terminal.write(size);
-        return { ok: true };
-      },
-      'terminal.restart': async size => {
-        await this.terminal.close();
-        this.stopCalls.signal.throwIfAborted();
-        await this.terminal.open(size);
-        return { ok: true };
-      },
-      'terminal.close': async () => {
-        await this.terminal.close();
-        return { ok: true };
-      },
+      ...terminalHandlers,
       ...recordsHandlers(options, this.now, onDeleted, chat),
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
