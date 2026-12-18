@@ -22,13 +22,17 @@ export const stripAnsi = (text: string): string => text.replace(ANSI, '');
  */
 export function excerptFailures(text: string, budget: number): string {
   if (text.length <= budget) return text;
-  const room = Math.max(0, budget - (MAX_BLOCKS + 2) * GAP_CHARS);
-  const all = stripAnsi(text).split('\n');
-  // Few lines share the room evenly, so one huge line (a minified bundle, a single-line report) is not cut to 300 characters.
-  // (-2: the `…` a cut line ends with and its newline, which `fill` counts too.)
-  const cap = Math.max(MAX_LINE, Math.floor(room / all.length) - 2);
-  const lines = all.map((line) => (line.length > cap ? `${line.slice(0, cap)}…` : line));
+  const plain = stripAnsi(text);
+  if (plain.length <= budget) return plain;
+  // Separators get at most a quarter of a small budget (many failing checks share 4 KB), so lines always keep the rest.
+  const room = budget - Math.min((MAX_BLOCKS + 2) * GAP_CHARS, Math.floor(budget / 4));
+  const all = plain.split('\n');
   const tailRoom = Math.floor(room / 3);
+  // Few lines share the room evenly, so one huge line (a minified bundle, a single-line report) is not cut to 300 characters;
+  // otherwise a small budget cuts lines to what is left after the tail, so a failure line still fits beside it.
+  // (-2: the `…` a cut line ends with and its newline, which `fill` counts too.)
+  const cap = Math.max(1, Math.min(MAX_LINE, room - tailRoom - 2), Math.floor(room / all.length) - 2);
+  const lines = all.map((line) => (line.length > cap ? `${line.slice(0, cap)}…` : line));
   const keep = new Array<boolean>(lines.length).fill(false);
   const backwards = lines.map((_, index) => lines.length - 1 - index);
   let left = room - fill(keep, lines, backwards, tailRoom);
@@ -50,19 +54,27 @@ function fill(keep: boolean[], lines: readonly string[], order: Iterable<number>
   return used;
 }
 
-/** The line numbers of the first failure blocks in order, or (with no failure at all) of the start of the log. */
+/**
+ * The line numbers of the first failure blocks in order, each block's marker lines before its context (so a tight budget
+ * keeps the failure itself), or (with no failure at all) of the start of the log.
+ */
 function blocksOf(lines: readonly string[]): number[] {
-  const blocks: [number, number][] = [];
+  const blocks: { from: number; to: number; markers: number[] }[] = [];
   lines.forEach((line, index) => {
     if (!FAILURE.test(line)) return;
     const from = Math.max(0, index - CONTEXT_BEFORE);
     const to = Math.min(lines.length, index + CONTEXT_AFTER + 1);
     const last = blocks.at(-1);
-    if (last !== undefined && from <= last[1]) last[1] = Math.max(last[1], to);
-    else blocks.push([from, to]);
+    if (last !== undefined && from <= last.to) {
+      last.to = Math.max(last.to, to);
+      last.markers.push(index);
+    } else blocks.push({ from, to, markers: [index] });
   });
   if (blocks.length === 0) return lines.map((_, index) => index);
-  return blocks.slice(0, MAX_BLOCKS).flatMap(([from, to]) => Array.from({ length: to - from }, (_, offset) => from + offset));
+  return blocks.slice(0, MAX_BLOCKS).flatMap(({ from, to, markers }) => {
+    const marked = new Set(markers);
+    return [...markers, ...Array.from({ length: to - from }, (_, offset) => from + offset).filter((index) => !marked.has(index))];
+  });
 }
 
 function render(keep: readonly boolean[], lines: readonly string[]): string {

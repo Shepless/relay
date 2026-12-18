@@ -112,7 +112,7 @@ const LAST_FAILURE = `SELECT id, step_name AS step, coalesce(last_error, 'the re
   WHERE run_id = ? AND step_type <> 'repair'
     AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict NOT IN ('approve', 'approve_with_fixes'))
   ORDER BY ended_at DESC, coalesce(json_extract(config_json, '$.merged'), 0) DESC, required_repair DESC, rowid DESC LIMIT 1`;
-/** The failed check runs a `command` step left, one per failing check (kept in blobs: its `last_error` holds only the outputs' tails). */
+/** The failed check runs a `command` step left, one per failing check (kept in blobs: its `last_error` holds only a 4 KB failure-aware excerpt of them). */
 const FAILED_CHECK_OUTPUTS = `SELECT cwd, command, output_hash AS hash FROM check_runs
   WHERE dispatch_id = ? AND outcome = 'failed' AND output_hash IS NOT NULL ORDER BY id LIMIT ${MAX_PROJECT_CHECKS}`;
 /** What a repair is shown of a check's full output beyond the error's tail, at most. */
@@ -730,8 +730,8 @@ const ownerAsk = (feedback: OwnerFeedback | null): string =>
 
 /**
  * Why the run's latest step failed, and the reviewer's findings when it was a review. A failed check's `last_error` keeps
- * only its output's tail, which a multi-gate check fills with later passing gates: so each failing check's full output (its
- * blob) adds the failing lines the tail lost to `why`, and every path it names to `failurePaths`. A subfolder check's paths
+ * only a 4 KB failure-aware excerpt of its output, and its blob a larger (12 KB) one: so each failing check's blob adds
+ * the failing lines the shorter excerpt lost to `why`, and every path it names to `failurePaths`. A subfolder check's paths
  * are relative to its folder, so they are also named from the repository root, as the scope guard compares them.
  */
 function lastFailure(

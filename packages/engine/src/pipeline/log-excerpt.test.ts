@@ -43,6 +43,18 @@ test('many failure blocks never push the output past the budget', () => {
   expect(excerpt).toContain('FAIL test 199:');
 });
 
+test('a small budget (many failing checks sharing 4 KB) still keeps the failure and the end, and a long line fits', () => {
+  const log = [...numbered('pass', 100), `Error: ${'z'.repeat(400)}`, ...numbered('pass', 100), 'done'].join('\n');
+  const excerpt = excerptFailures(log, 250);
+  expect(excerpt.length).toBeLessThanOrEqual(250);
+  expect(excerpt).toContain('Error: zzz');
+  expect(excerpt.endsWith('done')).toBe(true);
+});
+
+test('output over budget only because of colour codes is returned whole without them', () => {
+  expect(excerptFailures('a\n\u001b[31mFAIL\u001b[0m b\nc', 12)).toBe('a\nFAIL b\nc');
+});
+
 test('a log with no failure marker keeps its start and its end', () => {
   const excerpt = excerptFailures([...numbered('line', 2_000), 'done'].join('\n'), 1_500);
   expect(excerpt.startsWith('line 0\n')).toBe(true);
