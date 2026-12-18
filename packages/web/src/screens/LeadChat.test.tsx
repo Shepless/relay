@@ -889,6 +889,12 @@ const THREAD_USAGE = {
   byModel: [{ runner: 'claude' as const, model: 'opus', turns: 1, inputTokens: 2_000, outputTokens: 2_000, cacheReadTokens: 10_000, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 }],
 };
 
+const compacting = (id: number, turnId: number) => ({
+  id, ordinal: id, at: 0, turnId, kind: 'model_switch', reason: 'compacted', fromRunner: 'claude', toRunner: 'claude',
+  fromModel: 'opus', toModel: 'opus', streaming: true, status: 'pending',
+});
+const nativeHandoff = { strategy: 'native_compact', beforeTokens: 190000, carriedTokens: null, droppedTurns: 1, droppedToolCalls: 0, attachedDocs: [] };
+
 test("live: the composer keeps each chat's context meter, Compact, sent history and unsent draft through switching chats and reopening the screen", async () => {
   screenWidth(true);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the meter's tooltip measures its arrow
@@ -926,25 +932,20 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   expect(calls('chat.compact')).toEqual([{ sessionId: CHAT }]);
 
   await screen.answer('chat.compact', { mode: 'native', turnId: 2 });
-  const row = { id: 2, ordinal: 2, at: 0, turnId: 2, kind: 'model_switch', reason: 'compacted', fromRunner: 'claude', toRunner: 'claude', fromModel: 'opus', toModel: 'opus' };
-  const pending = { ...row, streaming: true, status: 'pending' };
+  const pending = compacting(2, 2);
   streamChunk(screen, 2, [pending], [{ ...turnMeta(2), state: 'running' }]);
   expect(document.querySelector('[data-model-switch]')?.textContent).toBe('Compacting conversation…');
   expect(document.querySelector('[data-model-switch] [class~="motion-safe:animate-spin"]')).not.toBeNull();
   expect(textButton('Compacting…').disabled).toBe(true);
-  const handoff = { strategy: 'native_compact', beforeTokens: 190000, carriedTokens: null, droppedTurns: 1, droppedToolCalls: 0, attachedDocs: [] };
-  const done = { ...row, streaming: false, status: 'switched', handoff };
+  const done = { ...pending, streaming: false, status: 'switched', handoff: nativeHandoff };
   streamChunk(screen, 3, [done], [turnMeta(2)]);
   expect(document.querySelectorAll('[data-model-switch]')).toHaveLength(1);
   expect(document.querySelector('[data-model-switch] button')?.textContent).toBe('Compacted');
   expect(document.querySelector('[data-context-summary]')?.textContent).toBe('Compacted · updates on next reply');
-  streamChunk(screen, 4, [{ ...done, id: 3, ordinal: 3, turnId: 3, handoff: { ...handoff, strategy: 'fresh_handoff', carriedTokens: 10000 } }], [turnMeta(3)]);
+  streamChunk(screen, 4, [{ ...done, id: 3, ordinal: 3, turnId: 3, handoff: { ...nativeHandoff, strategy: 'fresh_handoff', carriedTokens: 10000 } }], [turnMeta(3)]);
   expect(document.querySelector('[data-context-summary]')?.textContent).toContain('(5%) · approx.');
   streamChunk(screen, 5, [{ ...done, id: 4, ordinal: 4, turnId: 4 }], [{ ...turnMeta(4), contextUsed: 40000, contextSize: 200000 }]);
   expect(meter()?.getAttribute('aria-label')).toBe('Context 20% used');
-  streamChunk(screen, 6, [{ ...pending, id: 5, ordinal: 5, turnId: 5, streaming: false }], [{ ...turnMeta(5), state: 'stopped' }]);
-  expect(document.querySelector('[data-model-switch="pending"]')).toBeNull();
-  expect(textButton('Compact').disabled).toBe(false);
 
   // a message sent while the history is still read is not lost when it arrives: Up steps back through both
   await press(type('Ship it'));
@@ -958,13 +959,23 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   key('ArrowDown');
   expect(box().value).toBe('');
 
-  // A chat link restores only this visit's draft after leaving the thread.
+  // The compaction fails while another chat is open. Replay must settle the cached row.
+  const lastResume = () => screen.sent.findLast((message) => message.type === 'stream.sub')?.stream?.after;
+  const leaving = compacting(5, 5);
+  streamChunk(screen, 6, [leaving], [{ ...turnMeta(5), state: 'running' }]);
   type('unsent');
   followChat(FRESH);
   expect(calls('chat.update').at(-1)).toEqual({ set: 'draft', sessionId: CHAT, text: 'unsent' });
   followChat(CHAT);
   expect(box().value).toBe('');
   await read(2, 'unsent');
+  expect(lastResume()).toBe(4);
+  expect(document.querySelector('[data-model-switch="pending"]')?.textContent).toBe('Compacting conversation…');
+  act(() => (meter() as HTMLButtonElement).click());
+  expect(textButton('Compacting…').disabled).toBe(true);
+  streamChunk(screen, 1, [{ ...leaving, streaming: false }], [{ ...turnMeta(5), state: 'failed' }]);
+  expect(document.querySelector('[data-model-switch="pending"]')).toBeNull();
+  expect(textButton('Compact').disabled).toBe(false);
   expect(box().value).toBe('unsent');
   expect(calls('chat.sentHistory')).toEqual([CHAT, FRESH, CHAT].map(sessionId => ({ sessionId, limit: 50 })));
 
@@ -974,6 +985,7 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   expect(calls('chat.update').at(-1)).toEqual({ set: 'draft', sessionId: CHAT, text: 'last words' });
   const again = screen.mount();
   await read(3, 'last words');
+  expect(lastResume()).toBe(5);
   expect(box().value).toBe('last words');
   act(() => again.unmount());
 });
@@ -1049,6 +1061,7 @@ test('Ctrl+F searches this chat once typing pauses, counts and lists its matches
 
 test('a match not loaded is jumped to by reading only the page around it, scrolled into view and ringed, then paged both ways from there, while live replies keep streaming and Scroll to latest returns to them', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   // the feed scrolls as a browser's would: an instant scroll lands at once, and it is as tall as its rows
   (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) {
     this.scrollTop = top;
@@ -1058,7 +1071,7 @@ test('a match not loaded is jumped to by reading only the page around it, scroll
   });
   const screen = renderLeadChat();
   screen.chats('idle', 1);
-  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' }, context: { used: 190000, size: 200000, quality: 'full' } });
   // a long chat opens on its tail of 30 exchanges, ordinals 843 to 902, older ones left on the server; the reader is at its
   // end, far below where the page around a match will reach
   const tail = Array.from({ length: 29 }, (_, index) => [item(843 + 2 * index, 'user_message', `Ask ${index}`), item(844 + 2 * index, 'assistant_message', `Late ${index}`)]).flat();
@@ -1096,8 +1109,18 @@ test('a match not loaded is jumped to by reading only the page around it, scroll
   // a reply streams in meanwhile: kept past the gap, and shown once the reader goes back to the latest
   streamChunk(screen, 2, [item(903, 'assistant_message', 'Later')]);
   expect(feedText()).not.toContain('Later');
+  // The composer follows a live compaction even while its divider is outside the displayed page.
+  const pending = compacting(904, 2);
+  streamChunk(screen, 3, [pending], [{ ...turnMeta(2), state: 'running' }]);
+  act(() => button('Context 95% used').click());
+  expect(textButton('Compacting…').disabled).toBe(true);
+  streamChunk(screen, 4, [{ ...pending, streaming: false, status: 'switched', handoff: nativeHandoff }], [turnMeta(2)]);
+  expect(document.querySelector('[data-context-summary]')?.textContent).toBe('Compacted · updates on next reply');
+  expect(textButton('Compact').disabled).toBe(false);
+  expect(document.querySelector('[data-model-switch]')).toBeNull();
   act(() => button('Scroll to latest').click());
   expect(feedText()).toContain('Later');
+  expect(feedText()).toContain('Compacted');
   delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
   scrollHeight.mockRestore();
   vi.useRealTimers();

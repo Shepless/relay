@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
-import { addCompacting, compactPrompt, completeCompacted, discardCompacting, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
+import { addCompacting, compactPrompt, completeCompacted, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
@@ -370,7 +370,6 @@ export class ChatRunner {
       this.inFlight.set(sessionId, { turnId, done, prompted: true });
       await done.finally(async () => {
         this.inFlight.delete(sessionId);
-        conn.transaction(() => discardCompacting(conn, turnId));
         if (!saved) await this.retire(sessionId, acp);
         conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
       });

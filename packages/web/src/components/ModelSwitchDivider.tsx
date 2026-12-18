@@ -135,7 +135,7 @@ function LeftBehind({ handoff }: { readonly handoff: Handoff }) {
 export function ModelSwitchDivider({ item, loadItemBlob }: { readonly item: ModelSwitchItem; readonly loadItemBlob: (itemId: number) => Promise<string> }) {
   const handoff = item.status === 'switched' ? item.handoff : undefined;
   const { summary, read } = useCarriedSummary(item, handoff, loadItemBlob);
-  // Turn completion reaches subscribers even when a cancelled row is deleted without a stream tombstone.
+  // A turn that ended without a handoff keeps its row for subscribers replaying a cached spinner.
   if (item.reason === 'compacted' && item.status === 'pending' && !item.streaming) return null;
   const route = (
     <>

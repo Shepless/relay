@@ -118,6 +118,7 @@ export function addModelSwitch(conn: Pick<SqlConnection, 'prepare' | 'changed'>,
   return Number(id);
 }
 
+/** Keep the row even on failure so a resuming chat can replace its cached spinner with the non-streaming row. */
 export function addCompacting(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: string, turnId: number,
   { runner, model }: { runner: string; model: string | null }, at: number): void {
   addModelSwitch(conn, sessionId, { fromRunner: runner, fromModel: model, toRunner: runner, toModel: model, reason: 'compacted', status: 'pending' }, at, turnId);
@@ -133,10 +134,6 @@ export function completeCompacted(conn: Pick<SqlConnection, 'prepare' | 'changed
   if (!row) return;
   if (made.blob !== null) conn.prepare(INSERT_HANDOFF_BLOB).run(row.id, made.blob.hash, made.blob.sizeBytes);
   conn.changed('items', row.id);
-}
-
-export function discardCompacting(conn: Pick<SqlConnection, 'prepare'>, turnId: number): void {
-  conn.prepare(`DELETE FROM items WHERE ${COMPACTING}`).run(turnId);
 }
 
 /**

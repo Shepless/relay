@@ -1,7 +1,7 @@
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
-import { findAbTestRun, findPlaybookRun, type ChatItem, type ModelSwitchItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
+import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
@@ -215,15 +215,13 @@ function useComposerChat(
   projectId: string,
   opened: SessionId | null,
   item: ReturnType<typeof useLeadRoute>['item'],
-  { turns, items }: ReturnType<typeof useChatItems>,
+  { turns, compacted, activeCompact }: ReturnType<typeof useChatItems>,
   fail: (failure: unknown) => void,
   clearError: () => void,
 ) {
   const draft = useDraftSaver(socket, projectId, opened, fail);
   const history = useSentHistory(socket, projectId, opened, fail);
   const read = item === null ? null : item.context;
-  const compacted = useMemo(() => items.findLast((row): row is ModelSwitchItem => row.kind === 'model_switch' && row.reason === 'compacted' && row.status === 'switched'), [items]);
-  const activeCompact = useMemo(() => items.some((row) => row.streaming && row.kind === 'model_switch' && row.reason === 'compacted' && row.status === 'pending'), [items]);
   const context = useMemo(() => latestContext(turns, read, compacted), [turns, read, compacted]);
   const readUsage = item === null ? undefined : item.threadUsage;
   const threadUsage = useMemo(() => mergeThreadUsage(readUsage, turns), [turns, readUsage]);

@@ -34,4 +34,5 @@ export const mayChange = (item: StreamedItem): boolean =>
   (item.kind === 'question' && item.state === 'open') ||
   (item.kind === 'notice' && ((item.state != null && IN_FLIGHT_NOTICE_STATES.has(item.state)) || abTestUnsettled(item))) ||
   (item.kind === 'tool_call' && item.state === 'running') ||
-  (item.kind === 'model_switch' && item.status === 'pending');
+  // A compaction can only be pending while its own turn streams. Other switches await a later turn.
+  (item.kind === 'model_switch' && item.reason !== 'compacted' && item.status === 'pending');

@@ -769,7 +769,7 @@ test('ChatRunner acquires and releases global chat leases for chat turns and def
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
   expect(events).toEqual(['req:chat:1', 'rel:chat:1', 'req:chat:2', 'rel:chat:2']);
 
-  expect(await switches(engine, lead)).toEqual([]);
+  expect(await switches(engine, lead)).toMatchObject([{ reason: 'compacted', status: 'pending', streaming: false }]);
 
   // Second compact handoff succeeds: external_thread_id is now updated to the fresh handoff thread.
   failHandoff = false;
@@ -830,12 +830,16 @@ test('stopping a chat cancels a pending chat lease wait without spawning and a c
   await engine.session.receive({ type: 'stream.sub', subId: 'c', stream: { name: 'chat', projectId: 'p1', sessionId: lead } });
   const { turnId } = await rpc(engine, 'chat.compact', { sessionId: lead });
   await until(() => handoffPrompted);
-  expect(await switches(engine, lead)).toMatchObject([{ reason: 'compacted', status: 'pending' }]);
+  const [pending] = await switches(engine, lead);
+  expect(pending).toMatchObject({ reason: 'compacted', status: 'pending', streaming: true });
+  await engine.session.receive({ type: 'stream.unsub', subId: 'c' });
   await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
-  expect(await switches(engine, lead)).toEqual([]);
-  expect(streamed(engine.sent).findLast((row) => row.turnId === turnId && row.kind === 'model_switch')).toMatchObject({ streaming: false });
+  // A subscriber away during stop resumes just before the cached spinner and receives the same row.
+  await engine.session.receive({ type: 'stream.sub', subId: 'back', stream: { name: 'chat', projectId: 'p1', sessionId: lead, after: pending!.ordinal - 1 } });
+  expect(streamed(engine.sent.filter((message) => message.type === 'stream.delta' && message.subId === 'back'))
+    .find((row) => row.turnId === turnId && row.kind === 'model_switch')).toEqual({ ...pending, streaming: false });
 });
 
 test('updating snapshot.secrets retires and respawns a live chat runner without storing plaintext secrets in route keys, and ai_tools never exposes snapshots.secrets', async () => {
