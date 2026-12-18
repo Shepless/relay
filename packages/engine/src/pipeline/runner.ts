@@ -240,8 +240,8 @@ export class WorkflowRunner {
 
   /**
    * The owner accepts a held step as it is: moves via the same transition rules as a passed step (so a held `repair`
-   * re-verifies from `recheckStep` rather than skipping to `merge`, and `UNRULED_CHECKS` still blocks entering `merge`
-   * or `completed`). Refuses merges, merge recoveries, and replans. A `Checks not ruled` hold is the exception: accepting
+   * re-verifies from `recheckStep` rather than skipping to `merge`). Accepting into `merge` or completion signs off the
+   * remaining checks as the owner's, so one click advances without a second `Checks not ruled` hold. Refuses merges, merge recoveries, and replans. A `Checks not ruled` hold is the exception: accepting
    * it is the owner's sign-off, so the checks are ruled met and the slice merges (when it has not yet) or completes.
    */
   accept(sliceId: string): 'completed' | 'active' | 'held' {
@@ -251,12 +251,19 @@ export class WorkflowRunner {
       const current = stepNamed(rt.workflow, rt.currentStep, this.options.replanStep);
       const at = this.now();
       if (rt.hold.code === 'owner_requested' && rt.hold.reason.startsWith(CHECKS_UNRULED_PREFIX)) return this.signOffChecks(rt, current, at);
-      if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT || rt.currentStep === REBASE_REPAIR) {
-        throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
-      }
-      if (rt.currentStep === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
-      return this.acceptInto(rt, this.nextAfter(rt, current) ?? null, at);
+      this.assertAcceptable(rt, current);
+      const next = this.nextAfter(rt, current) ?? null;
+      // Accepting into the merge (or completion) is the owner's sign-off on the checks, so entering it must not hold on them a second time.
+      if (next === null || next.step_type === 'merge') this.ruleOwnerChecks(sliceId, at);
+      return this.acceptInto(rt, next, at);
     });
+  }
+
+  private assertAcceptable(rt: SliceRuntime, current: WorkflowStep | undefined): void {
+    if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT || rt.currentStep === REBASE_REPAIR) {
+      throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
+    }
+    if (rt.currentStep === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
   }
 
   private acceptInto(rt: SliceRuntime, next: WorkflowStep | null, at: number): 'completed' | 'active' | 'held' {

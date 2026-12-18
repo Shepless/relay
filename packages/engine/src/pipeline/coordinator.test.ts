@@ -524,7 +524,7 @@ describe('Work mutations run live through relay-engine', () => {
     await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'accept' })).rejects.toThrow(/replan cannot be accepted/);
   });
 
-  test('accepting a held test or review with unruled acceptance checks holds with Checks not ruled instead of entering merge', async () => {
+  test('accepting a held review with unruled acceptance checks rules them as the owner and merges in one click', async () => {
     const e = await engine(project({ s1: 'reviewing' }), { review: ['hang'] });
     e.conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES (?, 'docs-ok', 1, 'Docs updated', 'review', 0)").run(ids.s1);
     await e.connect();
@@ -533,18 +533,9 @@ describe('Work mutations run live through relay-engine', () => {
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
 
     await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s1 as never, settle: 'accept' });
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({
-      state: 'active',
-      step: 'merge',
-      hold: { code: 'owner_requested', reason: 'Checks not ruled: docs-ok (Docs updated)' },
-    });
-    expect(e.calls).toEqual(['build', 'test', 'review']);
-
-    // Once the check is ruled and the slice is retried, it merges and completes.
-    e.conn.prepare('UPDATE acceptance_checks SET met = 1 WHERE slice_id = ?').run(ids.s1);
-    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => state(e, 's1') === 'completed');
     expect(e.calls).toEqual(['build', 'test', 'review', 'merge']);
+    expect(e.conn.prepare('SELECT met, ruled_by AS by FROM acceptance_checks WHERE slice_id = ?').all(ids.s1)).toEqual([{ met: 1, by: 'owner' }]);
   });
 
   test('retrying an escalation_exhausted review caused by budget cap or after a newer passing repair resumes review instead of dispatching a stale repair', async () => {

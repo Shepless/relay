@@ -225,6 +225,45 @@ describe('the owner signs off unruled checks', () => {
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
   });
 
+  test('accepting a held review with unruled and unmet checks enters the merge in one click, with no second "Checks not ruled" hold', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters({ review: ['needs_decision'] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    addManualCheck(conn);
+    conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met, ruled_by, ruled_reason) VALUES ('s1', 'docs-ok', 2, 'Docs updated', 'review', 0, 'reviewer', 'Missing docs')").run();
+    runner.start('s1', workflow('feature'));
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'review', hold: { code: 'needs_decision' } });
+
+    expect(runner.accept('s1')).toBe('active');
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: null });
+    expect(checks(conn)).toEqual([
+      { met: 1, by: 'owner', at: expect.any(Number), reason: null },
+      { met: 1, by: 'owner', at: expect.any(Number), reason: null },
+    ]);
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+  });
+
+  test('accepting a held repair re-verifies from the check without ruling the checks', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters({ review: ['changes_needed'], repair: fails(10) });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    addManualCheck(conn);
+    runner.start('s1', workflow('feature'));
+    await drive(runner, clock, 's1');
+    expect(sliceRow(conn, 's1').step).toBe('repair');
+
+    runner.accept('s1');
+    expect(sliceRow(conn, 's1').step).toBe('test');
+    expect(checks(conn)).toEqual([{ met: 0, by: null, at: null, reason: null }]);
+    expect(calls).not.toContain('merge');
+  });
+
   test('accepting a hold after the merge landed completes without merging again', async () => {
     const conn = testProject();
     const clock = testClock();
