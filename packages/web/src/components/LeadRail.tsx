@@ -1,5 +1,5 @@
 import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
@@ -19,6 +19,8 @@ import { LeadSource } from './LeadSource';
 import { useLoadFullFile } from './diff/SourceDiffSheet';
 import { plainTitle } from './display-subject';
 import { duration } from './SliceStepTrack';
+
+const LeadTerminal = lazy(() => import('./LeadTerminal'));
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
@@ -40,7 +42,7 @@ interface LeadRailProps {
 }
 
 /**
- * Agents and Source, docked beside the chat from `xl` up.
+ * Agents, Source and Terminal, docked beside the chat from `xl` up.
  * Narrower screens mount nothing, so no live `workRail`/`releases` subscription or timer runs for a rail nobody sees;
  * they open the same items in `LeadActivity`.
  */
@@ -138,7 +140,7 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
   );
   const toolbar = (
     <div className="flex w-full min-w-0 items-center gap-2 px-2.5">
-      <div className="flex min-w-0 flex-1 items-center [&_button]:px-1">{header}</div>
+      <div className="flex min-w-0 flex-1 items-center [&_button]:gap-1 [&_button]:px-0.5">{header}</div>
       <IconButton variant="toolbar" size="sm" icon="panel-right" label="Collapse inspector" onClick={() => setCollapsed(true)} />
     </div>
   );
@@ -179,7 +181,7 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
       below={<div className="px-4 pb-2">{view.header}</div>}
       className="bg-background md:w-rail-lead max-md:h-[88%]"
     >
-      <div className="flex min-h-full flex-1 flex-col gap-0.5 p-2">{view.panel}</div>
+      <div className="flex h-full min-h-full flex-1 flex-col gap-0.5 p-2">{view.panel}</div>
     </Sheet>
   );
 }
@@ -252,8 +254,13 @@ function useRailView(props: LeadRailProps) {
     header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={setTab} items={[
       { value: 'agents', label: <AgentsLabel needCount={facts.needCount} activeCount={facts.activeCount} /> },
       { value: 'source', label: <><Icon name="git-branch" />Source</> },
+      { value: 'terminal', label: <><Icon name="terminal" />Terminal</> },
     ]} />,
-    panel: tab === 'agents' ? <Agents {...props} facts={facts} /> : <LiveSource key={props.projectId} projectId={props.projectId}
+    panel: tab === 'terminal' ? (
+      <Suspense fallback={<Skeleton className="flex-1" />}>
+        <LeadTerminal key={props.projectId} projectId={props.projectId} />
+      </Suspense>
+    ) : tab === 'agents' ? <Agents {...props} facts={facts} /> : <LiveSource key={props.projectId} projectId={props.projectId}
       cached={last?.projectId === props.projectId ? last.diff : undefined} remember={remember} />,
   };
 }

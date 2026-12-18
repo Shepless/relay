@@ -41,6 +41,7 @@ test('the pill inspector follows the viewport and restores its tab and width aft
   const rail = dock();
   const tabs = rail.querySelector('[aria-label="Inspector"]')!;
   expect(rail.parentElement?.classList.contains('bg-background')).toBe(true);
+  expect(Array.from(tabs.querySelectorAll('button'), item => item.textContent)).toEqual(['Agents', 'Source', 'Terminal']);
   expect(tabs.className).toContain('rounded-full');
   expect(Array.from(tabs.classList)).toEqual(expect.arrayContaining(['bg-track', 'h-7', 'w-full']));
   expect(tabs.querySelector('[data-state="on"]')?.className).toContain('data-[state=on]:bg-selected');
@@ -334,7 +335,8 @@ test('the phone inspector subscribes only on activation and retries a failed vie
   expect(empty?.parentElement?.className.split(' ')).toEqual(expect.arrayContaining(['flex', 'min-h-full', 'flex-col']));
   expect(empty?.querySelector('button')?.textContent).toBe('Open Work');
   expect(document.querySelector('[role="dialog"]')?.getAttribute('data-side')).toBe('bottom');
-  const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group-item"]'));
+  const [agents, source, terminal] = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group-item"]'));
+  expect(terminal?.textContent).toBe('Terminal');
   expect(agents?.textContent).toBe('Agents');
   expect(agents?.dataset.state).toBe('on');
   expect(wire.views()).not.toContain('source');
