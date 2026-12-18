@@ -94,6 +94,12 @@ interface StepCommand {
   readonly cwd?: string;
 }
 
+/** A start in preparation; `ready` settles once the job is launched or the prepared source is gone. */
+interface Reservation {
+  readonly id: string;
+  readonly ready: Promise<ReleaseJobView>;
+}
+
 /** The tree a build reads, and how to drop it once the job is over. */
 interface BuildSource {
   readonly dir: string;
@@ -308,6 +314,8 @@ export class ReleaseJobs {
   private readonly jobs = new Map<string, Job>();
   /** Running jobs' whole lives (command, source and credentials folder removal included), for `shutdown` to wait on. */
   private readonly lives = new Set<Promise<void>>();
+  /** The release being prepared, by project: at most one, held from before its first await until its source is cleaned up. */
+  private readonly reservations = new Map<string, Reservation>();
   private stopped = false;
   private readonly now: () => number;
 
@@ -316,10 +324,10 @@ export class ReleaseJobs {
   }
 
   /**
-   * Starts the job `body` names, or attaches to it when it is already running or has succeeded. A failed or cancelled
-   * job with the same id runs again. Refused with 409 while another release job of the same project is running.
-   * `auth` is used by this run's Docker commands only, through a private `DOCKER_CONFIG`; the job never holds it. A
-   * `verify` job runs the owner's own command, so it refuses `auth` outright rather than ignore it.
+   * Starts the job `body` names, or attaches to it when it is already running, being prepared or has succeeded. A failed
+   * or cancelled job with the same id runs again. Refused with 409 while another release job of the same project is
+   * running or being prepared. `auth` is used by this run's Docker commands only, through a private `DOCKER_CONFIG`; the
+   * job never holds it. A `verify` job runs the owner's own command, so it refuses `auth` outright rather than ignore it.
    */
   async start(projectId: string, body: Record<string, unknown>, auth?: RegistryAuth): Promise<{ status: 200 | 202; job: ReleaseJobView }> {
     if (this.stopped) throw new Refusal(409, 'The release service is shutting down');
@@ -327,20 +335,38 @@ export class ReleaseJobs {
     if (request.phase === 'verify' && auth !== undefined) throw new Refusal(400, 'A verify job never takes registry credentials');
     const checkout = checkoutOf(this.deps.projectPath, projectId);
     const id = releaseJobId(projectId, request);
+    const pending = this.reservations.get(projectId);
+    if (pending) {
+      if (pending.id !== id) throw new Refusal(409, `Release job ${pending.id} is already being prepared for this project`);
+      return { status: 200, job: await pending.ready };
+    }
     const attached = this.admit(projectId, id);
     if (attached) return attached;
-    const source = request.phase === 'push' ? null : await this.sourceOf(projectId, checkout, request);
-    let launched = false;
+    // Reserved before the first await, so a second start or a shutdown sees this preparation however long it takes.
+    const reservation = { id, ready: this.prepare(projectId, id, request, checkout, auth) };
+    this.reservations.set(projectId, reservation);
+    const clear = (): void => {
+      if (this.reservations.get(projectId) === reservation) this.reservations.delete(projectId);
+    };
+    reservation.ready.then(clear, clear);
+    return { status: 202, job: await reservation.ready };
+  }
+
+  /**
+   * Prepares the source and launches the job. Settles only once a source that was not handed to the job is gone, which
+   * is what `shutdown` waits on. A start that finds the service stopped meanwhile launches nothing.
+   */
+  private async prepare(projectId: string, id: string, request: ReleaseRequest, checkout: string, auth: RegistryAuth | undefined): Promise<ReleaseJobView> {
+    let source: BuildSource | null = null;
     try {
-      // The source took awaits to prepare: another start may have got in meanwhile.
-      const raced = this.admit(projectId, id);
-      if (raced) return raced;
+      if (request.phase !== 'push') source = await this.sourceOf(projectId, checkout, request);
+      if (this.stopped) throw new Refusal(409, 'The release service is shutting down');
       const workspace = source && { dir: source.dir, dockerfile: insideCheckout(source.dir, request.dockerfile), context: contextInsideCheckout(source.dir, request.context) };
-      const started = this.launch(projectId, id, request, workspace, source, auth);
-      launched = true;
-      return started;
+      const launched = this.launch(projectId, id, request, workspace, source, auth);
+      source = null; // the job's life releases it now
+      return launched;
     } finally {
-      if (!launched) await source?.release();
+      await source?.release();
     }
   }
 
@@ -391,7 +417,7 @@ export class ReleaseJobs {
   private launch(
     projectId: string, id: string, request: ReleaseRequest, workspace: Workspace | null,
     source: BuildSource | null, auth: RegistryAuth | undefined,
-  ): { status: 202; job: ReleaseJobView } {
+  ): ReleaseJobView {
     const job: Job = {
       view: {
         id, projectId, phase: request.phase, state: 'running', image: primaryRefOf(request), version: request.version,
@@ -412,7 +438,7 @@ export class ReleaseJobs {
       )
       .finally(() => this.lives.delete(life));
     this.lives.add(life);
-    return { status: 202, job: this.viewOf(job) };
+    return this.viewOf(job);
   }
 
   /** The project's job, refused when the id is malformed or names none of its jobs. */
@@ -430,7 +456,7 @@ export class ReleaseJobs {
     return this.viewOf(job);
   }
 
-  /** Refuses new jobs, cancels every running one and waits for its command, source and credentials to be gone. */
+  /** Refuses new jobs, cancels every running one and waits for preparations and jobs to have removed their sources and credentials. */
   async shutdown(): Promise<void> {
     this.stopped = true;
     for (const job of this.jobs.values()) {
@@ -438,7 +464,9 @@ export class ReleaseJobs {
       job.cancelled = true;
       job.current?.cancel();
     }
-    await Promise.all(this.lives);
+    // A preparation in flight launches nothing now (`prepare` rechecks `stopped`); it settles once its source is removed.
+    const preparations = [...this.reservations.values()].map((reservation) => reservation.ready);
+    await Promise.allSettled([...preparations, ...this.lives]);
   }
 
   private own(projectId: string, jobId: string): Job {

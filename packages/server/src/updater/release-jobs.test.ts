@@ -689,6 +689,61 @@ describe('source and shutdown', () => {
     await expect(releases.start('p-b', { ...REQUEST, idempotencyKey: 'again' })).rejects.toMatchObject({ status: 409 });
   });
 
+  describe('while the archive is being prepared', () => {
+    /** Jobs whose `tar` unpacks only once `release()` is called; `tars` lists the folders unpacked into, `reached` the unpackings waiting. */
+    function paused() {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const tars: string[] = [];
+      const reached = vi.fn();
+      const dir = checkout();
+      const docker = withArchive(dir, scriptedDocker(() => '').run, tars);
+      const run: RunCommand = async (cmd, args, timeoutMs, env) => {
+        if (cmd === 'tar') {
+          reached();
+          await gate;
+        }
+        return docker(cmd, args, timeoutMs, env);
+      };
+      const spawn = scriptedSpawn();
+      const releases = new ReleaseJobs({
+        run, spawn: spawn.spawn, projectPath: () => dir, worktreesRoot: () => join(dir, '..', 'worktrees'),
+      });
+      return { releases, spawn, tars, reached, release };
+    }
+
+    test('shutdown waits for the paused preparation, which then launches nothing and leaves no temp files', async () => {
+      const { releases, spawn, tars, reached, release } = paused();
+      const started = releases.start('p-a', REQUEST);
+      const refused = expect(started).rejects.toMatchObject({ status: 409 });
+      await vi.waitFor(() => expect(reached).toHaveBeenCalledTimes(1));
+      let done = false;
+      const down = releases.shutdown().then(() => { done = true; });
+      await settle();
+      expect(done).toBe(false);
+      release();
+      await down;
+      await refused;
+      expect(spawn.processes).toEqual([]);
+      expect(tars).toHaveLength(1);
+      expect(existsSync(dirname(tars[0] ?? ''))).toBe(false);
+    });
+
+    test('an identical start shares the preparation and a different one is refused with 409', async () => {
+      const { releases, spawn, reached, release } = paused();
+      const first = releases.start('p-a', REQUEST);
+      const second = releases.start('p-a', REQUEST);
+      await expect(releases.start('p-a', { ...REQUEST, idempotencyKey: 'other' })).rejects.toMatchObject({ status: 409 });
+      release();
+      const [a, b] = await Promise.all([first, second]);
+      expect(a.status).toBe(202);
+      expect(b).toEqual({ status: 200, job: expect.objectContaining({ id: a.job.id }) });
+      await spawned(spawn);
+      expect(reached).toHaveBeenCalledTimes(1);
+      await releases.shutdown();
+    });
+  });
+
   test('the start-up sweep removes only stale relay-release folders', async () => {
     const dir = scratch();
     for (const name of ['relay-release-abc', 'relay-release-def', 'keep-me']) mkdirSync(join(dir, name, 'src'), { recursive: true });
