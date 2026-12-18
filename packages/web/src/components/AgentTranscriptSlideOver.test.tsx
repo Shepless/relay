@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
@@ -14,11 +14,13 @@ const agent: RunningAgent = { sessionId: '66666666-6666-4666-8666-666666666666' 
 const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
+  vi.restoreAllMocks();
   document.body.innerHTML = '';
 });
 
 function show(shown: RunningAgent | null, onClose: () => void = () => undefined) {
   let events: { opened(): void; message(text: string): void } | undefined;
+  let frame: (() => void) | undefined;
   const subscriptions: string[] = [];
   const socket = new RelaySocket((handlers) => {
     events = handlers;
@@ -29,13 +31,17 @@ function show(shown: RunningAgent | null, onClose: () => void = () => undefined)
       },
       close: () => undefined,
     };
-  }, { frames: { request: () => 1, cancel: () => undefined }, timer: () => () => undefined });
+  }, { frames: { request: (callback) => ((frame = callback), 1), cancel: () => (frame = undefined) }, timer: () => () => undefined });
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   act(() => root.render(<TransportProvider socket={socket}><AgentTranscriptSlideOver projectId="p1" agent={shown} onClose={onClose} /></TransportProvider>));
   return {
     subscriptions,
+    receive: (chunk: object) => act(() => {
+      events?.message(JSON.stringify({ type: 'stream.delta', subId: subscriptions.at(-1), seq: 1, stream: { name: 'chat', chunk } }));
+      frame?.();
+    }),
     end: () => act(() => events?.message(JSON.stringify({ type: 'sub.error', subId: subscriptions.at(-1), error: { code: 'failed', message: 'Engine stopped' } }))),
   };
 }
@@ -44,7 +50,7 @@ test('a watched agent opens as an inspector sheet: its title, brand, state and e
   let closed = 0;
   show(agent, () => void (closed += 1));
   const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
-  expect(dialog.className).toContain('md:w-sheet-lg');
+  expect(dialog.className).toContain('[&>header]:border-hairline');
   expect(dialog.className).toContain('max-md:h-[92vh]'); // a definite height below md, so the virtual feed has room
   expect(dialog.querySelector('h2')?.textContent).toBe('Review the gate card');
   const header = dialog.querySelector('header') as HTMLElement;
@@ -55,7 +61,8 @@ test('a watched agent opens as an inspector sheet: its title, brand, state and e
   expect(dialog.querySelector('[aria-label="Loading transcript"]')).not.toBeNull();
   expect(dialog.querySelector('textarea')).toBeNull();
   act(() => (header.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
-  expect(closed).toBe(1);
+  act(() => header.querySelector<HTMLButtonElement>('button[aria-label^="Back"]')!.click());
+  expect(closed).toBe(2);
 });
 
 test('no agent shown means no sheet', () => {
@@ -71,4 +78,33 @@ test('Reconnect starts a fresh subscription after the server ends the stream', (
   act(() => alert!.querySelector('button')!.click());
   expect(new Set(wire.subscriptions).size).toBe(2);
   expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+test('the latest turn supplies route and usage above grouped tool output and assistant prose', () => {
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
+  const wire = show(agent);
+  const base = { turnId: 1, at: 0, streaming: false };
+  wire.receive({
+    more: false,
+    items: [
+      { ...base, id: 1, ordinal: 1, kind: 'tool_call', callId: 'c1', title: 'git status', toolKind: 'execute', state: 'completed', output: 'clean tree' },
+      { ...base, id: 2, ordinal: 2, kind: 'assistant_message', text: 'Review **complete**.' },
+    ],
+    turnMeta: [{
+      turnId: 1, runner: 'codex', model: 'GPT-5.4', effort: 'high', state: 'done', startedAt: 0, endedAt: 100, activeMs: 100, waitMs: 0,
+      inputTokens: 6000, cacheReadTokens: 200, cacheWriteTokens: 4, outputTokens: 80, thoughtTokens: 10, contextUsed: null, contextSize: null,
+      telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null,
+    }],
+  });
+  const header = document.querySelector('header')!;
+  expect(header.textContent).toMatch(/GPT-5.4.*high.*6,284 tokens/);
+  expect(header.querySelector('[data-provider-logo="codex"]')).not.toBeNull();
+  const article = document.querySelector('article')!;
+  expect(article.querySelector('strong')?.textContent).toBe('complete');
+  const expand = () => act(() => article.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!.click());
+  expect(article.textContent).not.toContain('clean tree');
+  expand();
+  expand();
+  expect(article.textContent).toContain('clean tree');
 });

@@ -100,6 +100,7 @@ test('a new doc saves its title, summary, pin and body as a new Living Doc, then
 
 test('an existing doc reads in full, previews its Markdown, and saves under its own path', async () => {
   const screen = renderEditor(DOC);
+  expect(sheet().className).toContain('[&>header]:border-hairline');
   expect(document.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Reading the doc');
   expect(screen.calls('files.readDoc')).toEqual([{ path: 'docs/arch.md' }]);
   await screen.fail('files.readDoc', 'Gone');
@@ -110,6 +111,8 @@ test('an existing doc reads in full, previews its Markdown, and saves under its 
   expect((sheet().querySelector('textarea') as HTMLTextAreaElement).value).toBe(READ.body);
   expect(save().disabled).toBe(true);
   click('Preview');
+  expect(sheet().querySelector('header h2')?.textContent).toBe(DOC.name);
+  expect(sheet().querySelector('[aria-label="Preview"]')?.className).toContain('border-hairline');
   expect(sheet().querySelector('h1')?.textContent).toBe('Roles');
   click('Edit');
   type('Summary', 'Four runtime roles');

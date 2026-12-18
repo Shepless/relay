@@ -6,7 +6,10 @@ import { plainTitle } from './display-subject';
 import { ChatFeed } from './ChatFeed';
 import { feedReads, useChatItems, type RunningAgent } from './lead-chat-state';
 import { BrandIcon } from './relay/BrandIcon';
-import { brandOfProvider } from './relay/brands';
+import { exactTokens, promptTokens } from './format-tokens';
+import type { TurnMeta } from './chat-exchanges';
+import { Icon } from './relay/Icon';
+import { modelBrandOf } from './relay/brands';
 import { StatusDot, type StatusTone } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { duration } from './SliceStepTrack';
@@ -49,25 +52,51 @@ export function AgentTranscriptSlideOver({ projectId, agent, onClose }: AgentTra
   return agent === null ? null : <TranscriptBody key={agent.sessionId} projectId={projectId} agent={agent} onClose={onClose} />;
 }
 
+function TurnTokens({ turn }: { readonly turn: TurnMeta }) {
+  const tokens = promptTokens(turn) + turn.outputTokens;
+  const complete = turn.telemetryQuality === 'full';
+  if (!complete && tokens === 0) return null;
+  return <span title="Latest turn including cached tokens">{complete ? '' : '≥'}{exactTokens(tokens)} tokens</span>;
+}
+
+function Telemetry({ agent, turn }: { readonly agent: RunningAgent; readonly turn: TurnMeta | undefined }) {
+  const now = useNow(agent.state === 'running');
+  const model = turn?.model || turn?.runner || agent.agent;
+  return (
+    <div className="flex w-full min-w-0 items-center gap-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums md:gap-3">
+      <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+        <BrandIcon name={modelBrandOf(model, turn?.runner ?? agent.agent)} size={14} />
+        <span className="truncate" title={model}>{model}</span>
+        {turn?.effort && <span className="shrink-0 capitalize">· {turn.effort}</span>}
+      </span>
+      {turn && <TurnTokens turn={turn} />}
+      <span className="ml-auto flex items-center gap-1">
+        <StatusDot tone={AGENT_STATE_TONE[agent.state]} /><span className="capitalize max-md:sr-only">{agent.state}</span>
+        <Icon name="clock" size={14} />{elapsedOf(agent, now)}
+      </span>
+    </div>
+  );
+}
+
 function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: string; readonly agent: RunningAgent; readonly onClose: () => void }) {
   const socket = useTransport();
   const stream = useChatItems(socket, projectId, agent.sessionId);
   const reads = useMemo(() => feedReads(socket, projectId, agent.sessionId), [socket, projectId, agent.sessionId]);
   const running = agent.state === 'running';
-  const now = useNow(running);
+  const title = plainTitle(agent.title) || 'Transcript';
+  const turnId = stream.newest?.turnId;
+  const turn = turnId == null ? undefined : stream.turns.get(turnId);
   return (
-    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]" wrapTitle title={plainTitle(agent.title) || 'Transcript'}
-      badges={(
-        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <BrandIcon name={brandOfProvider(agent.agent)} size={14} />
-            <span className="truncate">{agent.agent}</span>
-          </span>
-          · <StatusDot tone={AGENT_STATE_TONE[agent.state]} /><span className="capitalize">{agent.state}</span> ·
-          <span className="shrink-0">{elapsedOf(agent, now)}</span>
-        </div>
-      )}>
-      <div className="flex h-full min-h-0 flex-col">
+    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector"
+      className="max-md:h-[92vh] border-hairline [&>header]:border-b [&>header]:border-hairline"
+      title={(
+        <Button variant="ghost" icon="arrow-left" aria-label={`Back from ${title}`} onClick={onClose}
+          className="max-w-full px-0 text-sm text-primary hover:bg-transparent hover:underline max-md:min-h-11">
+          <span className="truncate">{title}</span>
+        </Button>
+      )}
+      badges={<Telemetry agent={agent} turn={turn} />}>
+      <div className="flex h-full min-h-0 flex-col [&_article_p]:leading-relaxed [&_article_.bg-card_button[aria-expanded]]:w-full [&_article_.bg-card_button[aria-expanded]]:min-h-11 md:[&_article_.bg-card_button[aria-expanded]]:min-h-9">
         {stream.items.length > 0 ? (
           <ChatFeed items={stream.items} turns={stream.turns} running={running} openNeeds={NO_OPEN_NEEDS} author={agent.agent} readOnly actions={reads} history={stream} />
         ) : stream.caughtUp || stream.ended !== null ? (
@@ -76,7 +105,7 @@ function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: str
           <div aria-busy="true" aria-label="Loading transcript" className="p-4"><Skeleton className="shimmer h-20" /></div>
         )}
         {(stream.ended ?? stream.pageError) !== null && (
-          <div role="alert" className="flex items-center gap-2 border-t p-3 text-sm text-muted-foreground">
+          <div role="alert" className="flex items-center gap-2 border-t border-hairline p-3 text-sm text-muted-foreground">
             <span className="min-w-0 flex-1">{stream.ended ?? stream.pageError}</span>
             {stream.ended !== null && (
               <Button size="sm" className="max-md:min-h-11" onClick={stream.retry}>

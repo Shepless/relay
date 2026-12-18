@@ -27,6 +27,8 @@ interface DocFields {
   readonly body: string;
 }
 
+const DOC_CHROME = 'border-hairline [&>header]:border-b [&>header]:border-hairline md:[&>footer]:px-6';
+
 const BLANK: DocFields = { title: '', summary: '', alwaysInclude: false, body: '' };
 
 /** About four characters to a token: close enough to say what pinning a doc costs every prompt. */
@@ -63,7 +65,7 @@ function ExistingDoc({ projectId, file, onClose, onChanged }: DocEditorSheetProp
     return <DocForm projectId={projectId} file={file} initial={{ title, summary, alwaysInclude, body }} onClose={onClose} onChanged={onChanged} />;
   }
   return (
-    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" title={<Text variant="code" truncate>{file.name}</Text>}>
+    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className={DOC_CHROME} title={<Text variant="code" truncate>{file.name}</Text>}>
       <div className="flex flex-col gap-3 p-4 md:px-6">
         {doc.error === null
           ? <div role="status" aria-label="Reading the doc" className="flex flex-col gap-2"><Skeleton className="h-8" /><Skeleton className="h-8" /><Skeleton className="h-40" /></div>
@@ -113,7 +115,7 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
   );
   return (
     <>
-      <Sheet open onOpenChange={(open) => !open && requestClose()} kind="inspector" footer={footer}
+      <Sheet open onOpenChange={(open) => !open && requestClose()} kind="inspector" className={DOC_CHROME} footer={footer}
         title={file === null ? 'New doc' : <Text variant="code" truncate>{file.name}</Text>}
         badges={dirty ? <Badge variant="outline">Unsaved changes</Badge> : undefined}>
         <div className="flex flex-col gap-4 p-4 md:px-6">
@@ -149,7 +151,7 @@ function BodyField({ body, onChange }: { readonly body: string; readonly onChang
       {mode === 'edit'
         ? <Textarea code aria-label="Markdown body" rows={phone ? 14 : 18} className="field-sizing-fixed resize-y" value={body} onChange={(event) => onChange(event.currentTarget.value)} />
         : (
-          <div aria-label="Preview" className="min-h-40 rounded-md border border-border p-3">
+          <div aria-label="Preview" className="min-h-40 border-t border-hairline py-3 wrap-anywhere">
             {body.trim() === '' ? <Text variant="small" muted>Nothing to preview yet.</Text> : <ChatMarkdown text={body} streaming={false} renderCard={() => null} />}
           </div>
         )}
@@ -213,14 +215,14 @@ function Attached({ projectId, file, onChanged, onAttach }: AttachedProps) {
       {file === null ? <Text variant="small" muted>Save the doc to attach it to a milestone or slice.</Text> : (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {file.attachments.map((each) => (
-            <span key={`${each.target}:${each.id}`} className="caption inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-sm border border-border bg-secondary">
+            <span key={`${each.target}:${each.id}`} className="caption inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-sm border border-hairline bg-secondary">
               <span className="inline-flex min-w-0 items-center gap-1.5 px-2 py-0.5">
                 <Icon name={each.target === 'milestone' ? 'flag' : 'layers'} size={12} className="shrink-0 text-muted-foreground" />
                 {each.code !== null && <span className="shrink-0 text-muted-foreground">{each.code}</span>}
                 <span className="min-w-0 truncate">{each.title}</span>
               </span>
               <button type="button" aria-label={`Detach ${each.code ?? each.title}`} disabled={detaching.has(each.id)} onClick={() => detach(file.path, each)}
-                className="inline-flex w-6 cursor-pointer items-center justify-center self-stretch border-l border-border text-muted-foreground outline-none hover:bg-destructive/12 hover:text-destructive focus-visible:shadow-[inset_0_0_0_2px_var(--primary)] disabled:opacity-50">
+                className="inline-flex w-6 cursor-pointer items-center justify-center self-stretch border-l border-hairline text-muted-foreground outline-none hover:bg-destructive/12 hover:text-destructive focus-visible:shadow-[inset_0_0_0_2px_var(--primary)] disabled:opacity-50">
                 <Icon name="x" size={12} />
               </button>
             </span>
