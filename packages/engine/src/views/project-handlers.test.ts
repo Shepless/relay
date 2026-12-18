@@ -94,6 +94,7 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
       { name: 'build', type: 'agent', status: 'succeeded', durationMs: 10, dispatchId: 'd1', sessionId: 'sess-build', agent: 'builder', startedAt: 10, endedAt: 20, runner: 'claude', model: 'opus', summary: null, attempt: 1, ...BUILD_USE },
       { name: 'review', type: 'review', status: 'running', durationMs: null, dispatchId: 'd2', sessionId: 'sess-review-2', agent: 'reviewer', startedAt: 25, endedAt: null, runner: null, model: null, summary: null, attempt: 2, ...UNUSED },
     ],
+    lanes: [{ dispatchId: 'd2', sessionId: 'sess-review-2' }],
     checks: [
       { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 15 },
       { checkId: 'c2', n: 2, status: 'unknown', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 0 },
@@ -524,10 +525,10 @@ test('the slice and releases views read within a fixed number of indexed stateme
   seedFailedCheck(engine);
   const allowScans = { json_each: 'walks only the changed ids' };
   const source = (db: typeof conn.db) => sliceSource({ prepare: (sql) => db.prepare(sql) }, SLICE, blobs);
-  const current = await withinBudget(conn.db, { maxQueries: 11 }, (db) => source(db).load());
+  const current = await withinBudget(conn.db, { maxQueries: 12 }, (db) => source(db).load());
   // A change that touches the slice: up to three probes, then the one reload (which reads the effective attachments too).
   const touching: Changes = new Map<string, ReadonlySet<string | number>>([['runs', new Set([RUN])], ['step_dispatches', new Set(['d1'])], ['check_runs', new Set([1])]]);
-  await withinBudget(conn.db, { maxQueries: 14, allowScans }, (db) => source(db).update(current, touching));
+  await withinBudget(conn.db, { maxQueries: 15, allowScans }, (db) => source(db).update(current, touching));
   const releaseScans = { ...allowScans, r: 'the partial releases_open index holds only the open releases, all of which the list shows' };
   await withinBudget(conn.db, { maxQueries: 7, allowScans: releaseScans }, (db) => releasesSource({ prepare: (sql) => db.prepare(sql) }).load());
   // A page of runs and every one of their dispatches with its worker session: the page, then one batched read, however many runs.
@@ -549,6 +550,10 @@ test('a worker session starting after its dispatch was announced pushes its id t
   await settle();
   const sessions = (patches(sent, 'own') as RpcOutput<'pipeline.slice'>[]).map((slice) => slice.steps.map((step) => step.sessionId));
   expect(sessions).toEqual([['sess-build', 'sess-review-2'], ['sess-build', 'sess-review-3']]);
+  // The running lanes carry the same session, so a lane whose step name hides it behind a higher attempt still changes the view.
+  expect((patches(sent, 'own') as RpcOutput<'pipeline.slice'>[]).map((slice) => slice.lanes)).toEqual([
+    [{ dispatchId: 'd2', sessionId: 'sess-review-2' }], [{ dispatchId: 'd2', sessionId: 'sess-review-3' }],
+  ]);
   expect(patches(sent, 'spare')).toHaveLength(1);
 });
 

@@ -14,7 +14,7 @@ import { LookClosely, NO_LOOKS, type Focus, type LookItem } from './LookClosely'
 import { PreviewSliceButton, QaProofStrip } from './QaProofStrip';
 import { ReviewFooter, type ReviewMode } from './ReviewFooter';
 
-/** A slice's diff as the tab and its tab-row count both read it. */
+/** The shared diff also supplies the live worktree for Overview. */
 export interface SliceDiff {
   readonly diff: Diff | null;
   readonly error: string | null;
@@ -35,11 +35,6 @@ export function useSliceDiff(projectId: string, sliceId: SliceId, moved: string 
   }, [socket, projectId, sliceId, moved, attempt]);
   const retry = useCallback(() => { setState({ diff: null, error: null }); setAttempt((n) => n + 1); }, []);
   return { ...state, retry };
-}
-
-/** The tab row's count: files and lines changed, the file count dropped where the row is short. */
-export function DiffCount({ diff, short }: { readonly diff: Diff; readonly short: boolean }) {
-  return <>{!short && `${diffTotals(diff)} · `}<DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} /></>;
 }
 
 interface SliceChangesTabProps {
@@ -78,7 +73,7 @@ export const Loading = () => (
 export function JumpList({ diff, comments, prefix }: { readonly diff: Diff; readonly comments: ReadonlyMap<string, number>; readonly prefix?: string }) {
   const total = [...comments.values()].reduce((sum, n) => sum + n, 0);
   return (
-    <details className="rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
+    <details className="rounded-md border border-hairline px-3 py-1.5 [&[open]>summary]:mb-1.5">
       <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-xs select-none max-md:min-h-11">
         <b>{diffTotals(diff)}</b><DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} />
         {total > 0 && <span className="text-muted-foreground">{`· ${total} ${total === 1 ? 'comment' : 'comments'}`}</span>}

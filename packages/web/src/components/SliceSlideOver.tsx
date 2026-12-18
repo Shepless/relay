@@ -6,7 +6,7 @@ import { messageOf } from '../transport/error';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ActionMenu } from './relay/Menu';
-import { Button, ButtonGroup } from './relay/Button';
+import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
 import { Callout, Chip, Skeleton } from './relay/Extras';
 import { Textarea } from './relay/Form';
@@ -14,7 +14,7 @@ import type { IconName } from './relay/Icon';
 import { Panel, PanelRow } from './relay/Panel';
 import { SliceStatusDot, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { Sheet } from './relay/Templates';
-import { Tabs } from './relay/Tabs';
+import { SegmentedControl } from './relay/SegmentedControl';
 import { PrBadge } from './PrBadge';
 import { NoteForm } from './release-parts';
 import { SliceChangesTab, useSliceDiff, type SliceDiff } from './diff/SliceChangesTab';
@@ -22,14 +22,8 @@ import type { ReviewMode } from './diff/ReviewFooter';
 import { lookItemsOf } from './diff/LookClosely';
 import { PreviewSliceButton, QaProofStrip } from './diff/QaProofStrip';
 import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
-import { SliceStepTrack, stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
+import { stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
-
-/**
- * One slice in the inspector sheet: a header that stays put (where it sits, its title, the actions its state allows),
- * its work type and state, the track of its steps and its tab row, then the body: the selected tab. The footer pins owner decisions. Below `md` the actions move to the sheet's sticky footer. The `slice` view is
- * followed only while it is open; its plan is read once when it opens, its runs again as it moves.
- */
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
@@ -71,19 +65,21 @@ function useRead<T>(read: () => Promise<T>): { readonly value: T | null; readonl
   return state;
 }
 
-/** The slice's runs, read again whenever it moves (status, hold, step), so its timing and activity follow it. */
+/** The slice's runs follow lifecycle moves and worker sessions, which can appear after their dispatch starts. */
 function useRuns(projectId: string, shown: Shown | null): { readonly runs: readonly Run[] | null; readonly error: string | null } {
   const socket = useTransport();
   const [state, setState] = useState<{ runs: readonly Run[] | null; error: string | null }>({ runs: null, error: null });
   const sliceId = shown?.detail.sliceId;
   const moved = movedKey(shown);
+  // Dual-review lanes share a step name, so `steps` shows one of them: the live lanes carry every running dispatch's session.
+  const identities = JSON.stringify([shown?.detail.steps.map((step) => [step.dispatchId, step.sessionId]), shown?.detail.lanes?.map((lane) => [lane.dispatchId, lane.sessionId])]);
   useEffect(() => {
     if (sliceId === undefined || moved === null) return undefined;
     let live = true;
     socket.call('pipeline.runs', { scope: 'list', sliceId }, projectId)
       .then((page) => live && setState({ runs: page.runs, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: messageOf(error) })));
     return () => void (live = false);
-  }, [socket, projectId, sliceId, moved]);
+  }, [socket, projectId, sliceId, moved, identities]);
   return state;
 }
 
@@ -101,15 +97,13 @@ function crumbsOf(place: string): readonly [string, string] {
   return at === -1 ? [place, ''] : [place.slice(0, at), place.slice(at + 3)];
 }
 
-/** `M6 › 07k`: the milestone, then the slice's code; none when its place is not known. */
-const breadcrumbOf = (place: string | undefined): string | undefined =>
-  place === undefined ? undefined : crumbsOf(place).filter((part) => part !== '').join(' › ');
-
 const tabOf = (value: string): SliceTab => (value === 'plan' || value === 'checks' || value === 'changes' || value === 'timeline' ? value : 'overview');
 
 const sliceTitle = (item: { readonly title: string } | null) => plainTitle(item?.title ?? '') || 'Slice';
 
-function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
+const canPutBack = (shown: Shown | null) => shown !== null && allowed(shown.status).includes('Put back');
+
+function SliceBody({ projectId, sliceId, place: suppliedPlace, deps, queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
   const socket = useTransport();
   const phone = useMediaQuery(BELOW_MD);
   const [tab, setTab] = useState<SliceTab>('overview');
@@ -121,51 +115,78 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
   const changes = useSliceDiff(projectId, sliceId, movedKey(shown));
-  const { slice: pr, code } = usePlanSlice(projectId, sliceId);
+  const { pr, code, place } = usePlanSlice(projectId, sliceId, suppliedPlace);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
-  const note = putting && shown !== null && allowed(shown.status).includes('Put back') ? (
+  const note = putting && canPutBack(shown) ? (
     <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} touch={phone} onCancel={() => setPutting(false)}
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
   ) : null;
   const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
   const title = sliceTitle(item.value);
-  const hold = holdOf({ tab, shown, projectId, actions, phone, changes });
+  const notice = holdOf({ tab, shown, projectId, actions, phone, changes });
   return (
     <>
-    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]"
-      breadcrumb={breadcrumbOf(place)} wrapTitle title={title}
-      badges={shown === null ? undefined : <SliceBadges {...shown} pr={pr} />}
-      {...placeActions(phone, controls, note, hold)}
-      below={<SliceBelow failed={failed} shown={shown} phone={phone} tab={tab} onTab={setTab} diff={changes.diff} onOpenTranscript={setOpened} />}>
-      <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
+    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh] [&>footer]:justify-end [&>header>div]:items-start"
+      wrapTitle title={title}
+      breadcrumb={<Identity place={place} shown={shown} pr={pr} />}
+      footer={phone ? note ?? controls : controls}
+      below={<SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />}>
+      <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6 [&>[data-slot=panel]]:rounded-none [&>[data-slot=panel]]:border-0 [&>[data-slot=panel]]:bg-transparent [&>[data-slot=panel]>header]:px-0">
         {shown !== null ? (
-          <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} onTab={setTab} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
+          <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} notice={notice} branch={pr?.deliveryBranch} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
             place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
         ) : entry.status !== 'error' && <div aria-busy="true" aria-label="Loading slice"><Skeleton className="shimmer h-24" /></div>}
       </div>
     </Sheet>
-    <AgentTranscriptSlideOver projectId={projectId} agent={stepTranscriptOf(code ?? title, liveStepOf(opened, detail))} onClose={() => setOpened(null)} />
+    <AgentTranscriptSlideOver projectId={projectId} agent={liveTranscriptOf(opened, detail, code, title)} onClose={() => setOpened(null)} />
     </>
   );
 }
 
-/** The rail's compact code uses the one-based rank among all siblings, even when Work is filtered. */
-function usePlanSlice(projectId: string, sliceId: SliceId) {
+function Identity({ place, shown, pr }: { place: string | undefined; shown: Shown | null; pr: PlanSlice | undefined }) {
+  return (
+    <span className="flex flex-wrap items-center gap-2 pb-2 wrap-anywhere">
+      {place && <code>{crumbsOf(place).filter(Boolean).join('-')}</code>}
+      {shown && <SliceBadges {...shown} pr={pr} />}
+    </span>
+  );
+}
+
+function SliceNavigation({ failed, ready, tab, onTab }: { failed: string | null; ready: boolean; tab: SliceTab; onTab: (next: SliceTab) => void }) {
+  return (
+    <div className="border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1 max-md:[&_button]:text-[11px]">
+      {failed !== null && <p role="alert" className="pb-2 text-xs text-destructive">{failed}</p>}
+      {ready && <SegmentedControl block size="slim" aria-label="Slice details" value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems} />}
+    </div>
+  );
+}
+
+/** The transcript uses the rail's unpadded sibling rank, even when Work supplies a filtered breadcrumb. */
+function usePlanSlice(projectId: string, sliceId: SliceId, suppliedPlace: string | undefined) {
   const plan = useLastReady(useView({ name: 'plan', projectId }));
   return useMemo(() => {
-    for (const { code, slices } of plan?.milestones ?? []) {
+    for (const { code, title, slices } of plan?.milestones ?? []) {
       const index = slices.findIndex((slice) => slice.sliceId === sliceId);
-      if (index !== -1) return { slice: slices[index], code: code === null ? null : `${code}-${index + 1}` };
+      if (index === -1) continue;
+      const rank = index + 1;
+      return {
+        pr: slices[index],
+        code: code === null ? null : `${code}-${rank}`,
+        place: suppliedPlace ?? `${code ?? title} · ${String(rank).padStart(2, '0')}`,
+      };
     }
-    return { slice: undefined, code: null };
-  }, [plan, sliceId]);
+    return { pr: undefined, code: null, place: suppliedPlace };
+  }, [plan, sliceId, suppliedPlace]);
 }
 
 /** The opened step as the slice view now has it, so a step that finishes while its transcript is open shows it ended. */
-const liveStepOf = (opened: TranscriptStep | null, detail: Detail | null): TranscriptStep | null =>
-  opened === null ? null : detail?.steps.find((step) => step.sessionId === opened.sessionId) ?? opened;
+function liveTranscriptOf(opened: TranscriptStep | null, detail: Detail | null, code: string | null, title: string) {
+  if (opened === null) return null;
+  const live = detail?.steps.find((step) => step.sessionId === opened.sessionId && step.name === opened.name);
+  return stepTranscriptOf(code ?? title, live ?? opened);
+}
 
 /** The first failure of the slice's reads and changes, said once. */
 const firstError = (...errors: readonly (string | null)[]): string | null => errors.find((error) => error !== null) ?? null;
@@ -176,7 +197,8 @@ interface SliceContentProps {
   readonly changes: SliceDiff;
   readonly shown: Shown;
   readonly tab: SliceTab;
-  readonly onTab: (tab: SliceTab) => void;
+  readonly notice: ReactNode;
+  readonly branch: string | null | undefined;
   readonly phone: boolean;
   /** The put-back note being asked for, shown in the body on desktop (the phone's footer carries it there). */
   readonly note: ReactNode;
@@ -190,7 +212,7 @@ interface SliceContentProps {
 }
 
 /** The selected tab and any desktop put-back form. */
-function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, note, plan, runs, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
+function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch, phone, note, plan, runs, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
   return (
     <>
       {note !== null && !phone && <Panel title="Put back"><PanelRow top>{note}</PanelRow></Panel>}
@@ -198,7 +220,7 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, n
         <SliceChangesTab projectId={projectId} sliceId={sliceId} changes={changes} review={reviewOf(shown.status)} busy={actions.busy} looks={lookItemsOf(shown.detail.evidence)} attachments={shown.detail.attachments}
           onReview={(approve, note) => actions.resolve(resolveReview(shown.status, approve, note))} />
       )}
-      <SliceTabPanel projectId={projectId} tab={tab} onTab={onTab} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
+      <SliceTabPanel projectId={projectId} tab={tab} notice={notice && <div hidden={phone && note !== null}>{notice}</div>} branch={changes.diff?.worktree?.branch ?? branch} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
         place={place} milestoneLabel={place === undefined ? undefined : crumbsOf(place)[0]} />
     </>
   );
@@ -207,54 +229,11 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, onTab, phone, n
 /** Its work type, its one status, then its pull request when it has one. */
 const SliceBadges = ({ detail, status, pr }: Shown & { readonly pr: PlanSlice | undefined }) => (
   <>
-    <WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} /> ·
+    <span className="rounded-full bg-secondary px-2 py-0.5"><WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} /></span>
     <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums"><SliceStatusDot status={status} />{status.label}</span>
     {pr?.prUrl ? <PrBadge url={pr.prUrl} number={pr.prNumber} state={pr.prState} /> : null}
   </>
 );
-
-/**
- * Where the slice's actions sit: the header's group on desktop, the sticky footer below `md`, where the put-back note
- * (when asked for) takes their place.
- */
-function placeActions(phone: boolean, controls: ReactNode, note: ReactNode, hold: ReactNode): { readonly actions?: ReactNode; readonly footer?: ReactNode } {
-  if (controls === null) return {};
-  if (!phone) return { actions: <ButtonGroup>{controls}</ButtonGroup>, footer: hold };
-  // Keep the gate mounted so canceling Put back restores its draft.
-  return {
-    footer: (
-      <>
-        {hold !== null && <div className="w-full" hidden={note !== null}>{hold}</div>}
-        {note ?? controls}
-      </>
-    ),
-  };
-}
-
-interface SliceBelowProps {
-  readonly failed: string | null;
-  readonly shown: Shown | null;
-  readonly phone: boolean;
-  readonly tab: SliceTab;
-  readonly onTab: (tab: SliceTab) => void;
-  readonly diff: SliceDiff['diff'];
-  readonly onOpenTranscript: (step: TranscriptStep) => void;
-}
-
-/** Under the sheet's header: a failure said once, then the step track and the tab row. */
-function SliceBelow({ failed, shown, phone, tab, onTab, diff, onOpenTranscript }: SliceBelowProps) {
-  return (
-    <>
-      {failed !== null && <p role="alert" className="px-4 pb-2 text-xs text-destructive md:px-6">{failed}</p>}
-      {shown !== null && (
-        <>
-          <SliceStepTrack {...shown} onOpenTranscript={onOpenTranscript} />
-          <Tabs variant={phone ? 'equal' : 'row'} value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems(shown.detail, phone, diff)} />
-        </>
-      )}
-    </>
-  );
-}
 
 /** The plan once read; empty when it could not be, so the tabs stop waiting for it. */
 const planOf = (item: { readonly value: { readonly plan: string } | null; readonly error: string | null }): string | undefined => (item.error === null ? item.value?.plan : '');
@@ -312,11 +291,11 @@ function resolveReview(status: SliceStatus, approve: boolean, note: string): Res
 type Act = 'Build' | 'Unqueue' | 'Stop' | 'Retry' | 'Revert' | 'Put back';
 /**
  * The actions each status allows, each once. A hold's card carries its own way on (resume, retry, settle), so the
- * header does not offer it again: a stopped slice is retried from its card, a decision puts itself back.
+ * header does not offer it again: a decision puts itself back.
  */
 const STATUS_ACTS: Readonly<Record<SliceStatus['kind'], readonly Act[]>> = {
-  planned: ['Build'], queued: ['Unqueue', 'Put back'], building: ['Stop', 'Put back'], retrying: ['Retry', 'Stop', 'Put back'],
-  waiting_owner: ['Stop', 'Put back'], held: ['Stop', 'Put back'], stopped: ['Put back'], merged: ['Revert'], released: ['Revert'],
+  planned: ['Build'], queued: ['Unqueue', 'Put back'], building: ['Stop', 'Put back'], retrying: ['Stop', 'Put back', 'Retry'],
+  waiting_owner: ['Stop', 'Put back'], held: ['Stop', 'Put back'], stopped: ['Put back', 'Retry'], merged: ['Revert'], released: ['Revert'],
 };
 
 /** A hold met before the build started (a preflight hold) leaves the slice queued, with nothing running to stop: it is unqueued. */
@@ -325,12 +304,7 @@ const allowed = (status: SliceStatus): readonly Act[] => {
   return 'queued' in status && status.queued ? acts.map((act) => (act === 'Stop' ? 'Unqueue' : act)) : acts;
 };
 
-/**
- * The one way forward is the filled button; Put back asks why in place, so it stays a button of its own; the others
- * wait behind the `⋯` menu.
- */
-const FORWARD: ReadonlySet<Act> = new Set<Act>(['Build', 'Retry']);
-const FORWARD_ICON: Readonly<Record<'Build' | 'Retry', IconName>> = { Build: 'Wrench', Retry: 'ArrowCounterClockwise' };
+const ACTION_ICON: Partial<Record<Act, IconName>> = { Build: 'Wrench', Retry: 'ArrowCounterClockwise', Stop: 'Stop', Revert: 'ArrowCounterClockwise' };
 
 interface SliceActionsProps {
   readonly status: SliceStatus;
@@ -340,7 +314,7 @@ interface SliceActionsProps {
   readonly onPutBack: () => void;
 }
 
-/** The slice's actions as buttons for the header's group or the footer: the sheet shows them in one place, never both. */
+/** The slice's actions as buttons in the sticky footer: the sheet shows them in one place, never both. */
 function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) {
   const [confirming, setConfirming] = useState(false);
   const acts = allowed(status);
@@ -349,22 +323,18 @@ function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) 
   const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<boolean>>> = {
     Build: actions.build, Unqueue: () => actions.stop(true), Stop: () => actions.stop(false), Retry: actions.retry, Revert: actions.revert,
   };
-  const forward = acts.find((act): act is Exclude<Act, 'Put back'> => FORWARD.has(act));
-  const more = acts.filter((act): act is Exclude<Act, 'Put back'> => act !== forward && act !== 'Put back');
-  if (acts.length === 0) return null;
   const size = touch ? 'touch' : 'md';
   return (
     <>
-      {forward !== undefined && (
-        <Button variant="primary" size={size} block={touch} icon={FORWARD_ICON[forward as keyof typeof FORWARD_ICON]} disabled={actions.busy} onClick={() => void run[forward]()}>{forward}</Button>
-      )}
-      {acts.includes('Put back') && <Button size={size} block={touch} disabled={actions.busy} onClick={onPutBack}>Put back</Button>}
-      {(more.length > 0 || deletable) && (
-        <ActionMenu label="Slice actions" size={size} items={[
-          ...more.map((act) => ({ id: act, label: act, disabled: actions.busy, onSelect: () => void run[act]() })),
-          ...(deletable ? [{ id: 'delete', label: 'Delete slice', icon: 'trash-2' as const, destructive: true, disabled: actions.busy, onSelect: () => setConfirming(true) }] : []),
-        ]} />
-      )}
+      {deletable && <ActionMenu label="Slice actions" size={size} items={[
+        { id: 'delete', label: 'Delete slice', icon: 'trash-2', destructive: true, disabled: actions.busy, onSelect: () => setConfirming(true) },
+      ]} />}
+      {acts.map((act) => (
+        <Button key={act} variant={act === 'Build' || act === 'Retry' ? 'primary' : 'outline'} size={size}
+          className={act === 'Stop' || act === 'Unqueue' ? 'mr-auto rounded-full' : 'rounded-full'}
+          {...(ACTION_ICON[act] && { icon: ACTION_ICON[act] })} disabled={actions.busy}
+          onClick={act === 'Put back' ? onPutBack : () => void run[act]()}>{act}</Button>
+      ))}
       <ConfirmModal
         open={confirming && deletable}
         title="Delete slice"
@@ -405,7 +375,10 @@ function Hold({ code, heading, children, actions, touch }: HoldProps) {
 
 /** What holds the slice, with the way on that resolves it: the gate's own card, else the hold's reason and its controls. */
 function holdOf({ tab, shown, projectId, actions, phone: touch, changes }: Pick<SliceContentProps, 'tab' | 'projectId' | 'actions' | 'phone' | 'changes'> & { readonly shown: Shown | null }) {
-  if (tab !== 'overview' || shown === null || !('code' in shown.status)) return null;
+  if (tab !== 'overview' || shown === null) return null;
+  if (shown.status.kind === 'retrying') return <Callout tone="attention" icon="ArrowCounterClockwise" title="Retry scheduled"
+    description="Relay will retry automatically. Choose Retry to start now." />;
+  if (!('code' in shown.status)) return null;
   const { detail, status } = shown;
   const { code } = status;
   if (code === 'waiting_owner') return <GateCard projectId={projectId} attachments={detail.attachments} worktree={changes.diff?.worktree ?? null} actions={actions} touch={touch} />;
@@ -514,7 +487,7 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
   baseline_failing: (detail, { again, reason }) => ({ controls: again('Retry'), body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
   // Unruled checks only wait for the owner's sign-off: approving rules them met, so Resume would only hold on them again.
   owner_requested: (_, { again, settle, reason }) => ({ controls: reason.startsWith('Checks not ruled:') ? [settle('Approve checks', 'accept', 'primary'), again('Retry')] : again('Resume') }),
-  stopped: (_, { again }) => ({ controls: again('Retry') }),
+  stopped: () => ({ controls: null }),
 };
 
 /** Any hold but the gate, and a stop: its plain reason as the heading, what it carries, and the controls that move it on. */

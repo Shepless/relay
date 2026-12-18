@@ -113,12 +113,17 @@ test('the tab says it is loading, why a diff could not be read (with a retry), a
   expect(text()).toContain('No changes yet');
 });
 
-test('files start folded to their header with a change badge and counts; a file opens on click and Expand all / Collapse all move them together', () => {
+test('files start folded to their header with a change badge and counts; a file opens on click and Expand all / Collapse all move them together', async () => {
   mount({ folded: true, diff: diffOf([file({ hunks: [HUNK] }), file({ path: 'new.ts', status: 'added', hunks: [HUNK] })]) });
   const headers = () => Array.from(document.querySelectorAll('section[aria-label] > header'), (head) => head.textContent);
-  expect(headers()).toEqual(['Msrc/a.ts+2−1Viewed', 'Anew.ts+2−1Viewed']);
+  expect(headers()).toEqual(['MTSsrc/a.ts+2−1Viewed', 'ATSnew.ts+2−1Viewed']);
   expect(text()).not.toContain('first();');
   click('Expand src/a.ts');
+  await act(async () => {
+    const { highlightDiff } = await import('./highlight');
+    await highlightDiff('src/a.ts', [...HUNK.lines]);
+  });
+  expect(document.querySelector('section[aria-label="src/a.ts"] code span[style]')).not.toBeNull();
   expect(text()).toContain('first();');
   expect(button('Collapse src/a.ts').getAttribute('aria-expanded')).toBe('true');
   expect(document.querySelector('section[aria-label="new.ts"] code')).toBeNull();

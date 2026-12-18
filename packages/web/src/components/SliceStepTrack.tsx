@@ -4,7 +4,7 @@ import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
 import type { RpcOutput, SliceStatus } from '@relay-v3/contract';
 import type { RunningAgent } from './lead-chat-state';
-import { StepTrack } from './relay/Panel';
+import { S1StepTrack } from './StepTrack';
 
 /**
  * A slice's latest run as the shared `StepTrack`: one entry per step it has reached, each with how it stands (done,
@@ -14,7 +14,7 @@ import { StepTrack } from './relay/Panel';
 type Detail = RpcOutput<'pipeline.slice'>;
 type Step = Detail['steps'][number];
 type Mark = 'done' | 'active' | 'held' | 'failed' | 'pending';
-type TrackState = Parameters<typeof StepTrack>[0]['steps'][number]['state'];
+type TrackState = Parameters<typeof S1StepTrack>[0]['steps'][number]['state'];
 
 const MARK_OF: Readonly<Record<string, Mark>> = {
   succeeded: 'done', passed: 'done', ok: 'done', done: 'done', completed: 'done', approved: 'done', approved_with_fixes: 'done',
@@ -61,22 +61,26 @@ interface SliceStepTrackProps {
   readonly detail: Detail;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
-  /** Opens a step's transcript; only a step with a session is clickable. */
-  readonly onOpenTranscript: (step: TranscriptStep) => void;
+  readonly now: number;
 }
 
-export function SliceStepTrack({ detail, status, onOpenTranscript }: SliceStepTrackProps) {
-  // a repair step is drawn only once it has run
+export function elapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+function stepTime(step: Step, now: number) {
+  if (step.durationMs != null) return elapsed(step.durationMs);
+  if (step.startedAt == null || (step.endedAt == null && step.status !== 'running')) return '—';
+  return elapsed((step.endedAt ?? now) - step.startedAt);
+}
+
+export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
   const steps = detail.steps
     .map((step) => ({ step, mark: markOf(step, status) }))
     .filter(({ step, mark }) => !(step.type === 'repair' && mark === 'pending'))
-    .map(({ step, mark }) => ({ label: step.name, state: TRACK_STATE[mark], ...(step.sessionId == null ? {} : { onClick: () => onOpenTranscript(step) }) }));
-  if (steps.length === 0) return null;
-  return (
-    <div role="group" aria-label="Steps" className="shrink-0 overflow-x-auto tabular-nums px-4 pb-3.5 md:px-6">
-      <StepTrack steps={steps} />
-    </div>
-  );
+    .map(({ step, mark }) => ({ label: step.name, state: TRACK_STATE[mark], duration: stepTime(step, now) }));
+  return <S1StepTrack steps={steps} />;
 }
 
 const GLYPHS = new Map<string, IconName>([

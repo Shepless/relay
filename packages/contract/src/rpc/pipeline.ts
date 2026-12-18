@@ -192,6 +192,8 @@ export const PIPELINE_PROCEDURES = {
       currentStep: nullable(name),
       /** Each step of the latest run as its latest attempt stands; `durationMs` once that attempt ended; `dispatchId`: that attempt. */
       steps: array(object({ name, type: name, status: name, durationMs: optional(nullable(count)), dispatchId: optional(dispatchId), ...stepFields })),
+      /** Every dispatch still running in the latest run, each with its worker session: dual-review lanes of one step share a name, so `steps` shows only one of them. Absent when none runs. */
+      lanes: optional(array(object({ dispatchId, sessionId: nullable(sessionId) }))),
       checks: array(check),
       evidence: array(evidence),
       revisions: array(revision),

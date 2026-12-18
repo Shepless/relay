@@ -6,22 +6,20 @@ import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
 import { ChatMarkdown } from './ChatMarkdown';
 import { AttachmentChips } from './RecordAttachments';
-import { Chip, Skeleton, Stat, StatGrid } from './relay/Extras';
+import { Chip, Skeleton } from './relay/Extras';
 import { Checkbox } from './relay/Form';
 import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
 import { SliceStatusBadge, StatusBadge, StatusIcon, STEP_STATUS_TONE, type StatusTone } from './relay/Status';
-import { DiffCount, type SliceDiff } from './diff/SliceChangesTab';
+import { useNow } from './AgentTranscriptSlideOver';
+import { useDrilldown } from './efficiency/drilldown';
+import { CheckCommand } from './efficiency/CheckTelemetry';
+import { checkRunPhaseLabel } from './efficiency/format';
+import { Button } from './relay/Button';
+import { Icon, type IconName } from './relay/Icon';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
-import { duration, ModelPill, StepGlyph, TimelineRow, TranscriptButton, type TranscriptStep } from './SliceStepTrack';
+import { duration, elapsed, SliceStepTrack, ModelPill, StepGlyph, TimelineRow, TranscriptButton, type TranscriptStep } from './SliceStepTrack';
 import { messageOf } from '../transport/error';
-
-/**
- * A slice's body in five tabs: Overview (outcome, the reviewer's verdict, the facts strip), Plan (tasks, records, the rest of
- * the plan), Checks (each check with what proves it, its output folded), Changes (its diff, drawn by `diff/`), and Timeline
- * (each run's steps in order, attempt by attempt). The
- * tab row itself sits in the inspector's header, so the slide-over holds which tab is shown and this file draws it.
- */
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type Plan = ReturnType<typeof readPlan>;
@@ -36,22 +34,19 @@ export interface SliceDep {
 
 export type SliceTab = 'overview' | 'plan' | 'checks' | 'changes' | 'timeline';
 
-/** The tab row's items: Checks counts the checks met; the Changes count drops its file total on a phone. */
-export function sliceTabItems(detail: Detail, short: boolean, diff: SliceDiff['diff']) {
-  const met = detail.checks.filter((check) => check.status === 'met').length;
-  return [
-    { value: 'overview', label: 'Overview' },
-    { value: 'plan', label: 'Plan' },
-    { value: 'checks', label: 'Checks', count: `${met}/${detail.checks.length}` },
-    { value: 'changes', label: 'Changes', ...(diff === null ? {} : { count: <DiffCount diff={diff} short={short} /> }) },
-    { value: 'timeline', label: 'Timeline' },
-  ] as const;
-}
+export const sliceTabItems = [
+  { value: 'overview', label: 'Overview' },
+  { value: 'plan', label: 'Plan' },
+  { value: 'checks', label: 'Checks' },
+  { value: 'changes', label: 'Changes' },
+  { value: 'timeline', label: 'Timeline' },
+] as const;
 
 interface SliceTabPanelProps {
   readonly projectId: string;
   readonly tab: SliceTab;
-  readonly onTab: (tab: SliceTab) => void;
+  readonly notice: ReactNode;
+  readonly branch: string | null | undefined;
   readonly detail: Detail;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
@@ -70,27 +65,37 @@ interface SliceTabPanelProps {
   readonly milestoneLabel?: string | undefined;
 }
 
-export function SliceTabPanel({ projectId, tab, onTab, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
-  const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
-  if (tab === 'timeline') return <TimelineTab projectId={projectId} runs={runs} onOpenTranscript={onOpenTranscript} />;
+export function SliceTabPanel({ projectId, tab, notice, branch, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
+  const markdown = tab === 'plan' || tab === 'checks' ? plan : undefined;
+  const read = useMemo(() => (markdown === undefined ? null : readPlan(markdown)), [markdown]);
+  if (tab === 'timeline') return <TimelineTab projectId={projectId} events={detail.events} runs={runs} onOpenTranscript={onOpenTranscript} />;
   if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
+  if (tab === 'overview') return <Overview {...{ detail, status, runs, branch, notice }} />;
   if (read === null) return <div aria-busy="true" aria-label="Loading plan"><Skeleton className="shimmer h-24" /></div>;
-  if (tab === 'checks') return <ChecksTab detail={detail} checks={read.checkItems} />;
-  if (tab === 'plan') {
-    return (
-      <>
-        <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
-        <AttachmentChips variant="section" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
-          targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
-        <PlanNotes sections={read.extraSections} />
-      </>
-    );
-  }
+  if (tab === 'checks') return <>
+    <ProjectChecks key={detail.steps.map(step => step.status).join()} projectId={projectId} sliceId={detail.sliceId} />
+    <VerdictCard detail={detail} />
+    <ChecksTab detail={detail} checks={read.checkItems} />
+  </>;
+  const met = new Set(detail.checks.filter(check => check.status === 'met').map(check => check.checkId));
   return (
     <>
       <Outcome text={read.outcome} />
-      <VerdictCard detail={detail} />
-      <FactStrip detail={detail} status={status} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onChecks={() => onTab('checks')} />
+      <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
+      {read.checkItems.length > 0 && <Panel title="Acceptance criteria">
+        {read.checkItems.map(item => <PanelRow key={item.id} top>
+          {met.has(item.id) ? <span className="text-primary" aria-label="Met">✓</span> : <span aria-label="Pending">○</span>}
+          <span className="wrap-anywhere">{item.text}</span>
+        </PanelRow>)}
+      </Panel>}
+      <AttachmentChips variant="section" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
+        targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
+      {deps.length > 0 && <div className="flex flex-wrap items-center gap-2"><Label>Depends on</Label>
+        {deps.map(dep => <Button key={dep.sliceId} size="sm" className="max-md:min-h-11" onClick={() => onOpenSlice(dep.sliceId)}>
+          {dep.place}<SliceStatusBadge status={dep.status} />
+        </Button>)}
+      </div>}
+      <PlanNotes sections={read.extraSections} />
     </>
   );
 }
@@ -104,50 +109,60 @@ const Outcome = ({ text }: { readonly text: string }) =>
     </section>
   );
 
-const ago = (at: number): string => `${duration(Date.now() - at)} ago`;
-
-/** When the slice ran, by where it stands: its place in the queue, when it merged, when its newest run started. */
-function timingOf(status: SliceStatus, runs: readonly Run[] | null): string {
-  if (status.kind === 'queued' && status.queuePosition !== null) return `#${status.queuePosition} in queue`;
-  const newest = runs?.[0];
-  if (status.kind === 'merged' || status.kind === 'released') return newest?.endedAt == null ? 'Merged' : `Merged ${ago(newest.endedAt)}`;
-  return newest === undefined ? 'Not started' : `Started ${ago(newest.startedAt)}`;
-}
-
 type Revision = Detail['revisions'][number];
 const newest = (revisions: readonly Revision[]): Revision | null =>
   revisions.reduce<Revision | null>((latest, each) => (latest === null || each.n > latest.n ? each : latest), null);
 const revisionName = (revision: Revision): string => [`Rev ${revision.n}`, ...(revision.commit === null ? [] : [revision.commit.slice(0, 7)])].join(' · ');
 
-/** A fact's own button (a dependency, the checks): at least 44px tall on a phone. */
-const pill = 'cursor-pointer rounded-md border border-border px-1.5 py-0.5 text-[11px] tabular-nums hover:border-muted-foreground/60 max-md:min-h-11';
-
-interface FactStripProps extends Pick<SliceTabPanelProps, 'detail' | 'status' | 'runs' | 'deps' | 'onOpenSlice'> {
-  readonly onChecks: () => void;
+function Fact({ icon, label, children }: { icon: IconName; label: string; children: ReactNode }) {
+  return <div className="min-w-0 py-4">
+    <dt className="flex items-center gap-2 text-xs text-muted-foreground"><Icon name={icon} size={14} />{label}</dt>
+    <dd className="mt-1.5 wrap-anywhere font-medium">{children}</dd>
+  </div>;
 }
 
-function FactStrip({ detail, status, runs, deps, onOpenSlice, onChecks }: FactStripProps) {
-  const revision = newest(detail.revisions);
-  const met = detail.checks.filter((check) => check.status === 'met').length;
+function modelOf(detail: Detail) {
+  const model = detail.steps.find(step => step.name === detail.currentStep && step.model) ?? detail.steps.findLast(step => step.model);
+  return [model?.model, model?.effort].filter(Boolean).join(' · ') || '—';
+}
+
+function Overview({ detail, runs, status, branch, notice }: Pick<SliceTabPanelProps, 'detail' | 'runs' | 'status' | 'branch' | 'notice'>) {
+  const run = runs?.[0];
+  const now = useNow(run?.status === 'running' || status.kind === 'building');
+  const commit = newest(detail.revisions)?.commit;
+  const met = detail.checks.filter(check => check.status === 'met').length;
   const total = detail.checks.length;
-  return (
-    <StatGrid cols={4} framed>
-      <Stat label="Depends on" value={deps.length === 0 ? 'None' : (
-        <span className="flex flex-wrap gap-1">
-          {deps.map((dep) => (
-            <button key={dep.sliceId} type="button" className={cn(pill, 'flex max-w-full flex-wrap items-center gap-1.5')} onClick={() => onOpenSlice(dep.sliceId)}>
-              {dep.place}<SliceStatusBadge status={dep.status} />
-            </button>
-          ))}
-        </span>
-      )} />
-      <Stat label="Revision" value={revision === null ? 'Not built yet' : <span className="text-xs">{revisionName(revision)}</span>} />
-      <Stat label="Checks" value={total === 0 ? 'None' : (
-        <button type="button" className={cn(pill, met === total && 'border-success/40 text-success')} onClick={onChecks}>{`${met} / ${total} met`}</button>
-      )} />
-      <Stat label="Timing" value={timingOf(status, runs)} />
-    </StatGrid>
-  );
+  return <>
+    <SliceStepTrack detail={detail} status={status} now={now} />
+    {notice}
+    <dl className="grid grid-cols-2 gap-x-4 border-y border-hairline tabular-nums [&>div:nth-child(-n+2)]:border-b [&>div]:border-hairline">
+      <Fact label="Model & effort" icon="cpu">{modelOf(detail)}</Fact>
+      <Fact label={commit ? 'Commit' : 'Branch'} icon="GitBranch"><code>{commit?.slice(0, 7) ?? branch ?? '—'}</code></Fact>
+      <Fact label="Elapsed time" icon="Clock">{run ? elapsed((run.endedAt ?? now) - run.startedAt) : '—'}</Fact>
+      <Fact label="Acceptance" icon="circle-check">{met} of {total} met
+        <span className="mt-2 block h-1 overflow-hidden rounded-full bg-secondary"><span className="block h-full bg-primary" style={{ width: `${total ? met / total * 100 : 0}%` }} /></span>
+      </Fact>
+    </dl>
+  </>;
+}
+
+function ProjectChecks({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
+  const { value, error, retry } = useDrilldown('efficiency.sliceWaterfall', { sliceId }, projectId);
+  const checks = value?.steps.flatMap(({ attempt, checkRuns }) => checkRuns.map(check => ({ attempt, check })));
+  return <Panel title="Project checks">
+    {error ? <div role="alert">{error} <Button onClick={retry}>Try again</Button></div>
+      : !checks ? <Skeleton className="shimmer h-11" />
+        : checks.length === 0 ? <EmptyState size="inline" description="No project checks yet." />
+          : checks.map(({ attempt, check }) => <PanelRow key={check.checkRunId}>
+            <div className="min-w-0 flex-1 wrap-anywhere">
+              <CheckCommand cwd={check.cwd} command={check.command} />
+              <p className="text-xs text-muted-foreground tabular-nums">{checkRunPhaseLabel(check.phase)} · Attempt {attempt}</p>
+            </div>
+            <StatusBadge tone={check.outcome === 'passed' ? 'completed' : 'failed'}>{cap(check.outcome)}</StatusBadge>
+            <span className="tabular-nums">{elapsed(check.durationMs)}</span>
+          </PanelRow>)}
+    {value?.truncated && <p>Showing checks from the first {value.steps.length} steps.</p>}
+  </Panel>;
 }
 
 function Tasks({ projectId, detail, tasks, onError }: { readonly projectId: string; readonly detail: Detail; readonly tasks: Plan['tasks']; readonly onError: (message: string) => void }) {
@@ -207,12 +222,13 @@ const Under = ({ children }: { readonly children: ReactNode }) => <div className
 
 /** The newest review's verdict with who gave it and how many findings it left. */
 function VerdictCard({ detail }: { readonly detail: Detail }) {
-  const verdict = newest(detail.revisions.filter((each) => each.outcome !== null));
-  if (verdict?.outcome == null) return null;
+  const verdict = newest(detail.revisions);
+  if (verdict?.outcome == null) return <Panel title="Code review"><PanelRow>Verdict pending</PanelRow></Panel>;
   const reviewer = detail.steps.find((step) => step.type === 'review' && step.model != null);
-  const findings = detail.evidence.find((each) => each.kind === 'review')?.findings?.length ?? 0;
+  const findings = detail.evidence.reduce((count, item) =>
+    item.current && item.kind === 'review' ? count + (item.findings?.length ?? 0) : count, 0);
   return (
-    <Panel title="Reviewer verdict" {...(findings > 0 ? { count: `${findings} ${findings === 1 ? 'finding' : 'findings'}` } : {})}>
+    <Panel title="Code review" {...(findings > 0 ? { count: `${findings} ${findings === 1 ? 'finding' : 'findings'}` } : {})}>
       <div>
         <StatusRow layout="stacked" tone={OUTCOME[verdict.outcome][1]} title={OUTCOME[verdict.outcome][0]} code={revisionName(verdict)}
           {...(reviewer?.model == null ? {} : { badge: <ModelPill model={reviewer.model} runner={reviewer.runner} /> })} />
@@ -226,19 +242,23 @@ function VerdictCard({ detail }: { readonly detail: Detail }) {
 function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly checks: Plan['checkItems'] }) {
   const planned = new Map(checks.map((item) => [item.id, item]));
   const byCheck = new Map<string | null, Detail['evidence'][number][]>();
-  for (const each of detail.evidence) byCheck.set(each.checkId, [...(byCheck.get(each.checkId) ?? []), each]);
+  for (const each of detail.evidence) {
+    const items = byCheck.get(each.checkId);
+    if (items) items.push(each);
+    else byCheck.set(each.checkId, [each]);
+  }
   const loose = byCheck.get(null) ?? [];
   return (
     <>
       {detail.checks.length === 0 ? <EmptyState size="inline" description="No checks." /> : (
-        <Panel title="Checks" count={detail.checks.length}>
+        <Panel title="Acceptance evidence" count={detail.checks.length}>
           {detail.checks.map((check) => {
             const items = byCheck.get(check.checkId) ?? [];
             const reason = check.reason ?? (check.status === 'unknown' ? 'Not ruled yet' : null);
             const item = planned.get(check.checkId);
             return (
               <div key={check.checkId} data-check={check.checkId}>
-                <StatusRow layout="stacked" tone={CHECK[check.status][1]} code={check.n} title={item?.text ?? check.checkId}
+                <StatusRow layout="stacked" tone={CHECK[check.status][1]} code={check.n} title={check.checkId}
                   badge={<span className="flex flex-wrap items-center gap-1.5">{item?.proof === 'by hand' && <Chip>By hand</Chip>}<SaidBadge said={CHECK[check.status]} /></span>} />
                 {(reason !== null || items.length > 0) && (
                   <Under>
@@ -256,7 +276,7 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
   );
 }
 
-/** The last lines of a failure's output, open to read where a hold's card carries one. */
+/** The last lines of a failure's output, open to read where a notice's card carries one. */
 const TAIL_LINES = 12;
 export function FailureTail({ text }: { readonly text: string }) {
   if (text.trim() === '') return null;
@@ -296,7 +316,7 @@ type RunStep = NonNullable<Run['steps']>[number];
 function stepsOf(run: Run): readonly RunStep[] {
   const steps = run.steps ?? [];
   if (steps.length === 0) return [{ name: run.step ?? 'run', type: run.step ?? 'run', status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, sessionId: run.sessionId }];
-  return [...steps].sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity));
+  return steps;
 }
 
 const cap = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
@@ -313,6 +333,7 @@ function TimelineStepHeader({ step }: { readonly step: RunStep }) {
   const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      {step.startedAt != null && <time className="text-xs text-muted-foreground">{new Date(step.startedAt).toLocaleTimeString()}</time>}
       <StepGlyph name={step.name} type={step.type} />
       <b className="wrap-anywhere text-[13px]">{cap(plainTitle(step.name))}</b>
       {(step.attempt ?? 1) > 1 && <span className="text-xs text-muted-foreground">{`attempt ${step.attempt}`}</span>}
@@ -339,22 +360,45 @@ function TimelineStep({ projectId, step, onOpen }: { readonly projectId: string;
   );
 }
 
-/** Every run, oldest first, as a vertical stepper of the steps it dispatched: what happened, in the order it happened. */
-function TimelineTab({ projectId, runs, onOpenTranscript }: { readonly projectId: string; readonly runs: readonly Run[] | null; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
+/** The slice event feed exposes dispatch time and its step/attempt caption. Match each once so events outside the loaded runs remain visible. */
+function unmatchedEvents(events: Detail['events'], runs: readonly Run[]): Detail['events'] {
+  const dispatches = new Map<string, number>();
+  for (const run of runs) {
+    for (const step of run.steps ?? []) {
+      if (step.startedAt == null) continue;
+      const name = step.name.trim();
+      const detail = (step.attempt ?? 1) > 1 ? `${name} (attempt ${step.attempt})` : name;
+      const key = JSON.stringify([step.startedAt, detail]);
+      dispatches.set(key, (dispatches.get(key) ?? 0) + 1);
+    }
+  }
+  return events.filter(event => {
+    if (event.kind !== 'dispatch') return true;
+    const key = JSON.stringify([event.at, event.detail]);
+    const matches = dispatches.get(key) ?? 0;
+    if (matches === 0) return true;
+    dispatches.set(key, matches - 1);
+    return false;
+  });
+}
+
+function TimelineTab({ projectId, runs, events, onOpenTranscript }: { events: Detail['events']; readonly projectId: string; readonly runs: readonly Run[] | null; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
   if (runs === null) return <div aria-busy="true" aria-label="Loading runs"><Skeleton className="shimmer h-24" /></div>;
-  if (runs.length === 0) return <EmptyState size="inline" description="No runs yet." />;
-  return (
-    <>
-      {[...runs].reverse().map((run, at) => (
-        <Panel key={run.runId} title={`Attempt ${at + 1}`} count={when(run.startedAt)}>
-          <PanelRow top>
-            <ol aria-label={`Attempt ${at + 1} steps`} className="flex w-full flex-col">
-              {stepsOf(run).map((step, index) => <TimelineStep key={step.dispatchId ?? `${step.name}-${index}`} projectId={projectId} step={step} onOpen={onOpenTranscript} />)}
-            </ol>
-          </PanelRow>
-          <PanelRow><StatusBadge tone={RUN_TONE[run.status]} icon={false}>{cap(run.status)}</StatusBadge></PanelRow>
-        </Panel>
-      ))}
-    </>
-  );
+  const rows = unmatchedEvents(events, runs).map((event, index) => ({
+    at: event.at, row: <li key={`event-${index}`} className="flex gap-3 py-2 text-xs tabular-nums">
+      <time className="shrink-0 text-muted-foreground">{when(event.at)}</time>
+      <span className="wrap-anywhere">{cap(event.kind)} · {plainTitle(event.detail)}</span>
+    </li>,
+  }));
+  for (const [index, run] of [...runs].reverse().entries()) {
+    rows.push({ at: run.startedAt, row: <li key={run.runId} className="flex items-center gap-2 border-t border-hairline py-3 tabular-nums">
+      <b>Attempt {index + 1}</b><time>{when(run.startedAt)}</time>
+      <StatusBadge tone={RUN_TONE[run.status]} icon={false}>{cap(run.status)}</StatusBadge>
+    </li> });
+    stepsOf(run).forEach((step, n) => rows.push({ at: step.startedAt ?? run.startedAt,
+      row: <TimelineStep key={step.dispatchId ?? `${run.runId}-${n}`} projectId={projectId} step={step} onOpen={onOpenTranscript} />,
+    }));
+  }
+  if (!rows.length) return <EmptyState size="inline" description="No runs yet." />;
+  return <ol aria-label="Timeline">{rows.sort((a, b) => a.at - b.at).map(item => item.row)}</ol>;
 }

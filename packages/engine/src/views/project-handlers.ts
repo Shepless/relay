@@ -177,6 +177,9 @@ const RUNS_STEPS = `SELECT d.run_id AS runId, d.id AS dispatchId, d.step_name AS
   LEFT JOIN sessions AS s ON s.id = (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1)
   WHERE d.run_id IN (SELECT value FROM json_each(?1))
   ORDER BY d.created_at, d.rowid`;
+/** The run's running dispatches with each one's latest session, in dispatch order: the live lanes, whichever attempt of a step each is. */
+const LANES = `SELECT d.id AS dispatchId, (SELECT id FROM sessions WHERE dispatch_id = d.id ORDER BY created_at DESC, id DESC LIMIT 1) AS sessionId
+  FROM step_dispatches AS d WHERE d.run_id = ? AND d.ended_at IS NULL ORDER BY d.created_at, d.rowid`;
 /** Each acceptance check in order, with its persisted ruling, else its latest check run's (`check_runs_acceptance`) and that run's step. */
 const CHECKS = `SELECT a.check_key AS checkId, a.position AS n, a.met, a.proof, a.ruled_reason AS reason, a.ruled_by AS ruledBy,
     a.ruled_at AS ruledAt, c.outcome, c.command, c.created_at AS ranAt, d.step_name AS step
@@ -246,11 +249,13 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     : conn.prepare(EVENTS_BEFORE).all(sliceId, before, limit + 1)) as EventRow[];
   const checks = sliceChecks(conn, sliceId);
   const attachments = readEffectiveAttachments(conn, sliceId);
+  const lanes = latest === null ? [] : (conn.prepare(LANES).all(latest) as { dispatchId: DispatchId; sessionId: SessionId | null }[]);
   return {
     sliceId: row.sliceId, state: row.state, hold: holdOf(row), holdDetail: parsed(row.holdDetail), nextRetryAt: row.nextRetryAt,
     workflowSlug: row.workflowSlug, currentStep: row.currentStep,
     // A slice put back to planned (or queued again) waits to be built afresh: its stopped run's steps are not its track.
     steps: latest === null || row.state === 'planned' || row.state === 'queued' ? [] : (conn.prepare(STEPS).all(latest) as StepRow[]).map(stepOf),
+    ...(lanes.length === 0 ? {} : { lanes }),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),
     tasksDone: tasks.map((task) => task.position), ...(attachments.length === 0 ? {} : { attachments }),
     events: events.slice(0, limit).map((event) => ({ at: event.at, kind: event.kind, detail: eventDetail(event) })), more: events.length > limit,

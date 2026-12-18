@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { RpcOutput, SliceId } from '@relay-v3/contract';
+import type { DispatchId, RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -104,11 +104,9 @@ const type = (label: string, text: string) =>
   });
 const ACTS = ['Build', 'Unqueue', 'Stop', 'Retry', 'Put back', 'Revert'];
 const menuTrigger = () => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Slice actions"]');
-/** Radix Tabs choose on mouse down, which `click()` does not send. */
-const tab = (name: string) => act(() => void Array.from(document.querySelectorAll('[role="tab"]')).find((each) => each.textContent?.startsWith(name))?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
-/** A task's checkbox, found by the label text it sits in. */
+const tab = (name: string) => click(name);
 const box = (task: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="checkbox"]')).find((each) => each.closest('label')?.textContent === task);
-/** Opens the header's `⋯` menu and returns its items; the menu stays open for a pick. */
+/** Opens the footer's `⋯` menu and returns its items; the menu stays open for a pick. */
 const openMenu = () => {
   const trigger = menuTrigger();
   if (trigger !== null) act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
@@ -116,7 +114,7 @@ const openMenu = () => {
 };
 const closeMenu = () => act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 /** The buttons in `place` (the header, or the phone's footer), then each action behind `⋯` (marked so). */
-const actionsOf = (place: 'header' | 'footer' = 'header') => {
+const actionsOf = (place: 'header' | 'footer' = 'footer') => {
   const filled = Array.from(document.querySelectorAll<HTMLButtonElement>(`[role="dialog"] ${place} button`), (each) => each.textContent?.trim() ?? '').filter((text) => ACTS.includes(text));
   const more = openMenu().map((item) => `⋯${item.textContent ?? ''}`);
   if (more.length > 0) closeMenu();
@@ -128,29 +126,29 @@ const choose = (text: string) => {
   act(() => item.click());
 };
 
-test('the drawer header says where the slice sits, its title, type and state once, one filled way forward, Put back asking why, the rest behind ⋯', async () => {
+test('the drawer header says where the slice sits, its title, type and state once, with state-specific footer actions', async () => {
   const screen = await open();
   const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
   expect(dialog.className).toContain('md:w-sheet-lg');
   expect(dialog.className).toContain('max-md:h-[92vh]'); // the phone's bottom sheet, a fixed height so it never collapses while closing
   expect(dialog.dataset.side).toBe('right');
-  expect(dialog.querySelector('footer')).toBeNull(); // the desktop's actions sit in the header
+  expect(dialog.querySelector('footer')).toBeNull(); // actions wait for the slice
   expect(dialog.className).not.toMatch(/slide-(in|out)/); // no per-screen motion fighting the shared sheet's vertical one
   await screen.show(detail({ state: 'planned' }));
   const header = dialog.querySelector('header') as HTMLElement;
-  expect(header.querySelector('span.tabular-nums')?.textContent).toBe('M6 › 11c');
+  expect(header.querySelector('code')?.textContent).toBe('M6-11c');
   expect(header.querySelector('h2')?.textContent).toBe('Gate cards');
   expect(badges()).toEqual(['Feature', 'Planned']);
   for (const word of ['Gate cards', 'Feature', 'Planned']) expect(dialog.textContent?.split(word)).toHaveLength(2);
   expect(button('Build').className).toContain('bg-primary');
   const shown: [Partial<Detail>, string[]][] = [
     [{ state: 'planned' }, ['Build', '⋯Delete slice']], // only a slice that never ran can be deleted
-    [{ state: 'queued' }, ['Put back', '⋯Unqueue']],
-    [{ state: 'active' }, ['Put back', '⋯Stop']],
-    [{ state: 'active', nextRetryAt: 5 }, ['Retry', 'Put back', '⋯Stop']],
-    [{ state: 'active', ...held('stopped', 'Stopped by you') }, ['Put back']], // its card retries
-    [{ state: 'completed' }, ['⋯Revert']],
-    [{ state: 'released' }, ['⋯Revert']],
+    [{ state: 'queued' }, ['Unqueue', 'Put back']],
+    [{ state: 'active' }, ['Stop', 'Put back']],
+    [{ state: 'active', nextRetryAt: 5 }, ['Stop', 'Put back', 'Retry']],
+    [{ state: 'active', ...held('stopped', 'Stopped by you') }, ['Put back', 'Retry']],
+    [{ state: 'completed' }, ['Revert']],
+    [{ state: 'released' }, ['Revert']],
   ];
   const seen: string[][] = [];
   for (const [over] of shown) {
@@ -159,15 +157,15 @@ test('the drawer header says where the slice sits, its title, type and state onc
   }
   expect(seen).toEqual(shown.map(([, labels]) => labels));
 
-  choose('Revert');
+  click('Revert');
   await screen.answer('pipeline.revert', { sliceId: REVERTED });
   expect(screen.calls('pipeline.revert')).toEqual([{ sliceId: SLICE }]);
   expect(screen.opened).toEqual([REVERTED]);
 
   // a preflight hold leaves the slice queued with nothing running: it is unqueued, never stopped
   await screen.show(detail({ state: 'queued', ...held('no_model', 'No model is available for build') }));
-  expect(actionsOf()).toEqual(['Put back', '⋯Unqueue']);
-  choose('Unqueue');
+  expect(actionsOf()).toEqual(['Unqueue', 'Put back']);
+  click('Unqueue');
   expect(screen.calls('pipeline.stop')).toEqual([{ target: 'slice', sliceId: SLICE, unqueue: true }]);
   await screen.fail('pipeline.stop', 'Already running');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Already running');
@@ -245,7 +243,7 @@ test('a gate needs a note to send back, and each owner hold resolves through its
   expect(document.querySelector('a[href="#/p/p1/work?tab=board&settings=workflows"]')).not.toBeNull();
 });
 
-test('every hold but the gate shows its plain reason, what it carries and the control that moves it on; retrying has no card', async () => {
+test('every hold but the gate shows its plain reason, what it carries and the control that moves it on; retrying announces the scheduled attempt', async () => {
   const screen = await open();
   const log = Array.from({ length: 20 }, (_, at) => `line ${at + 1}`).join('\n');
   const shown: [Partial<Detail>, string, string, string, string][] = [
@@ -253,7 +251,7 @@ test('every hold but the gate shows its plain reason, what it carries and the co
     [{ ...held('check_did_not_run', 'The tests did not run', { code: 'check_did_not_run', stepName: 'test', lastError: log }) }, 'Check not run', 'The tests did not run', 'line 9', 'Retry'],
     [{ ...held('merge_failed', 'Merging into main failed', { code: 'merge_failed', files: ['src/a.ts'], lastError: 'CONFLICT (content): src/a.ts' }) }, 'Merge failed', 'Merging into main failed', 'src/a.tsCONFLICT (content): src/a.ts', 'Retry'],
     [{ ...held('quota', 'Out of quota on codex', { code: 'quota', runners: ['codex'], earliestResetAt: null }) }, 'Waiting for quota', 'Out of quota on codex', '', 'Resume'],
-    [{ ...held('stopped', 'Stopped by you') }, 'Stopped', 'Stopped by you', '', 'Retry'],
+    [{ ...held('stopped', 'Stopped by you') }, 'Stopped', 'Stopped by you', '', 'Stopped by you'],
   ];
   for (const [over, label, reason, body, control] of shown) {
     await screen.show(detail(over));
@@ -270,7 +268,7 @@ test('every hold but the gate shows its plain reason, what it carries and the co
 
   await screen.show(detail({ state: 'active', nextRetryAt: 5 }));
   expect(badges()).toEqual(['Feature', 'Retrying']);
-  expect(document.querySelector('[role="region"]')).toBeNull();
+  expect(document.body.textContent).toContain('Retry scheduled');
 });
 
 test('a hold on unruled checks offers Approve checks, which accepts them', async () => {
@@ -290,34 +288,33 @@ test('the step track draws each step in the shared track\'s states and leaves ou
     { name: 'test', type: 'tests', status: 'failed', durationMs: 40_000 },
     { name: 'merge', type: 'merge', status: 'pending' },
   ] }));
-  const marks = () => Array.from(document.querySelectorAll('[aria-label="Steps"] [data-tone]'), (icon) => `${icon.parentElement?.textContent}:${icon.getAttribute('data-tone')}`);
-  expect(marks()).toEqual(['build:completed', 'review:building', 'test:failed', 'merge:planned']);
+  const marks = () => Array.from(document.querySelectorAll('[aria-label="Steps"] li'), row => row.textContent);
+  expect(marks()).toEqual(['build, done4m 00s', 'review, active—', 'test, failed40s', 'merge, pending—']);
 
   await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate'), steps: [{ name: 'review', type: 'review', status: 'running' }] }));
   expect(screen.calls('pipeline.runs')).toHaveLength(2); // read again as the slice moves
-  expect(marks()).toEqual(['review:needs_user']);
+  expect(marks()).toEqual(['review, needs your input—']);
 
   await screen.show(detail({ ...held('stopped', 'Stopped by you'), steps: [{ name: 'review', type: 'review', status: 'running' }, { name: 'repair', type: 'repair', status: 'interrupted' }] }));
-  expect(marks()).toEqual(['review:failed', 'repair:failed']);
+  expect(marks()).toEqual(['review, failed—', 'repair, failed—']);
 });
 
-test('Overview shows the outcome, the reviewer verdict and the facts strip; Plan holds tickable tasks and the rest of the plan', async () => {
+test('Overview isolates four facts from Plan tasks, criteria and Checks evidence', async () => {
   const screen = await open();
   await screen.show(detail({
     checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
     revisions: [{ n: 2, commit: 'e0a3aa61ff', at: 1, met: 1, total: 1, current: true, outcome: 'approved', outcomeText: 'Reads well' }],
-    steps: [{ name: 'review', type: 'review', status: 'succeeded', model: 'opus', runner: 'claude' }],
+    steps: [{ name: 'review', type: 'review', status: 'succeeded', model: 'opus', runner: 'claude', effort: 'high' }],
     evidence: [{ id: 1, checkId: null, kind: 'review', result: 'passed', text: 'ok', files: [], by: 'review', at: 1, current: true, findings: ['Name it'] }],
   }));
+  expect(document.querySelector('dl')?.textContent).toBe('Model & effortopus · highCommite0a3aa6Elapsed time—Acceptance1 of 1 met');
+  expect(document.body.textContent).not.toMatch(/Gates resolve|Reads well|The gate resolves|Build the card/);
+  expect(screen.calls('efficiency.sliceWaterfall')).toEqual([]);
+  tab('Plan');
   expect(document.querySelector('section[aria-label="Outcome"]')?.textContent).toBe('OutcomeGates resolve from the slide-over.');
-  expect(Array.from(document.querySelectorAll('[role="dialog"] .grid-cols-2 > div'), (cell) => cell.textContent)).toEqual(['Depends onM6 · 11aMerged', 'RevisionRev 2 · e0a3aa6', 'Checks1 / 1 met', 'TimingNot started']);
+  expect(panel('Acceptance criteria')?.textContent).toContain('✓The gate resolves');
   click('M6 · 11aMerged');
   expect(screen.opened).toEqual([DEP]);
-  const notes = document.querySelector('[role="dialog"] details');
-  expect(notes).toBeNull(); // plan notes belong to Plan
-  expect(panel('Reviewer verdict')?.textContent).toBe('Reviewer verdict1 findingApprovedRev 2 · e0a3aa6opus · claudeReads well');
-
-  tab('Plan');
   const planNotes = document.querySelector('[role="dialog"] details');
   expect(planNotes?.querySelector('summary')?.textContent).toBe('Full plan notes');
   expect(planNotes?.querySelector('strong')?.textContent).toBe('gate');
@@ -335,10 +332,35 @@ test('Overview shows the outcome, the reviewer verdict and the facts strip; Plan
   expect(ticked('Write the test')).toBe('false');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Slice has no task 2');
 
-  tab('Overview');
-  click('1 / 1 met');
-  expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Checks1/1');
-  expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('The gate resolves1Met'); // a ruled check with no reason says nothing more
+  tab('Checks');
+  type Waterfall = RpcOutput<'efficiency.sliceWaterfall'>;
+  type Check = Waterfall['steps'][number]['checkRuns'][number];
+  const checkRun = (checkRunId: number, phase: Check['phase'], outcome = 'passed'): Check => ({
+    checkRunId, command: 'npm run check:static', outcome, classification: null, phase, durationMs: 45000,
+    leaseWaitMs: null, cpuMs: null, peakRssMb: null, peakProcs: null,
+  });
+  const checkStep = {
+    stepName: 'test', stepType: 'command', role: 'test', runner: null, model: null, effort: null, state: 'done', outcome: 'ok', verdict: null,
+    failureKind: null, summary: null, costUsd: null, costSource: 'unknown', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0,
+    activeMs: 45000, waitMs: 0, createdAt: 0, endedAt: 45000,
+  } as const;
+  await screen.answer('efficiency.sliceWaterfall', {
+    sliceId: SLICE, title: 'Gate cards', sliceKind: 'feature', state: 'active', hold: null, releaseId: null, runId: null, runs: [], events: [], truncated: false,
+    summary: { deliveryMs: 180000, queueWaitMs: 0, holdWaitMs: 0, llmActiveMs: 0, checkDurationMs: 180000, checkLeaseWaitMs: 0, costUsd: 0, reportedCostUsd: 0, estimatedCostUsd: 0, costSource: 'unknown', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null },
+    steps: [
+      { ...checkStep, dispatchId: 'd1', attempt: 1, outcome: 'failed', checkRuns: [checkRun(1, 'initial', 'failed'), checkRun(2, 'baseline')] },
+      { ...checkStep, dispatchId: 'd2', attempt: 2, checkRuns: [checkRun(3, 'initial')] },
+      { ...checkStep, dispatchId: 'd3', stepName: 'merge', stepType: 'merge', attempt: 1, checkRuns: [checkRun(4, 'merge_retest')] },
+    ],
+  } satisfies Waterfall);
+  expect(Array.from(panel('Project checks')!.querySelectorAll('[data-tone]'), badge => badge.parentElement?.textContent)).toEqual([
+    'npm run check:staticInitial · Attempt 1Failed45s',
+    'npm run check:staticBaseline · Attempt 1Passed45s',
+    'npm run check:staticInitial · Attempt 2Passed45s',
+    'npm run check:staticMerge retest · Attempt 1Passed45s',
+  ]);
+  expect(panel('Code review')?.textContent).toBe('Code review1 findingApprovedRev 2 · e0a3aa6opus · claudeReads well');
+  expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('gate-check1Met'); // a ruled check with no reason says nothing more
   expect(Array.from(document.querySelectorAll('[data-check="gate-check"] [data-tone]'), (each) => each.getAttribute('data-tone'))).toEqual(['completed', 'completed']);
 });
 
@@ -352,7 +374,7 @@ test('Plan lists the designs and specs between the tasks and the notes: own ones
   // the project holds only the inherited report, so the slice's own screenshot reads as missing
   await screen.answer('files.list', { retentionDays: null, files: [{ path: 'reports/m60-architect.md', kind: 'report', name: 'm60-architect.md', title: 'M60 architect', summary: null, alwaysInclude: false, bytes: 1, mtimeMs: 1, attachments: [], origin: null }] });
   const section = document.querySelector('section[aria-labelledby]') as HTMLElement;
-  expect(section.previousElementSibling?.querySelector('header')?.textContent).toBe('Tasks1/2');
+  expect(section.previousElementSibling?.querySelector('header')?.textContent).toBe('Acceptance criteria');
   expect(Array.from(section.querySelectorAll('li'), (row) => row.textContent)).toEqual(['Slide over 390No longer on disk · Screenshot', 'M60 architectM6Report · §2.5']);
   expect(badges()).toEqual(['Feature', 'Running']); // the header's badges stay as they were
 
@@ -386,7 +408,7 @@ test('a failed check keeps its output and findings folded inside Evidence, never
   expect(check.querySelector('details ul[aria-label="Findings"]')?.textContent).toBe('No test for the gate');
 });
 
-test('Checks shows each check with its evidence folded; Timeline lists each run chronologically as a stepper, without raw events', async () => {
+test('Checks shows each check with its evidence folded; Timeline lists each run chronologically as a stepper, with lifecycle events', async () => {
   const screen = await open();
   await screen.show(detail({
     checks: [{ checkId: 'gate-check', n: 1, status: 'not-met', reason: 'No test yet', evidence: [], ruledBy: 'review', ruledAt: 1 }],
@@ -407,7 +429,7 @@ test('Checks shows each check with its evidence folded; Timeline lists each run 
   ] });
   tab('Checks');
   const check = document.querySelector('[data-check="gate-check"]') as HTMLElement;
-  expect(check.textContent).toContain('The gate resolves1Not metNo test yet');
+  expect(check.textContent).toContain('gate-check1Not metNo test yet');
   expect(check.querySelector('details')?.hasAttribute('open')).toBe(false);
   expect(check.querySelector('details pre')?.textContent).toBe('gate.test.ts failed');
   // a review's findings are a list in its evidence, not spliced into its text
@@ -416,13 +438,10 @@ test('Checks shows each check with its evidence folded; Timeline lists each run 
 
   tab('Timeline');
   const dialog = document.querySelector('[role="dialog"]')?.textContent ?? '';
-  expect(dialog).not.toMatch(/active \[|dispatch|complete/);
-  expect(Array.from(document.querySelectorAll('[role="dialog"] section > header'), (head) => /^Attempt \d/.exec(head.textContent ?? '')?.[0])).toEqual(['Attempt 1', 'Attempt 2']);
-  // the oldest attempt first; its steps in the order they started, with who ran them, how long, and what they concluded
-  const steps = (n: number) => Array.from(document.querySelectorAll(`ol[aria-label="Attempt ${n} steps"] li`), (each) => each.textContent);
-  expect(steps(1)).toEqual(['Buildsonnet · claude50s100k in · 88% cached · 3.1k out', 'Reviewopus · claude1mHandoff · 1.2k tokens · diff + commitAdd a test']);
+  expect(dialog).toMatch(/active \[review\].*Attempt 1.*Build.*Review.*Attempt 2.*Build/);
+  const steps = Array.from(document.querySelectorAll('ol[aria-label="Timeline"] li[data-step]'), row => row.textContent?.slice(row.querySelector('time')?.textContent?.length));
+  expect(steps).toEqual(['Buildsonnet · claude50s100k in · 88% cached · 3.1k out', 'Reviewopus · claude1mHandoff · 1.2k tokens · diff + commitAdd a test', 'Buildsonnet · claudeTranscript']);
   expect(screen.calls('pipeline.dispatchHandoff')).toEqual([]); // read only when a handoff is opened
-  expect(steps(2)).toEqual(['Buildsonnet · claudeTranscript']);
 });
 
 test('a by-hand check says so; Timeline waits for the runs, then reads an interrupted or timed-out step as failed', async () => {
@@ -440,20 +459,21 @@ test('a by-hand check says so; Timeline waits for the runs, then reads an interr
       { name: 'test', type: 'test', status: 'timed_out', startedAt: 160_000, endedAt: 220_000 },
     ] },
   ] });
-  expect(Array.from(document.querySelectorAll('ol[aria-label="Attempt 1 steps"] li > span > span[data-tone]'), (each) => each.getAttribute('data-tone'))).toEqual(['failed', 'failed']);
+  expect(Array.from(document.querySelectorAll('ol[aria-label="Timeline"] li > span > span[data-tone]'), (each) => each.getAttribute('data-tone'))).toEqual(['failed', 'failed']);
 });
 
-test('the hold card and its controls belong to Overview; the tab row counts the checks and the other tabs leave the card behind', async () => {
+test('the hold card and its controls belong to Overview; the slim tab row has five labels and the other tabs leave the card behind', async () => {
   const screen = await open();
   await screen.show(detail({
     ...held('owner_requested', 'Changes asked for at the gate'),
     checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
   }));
-  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Plan', 'Checks1/1', 'Changes', 'Timeline']);
-  expect(card('Changes asked for at the gate')?.closest('footer')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Slice details"]')?.classList.contains('h-7')).toBe(true);
+  expect(Array.from(document.querySelectorAll('[data-slot="toggle-group-item"]'), (each) => each.textContent)).toEqual(['Overview', 'Plan', 'Checks', 'Changes', 'Timeline']);
+  expect(card('Changes asked for at the gate')?.closest('footer')).toBeNull();
   tab('Timeline');
   expect(card('Changes asked for at the gate')).toBeNull();
-  expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Timeline');
+  expect(document.querySelector('[data-slot="toggle-group-item"][data-state="on"]')?.textContent).toBe('Timeline');
   tab('Overview');
   expect(card('Changes asked for at the gate')).not.toBeNull();
 });
@@ -465,10 +485,10 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
   await screen.show(detail({ state: 'active', nextRetryAt: 5 }));
   expect(dialog.querySelector('header [data-tone="retrying"]')).not.toBeNull(); // the header keeps its badges, never its actions
   expect(Array.from(dialog.querySelectorAll('header button'), (each) => each.getAttribute('aria-label'))).toEqual(['Close']);
-  expect(actionsOf('footer')).toEqual(['Retry', 'Put back', '⋯Stop']);
+  expect(actionsOf('footer')).toEqual(['Stop', 'Put back', 'Retry']);
   const heights = Array.from(dialog.querySelectorAll('footer button'), (each) => each.className.includes('h-11') || each.className.includes('size-11'));
   expect(heights).toEqual([true, true, true]);
-  expect(Array.from(dialog.querySelectorAll('[role="tab"]'), (each) => each.textContent)).toEqual(['Overview', 'Plan', 'Checks0/0', 'Changes', 'Timeline']);
+
 
   click('Put back');
   expect(dialog.querySelector('footer textarea[aria-label="Why put it back"]')).not.toBeNull();
@@ -481,7 +501,7 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
 
   // a hold's own controls stay in its card: stacked, and not in the footer too
   await screen.show(detail({ ...held('owner_requested', 'Changes asked for at the gate') }));
-  expect(actionsOf('footer')).toEqual(['Put back', '⋯Stop']);
+  expect(actionsOf('footer')).toEqual(['Stop', 'Put back']);
   expect(card('Changes asked for at the gate')?.textContent?.endsWith('Resume')).toBe(true);
 
   // a decision's three settles wrap inside the card rather than clip at 390px
@@ -499,7 +519,7 @@ test('canceling Put back on a phone restores the pending gate note', async () =>
   click('Put back');
   type('Why put it back', 'Separate reason');
   click('Cancel');
-  expect(document.querySelector<HTMLTextAreaElement>('footer textarea[aria-label="Note"]')?.value).toBe('Keep the heading');
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note"]')?.value).toBe('Keep the heading');
   expect(screen.calls('pipeline.putBack')).toEqual([]);
 });
 
@@ -514,7 +534,7 @@ test('on desktop Put back asks why in a panel above the tabs\' content and sends
   expect(panel('Put back')).toBeUndefined();
 });
 
-test('a step with a session opens its transcript from the track and from each lane of a historical run, a step without one stays plain text', async () => {
+test('a step with a session opens its transcript only from each lane of a historical run, a step without one stays plain text', async () => {
   const screen = await open();
   const S1 = '66666666-6666-4666-8666-666666666666';
   const S2 = '77777777-7777-4777-8777-777777777777';
@@ -526,12 +546,12 @@ test('a step with a session opens its transcript from the track and from each la
     { name: 'review', type: 'review', status: 'succeeded', sessionId: S1, agent: 'claude' },
     { name: 'review-2', type: 'review', status: 'succeeded', sessionId: S2, agent: 'codex' },
   ] }] });
-  const track = Array.from(document.querySelectorAll('[aria-label="Steps"] button'), (each) => each.textContent);
-  expect(track).toEqual(['build']); // merge has no session
-  const opener = document.querySelector<HTMLButtonElement>('[aria-label="Steps"] button')!;
+  expect(document.querySelector('[aria-label="Steps"] button')).toBeNull();
+  tab('Timeline');
+  const opener = document.querySelector<HTMLButtonElement>('li[data-step="review"] button')!;
   opener.focus();
   act(() => opener.click());
-  expect(document.body.textContent).toContain('Gate cards · build');
+  expect(document.body.textContent).toContain('Gate cards · review');
   expect(screen.transcripts()).toEqual([S1]);
   vi.useFakeTimers();
   try {
@@ -542,11 +562,72 @@ test('a step with a session opens its transcript from the track and from each la
     vi.useRealTimers();
   }
 
-  tab('Timeline');
-  const views = Array.from(document.querySelectorAll('ol[aria-label="Attempt 1 steps"] button'));
+  const views = Array.from(document.querySelectorAll('ol[aria-label="Timeline"] button'));
   expect(views.map((each) => each.textContent)).toEqual(['Transcript', 'Transcript']);
   act(() => (views[1] as HTMLButtonElement).click());
   expect(document.body.textContent).toContain('Gate cards · review-2');
+  expect(screen.transcripts()).toEqual([S1, S2]);
+});
+
+test('Timeline keeps one row per dispatch and links its transcript when the worker session arrives mid-step', async () => {
+  const screen = await open();
+  const sessionId = '66666666-6666-4666-8666-666666666666' as SessionId;
+  const step = {
+    name: 'build', type: 'agent', status: 'running', startedAt: 300, attempt: 2,
+    dispatchId: '88888888-8888-4888-8888-888888888888' as DispatchId, sessionId: null,
+  };
+  const slice = detail({ steps: [step], events: [
+    { at: 300, kind: 'dispatch', detail: 'build (attempt 2)' },
+    { at: 300, kind: 'dispatch', detail: 'build' },
+    { at: 100, kind: 'queue', detail: 'queued' },
+  ] });
+  const run = {
+    runId: '44444444-4444-4444-8444-444444444444', sliceId: SLICE, sessionId: null, step: 'build',
+    status: 'running', startedAt: 200, endedAt: null,
+  };
+  await screen.show(slice);
+  await screen.answer('pipeline.runs', { more: false, runs: [{ ...run, steps: [step] }] });
+  tab('Timeline');
+  const timeline = document.querySelector('[aria-label="Timeline"]')!;
+  expect(timeline.querySelector('button')).toBeNull();
+
+  const live = { ...step, sessionId };
+  await screen.show({ ...slice, steps: [live] });
+  expect(screen.calls('pipeline.runs')).toHaveLength(2);
+  expect(screen.calls('git.diff')).toHaveLength(1);
+  await screen.answer('pipeline.runs', { more: false, runs: [{ ...run, steps: [live] }] });
+
+  expect(Array.from(timeline.children, row => row.textContent?.replace(row.querySelector('time')?.textContent ?? '', ''))).toEqual([
+    'Queue · queued', 'Attempt 1Running', 'Dispatch · build', 'Buildattempt 2Transcript',
+  ]);
+  const opener = timeline.querySelector<HTMLButtonElement>('li[data-step="build"] button[aria-label="Open build transcript"]')!;
+  act(() => opener.click());
+  expect(screen.transcripts()).toEqual([sessionId]);
+});
+
+test('Timeline links both dual-review lanes of one step, though the lower attempt gains its session last', async () => {
+  const screen = await open();
+  const [D1, D2] = ['88888888-8888-4888-8888-888888888881' as DispatchId, '88888888-8888-4888-8888-888888888882' as DispatchId];
+  const [S1, S2] = ['66666666-6666-4666-8666-666666666661' as SessionId, '66666666-6666-4666-8666-666666666662' as SessionId];
+  const lane = (dispatchId: DispatchId, attempt: number, sessionId: SessionId | null) => ({
+    name: 'review', type: 'review', status: 'running', startedAt: 300 + attempt, attempt, dispatchId, sessionId,
+  });
+  const run = { runId: '44444444-4444-4444-8444-444444444444', sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 200, endedAt: null };
+  // The slice view shows only the highest attempt of a step; `lanes` lists every running dispatch.
+  const first = detail({ steps: [lane(D2, 2, S2)], lanes: [{ dispatchId: D1, sessionId: null }, { dispatchId: D2, sessionId: S2 }] });
+  await screen.show(first);
+  await screen.answer('pipeline.runs', { more: false, runs: [{ ...run, steps: [lane(D1, 1, null), lane(D2, 2, S2)] }] });
+  tab('Timeline');
+  const timeline = document.querySelector('[aria-label="Timeline"]')!;
+  expect(timeline.querySelectorAll('button')).toHaveLength(1);
+
+  await screen.show({ ...first, lanes: [{ dispatchId: D1, sessionId: S1 }, { dispatchId: D2, sessionId: S2 }] });
+  expect(screen.calls('pipeline.runs')).toHaveLength(2);
+  await screen.answer('pipeline.runs', { more: false, runs: [{ ...run, steps: [lane(D1, 1, S1), lane(D2, 2, S2)] }] });
+
+  const openers = Array.from(timeline.querySelectorAll<HTMLButtonElement>('li[data-step="review"] button[aria-label="Open review transcript"]'));
+  expect(openers).toHaveLength(2);
+  openers.forEach((opener) => act(() => opener.click()));
   expect(screen.transcripts()).toEqual([S1, S2]);
 });
 

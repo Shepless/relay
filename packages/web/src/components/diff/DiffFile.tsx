@@ -1,3 +1,4 @@
+import { FileIcon } from './file-icons';
 import type { Syntax } from './highlight';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
@@ -10,6 +11,24 @@ import { lineKey, pairSplitLines, type DiffMatch, type SplitCell } from './diff-
 import { covers, lineAnchor, type DiffFileData, type DiffLineData, type Side } from './diff-state';
 import { LineThread, ReviewerCallout, type ThreadControls } from './LineThread';
 import type { Focus, LookItem } from './LookClosely';
+
+export function useSyntax(file: DiffFileData, enabled = true) {
+  const [syntax, setSyntax] = useState<Syntax>();
+  useEffect(() => {
+    if (!enabled || file.binary || !file.hunks.length) return;
+    let active = true;
+    async function colorize() {
+      const { highlightDiff } = await import('./highlight');
+      if (!active) return;
+      const lines = file.hunks.flatMap(hunk => hunk.lines);
+      const tokens = await highlightDiff(file.path, lines);
+      if (active && tokens) setSyntax(tokens);
+    }
+    void colorize().catch(error => console.warn('Syntax highlighting unavailable', error));
+    return () => { active = false; };
+  }, [file, enabled]);
+  return enabled ? syntax : undefined;
+}
 
 export function hasChanges(file: DiffFileData) {
   return file.additions > 0 || file.deletions > 0;
@@ -66,6 +85,7 @@ export function ChangeBadge({ status }: { readonly status: DiffFileData['status'
 const FileName = ({ file }: { readonly file: DiffFileData }) => (
   <span className="flex min-w-0 flex-1 items-center gap-3 text-foreground">
     <ChangeBadge status={file.status} />
+    <FileIcon name={file.path.slice(file.path.lastIndexOf('/') + 1)} />
     <span className="min-w-0 flex-1 truncate text-left font-mono text-xs [direction:rtl]" title={file.path}><bdi>{file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`}</bdi></span>
   </span>
 );
@@ -175,13 +195,17 @@ function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readon
     load().catch((failure: unknown) => setError(messageOf(failure))).finally(() => setBusy(false));
   };
   return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-2 border-t border-hairline px-3 py-2 text-xs text-muted-foreground">
       <span className="flex-1">{loaded ? 'Even read alone, this file is too large to show in full.' : REASON[file.truncatedReason ?? 'file_too_large']}</span>
       {error !== null && <span role="alert" className="text-destructive">{error}</span>}
       {!loaded && <Button size="sm" loading={busy} onClick={read}>Load full file</Button>}
     </div>
   );
 }
+
+// Search marks take precedence over token spans, and split rows render their own columns.
+const shouldHighlight = (collapsed: boolean, layout: DiffFileProps['layout'], search: FileSearch | undefined) =>
+  !collapsed && layout !== 'split' && !search?.byLine.size;
 
 /** One changed file: its path, stats and Viewed box, then its unified diff (collapsed once Viewed). */
 function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, looks = [], focus = null, viewed, onViewed, folded = false, onFold, layout, search }: DiffFileProps) {
@@ -195,8 +219,9 @@ function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, look
     (document.getElementById(lineId(id, focus.line)) ?? document.getElementById(id))?.scrollIntoView({ block: 'center' });
   }, [focus, viewed, onViewed, folded, onFold, file.path, id]);
   const collapsed = viewed || folded;
+  const syntax = useSyntax(file, shouldHighlight(collapsed, layout, search));
   return (
-    <section id={id} aria-label={file.path} className="min-w-0 shrink-0 overflow-clip rounded-lg border border-border bg-card">
+    <section id={id} aria-label={file.path} className="min-w-0 shrink-0 overflow-clip rounded-lg border border-hairline bg-card">
       <header className="sticky top-0 z-10 flex bg-card min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
         {onFold === undefined ? <FileName file={file} /> : (
           // the whole name row toggles, as the mock-up's summary row does; a Viewed file reads as collapsed and opening it unticks Viewed
@@ -211,8 +236,8 @@ function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, look
         <Checkbox checked={viewed} onCheckedChange={(on) => onViewed(file.path, on)}>Viewed</Checkbox>
       </header>
       {!collapsed && (
-        <div className="border-t border-border">
-          {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks id={id} file={file} controls={controls} onLine={onLine} looks={looks} layout={layout} search={search} />}
+        <div className="border-t border-hairline">
+          {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks syntax={syntax} id={id} file={file} controls={controls} onLine={onLine} looks={looks} layout={layout} search={search} />}
           {file.truncated && <Truncated file={file} loaded={loaded} load={async () => onLoaded(await load(file.path))} />}
         </div>
       )}

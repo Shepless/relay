@@ -2,10 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { CodeMinimap } from './CodeMinimap';
-import type { Syntax } from './highlight';
 import { FileIcon, isImageFile } from './file-icons';
 import { Sheet } from '../relay/Templates';
-import { DiffStat, hasChanges, Hunks } from './DiffFile';
+import { DiffStat, hasChanges, Hunks, useSyntax } from './DiffFile';
 import type { DiffFileData } from './diff-state';
 
 function notice(file: DiffFileData, empty = 'No text changes available.') {
@@ -47,24 +46,6 @@ export function SourceDiffSheet({ path, projectId, loadFullFile, onClose }: Shee
         : <FullFile file={file} projectId={projectId} />}
     </Sheet>
   );
-}
-
-function useSyntax(file: DiffFileData) {
-  const [syntax, setSyntax] = useState<Syntax>();
-  useEffect(() => {
-    if (file.binary || !file.hunks.length) return;
-    let active = true;
-    async function colorize() {
-      const { highlightDiff } = await import('./highlight');
-      if (!active) return;
-      const lines = file.hunks.flatMap(hunk => hunk.lines);
-      const tokens = await highlightDiff(file.path, lines);
-      if (active && tokens) setSyntax(tokens);
-    }
-    void colorize().catch(error => console.warn('Syntax highlighting unavailable', error));
-    return () => { active = false; };
-  }, [file]);
-  return syntax;
 }
 
 function FullFile({ file, projectId }: { file: DiffFileData; projectId: string | null }) {
