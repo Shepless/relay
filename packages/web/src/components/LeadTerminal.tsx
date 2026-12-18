@@ -37,10 +37,15 @@ function bytes(base64: string) {
 }
 
 function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, display: Display) {
-  const term = new Terminal({ theme: theme(), scrollback: 10000, fontSize: 13 });
+  const term = new Terminal({ theme: theme(), scrollback: 10000, fontSize: 13, disableStdin: true });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(host);
+  const input = term.textarea;
+  if (input) {
+    input.disabled = true;
+    input.dataset.relayTerminalInput = '';
+  }
   const colors = new MutationObserver(() => { term.options.theme = theme(); });
   colors.observe(document.documentElement, { attributeFilter: ['data-tint', 'data-accent', 'style'] });
   term.parser.registerOscHandler(7, value => {
@@ -51,89 +56,149 @@ function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, d
   });
 
   let disposed = false;
-  let running = false;
-  let replay = 0;
-  let unsubscribe: (() => void) | undefined;
+  let attached = false;
+  let focusOnReady = true;
+  let feed: TerminalFeed | undefined;
   const report = (error: unknown) => {
     if (!disposed) display.error(error instanceof Error ? error.message : String(error));
   };
   const size = () => ({ cols: term.cols, rows: term.rows });
   // An existing PTY ignores open dimensions, so also sync on attachment.
   const resize = () => {
-    if (running) void socket.call('terminal.resize', size(), projectId).catch(report);
+    if (!term.options.disableStdin) void socket.call('terminal.resize', size(), projectId).catch(report);
   };
   term.onResize(resize);
   const observer = new ResizeObserver(() => fit.fit());
   observer.observe(host);
   fit.fit();
   term.onData(data => {
-    if (running && !replay && data) void socket.call('terminal.input', { data }, projectId).catch(report);
+    if (!term.options.disableStdin && data) void socket.call('terminal.input', { data }, projectId).catch(report);
   });
+
+  function enableInput(enabled: boolean) {
+    if (term.options.disableStdin === !enabled) return;
+    term.options.disableStdin = !enabled;
+    if (input) {
+      if (!enabled && document.activeElement === input) focusOnReady = true;
+      input.disabled = !enabled;
+    }
+  }
+
+  function unfollow() {
+    const previous = feed;
+    feed = undefined;
+    previous?.unsubscribe?.();
+    enableInput(false);
+  }
 
   function disconnect(reason: string) {
     if (disposed) return;
-    running = false;
+    attached = false;
+    unfollow();
     display.status('Disconnected');
     display.error(reason);
   }
 
-  function write(base64: string, snapshot: boolean) {
-    const data = bytes(base64);
-    if (snapshot) {
-      // Queue the reset behind prior output. Historical queries must not send replies to the shell.
-      replay++;
-      term.write('\x1bc');
-      display.directory('');
+  function syncInput(current: TerminalFeed) {
+    // A write callback may finish after a hide, restart or unmount.
+    if (feed !== current) return;
+    const replaying = current.replays > 0;
+    const ready = current.running === true && !replaying;
+    const started = ready && term.options.disableStdin;
+    enableInput(ready);
+    display.status(replaying || current.running === null ? 'Connecting' : ready ? 'Running' : 'Stopped');
+    if (!started) return;
+    resize();
+    if (focusOnReady) {
+      focusOnReady = false;
+      term.focus();
     }
-    term.write(data, snapshot ? () => { replay--; } : undefined);
+  }
+
+  function write(current: TerminalFeed, base64: string, snapshot: boolean) {
+    const data = bytes(base64);
+    if (!snapshot) {
+      term.write(data);
+      return;
+    }
+    // Queue the reset behind prior output. Historical queries must not send replies to the shell.
+    current.replays++;
+    syncInput(current);
+    term.write('\x1bc');
+    display.directory('');
+    term.write(data, () => {
+      current.replays--;
+      syncInput(current);
+    });
   }
 
   function follow() {
-    unsubscribe = socket.subscribeStream({ name: 'terminal', projectId }, {
+    const current: TerminalFeed = { running: null, replays: 0 };
+    feed = current;
+    current.unsubscribe = socket.subscribeStream({ name: 'terminal', projectId }, {
       onEnd: disconnect,
       onChunks(chunks) {
         for (const { stream } of chunks) {
           if (stream.name !== 'terminal') continue;
           const { snapshot, base64, running: live } = stream.chunk;
+          if (!snapshot && current.running === null) continue;
+          current.running = live;
           try {
-            write(base64, snapshot);
+            write(current, base64, snapshot);
           } catch (error) {
-            unsubscribe?.();
             disconnect(String(error));
             return;
           }
-          const started = live && !running;
-          running = live;
-          if (started) resize();
-          if (snapshot || started || !live) display.status(live ? 'Running' : 'Stopped');
         }
+        syncInput(current);
       },
     });
   }
 
+  function syncVisibility() {
+    if (!attached) return;
+    if (document.hidden) {
+      // Dropping the subscription also cancels queued frames while animation frames are suspended.
+      unfollow();
+      display.status('Connecting');
+    } else if (!feed) follow();
+  }
+
   function connect(method: 'terminal.open' | 'terminal.restart') {
-    unsubscribe?.();
-    running = false;
+    attached = false;
+    unfollow();
+    focusOnReady = true;
     display.status('Connecting');
     display.error('');
     void socket.call(method, size(), projectId).then(() => {
       if (disposed) return;
-      follow();
-      term.focus();
+      attached = true;
+      syncVisibility();
     }).catch(error => disconnect(String(error)));
   }
+  document.addEventListener('visibilitychange', syncVisibility);
   connect('terminal.open');
   return {
-    clear() { term.clear(); term.focus(); },
+    clear() {
+      term.clear();
+      if (!term.options.disableStdin) term.focus();
+    },
     restart() { connect('terminal.restart'); },
     dispose() {
       disposed = true;
-      unsubscribe?.();
+      document.removeEventListener('visibilitychange', syncVisibility);
+      unfollow();
       colors.disconnect();
       observer.disconnect();
       term.dispose();
     },
   };
+}
+
+interface TerminalFeed {
+  running: boolean | null;
+  replays: number;
+  unsubscribe?: () => void;
 }
 
 const isOpen = (status: string) => status === 'open';
@@ -159,16 +224,21 @@ export default function LeadTerminal({ projectId }: { projectId: string }) {
 
   const state = online ? status : 'Disconnected';
   const path = directory || project?.path;
+  const connecting = state === 'Connecting';
+  const controlsDisabled = !online || connecting;
+  const problem = online ? error : 'Disconnected';
   return (
     <section aria-label="Terminal" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background tabular-nums">
       <div className="flex items-center gap-1.5 pb-1 text-xs text-muted-foreground">
         <StatusDot tone={tones[state]} label={state} />
-        <span className="min-w-0 flex-1 truncate" title={path}>Shell{path && ` · ${path}`}</span>
-        <IconButton variant="toolbar" size="sm" icon="eraser" label="Clear" disabled={!online || state === 'Connecting'} onClick={() => shell.current?.clear()} />
-        <IconButton variant="toolbar" size="sm" icon="refresh-cw" label="Restart" disabled={!online || state === 'Connecting'} onClick={() => shell.current?.restart()} />
+        <span className="min-w-0 flex-1 truncate" title={path}>
+          {connecting ? 'Connecting terminal…' : <>Shell{path && ` · ${path}`}</>}
+        </span>
+        <IconButton variant="toolbar" size="sm" icon="eraser" label="Clear" disabled={controlsDisabled} onClick={() => shell.current?.clear()} />
+        <IconButton variant="toolbar" size="sm" icon="refresh-cw" label="Restart" disabled={controlsDisabled} onClick={() => shell.current?.restart()} />
       </div>
-      {state === 'Connecting' && <Skeleton className="h-4 w-1/2" />}
-      {(!online || error) && <p role="alert" className="break-words text-xs text-destructive">{online ? error : 'Disconnected'}</p>}
+      {connecting && <Skeleton className="h-4 w-1/2" />}
+      {problem && <p role="alert" className="break-words text-xs text-destructive">{problem}</p>}
       <div ref={host} className="min-h-0 flex-1 overflow-hidden [&_textarea]:text-base" />
     </section>
   );

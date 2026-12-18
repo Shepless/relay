@@ -335,9 +335,9 @@ test('the phone inspector subscribes only on activation and retries a failed vie
   expect(empty?.parentElement?.className.split(' ')).toEqual(expect.arrayContaining(['flex', 'min-h-full', 'flex-col']));
   expect(empty?.querySelector('button')?.textContent).toBe('Open Work');
   expect(document.querySelector('[role="dialog"]')?.getAttribute('data-side')).toBe('bottom');
-  const [agents, source, terminal] = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group-item"]'));
-  expect(terminal?.textContent).toBe('Terminal');
-  expect(agents?.textContent).toBe('Agents');
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group-item"]'));
+  expect(tabs.map(tab => tab.textContent)).toEqual(['Agents', 'Source', 'Terminal']);
+  const [agents, source] = tabs;
   expect(agents?.dataset.state).toBe('on');
   expect(wire.views()).not.toContain('source');
   act(() => source!.click());

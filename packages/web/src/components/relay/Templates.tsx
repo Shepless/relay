@@ -197,6 +197,7 @@ export function CanvasPage({ toolbar, rail, children }: CanvasPageProps) {
 interface SheetProps {
   readonly open: boolean;
   readonly onOpenChange?: (open: boolean) => void;
+  readonly onEscapeKeyDown?: ComponentProps<typeof SheetContent>['onEscapeKeyDown'];
   /** picker: choose one of a few siblings. form: short form with a sticky footer. inspector: one object, tall. */
   readonly kind: 'picker' | 'form' | 'inspector';
   /** right on desktop (448, or 680 for an inspector); a bottom sheet below md whatever this says. */
@@ -268,7 +269,7 @@ function useSheetFocus(onCloseAutoFocus: SheetProps['onCloseAutoFocus']) {
  * it. Below `md` it is always a bottom sheet (`ui/sheet.tsx` docks every side there), so it always has the drag
  * handle, a touch-size close and no desktop actions.
  */
-export function Sheet({ open, onOpenChange, kind, side = 'right', title, wrapTitle = false, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
+export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right', title, wrapTitle = false, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
   const focus = useSheetFocus(onCloseAutoFocus);
   const phone = useMediaQuery(BELOW_MD);
   const bottom = side === 'bottom' || phone;
@@ -277,6 +278,7 @@ export function Sheet({ open, onOpenChange, kind, side = 'right', title, wrapTit
       <SheetContent
         side={bottom ? 'bottom' : side}
         aria-describedby={undefined}
+        onEscapeKeyDown={onEscapeKeyDown}
         {...focus}
         // the footer carries the bottom inset itself, so the sheet adds none under it
         className={cn('gap-0 overflow-hidden', kind === 'inspector' && 'md:w-sheet-lg md:max-w-sheet-lg', bottom && footer && 'pb-0', className)}

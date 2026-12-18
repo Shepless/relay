@@ -176,6 +176,12 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
     <Sheet
       open
       onOpenChange={onOpenChange}
+      onEscapeKeyDown={event => {
+        // Radix listens on document capture, before xterm can handle the key.
+        if (event.target instanceof HTMLTextAreaElement && event.target.matches('[data-relay-terminal-input]:enabled')) {
+          event.preventDefault();
+        }
+      }}
       kind="inspector"
       title="Activity"
       below={<div className="px-4 pb-2">{view.header}</div>}
