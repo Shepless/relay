@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type ReleaseJobOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
+import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild, type ProviderTools } from '../index';
 import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import type { RunCommand } from '../updater/commands';
@@ -196,6 +196,63 @@ test('the periodic usage refresh joins a read still under way instead of startin
   await vi.waitFor(() => expect(tools.probe).toHaveBeenCalledTimes(2));
   release();
   await next;
+});
+
+/** Tools whose `/usage` reads each wait for `finish`; everything else (a model probe) answers at once. */
+function deferredUsage() {
+  const waiting: ((percent: number) => void)[] = [];
+  const tools = fakeTools({
+    probe: vi.fn<ProviderTools['probe']>(async (_launch, options) => {
+      if (options?.prompt !== '/usage') return probeAnswer(['opus']);
+      const percent = await new Promise<number>((resolve) => waiting.push(resolve));
+      return probeAnswer([], { transcript: `**Current session** — **${percent}%** · Resets 3pm (Europe/London)` });
+    }),
+  });
+  return { tools, reads: () => waiting.length, finish: (read: number, percent: number) => waiting[read]!(percent) };
+}
+const usedPercents = (store: ReturnType<typeof controlStore>) => store.subscriptions.get('claude')!.quotaWindows.map((window) => window.usedPercent);
+
+test('a usage read that finishes after logout leaves the account signed out', async () => {
+  const { tools, reads, finish } = deferredUsage();
+  const { store, subscriptions } = plane([], tools);
+  subscriptions.add({ op: 'add', providerKey: 'claude', label: 'Claude Code' });
+  const probed = subscriptions.probe('claude', true); // signs it in, then reads its usage
+  await vi.waitFor(() => expect(reads()).toBe(1));
+  finish(0, 5);
+  await probed;
+  expect(usedPercents(store)).toEqual([5]);
+
+  const stale = subscriptions.refreshUsage('claude', true);
+  await vi.waitFor(() => expect(reads()).toBe(2));
+  await subscriptions.signIn({ op: 'logout', id: 'claude' });
+  finish(1, 80);
+  await stale;
+
+  expect(store.subscriptions.get('claude')).toMatchObject({ status: 'auth_required', auth: { signedIn: false } });
+  expect(usedPercents(store)).toEqual([5]);
+});
+
+test('a usage read of a removed account never writes over the account added under its id, whose own refreshes join one read', async () => {
+  const { tools, reads, finish } = deferredUsage();
+  const { store, subscriptions } = plane([], tools);
+  subscriptions.add({ op: 'add', id: 'claude', providerKey: 'claude', label: 'A' });
+  const readA = subscriptions.refreshUsage('claude', true);
+  await vi.waitFor(() => expect(reads()).toBe(1));
+
+  subscriptions.remove('claude');
+  subscriptions.add({ op: 'add', id: 'claude', providerKey: 'claude', label: 'B' });
+  const readB = [subscriptions.refreshUsage('claude', true), subscriptions.refreshUsage('claude', true)];
+  await vi.waitFor(() => expect(reads()).toBe(2));
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(reads()).toBe(2); // the second refresh of B joined the first
+
+  finish(0, 90);
+  await readA;
+  expect(usedPercents(store)).toEqual([]);
+
+  finish(1, 10);
+  await Promise.all(readB);
+  expect(usedPercents(store)).toEqual([10]);
 });
 
 test('a full pooled organization window or one that permits paid overage keeps being read, since it can reopen before its reset', async () => {

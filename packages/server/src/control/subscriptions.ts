@@ -94,13 +94,19 @@ async function settleAll(tasks: readonly Promise<unknown>[], what: string): Prom
   if (failures.length > 1) throw new AggregateError(failures, `${failures.length} ${what} failed`);
 }
 
+/** One usage read of a subscription, held by identity so only the read the map still holds may record what it found. */
+interface UsageRead {
+  promise: Promise<void>;
+}
+
 export class SubscriptionService {
   private readonly tools: ProviderTools;
   private readonly providers: ProviderRegistry;
   private readonly registryClient: RegistryClient;
   private readonly updater: ConnectorUpdater;
   private readonly probing = new Map<string, Promise<void>>();
-  private readonly reading = new Map<string, Promise<void>>();
+  /** The usage read under way per subscription. An entry leaves the map when its read ends or the state it read is invalidated, so a read still in the map is current. */
+  private readonly reading = new Map<string, UsageRead>();
   private readonly updating = new Map<string, Promise<void>>();
   /** The periodic usage refresh under way, so a slow one is never started a second time. */
   private idleRefresh: Promise<void> | null = null;
@@ -182,6 +188,7 @@ export class SubscriptionService {
     const newTool = !sameTool(existing, { ...existing, providerKey, launch });
     const version = newTool ? { version: versionFor(launch, this.store.subscriptions.builtIn(providerKey)) } : {};
     this.store.subscriptions.save({ id: existing.id, label: input.label ?? existing.label, providerKey, launch, ...version, ...bridgeOf(input) });
+    if (newTool) this.reading.delete(existing.id); // a read of the old tool says nothing of the new one
     this.publish();
     // what the old tool offered says nothing of the new one: it is asked at once, after any probe of the old one
     if (!newTool) return;
@@ -194,6 +201,7 @@ export class SubscriptionService {
     const hadSecrets = this.secrets !== undefined && this.store.subscriptions.listSecretRows(id).length > 0;
     if (!this.store.subscriptions.remove(id)) throw new Error(`No subscription ${id}`);
     this.recentlyAuthedAt.delete(id);
+    this.reading.delete(id); // a read finishing later must not write over an account added under this id
     void this.authFlows.cancel(id);
     if (hadSecrets) pushSecrets(this.resolveAllSecrets(), this.engines);
     this.publish();
@@ -288,6 +296,7 @@ export class SubscriptionService {
     if (subscription.status === 'auth_required' && !subscription.auth.signedIn) return;
     const cleanReason = redactAuthOutput(reason.trim(), Infinity).slice(0, MAX_AUTH_FAILURE_REASON) || 'Authentication expired; sign in again.';
     this.store.subscriptions.markAuthRequired(id, cleanReason);
+    this.reading.delete(id);
     this.publish();
   }
 
@@ -360,6 +369,7 @@ export class SubscriptionService {
     }
     const sealed = this.secrets.seal(`${subscription.id}:${envKey}`, value);
     this.store.subscriptions.setSecret(subscription.id, envKey, sealed);
+    this.reading.delete(subscription.id); // a read made with the old credentials
     await this.authFlows.cancel(subscription.id);
     await this.authFlows.onSecretSet(this.authContext(subscription), envKey, value);
     pushSecrets(this.resolveAllSecrets(), this.engines);
@@ -376,6 +386,7 @@ export class SubscriptionService {
   private async clearSecret(id: string, envKey: string): Promise<RpcOutput<'global.subscriptions.signIn'>> {
     const subscription = this.require(id);
     this.store.subscriptions.clearSecret(subscription.id, envKey);
+    this.reading.delete(subscription.id); // a read made with the cleared credential
     await this.authFlows.onSecretCleared(this.authContext(subscription), envKey);
     pushSecrets(this.resolveAllSecrets(), this.engines);
     await this.serialised(subscription.id, () => this.probeNow(subscription.id));
@@ -395,6 +406,7 @@ export class SubscriptionService {
     this.recentlyAuthedAt.delete(subscription.id);
     this.store.subscriptions.clearAllSecrets(subscription.id);
     this.store.subscriptions.markAuthRequired(subscription.id, null, true);
+    this.reading.delete(subscription.id); // a read begun while signed in must not sign it back in
     pushSecrets(this.resolveAllSecrets(), this.engines);
     this.publish();
     return { status: 'signed_out', flow: null, command: null, message: `Signed out of ${subscription.label}.` };
@@ -482,26 +494,33 @@ export class SubscriptionService {
     if (probe.signedIn && (!subscription.auth.signedIn || subscription.status === 'auth_required')) {
       this.recentlyAuthedAt.set(subscription.id, this.now());
     }
+    if (probe.signedIn !== subscription.auth.signedIn) this.reading.delete(subscription.id); // a read made under the other auth state
     this.store.subscriptions.recordProbe(subscription.id, probeRecord(subscription, this.providers.serving(subscription), probe));
     const first = this.store.subscriptions.get(subscription.id)?.models[0];
     if (first) seedEmptySlots(this.store, { runner: subscription.id, model: first.id });
   }
 
   private readUsage(subscription: Subscription): Promise<void> {
-    let pending = this.reading.get(subscription.id);
-    if (!pending) {
-      pending = this.readUsageNow(subscription).finally(() => this.reading.delete(subscription.id));
-      this.reading.set(subscription.id, pending);
-    }
-    return pending;
+    const current = this.reading.get(subscription.id);
+    if (current) return current.promise;
+    const read: UsageRead = { promise: Promise.resolve() };
+    read.promise = this.readUsageNow(subscription, read).finally(() => {
+      if (this.reading.get(subscription.id) === read) this.reading.delete(subscription.id);
+    });
+    this.reading.set(subscription.id, read);
+    return read.promise;
   }
 
-  private async readUsageNow(subscription: Subscription): Promise<void> {
+  /** Reads the usage and records it, unless the read was invalidated meanwhile (the account logged out, replaced or its tool edited). */
+  private async readUsageNow(subscription: Subscription, read: UsageRead): Promise<void> {
     const secretEnv = this.resolveSecrets(subscription.id);
     const launch = withSecretEnv(subscription.launch, secretEnv);
     const merged = launch === subscription.launch ? subscription : { ...subscription, launch };
     const usage = await this.providers.serving(subscription).readUsage(merged, merged.launch.env);
     if (!usage.supported) return;
+    // the store write below is synchronous: nothing can invalidate this read between the check and the write
+    const latest = this.store.subscriptions.get(subscription.id);
+    if (this.reading.get(subscription.id) !== read || !latest || !sameTool(subscription, latest)) return;
     this.store.subscriptions.replaceQuotaWindows(subscription.id, quotaWindowsFor(subscription.providerKey, usage.windows), this.now(), usage.signedIn);
   }
 
