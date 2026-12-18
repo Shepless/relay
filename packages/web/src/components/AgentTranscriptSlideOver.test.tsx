@@ -73,12 +73,19 @@ test('a slice transcript keeps the step visible beside a long title and switches
   const title = 'Investigate the inconsistent progress indicators across the roadmap, work board and live agent panel on mobile';
   const wire = renderOnWire(<SliceSlideOver projectId="p1" sliceId={sliceId} onClose={vi.fn()} onOpenSlice={vi.fn()} />);
   await wire.answer('roadmap.item', { title, plan: '' });
+  const review = { name: 'Review', type: 'review', status: 'running', sessionId: agent.sessionId, startedAt: agent.startedAt };
   await wire.show('slice', {
-    sliceId, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'Review',
-    steps: [{ name: 'Review', type: 'review', status: 'running', sessionId: agent.sessionId, startedAt: agent.startedAt }],
+    sliceId, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: review.name,
+    steps: [review],
     checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false,
   });
-  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Steps"] button')!.click());
+  await wire.answer('pipeline.runs', { more: false, runs: [{
+    runId: '44444444-4444-4444-8444-444444444444', sliceId, sessionId: null, step: review.name,
+    status: review.status, startedAt: review.startedAt, endedAt: null, steps: [review],
+  }] });
+  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Slice details"] button'));
+  act(() => tabs.find(tab => tab.textContent === 'Timeline')!.click());
+  act(() => document.querySelector<HTMLButtonElement>('ol[aria-label="Timeline"] button[aria-label="Open Review transcript"]')!.click());
   const back = document.querySelector<HTMLButtonElement>('header button[aria-label^="Back"]')!;
   expect(back.querySelector('.truncate')?.textContent).toBe(title);
   expect(back.lastElementChild?.classList.contains('shrink-0')).toBe(true);
