@@ -11,7 +11,7 @@ import { STEP_WORD, TRACK_STATE, RUN_STYLE, stepAgentOf, type PlaybookActions } 
 import { ChatMarkdown } from './ChatMarkdown';
 import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
-import { StatusIcon, STEP_STATUS_TONE } from './relay/Status';
+import { StatusIcon } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { OpenedRecord } from './records';
 import { duration, ModelPill, StepGlyph, TimelineRow, TranscriptButton } from './SliceStepTrack';
@@ -267,7 +267,7 @@ function StepDispatchDetails({ projectId, dispatch }: { readonly projectId: stri
 /** One step on the vertical stepper: status icon on the connector line, name, route pill, time, and what it said. */
 function StepItem({ step, projectId, dispatch, number, now, onOpen }: StepItemProps) {
   return (
-    <TimelineRow name={step.name} marker={<span role="img" aria-label={STEP_WORD[step.status]}><StatusIcon tone={STEP_STATUS_TONE[step.status]} /></span>}>
+    <TimelineRow name={step.name} status={step.status} label={STEP_WORD[step.status]}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <StepGlyph name={step.name} />
         <span className="small min-w-0 wrap-anywhere font-medium">{number}. {plainTitle(step.name)}</span>

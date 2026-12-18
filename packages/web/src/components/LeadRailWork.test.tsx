@@ -115,7 +115,7 @@ const rows = (title: string) => Array.from(section(title)?.querySelectorAll<HTML
 const texts = (title: string) => rows(title).map((row) => row.textContent);
 const link = (label: string) => Array.from(rail()?.querySelectorAll<HTMLElement>('button') ?? []).find((each) => each.textContent === label)!;
 /** The status cues of a row: its glyph and badge tones, so colour is never the only cue. */
-const tonesOf = (row: HTMLElement) => Array.from(row.querySelectorAll('[data-tone]')).map((each) => each.getAttribute('data-tone'));
+const tonesOf = (row: HTMLElement) => Array.from(row.querySelectorAll('[data-tone]:not(ol [data-tone])')).map((each) => each.getAttribute('data-tone'));
 
 test('below xl the rail mounts nothing and opens no view subscription; from xl up it docks and subscribes', () => {
   const narrow = renderRail(BUSY, false);
@@ -247,14 +247,13 @@ test('built-in playbooks show the workflow glyph even when their step names coin
 function expectStepNodes(steps: HTMLElement[]) {
   const nodes = steps.map(step => step.firstElementChild!);
   expect(nodes.map(node => node.className)).toEqual(
-    ['bg-primary', 'border-destructive', 'bg-primary', 'border-primary', 'border-muted-foreground'].map(tone => expect.stringContaining(tone)),
+    ['bg-success', 'bg-destructive/15', 'bg-success', 'border-t-foreground', 'border-muted-foreground'].map(tone => expect.stringContaining(tone)),
   );
-  expect(nodes[0]?.querySelector('svg')).not.toBeNull();
+  expect(nodes[0]?.querySelector('svg.lucide-check')).not.toBeNull();
   expect(nodes[1]?.querySelector('svg.lucide-x')).not.toBeNull();
-  expect(nodes[3]?.querySelector('.rounded-full.bg-primary')).not.toBeNull();
-  expect(nodes[4]?.childElementCount).toBe(0);
-  expect(steps[3]?.previousElementSibling?.className).toContain('bg-primary/70');
-  expect(steps[4]?.previousElementSibling?.className).toContain('bg-muted-foreground');
+  expect(nodes[3]?.className).toContain('motion-safe:animate-spin');
+  expect(nodes[3]?.childElementCount).toBe(0);
+  expect(steps[2]?.parentElement?.className).toContain('after:bg-success/60');
 }
 
 test('active repair shows one code, workflow, provider, effort and a focusable tooltip for each step', async () => {
@@ -280,7 +279,7 @@ test('active repair shows one code, workflow, provider, effort and a focusable t
     const label = trigger.lastElementChild!;
     expect(label.textContent).toBe(trigger.ariaLabel?.split(' · ')[0]);
     expect(label.className).toContain('text-[10.5px]');
-    expect(label.className).toContain(i === 3 ? 'text-primary' : 'text-muted-foreground');
+    expect(label.className).toContain(i === 3 ? 'text-foreground font-semibold' : 'text-muted-foreground');
     await act(async () => trigger.focus());
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(trigger.ariaLabel);
   }

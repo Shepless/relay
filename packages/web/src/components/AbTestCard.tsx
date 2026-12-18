@@ -107,7 +107,7 @@ function RunActions({ runId, running, actions, onApplied }: { readonly runId: Ru
           </Button>
         ) : (
           <>
-            <Button variant="primary" icon="Check" size="sm" disabled={action.pending} onClick={() => apply('project')}>
+            <Button variant="primary" icon="check" size="sm" disabled={action.pending} onClick={() => apply('project')}>
               Apply to project
             </Button>
             <Button size="sm" disabled={action.pending} onClick={() => apply('global')}>

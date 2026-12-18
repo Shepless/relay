@@ -2,14 +2,14 @@ import type { RpcOutput, RunId } from '@relay-v3/contract';
 import { useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { formatElapsed } from './update-splash-state';
-import { S1StepTrack } from './StepTrack';
+import { S1StepTrack, StepNode } from './StepTrack';
 import { Textarea } from '../ui/textarea';
 import type { PlaybookRun, PlaybookStep } from './chat-exchanges';
 import { CardStatus, CardActions, InlineCard } from './InlineCard';
 import { plainTitle, remainingMarkdown } from './display-subject';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { STEP_STATUS_TONE, StatusIcon, type StatusTone } from './relay/Status';
+import type { StatusTone } from './relay/Status';
 import { RecordRow } from './TurnArtifactsCard';
 
 /** The owner's answer to a gate: approve it (with an optional steering note), stop the run, or `revise`: send the step before the gate back with the note as feedback. */
@@ -156,9 +156,7 @@ const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 py-
 export function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonly onOpen: (() => void) | null }) {
   const body = (
     <>
-      <span role="img" aria-label={STEP_WORD[step.status]} className="inline-flex">
-        <StatusIcon tone={STEP_STATUS_TONE[step.status]} />
-      </span>
+      <StepNode state={TRACK_STATE[step.status]} label={STEP_WORD[step.status]} />
       <span className="small min-w-0 flex-1 truncate" title={step.name}>
         {step.name}
       </span>
@@ -243,7 +241,7 @@ export function GateControl({ runId, steps, resolveGate, compact = false }: { re
         onChange={(event) => { setNote(event.target.value); setNeedsNote(false); }}
       />
       <CardActions>
-        <Button variant="primary" size="sm" icon="Check" disabled={busy} onClick={() => answer(true)}>
+        <Button variant="primary" size="sm" icon="check" disabled={busy} onClick={() => answer(true)}>
           {compact ? 'Approve' : 'Approve & continue'}
         </Button>
         {redoStep !== null && (

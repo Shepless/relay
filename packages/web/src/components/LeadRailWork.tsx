@@ -1,22 +1,21 @@
 import { RETRY_HINT } from './HoldHints';
 import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { Children, Fragment, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement } from 'react';
+import { Children, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement } from 'react';
 import { useMediaQuery } from '../ui/use-media-query';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailCard, RailGroup } from './lead-rail-parts';
-import { RUN_STYLE } from './PlaybookRunCard';
+import { RUN_STYLE, TRACK_STATE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
 import { CardError, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
-import { Icon } from './relay/Icon';
 import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, StatusDot, StatusIcon, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { BrandIcon } from './relay/BrandIcon';
 import { modelBrandOf } from './relay/brands';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { S1StepTrack } from './StepTrack';
 import { duration, StepGlyph } from './SliceStepTrack';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
@@ -175,24 +174,6 @@ export function SliceCard({ slice, status, cue, now, onOpenSlice, projectId }: S
   );
 }
 
-const STEP_STYLE = {
-  succeeded: { label: 'Done', node: 'bg-primary text-primary-foreground' },
-  failed: { label: 'Failed', node: 'border-[1.5px] border-destructive/80 text-destructive' },
-  pending: { label: 'Pending', node: 'border-[1.5px] border-muted-foreground/40' },
-  waiting: { label: 'Needs you', node: 'border-[1.5px] border-warning/80 bg-warning/15 ring-2 ring-warning/10' },
-  active: { label: 'Running', node: 'border-[1.75px] border-primary bg-primary/12 ring-[2.5px] ring-primary/16' },
-};
-
-function StepNode({ state }: { state: keyof typeof STEP_STYLE }) {
-  return (
-    <span className={`inline-flex size-4 items-center justify-center rounded-full ${STEP_STYLE[state].node}`}>
-      {state === 'succeeded' && <Icon name="Check" size={12} />}
-      {state === 'failed' && <Icon name="x" size={12} className="stroke-[2.5]" />}
-      {state === 'active' && <span className="size-[5px] rounded-full bg-primary" />}
-    </span>
-  );
-}
-
 function stepOutcomeOf(outcomes: WorkRailSlice['stepOutcomes'], name: string | undefined) {
   return name !== undefined && outcomes && Object.hasOwn(outcomes, name) ? outcomes[name] : undefined;
 }
@@ -207,52 +188,25 @@ function SliceSteps({ slice, status, attention }: RailSlice & { attention: Atten
   const { currentStep, stepNames, stepOutcomes } = slice;
   if (!currentStep) return null;
   const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
-  const current = !attention ? 'active' : attention.action === 'retry' ? 'failed' : 'waiting';
-  const steps = names.map((name, i): TrackStep => ({
-    name, state: name === currentStep ? current : stepOutcomeOf(stepOutcomes, name) ?? 'pending',
-    ms: slice.stepDurationsMs?.[i],
-  }));
-  return <StepTrack steps={steps} retrying={status.kind === 'retrying'} />;
+  const current = !attention ? 'running' : attention.action === 'retry' ? 'failed' : 'waiting';
+  const steps = names.map((name, i) => {
+    const outcome = name === currentStep ? current : stepOutcomeOf(stepOutcomes, name) ?? 'pending';
+    return railStep(name, outcome, slice.stepDurationsMs?.[i], status.kind === 'retrying');
+  });
+  return <S1StepTrack steps={steps} />;
 }
 
-interface TrackStep {
-  readonly name: string;
-  readonly state: keyof typeof STEP_STYLE;
-  readonly ms: number | null | undefined;
+const STEP_WORD = { done: 'Done', active: 'Running', needs_user: 'Needs you', failed: 'Failed', pending: 'Pending' };
+
+function railStep(name: string, outcome: keyof typeof TRACK_STATE, ms: number | null | undefined, retrying = false) {
+  const state = TRACK_STATE[outcome];
+  const label = readable(name);
+  const word = state === 'active' && retrying ? 'Retrying' : STEP_WORD[state];
+  return { label, state, tooltip: `${label} · ${word}${spent(state === 'done', ms)}` };
 }
 
-function StepTrack({ steps, retrying = false }: { steps: readonly TrackStep[]; retrying?: boolean }) {
-  return (
-    <div className="flex min-w-0 items-start gap-1 overflow-x-auto p-1">
-      {steps.map(({ name, state, ms }, i) => {
-        const title = readable(name);
-        const word = state === 'active' && retrying ? 'Retrying' : STEP_STYLE[state].label;
-        const label = `${title} · ${word}${spent(state === 'succeeded', ms)}`;
-        const connected = steps[i - 1]?.state === 'succeeded';
-        return (
-          <Fragment key={name}>
-            {i > 0 && <span className={`mt-[7.25px] h-[1.5px] min-w-3 flex-1 rounded-full ${connected ? 'bg-primary/70' : 'bg-muted-foreground/40'}`} />}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span role="img" tabIndex={0} aria-label={label} className="flex shrink-0 flex-col items-center gap-[5px] rounded-sm focus-visible:outline-2 focus-visible:outline-primary">
-                  <StepNode state={state} />
-                  <span className={`text-[10.5px] whitespace-nowrap ${state === 'active' ? 'font-medium text-primary' : 'text-muted-foreground'}`}>{title}</span>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent className="tabular-nums">{label}</TooltipContent>
-            </Tooltip>
-          </Fragment>
-        );
-      })}
-    </div>
-  );
-}
-
-function playbookStep({ name, status, startedAt, endedAt }: RailPlaybook['steps'][number]): TrackStep {
-  return {
-    name, state: status === 'running' ? 'active' : status === 'stopped' ? 'failed' : status,
-    ms: startedAt === null || endedAt === null ? null : endedAt - startedAt,
-  };
+function playbookStep({ name, status, startedAt, endedAt }: RailPlaybook['steps'][number]) {
+  return railStep(name, status, startedAt === null || endedAt === null ? null : endedAt - startedAt);
 }
 
 /** A playbook run as a rail card, opening its inspector. */
@@ -271,7 +225,7 @@ export function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPl
           <span className="truncate">{plainTitle(run.title)}</span>
         </span>
       } />
-      {run.steps.length > 1 && <StepTrack steps={run.steps.map(playbookStep)} />}
+      {run.steps.length > 1 && <S1StepTrack steps={run.steps.map(playbookStep)} />}
     </WorkCard>
   );
 }

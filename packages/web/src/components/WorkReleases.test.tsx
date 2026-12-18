@@ -95,8 +95,8 @@ test('releases fall into three groups: the gate first as an attention card, then
   expect(gate?.className).toContain('border-warning/35');
   expect(gate?.textContent).toContain('M6 · Work screen2 slices · ready to ship');
   expect(Array.from(gate?.querySelectorAll('button') ?? []).map((each) => each.textContent?.trim()).filter((text) => text !== 'Preview' && text !== 'Edit')).toEqual(['Release 3.6.0', 'Not yet', '', 'View details', 'Changes']);
-  expect(flight?.textContent).toContain('3.7.0M7 · Nextpublishing2h agoReleasingNotesGatePublishPushing image…');
-  expect(flight?.querySelector('[data-tone="needs_user"]')).not.toBeNull(); // the waiting gate step keeps its own glyph in the track
+  expect(flight?.textContent).toContain('3.7.0M7 · Nextpublishing2h agoReleasingNotes, doneGate, needs your inputPublish, pendingPushing image…');
+  expect(flight?.querySelector('[data-tone="needs_user"]')?.className).toContain('bg-warning/15');
   expect(shipped?.textContent).toContain('3.5.0M5 · SettingsM51 slice · 1h ago');
   expect(regions()).toEqual([]); // no commit, slices or notes until asked for
 });

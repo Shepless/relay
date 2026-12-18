@@ -4,7 +4,7 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { messageOf } from '../transport/error';
-import type { StepTrack } from './relay/Panel';
+import type { S1StepTrack } from './StepTrack';
 import { STEP_STATUS_TONE, type StatusTone } from './relay/Status';
 
 /**
@@ -86,7 +86,7 @@ export function StepBar({ steps }: { readonly steps: Release['steps'] }) {
   );
 }
 
-type TrackSteps = ComponentProps<typeof StepTrack>['steps'];
+type TrackSteps = ComponentProps<typeof S1StepTrack>['steps'];
 
 const TRACK_STATE: Readonly<Record<Release['steps'][number]['status'], TrackSteps[number]['state']>> = {
   pending: 'pending', running: 'active', succeeded: 'done', failed: 'failed', waiting: 'needs_user',

@@ -19,7 +19,8 @@ import { ICONS } from './icons';
 import { Column, Divider, Grid, Row, Spacer, Text } from './Layout';
 import { ActionMenu, Menu } from './Menu';
 import { DrillPage, MobileBody, MobileFooter, PickerTitle, PickRow } from './Mobile';
-import { Card, EmptyState, IconTile, Panel, PanelRow, SettingRow, StatusRow, StepTrack } from './Panel';
+import { S1StepTrack } from '../StepTrack';
+import { Card, EmptyState, IconTile, Panel, PanelRow, SettingRow, StatusRow } from './Panel';
 import { SegmentedControl } from './SegmentedControl';
 import { VIEWPORT_WIDTHS, ViewportSwitch } from './ViewportSwitch';
 import { NavDrawer, NavRail, PageHeader, Toolbar, TopBar } from './Shell';
@@ -363,7 +364,7 @@ test('Panel, rows, cards and states lay out their parts; a pressable row answers
       <Card>Info</Card>
       <IconTile icon="bug" tone="attention" size="lg" />
       <IconTile icon="bug" size="sm" />
-      <StepTrack steps={[{ label: 'Build', state: 'done' }, { label: 'Review', state: 'active' }, { label: 'Review', state: 'pending' }, { label: 'Merge', state: 'needs_user' }, { label: 'Done', state: 'failed' }]} />
+      <S1StepTrack steps={[{ label: 'Build', state: 'done' }, { label: 'Review', state: 'active' }, { label: 'Review', state: 'pending' }, { label: 'Merge', state: 'needs_user' }, { label: 'Done', state: 'failed' }]} />
     </>,
   );
   expect(one(host, 'section > div').className).toContain('divide-hairline');
@@ -383,7 +384,7 @@ test('Panel, rows, cards and states lay out their parts; a pressable row answers
   expect(all(host, 'article').map((card) => card.className.includes('border-dashed'))).toEqual([true, false]);
   expect(all(host, '.bg-warning\\/12, .bg-secondary').length).toBeGreaterThan(1);
   const track = host.lastElementChild as HTMLElement;
-  expect(all(track, '[data-tone]').map((icon) => icon.getAttribute('data-tone'))).toEqual(['completed', 'building', 'planned', 'needs_user', 'failed']);
+  expect(all(track, '[data-tone]').map((icon) => icon.getAttribute('data-tone'))).toEqual(['done', 'active', 'pending', 'needs_user', 'failed']);
   expect(error).not.toHaveBeenCalled(); // no duplicate-key warning
   error.mockRestore();
 });
@@ -707,7 +708,8 @@ test('FullScreenStage keeps its children in place across open and close, covers 
 
 test('a step track step given a click is a button that fires it; one without stays plain text', () => {
   const open = vi.fn();
-  const host = mount(<StepTrack steps={[{ label: 'Build', state: 'done', onClick: open }, { label: 'Merge', state: 'pending' }]} />);
+  const host = mount(<S1StepTrack steps={[{ label: 'Build', state: 'done', onClick: open }, { label: 'Merge', state: 'pending' }]} />);
+  expect(one(host, 'li').className).toContain('after:bg-muted-foreground');
   const buttons = all(host, 'button');
   expect(buttons.map((each) => each.textContent)).toEqual(['Build']);
   act(() => (buttons[0] as HTMLElement).click());

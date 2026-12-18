@@ -10,7 +10,8 @@ import { Badge } from './relay/Badge';
 import { Icon } from './relay/Icon';
 import { Column, Spacer } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
-import { EmptyState, Panel, PanelRow, StatusRow, StepTrack } from './relay/Panel';
+import { S1StepTrack } from './StepTrack';
+import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
 import { StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
@@ -265,7 +266,7 @@ function GateCard({ projectId, release, slices, pulls, open, phone, onToggle }: 
         aside={toggle}
       >
         <Column gap={3}>
-          {release.steps.length > 0 && <div className="overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>}
+          {release.steps.length > 0 && <div className="overflow-x-auto"><S1StepTrack steps={stepTrackOf(release.steps)} /></div>}
           <ReleasePublishPlan projectId={projectId} release={release} />
           <ReleaseNotesEditor projectId={projectId} release={release} />
         </Column>
@@ -315,7 +316,7 @@ function FlightCard({ projectId, release, slices, pulls, open, phone, onToggle }
       />
       {release.steps.length > 0 && (
         <PanelRow>
-          <div className="min-w-0 flex-1 overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>
+          <div className="min-w-0 flex-1 overflow-x-auto"><S1StepTrack steps={stepTrackOf(release.steps)} /></div>
         </PanelRow>
       )}
       <FlightNotices release={release} phone={phone} />
@@ -450,7 +451,7 @@ function ReleaseDetails({ projectId, release, slices, pulls, inCard = false }: R
     <div id={detailsId(release)} role="region" aria-label={`${milestoneName(release)} details`} className="flex min-w-0 flex-1 flex-col gap-4 text-[13px] animate-in fade-in-0">
       {!parts.includes(true) && <p className="text-muted-foreground">No details recorded.</p>}
       {release.commitId !== null && <CommitLine commitId={release.commitId} />}
-      {track && <div className="overflow-x-auto"><StepTrack steps={stepTrackOf(release.steps)} /></div>}
+      {track && <div className="overflow-x-auto"><S1StepTrack steps={stepTrackOf(release.steps)} /></div>}
       {images && <ReleasePublishPlan projectId={projectId} release={release} />}
       {included && <DetailSection title={`Included slices · ${slices.length}`}><IncludedSlices slices={slices} /></DetailSection>}
       {notes !== '' && <NotesDisclosure><ChatMarkdown text={notes} streaming={false} renderCard={() => null} /></NotesDisclosure>}

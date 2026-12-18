@@ -355,7 +355,7 @@ function ModelList({ provider, models, query, route, inStack, onPick }: ModelLis
                 #{rank}
               </Badge>
             )}
-            {chosen && <Icon name="Check" size={14} className="text-primary" />}
+            {chosen && <Icon name="check" size={14} className="text-primary" />}
           </button>
         );
       })}
@@ -384,7 +384,7 @@ function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: read
             className={cn('flex min-w-0 flex-1 items-center gap-2 rounded-md max-md:min-h-11 px-2 py-2 text-left text-[13px] capitalize hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:flex-none md:py-1.5', effort.id === chosen && 'bg-accent font-medium')}
           >
             <span className="min-w-0 flex-1 truncate">{effort.label}</span>
-            {effort.id === chosen && <Icon name="Check" size={14} className="text-primary" />}
+            {effort.id === chosen && <Icon name="check" size={14} className="text-primary" />}
           </button>
         ))}
       </div>
