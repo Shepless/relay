@@ -13,9 +13,23 @@ type Payload = Readonly<Record<string, unknown>>;
 /** Reads a payload kept in `blobs/` by its hash. */
 export type ReadBlob = (hash: string) => string;
 
+const PENDING_COMPACTION = `i.kind = 'model_switch' AND json_valid(i.payload_json)
+  AND json_extract(i.payload_json, '$.reason') = 'compacted' AND json_extract(i.payload_json, '$.status') = 'pending'`;
+
+/**
+ * A successful ACP prompt records its telemetry before the chat runner finalizes the compaction handoff.
+ * Keep the pending divider streaming during that interval so a subscriber resumes before its ordinal.
+ * A later started turn or an idle session (including recovery after restart) settles any abandoned divider.
+ */
+const ITEM_STREAMING = `CASE WHEN t.state = 'running' THEN 1
+  WHEN t.state = 'done' AND t.source = 'compact' AND ${PENDING_COMPACTION}
+    AND (SELECT state FROM sessions WHERE id = i.session_id) = 'running'
+    AND NOT EXISTS (SELECT 1 FROM turns AS later WHERE later.session_id = i.session_id AND later.ordinal > t.ordinal AND later.started_at IS NOT NULL)
+  THEN 1 ELSE 0 END`;
+
 /** The columns `ItemRow` reads, from `items AS i` joined to its blob `b` and turn `t`. */
 export const ITEM_COLUMNS = `i.id AS id, i.ordinal AS ordinal, i.turn_id AS turnId, i.updated_at AS at,
-  i.kind AS kind, i.payload_json AS payload, b.hash AS hash, b.size_bytes AS blobSize, coalesce(t.state = 'running', 0) AS streaming
+  i.kind AS kind, i.payload_json AS payload, b.hash AS hash, b.size_bytes AS blobSize, ${ITEM_STREAMING} AS streaming
   FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id LEFT JOIN turns AS t ON t.id = i.turn_id`;
 
 export interface ItemRow {
@@ -124,12 +138,18 @@ export function addCompacting(conn: Pick<SqlConnection, 'prepare' | 'changed'>, 
   addModelSwitch(conn, sessionId, { fromRunner: runner, fromModel: model, toRunner: runner, toModel: model, reason: 'compacted', status: 'pending' }, at, turnId);
 }
 
-const COMPACTING = `turn_id = ?1 AND kind = 'model_switch' AND json_extract(payload_json, '$.reason') = 'compacted'
-  AND json_extract(payload_json, '$.status') = 'pending'`;
+const COMPACTING = `i.turn_id = ?1 AND ${PENDING_COMPACTION}`;
+
+/** Resends an abandoned divider after the chat goes idle, replacing the cached spinner on followers. */
+export function discardCompacting(conn: Pick<SqlConnection, 'prepare' | 'changed'>, turnId: number): void {
+  const row = conn.prepare(`SELECT id FROM items AS i WHERE ${COMPACTING}
+    AND EXISTS (SELECT 1 FROM turns WHERE id = ?1 AND state = 'done')`).get(turnId) as { id: number } | undefined;
+  if (row) conn.changed('items', row.id);
+}
 
 /** Inside the caller's transaction, after the turn has finished and its usage is available. */
 export function completeCompacted(conn: Pick<SqlConnection, 'prepare' | 'changed'>, turnId: number, at: number, made: PreparedHandoff): void {
-  const row = conn.prepare(`UPDATE items SET payload_json = json_set(payload_json, '$.status', 'switched', '$.handoff', json(?2)),
+  const row = conn.prepare(`UPDATE items AS i SET payload_json = json_set(payload_json, '$.status', 'switched', '$.handoff', json(?2)),
     revision = revision + 1, updated_at = ?3 WHERE ${COMPACTING} RETURNING id`).get(turnId, JSON.stringify(made.handoff), at) as { id: number } | undefined;
   if (!row) return;
   if (made.blob !== null) conn.prepare(INSERT_HANDOFF_BLOB).run(row.id, made.blob.hash, made.blob.sizeBytes);

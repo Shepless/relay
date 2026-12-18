@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
-import { addCompacting, compactPrompt, completeCompacted, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
+import { addCompacting, compactPrompt, completeCompacted, discardCompacting, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
@@ -371,7 +371,11 @@ export class ChatRunner {
       await done.finally(async () => {
         this.inFlight.delete(sessionId);
         if (!saved) await this.retire(sessionId, acp);
-        conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
+        conn.transaction(() => {
+          this.setState(TO_IDLE, sessionId, this.now());
+          // Failed and stopped turns already settled the divider through their turn update.
+          discardCompacting(conn, turnId);
+        });
       });
     });
   }

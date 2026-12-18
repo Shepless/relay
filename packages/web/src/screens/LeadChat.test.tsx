@@ -895,6 +895,31 @@ const compacting = (id: number, turnId: number) => ({
 });
 const nativeHandoff = { strategy: 'native_compact', beforeTokens: 190000, carriedTokens: null, droppedTurns: 1, droppedToolCalls: 0, attachedDocs: [] };
 
+test('leaving after the compact turn reports done resumes its divider and context update', async () => {
+  screenWidth(true);
+  const screen = renderLeadChat();
+  await openChat(screen);
+  const measured = { ...turnMeta(1), contextUsed: 190_000, contextSize: 200_000 };
+  const pending = compacting(3, 2);
+  streamChunk(screen, 3, [item(2, 'assistant_message', 'Planned.'), pending], [measured, { ...turnMeta(2), state: 'running' }]);
+  streamChunk(screen, 4, [pending], [turnMeta(2)]);
+  expect(document.querySelector('[data-model-switch]')?.textContent).toBe('Compacting conversation…');
+  expect(button('Context 95% used')).toBeTruthy();
+
+  act(() => screen.root.unmount());
+  const again = screen.mount();
+  const subId = screen.sent.findLast((message) => message.view?.name === 'chats')?.subId;
+  screen.say({ type: 'view.patch', subId, rev: 2, view: { name: 'chats', value: { chats: [summary('idle')], folders: [], more: false } } });
+  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  const resume = screen.sent.findLast((message) => message.type === 'stream.sub')?.stream?.after;
+  expect(resume).toBe(2);
+  streamChunk(screen, 1, [{ ...pending, streaming: false, status: 'switched', handoff: nativeHandoff }], [turnMeta(2)]);
+  expect(document.querySelectorAll('[data-model-switch]')).toHaveLength(1);
+  expect(document.querySelector('[data-model-switch] button')?.textContent).toBe('Compacted');
+  expect(button('Compacted · updates on next reply')).toBeTruthy();
+  act(() => again.unmount());
+});
+
 test("live: the composer keeps each chat's context meter, Compact, sent history and unsent draft through switching chats and reopening the screen", async () => {
   screenWidth(true);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the meter's tooltip measures its arrow

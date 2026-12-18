@@ -679,8 +679,11 @@ test('compacting runs the runner\'s own /compact when advertised, else hands the
     expect(engine.conn.prepare('SELECT source, state, context_used AS used FROM turns WHERE id = ?').get(turnId))
       .toEqual({ source: 'compact', state: 'done', used: 9231 });
     expect((await rpc(engine, 'chat.item', { sessionId: lead })).context).toEqual({ used: 9231, size: 1048576, quality: 'partial' });
-    const pending = streamed(engine.sent).find((item) => item.turnId === turnId && item.kind === 'model_switch');
+    const revisions = streamed(engine.sent).filter((item) => item.kind === 'model_switch').filter((item) => item.turnId === turnId);
+    const [pending] = revisions;
     expect(pending).toMatchObject({ ...compacted, status: 'pending', streaming: true });
+    // While the runner records usage and prepares the handoff, the same ordinal remains replayable.
+    expect(revisions.every((item) => item.status === 'switched' || item.streaming)).toBe(true);
     expect(await switches(engine, lead)).toMatchObject([{ ...compacted, turnId, id: pending?.id }]);
     const [divider] = await switches(engine, lead);
     expect(divider?.handoff).toMatchObject(mode === 'native'
