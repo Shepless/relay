@@ -40,6 +40,13 @@ test('a carried Replan can return to Build', () => {
   }, { kind: 'building', label: 'Running' })).toEqual(['Build, active—', 'Replan, looped1s', 'Merge, pending—']);
 });
 
+test('a superseded Replan stays visible and pending while Repair returns to Test', () => {
+  expect(marks({
+    stepNames: ['test', 'repair', 'replan', 'merge'], currentStep: 'test',
+    steps: [ran('replan', 'agent', 'pending', 2000), ran('repair', 'repair', 'succeeded', 1000)],
+  }, { kind: 'building', label: 'Running' })).toEqual(['Test, active—', 'Repair, looped1s', 'Replan, pending—', 'Merge, pending—']);
+});
+
 test('a completed slice keeps a successful repair without the return arrow', () => {
   expect(marks({
     steps: [ran('repair', 'repair', 'succeeded', 1000), ran('merge', 'merge', 'succeeded', 2000)],

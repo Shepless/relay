@@ -46,17 +46,21 @@ export const carriedReplan = (run: string, dispatch: string) => `SELECT recovery
   WHERE recovery.id = ${dispatch} AND recovery.run_id <> ${run}
     AND recovery.ended_at IS NOT NULL AND recovery.outcome = 'succeeded'`;
 
-/** A gate has no dispatch. Its revision stays live until the same gate is entered again. */
-export const revisedGate = (run: string) => `SELECT json_extract(revision.data_json, '$.from')
-  FROM pipeline_events AS revision
-  WHERE revision.id = (
-    SELECT id FROM pipeline_events WHERE run_id = ${run} AND kind = 'gate_changes_requested' AND json_valid(data_json)
-    ORDER BY id DESC LIMIT 1
-  )
-    AND NOT EXISTS (
-      SELECT 1 FROM pipeline_events AS entered WHERE entered.run_id = ${run} AND entered.id > revision.id AND entered.kind = 'gate'
-        AND (entered.data_json IS NULL OR json_extract(entered.data_json, '$.step') = json_extract(revision.data_json, '$.from'))
-    )`;
+/** Event ids order returns even within one clock tick. A gate has no dispatch and Replan starts a new run. */
+export const returnOrigin = (run: string) => `SELECT CASE e.kind
+    WHEN 'gate_changes_requested' THEN json_extract(e.data_json, '$.from')
+    WHEN 'replanned' THEN '${REPLAN}'
+    ELSE d.step_name END
+  FROM pipeline_events AS e
+  LEFT JOIN step_dispatches AS d ON e.kind = 'dispatch' AND d.id = e.dispatch_id
+  WHERE e.run_id = ${run} AND (
+    (d.step_type = 'repair' AND d.outcome = 'succeeded')
+    OR e.kind = 'replanned'
+    OR (e.kind = 'gate_changes_requested' AND json_valid(e.data_json) AND NOT EXISTS (
+      SELECT 1 FROM pipeline_events AS entered WHERE entered.run_id = e.run_id AND entered.id > e.id AND entered.kind = 'gate'
+        AND (entered.data_json IS NULL OR json_extract(entered.data_json, '$.step') = json_extract(e.data_json, '$.from'))
+    )))
+  ORDER BY e.id DESC LIMIT 1`;
 
 /**
  * An active slice's run, its running dispatch (the run's newest unended one, by `step_dispatches_active`) and its run's
@@ -71,7 +75,7 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.m
       ORDER BY attempt DESC LIMIT 1
     ) END) AS stepStartedAt,
     lr.pipeline_json AS pipeline,
-    (${revisedGate('pr.run_id')}) AS gateOrigin,
+    (${returnOrigin('pr.run_id')}) AS origin,
     (SELECT json_group_object(step, json_array(outcome, resolvedVerdict, elapsedMs)) FROM (
       SELECT a.step_name AS step, CASE WHEN a.ended_at IS NOT NULL THEN coalesce(a.outcome, a.state) END AS outcome,
         CASE WHEN a.ended_at IS NOT NULL THEN max(0, a.ended_at - a.created_at) END AS elapsedMs,
@@ -82,7 +86,7 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.m
       SELECT step_name, outcome, max(0, ended_at - created_at) AS elapsedMs, verdict AS resolvedVerdict, attempt
       FROM step_dispatches WHERE id = (${carriedReplan('pr.run_id', 'pr.replan_dispatch_id')})
     )) AS attempts`;
-const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS gateOrigin, NULL AS attempts';
+const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS origin, NULL AS attempts';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -173,7 +177,7 @@ interface RailRow extends HoldColumns {
   readonly activeModel: string | null;
   readonly stepStartedAt: number | null;
   readonly pipeline: string | null;
-  readonly gateOrigin: string | null;
+  readonly origin: string | null;
   readonly attempts: string | null;
 }
 
@@ -182,12 +186,12 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, gateOrigin, attempts, ...shown } = row;
+  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, origin, attempts, ...shown } = row;
   return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
     ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
     ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
-    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, gateOrigin) }, liveRunId];
+    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin) }, liveRunId];
 };
 
 /** The enabled steps of a run's workflow snapshot; none when it holds no step list (a legacy or minimal snapshot). */
@@ -228,7 +232,7 @@ function attemptOutcome([outcome, verdict]: [string | null, ReviewVerdict | null
 }
 
 /** Only successful recovery attempts survive a return to an earlier step. */
-function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null, gateOrigin: string | null): Partial<RailSlice> {
+function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null, origin: string | null): Partial<RailSlice> {
   const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
   const reached = (name: string) => Object.hasOwn(attempts, name);
   const succeeded = (name: string) => reached(name) && attempts[name] != null && attemptOutcome(attempts[name]) === 'succeeded';
@@ -240,11 +244,12 @@ function trackOf(pipeline: string | null, attemptsJson: string | null, currentSt
     && (name === currentStep || reached(name)));
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
   if (names.length === 0) return {};
-  const keepDownstream = (name: string) => (types.get(name) === 'repair' || !types.has(name)) && succeeded(name);
+  const keepDownstream = (name: string) => (origin === null || name === origin)
+    && (types.get(name) === 'repair' || !types.has(name)) && succeeded(name);
   const stepOutcomes = Object.fromEntries(names.flatMap((name, index) => {
     const gate = types.get(name) === 'gate';
     const downstream = at >= 0 && index > at;
-    if (gate && (downstream ? name === gateOrigin : index < progress)) return [[name, 'succeeded'] as const];
+    if (gate && (downstream ? name === origin : index < progress)) return [[name, 'succeeded'] as const];
     // Steps after the current one are still to come: an earlier pass's outcome there is stale.
     if (downstream && !keepDownstream(name)) return [];
     const attempt = reached(name) ? attempts[name] : undefined;

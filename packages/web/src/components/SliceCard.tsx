@@ -1,12 +1,12 @@
 import { HoldHints } from './HoldHints';
-import { isInFlight, sliceStatusOf, type SliceId } from '@relay-v3/contract';
+import { isDone, isInFlight, sliceStatusOf, type SliceId } from '@relay-v3/contract';
 import { openSettings } from '../layouts/nav';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
-import { RailSliceTrack, SliceTrack, useNow } from './SliceStepTrack';
+import { RailSliceTrack, SliceStepTrack, SliceTrack, useNow } from './SliceStepTrack';
 import { timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { useSlideOver } from '../layouts/slide-over';
@@ -58,6 +58,16 @@ function SubscribedSlice({ projectId, card, open, fallback }: Pick<SliceCardProp
   return <LiveSliceCard slice={slice} code={code ? `${code} · ${slice.position}` : null} projectId={projectId} open={open} />;
 }
 
+/** Completed runs leave the active rail. Share the drawer's ordered steps and dispatch timings. */
+function FinishedTrack({ slice, projectId }: { slice: ScopeSlice; projectId: string }) {
+  const detail = useView({ name: 'slice', projectId, sliceId: slice.sliceId });
+  const status = sliceStatusOf(slice);
+  if (detail.status !== 'ready' || detail.value.currentStep !== null || !detail.value.steps.length) {
+    return <SliceTrack entries={slice.steps} current={null} status={status} />;
+  }
+  return <SliceStepTrack detail={detail.value} status={status} now={slice.timing.endedAt ?? Date.now()} durations={false} />;
+}
+
 /** Share the Agents subscription for inserted recovery steps and per-attempt timings absent from roadmapScope. */
 function ActiveTrack({ slice, projectId }: { slice: ScopeSlice; projectId: string }) {
   const rail = useView({ name: 'workRail', projectId });
@@ -90,7 +100,8 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
       {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
       {!decision && <>
         {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
-        {projectId && slice.currentStep ? <ActiveTrack slice={slice} projectId={projectId} />
+        {projectId && isDone(status) ? <FinishedTrack slice={slice} projectId={projectId} />
+          : projectId && slice.currentStep ? <ActiveTrack slice={slice} projectId={projectId} />
           : <SliceTrack entries={slice.steps} current={slice.currentStep} status={status} />}
       </>}
       {decision && projectId && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}

@@ -80,6 +80,7 @@ interface SliceStepTrackProps {
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
   readonly now: number;
+  readonly durations?: boolean;
 }
 
 export function elapsed(ms: number): string {
@@ -87,7 +88,8 @@ export function elapsed(ms: number): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }
 
-function stepMs(step: Step, now: number) {
+function stepMs(step: Step, now: number, retrying: boolean) {
+  if (retrying && step.startedAt != null) return now - step.startedAt;
   if (step.durationMs != null) return step.durationMs;
   if (step.startedAt == null || (step.endedAt == null && step.status !== 'running')) return null;
   return (step.endedAt ?? now) - step.startedAt;
@@ -110,7 +112,7 @@ function recovery(step: Pick<Entry, 'name' | 'type' | 'recovery'>) {
 function visible(step: Entry, current: string | null) {
   if (!recovery(step) || step.name === current) return true;
   const mark = MARK_OF[step.status];
-  return current === null ? mark !== 'pending' && mark !== undefined : mark === 'done';
+  return current === null ? mark !== 'pending' && mark !== undefined : mark === 'done' || mark === 'pending';
 }
 
 function trackStep(entry: Entry, state: TrackState, retrying: boolean, durations: boolean) {
@@ -126,7 +128,8 @@ export function SliceTrack({ entries, current, status, durations = false }: {
 }) {
   const shown = entries.filter(step => visible(step, status.kind === 'stopped' ? null : current));
   const to = shown.findIndex(step => step.name === current);
-  const from = to < 0 ? -1 : shown.findLastIndex((step, index) =>
+  // Only the latest return remains successful downstream in the live projections.
+  const from = to < 0 ? -1 : shown.findIndex((step, index) =>
     index > to && (recovery(step) || step.type === 'gate') && MARK_OF[step.status] === 'done');
   const steps = shown.map((step, index) => {
     const mark = index === to && isInFlight(status) ? 'active' : MARK_OF[step.status] ?? 'pending';
@@ -170,7 +173,7 @@ function undispatchedMark(name: string, index: number, progress: number, current
   return index < progress ? 'done' : 'pending';
 }
 
-export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
+export function SliceStepTrack({ detail, status, now, durations = true }: SliceStepTrackProps) {
   const reached = new Map(detail.steps.map(step => [step.name, step]));
   const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
   // Recovery can bypass gates and runs out of order (even as the current step), so only a later normal step proves approval.
@@ -182,9 +185,10 @@ export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
   const entries = names.map((name, index) => {
     const step = reached.get(name);
     if (!step) return { name, status: undispatchedMark(name, index, progress, detail.currentStep, status) };
-    return { name, type: step.type, status: markOf(step, status), ms: stepMs(step, now) };
+    const retrying = name === detail.currentStep && status.kind === 'retrying';
+    return { name, type: step.type, status: markOf(step, status), ms: stepMs(step, now, retrying) };
   });
-  return <SliceTrack entries={entries} current={detail.currentStep} status={status} durations />;
+  return <SliceTrack entries={entries} current={detail.currentStep} status={status} durations={durations} />;
 }
 
 const GLYPHS = new Map<string, IconName>([

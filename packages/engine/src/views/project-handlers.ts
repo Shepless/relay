@@ -9,7 +9,7 @@ import { assertSavedRecord } from '../tools/records';
 import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { searchRoadmap } from './roadmap-search';
-import { carriedReplan, revisedGate, ruledTrackStatus, stepNamesOf, trackVerdict } from './work-rail';
+import { carriedReplan, returnOrigin, ruledTrackStatus, stepNamesOf, trackVerdict } from './work-rail';
 
 type Target = RpcInput<'roadmap.item'>;
 /** Where a check run's output is kept; without it a failed check shows the failure its step recorded. */
@@ -150,9 +150,10 @@ const [PASSED, FAILED] = ['passed', 'failed'] as const;
 export const resultOf = (outcome: string | null): Result => (outcome === PASSED || outcome === FAILED ? outcome : 'unknown');
 
 /** The slice's latest run, through `runs_slice`. */
-const LATEST_RUN = `SELECT r.id, r.pipeline_json AS pipeline, (${revisedGate('r.id')}) AS gateOrigin
+const LATEST_RUN = `SELECT r.id, r.pipeline_json AS pipeline,
+    CASE WHEN r.ended_at IS NULL THEN (${returnOrigin('r.id')}) END AS origin
   FROM runs AS r WHERE r.slice_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT 1`;
-type LatestRun = { id: string; pipeline: string; gateOrigin: string | null };
+type LatestRun = { id: string; pipeline: string; origin: string | null };
 /** A dispatch's standing: running until it ends, then how it ended. */
 const statusSql = (alias = ''): string => {
   const column = (name: string): string => `${alias}${name}`;
@@ -251,12 +252,16 @@ function latestTrack(conn: Pick<SqlConnection, 'prepare'>, row: SliceRow, run: L
     .map(({ verdict, ...step }) => stepOf({ ...step, status: ruledTrackStatus(step.status, verdict) }));
   const reached = new Set(steps.map(step => step.name));
   const names = stepNamesOf(run.pipeline, name => reached.has(name), row.currentStep);
-  const { gateOrigin } = run;
+  const { origin } = run;
   const at = row.currentStep === null ? -1 : names.indexOf(row.currentStep);
-  if (gateOrigin !== null && at >= 0 && names.indexOf(gateOrigin) > at) {
-    steps.push({ name: gateOrigin, type: 'gate', status: 'succeeded' });
+  if (origin === null || at < 0) return { steps, stepNames: names };
+  const downstream = new Set(names.slice(at + 1));
+  if (downstream.has(origin) && !reached.has(origin)) {
+    steps.push({ name: origin, type: 'gate', status: 'succeeded' });
   }
-  return { steps, stepNames: names };
+  const projected = steps.map(step => downstream.has(step.name) && step.name !== origin && step.status === 'succeeded'
+    ? { ...step, status: 'pending' } : step);
+  return { steps: projected, stepNames: names };
 }
 
 /** Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions, its ticked tasks and

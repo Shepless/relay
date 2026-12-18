@@ -443,18 +443,44 @@ test('Replan carries across the runner’s restart and sits before Merge after r
   }
 });
 
-test('revising a real gate without Repair uses the event until the pipeline reaches the gate again', async () => {
+test('a successful review Repair supersedes the Replan carried into this run', async () => {
+  const engine = engineWith([{ n: 1, state: 'queued', updatedAt: 1 }]);
+  const clock = testClock();
+  const { adapters } = scriptedAdapters({ test: ['fail', 'fail'], review: ['changes_needed'] });
+  const runner = testRunner(engine.conn, adapters, clock);
+  const id = slice(1);
+  runner.start(id, workflow('feature', {}, { repair: { max_retries: 0 } }));
+  for (const step of ['build', 'test', 'repair', 'test', 'replan', 'build', 'test', 'review', 'repair']) {
+    expect(workRailSource(engine.conn).load().active[0]?.currentStep).toBe(step);
+    clock.add(10);
+    await runner.advance(id);
+  }
+  const { rail, detail } = await expectTracks(engine, 'test', 'repair');
+  expect(rail?.stepOutcomes?.replan).toBeUndefined();
+  expect(detail.steps.find(step => step.name === 'replan')?.status).toBe('pending');
+
+  await runner.run(id);
+  const completed = await projectHandlers(engine.conn, clock.now)['pipeline.slice']({ sliceId: id });
+  expect(completed).toMatchObject({ state: 'completed', currentStep: null, stepNames: ['build', 'test', 'review', 'repair', 'replan', 'merge'] });
+  expect(completed.steps.filter(step => step.status === 'succeeded' && step.durationMs != null)).toHaveLength(6);
+});
+
+test.each([false, true])('a revised gate yields to the latest return with Repair enabled = %s', async enabled => {
   const engine = engineWith([{ n: 1, state: 'queued', updatedAt: 1 }]);
   const { conn } = engine;
   const id = slice(1);
   const runner = testRunner(conn, scriptedAdapters().adapters);
-  runner.start(id, workflow('feature', {}, { human_gate: { enabled: true }, repair: { enabled: false } }));
+  runner.start(id, workflow('feature', {}, { human_gate: { enabled: true }, repair: { enabled } }));
   expect(await runner.run(id)).toEqual({ status: 'held' });
   runner.resolveGate(id, false, 'Revise the build', true);
 
-  for (const step of ['build', 'test', 'review']) {
-    const { rail, detail } = await expectTracks(engine, step, 'human_gate');
-    expect(detail.steps.find(entry => entry.name === 'human_gate')?.dispatchId).toBeUndefined();
+  for (const step of [enabled ? 'repair' : 'build', 'test', 'review']) {
+    const repaired = enabled && step !== 'repair';
+    const { rail, detail } = await expectTracks(engine, step, repaired ? 'repair' : 'human_gate');
+    if (repaired) {
+      expect(rail?.stepOutcomes?.human_gate).toBeUndefined();
+      expect(detail.steps.some(entry => entry.name === 'human_gate')).toBe(false);
+    }
     expect(rail?.stepOutcomes?.merge).toBeUndefined();
     await runner.advance(id);
   }
