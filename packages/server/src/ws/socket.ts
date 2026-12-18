@@ -7,6 +7,8 @@ import { isDirectLocal } from '../auth/provider';
 const ACCEPT_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 /** A client message larger than this closes the socket: no RPC or subscription comes near it. */
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+// Leave room for a full base64 terminal snapshot and concurrent view updates.
+const MAX_QUEUED_BYTES = 8 * 1024 * 1024;
 
 /** How often a quiet socket is pinged; one that has sent nothing by the next ping is gone. */
 const KEEP_ALIVE_MS = 30_000;
@@ -58,9 +60,11 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
   const write = (opcode: number, payload: Buffer | string): void => {
     if (!open || !socket.writable) return;
     const length = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.length;
+    const header = frameHeader(opcode, length);
+    if (socket.writableLength + header.length + length > MAX_QUEUED_BYTES) return destroy();
     socket.cork();
     try {
-      socket.write(frameHeader(opcode, length));
+      socket.write(header);
       if (length > 0) socket.write(payload);
     } finally {
       socket.uncork();

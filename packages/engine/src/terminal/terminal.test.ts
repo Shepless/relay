@@ -4,6 +4,13 @@ import { join } from 'node:path';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { expect, test, vi } from 'vitest';
 import { EngineSession } from '../views/session';
+import { ProjectTerminal } from './terminal';
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
 
 test.skipIf(process.platform === 'win32')('a project PTY replays its byte tail and reaps shells on restart, close and drain', async () => {
   const repoDir = realpathSync(mkdtempSync(join(tmpdir(), 'relay-pty-')));
@@ -32,14 +39,18 @@ test.skipIf(process.platform === 'win32')('a project PTY replays its byte tail a
     await received;
     waiting = undefined;
   };
-  const pid = async () => {
-    await run('echo shell=$$', /shell=\d+\r\n/);
-    return Number(/shell=(\d+)/.exec(output)?.[1]);
+  const jobs = async () => {
+    await run(`echo shell=$$; sh -c 'trap "" HUP; echo background=$$; sleep 600; echo done' &`, /background=\d+\r\n/);
+    const leader = Number(/shell=(\d+)/.exec(output)?.[1]);
+    const background = Number(/background=(\d+)/.exec(output)?.[1]);
+    return () => {
+      for (const pid of [leader, background]) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    };
   };
   try {
     await subscribe();
     await session.answer('terminal.open', { rows: 33, cols: 94 });
-    const first = await pid();
+    const checkRestart = await jobs();
     await run('pwd; echo "$TERM"; stty size', /33 94\r\n/);
     expect(output).toContain(repoDir + '\r\nxterm-256color\r\n');
     await session.answer('terminal.resize', { rows: 45, cols: 112 });
@@ -52,17 +63,90 @@ test.skipIf(process.platform === 'win32')('a project PTY replays its byte tail a
     await subscribe();
     expect(output).toBe(tail);
     await session.answer('terminal.restart', {});
-    expect(() => process.kill(first, 0)).toThrow(/ESRCH/);
-    const second = await pid();
+    checkRestart();
+    const checkClose = await jobs();
     await session.answer('terminal.close', {});
-    expect(() => process.kill(second, 0)).toThrow(/ESRCH/);
+    checkClose();
     await session.answer('terminal.open', {});
-    const third = await pid();
+    const checkDrain = await jobs();
     await session.drain();
-    expect(() => process.kill(third, 0)).toThrow(/ESRCH/);
+    checkDrain();
   } finally {
     await session.drain();
     vi.unstubAllEnvs();
     rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('resize reaches a raw foreground program while its unread paste blocks input', async () => {
+  vi.stubEnv('SHELL', 'sh');
+  const ready = gate();
+  const pasted = gate();
+  const resized = gate();
+  let output = '';
+  const terminal = new ProjectTerminal(tmpdir(), ({ stream }) => {
+    if (stream.name !== 'terminal') return;
+    output += Buffer.from(stream.chunk.base64, 'base64').toString();
+    if (output.includes('raw-ready\n')) ready.resolve();
+    if (output.includes('paste-ready\n')) pasted.resolve();
+    if (output.includes('columns=123, lines=42')) resized.resolve();
+  });
+  try {
+    terminal.subscribe('t');
+    await terminal.open({});
+    terminal.write({ data: `python3 -uc 'import os, select, signal, tty
+tty.setraw(0)
+signal.signal(signal.SIGWINCH, lambda *_: print(os.get_terminal_size()))
+print("raw-ready")
+select.select([0], [], [])
+print("paste-ready")
+signal.pause()'\n` });
+    await ready.promise;
+    terminal.write({ data: 'a'.repeat(65_536) });
+    await pasted.promise;
+    terminal.write({ cols: 123, rows: 42 });
+    await resized.promise;
+    expect(output).not.toContain('aaaa');
+  } finally {
+    await terminal.close();
+    vi.unstubAllEnvs();
+  }
+});
+
+test.skipIf(process.platform === 'win32')('a stalled IPC write holds back the next tab and resumes without losing PTY bytes', async () => {
+  vi.stubEnv('SHELL', 'sh');
+  const stalled = gate();
+  const release = gate();
+  const done = gate();
+  let first = '';
+  let second = '';
+  let blocked = false;
+  const terminal = new ProjectTerminal(tmpdir(), ({ subId, stream }) => {
+    if (stream.name !== 'terminal') return;
+    const text = Buffer.from(stream.chunk.base64, 'base64').toString();
+    if (subId === 'first') first += text;
+    else second += text;
+    if (!blocked && first.includes('xxxx')) {
+      blocked = true;
+      stalled.resolve();
+      return release.promise;
+    }
+    if (second.includes('xxxxend')) done.resolve();
+  });
+  try {
+    terminal.subscribe('first');
+    await terminal.open({});
+    terminal.write({ data: `python3 -c 'print("x" * 1500000 + "end")'\n` });
+    await stalled.promise;
+    terminal.subscribe('second');
+    expect(second).toBe('');
+    release.resolve();
+    await done.promise;
+    expect(second).toBe(first);
+    expect(first).toContain('x'.repeat(1_500_000) + 'end');
+  } finally {
+    release.resolve();
+    await terminal.close();
+    vi.unstubAllEnvs();
   }
 });

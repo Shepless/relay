@@ -1,5 +1,6 @@
 import type { RpcInput, StreamDelta } from '@relay-v3/contract';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { Writable } from 'node:stream';
 import { bridge } from './bridge';
 
 type Size = RpcInput<'terminal.resize'>;
@@ -27,6 +28,7 @@ class Scrollback {
 
 interface Live {
   child: ChildProcessWithoutNullStreams;
+  control: Writable;
   closed: Promise<void>;
   ready: Promise<void>;
 }
@@ -36,25 +38,47 @@ export class ProjectTerminal {
   private history: Scrollback | undefined;
   private size: Size = { cols: 80, rows: 24 };
   private readonly subscribers = new Map<string, number>();
+  private readonly pending = new Map<string, Chunk | null>();
+  private sending = false;
   private stopping: Promise<void> | undefined;
 
-  constructor(private readonly cwd: string | undefined, private readonly send: (delta: StreamDelta) => void) {}
+  constructor(private readonly cwd: string | undefined, private readonly send: (delta: StreamDelta) => void | Promise<void>) {}
 
   subscribe(id: string): void {
-    this.emit(id, 1, { snapshot: true, running: !!this.live, base64: this.history?.snapshot() ?? '' });
+    this.subscribers.set(id, 0);
+    this.pending.set(id, null);
+    void this.flush();
   }
 
   unsubscribe(id: string): void {
     this.subscribers.delete(id);
+    this.pending.delete(id);
   }
 
-  private emit(id: string, seq: number, chunk: Chunk): void {
-    this.subscribers.set(id, seq);
-    this.send({ type: 'stream.delta', subId: id, seq, stream: { name: 'terminal', chunk } });
+  // One IPC write in flight across all tabs, including reattaches. Materialize snapshots only at send time.
+  private async flush(): Promise<void> {
+    this.live?.child.stdout.pause();
+    if (this.sending) return;
+    this.sending = true;
+    try {
+      for (const [subId, update] of this.pending) {
+        this.pending.delete(subId);
+        const seq = (this.subscribers.get(subId) ?? 0) + 1;
+        this.subscribers.set(subId, seq);
+        const chunk = update ?? { snapshot: true, running: !!this.live, base64: this.history?.snapshot() ?? '' };
+        await this.send({ type: 'stream.delta', subId, seq, stream: { name: 'terminal', chunk } });
+      }
+    } finally {
+      this.sending = false;
+      this.live?.child.stdout.resume();
+    }
   }
 
   private broadcast(base64 = '', snapshot = false): void {
-    for (const [id, seq] of this.subscribers) this.emit(id, seq + 1, { base64, snapshot, running: !!this.live });
+    const chunk = { base64, snapshot, running: !!this.live };
+    // A restart or close can overtake a queued update. Replace it with the latest snapshot.
+    for (const id of this.subscribers.keys()) this.pending.set(id, this.pending.has(id) ? null : chunk);
+    void this.flush();
   }
 
   async open(size: RpcInput<'terminal.open'>): Promise<void> {
@@ -65,7 +89,9 @@ export class ProjectTerminal {
     const { SHELL, HOME, PATH, USER, LANG, LOGNAME, TMPDIR } = process.env;
     const child = spawn('python3', ['-I', '-c', bridge, String(this.size.rows), String(this.size.cols), SHELL || 'sh'], {
       cwd: this.cwd, env: { SHELL, HOME, PATH, USER, LANG, LOGNAME, TMPDIR, TERM: 'xterm-256color' },
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     });
+    const control = child.stdio[3] as Writable;
     this.history = new Scrollback();
     const closed = new Promise<void>(resolve => child.once('close', () => {
       this.live = undefined;
@@ -78,7 +104,7 @@ export class ProjectTerminal {
         reject(new Error('Terminal startup timed out'));
       }, 5000);
       child.on('error', reject);
-      for (const pipe of [child.stdin, child.stdout, child.stderr]) {
+      for (const pipe of [child.stdin, child.stdout, child.stderr, control]) {
         pipe.on('error', () => { void this.close(); });
       }
       // A single byte cannot be split across stream reads.
@@ -92,7 +118,7 @@ export class ProjectTerminal {
         reject(new Error('Could not start the project shell'));
       });
     });
-    this.live = { child, closed, ready };
+    this.live = { child, control, closed, ready };
     this.broadcast('', true);
     child.stdout.on('data', (data: Buffer) => {
       this.history?.append(data);
@@ -102,20 +128,27 @@ export class ProjectTerminal {
   }
 
   write(message: Size | RpcInput<'terminal.input'>): void {
-    const input = this.live?.child.stdin;
+    const input = 'cols' in message ? this.live?.control : this.live?.child.stdin;
     if (!input?.writable || this.stopping) throw new Error('Terminal is closed');
-    if (input.writableLength >= capacity) throw new Error('Terminal input buffer is full');
-    input.write(JSON.stringify(message) + '\n');
-    if ('cols' in message) this.size = message;
+    const data = 'cols' in message ? Buffer.alloc(4) : Buffer.from(message.data);
+    if (input.writableLength + data.length > capacity) throw new Error('Terminal input buffer is full');
+    if ('cols' in message) {
+      data.writeUInt16BE(message.rows);
+      data.writeUInt16BE(message.cols, 2);
+      this.size = message;
+    }
+    input.write(data);
   }
 
   async close(): Promise<void> {
     if (this.stopping) return this.stopping;
     this.history = undefined;
     if (!this.live) return;
-    const { child, closed } = this.live;
+    const { child, control, closed } = this.live;
     this.stopping = closed;
-    child.stdin.end();
+    control.end();
+    child.stdin.destroy();
+    child.stdout.destroy();
     const stop = setTimeout(() => child.kill(), 300);
     const kill = setTimeout(() => child.kill('SIGKILL'), 2000);
     await closed;

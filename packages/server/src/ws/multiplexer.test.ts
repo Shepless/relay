@@ -1,11 +1,15 @@
 import { ADAPTER_CAPABILITIES, DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
+import { Duplex } from 'node:stream';
 import { expect, test } from 'vitest';
 import { PreviewManager } from '../previews/manager';
 import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';
 import type { ProjectServices } from './project-served';
 import { PolledViewService } from './server-view';
+import { acceptWebSocket } from './socket';
 import { workflowServices } from './workflows-served';
 
 const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
@@ -394,4 +398,31 @@ test('terminal controls and output share the selected project engine', async () 
   engine('p', { type: 'stream.delta', subId: subscription.subId, seq: 1, stream });
   expect(client.got).toEqual([{ type: 'stream.delta', subId: 'shell', seq: 1, stream }]);
   client.close();
+});
+
+test('a stalled socket can queue a full terminal snapshot but is disconnected before output grows unbounded', async () => {
+  const { mux, sent, holds, engine, settle } = host();
+  const req = new IncomingMessage(new Socket());
+  req.headers = { upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' };
+  // Withhold the write callback so no bytes ever drain.
+  const socket = new Duplex({ read() {}, write() {} });
+  acceptWebSocket(req, socket, Buffer.alloc(0), peer => {
+    const client = mux.connect(peer);
+    client.message(JSON.stringify({ type: 'stream.sub', subId: 'shell', stream: { name: 'terminal', projectId: 'p' } }));
+    return client;
+  });
+  await settle();
+  const sub = sent[0]?.[1];
+  if (sub?.type !== 'stream.sub') throw new Error('Missing terminal subscription');
+  const send = (seq: number, base64: string) => engine('p', {
+    type: 'stream.delta', subId: sub.subId, seq,
+    stream: { name: 'terminal', chunk: { snapshot: seq === 1, running: true, base64 } },
+  });
+  send(1, Buffer.alloc(1024 * 1024).toString('base64'));
+  expect(socket.destroyed).toBe(false);
+  const chunk = Buffer.alloc(65_536).toString('base64');
+  for (let seq = 2; seq <= 100 && !socket.destroyed; seq++) send(seq, chunk);
+  expect(socket.destroyed).toBe(true);
+  expect(holds.held).toBe(0);
+  expect(sent.at(-1)).toEqual(['p', { type: 'stream.unsub', subId: sub.subId }]);
 });

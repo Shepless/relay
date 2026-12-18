@@ -184,6 +184,17 @@ const session: EngineSession = new EngineSession({
   worktrees,
   recordsDir,
   send,
+  sendTerminal: message => new Promise<void>(resolve => {
+    if (!process.connected || !process.send) return resolve();
+    // Wait for completion even when send() returns true, so the next tab or chunk cannot queue behind it.
+    process.send(message, error => {
+      if (error) {
+        fail('sending terminal output')(error);
+        if (process.connected) process.disconnect();
+      }
+      resolve();
+    });
+  }),
   bridge,
   tools: lead,
   // A run of the project check from Project settings waits for a `test` lease, as the pipeline's checks do.

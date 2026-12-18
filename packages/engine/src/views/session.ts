@@ -135,6 +135,8 @@ export interface EngineSessionOptions {
   /** The project's `blobs/`: chat payloads too large to keep inline in `items`. */
   readonly blobs: BlobStore;
   readonly send: (message: EngineToServer) => void;
+  /** A buffered IPC transport resolves this only when its write has flushed. */
+  readonly sendTerminal?: (message: EngineToServer) => Promise<void>;
   /** The project's repository: without it, `chat.files` stays unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found. */
   readonly repoDir?: string;
   /** The project's worktrees: with them, reading the pull requests settles the open ones GitHub has merged or closed. */
@@ -226,7 +228,7 @@ export class EngineSession {
     const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
     const queue = new ChatQueue(conn, options.blobs, this.now);
     const { worktrees, repoDir } = options;
-    this.terminal = new ProjectTerminal(repoDir, send);
+    this.terminal = new ProjectTerminal(repoDir, options.sendTerminal ?? send);
     const git = worktrees && repoDir ? {
       views: { source: liveSource(conn, worktrees, repoDir, this.stopCalls.signal, call => this.track(call)) },
       handlers: gitHandlers({ conn, repoDir, worktrees, signal: this.stopCalls.signal }),

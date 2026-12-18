@@ -1,7 +1,7 @@
 // Keep the bridge outside the shell's session so it can reap the session leader on EOF.
 // Isolated Python (-I) prevents project-local modules from shadowing the standard library.
 export const bridge = String.raw`
-import errno, fcntl, json, os, pty, select, signal, struct, subprocess, sys, termios
+import errno, fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
 
 master, slave = pty.openpty()
 
@@ -13,15 +13,27 @@ def controlling_terminal():
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 def pump():
-    for fd in (master, 0, 1):
+    control = 3
+    for fd in (master, 0, 1, control):
         os.set_blocking(fd, False)
-    commands, pending, output = bytearray(), bytearray(), bytearray()
+    sizes, pending, output = bytearray(), bytearray(), bytearray()
     while True:
-        reads = [] if pending else [0]
+        reads = [control]
+        if not pending:
+            reads.append(0)
         if not output:
             reads.append(master)
         writes = ([master] if pending else []) + ([1] if output else [])
         readable, writable, _ = select.select(reads, writes, [])
+        if control in readable:
+            data = os.read(control, 4096)
+            if not data:
+                return
+            sizes.extend(data)
+            end = len(sizes) // 4 * 4
+            if end:
+                resize(*struct.unpack_from("!HH", sizes, end - 4))
+                del sizes[:end]
         if master in readable:
             data = os.read(master, 32768)
             if not data:
@@ -33,19 +45,33 @@ def pump():
             data = os.read(0, 32768)
             if not data:
                 return
-            commands.extend(data)
-            while b"\n" in commands:
-                line, _, commands = commands.partition(b"\n")
-                msg = json.loads(line)
-                if "data" in msg:
-                    pending.extend(msg["data"].encode("utf-8", "replace"))
-                else:
-                    resize(msg["rows"], msg["cols"])
+            pending.extend(data)
         if master in writable:
             del pending[:os.write(master, pending)]
 
 def stop(*_):
     raise SystemExit
+
+def session_groups(leader):
+    # Darwin ps lacks Linux's SID selector. Both support listing PIDs, and
+    # getsid still identifies background jobs after their terminal hangs up.
+    groups = set()
+    try:
+        pids = subprocess.check_output(["ps", "-A", "-o", "pid="],
+                                       env={"PATH": os.defpath}, timeout=0.5)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        return groups
+    for token in pids.split():
+        if not token.isdigit():
+            continue
+        pid = int(token)
+        try:
+            if os.getsid(pid) == leader:
+                groups.add(os.getpgid(pid))
+        except (ProcessLookupError, PermissionError):
+            continue
+    return groups
 
 resize(int(sys.argv[1]), int(sys.argv[2]))
 shell = subprocess.Popen([sys.argv[3], "-i"], stdin=slave, stdout=slave,
@@ -64,21 +90,29 @@ finally:
         foreground = os.tcgetpgrp(master)
     except OSError:
         foreground = 0
+    groups = session_groups(shell.pid) | {shell.pid, foreground}
+    groups.difference_update({0, -1})
     # Hang up first so an interactive shell can notify its jobs and save history.
     os.close(master)
-    groups = {shell.pid, foreground} - {0, -1}
     def notify(sig):
-        for group in groups:
+        for group in groups.copy():
             try:
                 os.killpg(group, sig)
             except ProcessLookupError:
-                pass
+                groups.discard(group)
     notify(signal.SIGHUP)
     try:
         shell.wait(timeout=0.2)
-        groups.discard(shell.pid)
     except subprocess.TimeoutExpired:
         pass
+    # Catch groups created during the shell's hangup handlers.
+    groups.update(session_groups(shell.pid))
     notify(signal.SIGKILL)
-    shell.wait()
+    shell.wait(timeout=0.2)
+    # A job may have been reparented. Give init a bounded interval to reap it.
+    deadline = time.monotonic() + 0.2
+    while groups and time.monotonic() < deadline:
+        notify(0)
+        if groups:
+            time.sleep(0.005)
 `;
