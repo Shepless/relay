@@ -440,7 +440,7 @@ test('questions asked together are one wizard stepped by number keys, Back and S
   await click(byText('Dim'));
   await click(byText('Answer'));
   expect(actions.answer).toHaveBeenCalledWith({ 'Which theme?': 'Dim' });
-  expect(document.body.textContent).toContain('Answered· Which theme? Dim');
+  expect(document.body.textContent).toContain('Answered· 2 questions');
 
   const frame = document.querySelector('iframe');
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');

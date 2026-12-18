@@ -95,12 +95,15 @@ function approvedChoice(questions: readonly WizardQuestion[], resolved: string |
   return action && (resolved === action || resolved?.startsWith(`${action} — `));
 }
 
+/** Skipped questions are not counted: a card with one answer among several reads as that answer, not as "2 questions". Without the chat's record, every question counts. */
+const answeredCount = (questions: readonly WizardQuestion[], answers: ApprovalCardProps['answers']) =>
+  answers === undefined ? questions.length : questions.filter((item) => answers[item.key] !== undefined).length;
+
 /** How a settled card reads: its label, its one-line summary, and whether it opens to question/answer pairs. */
 function outcomeOf(questions: readonly WizardQuestion[], resolved: string | undefined, answers: ApprovalCardProps['answers'], external: boolean) {
   const label = external ? 'Settled' : approvedChoice(questions, resolved) ? 'Approved' : 'Answered';
-  // Skipped questions are not counted: a card with one answer among several reads as that answer, not as "2 questions".
-  const answered = answers === undefined ? questions.length : questions.filter((item) => answers[item.key] !== undefined).length;
-  const summary = !external && answered > 1 ? `${answered} questions` : resolved || plainTitle(questions[0]?.title ?? label);
+  const answered = answeredCount(questions, answers);
+  const summary = !external && Boolean(resolved) && answered > 1 ? `${answered} questions` : resolved || plainTitle(questions[0]?.title ?? label);
   return { label, summary, paired: !external && questions.length > 1 && answers !== undefined && answered > 0 };
 }
 
@@ -142,7 +145,7 @@ function AnswerText({ question, answer }: { readonly question: WizardQuestion; r
   if (kindOf(question) !== 'multi') return <span className="whitespace-pre-wrap">{answer}</span>;
   return (
     <ul className="list-inside list-disc">
-      {answer.replace(/^- /gm, '').split('\n').filter(Boolean).map((line) => <li key={line}>{line}</li>)}
+      {answer.replace(/^- /gm, '').split('\n').filter(Boolean).map((line, index) => <li key={`${index}:${line}`}>{line}</li>)}
     </ul>
   );
 }

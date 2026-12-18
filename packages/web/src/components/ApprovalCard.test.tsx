@@ -58,8 +58,13 @@ test('a single-question card, a multi card with only its optimistic summary, and
   expect(partial.querySelector('summary')?.textContent).toContain('Answered· Where? Here');
   expect(partial.querySelectorAll('dl > div')).toHaveLength(3);
 
+  expect(optimistic.querySelector('summary')?.textContent).toContain('Answered· 3 questions');
   expect(optimistic.querySelector('dl')).toBeNull();
   expect(optimistic.querySelector('[data-slot="settled"]')?.textContent).toContain('Where? Here · Which checks? Tests');
+
+  const unanswered = settled({ questions: QUESTIONS, resolved: '' });
+  expect(unanswered.querySelector('summary')?.textContent).toContain('Where?');
+  expect(unanswered.querySelector('summary')?.textContent).not.toContain('questions');
 
   const external = settled({ questions: QUESTIONS, resolved: 'Already removed', settledExternally: true, answers: { where: 'Here' } });
   expect(external.querySelector('summary')?.textContent).toContain('Settled· Already removed');

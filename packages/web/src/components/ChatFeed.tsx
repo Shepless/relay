@@ -804,10 +804,11 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
     [items],
   );
   const open = !context.readOnly && items.some((item) => item.answer === null && item.state === 'open');
-  const answers = useMemo(
-    () => Object.fromEntries(items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [[questions[index].key, item.answer] as const]))),
-    [items, questions],
-  );
+  // Undefined until the chat records an answer: the card then knows only the optimistic `resolved` hint.
+  const answers = useMemo(() => {
+    const entries = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [[questions[index].key, item.answer] as const]));
+    return entries.length === 0 ? undefined : Object.fromEntries(entries);
+  }, [items, questions]);
   const answered = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [shownAnswer(questions[index], item.answer)])).join(' · ');
   // Once the server settles the card (and updates it with an approval's execution outcome), prefer the authoritative answer over the optimistic local click hint.
   const resolved = !open && answered !== '' ? answered : (context.resolved[resolveKey] ?? (open ? undefined : answered));
