@@ -5,11 +5,12 @@ import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
 import { ChatMarkdown } from './ChatMarkdown';
+import { diffTotals, type Diff } from './diff/diff-state';
 import { AttachmentChips } from './RecordAttachments';
 import { Chip, Skeleton } from './relay/Extras';
 import { Checkbox } from './relay/Form';
 import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
-import { SliceStatusBadge, StatusBadge, StatusDot, type StatusTone } from './relay/Status';
+import { SliceStatusBadge, SliceStatusDot, StatusBadge, StatusDot, type StatusTone } from './relay/Status';
 import { useNow } from './AgentTranscriptSlideOver';
 import { useDrilldown } from './efficiency/drilldown';
 import { CheckCommand } from './efficiency/CheckTelemetry';
@@ -49,6 +50,7 @@ interface SliceTabPanelProps {
   readonly tab: SliceTab;
   readonly notice: ReactNode;
   readonly branch: string | null | undefined;
+  readonly diff: Diff | null;
   readonly detail: Detail;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
@@ -67,10 +69,10 @@ interface SliceTabPanelProps {
   readonly milestoneLabel?: string | undefined;
 }
 
-export function SliceTabPanel({ projectId, tab, notice, branch, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
+export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, status, plan, runs, deps, onOpenSlice, onError, onOpenTranscript, place, milestoneLabel }: SliceTabPanelProps) {
   const markdown = tab === 'plan' || tab === 'checks' ? plan : undefined;
   const read = useMemo(() => (markdown === undefined ? null : readPlan(markdown)), [markdown]);
-  if (tab === 'timeline') return <TimelineTab projectId={projectId} events={detail.events} revisions={detail.revisions} runs={runs} onOpenTranscript={onOpenTranscript} />;
+  if (tab === 'timeline') return <TimelineTab {...{ projectId, detail, status, diff, runs, onOpenTranscript }} />;
   if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
   if (tab === 'overview') return <Overview {...{ detail, status, runs, branch, notice }} />;
   if (read === null) return <div aria-busy="true" aria-label="Loading plan"><Skeleton className="shimmer h-24" /></div>;
@@ -323,10 +325,10 @@ const LONG = 160;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 type RunStep = NonNullable<Run['steps']>[number];
-/** A run's dispatches in the order they started; one without a start time (never began) goes last. A run read without dispatches is one step of its own. */
-function stepsOf(run: Run): readonly RunStep[] {
+/** A run without dispatches stands in as its own step unless it starts at an owner gate. */
+function stepsOf(run: Run, atGate: boolean): readonly RunStep[] {
   const steps = run.steps ?? [];
-  if (steps.length === 0) return [{ name: run.step ?? 'run', type: run.step ?? 'run', status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, sessionId: run.sessionId }];
+  if (steps.length === 0 && !atGate) return [{ name: run.step ?? 'run', type: run.step ?? 'run', status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, sessionId: run.sessionId }];
   return steps;
 }
 
@@ -358,14 +360,23 @@ function TimelineStepHeader({ step, onOpen }: { step: RunStep; onOpen: (step: Tr
   );
 }
 
-/** One dispatch: its status glyph and name, who ran it and for how long, what it concluded, and where to read it. */
-function TimelineStep({ projectId, step, onOpen }: { readonly projectId: string; readonly step: RunStep; readonly onOpen: (step: TranscriptStep) => void }) {
+function RevisionMetadata({ revision, diff }: { revision: Revision; diff: Diff | null }) {
+  const { commit, current } = revision;
+  if (!commit) return null;
+  return <span className="inline-flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
+    {current && diff && diff.source !== 'none' && diff.headCommit === commit && <span>{diffTotals(diff)} changed</span>}
+    <code title={commit}>{commit.slice(0, 7)}</code>
+  </span>;
+}
+
+function TimelineStep({ projectId, step, onOpen, children }: { readonly projectId: string; readonly step: RunStep; readonly onOpen: (step: TranscriptStep) => void; readonly children?: ReactNode }) {
   const outcome = outcomeOf(step.summary);
   return (
     <TimelineRow name={step.name} status={step.status}>
       <TimelineStepHeader step={step} onOpen={onOpen} />
       <div className="flex flex-wrap items-center gap-x-3 empty:hidden [&_button]:rounded-none [&_button]:px-0 [&_button]:ring-0 [&_button>b]:text-inherit">
         <StepTokenBadge step={step} />
+        {children}
         {step.handoff != null && step.dispatchId != null && <StepHandoffPill projectId={projectId} dispatchId={step.dispatchId} handoff={step.handoff} />}
       </div>
       {outcome.line !== '' && <p className="text-xs text-muted-foreground">{outcome.line}</p>}
@@ -399,26 +410,48 @@ function unmatchedEvents(events: Detail['events'], runs: readonly Run[]): Detail
   });
 }
 
-function TimelineTab({ projectId, runs, events, revisions, onOpenTranscript }: { revisions: Detail['revisions']; events: Detail['events']; readonly projectId: string; readonly runs: readonly Run[] | null; readonly onOpenTranscript: (step: TranscriptStep) => void }) {
+// Gates have an event but no dispatch. The event feed is newest first, including earlier visits to the same gate.
+function currentGate(detail: Detail, status: SliceStatus, run: Run | undefined) {
+  if (status.kind !== 'waiting_owner' || status.code !== 'waiting_owner' || !detail.currentStep) return null;
+  const event = detail.events.find(item => item.kind === 'gate' && item.at >= (run?.startedAt ?? 0));
+  if (!event) return null;
+  return { event, step: { name: detail.currentStep, type: 'gate', status: 'waiting', startedAt: event.at } };
+}
+
+function Attempt({ run, number, waiting, children }: { run: Run; number: number; waiting: SliceStatus | null; children: ReactNode }) {
+  return <li className="flex flex-wrap items-center gap-2 border-t border-hairline py-3 text-xs text-muted-foreground tabular-nums">
+    <b className="font-medium text-foreground">Attempt {number}</b><time>{when(run.startedAt)}</time>
+    {waiting ? <SliceStatusDot status={waiting} /> : <StatusDot tone={RUN_TONE[run.status]} />}
+    <span>{waiting?.label ?? cap(run.status)}</span>
+    {children}
+  </li>;
+}
+
+type TimelineProps = Pick<SliceTabPanelProps, 'projectId' | 'runs' | 'detail' | 'status' | 'diff' | 'onOpenTranscript'>;
+
+function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }: TimelineProps) {
   if (runs === null) return <div aria-busy="true" aria-label="Loading runs"><Skeleton className="shimmer h-24" /></div>;
-  const commits = new Map(revisions.map(revision => [revision.at, revision.commit]));
-  const rows = unmatchedEvents(events, runs).map((event, index) => ({
+  const gate = currentGate(detail, status, runs[0]);
+  const events = unmatchedEvents(detail.events, runs).filter(event => event !== gate?.event);
+  const rows = events.map((event, index) => ({
     at: event.at, row: <li key={`event-${index}`} className="flex gap-3 py-2 text-xs tabular-nums">
       <time className="shrink-0 text-muted-foreground">{when(event.at)}</time>
       <span className="wrap-anywhere">{cap(event.kind)} · {plainTitle(event.detail)}</span>
     </li>,
   }));
   for (const [index, run] of [...runs].reverse().entries()) {
-    const commit = commits.get(run.startedAt);
-    rows.push({ at: run.startedAt, row: <li key={run.runId} className="flex flex-wrap items-center gap-2 border-t border-hairline py-3 text-xs text-muted-foreground tabular-nums">
-      <b className="font-medium text-foreground">Attempt {index + 1}</b><time>{when(run.startedAt)}</time>
-      <StatusDot tone={RUN_TONE[run.status]} /><span className="text-xs text-muted-foreground">{cap(run.status)}</span>
-      {commit && <code title={commit}>{commit.slice(0, 7)}</code>}
-    </li> });
-    stepsOf(run).forEach((step, n) => rows.push({ at: step.startedAt ?? run.startedAt,
-      row: <TimelineStep key={step.dispatchId ?? `${run.runId}-${n}`} projectId={projectId} step={step} onOpen={onOpenTranscript} />,
+    const waiting = gate && run === runs[0] && run.status === 'running' ? status : null;
+    const steps = stepsOf(run, waiting !== null);
+    const revision = detail.revisions[runs.length - 1 - index];
+    const metadata = revision?.at === run.startedAt && <RevisionMetadata revision={revision} diff={diff} />;
+    // Revisions expose one head per run, produced by its last successful build or repair.
+    const edit = steps.findLast(step => step.status === 'succeeded' && (step.type === 'agent' || step.type === 'repair'));
+    rows.push({ at: run.startedAt, row: <Attempt key={run.runId} run={run} number={index + 1} waiting={waiting}>{!edit && metadata}</Attempt> });
+    steps.forEach((step, n) => rows.push({ at: step.startedAt ?? run.startedAt,
+      row: <TimelineStep key={step.dispatchId ?? `${run.runId}-${n}`} projectId={projectId} step={step} onOpen={onOpenTranscript}>{step === edit && metadata}</TimelineStep>,
     }));
   }
+  if (gate) rows.push({ at: gate.event.at, row: <TimelineStep key="gate" projectId={projectId} step={gate.step} onOpen={onOpenTranscript} /> });
   if (!rows.length) return <EmptyState size="inline" description="No runs yet." />;
   return <ol aria-label="Timeline">{rows.sort((a, b) => a.at - b.at).map(item => item.row)}</ol>;
 }

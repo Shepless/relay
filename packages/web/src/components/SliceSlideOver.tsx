@@ -222,7 +222,7 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch,
           onReview={(approve, note) => actions.resolve(resolveReview(shown.status, approve, note))} />
       )}
       <SliceTabPanel projectId={projectId} tab={tab} notice={notice && <div hidden={phone && note !== null}>{notice}</div>} branch={changes.diff?.worktree?.branch ?? branch} {...shown} plan={plan} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} onOpenTranscript={onOpenTranscript}
-        place={place} milestoneLabel={place === undefined ? undefined : crumbsOf(place)[0]} />
+        diff={changes.diff} place={place} milestoneLabel={place === undefined ? undefined : crumbsOf(place)[0]} />
     </>
   );
 }
