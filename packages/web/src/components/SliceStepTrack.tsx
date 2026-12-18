@@ -173,10 +173,11 @@ function undispatchedMark(name: string, index: number, progress: number, current
 export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
   const reached = new Map(detail.steps.map(step => [step.name, step]));
   const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
-  // Recovery can bypass gates, so only a later normal step proves approval.
+  // Recovery can bypass gates and runs out of order (even as the current step), so only a later normal step proves approval.
   const progress = names.findLastIndex(name => {
     const step = reached.get(name);
-    return name === detail.currentStep || (step !== undefined && step.type !== 'gate' && !recovery(step));
+    if (recovery(step ?? { name })) return false;
+    return name === detail.currentStep || (step !== undefined && step.type !== 'gate');
   });
   const entries = names.map((name, index) => {
     const step = reached.get(name);
