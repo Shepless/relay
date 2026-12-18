@@ -169,24 +169,22 @@ function workflowStepsOf(pipeline: string | null) {
   return workflow && Array.isArray(workflow.steps) ? enabledSteps({ steps: workflow.steps }) : [];
 }
 
-/**
- * The workflow's steps in order. Repair shows only while it is the current step: once the pipeline loops back to an
- * earlier step it is off the forward track. A slice with no current step (finished) shows a repair it reached.
- */
-function trackSteps(pipeline: string | null, reached: (name: string) => boolean, currentStep: string | null) {
-  return workflowStepsOf(pipeline).filter((step) => step.step_type !== 'repair' || (currentStep === null ? reached(step.step_name) : step.step_name === currentStep));
+/** Keep dispatched repairs in workflow order even after the runner returns to an earlier step. */
+function trackSteps(pipeline: string | null, includeRepair: (name: string) => boolean, currentStep: string | null) {
+  return workflowStepsOf(pipeline).filter(step => step.step_type !== 'repair' || step.step_name === currentStep || includeRepair(step.step_name));
 }
 
-/** Their names, plus a runner-inserted recovery step while it is current. */
-function trackNames(steps: ReturnType<typeof trackSteps>, currentStep: string | null): string[] {
-  const names = steps.map((step) => step.step_name);
-  if (currentStep !== null && RESERVED_STEP_NAMES.some((name) => name === currentStep) && !names.includes(currentStep)) names.push(currentStep);
+function trackNames(steps: ReturnType<typeof trackSteps>, currentStep: string | null, includeRecovery: (name: string) => boolean): string[] {
+  const names = steps.map(step => step.step_name);
+  for (const name of RESERVED_STEP_NAMES) {
+    if ((name === currentStep || includeRecovery(name)) && !names.includes(name)) names.push(name);
+  }
   return names;
 }
 
 /** A run's full ordered step names (the slice's detail track): none when its snapshot holds no steps. */
 export function stepNamesOf(pipeline: string | null, reached: (name: string) => boolean, currentStep: string | null): string[] {
-  return trackNames(trackSteps(pipeline, reached, currentStep), currentStep);
+  return trackNames(trackSteps(pipeline, reached, currentStep), currentStep, reached);
 }
 
 /** How a finished attempt ended, for the track; none while it runs or was interrupted. */
@@ -195,20 +193,25 @@ function attemptOutcome([outcome, verdict]: [string | null, ReviewVerdict | null
   return outcome === 'succeeded' && (verdict === null || approves(verdict)) ? 'succeeded' : 'failed';
 }
 
-/** Keep workflow order, adding runner-inserted recovery while it is current; steps after the current one are still to come, so carry no earlier pass's outcome. */
+/** Only successful recovery attempts survive a return to an earlier step. */
 function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null): Partial<RailSlice> {
   const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
   const reached = (name: string) => Object.hasOwn(attempts, name);
-  const steps = trackSteps(pipeline, reached, currentStep);
-  const names = trackNames(steps, currentStep);
+  const succeeded = (name: string) => reached(name) && attempts[name] != null && attemptOutcome(attempts[name]) === 'succeeded';
+  const steps = trackSteps(pipeline, succeeded, currentStep);
+  const names = trackNames(steps, currentStep, succeeded);
   // Gates advance without a dispatch. Only reaching a later normal step proves approval, since recovery can bypass a gate.
   const progress = steps.findLastIndex((step) => step.step_type !== 'repair' && (step.step_name === currentStep || reached(step.step_name)));
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
   if (names.length === 0) return {};
+  const keepDownstream = (index: number, name: string) => {
+    const type = steps[index]?.step_type;
+    return (type === undefined || type === 'repair' || type === 'gate') && succeeded(name);
+  };
   const stepOutcomes = Object.fromEntries(names.flatMap((name, index) => {
     // Steps after the current one are still to come: an earlier pass's outcome there is stale.
-    if (at >= 0 && index > at) return [];
-    const attempt = Object.hasOwn(attempts, name) ? attempts[name] : undefined;
+    if (at >= 0 && index > at && !keepDownstream(index, name)) return [];
+    const attempt = reached(name) ? attempts[name] : undefined;
     if (!attempt && index < progress && steps[index]?.step_type === 'gate') return [[name, 'succeeded'] as const];
     const outcome = attempt && attemptOutcome(attempt);
     return outcome ? [[name, outcome] as const] : [];

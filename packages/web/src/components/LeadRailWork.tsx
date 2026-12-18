@@ -16,7 +16,7 @@ import { SliceStatusIcon, StatusDot, StatusBadge, STEP_STATUS_TONE, WorkTypeLabe
 import { BrandIcon } from './relay/BrandIcon';
 import { modelBrandOf } from './relay/brands';
 import { S1StepTrack, StepNode } from './StepTrack';
-import { duration, StepGlyph } from './SliceStepTrack';
+import { duration, RailSliceTrack, retryableStep, StepGlyph } from './SliceStepTrack';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 export type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
@@ -72,13 +72,11 @@ type Attention = { action: 'review' | 'retry' | 'inspect'; reason: string };
 const APPROVAL: Attention = { action: 'review', reason: 'Approval required' };
 
 function attentionFor(status: OwnerStatus, budgetCapReached: WorkRailSlice['budgetCapReached']): Attention {
+  if (retryableStep(status, budgetCapReached)) return { action: 'retry', reason: status.reason };
   switch (status.code) {
     case 'waiting_owner': return { action: 'review', reason: status.reason };
-    case 'merge_failed':
-    case 'check_did_not_run': return { action: 'retry', reason: status.reason };
     case 'escalation_exhausted':
       if (budgetCapReached) return { action: 'inspect', reason: 'Budget cap reached' };
-      if (budgetCapReached === false) return { action: 'retry', reason: status.reason };
       break;
   }
   return { action: 'inspect', reason: status.reason };
@@ -174,34 +172,17 @@ export function SliceCard({ slice, status, cue, now, onOpenSlice, projectId }: S
       indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}>
       <WorkMetadata attention={attention} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
-      {showSteps && <SliceSteps elapsedMs={elapsedMs} slice={slice} status={status} attention={attention} />}
+      {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </WorkCard>
   );
 }
 
-function stepOutcomeOf(outcomes: WorkRailSlice['stepOutcomes'], name: string | undefined) {
-  return name !== undefined && outcomes && Object.hasOwn(outcomes, name) ? outcomes[name] : undefined;
-}
-
-function SliceSteps({ slice, status, attention, elapsedMs }: RailSlice & { elapsedMs: number | undefined; attention: Attention | undefined }) {
-  const { currentStep, stepNames, stepOutcomes } = slice;
-  if (!currentStep) return null;
-  const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
-  const current = !attention ? 'running' : attention.action === 'retry' ? 'failed' : 'waiting';
-  const steps = names.map((name, i) => {
-    const outcome = name === currentStep ? current : stepOutcomeOf(stepOutcomes, name) ?? 'pending';
-    const ms = name === currentStep ? elapsedMs : slice.stepDurationsMs?.[i];
-    return railStep(name, outcome, ms, status.kind === 'retrying');
-  });
-  return <S1StepTrack steps={steps} />;
-}
-
 const STEP_WORD = { done: 'Done', active: 'Running', needs_user: 'Needs you', failed: 'Failed', pending: 'Pending' };
 
-function railStep(name: string, outcome: keyof typeof TRACK_STATE, ms: number | null | undefined, retrying = false) {
+function railStep(name: string, outcome: keyof typeof TRACK_STATE, ms: number | null | undefined) {
   const state = TRACK_STATE[outcome];
   const label = readable(name);
-  const word = state === 'active' && retrying ? 'Retrying' : STEP_WORD[state];
+  const word = STEP_WORD[state];
   return { label, state, tooltip: `${label} · ${word}${state === 'done' || state === 'active' ? spent(ms) : ''}` };
 }
 

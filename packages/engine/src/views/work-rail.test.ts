@@ -357,11 +357,25 @@ test.each([
     stepOutcomes: { build: 'succeeded', test: 'failed' },
   },
   {
-    scenario: 'Test re-running after merge failed and repair succeeded (downstream steps and repair reset)',
+    scenario: 'Test re-running after merge failed and repair succeeded (only repair survives downstream)',
     currentStep: 'test',
     attempts: [['build', 1, 'succeeded'], ['test', 1, 'succeeded'], ['review', 1, 'succeeded', 'approve'], ['merge', 1, 'failed'], ['repair', 1, 'succeeded']],
-    stepNames: ['build', 'test', 'review', 'merge'], stepIndex: 2,
-    stepOutcomes: { build: 'succeeded' },
+    stepNames: ['build', 'test', 'review', 'repair', 'merge'], stepIndex: 2,
+    stepOutcomes: { build: 'succeeded', repair: 'succeeded' },
+  },
+  {
+    scenario: 'Build after an inserted replan',
+    currentStep: 'build',
+    attempts: [['test', 1, 'failed'], ['replan', 1, 'succeeded']],
+    stepNames: ['build', 'test', 'review', 'merge', 'replan'], stepIndex: 1,
+    stepOutcomes: { replan: 'succeeded' },
+  },
+  {
+    scenario: 'Merge after repeated repair',
+    currentStep: 'merge',
+    attempts: [['repair', 1, 'succeeded'], ['repair', 2, 'succeeded'], ['review', 2, 'succeeded']],
+    stepNames: ['build', 'test', 'review', 'repair', 'merge'], stepIndex: 5,
+    stepOutcomes: { review: 'succeeded', repair: 'succeeded' },
   },
 ] as const)('the built-in Feature track shows actual attempts during $scenario', ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes, ...rest }) => {
   const { engine, addRun } = playbookEngine();

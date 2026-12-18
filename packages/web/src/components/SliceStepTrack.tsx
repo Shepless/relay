@@ -1,12 +1,14 @@
 import type { ReactNode } from 'react';
+import { TooltipProvider } from '../ui/tooltip';
+import type { ViewValue } from '../transport/ws';
+import { spent } from './PlaybookRunCard';
 import { cn } from '../ui/cn';
 import { Button } from './relay/Button';
 import { BrandIcon } from './relay/BrandIcon';
 import { modelBrandOf } from './relay/brands';
 import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
-import { RESERVED_STEP_NAMES, type RpcOutput, type SliceStatus } from '@relay-v3/contract';
-import type { RunningAgent } from './lead-chat-state';
+import { isInFlight, RESERVED_STEP_NAMES, type RpcOutput, type SliceStatus } from '@relay-v3/contract';
 import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack, StepNode } from './StepTrack';
 
@@ -21,7 +23,7 @@ type Mark = 'done' | 'active' | 'held' | 'failed' | 'pending';
 type TrackState = Parameters<typeof S1StepTrack>[0]['steps'][number]['state'];
 
 const MARK_OF: Readonly<Record<string, Mark>> = {
-  succeeded: 'done', passed: 'done', ok: 'done', done: 'done', completed: 'done', approved: 'done', approved_with_fixes: 'done',
+  pending: 'pending', skipped: 'done', succeeded: 'done', passed: 'done', ok: 'done', done: 'done', completed: 'done', approved: 'done', approved_with_fixes: 'done',
   running: 'active', active: 'active', needs_user: 'held', timed_out: 'failed',
   waiting: 'held', held: 'held', awaiting_gate: 'held', needs_decision: 'held',
   failed: 'failed', error: 'failed', stopped: 'failed', interrupted: 'failed', changes: 'failed', cancelled: 'failed',
@@ -53,7 +55,7 @@ function markOf(step: Step, status: SliceStatus): Mark {
  * has no session (the slide-over is closed).
  */
 export type TranscriptStep = Pick<Step, 'name' | 'agent' | 'status' | 'sessionId' | 'startedAt' | 'endedAt'>;
-export type TranscriptAgent = RunningAgent & { readonly stepName?: string };
+export type TranscriptAgent = NonNullable<RpcOutput<'chat.list'>['running']>[number] & { readonly stepName?: string };
 export function stepTranscriptOf(title: string, step: TranscriptStep | null): TranscriptAgent | null {
   if (step === null || step.sessionId == null) return null;
   const mark = MARK_OF[step.status];
@@ -62,7 +64,7 @@ export function stepTranscriptOf(title: string, step: TranscriptStep | null): Tr
 }
 
 interface SliceStepTrackProps {
-  readonly detail: Detail;
+  readonly detail: Pick<Detail, 'currentStep' | 'stepNames' | 'steps'>;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
   readonly now: number;
@@ -73,39 +75,100 @@ export function elapsed(ms: number): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }
 
-function stepTime(step: Step, now: number) {
-  if (step.durationMs != null) return elapsed(step.durationMs);
-  if (step.startedAt == null || (step.endedAt == null && step.status !== 'running')) return '—';
-  return elapsed((step.endedAt ?? now) - step.startedAt);
+function stepMs(step: Step, now: number) {
+  if (step.durationMs != null) return step.durationMs;
+  if (step.startedAt == null || (step.endedAt == null && step.status !== 'running')) return null;
+  return (step.endedAt ?? now) - step.startedAt;
 }
 
-/** A step with no dispatch: the current one stands as the slice does; a gate passed before a later reached step is done. */
+interface Entry {
+  name: string;
+  type?: string;
+  status: string;
+  ms?: number | null | undefined;
+  recovery?: boolean;
+}
+
+const WORD = { done: 'Done', active: 'Running', needs_user: 'Needs you', failed: 'Failed', pending: 'Pending', looped: 'Looped back' };
+
+function recovery(step: Pick<Entry, 'name' | 'type' | 'recovery'>) {
+  return step.recovery || step.type === 'repair' || step.name === 'repair' || RESERVED_STEP_NAMES.some(name => name === step.name);
+}
+
+function visible(step: Entry, current: string | null) {
+  if (!recovery(step) || step.name === current) return true;
+  const mark = MARK_OF[step.status];
+  return current === null ? mark !== 'pending' && mark !== undefined : mark === 'done';
+}
+
+function trackStep(entry: Entry, state: TrackState, retrying: boolean, durations: boolean) {
+  const label = stepLabel(entry.name);
+  const word = state === 'active' && retrying ? 'Retrying' : WORD[state];
+  const ms = state === 'pending' ? null : entry.ms;
+  const time = state === 'done' || state === 'active' || state === 'looped' ? spent(ms) : '';
+  return { label, state, tooltip: `${label} · ${word}${time}`, ...(durations ? { duration: ms == null ? '—' : elapsed(ms) } : {}) };
+}
+
+export function SliceTrack({ entries, current, status, durations = false }: {
+  entries: readonly Entry[]; current: string | null; status: SliceStatus; durations?: boolean;
+}) {
+  const shown = entries.filter(step => visible(step, status.kind === 'stopped' ? null : current));
+  const to = shown.findIndex(step => step.name === current);
+  const from = to < 0 ? -1 : shown.findLastIndex((step, index) =>
+    index > to && (recovery(step) || step.type === 'gate') && MARK_OF[step.status] === 'done');
+  const steps = shown.map((step, index) => {
+    const mark = index === to && isInFlight(status) ? 'active' : MARK_OF[step.status] ?? 'pending';
+    const state = index === from ? 'looped' : to >= 0 && index > to ? 'pending' : TRACK_STATE[mark];
+    return { ...trackStep(step, state, status.kind === 'retrying', durations), inlineStatus: durations || current === null };
+  });
+  return <TooltipProvider><S1StepTrack steps={steps} loopBack={from < 0 ? undefined : { from, to }} /></TooltipProvider>;
+}
+
+type RailSlice = ViewValue<'workRail'>['active'][number];
+
+export function retryableStep(status: SliceStatus, budgetCapReached: boolean | undefined) {
+  return status.kind === 'waiting_owner' && (status.code === 'merge_failed' || status.code === 'check_did_not_run'
+    || (status.code === 'escalation_exhausted' && budgetCapReached === false));
+}
+
+function currentOutcome(status: SliceStatus, budgetCapReached: boolean | undefined) {
+  if (isInFlight(status)) return 'running';
+  return status.kind === 'stopped' || retryableStep(status, budgetCapReached) ? 'failed' : 'waiting';
+}
+
+export function RailSliceTrack({ slice, status, elapsedMs }: {
+  slice: RailSlice; status: SliceStatus; elapsedMs: number | undefined;
+}) {
+  const { currentStep, stepNames, stepOutcomes } = slice;
+  if (!currentStep) return null;
+  const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
+  const at = names.indexOf(currentStep);
+  const current = currentOutcome(status, slice.budgetCapReached);
+  const entries = names.map((name, i) => {
+    const outcome = stepOutcomes && Object.hasOwn(stepOutcomes, name) ? stepOutcomes[name] : undefined;
+    // The rail omits stale downstream outcomes, so a success here identifies even a custom recovery name.
+    return { name, status: i === at ? current : outcome ?? 'pending', recovery: i > at && outcome === 'succeeded',
+      ms: i === at ? elapsedMs : slice.stepDurationsMs?.[i] };
+  });
+  return <SliceTrack entries={entries} current={currentStep} status={status} />;
+}
+
 function undispatchedMark(name: string, index: number, progress: number, currentStep: string | null, status: SliceStatus): Mark {
   if (name === currentStep) return status.kind === 'stopped' ? 'failed' : status.kind === 'building' ? 'active' : 'held';
   return index < progress ? 'done' : 'pending';
 }
 
-/** Repair and Relay's own recovery steps (`replan` after `merge`) can run at any point, so they never prove progress. */
-function isRecovery(name: string, step: Step | undefined): boolean {
-  return step?.type === 'repair' || name === 'repair' || RESERVED_STEP_NAMES.some((reserved) => reserved === name);
-}
-
 export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
-  const reached = new Map(detail.steps.map((step) => [step.name, step]));
-  // The workflow's own order first, then any dispatched step it does not list (a run-inserted recovery step).
+  const reached = new Map(detail.steps.map(step => [step.name, step]));
   const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
-  // Gates and queued steps have no dispatch; reaching a later normal step is what proves an earlier one passed.
-  const progress = names.findLastIndex((name) => !isRecovery(name, reached.get(name)) && (name === detail.currentStep || reached.has(name)));
-  // A slice looped back to an earlier step (after a repair) has the steps after it still to come and repair off the track.
-  const at = detail.currentStep === null ? -1 : names.indexOf(detail.currentStep);
-  const steps = names.flatMap((name, index) => {
+  // Recovery can bypass gates, so only a later normal step proves approval.
+  const progress = names.findLastIndex(name => !recovery(reached.get(name) ?? { name }) && (name === detail.currentStep || reached.has(name)));
+  const entries = names.map((name, index) => {
     const step = reached.get(name);
-    const mark = step === undefined ? undispatchedMark(name, index, progress, detail.currentStep, status) : markOf(step, status);
-    if (step?.type === 'repair' && (at >= 0 ? name !== detail.currentStep : mark === 'pending')) return [];
-    const looped = at >= 0 && index > at;
-    return [{ label: stepLabel(name), state: TRACK_STATE[looped ? 'pending' : mark], duration: step === undefined || looped ? '—' : stepTime(step, now) }];
+    if (!step) return { name, status: undispatchedMark(name, index, progress, detail.currentStep, status) };
+    return { name, type: step.type, status: markOf(step, status), ms: stepMs(step, now) };
   });
-  return <S1StepTrack steps={steps} />;
+  return <SliceTrack entries={entries} current={detail.currentStep} status={status} durations />;
 }
 
 const GLYPHS = new Map<string, IconName>([

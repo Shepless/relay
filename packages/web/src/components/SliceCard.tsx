@@ -6,8 +6,8 @@ import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
-import { S1StepTrack } from './StepTrack';
-import { stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
+import { RailSliceTrack, SliceTrack } from './SliceStepTrack';
+import { timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { useSlideOver } from '../layouts/slide-over';
 import { Button } from './relay/Button';
@@ -58,7 +58,17 @@ function SubscribedSlice({ projectId, card, open, fallback }: Pick<SliceCardProp
   return <LiveSliceCard slice={slice} code={code ? `${code} · ${slice.position}` : null} projectId={projectId} open={open} />;
 }
 
-const STEP_STATE = { running: 'active', succeeded: 'done', waiting: 'needs_user', failed: 'failed', pending: 'pending', skipped: 'done' } as const;
+/** Share the Agents subscription for inserted recovery steps and per-attempt timings absent from roadmapScope. */
+function ActiveTrack({ slice, projectId }: { slice: ScopeSlice; projectId: string }) {
+  const rail = useView({ name: 'workRail', projectId });
+  const live = rail.status === 'ready' && rail.value.active.find(item => item.sliceId === slice.sliceId);
+  const status = sliceStatusOf(slice);
+  if (!live || !live.stepNames || live.currentStep !== slice.currentStep) {
+    return <SliceTrack entries={slice.steps} current={slice.currentStep} status={status} />;
+  }
+  return <RailSliceTrack slice={live} status={status}
+    elapsedMs={live.stepStartedAt == null ? undefined : Date.now() - live.stepStartedAt} />;
+}
 
 export function LiveSliceCard({ slice, code, projectId, open, children }: {
   slice: ScopeSlice; code: string | null; projectId: string | null; open: () => void; children?: React.ReactNode;
@@ -66,7 +76,6 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
   const status = sliceStatusOf(slice);
   const timing = timingLine(slice, status, Date.now());
   const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
-  const steps = slice.steps.filter(step => step.type !== 'repair' || step.status !== 'pending');
   return (
     <InlineCard icon={<Icon name="square-kanban" />} badge={<>
       <strong className="min-w-0 flex-1">{code && `${code} · `}{plainTitle(slice.title)}</strong>
@@ -80,7 +89,8 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
       {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
       {!decision && <>
         {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
-        <S1StepTrack steps={steps.map(step => ({ label: stepLabel(step.name), state: STEP_STATE[step.status] }))} />
+        {projectId && slice.currentStep ? <ActiveTrack slice={slice} projectId={projectId} />
+          : <SliceTrack entries={slice.steps} current={slice.currentStep} status={status} />}
       </>}
       {decision && projectId && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
       <OpenSlice open={open} />
