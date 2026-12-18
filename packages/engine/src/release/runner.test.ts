@@ -230,3 +230,48 @@ test('retrying a held release plans its images again for the recipe it now pins,
   expect(published).toEqual([['primary', 'updater', 'signer'], ['primary', 'updater']]);
   expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'released' });
 });
+
+test('retrying a held release whose registry cannot be asked keeps it held with the plan shown, until a reprobe answers or the owner chooses', async () => {
+  const { conn, releases, releaseId, registry, published, store } = planned();
+  const state = (): unknown => conn.prepare('SELECT state FROM releases').get();
+  await releases.advance(releaseId, () => true);
+  registry.publishFails = true;
+  releases.decide(releaseId, 'go');
+  await releases.advance(releaseId, () => true);
+  expect(state()).toEqual({ state: 'held' });
+  expect(published).toEqual([['primary', 'updater', 'signer']]);
+
+  registry.signer = 'error';
+  await expect(releases.retryHeld(releaseId)).rejects.toThrow('could not be asked about Signer');
+  expect(state()).toEqual({ state: 'held' });
+  expect(store.publishPlan(releaseId)?.items.at(-1)).toMatchObject({ included: false, reason: 'probe_failed', probeError: 'HTTP 503' });
+  expect(published).toHaveLength(1);
+
+  registry.signer = 'missing';
+  await releases.reprobe(releaseId);
+  expect(store.publishPlan(releaseId)?.items.at(-1)).toMatchObject({ included: true, probeStatus: 'missing' });
+  registry.signer = 'error';
+  releases.setImages(releaseId, { signer: false });
+  registry.publishFails = false;
+  expect(await releases.retryHeld(releaseId)).toBe(releaseId);
+  expect(state()).toEqual({ state: 'running' });
+  await releases.advance(releaseId, () => true);
+  expect(published).toEqual([['primary', 'updater', 'signer'], ['primary', 'updater']]);
+});
+
+test('a held release retried once its registry answers again goes on without an owner choice', async () => {
+  const { conn, releases, releaseId, registry, published } = planned();
+  await releases.advance(releaseId, () => true);
+  registry.publishFails = true;
+  releases.decide(releaseId, 'go');
+  await releases.advance(releaseId, () => true);
+
+  registry.signer = 'error';
+  await expect(releases.retryHeld(releaseId)).rejects.toThrow('stays held');
+  registry.signer = 'missing';
+  registry.publishFails = false;
+  await releases.retryHeld(releaseId);
+  await releases.advance(releaseId, () => true);
+  expect(published.at(-1)).toEqual(['primary', 'updater', 'signer']);
+  expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'released' });
+});

@@ -202,20 +202,32 @@ export class ReleaseRunner {
    */
   async retry(releaseId: string): Promise<void> {
     if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is not held`);
-    await this.exclusively(releaseId, async () => {
+    const unresolved = await this.exclusively(releaseId, async () => {
       this.conn.transaction(() => this.store.unpinForRetry(releaseId, this.now()));
       const frozen = ['git', 'push'].includes(this.load(releaseId).publishPhase ?? '');
       const planned = frozen ? null : await this.planOf(this.load(releaseId));
-      this.conn.transaction(() => {
+      return this.conn.transaction(() => {
         if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is no longer held`);
         const at = this.now();
         if (planned !== null) {
           this.assertPlanCurrent(releaseId, planned);
           if (planned.plan !== null) this.store.savePublishPlan(releaseId, planned.plan, at);
         }
-        this.store.setState(releaseId, 'running', at);
+        // The gate already passed, so nothing else would stop a publish that silently drops an image whose registry could not be asked.
+        const unasked = planned?.plan ? this.unresolvedProbes(releaseId, planned.plan) : [];
+        if (unasked.length === 0) this.store.setState(releaseId, 'running', at);
+        return unasked;
       });
     });
+    if (unresolved.length > 0) {
+      throw new Error(`Release ${releaseId} stays held: the registry could not be asked about ${unresolved.join(', ')}. Reprobe it, or choose whether to publish each image, then retry`);
+    }
+  }
+
+  /** The labels of the images whose registry could not be asked and which the owner has not yet chosen to publish or leave out. */
+  private unresolvedProbes(releaseId: string, plan: PublishPlan): string[] {
+    const chosen = this.store.publishOverrides(releaseId);
+    return plan.items.filter((item) => item.probeStatus === 'error' && !Object.hasOwn(chosen, item.id)).map((item) => item.label);
   }
 
   /** Runs `work` as the only thing happening to the release: `advance` waits meanwhile, and a second claim is refused. */
