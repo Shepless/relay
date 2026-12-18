@@ -77,7 +77,7 @@ function TargetMenu({ active, sliceId, onTarget, branch }: Targets) {
   return (
     <Menu align="start" trigger={
       <Button size="sm" aria-label={`Branch / Worktree: ${label}`} title={label}
-        icon="GitBranch" iconRight="CaretDown" className="min-w-0 flex-1 justify-between border-edge bg-track">
+        icon="git-branch" iconRight="chevron-down" className="min-w-0 flex-1 justify-between border-edge bg-track">
         <span className="flex-1 truncate text-left">{label}</span>
       </Button>
     } items={[
@@ -111,7 +111,7 @@ function RecentCommits({ commits }: { commits: Diff['commits'] }) {
   return (
     <ul>
       {commits.map(commit => <li key={commit.sha} className="flex items-center gap-2 py-1.5">
-        <Icon name="GitCommit" /><span className="flex-1 truncate">{plainTitle(commit.subject)}</span>
+        <Icon name="git-commit-horizontal" /><span className="flex-1 truncate">{plainTitle(commit.subject)}</span>
         <code>{commit.sha.slice(0, 7)}</code><span className="text-muted-foreground">{ago(commit.committedAt)}</span>
       </li>)}
     </ul>

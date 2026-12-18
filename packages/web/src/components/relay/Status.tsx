@@ -116,13 +116,13 @@ export function SliceStatusDot({ status, ...props }: Omit<StatusDotProps, 'tone'
 export type WorkType = 'feature' | 'bugfix' | 'docs' | 'spike' | 'revert' | 'release' | 'custom';
 
 const WORK_TYPE: Readonly<Record<WorkType, { readonly icon: IconName; readonly label: string }>> = {
-  feature: { icon: 'Sparkle', label: 'Feature' },
-  bugfix: { icon: 'Bug', label: 'Bug fix' },
-  docs: { icon: 'BookOpen', label: 'Docs' },
-  spike: { icon: 'Binoculars', label: 'Research' },
-  revert: { icon: 'ArrowCounterClockwise', label: 'Revert' },
-  release: { icon: 'RocketLaunch', label: 'Release' },
-  custom: { icon: 'FlowArrow', label: 'Custom' },
+  feature: { icon: 'sparkles', label: 'Feature' },
+  bugfix: { icon: 'bug', label: 'Bug fix' },
+  docs: { icon: 'book-open', label: 'Docs' },
+  spike: { icon: 'binoculars', label: 'Research' },
+  revert: { icon: 'rotate-ccw', label: 'Revert' },
+  release: { icon: 'rocket', label: 'Release' },
+  custom: { icon: 'workflow', label: 'Custom' },
 };
 
 const BY_SLUG: Readonly<Record<string, WorkType>> = { feature: 'feature', bugfix: 'bugfix', docs: 'docs', revert: 'revert', release: 'release' };

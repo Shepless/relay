@@ -104,13 +104,13 @@ export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
 }
 
 const GLYPHS = new Map<string, IconName>([
-  ['architecture', 'Blueprint'], ['ui_design', 'Palette'], ['design', 'Palette'], ['build', 'Wrench'],
-  ['review', 'Eye'], ['test', 'Flask'], ['tests', 'Flask'], ['check', 'Flask'], ['repair', 'FirstAidKit'],
-  ['research', 'Binoculars'], ['merge', 'GitMerge'], ['release', 'RocketLaunch'],
+  ['architecture', 'blueprint'], ['ui_design', 'palette'], ['design', 'palette'], ['build', 'wrench'],
+  ['review', 'eye'], ['test', 'flask-conical'], ['tests', 'flask-conical'], ['check', 'flask-conical'], ['repair', 'first-aid'],
+  ['research', 'binoculars'], ['merge', 'git-merge'], ['release', 'rocket'],
 ]);
 
 export function StepGlyph({ name, type }: { readonly name: string; readonly type?: string }) {
-  const glyph = GLYPHS.get(name.toLowerCase().replace(/[ -]/g, '_')) ?? GLYPHS.get(type ?? '') ?? 'FlowArrow';
+  const glyph = GLYPHS.get(name.toLowerCase().replace(/[ -]/g, '_')) ?? GLYPHS.get(type ?? '') ?? 'workflow';
   return <Icon name={glyph} size={14} className="text-muted-foreground" />;
 }
 
@@ -126,7 +126,7 @@ export function TimelineRow({ name, status, label = status, children }: {
 }
 
 export function TranscriptButton({ name, onOpen, inline = false }: { readonly inline?: boolean; readonly name: string; readonly onOpen: () => void }) {
-  return <Button size="sm" iconRight="ArrowRight" variant={inline ? 'ghost' : 'outline'} className={cn('ml-auto max-md:min-h-11', inline ? 'shrink-0 px-1 text-xs text-primary' : 'bg-secondary')} aria-label={`Open ${name} transcript`} onClick={onOpen}>Transcript</Button>;
+  return <Button size="sm" iconRight="arrow-right" variant={inline ? 'ghost' : 'outline'} className={cn('ml-auto max-md:min-h-11', inline ? 'shrink-0 px-1 text-xs text-primary' : 'bg-secondary')} aria-label={`Open ${name} transcript`} onClick={onOpen}>Transcript</Button>;
 }
 
 export function ModelPill({ model, runner }: { readonly model: string; readonly runner: string | null | undefined }) {

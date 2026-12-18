@@ -136,7 +136,7 @@ function ResizableRail({ header, panel }: ReturnType<typeof useRailView>) {
   const toolbar = (
     <div className="flex w-full min-w-0 items-center gap-2 px-2.5">
       <div className="flex min-w-0 flex-1 items-center [&_button]:px-1">{header}</div>
-      <IconButton variant="toolbar" size="sm" icon={expanded ? 'ArrowRight' : 'maximize-2'}
+      <IconButton variant="toolbar" size="sm" icon={expanded ? 'arrow-right' : 'maximize-2'}
         label={expanded ? 'Restore inspector width' : 'Expand inspector'} onClick={() => setExpanded(!expanded)} />
       <IconButton variant="toolbar" size="sm" icon="panel-right" label="Collapse inspector" onClick={() => setCollapsed(true)} />
     </div>
@@ -230,7 +230,7 @@ function AgentsLabel({ needCount, activeCount }: Pick<RailFacts, 'needCount' | '
   const waiting = needCount > 0;
   return (
     <>
-      <Icon name="Users" />Agents
+      <Icon name="users" />Agents
       {(waiting || activeCount > 0) && (
         <>
           <StatusDot tone={waiting ? 'needs_user' : 'building'}
@@ -250,7 +250,7 @@ function useRailView(props: LeadRailProps) {
   return {
     header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={setTab} items={[
       { value: 'agents', label: <AgentsLabel needCount={facts.needCount} activeCount={facts.activeCount} /> },
-      { value: 'source', label: <><Icon name="GitBranch" />Source</> },
+      { value: 'source', label: <><Icon name="git-branch" />Source</> },
     ]} />,
     panel: tab === 'agents' ? <Agents {...props} facts={facts} /> : <LiveSource key={props.projectId} projectId={props.projectId}
       cached={last?.projectId === props.projectId ? last.diff : undefined} remember={remember} />,
@@ -340,7 +340,7 @@ function GateRow({ release, onOpenReleases }: { readonly release: Release; reado
   return (
     <StatusRow
       layout="stacked"
-      icon="RocketLaunch"
+      icon="rocket"
       code={release.milestoneCode}
       title={`Approve release ${release.version ?? plainTitle(release.milestoneTitle)}`}
       badge={<StatusBadge tone="needs_user">Gate</StatusBadge>}
@@ -367,7 +367,7 @@ function NeedRow({ need, leadChat, onOpenChat, onOpenSlice }: NeedRowProps) {
   return (
     <StatusRow
       layout="stacked"
-      {...(asks ? { icon: 'ChatCircleDots' as const } : { tone: 'needs_user' as const })}
+      {...(asks ? { icon: 'message-square' as const } : { tone: 'needs_user' as const })}
       title={plainTitle(need.title)}
       badge={<StatusBadge tone="needs_user" icon={asks}>{asks ? 'Ask' : 'Waiting'}</StatusBadge>}
       cue={waiting(need.at)}

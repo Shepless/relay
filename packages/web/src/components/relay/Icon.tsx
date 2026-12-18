@@ -1,5 +1,5 @@
 import { cn } from '../../ui/cn';
-import { ICONS } from './icons';
+import { ICONS, ICON_STROKE_WIDTH } from './icons';
 
 export type IconName = keyof typeof ICONS;
 
@@ -10,7 +10,6 @@ export type IconName = keyof typeof ICONS;
 const SIZE_CLASS = { 12: 'size-3', 14: 'size-3.5', 16: 'size-4', 18: 'size-[18px]', 20: 'size-5' } as const;
 
 interface IconProps {
-  /** Phosphor name or legacy kebab-case Lucide name. */
   readonly name: IconName;
   /** 12 in badges, 14 in buttons and tiles, 16 in rows and navigation, 18 to 20 on touch. */
   readonly size?: keyof typeof SIZE_CLASS;
@@ -19,8 +18,5 @@ interface IconProps {
 
 export function Icon({ name, size = 16, className }: IconProps) {
   const Glyph = ICONS[name];
-  const props = { size, 'aria-hidden': true, className: cn('shrink-0', SIZE_CLASS[size], className) };
-  return 'filled' in Glyph
-    ? <Glyph.filled {...props} weight="fill" color="currentColor" />
-    : <Glyph {...props} strokeWidth={1.75} />;
+  return <Glyph size={size} aria-hidden strokeWidth={ICON_STROKE_WIDTH} className={cn('shrink-0', SIZE_CLASS[size], className)} />;
 }

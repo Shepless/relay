@@ -76,7 +76,7 @@ function Change({ file, onOpen, review, focus, release, index }: {
           release.onViewed(file.path, on);
           setExpanded(!on);
         }}>Viewed</Checkbox>}
-        {onOpen && <IconButton icon="ArrowSquareOut" label={`Open full diff for ${file.path}`} onClick={() => onOpen(file.path)}
+        {onOpen && <IconButton icon="external-link" label={`Open full diff for ${file.path}`} onClick={() => onOpen(file.path)}
           className="text-muted-foreground max-md:size-11" />}
       </div>
       {expanded && <SourceDiff id={id} file={file} review={review} />}

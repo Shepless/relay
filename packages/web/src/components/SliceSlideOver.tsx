@@ -305,7 +305,7 @@ const allowed = (status: SliceStatus): readonly Act[] => {
   return 'queued' in status && status.queued ? acts.map((act) => (act === 'Stop' ? 'Unqueue' : act)) : acts;
 };
 
-const ACTION_ICON: Partial<Record<Act, IconName>> = { Build: 'Wrench', Retry: 'ArrowCounterClockwise', Stop: 'Stop', Revert: 'ArrowCounterClockwise' };
+const ACTION_ICON: Partial<Record<Act, IconName>> = { Build: 'wrench', Retry: 'rotate-ccw', Stop: 'square', Revert: 'rotate-ccw' };
 
 interface SliceActionsProps {
   readonly status: SliceStatus;
@@ -353,8 +353,8 @@ function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) 
 
 /** The icon on a hold's card: what kind of wait it is. */
 const HOLD_ICON: Readonly<Record<CardCode | 'waiting_owner', IconName>> = {
-  waiting_owner: 'WarningCircle', needs_decision: 'WarningCircle', owner_requested: 'WarningCircle', no_model: 'PlugsConnected', no_reviewer: 'PlugsConnected', escalation_exhausted: 'WarningCircle',
-  check_did_not_run: 'WarningCircle', merge_failed: 'GitMerge', quota: 'Clock', baseline_failing: 'WarningCircle', stopped: 'Stop',
+  waiting_owner: 'circle-alert', needs_decision: 'circle-alert', owner_requested: 'circle-alert', no_model: 'plug', no_reviewer: 'plug', escalation_exhausted: 'circle-alert',
+  check_did_not_run: 'circle-alert', merge_failed: 'git-merge', quota: 'clock', baseline_failing: 'circle-alert', stopped: 'square',
 };
 
 interface HoldProps {
@@ -377,7 +377,7 @@ function Hold({ code, heading, children, actions, touch }: HoldProps) {
 /** What holds the slice, with the way on that resolves it: the gate's own card, else the hold's reason and its controls. */
 function holdOf({ tab, shown, projectId, actions, phone: touch, changes }: Pick<SliceContentProps, 'tab' | 'projectId' | 'actions' | 'phone' | 'changes'> & { readonly shown: Shown | null }) {
   if (tab !== 'overview' || shown === null) return null;
-  if (shown.status.kind === 'retrying') return <Callout tone="attention" icon="ArrowCounterClockwise" title="Retry scheduled"
+  if (shown.status.kind === 'retrying') return <Callout tone="attention" icon="rotate-ccw" title="Retry scheduled"
     description="Relay will retry automatically. Choose Retry to start now." />;
   if (!('code' in shown.status)) return null;
   const { detail, status } = shown;

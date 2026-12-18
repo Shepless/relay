@@ -61,7 +61,7 @@ export function ApprovalCard({ questions, open, resolved, answers, onResolved, a
   const approval = kind === 'approval';
   const heading = lone ? headingOf(kind, question) : cardHead('secondary', 'Questions', `Step ${step + 1} of ${questions.length}`);
   return (
-    <InlineCard icon={<Icon name={approval ? 'shield' : 'ChatCircleDots'} />} {...heading}>
+    <InlineCard icon={<Icon name={approval ? 'shield' : 'message-square'} />} {...heading}>
       {!lone && <S1StepTrack steps={questions.map((item, index) => ({
         label: stepLabel(item.title),
         state: index === step ? 'active' : index < step && wizard.picks[item.key] !== undefined ? 'done' : 'pending',
@@ -283,7 +283,7 @@ function Choices({ question, wizard }: { readonly question: WizardQuestion; read
         ),
       )}
       <Button variant="outline" size="sm" disabled={blocked} aria-expanded={draft.other} onClick={toggleOther} className={cn(ROW, draft.other && PICKED)}>
-        <Icon name="PencilSimple" size={12} /> Other…
+        <Icon name="pen-line" size={12} /> Other…
       </Button>
     </div>
   );
@@ -362,12 +362,12 @@ function WizardNav({ wizard, lone }: { readonly wizard: Wizard; readonly lone: b
   if (lone && kind === 'approval') return null;
   return (
     <div className="flex flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch max-md:[&>button]:min-h-11 [&>button]:rounded-full">
-      {!lone && <Button variant="ghost" size="sm" icon="ArrowLeft" disabled={step === 0 || blocked} onClick={back}>Back</Button>}
+      {!lone && <Button variant="ghost" size="sm" icon="arrow-left" disabled={step === 0 || blocked} onClick={back}>Back</Button>}
       <div className="flex-1 max-md:hidden" />
       {!lone && <Button variant="ghost" size="sm" disabled={blocked || !skippable} onClick={skip}>Skip</Button>}
       {kind !== 'approval' && (
         <Button variant="primary" size="sm" disabled={blocked || !ready} loading={wizard.action.pending} onClick={next}>
-          {last ? 'Answer' : <>Next <Icon name="ArrowRight" size={14} /></>}
+          {last ? 'Answer' : <>Next <Icon name="arrow-right" size={14} /></>}
         </Button>
       )}
     </div>

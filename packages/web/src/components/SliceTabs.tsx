@@ -152,8 +152,8 @@ function Overview({ detail, runs, status, branch, notice }: Pick<SliceTabPanelPr
     {notice}
     <dl className="grid grid-cols-2 gap-x-4 border-y border-hairline tabular-nums [&>div:nth-child(-n+2)]:border-b [&>div]:border-hairline">
       <Fact label="Model & effort" icon="cpu">{modelOf(detail)}</Fact>
-      <Fact label={commit ? 'Commit' : 'Branch'} icon="GitBranch"><code>{commit?.slice(0, 7) ?? branch ?? '—'}</code></Fact>
-      <Fact label="Elapsed time" icon="Clock">{run ? elapsed((run.endedAt ?? now) - run.startedAt) : '—'}</Fact>
+      <Fact label={commit ? 'Commit' : 'Branch'} icon="git-branch"><code>{commit?.slice(0, 7) ?? branch ?? '—'}</code></Fact>
+      <Fact label="Elapsed time" icon="clock">{run ? elapsed((run.endedAt ?? now) - run.startedAt) : '—'}</Fact>
       <Fact label="Acceptance" icon="circle-check">{met} of {total} met
         <span className="mt-2 block h-1 overflow-hidden rounded-full bg-secondary"><span className="block h-full bg-primary" style={{ width: `${total ? met / total * 100 : 0}%` }} /></span>
       </Fact>

@@ -127,7 +127,7 @@ function OpenRelease({ release, actions }: { readonly release: Release; readonly
   const word = releasing ? LIVE_WORD[stage] : status.tone === 'needs_user' ? 'Needs approval' : status.word;
   return (
     <InlineCard
-      icon={<Icon name="RocketLaunch" />}
+      icon={<Icon name="rocket" />}
       tone={failed ? 'destructive' : releasing ? 'info' : 'warning'}
       badge={
         <>
@@ -154,7 +154,7 @@ function ReleaseCaption({ release, stage }: ProgressProps) {
     const failed = release.state === 'held';
     return (
       <div role={failed ? 'alert' : 'status'} className={failed ? 'flex gap-2 rounded-md bg-destructive/10 p-2 text-destructive' : 'flex gap-2 rounded-md bg-warning/10 p-2 text-warning'}>
-        <Icon name={failed ? 'triangle-alert' : 'Clock'} />
+        <Icon name={failed ? 'triangle-alert' : 'clock'} />
         <ReleaseNotices release={release} />
       </div>
     );
@@ -221,11 +221,11 @@ function GateActions({ release, actions }: { readonly release: Release; readonly
     <>
       <CardActions>
         {atGate ? (
-          <Button variant="primary" size="sm" icon="RocketLaunch" loading={busy} onClick={() => decide('go')}>
+          <Button variant="primary" size="sm" icon="rocket" loading={busy} onClick={() => decide('go')}>
             Publish
           </Button>
         ) : (
-          <Button variant="primary" size="sm" icon="ArrowCounterClockwise" disabled={busy} onClick={() => void run(() => actions.retry(milestoneId))}>Retry</Button>
+          <Button variant="primary" size="sm" icon="rotate-ccw" disabled={busy} onClick={() => void run(() => actions.retry(milestoneId))}>Retry</Button>
         )}
         {atGate && !release.notYet && <Button size="sm" disabled={busy || asking} onClick={() => setAsking(true)}>Not yet</Button>}
         {!pastPublishPoint(release) && <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={() => decide('dismiss')}>Abort</Button>}
@@ -248,9 +248,9 @@ function Notes({ notes, preview = false }: { readonly notes: string; readonly pr
   return (
     <Collapsible defaultOpen={preview} className="flex min-w-0 flex-col gap-2">
       <CollapsibleTrigger className="group caption flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary md:min-h-0">
-        <Icon name="FileText" size={16} />
+        <Icon name="file-text" size={16} />
         Release notes
-        <Icon name="CaretRight" size={14} className="transition-transform group-data-[state=open]:rotate-90" />
+        <Icon name="chevron-right" size={14} className="transition-transform group-data-[state=open]:rotate-90" />
       </CollapsibleTrigger>
       <CollapsibleContent className="min-w-0 max-h-60 overflow-y-auto pl-5">
         <ChatMarkdown text={text} streaming={false} renderCard={() => null} />
@@ -265,7 +265,7 @@ function ShippedRelease({ projectId, release, openReleases }: { readonly project
     <InlineCard label={word} summary={plainTitle(milestoneName(release))} success>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {release.commitId !== null && <code title={release.commitId} className="code text-foreground">{release.commitId.slice(0, 7)}</code>}
-        <Button size="sm" variant="ghost" iconRight="ArrowRight" className="ml-auto rounded-full" onClick={openReleases}>Releases</Button>
+        <Button size="sm" variant="ghost" iconRight="arrow-right" className="ml-auto rounded-full" onClick={openReleases}>Releases</Button>
       </div>
       <ReleasePublishPlan projectId={projectId} release={release} />
       <Notes notes={release.notes} />
@@ -293,7 +293,7 @@ function SettledRelease({ shown, title, stats, settledAnswer }: { readonly shown
   const outcome = shown.kind === 'dismissed' ? 'Dismissed: these slices were not released.' : (settledAnswer ?? 'Release settled');
   return (
     <InlineCard
-      icon={<Icon name="RocketLaunch" />}
+      icon={<Icon name="rocket" />}
       badge={<div className="flex min-w-0 flex-wrap items-center gap-2">{status}<WorkTypeLabel type="release" /></div>}
       settled={waiting ? undefined : pastOutcome(outcome)}
     >
@@ -311,12 +311,12 @@ function OfferedReleaseCard({ milestoneId, title, stats = [], live = false, reso
   const offered = live && !released && fallbackRelease !== undefined;
   const tone: CardTone = released ? 'success' : action.error !== null ? 'destructive' : offered ? 'highlight' : 'secondary';
   return (
-    <InlineCard icon={<Icon name="RocketLaunch" />} {...cardHead(tone, released ? 'Released' : 'Release ready')} settled={offerOutcome(released, offered, title)}>
+    <InlineCard icon={<Icon name="rocket" />} {...cardHead(tone, released ? 'Released' : 'Release ready')} settled={offerOutcome(released, offered, title)}>
       <span className="label min-w-0 break-words">{plainTitle(title)}</span>
       <ReleaseStats stats={stats} />
       {offered && (
         <CardActions>
-          <Button variant="primary" size="sm" icon="RocketLaunch" loading={action.pending} onClick={() => action.run(() => fallbackRelease(milestoneId), () => onResolved?.('released'))}>
+          <Button variant="primary" size="sm" icon="rocket" loading={action.pending} onClick={() => action.run(() => fallbackRelease(milestoneId), () => onResolved?.('released'))}>
             {action.pending ? 'Releasing…' : 'Release'}
           </Button>
         </CardActions>
@@ -331,7 +331,7 @@ function offerOutcome(released: boolean, offered: boolean, title: string): React
   if (released) {
     return (
       <>
-        <Icon name="RocketLaunch" className="text-success" />
+        <Icon name="rocket" className="text-success" />
         <span>Release started for {plainTitle(title)}</span>
       </>
     );

@@ -90,7 +90,7 @@ export function CopyButton({ text, label }: { readonly text: string; readonly la
   };
   const said = copied === 'failed' ? 'Copy failed' : copied ? 'Copied' : 'Copy';
   return (
-    <Button variant="ghost" size="sm" className="max-md:h-11" icon={copied === true ? 'Check' : 'Copy'} aria-label={copied === false ? label : said} onClick={copy} onBlur={() => setCopied(false)}>
+    <Button variant="ghost" size="sm" className="max-md:h-11" icon={copied === true ? 'check' : 'copy'} aria-label={copied === false ? label : said} onClick={copy} onBlur={() => setCopied(false)}>
       <span aria-live="polite">{said}</span>
     </Button>
   );

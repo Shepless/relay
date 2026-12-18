@@ -292,7 +292,7 @@ function PhoneChatTitle({ title, count }: { readonly title: string; readonly cou
 /** The dropdown's one button: how many chats there are (just "Chats" until the list arrives), a dot while another is unread. */
 function ChatsTrigger({ count, unread, ...props }: ComponentProps<typeof Button> & { readonly count: number | null; readonly unread: boolean }) {
   return (
-    <Button variant="ghost" size="sm" iconRight="CaretDown" className="shrink-0 tabular-nums text-muted-foreground" {...props}>
+    <Button variant="ghost" size="sm" iconRight="chevron-down" className="shrink-0 tabular-nums text-muted-foreground" {...props}>
       {chatCountLabel(count)}
       {unread && <span role="img" aria-label="Other chats unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
     </Button>
@@ -427,7 +427,7 @@ function ChatRow({ phone, chat, current, onOpen, children }: ChatRowProps) {
           current && 'bg-secondary',
         )}
       >
-        <Icon name="ChatCircleDots" size={14} className="text-muted-foreground" />
+        <Icon name="message-square" size={14} className="text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">{titleOf(chat)}</span>
         {chat.state === 'running' && (
           <span role="img" aria-label="Running" className="flex">
@@ -466,7 +466,7 @@ function ChatMenu({ phone, chat, onRename, onArchive, onDelete }: ChatMenuProps)
       {/* focus stays where the chosen action puts it (the rename box), not back on this trigger */}
       <DropdownMenuContent align="end" onCloseAutoFocus={(event) => event.preventDefault()}>
         <DropdownMenuItem onSelect={onRename}>
-          <Icon name="PencilSimple" /> Rename
+          <Icon name="pen-line" /> Rename
         </DropdownMenuItem>
         <DropdownMenuItem disabled={lock !== null} onSelect={() => onArchive(!archivedNow)}>
           <Icon name={archivedNow ? 'rotate-ccw' : 'archive'} /> {archivedNow ? 'Unarchive' : 'Archive'}

@@ -89,7 +89,7 @@ function RetryButton({ projectId, sliceId }: { projectId: string; sliceId: Slice
   const { pending, error, run } = useCardAction();
   return <>
     <p className="caption w-full text-muted-foreground">{RETRY_HINT}</p>
-    <Button size="sm" variant="toolbar" icon="ArrowCounterClockwise" loading={pending} onClick={event => {
+    <Button size="sm" variant="toolbar" icon="rotate-ccw" loading={pending} onClick={event => {
       event.stopPropagation();
       run(() => socket.call('pipeline.retry', { target: 'slice', sliceId }, projectId));
     }}>Retry</Button>

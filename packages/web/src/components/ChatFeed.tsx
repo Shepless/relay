@@ -562,7 +562,7 @@ function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }
     <div className={cn('flex min-w-0 flex-col gap-2.5', replaced !== null && 'opacity-75')}>
       <div className="caption flex items-center gap-2 tabular-nums text-muted-foreground">
         <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
-          <Icon name="Sparkle" size={12} />
+          <Icon name="sparkles" size={12} />
         </span>
         <span className="font-medium text-foreground">{author}</span>
         {replaced === 'retried' && <Badge>Retried</Badge>}

@@ -7,7 +7,6 @@ import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
 import { LeadRail } from './LeadRail';
-import { Icon } from './relay/Icon';
 import type { RunningAgent } from './lead-chat-state';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -229,19 +228,18 @@ test('playbook runs are grouped by where they stand and open their run; a run\'s
 });
 
 test('built-in playbooks show the workflow glyph even when their step names coincide', () => {
-  const cases = [['architecture', 'Blueprint'], ['ui_design', 'Palette'], ['research', 'Binoculars']] as const;
+  const cases = [['architecture', 'drafting-compass'], ['ui_design', 'palette'], ['research', 'binoculars']] as const;
   const playbooks = cases.map(([workflowSlug], index) => {
     const template = DEFAULT_WORKFLOW_TEMPLATES[workflowSlug];
     const running = step(template.steps[0]!.step_name, 'agent', 'running');
     return { ...playbook(index + 1, template.title, 'running', [running]), workflowSlug };
   });
   renderRail({ ...BUSY, agents: [], work: { ...WORK, active: [], playbooks } });
-  const expected = document.createElement('div');
-  const root = createRoot(expected);
-  roots.push(root);
-  act(() => root.render(cases.map(([slug, name]) => <Icon key={slug} name={name} size={14} />)));
-  expect(rows('Active').map(row => row.querySelector('.bg-edge svg')?.innerHTML))
-    .toEqual(Array.from(expected.children, svg => svg.innerHTML));
+  const active = rows('Active');
+  expect(active).toHaveLength(cases.length);
+  cases.forEach(([, glyph], index) => {
+    expect(active[index]!.querySelector(`.bg-edge svg.lucide-${glyph}`)).not.toBeNull();
+  });
 });
 
 function expectStepNodes(steps: HTMLElement[]) {

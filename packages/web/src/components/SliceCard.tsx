@@ -32,7 +32,7 @@ function useOpenSlice(loadPlan: (sliceId: SliceId) => Promise<string>) {
 }
 
 function OpenSlice({ open }: { readonly open: () => void }) {
-  return <Button variant="ghost" size="sm" className="self-start rounded-full max-md:h-11" iconRight="ArrowRight" onClick={open}>Open slice</Button>;
+  return <Button variant="ghost" size="sm" className="self-start rounded-full max-md:h-11" iconRight="arrow-right" onClick={open}>Open slice</Button>;
 }
 
 export function SliceCard({ projectId, card, loadPlan, onOpen = null }: SliceCardProps) {
@@ -40,7 +40,7 @@ export function SliceCard({ projectId, card, loadPlan, onOpen = null }: SliceCar
   const title = plainTitle(card.title);
   const open = () => (onOpen === null ? openPlan(card.sliceId, title) : onOpen(card.sliceId));
   const fallback = (
-    <InlineCard icon={<Icon name="Kanban" />} tone="highlight" badge={<span className="font-semibold">Slice</span>}>
+    <InlineCard icon={<Icon name="square-kanban" />} tone="highlight" badge={<span className="font-semibold">Slice</span>}>
       <strong>{title}</strong>
       {card.summary && <p className="text-muted-foreground">{plainTitle(card.summary)}</p>}
       <OpenSlice open={open} />
@@ -68,7 +68,7 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
   const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
   const steps = slice.steps.filter(step => step.type !== 'repair' || step.status !== 'pending');
   return (
-    <InlineCard icon={<Icon name="Kanban" />} badge={<>
+    <InlineCard icon={<Icon name="square-kanban" />} badge={<>
       <strong className="min-w-0 flex-1">{code && `${code} · `}{plainTitle(slice.title)}</strong>
       <CardStatus tone={SLICE_STATUS_TONE[status.kind]}>{status.label}</CardStatus>
     </>}>

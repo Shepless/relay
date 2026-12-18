@@ -1,8 +1,10 @@
 import './styles/fonts';
 import './styles/tokens.css';
+import { LucideProvider } from 'lucide-react';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ICON_STROKE_WIDTH } from './components/relay/icons';
 import { ThemePreference } from './components/theme-preference';
 import { navigate } from './layouts/nav';
 import { installPreloadErrorGuard } from './preload-error';
@@ -30,6 +32,8 @@ const root = document.getElementById('root');
 if (!root) throw new Error('index.html has no #root');
 createRoot(root).render(
   <StrictMode>
-    <App socket={socket} themePreference={themePreference} />
+    <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
+      <App socket={socket} themePreference={themePreference} />
+    </LucideProvider>
   </StrictMode>,
 );

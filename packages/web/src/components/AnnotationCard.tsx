@@ -7,7 +7,7 @@ import { Icon, type IconName } from './relay/Icon';
 import { InlineCard } from './InlineCard';
 
 const CATEGORY_ICON: Record<PinCategory, IconName> = {
-  Bug: 'Bug', Layout: 'AppWindow', Performance: 'Gauge', Copy: 'PencilSimple',
+  Bug: 'bug', Layout: 'app-window', Performance: 'gauge', Copy: 'pen-line',
 };
 
 const MONO_BOX = 'max-h-40 overflow-auto rounded-md bg-background px-3 py-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]';
@@ -68,7 +68,7 @@ function TechnicalDetails({ view }: { readonly view: WebAnnotationView }) {
   return (
     <details className="group border-t border-hairline">
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 py-1.5 text-[13px] max-md:min-h-11 text-muted-foreground hover:text-foreground">
-        <Icon name="CaretRight" size={16} className="transition-transform group-open:rotate-90" /> Technical details
+        <Icon name="chevron-right" size={16} className="transition-transform group-open:rotate-90" /> Technical details
         {facts.map((fact) => (
           <Badge key={fact} variant="outline">
             {fact}
@@ -98,7 +98,7 @@ function Screenshot({ path, viewport, fileUrl, onOpen }: ScreenshotProps) {
         className="relative block max-w-full overflow-hidden rounded-md border border-hairline hover:border-primary focus-visible:outline-2 focus-visible:outline-primary">
         <img src={attachmentUrl(path, fileUrl)} alt="Annotated screenshot" loading="lazy" className="max-h-48 max-w-full object-contain" />
         <span className="caption absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-sm bg-background/80 px-1.5 py-0.5 text-foreground">
-          <Icon name="ArrowSquareOut" size={12} /> Open
+          <Icon name="external-link" size={12} /> Open
         </span>
       </button>
     </div>
@@ -107,11 +107,11 @@ function Screenshot({ path, viewport, fileUrl, onOpen }: ScreenshotProps) {
 
 function WebCard({ view, screenshot, fileUrl, onOpen }: { readonly view: WebAnnotationView; readonly screenshot: string | null } & Omit<ScreenshotProps, 'path' | 'viewport'>) {
   return (
-    <InlineCard icon={<Icon name="AppWindow" />} badge={
+    <InlineCard icon={<Icon name="app-window" />} badge={
       <>
         <span className="text-[13px] font-semibold mr-auto">Preview annotation</span>
         <Pill>{`${view.route} · ${view.viewport}`}</Pill>
-        {view.branch !== null && <Pill icon="GitBranch">{view.branch}</Pill>}
+        {view.branch !== null && <Pill icon="git-branch">{view.branch}</Pill>}
       </>
     }>
       <ol className="flex flex-col gap-3">
@@ -122,7 +122,7 @@ function WebCard({ view, screenshot, fileUrl, onOpen }: { readonly view: WebAnno
       {screenshot !== null && <Screenshot path={screenshot} viewport={view.viewport} fileUrl={fileUrl} onOpen={onOpen} />}
       {view.noScreenshot !== null && (
         <p className="caption flex items-center gap-1.5 text-muted-foreground">
-          <Icon name="Image" size={12} /> No screenshot: {view.noScreenshot}
+          <Icon name="image" size={12} /> No screenshot: {view.noScreenshot}
         </p>
       )}
       <TechnicalDetails view={view} />
@@ -132,13 +132,13 @@ function WebCard({ view, screenshot, fileUrl, onOpen }: { readonly view: WebAnno
 
 function ConsoleCard({ view }: { readonly view: ConsoleAnnotationView }) {
   return (
-    <InlineCard icon={<Icon name="TerminalWindow" />} badge={
+    <InlineCard icon={<Icon name="square-terminal" />} badge={
       <>
         <span className="text-[13px] font-semibold mr-auto">Console annotation</span>
         <Pill>{`${view.tag} · lines ${view.fromLine}–${view.toLine}`}</Pill>
         {view.exit === '0' && <Pill>exit 0</Pill>}
         {view.exit !== null && view.exit !== '0' && (
-          <Pill icon="WarningCircle" className="text-destructive">{`exit ${view.exit}`}</Pill>
+          <Pill icon="circle-alert" className="text-destructive">{`exit ${view.exit}`}</Pill>
         )}
       </>
     }>
@@ -155,10 +155,10 @@ function ConsoleCard({ view }: { readonly view: ConsoleAnnotationView }) {
         <footer className="caption flex min-w-0 flex-wrap items-center gap-2 border-t border-hairline pt-2 text-muted-foreground">
           {view.command !== null && (
             <span className="flex min-w-0 items-center gap-1.5">
-              <Icon name="TerminalWindow" size={12} /> <span className="truncate font-mono">{view.command}</span>
+              <Icon name="square-terminal" size={12} /> <span className="truncate font-mono">{view.command}</span>
             </span>
           )}
-          {view.branch !== null && <Pill icon="GitBranch">{view.branch}</Pill>}
+          {view.branch !== null && <Pill icon="git-branch">{view.branch}</Pill>}
         </footer>
       )}
     </InlineCard>

@@ -22,7 +22,7 @@ export function Checkbox({ className, onCheckedChange, ...props }: CheckboxProps
       {...props}
     >
       <CheckboxPrimitive.Indicator data-slot="checkbox-indicator" className="grid place-items-center">
-        <CheckIcon className="size-3.5" strokeWidth={2.5} aria-hidden />
+        <CheckIcon className="size-3.5" aria-hidden />
       </CheckboxPrimitive.Indicator>
     </CheckboxPrimitive.Root>
   );

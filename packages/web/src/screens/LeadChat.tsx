@@ -810,7 +810,7 @@ function LeadEmpty({ loading }: { readonly loading: boolean }) {
   );
   return (
     <div className="chat-scroll flex min-h-0 flex-1 flex-col justify-center overflow-y-auto">
-      <EmptyState icon="Sparkle" title="Talk to Lead" description="Plans, decisions and releases show up here as cards." />
+      <EmptyState icon="sparkles" title="Talk to Lead" description="Plans, decisions and releases show up here as cards." />
     </div>
   );
 }

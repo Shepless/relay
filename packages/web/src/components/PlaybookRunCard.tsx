@@ -76,7 +76,7 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
   }
   return (
     <InlineCard
-      icon={<Icon name="FlowArrow" />}
+      icon={<Icon name="workflow" />}
       tone={waiting ? 'warning' : 'secondary'}
       badge={
         <>
@@ -106,7 +106,7 @@ function RunInfo({ attachments, ...props }: PlaybookRunCardProps & { readonly at
       {prompt && <p className="basis-full text-muted-foreground">{prompt}</p>}
       <details className="group min-w-0 flex-1 open:basis-full">
         <summary className="caption flex min-h-11 cursor-pointer list-none items-center gap-1 text-muted-foreground md:min-h-7">
-          <Icon name="CaretRight" size={14} className="group-open:rotate-90" />
+          <Icon name="chevron-right" size={14} className="group-open:rotate-90" />
           <span className="truncate">
             {model ?? run.workflowSlug}
             {model && effort && <> · <span className="capitalize">{effort}</span></>}
@@ -167,7 +167,7 @@ export function StepRow({ step, onOpen }: { readonly step: PlaybookStep; readonl
   return (
     <Button variant="ghost" className={`${ROW} h-auto cursor-pointer justify-start font-normal`} onClick={onOpen} aria-label={`Open ${step.name} transcript`}>
       {body}
-      <Icon name="CaretRight" className="text-muted-foreground" />
+      <Icon name="chevron-right" className="text-muted-foreground" />
     </Button>
   );
 }
@@ -195,7 +195,7 @@ export function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop:
   const { busy, error, ask } = useAsk();
   return (
     <CardActions>
-      <Button size="sm" icon="Stop" disabled={busy} onClick={() => ask(() => stop(runId))}>
+      <Button size="sm" icon="square" disabled={busy} onClick={() => ask(() => stop(runId))}>
         {busy ? 'Stopping…' : 'Stop'}
       </Button>
       {error !== null && <span className="small min-w-0 break-words text-destructive">{error}</span>}
@@ -245,11 +245,11 @@ export function GateControl({ runId, steps, resolveGate, compact = false }: { re
           {compact ? 'Approve' : 'Approve & continue'}
         </Button>
         {redoStep !== null && (
-          <Button size="sm" icon="ArrowCounterClockwise" disabled={busy} onClick={redo}>
+          <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={redo}>
             {compact ? 'Revise' : `Redo ${redoStep}`}
           </Button>
         )}
-        <Button variant="ghost" className="text-destructive" size="sm" icon="Stop" disabled={busy} onClick={() => answer(false)}>
+        <Button variant="ghost" className="text-destructive" size="sm" icon="square" disabled={busy} onClick={() => answer(false)}>
           Stop
         </Button>
       </CardActions>

@@ -17,14 +17,14 @@ const KIND_LABEL: Readonly<Record<FileKind, string>> = {
 };
 
 const KIND_ICON: Readonly<Record<FileKind, ReactNode>> = {
-  markdown: <Icon name="FileText" />,
-  code: <Icon name="FileCode" />,
-  image: <Icon name="Image" />,
-  pdf: <Icon name="FileText" />,
-  html: <Icon name="AppWindow" />,
-  audio: <Icon name="MusicNote" />,
-  video: <Icon name="FilmStrip" />,
-  binary: <Icon name="File" />,
+  markdown: <Icon name="file-text" />,
+  code: <Icon name="file-code" />,
+  image: <Icon name="image" />,
+  pdf: <Icon name="file-text" />,
+  html: <Icon name="app-window" />,
+  audio: <Icon name="music" />,
+  video: <Icon name="film" />,
+  binary: <Icon name="file" />,
 };
 
 /** A shown path may name a line to open at, as `src/app.ts:42`. */

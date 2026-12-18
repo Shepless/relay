@@ -82,7 +82,7 @@ export function AbTestCard({ run, actions }: { readonly run: AbTestRun; readonly
   }
   return (
     <InlineCard
-      icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="Flask" />}
+      icon={running ? <RelayLoader label="A/B test running" /> : <Icon name="flask-conical" />}
       badge={<>
         {heading}
         <CardStatus tone={style.tone}>{style.word}</CardStatus>
@@ -102,7 +102,7 @@ function RunActions({ runId, running, actions, onApplied }: { readonly runId: Ru
     <>
       <CardActions>
         {running ? (
-          <Button size="sm" icon="Stop" disabled={action.pending} onClick={() => action.run(() => actions.stop(runId))}>
+          <Button size="sm" icon="square" disabled={action.pending} onClick={() => action.run(() => actions.stop(runId))}>
             {action.pending ? 'Stopping…' : 'Stop'}
           </Button>
         ) : (
@@ -213,7 +213,7 @@ function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readon
   return (
     <Button variant="ghost" className={`${ROW} h-auto cursor-pointer justify-start font-normal`} onClick={onOpen} aria-label={`Open ${title} Challenger transcript`}>
       {body}
-      <Icon name="CaretRight" className="text-muted-foreground" />
+      <Icon name="chevron-right" className="text-muted-foreground" />
     </Button>
   );
 }

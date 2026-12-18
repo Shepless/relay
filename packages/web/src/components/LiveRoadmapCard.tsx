@@ -58,7 +58,7 @@ function ScopedCard({ mode, changes, projectId, readOnly, onOpenSlice, onOpenRoa
   const open = { onOpenSlice, onOpenRoadmap: () => onOpenRoadmap(ids) };
   if (view.status === 'error') {
     return (
-      <InlineCard icon={<Icon name="Kanban" />} {...cardHead('highlight', 'Roadmap changes')}>
+      <InlineCard icon={<Icon name="square-kanban" />} {...cardHead('highlight', 'Roadmap changes')}>
         <CardError error={view.message} />
         <OpenInRoadmap onOpenRoadmap={open.onOpenRoadmap} />
       </InlineCard>
@@ -75,7 +75,7 @@ function ScopedCard({ mode, changes, projectId, readOnly, onOpenSlice, onOpenRoa
           {context}
         </LiveSliceCard>
       ) : (
-        <InlineCard icon={<Icon name="Kanban" />} {...cardHead('highlight', plainTitle(row.title))}>
+        <InlineCard icon={<Icon name="square-kanban" />} {...cardHead('highlight', plainTitle(row.title))}>
           {context}
           <SliceFallback removed={row.mark === '−'} />
           <OpenInRoadmap onOpenRoadmap={open.onOpenRoadmap} />
@@ -97,7 +97,7 @@ interface Opens {
 function OpenInRoadmap({ onOpenRoadmap }: { readonly onOpenRoadmap: () => void }) {
   return (
     <div className="max-md:[&>button]:h-11 max-md:[&>button]:w-full">
-      <Button variant="ghost" className="rounded-full" size="sm" iconRight="ArrowRight" onClick={onOpenRoadmap}>
+      <Button variant="ghost" className="rounded-full" size="sm" iconRight="arrow-right" onClick={onOpenRoadmap}>
         Open roadmap
       </Button>
     </div>
@@ -173,7 +173,7 @@ function ChangesCard({ mode, changes, groups, onOpenSlice, onOpenRoadmap }: Open
   const heading = single?.title ? milestoneTitle(single) : 'Roadmap changes';
   const merged = mergedLine(groups.flatMap((group) => group.rows));
   return (
-    <InlineCard icon={<Icon name="Kanban" />} badge={<>
+    <InlineCard icon={<Icon name="square-kanban" />} badge={<>
       {single?.mark && <MarkBadge mark={single.mark} />}
       <strong className="min-w-0 flex-1">{heading}</strong>
       <span className="caption text-muted-foreground">{merged}</span>
@@ -222,7 +222,7 @@ function MilestoneGroup({ group, onOpenSlice }: { readonly group: Group; readonl
   return (
     <li data-milestone={group.milestoneId} className="min-w-0">
       <button type="button" aria-expanded={open} className={cn(frame, 'cursor-pointer hover:bg-secondary focus-visible:outline-2 focus-visible:outline-primary')} onClick={() => setOpen(!open)}>
-        <Icon name="CaretRight" className={cn('text-muted-foreground transition-transform', open && 'rotate-90')} />
+        <Icon name="chevron-right" className={cn('text-muted-foreground transition-transform', open && 'rotate-90')} />
         {head}
         <span className="caption shrink-0 text-muted-foreground">{group.rows.length}</span>
       </button>
@@ -252,7 +252,7 @@ function MilestoneStatus({ live }: { readonly live: Group['live'] }) {
 function MilestoneModeCard({ group, onOpenRoadmap }: { readonly group: Group; readonly onOpenRoadmap: () => void }) {
   const { live } = group;
   return (
-    <InlineCard icon={<Icon name="Kanban" />} badge={<>
+    <InlineCard icon={<Icon name="square-kanban" />} badge={<>
       {group.mark !== null && <MarkBadge mark={group.mark} />}
       <Title text={milestoneTitle(group)} removed={group.mark === '−'} className="flex-1 font-semibold" />
       <MilestoneStatus live={live} />

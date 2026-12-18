@@ -55,7 +55,7 @@ export function InlineCard(props: InlineCardProps | StripProps) {
       <Panel className={chatSurface}>
         <div className="flex min-w-0 flex-col text-[13px]">
           <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2 border-b border-edge px-3 py-2">
-            <span className="caption shrink-0 text-muted-foreground [&>svg]:size-4 [&>svg]:stroke-[1.75]">{icon}</span>
+            <span className="caption shrink-0 text-muted-foreground [&>svg]:size-4">{icon}</span>
             {badge}
           </div>
           <div className="flex min-w-0 flex-col gap-2 px-3 py-2.5">
@@ -76,7 +76,7 @@ function SettledStrip({ label, summary, children, success }: StripProps) {
   return (
     <details data-slot="card" className={cn(chatSurface, 'group text-[13px] text-muted-foreground')}>
       <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-1.5 md:min-h-8">
-        <Icon name={success ? 'check' : 'Clock'} />
+        <Icon name={success ? 'check' : 'clock'} />
         <strong className="shrink-0 font-semibold text-foreground">{label}</strong>
         <span className="truncate">· {summary}</span>
         <Icon name="chevron-right" className="ml-auto group-open:rotate-90" />
@@ -94,7 +94,7 @@ export function CardActions({ children }: { readonly children: ReactNode }) {
 /** A settled outcome told quietly: a card offered earlier, or a choice that needs no success mark. */
 export const pastOutcome = (text: string): ReactNode => (
   <>
-    <Icon name="Clock" size={16} className="text-muted-foreground" />
+    <Icon name="clock" size={16} className="text-muted-foreground" />
     <span className="text-muted-foreground">{text}</span>
   </>
 );
@@ -134,7 +134,7 @@ const MARK_COLOUR = { '+': 'text-success', '-': 'text-destructive', '~': 'text-i
 
 export function ReplanCard({ card }: { readonly card: Of<'replan'> }) {
   return (
-    <InlineCard icon={<Icon name="ArrowCounterClockwise" />} {...cardHead('secondary', 'Auto-replan')}>
+    <InlineCard icon={<Icon name="rotate-ccw" />} {...cardHead('secondary', 'Auto-replan')}>
       {card.summary !== '' && <p className="text-muted-foreground">{card.summary}</p>}
       {card.changes.length > 0 && (
         <ul className="flex flex-col divide-y divide-hairline">
@@ -178,7 +178,7 @@ export function HandoffCard({ card, live, resolved, onResolved, move }: Resolvab
   const waitLabel = card.resetsAt === null ? 'Wait for the limit to reset' : `Wait until ${card.resetsAt}`;
   return (
     <InlineCard
-      icon={<Icon name="Clock" />}
+      icon={<Icon name="clock" />}
       {...cardHead('destructive', 'Rate limit')}
     >
       <p>
@@ -186,10 +186,10 @@ export function HandoffCard({ card, live, resolved, onResolved, move }: Resolvab
         <span className="text-muted-foreground"> Your message has not been sent anywhere else: choose where it goes.</span>
       </p>
       <CardActions>
-        <Button variant="primary" size="sm" icon="Lightning" disabled={action.pending} onClick={() => action.run(() => move(card.to), () => onResolved(moveOutcome))}>
+        <Button variant="primary" size="sm" icon="zap" disabled={action.pending} onClick={() => action.run(() => move(card.to), () => onResolved(moveOutcome))}>
           Move chat to {routeLabel(card.to)}
         </Button>
-        <Button size="sm" icon="Clock" disabled={action.pending} onClick={() => onResolved(`You chose to wait for ${routeLabel(card.from)}'s limit to reset.`)}>
+        <Button size="sm" icon="clock" disabled={action.pending} onClick={() => onResolved(`You chose to wait for ${routeLabel(card.from)}'s limit to reset.`)}>
           {waitLabel}
         </Button>
       </CardActions>

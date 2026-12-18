@@ -276,14 +276,14 @@ function SendControls({ touch, running, hasMessage, canSend, onSubmit, onStop }:
   return (
     <>
       {running && (!touch || hasMessage) && (
-        <Button size={size} className="rounded-full" icon="Lightning" disabled={!canSend} onClick={() => onSubmit(true)}>
+        <Button size={size} className="rounded-full" icon="zap" disabled={!canSend} onClick={() => onSubmit(true)}>
           Steer
         </Button>
       )}
       {running && !hasMessage ? (
-        <IconButton icon="Stop" className="rounded-full" label="Stop" variant="outline" size={size} onClick={onStop} />
+        <IconButton icon="square" className="rounded-full" label="Stop" variant="outline" size={size} onClick={onStop} />
       ) : (
-        <IconButton icon="ArrowUp" className="rounded-full disabled:bg-secondary disabled:text-muted-foreground" label={running ? 'Queue' : 'Send'} variant="primary" size={size} disabled={!canSend} onClick={() => onSubmit(false)} />
+        <IconButton icon="arrow-up" className="rounded-full disabled:bg-secondary disabled:text-muted-foreground" label={running ? 'Queue' : 'Send'} variant="primary" size={size} disabled={!canSend} onClick={() => onSubmit(false)} />
       )}
     </>
   );
@@ -411,7 +411,7 @@ function ComposerHint({ running, provider = 'Lead', canSteer, commands }: { read
 function EditingBanner({ files, onCancel }: { readonly files: number; readonly onCancel: () => void }) {
   return (
     <div role="status" className="caption flex w-full items-center gap-2 border-b border-border px-3.5 py-1.5 text-muted-foreground">
-      <Icon name="PencilSimple" size={12} />
+      <Icon name="pen-line" size={12} />
       <span className="min-w-0 flex-1 truncate">
         Editing last message{files > 0 && ` · keeps ${files} ${files === 1 ? 'file' : 'files'}`}
       </span>
@@ -622,8 +622,8 @@ export function QueuedBar({ queued, onEdit, onRemove, onRewind, onSteerNow }: Qu
                 {message.text}
               </span>
               {message.attachments.length > 0 && <span className="caption shrink-0 text-muted-foreground">+{message.attachments.length}</span>}
-              <IconButton icon="PencilSimple" label="Edit" size={size} onClick={() => setEditing({ turnId: message.turnId, text: message.text })} />
-              {!message.steer && <IconButton icon="Lightning" label="Steer now" size={size} onClick={() => onSteerNow(message.turnId)} />}
+              <IconButton icon="pen-line" label="Edit" size={size} onClick={() => setEditing({ turnId: message.turnId, text: message.text })} />
+              {!message.steer && <IconButton icon="zap" label="Steer now" size={size} onClick={() => onSteerNow(message.turnId)} />}
               <IconButton icon="undo-2" label="Return to composer" size={size} onClick={() => onRewind(message.turnId)} />
               <IconButton icon="x" label="Remove" size={size} onClick={() => onRemove(message.turnId)} />
             </li>

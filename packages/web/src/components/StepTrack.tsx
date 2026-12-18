@@ -23,8 +23,8 @@ export function StepNode({ state, label }: Pick<Step, 'state'> & { readonly labe
   return (
     <span role={label ? 'img' : undefined} aria-label={label} data-tone={state}
       className={cn('grid size-4 shrink-0 place-items-center rounded-full', NODE_STYLE[state])}>
-      {state === 'done' && <Icon name="check" className="size-[13px] stroke-[3]" />}
-      {state === 'failed' && <Icon name="x" size={12} className="stroke-[2.5]" />}
+      {state === 'done' && <Icon name="check" className="size-[13px]" />}
+      {state === 'failed' && <Icon name="x" size={12} />}
       {state === 'needs_user' && <span className="size-[5px] rounded-full bg-warning" />}
     </span>
   );

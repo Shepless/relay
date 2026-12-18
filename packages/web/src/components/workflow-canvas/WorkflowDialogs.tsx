@@ -125,7 +125,7 @@ function ReplaceModelBody({ workflows, providers, busy, onReplace, onCancel }: P
             <ModelSelect id={ids.from} models={used} providers={providers} value={from} onChange={setFrom} placeholder="No workflow uses a model yet" />
           </Labelled>
         </div>
-        <ArrowRight aria-hidden="true" strokeWidth={2.5} className="mb-2 size-5 shrink-0 text-primary" />
+        <ArrowRight aria-hidden="true" className="mb-2 size-5 shrink-0 text-primary" />
         <div className="min-w-0 flex-1">
           <Labelled label="To" htmlFor={ids.to}>
             <ModelSelect id={ids.to} models={offered} providers={providers} value={to} onChange={setTo} placeholder="Pick a model" />

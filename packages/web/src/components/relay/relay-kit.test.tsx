@@ -125,22 +125,22 @@ test('work types: built-in slugs and templates by kind, every custom workflow as
   ]);
 });
 
-test('work labels use neutral filled glyphs and preserve custom names', () => {
+test('work labels use neutral line icons and preserve custom names', () => {
   const cases = [
-    ['feature', 'Feature', 'Sparkle'], ['bugfix', 'Bug fix', 'Bug'], ['docs', 'Docs', 'BookOpen'],
-    ['revert', 'Revert', 'ArrowCounterClockwise'], ['spike', 'Research', 'Binoculars'],
-    ['release', 'Release', 'RocketLaunch'], ['custom', 'Hotfix', 'FlowArrow'],
+    ['feature', 'Feature', 'sparkles'], ['bugfix', 'Bug fix', 'bug'], ['docs', 'Docs', 'book-open'],
+    ['revert', 'Revert', 'rotate-ccw'], ['spike', 'Research', 'binoculars'],
+    ['release', 'Release', 'rocket'], ['custom', 'Hotfix', 'workflow'],
   ] as const;
   for (const [type, label, name] of cases) {
     const host = mount(type === 'custom' ? <WorkTypeLabel type={type} label={label} /> : <WorkTypeLabel type={type} />);
     const row = one(host, '[data-work-type]');
     expect(row.textContent).toBe(label);
     expect(row.classList.contains('text-muted-foreground')).toBe(true);
-    const Expected = ICONS[name].filled;
     const svg = one(row, 'svg');
-    expect(svg.getAttribute('fill')).toBe('currentColor');
+    expect(svg.getAttribute('fill')).toBe('none');
+    expect(svg.getAttribute('stroke-width')).toBe('1.75');
     expect(svg.getAttribute('aria-hidden')).toBe('true');
-    expect(svg.innerHTML).toBe(one(mount(<Expected weight="fill" />), 'svg').innerHTML);
+    expect(svg.classList.contains(`lucide-${name}`)).toBe(true);
   }
 });
 

@@ -112,7 +112,7 @@ function Pill({ current, route, labels, ...props }: ComponentProps<'button'> & {
       <span className="truncate font-medium">{labels.model}</span>
       <span className="text-muted-foreground @max-[12rem]/composer:hidden">·</span>
       <span className="shrink-0 text-muted-foreground capitalize @max-[12rem]/composer:hidden">{labels.effort}</span>
-      <Icon name="CaretDown" size={12} className="text-muted-foreground" />
+      <Icon name="chevron-down" size={12} className="text-muted-foreground" />
     </Button>
   );
 }

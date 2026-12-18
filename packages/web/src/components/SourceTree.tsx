@@ -40,7 +40,7 @@ function Directory({ name, ...props }: BranchProps & { name: string }) {
     <>
       <Button variant="ghost" size="sm" aria-label={name} aria-expanded={expanded}
         className={row} onClick={() => setExpanded(!expanded)}>
-        <Icon name="CaretRight" className={expanded ? 'rotate-90 motion-safe:transition-transform' : 'motion-safe:transition-transform'} />
+        <Icon name="chevron-right" className={expanded ? 'rotate-90 motion-safe:transition-transform' : 'motion-safe:transition-transform'} />
         <FileIcon name={name} expanded={expanded} /><span className="truncate">{name}</span>
       </Button>
       {expanded && <div className="ml-3 border-l border-foreground/20"><Branch {...props} /></div>}

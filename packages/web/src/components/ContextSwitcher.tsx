@@ -30,7 +30,7 @@ export function ContextSwitcher({ choices, projectId, title, touch, onNavigate }
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size={touch ? 'touch' : 'md'} iconRight="CaretDown" aria-label={`Switch project: ${title}`}
+        <Button variant="ghost" size={touch ? 'touch' : 'md'} iconRight="chevron-down" aria-label={`Switch project: ${title}`}
           className="min-w-0 flex-1 justify-start rounded-md px-1 text-[15px] font-semibold text-foreground">
           <Initial title={title} /><span className="truncate">{title}</span>
         </Button>
