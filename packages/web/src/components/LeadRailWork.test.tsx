@@ -210,7 +210,7 @@ test('an open run keeps its finished worker visible without signalling running w
 test('finished work alone leaves a calm empty state with a way to Work', () => {
   renderRail({ work: { ...WORK, active: [], queued: [], playbooks: PLAYBOOKS.slice(2) }, releases: RELEASES.slice(1), needs: [], agents: [] });
   expect(labels()).toEqual([]);
-  expect(rail()?.textContent).toContain('All quietOpen Work');
+  expect(rail()?.querySelector('[data-empty-state="page"]')?.textContent).toContain('All quiet');
   act(() => link('Open Work').click());
   expect(window.location.hash).toBe('#/p/p1/work');
 });
