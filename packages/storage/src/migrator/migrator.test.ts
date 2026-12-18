@@ -70,11 +70,11 @@ describe('v2 → v3 migrator core', () => {
     expect(new Set(slots.map((row) => row.slug)).size).toBe(8);
     expect(report.anomalies).toEqual(expect.arrayContaining([expect.stringContaining('"Cursor/composer" skipped'), expect.stringContaining('"Codex/" skipped')]));
 
-    // Settings: theme and notification choices kept, Lead default from the standard tier, the explicit spill override
+    // Settings: graphite carried forward as ash, notification choices kept, Lead default from the standard tier, the explicit spill override
     // kept, retired settings dropped.
     expect(rows(global, `SELECT theme, notify, notify_failures AS failures, notify_slice_completed AS sliceCompleted,
       notify_questions AS questions, lead_default_runner AS runner, lead_default_model AS model, lead_default_effort AS effort,
-      spill_watermark_percent AS spill FROM settings`)).toEqual([{ theme: 'graphite', notify: 0, failures: 0, sliceCompleted: 1, questions: 1,
+      spill_watermark_percent AS spill FROM settings`)).toEqual([{ theme: 'ash', notify: 0, failures: 0, sliceCompleted: 1, questions: 1,
       runner: 'claude', model: 'opus', effort: 'medium', spill: 90 }]);
     expect(report.droppedSettings).toEqual(expect.arrayContaining(['knowledge.checkSources', 'knowledge.deepRunsOn', 'modelTiers.deep']));
     expect(report.droppedSettings).toHaveLength(6 + 5);

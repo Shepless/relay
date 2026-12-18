@@ -175,13 +175,13 @@ const framed = (frame: HTMLIFrameElement | null | undefined): Document =>
 test('a saved page opens under the project-agnostic preview toolbar: the sandboxed frame itself resizes to 390 px, there is no tint picker, and Code shows its source', async () => {
   // tokens.css keys each tint on the root; the page inherits the host's, passively
   const tints = document.head.appendChild(document.createElement('style'));
-  tints.textContent = ":root[data-tint='carbon']{--background:#0b0b0c}";
-  document.documentElement.dataset['tint'] = 'carbon';
+  tints.textContent = ":root[data-tint='pitch']{--background:#0c0c0e}";
+  document.documentElement.dataset['tint'] = 'pitch';
   const page = open('html', 'designs/page.html');
   await settle();
   const frame = () => dialog()?.querySelector<HTMLIFrameElement>('iframe[sandbox="allow-scripts"]');
   expect(frame()?.style.maxWidth).toBe(''); // opens at desktop width
-  expect(frame()?.getAttribute('srcdoc')).toContain('--background:#0b0b0c;');
+  expect(frame()?.getAttribute('srcdoc')).toContain('--background:#0c0c0e;');
   expect(dialog()?.querySelector('[aria-label="Tint"]')).toBeNull();
   expect(Array.from(dialog()?.querySelectorAll('[role="radiogroup"]') ?? []).map((group) => group.getAttribute('aria-label'))).toEqual(['View', 'Width']);
 
@@ -189,7 +189,7 @@ test('a saved page opens under the project-agnostic preview toolbar: the sandbox
   expect(frame()?.style.maxWidth).toBe('390px');
   // inside the frame the page's own root carries the host's tint, so Relay's tokens outrank the mock-up's bare `:root` fallbacks
   const inside = framed(frame());
-  expect([inside.documentElement.lang, inside.documentElement.dataset['tint'], inside.documentElement.dataset['theme']]).toEqual(['en', 'carbon', 'carbon']);
+  expect([inside.documentElement.lang, inside.documentElement.dataset['tint'], inside.documentElement.dataset['theme']]).toEqual(['en', 'pitch', 'pitch']);
   expect(inside.querySelector('style[data-relay-theme]')?.textContent).toMatch(/^:root\[data-tint\]\{/);
   expect(inside.documentElement.matches(':root[data-tint]')).toBe(true);
 

@@ -77,10 +77,22 @@ export const TINTS = ['original', 'obsidian', 'zinc', 'slate', 'pitch', 'ash', '
 type Tint = (typeof TINTS)[number];
 const legacyTints: Readonly<Record<string, Tint>> = { graphite: 'ash', espresso: 'ash', carbon: 'pitch', midnight: 'slate', forest: 'pine' };
 
-/** Normalize persisted preferences before the strict settings schema sees them. */
+const currentTint = oneOf(TINTS);
+const resolveTintAlias = (value: unknown): unknown =>
+  typeof value === 'string' && Object.hasOwn(legacyTints, value) ? legacyTints[value] : value;
+
+/** The v2 importer validates saved settings through this RPC. Only known aliases may bypass the current spelling. */
+const settingsTint: Schema<Tint> = {
+  optional: false,
+  check: (value, path) => currentTint.check(resolveTintAlias(value), path),
+  safeParse: (value) => currentTint.safeParse(resolveTintAlias(value)),
+  parse: (value) => currentTint.parse(resolveTintAlias(value)),
+};
+
+/** Unreadable preferences on disk or in local storage fall back to the default. */
 export function normalizeTint(value: unknown): Tint {
-  if (typeof value === 'string' && Object.hasOwn(legacyTints, value)) return legacyTints[value]!;
-  return TINTS.find((tint) => tint === value) ?? 'original';
+  const result = settingsTint.safeParse(value);
+  return result.ok ? result.value : 'original';
 }
 
 /**
@@ -89,7 +101,7 @@ export function normalizeTint(value: unknown): Tint {
  * usage percent at which work spills sideways to another subscription.
  */
 const settings = object({
-  theme: optional(oneOf(TINTS)),
+  theme: optional(settingsTint),
   accent: optional(oneOf(['violet', 'amber', 'sky', 'emerald', 'rose', 'silver'])),
   notify,
   notifyEvents: optional(
