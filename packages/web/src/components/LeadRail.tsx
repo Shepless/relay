@@ -5,14 +5,13 @@ import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
-import { RailNote } from './lead-rail-parts';
 import { ActiveWork, WorkGroup, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
-import { StatusRow } from './relay/Panel';
+import { EmptyState, StatusRow } from './relay/Panel';
 import { StatusBadge, StatusDot } from './relay/Status';
 import { Rail, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
-import { IconButton } from './relay/Button';
+import { Button, IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import type { Diff } from './diff/diff-state';
@@ -180,7 +179,7 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
       below={<div className="px-4 pb-2">{view.header}</div>}
       className="bg-background md:w-rail-lead max-md:h-[88%]"
     >
-      <div className="flex flex-col gap-0.5 p-2">{view.panel}</div>
+      <div className="flex min-h-full flex-1 flex-col gap-0.5 p-2">{view.panel}</div>
     </Sheet>
   );
 }
@@ -330,7 +329,11 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
         <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
         <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
       </div>
-      {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : <RailNote text="All quiet" onOpenWork={onOpenWork} />)}
+      {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : (
+        <EmptyState size="page" icon="users" title="All quiet"
+          description="Active slices, playbooks, and agents appear here while they run."
+          action={<Button size="sm" variant="outline" iconRight="arrow-right" onClick={onOpenWork}>Open Work</Button>} />
+      ))}
     </>
   );
 }

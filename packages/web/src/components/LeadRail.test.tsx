@@ -305,6 +305,23 @@ test('only a slice with a live build is selectable; retry stays on it and its re
   act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 });
 
+test('Agents offers Open Work in a centered page state only after work loads', async () => {
+  const wire = mountRail();
+  const state = () => document.querySelector('aside [data-empty-state="page"]');
+  expect(state()).toBeNull();
+  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [] });
+  expect(state()?.textContent).toContain('All quiet');
+  const button = state()?.querySelector('button');
+  expect(button?.textContent).toBe('Open Work');
+  const previous = location.href;
+  try {
+    act(() => button!.click());
+    expect(location.hash).toBe('#/p/p/work');
+  } finally {
+    history.replaceState(null, '', previous);
+  }
+});
+
 test('the phone inspector subscribes only on activation and retries a failed view', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const mount = (open: boolean) => renderOnWire(<LeadActivity {...props} open={open} onOpenChange={noop} />);
@@ -312,6 +329,10 @@ test('the phone inspector subscribes only on activation and retries a failed vie
   expect(closed.views()).toEqual([]);
   expect(closed.calls('git.diff')).toEqual([]);
   const wire = mount(true);
+  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [] });
+  const empty = document.querySelector('[role="dialog"] [data-empty-state="page"]');
+  expect(empty?.parentElement?.className.split(' ')).toEqual(expect.arrayContaining(['flex', 'min-h-full', 'flex-col']));
+  expect(empty?.querySelector('button')?.textContent).toBe('Open Work');
   expect(document.querySelector('[role="dialog"]')?.getAttribute('data-side')).toBe('bottom');
   const [agents, source] = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group-item"]'));
   expect(agents?.textContent).toBe('Agents');

@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { ChangedFilesList } from './diff/ChangedFilesList';
 import { ago } from './WorkBoard';
 import { Menu } from './relay/Menu';
+import { EmptyState } from './relay/Panel';
 import { DiffStat } from './diff/DiffFile';
 import type { Diff } from './diff/diff-state';
 import { SourceDiffSheet, type useLoadFullFile } from './diff/SourceDiffSheet';
@@ -97,9 +98,11 @@ function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<Sou
     <>
       <ListLimit diff={diff} files={files && !!diff.paths} />
       {files && sliceId && <p className="text-muted-foreground">Only changed files are available for this slice.</p>}
-      {files ? <SourceTree paths={paths} changes={byPath} onOpen={select} />
+      {!(files ? paths : changes).length ? (
+        <EmptyState size="page" icon={files ? 'file' : 'file-pen'} title={files ? 'No files' : 'No local changes'}
+          description={files ? 'Add a file to see it here.' : 'Changes you make in this worktree will appear here.'} />
+      ) : files ? <SourceTree paths={paths} changes={byPath} onOpen={select} />
         : <ChangedFilesList files={changes} onOpen={select} />}
-      {!(files ? paths : changes).length && <p className="py-3 text-muted-foreground">{files ? 'No files' : 'No local changes'}</p>}
       {selected && <SourceDiffSheet key={selected} path={selected} loadFullFile={loadFullFile}
         projectId={sliceId === null ? projectId : null} onClose={() => select(undefined)} />}
     </>
@@ -107,7 +110,11 @@ function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<Sou
 }
 
 function RecentCommits({ commits }: { commits: Diff['commits'] }) {
-  if (!commits?.length) return <p className="py-3 text-muted-foreground">{commits ? 'No commits yet' : 'Commit history unavailable for this worktree'}</p>;
+  if (!commits?.length) return (
+    <EmptyState size="page" icon="git-commit-horizontal"
+      title={commits ? 'No commits yet' : 'Commit history unavailable for this worktree'}
+      description={commits ? 'Your first commit will appear here.' : 'Select another checkout to view its history.'} />
+  );
   return (
     <ul>
       {commits.map(commit => <li key={commit.sha} className="flex items-center gap-2 py-1.5">

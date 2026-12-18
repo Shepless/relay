@@ -37,6 +37,26 @@ const click = (selector: string) => act(() => document.querySelector<HTMLElement
 const dialog = () => document.querySelector('[role="dialog"]');
 const close = () => click('[aria-label="Close"]');
 
+test('empty source views fill the column below the view switch', () => {
+  renderOnWire(<Source {...props} source={{ ...snapshot, files: [], paths: [], totalFiles: 0, commits: [] }} />);
+  const tabs = document.querySelectorAll<HTMLButtonElement>('[aria-label="Source view"] button');
+  const state = () => document.querySelector('[aria-label="Source view"] + [data-empty-state="page"]');
+  expect(state()?.parentElement?.className.split(' ')).toEqual(expect.arrayContaining(['flex', 'flex-auto', 'flex-col']));
+  expect(state()?.textContent).toContain('No files');
+  act(() => tabs[1]!.click());
+  expect(state()?.textContent).toContain('No local changes');
+  act(() => tabs[2]!.click());
+  expect(state()?.textContent).toContain('No commits yet');
+});
+
+test('missing history is distinct from an empty commit list', () => {
+  const source = { ...snapshot };
+  delete source.commits;
+  renderOnWire(<Source {...props} sliceId={sliceId} source={source} />);
+  click('[aria-label="Source view"] button:last-child');
+  expect(document.querySelector('[data-empty-state="page"]')?.textContent).toContain('Commit history unavailable for this worktree');
+});
+
 test('recent commit subjects and ages are formatted', () => {
   vi.spyOn(Date, 'now').mockReturnValue(3600000);
   renderOnWire(<Source {...props} source={snapshot} />);

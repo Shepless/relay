@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { pressable } from './relay/Panel';
-import { TextLink } from './relay/Extras';
 
 interface RailGroupProps {
   readonly title: string;
@@ -36,18 +35,6 @@ export function RailGroup({ title, count, queued, phase, children }: RailGroupPr
         {children}
       </div>
     </section>
-  );
-}
-
-/** One calm line in place of an empty tab, with a way on. */
-export function RailNote({ text, onOpenWork }: { readonly text: string; readonly onOpenWork: () => void }) {
-  return (
-    <div className="flex flex-col items-start gap-1.5 px-2 py-3">
-      <p className="small text-muted-foreground">{text}</p>
-      <TextLink arrow onClick={onOpenWork}>
-        Open Work
-      </TextLink>
-    </div>
   );
 }
 
