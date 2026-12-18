@@ -303,8 +303,8 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
           {facts.needs.map((need) => (
             <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
           ))}
-          {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} onOpenSlice={onOpenSlice} />)}
-          {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} cue={waiting(run.updatedAt)} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
+          {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} projectId={projectId} onOpenSlice={onOpenSlice} />)}
+          {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
         </WorkGroup>
         <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
         <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />

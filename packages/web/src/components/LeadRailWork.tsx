@@ -2,15 +2,17 @@ import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { Children, Fragment, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement } from 'react';
 import { useMediaQuery } from '../ui/use-media-query';
-import { useLastReady, useView } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailCard, RailGroup } from './lead-rail-parts';
 import { RUN_STYLE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
+import { CardError, useCardAction } from './InlineCard';
+import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { StatusRow } from './relay/Panel';
-import { SliceStatusIcon, StatusIcon, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { SliceStatusIcon, StatusDot, StatusIcon, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { BrandIcon } from './relay/BrandIcon';
 import { modelBrandOf } from './relay/brands';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
@@ -63,9 +65,56 @@ export function useRailWork(projectId: string): RailWork | null {
 }
 
 const sentence = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
-const joined = (parts: readonly (string | undefined)[]): string | undefined => parts.filter(Boolean).join(' · ') || undefined;
+
+type OwnerStatus = Extract<SliceStatus, { kind: 'waiting_owner' }>;
+
+type Attention = { action: 'review' | 'retry' | 'inspect'; reason: string };
+const APPROVAL: Attention = { action: 'review', reason: 'Approval required' };
+
+function attentionFor(status: OwnerStatus): Attention {
+  switch (status.code) {
+    case 'waiting_owner': return APPROVAL;
+    case 'merge_failed': return { action: 'retry', reason: 'Merge check held' };
+    case 'check_did_not_run': return { action: 'retry', reason: status.label };
+    case 'escalation_exhausted': return { action: 'retry', reason: 'Retries exhausted' };
+    default: return { action: 'inspect', reason: 'Decision needed' };
+  }
+}
+
+function RetryButton({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
+  const socket = useTransport();
+  const { pending, error, run } = useCardAction();
+  return <>
+    <Button size="sm" variant="toolbar" icon="ArrowCounterClockwise" loading={pending} onClick={event => {
+      event.stopPropagation();
+      run(() => socket.call('pipeline.retry', { target: 'slice', sliceId }, projectId));
+    }}>Retry</Button>
+    <CardError error={error} />
+  </>;
+}
+
+function WorkCard({ attention, retry, ...card }: ComponentProps<typeof RailCard> & {
+  attention: Attention | undefined;
+  retry?: ReactElement | undefined;
+}) {
+  if (!attention) return <RailCard {...card} />;
+  const failed = attention.action === 'retry';
+  const review = attention.action === 'review';
+  return (
+    <div className={`rounded-xl ring-1 ring-inset ${failed ? 'ring-destructive/20' : 'ring-warning/20'}`}>
+      <RailCard {...card} indicator={<StatusDot tone={failed ? 'failed' : 'needs_user'} className="size-2 rotate-0 rounded-full ring-4 ring-current/10" />} />
+      <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5">
+        {failed && retry}
+        <Button size="sm" className="rounded-full" variant={review ? 'primary' : 'ghost'} onClick={card.onClick}>
+          {review ? 'Review →' : 'Inspect →'}
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 interface SliceCardProps extends RailSlice {
+  readonly projectId?: string;
   /** The right of the card's top line: a queue position, an age. */
   readonly cue?: string;
   /** Shows the live step, its elapsed time and model (an active slice). */
@@ -85,18 +134,19 @@ const readable = (name: string) => sentence(name.replace(/[_-]/g, ' '));
 
 interface MetadataProps {
   readonly workflow: ReactElement;
+  readonly attention: Attention | undefined;
   readonly activeModel: string | undefined;
   readonly activeRunner: string | undefined;
   readonly activeEffort?: string | undefined;
 }
 
-function WorkMetadata({ workflow, activeModel, activeRunner, activeEffort }: MetadataProps) {
+function WorkMetadata({ workflow, attention, activeModel, activeRunner, activeEffort }: MetadataProps) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+    <div className={`flex min-w-0 items-center gap-x-2 gap-y-1 text-xs text-muted-foreground ${attention ? '' : 'flex-wrap'}`}>
       <span className="inline-flex max-w-full overflow-hidden rounded-md bg-edge px-1.5 py-0.5">
         {workflow}
       </span>
-      {activeModel && <span className="flex min-w-0 items-center gap-1">
+      {attention ? <span className={`shrink-0 truncate font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{attention.reason}</span> : activeModel && <span className="flex min-w-0 items-center gap-1">
         <BrandIcon name={modelBrandOf(activeModel, activeRunner ?? '')} />
         <span className="truncate" title={activeModel}>{activeModel}</span>
         {activeEffort && <span className="shrink-0"> · {readable(activeEffort)}</span>}
@@ -105,16 +155,18 @@ function WorkMetadata({ workflow, activeModel, activeRunner, activeEffort }: Met
   );
 }
 
-export function SliceCard({ slice, status, cue, now, onOpenSlice }: SliceCardProps) {
+export function SliceCard({ slice, status, cue, now, onOpenSlice, projectId }: SliceCardProps) {
+  const attention = status.kind === 'waiting_owner' ? attentionFor(status) : undefined;
   const elapsed = now !== undefined && slice.stepStartedAt !== undefined ? duration(now - slice.stepStartedAt) : undefined;
+  const age = attention ? duration(Date.now() - slice.updatedAt) : cue ?? elapsed;
   return (
-    <RailCard kind="slice" title={sliceTitle(slice)} cue={cue ?? elapsed} onClick={() => onOpenSlice(slice.sliceId)}
+    <WorkCard kind="slice" title={sliceTitle(slice)} cue={age} onClick={() => onOpenSlice(slice.sliceId)}
+      attention={attention} retry={projectId ? <RetryButton projectId={projectId} sliceId={slice.sliceId} /> : undefined}
       indicator={<SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-primary' : ''} />}>
-      <WorkMetadata activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort}
+      <WorkMetadata attention={attention} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
-      {(now !== undefined || needsOwner(status)) && slice.currentStep && <SliceSteps slice={slice} status={status} />}
-      {status.kind === 'waiting_owner' && <span className="text-xs text-warning wrap-anywhere">{joined([status.label, plainTitle(status.reason)])}</span>}
-    </RailCard>
+      {(now !== undefined || attention) && slice.currentStep && <SliceSteps slice={slice} status={status} attention={attention} />}
+    </WorkCard>
   );
 }
 
@@ -122,7 +174,7 @@ const STEP_STYLE = {
   succeeded: { label: 'Done', node: 'bg-primary text-primary-foreground' },
   failed: { label: 'Failed', node: 'border-[1.5px] border-destructive/80 text-destructive' },
   pending: { label: 'Pending', node: 'border-[1.5px] border-muted-foreground/40' },
-  waiting: { label: 'Needs you', node: 'border-[1.5px] border-warning/80' },
+  waiting: { label: 'Needs you', node: 'border-[1.5px] border-warning/80 bg-warning/15 ring-2 ring-warning/10' },
   active: { label: 'Running', node: 'border-[1.75px] border-primary bg-primary/12 ring-[2.5px] ring-primary/16' },
 };
 
@@ -146,11 +198,11 @@ function spent(done: boolean, ms: number | null | undefined) {
   return seconds < 60 ? ` (${duration(ms)})` : ` (${Math.floor(seconds / 60)}m ${seconds % 60}s)`;
 }
 
-function SliceSteps({ slice, status }: RailSlice) {
+function SliceSteps({ slice, status, attention }: RailSlice & { attention: Attention | undefined }) {
   const { currentStep, stepNames, stepOutcomes } = slice;
   if (!currentStep) return null;
   const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
-  const current = needsOwner(status) ? 'waiting' : 'active';
+  const current = !attention ? 'active' : attention.action === 'retry' ? 'failed' : 'waiting';
   const steps = names.map((name, i): TrackStep => ({
     name, state: name === currentStep ? current : stepOutcomeOf(stepOutcomes, name) ?? 'pending',
     ms: slice.stepDurationsMs?.[i],
@@ -198,23 +250,24 @@ function playbookStep({ name, status, startedAt, endedAt }: RailPlaybook['steps'
   };
 }
 
-/** A playbook run as a rail card, opening its inspector; `cue` is what the group says of it (its wait, its age). */
-export function PlaybookRow({ run, cue, now, onOpenPlaybook }: { readonly run: RailPlaybook; readonly cue: string; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void }) {
+/** A playbook run as a rail card, opening its inspector. */
+export function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void }) {
   const waiting = run.state === 'awaiting_gate';
   const active = run.steps.find(step => step.status === (waiting ? 'waiting' : 'running'));
-  const elapsed = !waiting && active?.startedAt != null ? duration(now - active.startedAt) : cue;
+  const since = waiting ? run.updatedAt : active?.startedAt ?? run.createdAt;
+  const attention = waiting ? APPROVAL : undefined;
   return (
-    <RailCard kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={elapsed}
+    <WorkCard attention={attention} kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - since)}
       indicator={<StatusIcon tone={RUN_STYLE[run.state].tone} className={waiting ? '' : 'text-primary'} />}
       onClick={() => onOpenPlaybook(run.runId)}>
-      <WorkMetadata activeModel={active?.model} activeRunner={active?.runner} workflow={
+      <WorkMetadata attention={attention} activeModel={active?.model} activeRunner={active?.runner} workflow={
         <span className="inline-flex min-w-0 items-center gap-1 font-medium">
           <StepGlyph name={run.workflowSlug} />
           <span className="truncate">{plainTitle(run.title)}</span>
         </span>
       } />
       {run.steps.length > 1 && <StepTrack steps={run.steps.map(playbookStep)} />}
-    </RailCard>
+    </WorkCard>
   );
 }
 
@@ -293,7 +346,7 @@ export function ActiveWork({ running, playbooks, agents, ticking, onOpenSlice, o
         <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} />
       ))}
       {playbooks.map((run) => (
-        <PlaybookRow key={run.runId} run={run} cue={duration(now - run.createdAt)} now={now} onOpenPlaybook={onOpenPlaybook} />
+        <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} />
       ))}
       {agents.map((agent) => {
         const tone = STEP_STATUS_TONE[agent.state === 'done' ? 'succeeded' : agent.state];

@@ -33,7 +33,7 @@ const WORK = {
     railSlice(1, 'Composer', { currentStep: 'build' }),
     railSlice(2, 'Retry one', { nextRetryAt: 5, currentStep: 'test' }),
     railSlice(3, 'Gated one', held('waiting_owner', 'Ready for review')),
-    railSlice(4, 'Merge one', held('merge_failed', 'Main moved under it')),
+    railSlice(4, 'Merge one', { ...held('merge_failed', 'Main moved under it'), currentStep: 'merge', stepNames: ['build', 'merge'] }),
     railSlice(5, 'Stopped one', held('stopped', 'Stopped by the owner')),
     railSlice(6, 'Quota one', held('quota', 'Out of quota until 3pm')),
   ],
@@ -135,9 +135,11 @@ test('Agents groups work once in priority order with status cues and queue posit
 
   // A held slice also present in the inbox keeps its full card and appears once.
   expect(section('Needs you')?.querySelector('h3')?.textContent).toBe('Needs you · 3');
-  expect(texts('Needs you').map((text) => text?.replace(/waiting \S+$/, ''))).toEqual(['Approve release v3.14.0M6Gate', 'M6-3 Gated oneFeatureAt gate · Ready for review', expect.stringMatching(/^M6-4 Merge oneFeatureMerge failed · Main moved under it/)]);
-  expect(rows('Needs you').map(tonesOf)).toEqual([['needs_user'], ['needs_user'], ['needs_user']]);
-  expect(rows('Needs you').map((row) => row.querySelector('svg')?.parentElement?.getAttribute('data-tone') ?? 'icon')).toEqual(['icon', 'needs_user', 'needs_user']);
+  expect(texts('Needs you')).toEqual([expect.stringMatching(/^Approve release v3\.14\.0M6Gatewaiting /), expect.stringMatching(/^M6-3 Gated one\d+[smhd]FeatureApproval required$/), expect.stringMatching(/^M6-4 Merge one\d+[smhd]FeatureMerge check heldBuildMerge$/)]);
+  expect(rows('Needs you').map(tonesOf)).toEqual([['needs_user'], ['needs_user'], ['failed']]);
+  const merge = rows('Needs you')[2]!;
+  expect(merge.parentElement?.classList.contains('ring-destructive/20')).toBe(true);
+  expect(merge.querySelector('[aria-label="Merge · Failed"] .text-destructive svg')).not.toBeNull();
   expect(rail()?.textContent).not.toMatch(/Stopped one|Quota one/);
 
   // the slices in flight, then the agents with their run time; a retry waits calmly and only a build spins
@@ -148,11 +150,36 @@ test('Agents groups work once in priority order with status cues and queue posit
   expect(rows('Needs you')[0]?.querySelector('.flex-col')).not.toBeNull();
 });
 
+test('Retry fires once while pending and only Inspect opens the held slice', () => {
+  const { opened, sent } = renderRail();
+  const retry = link('Retry');
+  act(() => retry.click());
+  expect(retry.hasAttribute('disabled')).toBe(true);
+  act(() => retry.click());
+  expect(opened).toEqual([]);
+  expect(sent.filter(frame => frame.type === 'rpc.call')).toEqual([
+    expect.objectContaining({ projectId: 'p1', call: { name: 'pipeline.retry', input: { target: 'slice', sliceId: sliceId(4) } } }),
+  ]);
+  act(() => link('Inspect →').click());
+  expect(opened).toEqual([sliceId(4)]);
+});
+
+test('decision holds only offer inspection', () => {
+  const active = [railSlice(7, 'Choose model', held('no_model', 'Choose model'))];
+  const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active }, needs: [], releases: [] });
+  expect(texts('Needs you')[0]).toContain('Decision needed');
+  expect(section('Needs you')?.querySelectorAll('button')).toHaveLength(1);
+  act(() => link('Inspect →').click());
+  expect(opened).toEqual([sliceId(7)]);
+  expect(sent.some(frame => frame.type === 'rpc.call')).toBe(false);
+});
+
 test('a row opens what it names: a slice, an agent transcript, the Releases screen, and the owner\'s Ask in its Lead chat', () => {
-  const { opened, agents } = renderRail();
+  const { opened, agents, sent } = renderRail();
   act(() => rows('Active')[0]!.click());
-  act(() => rows('Needs you')[1]!.click());
+  act(() => link('Review →').click());
   expect(opened).toEqual([sliceId(1), sliceId(3)]);
+  expect(sent.some(frame => frame.type === 'rpc.call')).toBe(false);
   act(() => rows('Active')[2]!.click());
   expect(agents).toEqual(['Fix the parser']);
   act(() => rows('Needs you')[0]!.click());
@@ -181,7 +208,7 @@ test('playbook runs are grouped by where they stand and open their run; a run\'s
   expect(gate.querySelector('[data-tone="needs_user"].text-warning')).not.toBeNull();
   expect(gate.querySelector('[aria-label="Approve plan · Needs you"]')).not.toBeNull();
   expect(texts('Active')).toEqual([expect.stringMatching(/^M6-1 Composer/), expect.stringMatching(/^M6-2 Retry one/), expect.stringMatching(/^Look into it\d+[smhd]Draft the brief$/)]);
-  act(() => rows('Needs you')[3]!.click());
+  act(() => gate.parentElement!.querySelector('button')!.click());
   act(() => rows('Active')[2]!.click());
   expect(playbooks).toEqual([runId(1), runId(2)]);
   expect(agents).toEqual([]);
