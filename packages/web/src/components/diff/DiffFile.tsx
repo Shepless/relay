@@ -1,16 +1,15 @@
 import { FileIcon } from './file-icons';
 import type { Syntax } from './highlight';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { Button } from '../relay/Button';
 import { Checkbox } from '../relay/Form';
-import { Icon } from '../relay/Icon';
 import { EmptyState } from '../relay/Panel';
 import { DiffRow, SplitDiffRow, type Highlight, type SplitSideData } from './DiffRow';
 import { lineKey, pairSplitLines, type DiffMatch, type SplitCell } from './diff-search';
 import { covers, lineAnchor, type DiffFileData, type DiffLineData, type Side } from './diff-state';
 import { LineThread, ReviewerCallout, type ThreadControls } from './LineThread';
-import type { Focus, LookItem } from './LookClosely';
+import type { LookItem } from './LookClosely';
 
 export function useSyntax(file: DiffFileData, enabled = true) {
   const [syntax, setSyntax] = useState<Syntax>();
@@ -57,14 +56,9 @@ interface DiffFileProps {
   readonly load: (path: string) => Promise<DiffFileData>;
   /** The reviewer's callouts shown on this file's lines. */
   readonly looks?: readonly LookItem[];
-  /** The jump asked for: unfolds this file if it is the target and scrolls to its line. */
-  readonly focus?: Focus | null;
   /** Ticked once the owner has read the file: its diff folds away. Held by the caller so a sidebar and a search can read it too. */
   readonly viewed: boolean;
   readonly onViewed: (path: string, viewed: boolean) => void;
-  /** Folded to its header until opened; absent where the file is always open (the full-screen view). */
-  readonly folded?: boolean | undefined;
-  readonly onFold?: ((path: string, folded: boolean) => void) | undefined;
   /** Unified lines, or each hunk side by side. */
   readonly layout?: 'unified' | 'split' | undefined;
   /** Search hits by line and the one the search bar is stopped on. */
@@ -96,14 +90,14 @@ export interface FileSearch {
 }
 
 /** The element id of a line a reviewer callout points at. */
-const lineId = (fileId: string, line: number | null | undefined): string => `${fileId}-L${line}`;
+export const lineId = (fileId: string, line: number | null | undefined): string => `${fileId}-L${line}`;
 
 const REASON = { file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.' } as const;
 
 type HunksProps = Pick<DiffFileProps, 'id' | 'file' | 'controls' | 'looks' | 'layout' | 'search'> & {
   readonly syntax?: Syntax | undefined;
   readonly compact?: boolean;
-  readonly onLine?: DiffFileProps['onLine'];
+  readonly onLine?: DiffFileProps['onLine'] | undefined;
 };
 
 type Hunk = DiffFileData['hunks'][number];
@@ -186,7 +180,7 @@ export function Hunks({ syntax, id, file, controls, compact = false, onLine, loo
 }
 
 /** A cut file: why it is cut, and a button that reads it alone (once; the larger bounds may still cut it). */
-function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readonly loaded: boolean; readonly load: () => Promise<void> }) {
+export function Truncated({ file, loaded, load }: { readonly file: DiffFileData; readonly loaded: boolean; readonly load: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const read = () => {
@@ -208,30 +202,13 @@ const shouldHighlight = (collapsed: boolean, layout: DiffFileProps['layout'], se
   !collapsed && layout !== 'split' && !search?.byLine.size;
 
 /** One changed file: its path, stats and Viewed box, then its unified diff (collapsed once Viewed). */
-function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, looks = [], focus = null, viewed, onViewed, folded = false, onFold, layout, search }: DiffFileProps) {
-  const handled = useRef<Focus | null>(null);
-  // a jump into a folded file unfolds it first; the scroll runs on the render that shows the lines
-  useEffect(() => {
-    if (focus === null || focus.path !== file.path || handled.current === focus) return;
-    if (viewed) { onViewed(file.path, false); return; }
-    if (folded && onFold !== undefined) { onFold(file.path, false); return; }
-    handled.current = focus;
-    (document.getElementById(lineId(id, focus.line)) ?? document.getElementById(id))?.scrollIntoView({ block: 'center' });
-  }, [focus, viewed, onViewed, folded, onFold, file.path, id]);
-  const collapsed = viewed || folded;
+function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, looks = [], viewed, onViewed, layout, search }: DiffFileProps) {
+  const collapsed = viewed;
   const syntax = useSyntax(file, shouldHighlight(collapsed, layout, search));
   return (
     <section id={id} aria-label={file.path} className="min-w-0 shrink-0 overflow-clip rounded-lg border border-hairline bg-card">
       <header className="sticky top-0 z-10 flex bg-card min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-        {onFold === undefined ? <FileName file={file} /> : (
-          // the whole name row toggles, as the mock-up's summary row does; a Viewed file reads as collapsed and opening it unticks Viewed
-          <button type="button" aria-expanded={!collapsed} aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${file.path}`}
-            onClick={() => { if (collapsed && viewed) onViewed(file.path, false); onFold(file.path, !collapsed); }}
-            className="-ml-1 flex min-w-0 flex-1 basis-32 cursor-pointer items-center gap-1 rounded-sm text-muted-foreground hover:text-foreground max-md:min-h-11">
-            <span className="flex size-7 shrink-0 items-center justify-center"><Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={14} /></span>
-            <FileName file={file} />
-          </button>
-        )}
+        <FileName file={file} />
         <DiffStat additions={file.additions} deletions={file.deletions} />
         <Checkbox checked={viewed} onCheckedChange={(on) => onViewed(file.path, on)}>Viewed</Checkbox>
       </header>
@@ -264,7 +241,7 @@ function sameProps(prev: DiffFileProps, next: DiffFileProps): boolean {
 }
 
 /** Whether this file's own drafts and composer are unchanged. */
-function sameControls(path: string, prevControls: ThreadControls | null, nextControls: ThreadControls | null): boolean {
+export function sameControls(path: string, prevControls: ThreadControls | null, nextControls: ThreadControls | null): boolean {
   if (prevControls === nextControls) return true;
   if (prevControls === null || nextControls === null) return false;
   const mine = (controls: ThreadControls) => controls.drafts.filter((draft) => draft.path === path);

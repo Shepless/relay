@@ -657,7 +657,7 @@ test('Changes waits for the slice view before diffing, stays read-only on non-ga
   };
   await screen.answer('git.diff', diff);
   tab('Changes');
-  click('Expand all');
+  act(() => document.querySelector<HTMLButtonElement>('[aria-label="modified src/a.ts"]')!.click());
   expect(document.querySelector('[role="toolbar"][aria-label="Review"]')).toBeNull();
   expect(document.querySelector('button[aria-label^="Comment on"]')).toBeNull();
 

@@ -4,7 +4,8 @@ import { act, type ComponentProps } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import type { Diff, DiffFileData } from './diff/diff-state';
-import { LeadSource, useLoadFullFile } from './LeadSource';
+import { LeadSource } from './LeadSource';
+import { useLoadFullFile } from './diff/SourceDiffSheet';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); });
@@ -147,6 +148,7 @@ test('Changes expands in place, preserves the row across pop-out, and folds away
   const wire = renderOnWire(<Source {...props} source={{ ...snapshot, files: [{ ...file, hunks }] }} />);
   const row = '[aria-label="modified web/src/file.ts"]';
   click('[aria-label="Source view"] button:nth-of-type(2)');
+  expect(document.querySelector(row)?.textContent).toBe('Mfile.tsweb/src/+1−1');
   expect(document.body.textContent).not.toContain('unchanged lines');
   click(row);
   expect(dialog()).toBeNull();

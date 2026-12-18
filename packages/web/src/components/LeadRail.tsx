@@ -16,7 +16,8 @@ import { IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import type { Diff } from './diff/diff-state';
-import { LeadSource, useLoadFullFile } from './LeadSource';
+import { LeadSource } from './LeadSource';
+import { useLoadFullFile } from './diff/SourceDiffSheet';
 import { plainTitle } from './display-subject';
 import { duration } from './SliceStepTrack';
 

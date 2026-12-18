@@ -1,26 +1,17 @@
 import type { SliceId } from '@relay-v3/contract';
-import { useCallback, useMemo, useState } from 'react';
-import { useTransport } from '../transport/react';
+import { useMemo, useState } from 'react';
+import { ChangedFilesList } from './diff/ChangedFilesList';
 import { ago } from './WorkBoard';
 import { Menu } from './relay/Menu';
-import { ChangeBadge, DiffStat } from './diff/DiffFile';
-import type { Diff, DiffFileData } from './diff/diff-state';
-import { SourceDiff, SourceDiffSheet } from './diff/SourceDiffSheet';
+import { DiffStat } from './diff/DiffFile';
+import type { Diff } from './diff/diff-state';
+import { SourceDiffSheet, type useLoadFullFile } from './diff/SourceDiffSheet';
 import { plainTitle } from './display-subject';
-import { Button, IconButton } from './relay/Button';
+import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { SourceTree } from './SourceTree';
-
-export function useLoadFullFile(projectId: string, sliceId: SliceId | null) {
-  const socket = useTransport();
-  return useCallback(async (path: string) => {
-    const target = sliceId === null ? { target: 'working' as const } : { target: 'slice' as const, sliceId };
-    const diff = await socket.call('git.diff', { ...target, path, fullFile: true }, projectId);
-    return diff.files.find(item => item.path === path);
-  }, [socket, projectId, sliceId]);
-}
 
 interface SourceActions {
   loadFullFile: ReturnType<typeof useLoadFullFile>;
@@ -107,7 +98,7 @@ function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<Sou
       <ListLimit diff={diff} files={files && !!diff.paths} />
       {files && sliceId && <p className="text-muted-foreground">Only changed files are available for this slice.</p>}
       {files ? <SourceTree paths={paths} changes={byPath} onOpen={select} />
-        : changes.map(file => <Change key={file.path} file={file} onOpen={() => select(file.path)} />)}
+        : <ChangedFilesList files={changes} projectId={sliceId === null ? projectId : null} loadFullFile={loadFullFile} />}
       {!(files ? paths : changes).length && <p className="py-3 text-muted-foreground">{files ? 'No files' : 'No local changes'}</p>}
       {selected && <SourceDiffSheet key={selected} path={selected} loadFullFile={loadFullFile}
         projectId={sliceId === null ? projectId : null} onClose={() => select(undefined)} />}
@@ -130,28 +121,4 @@ function RecentCommits({ commits }: { commits: Diff['commits'] }) {
 function ListLimit({ diff, files }: { diff: Diff; files: boolean }) {
   if (!(files ? diff.truncatedPaths : diff.truncatedFiles)) return null;
   return <p className="text-muted-foreground">List truncated. Showing the first {files ? diff.paths?.length : diff.files.length} files.</p>;
-}
-
-function Change({ file, onOpen }: { file: DiffFileData; onOpen: () => void }) {
-  const [expanded, setExpanded] = useState(false);
-  const split = file.path.lastIndexOf('/') + 1;
-  return (
-    <div className="min-w-0 rounded-lg border border-hairline bg-card">
-      <div className="flex items-center">
-        <Button variant="ghost" icon={expanded ? 'chevron-down' : 'chevron-right'}
-          className="min-w-0 flex-1 gap-1.5 px-2 max-md:min-h-11"
-          aria-label={file.status + ' ' + file.path} aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
-          <ChangeBadge status={file.status} />
-          <span className="flex min-w-0 flex-1 items-center gap-1 text-left">
-            <span className="truncate">{file.path.slice(split)}</span>
-            <span className="shrink-[2] truncate text-xs text-muted-foreground">{file.path.slice(0, split)}</span>
-          </span>
-          <DiffStat {...file} />
-        </Button>
-        <IconButton icon="ArrowSquareOut" label={`Open full diff for ${file.path}`} onClick={onOpen}
-          className="text-muted-foreground max-md:size-11" />
-      </div>
-      {expanded && <SourceDiff file={file} />}
-    </div>
-  );
 }

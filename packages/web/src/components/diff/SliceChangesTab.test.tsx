@@ -113,31 +113,23 @@ test('the tab says it is loading, why a diff could not be read (with a retry), a
   expect(text()).toContain('No changes yet');
 });
 
-test('files start folded to their header with a change badge and counts; a file opens on click and Expand all / Collapse all move them together', async () => {
-  mount({ folded: true, diff: diffOf([file({ hunks: [HUNK] }), file({ path: 'new.ts', status: 'added', hunks: [HUNK] })]) });
-  const headers = () => Array.from(document.querySelectorAll('section[aria-label] > header'), (head) => head.textContent);
-  expect(headers()).toEqual(['MTSsrc/a.ts+2−1Viewed', 'ATSnew.ts+2−1Viewed']);
+test('compact slice rows open inline and keep their place across a full-file pop-out', async () => {
+  const screen = mount({ folded: true, review: null });
+  const row = button('modified src/a.ts');
+  expect(row.textContent).toBe('Ma.tssrc/+2−1');
+  expect(text()).not.toMatch(/3 files|Expand all|Full screen|Viewed/);
+  expect(document.querySelector('[role="checkbox"]')).toBeNull();
   expect(text()).not.toContain('first();');
-  click('Expand src/a.ts');
-  await act(async () => {
-    const { highlightDiff } = await import('./highlight');
-    await highlightDiff('src/a.ts', [...HUNK.lines]);
-  });
-  expect(document.querySelector('section[aria-label="src/a.ts"] code span[style]')).not.toBeNull();
+  click('modified src/a.ts');
+  expect(text()).toContain('82 unchanged lines');
   expect(text()).toContain('first();');
-  expect(button('Collapse src/a.ts').getAttribute('aria-expanded')).toBe('true');
-  expect(document.querySelector('section[aria-label="new.ts"] code')).toBeNull();
-  click('Expand all');
-  expect(document.querySelectorAll('section[aria-label] code')).toHaveLength(8);
-  click('Collapse all');
-  expect(text()).not.toContain('first();');
-  // a Viewed file reads as collapsed, and opening it from its name row unticks Viewed
-  click('Expand src/a.ts');
-  act(() => (document.querySelectorAll<HTMLElement>('[role="checkbox"]')[0] as HTMLElement).click());
-  expect(button('Expand src/a.ts').getAttribute('aria-expanded')).toBe('false');
-  click('Expand src/a.ts');
-  expect(text()).toContain('first();');
-  expect(document.querySelectorAll('[role="checkbox"]')[0]?.getAttribute('aria-checked')).toBe('false');
+  click('Open full diff for src/a.ts');
+  expect(screen.calls()).toEqual([{ target: 'slice', sliceId: SLICE, path: 'src/a.ts', fullFile: true }]);
+  await screen.answer(READY);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(HUNK.header);
+  click('Close');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(row.getAttribute('aria-expanded')).toBe('true');
 });
 
 test('added and removed lines carry a tinted wash, a gutter stripe and a signal-coloured sign', () => {
@@ -149,30 +141,7 @@ test('added and removed lines carry a tinted wash, a gutter stripe and a signal-
     expect(line.querySelector('code')?.className).toContain('whitespace-pre-wrap wrap-anywhere');
     expect(line.querySelectorAll(':scope > .tabular-nums')).toHaveLength(2);
   }
-  expect(document.querySelector('section[aria-label="src/a.ts"] > header')?.className).toContain('sticky top-0');
   expect(row('start();')?.className).not.toContain('bg-');
-});
-
-test('full screen replaces the inline list rather than doubling it, and a file read whole stays read across the toggle', async () => {
-  const screen = mount({ review: 'lead' });
-  expect(document.querySelectorAll('section[aria-label="src/a.ts"]')).toHaveLength(1);
-  click('Load full file');
-  await screen.answer(diffOf([file({ path: 'big.ts', hunks: [{ ...HUNK, lines: [{ kind: 'add', oldLine: null, newLine: 1, text: 'whole();' }] }] })]));
-  click('Full screen');
-  expect(document.querySelectorAll('section[aria-label="src/a.ts"]')).toHaveLength(1); // the modal's; the inline one is unmounted
-  expect(document.querySelectorAll('section[aria-label="big.ts"]')).toHaveLength(1);
-  expect(text()).toContain('whole();');
-  expect(text()).not.toContain('Load full file');
-  const finder = document.querySelector<HTMLInputElement>('input[aria-label="Find in diff"]') as HTMLInputElement;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(finder, 'whole');
-    finder.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  expect(text()).toContain('1 of 1'); // find searches the lines read whole, not only the cut overview
-  expect(document.querySelector('mark[data-current-match]')?.textContent).toBe('whole');
-  click('Close full screen');
-  expect(document.querySelectorAll('section[aria-label="src/a.ts"]')).toHaveLength(1);
-  expect(text()).toContain('whole();');
 });
 
 test('a full read started on an older revision that settles after a newer revision loaded one is dropped', async () => {
@@ -191,9 +160,7 @@ test('a full read started on an older revision that settles after a newer revisi
 
 test('files show their stats, a binary file is not drawn, and a cut file is read alone on request', async () => {
   const screen = mount({ review: 'lead' });
-  expect(document.querySelectorAll('[role="checkbox"]')).toHaveLength(3);
-  expect(text()).toContain('3 files');
-  expect(text()).toContain('Binary file, not shown.');
+  expect(text()).toContain('Binary file, no text diff.');
   expect(text()).toContain('too large to show in the overview');
   expect(button('Send to Lead (0)').disabled).toBe(true); // finished, nothing held: comments can only go to Lead
   click('Load full file');
@@ -205,9 +172,6 @@ test('files show their stats, a binary file is not drawn, and a cut file is read
   screen.rerender({ diff: diffOf([file({ path: 'big.ts', truncated: true, truncatedReason: 'file_too_large' })]) });
   expect(text()).not.toContain('whole();');
   expect(text()).toContain('Load full file');
-  screen.rerender({ diff: READY });
-  act(() => (document.querySelectorAll<HTMLElement>('[role="checkbox"]')[0] as HTMLElement).click()); // Viewed folds the first file
-  expect(text()).not.toContain('first();');
 });
 
 test('a line range is drafted as one comment, keeps typed text when widened, stays across a reload, and clears on resolve success only', async () => {
@@ -283,34 +247,20 @@ test('the diff wraps hunk headers, hides the old line gutter below md, and the f
   expect(document.querySelector('[role="toolbar"]')?.className).toContain('flex-wrap');
 });
 
-test('a numbered Look closely callout unfolds a viewed file, scrolls to its line and marks it; Hide removes the markers', () => {
+test('a numbered Look closely callout unfolds a closed file, scrolls to its line and marks it; Hide removes the markers', () => {
   const scroll = vi.fn();
   Element.prototype.scrollIntoView = scroll;
   mount({ looks: [{ n: 1, file: 'src/a.ts', line: 85, note: 'Check the retry', by: 'codex' }] });
   expect(document.querySelector('[aria-label="Look closely 1"]')).not.toBeNull();
   expect(text()).toContain('codex: Check the retry');
-  act(() => (document.querySelectorAll<HTMLElement>('[role="checkbox"]')[0] as HTMLElement).click());
+  click('modified src/a.ts');
   expect(text()).not.toContain('second();');
   click('Look closely 1: src/a.ts');
   expect(text()).toContain('second();');
   expect(scroll).toHaveBeenCalledOnce();
-  expect(scroll.mock.instances[0]).toBe(document.getElementById('changes-file-0-L85'));
+  expect(scroll.mock.instances[0]).toBe(document.querySelector('[id$="-L85"]'));
   click('Hide');
   expect(document.querySelector('[aria-label="Look closely 1"]')).toBeNull();
-});
-
-test('a callout already jumped to does not fire again when the inline files come back from full screen', () => {
-  const scroll = vi.fn();
-  Element.prototype.scrollIntoView = scroll;
-  mount({ looks: [{ n: 1, file: 'src/a.ts', line: 85, note: 'Check the retry', by: 'codex' }] });
-  click('Look closely 1: src/a.ts');
-  expect(scroll).toHaveBeenCalledOnce();
-  click('Full screen');
-  act(() => (document.querySelector('section[aria-label="src/a.ts"] [role="checkbox"]') as HTMLElement).click());
-  click('Close full screen');
-  expect(document.querySelector('section[aria-label="src/a.ts"] [role="checkbox"]')?.getAttribute('aria-checked')).toBe('true');
-  expect(text()).not.toContain('second();');
-  expect(scroll).toHaveBeenCalledOnce();
 });
 
 test('only the latest current review gives callouts: an earlier lane or a pre-repair review of the run adds none', () => {
@@ -331,7 +281,7 @@ test('Visual QA screenshots show the slice\'s own newest first, then the milesto
     { path: 'qa/one.png', kind: 'screenshot', note: '', source: 'slice' }, { path: 'docs/x.md', kind: 'doc', note: '', source: 'slice' }, { path: 'qa/two.png', kind: 'screenshot', note: '', source: 'slice' },
     { path: 'qa/m-old.png', kind: 'screenshot', note: '', source: 'milestone' }, { path: 'qa/m-new.png', kind: 'screenshot', note: '', source: 'milestone' },
   ] });
-  const shots = Array.from(document.querySelectorAll('button[aria-label^="Open "]')).map((each) => each.getAttribute('aria-label'));
+  const shots = Array.from(document.querySelectorAll('[aria-label="Visual QA proof"] button[aria-label^="Open "]')).map((each) => each.getAttribute('aria-label'));
   expect(shots).toEqual(['Open Two', 'Open One', 'Open M new', 'Open M old']);
   const fetched = vi.fn(() => new Promise<Response>(() => undefined));
   vi.stubGlobal('fetch', fetched);
