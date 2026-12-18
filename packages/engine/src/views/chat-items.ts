@@ -118,20 +118,25 @@ export function addModelSwitch(conn: Pick<SqlConnection, 'prepare' | 'changed'>,
   return Number(id);
 }
 
-const TURN_DONE = "SELECT 1 AS yes FROM turns WHERE id = ? AND state = 'done'";
+export function addCompacting(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: string, turnId: number,
+  { runner, model }: { runner: string; model: string | null }, at: number): void {
+  addModelSwitch(conn, sessionId, { fromRunner: runner, fromModel: model, toRunner: runner, toModel: model, reason: 'compacted', status: 'pending' }, at, turnId);
+}
 
-/**
- * Shows compacting turn `turnId` on `route` in the chat's timeline once it has run (`done`; a failed or stopped one shows
- * nothing): announcing the divider also brings the context that turn has just measured, and how it carried the chat on (`handoff`).
- */
-export function addCompacted(conn: Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>, sessionId: string, turnId: number,
-  { runner, model }: { runner: string; model: string | null }, at: number, handoff?: HandoffMaker): void {
-  conn.transaction(() => {
-    if (!conn.prepare(TURN_DONE).get(turnId)) return;
-    const change = { fromRunner: runner, fromModel: model, toRunner: runner, toModel: model, reason: 'compacted', status: 'switched' } as const;
-    const made = handoff?.();
-    addModelSwitch(conn, sessionId, made ? { ...change, handoff: made.handoff } : change, at, turnId, made?.blob ?? null);
-  });
+const COMPACTING = `turn_id = ?1 AND kind = 'model_switch' AND json_extract(payload_json, '$.reason') = 'compacted'
+  AND json_extract(payload_json, '$.status') = 'pending'`;
+
+/** Inside the caller's transaction, after the turn has finished and its usage is available. */
+export function completeCompacted(conn: Pick<SqlConnection, 'prepare' | 'changed'>, turnId: number, at: number, made: PreparedHandoff): void {
+  const row = conn.prepare(`UPDATE items SET payload_json = json_set(payload_json, '$.status', 'switched', '$.handoff', json(?2)),
+    revision = revision + 1, updated_at = ?3 WHERE ${COMPACTING} RETURNING id`).get(turnId, JSON.stringify(made.handoff), at) as { id: number } | undefined;
+  if (!row) return;
+  if (made.blob !== null) conn.prepare(INSERT_HANDOFF_BLOB).run(row.id, made.blob.hash, made.blob.sizeBytes);
+  conn.changed('items', row.id);
+}
+
+export function discardCompacting(conn: Pick<SqlConnection, 'prepare'>, turnId: number): void {
+  conn.prepare(`DELETE FROM items WHERE ${COMPACTING}`).run(turnId);
 }
 
 /**
@@ -139,6 +144,7 @@ export function addCompacted(conn: Pick<SqlConnection, 'prepare' | 'transaction'
  * stopped turn never ran on a move), so the read covers that turn's items, not the whole chat.
  */
 const pendingSwitches = (chat: string, turn: string): string => `session_id = ${chat} AND kind = 'model_switch' AND json_extract(payload_json, '$.status') = 'pending'
+    AND json_extract(payload_json, '$.reason') <> 'compacted'
     AND ordinal > coalesce((SELECT min(i.ordinal) FROM items AS i WHERE i.turn_id = (SELECT id FROM turns
       WHERE session_id = ${chat} AND id <> ${turn} AND state IN ('done', 'completed') ORDER BY ordinal DESC LIMIT 1)), 0)`;
 const SWITCHED = `UPDATE items SET payload_json = json_set(payload_json, '$.status', 'switched'), revision = revision + 1, updated_at = ?1

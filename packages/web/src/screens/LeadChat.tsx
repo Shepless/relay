@@ -1,7 +1,7 @@
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
-import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
+import { findAbTestRun, findPlaybookRun, type ChatItem, type ModelSwitchItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
@@ -59,7 +59,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked);
-  const { draft, savedDraft, history, context, threadUsage, compact } = useComposerChat(socket, projectId, opened, picked.item, stream.turns, fail, clearError);
+  const { draft, savedDraft, history, context, statusContext, activeCompact, threadUsage, compact } = useComposerChat(socket, projectId, opened, picked.item, stream, fail, clearError);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   useWatchPresence(socket, projectId, thread, fail);
@@ -150,7 +150,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
               upload={actions.upload}
               picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
               queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
-              meter={<ContextMeter key={opened} context={context} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
+              meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
               chat={opened}
               savedDraft={savedDraft}
               onDraft={draft.change}
@@ -167,7 +167,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
                 <ComposerCards
                   cards={cards}
                   projectId={projectId}
-                  context={context}
+                  context={statusContext}
                   threadUsage={threadUsage}
                   running={running}
                   providers={providers}
@@ -215,14 +215,16 @@ function useComposerChat(
   projectId: string,
   opened: SessionId | null,
   item: ReturnType<typeof useLeadRoute>['item'],
-  turns: ReadonlyMap<number, TurnMeta>,
+  { turns, items }: ReturnType<typeof useChatItems>,
   fail: (failure: unknown) => void,
   clearError: () => void,
 ) {
   const draft = useDraftSaver(socket, projectId, opened, fail);
   const history = useSentHistory(socket, projectId, opened, fail);
   const read = item === null ? null : item.context;
-  const context = useMemo(() => latestContext(turns, read), [turns, read]);
+  const compacted = useMemo(() => items.findLast((row): row is ModelSwitchItem => row.kind === 'model_switch' && row.reason === 'compacted' && row.status === 'switched'), [items]);
+  const activeCompact = useMemo(() => items.some((row) => row.streaming && row.kind === 'model_switch' && row.reason === 'compacted' && row.status === 'pending'), [items]);
+  const context = useMemo(() => latestContext(turns, read, compacted), [turns, read, compacted]);
   const readUsage = item === null ? undefined : item.threadUsage;
   const threadUsage = useMemo(() => mergeThreadUsage(readUsage, turns), [turns, readUsage]);
   const compact = async () => {
@@ -230,7 +232,7 @@ function useComposerChat(
     clearError();
     await socket.call('chat.compact', { sessionId: opened }, projectId).catch(fail);
   };
-  return { draft, savedDraft: item === null ? null : item.draftText, history, context, threadUsage, compact };
+  return { draft, savedDraft: item === null ? null : item.draftText, history, context, statusContext: typeof context === 'string' ? null : context, activeCompact, threadUsage, compact };
 }
 
 /**

@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
-import { addCompacted, compactPrompt, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
+import { addCompacting, compactPrompt, completeCompacted, discardCompacting, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
@@ -348,6 +348,7 @@ export class ChatRunner {
         conn.changed('turns', id);
         this.setState(TO_RUNNING, sessionId, at);
         markSwitched(conn, sessionId, id, at);
+        addCompacting(conn, sessionId, id, route, at);
         return id;
       });
       if (turnId === null) { await this.retire(sessionId, acp); throw new Error(HALTED); }
@@ -362,13 +363,14 @@ export class ChatRunner {
           if (mode === 'handoff') { acp.saveThread(); saved = true; }
           const source: HandoffSource = mode === 'native' ? { strategy: 'native_compact', turnId } : { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs };
           const blob = handoffBlob(this.options.blobs, source); // written before the transaction that keeps it
-          addCompacted(conn, sessionId, turnId, route, this.now(), () => prepareHandoff(conn, sessionId, source, blob));
+          conn.transaction(() => completeCompacted(conn, turnId, this.now(), prepareHandoff(conn, sessionId, source, blob)));
         }
       };
       const done = send().catch((error: unknown) => this.fail(sessionId, turnId, reasonOf(error)));
       this.inFlight.set(sessionId, { turnId, done, prompted: true });
       await done.finally(async () => {
         this.inFlight.delete(sessionId);
+        conn.transaction(() => discardCompacting(conn, turnId));
         if (!saved) await this.retire(sessionId, acp);
         conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
       });

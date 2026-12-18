@@ -98,7 +98,7 @@ test('a model switch or compaction is a centred divider naming old → new in ea
   expect(dividers.map((each) => each.textContent)).toEqual([
     'opus→gpt-5.5· Context handoff pending· rate limit',
     'opus→gpt-5.5· Switched to gpt-5.5· you chose',
-    'gpt-5.5→gpt-5.5· Compacted',
+    'Compacted',
     'opus→gpt-5.5· Switched to gpt-5.5· you chose',
   ]);
   // with no reply to head, the switch-only exchange draws no empty Lead header above its divider

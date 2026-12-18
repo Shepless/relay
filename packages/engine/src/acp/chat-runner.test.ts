@@ -679,13 +679,16 @@ test('compacting runs the runner\'s own /compact when advertised, else hands the
     expect(engine.conn.prepare('SELECT source, state, context_used AS used FROM turns WHERE id = ?').get(turnId))
       .toEqual({ source: 'compact', state: 'done', used: 9231 });
     expect((await rpc(engine, 'chat.item', { sessionId: lead })).context).toEqual({ used: 9231, size: 1048576, quality: 'partial' });
-    expect(await switches(engine, lead)).toMatchObject([{ ...compacted, turnId }]);
+    const pending = streamed(engine.sent).find((item) => item.turnId === turnId && item.kind === 'model_switch');
+    expect(pending).toMatchObject({ ...compacted, status: 'pending', streaming: true });
+    expect(await switches(engine, lead)).toMatchObject([{ ...compacted, turnId, id: pending?.id }]);
     const [divider] = await switches(engine, lead);
     expect(divider?.handoff).toMatchObject(mode === 'native'
       ? { strategy: 'native_compact', beforeTokens: 26830, carriedTokens: 9231, droppedTurns: 1, droppedToolCalls: 0, attachedDocs: [] }
       : { strategy: 'fresh_handoff', beforeTokens: 26830, droppedTurns: 0, droppedToolCalls: 0 });
     // The divider reaches the open chat with the context the compaction measured.
     await until(() => engine.sent.some((message) => message.type === 'stream.delta' && message.stream.name === 'chat'
+      && message.stream.chunk.items?.some((item) => item.id === pending?.id && item.kind === 'model_switch' && item.status === 'switched')
       && (message.stream.chunk.turnMeta ?? []).some((meta) => meta.turnId === turnId && meta.contextUsed === 9231)));
     if (mode === 'native') {
       expect(commands).toHaveLength(1);
@@ -766,6 +769,8 @@ test('ChatRunner acquires and releases global chat leases for chat turns and def
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
   expect(events).toEqual(['req:chat:1', 'rel:chat:1', 'req:chat:2', 'rel:chat:2']);
 
+  expect(await switches(engine, lead)).toEqual([]);
+
   // Second compact handoff succeeds: external_thread_id is now updated to the fresh handoff thread.
   failHandoff = false;
   await rpc(engine, 'chat.compact', { sessionId: lead });
@@ -822,12 +827,15 @@ test('stopping a chat cancels a pending chat lease wait without spawning and a c
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
 
-  await rpc(engine, 'chat.compact', { sessionId: lead });
+  await engine.session.receive({ type: 'stream.sub', subId: 'c', stream: { name: 'chat', projectId: 'p1', sessionId: lead } });
+  const { turnId } = await rpc(engine, 'chat.compact', { sessionId: lead });
   await until(() => handoffPrompted);
+  expect(await switches(engine, lead)).toMatchObject([{ reason: 'compacted', status: 'pending' }]);
   await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
   expect(await switches(engine, lead)).toEqual([]);
+  expect(streamed(engine.sent).findLast((row) => row.turnId === turnId && row.kind === 'model_switch')).toMatchObject({ streaming: false });
 });
 
 test('updating snapshot.secrets retires and respawns a live chat runner without storing plaintext secrets in route keys, and ai_tools never exposes snapshots.secrets', async () => {

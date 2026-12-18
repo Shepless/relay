@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Button as UiButton } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import type { TurnMeta } from './chat-exchanges';
+import type { ModelSwitchItem, TurnMeta } from './chat-exchanges';
 import { compactTokens, exactTokens, promptTokens } from './format-tokens';
 import { Button } from './relay/Button';
 
@@ -18,19 +18,30 @@ const DESTRUCTIVE_PERCENT = 90;
 const RADIUS = 7;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
-/**
- * The chat's context use: the latest turn that reported one (the stream's `turnMeta`), else what `chat.item` read when
- * the chat opened; null when neither reported any. A turn with no telemetry quality is taken as partial, never as exact.
- */
-export function latestContext(turns: ReadonlyMap<number, TurnMeta>, read: ContextUse | null): ContextUse | null {
-  let latest: ContextUse | null = null;
+type MeterContext = ContextUse | string | null;
+
+/** A completed compaction invalidates every earlier count, including the snapshot from chat.item. */
+export function latestContext(turns: ReadonlyMap<number, TurnMeta>, read: ContextUse | null, compact?: ModelSwitchItem): MeterContext {
+  let latest: MeterContext = read;
   let latestTurn = -1;
   for (const meta of turns.values()) {
-    if (meta.contextUsed === null || meta.contextSize === null || meta.turnId < latestTurn) continue;
+    if (meta.contextUsed === null || meta.turnId <= latestTurn) continue;
     latestTurn = meta.turnId;
-    latest = { used: meta.contextUsed, size: meta.contextSize, quality: meta.telemetryQuality ?? 'partial' };
+    latest = measured(meta.contextUsed, meta.contextSize ?? read?.size, meta.telemetryQuality ?? 'partial');
   }
-  return latest ?? read;
+  if (compact?.turnId == null || compact.turnId <= latestTurn) return latest;
+  return afterCompact(compact.handoff, turns.get(compact.turnId), latest);
+}
+
+function afterCompact(handoff: ModelSwitchItem['handoff'], turn: TurnMeta | undefined, previous: MeterContext): MeterContext {
+  if (handoff?.strategy !== 'fresh_handoff' || handoff.carriedTokens === null) return 'Compacted · updates on next reply';
+  const size = turn?.contextSize ?? (typeof previous === 'string' ? undefined : previous?.size);
+  return measured(handoff.carriedTokens, size, 'partial');
+}
+
+function measured(used: number, size: number | undefined, quality: ContextUse['quality']): MeterContext {
+  if (!size) return `${exactTokens(used)} tokens${quality === 'partial' ? ' · approx.' : ''}`;
+  return { used, size, quality };
 }
 
 type Level = 'neutral' | 'warning' | 'destructive';
@@ -38,7 +49,8 @@ const level = (percent: number): Level => (percent >= DESTRUCTIVE_PERCENT ? 'des
 const TONE: Record<Level, string> = { neutral: 'text-muted-foreground', warning: 'text-warning', destructive: 'text-destructive' };
 
 interface ContextMeterProps {
-  readonly context: ContextUse | null;
+  readonly context: MeterContext;
+  readonly activeCompact?: boolean;
   /** Lead is replying: Compact waits until it is done. */
   readonly running: boolean;
   readonly onCompact: () => Promise<unknown>;
@@ -77,19 +89,34 @@ function ThreadTotals({ usage, onOpenUsage }: { readonly usage: ThreadUsage; rea
   );
 }
 
-/**
- * A small ring in the composer's toolbar filling as the chat's context window does: quiet below 70%, warning from 70%,
- * destructive from 90%. Hovering shows the exact tokens and a Compact action; a tap pins them open (Compact focused)
- * until tapped again, Escape or a tap elsewhere. Nothing shows when the runtime reported no context window: it is never guessed.
- */
-export function ContextMeter({ context, running, onCompact, threadUsage, onOpenUsage }: ContextMeterProps) {
+function meterDisplay(context: MeterContext) {
+  if (context === null) return null;
+  if (typeof context === 'string') return { percent: 0, label: context, summary: <span data-context-summary>{context}</span> };
+  if (context.size <= 0) return null;
+  const percent = Math.min(100, Math.round((context.used / context.size) * 100));
+  const approx = context.quality === 'partial' ? ' · approx.' : '';
+  const summary = (
+    <>
+      <span data-context-summary>
+        {compactTokens(context.used)} of {compactTokens(context.size)} tokens ({percent}%){approx}
+      </span>
+      <span className="caption text-muted-foreground">
+        {exactTokens(context.used)} of {exactTokens(context.size)}
+      </span>
+    </>
+  );
+  return { percent, label: `Context ${percent}% used`, summary };
+}
+
+export function ContextMeter({ context, activeCompact = false, running, onCompact, threadUsage, onOpenUsage }: ContextMeterProps) {
   const popover = useHoverPopover();
   const phone = useMediaQuery(BELOW_MD);
-  const [compacting, setCompacting] = useState(false);
-  if (context === null || context.size <= 0) return null;
-  const percent = Math.min(100, Math.round((context.used / context.size) * 100));
+  const [starting, setCompacting] = useState(false);
+  const compacting = starting || activeCompact;
+  const display = meterDisplay(context);
+  if (!display) return null;
+  const { percent, label, summary } = display;
   const shown = level(percent);
-  const approx = context.quality === 'partial' ? ' · approx.' : '';
   // the usage summary takes over: a pinned popover would otherwise stay open over it
   const openUsage = onOpenUsage === undefined ? undefined : () => {
     popover.root.onOpenChange(false);
@@ -110,7 +137,7 @@ export function ContextMeter({ context, running, onCompact, threadUsage, onOpenU
           variant="ghost"
           size={phone ? 'icon-touch' : 'icon-md'}
           className={TONE[shown]}
-          aria-label={`Context ${percent}% used`}
+          aria-label={label}
           data-context-meter={shown}
         >
           <svg viewBox="0 0 18 18" className="size-[18px] -rotate-90" aria-hidden="true">
@@ -120,12 +147,7 @@ export function ContextMeter({ context, running, onCompact, threadUsage, onOpenU
         </UiButton>
       </PopoverTrigger>
       <PopoverContent side="top" className="small flex flex-col items-start gap-1.5 tabular-nums" {...popover.content}>
-        <span data-context-summary>
-          {compactTokens(context.used)} of {compactTokens(context.size)} tokens ({percent}%){approx}
-        </span>
-        <span className="caption text-muted-foreground">
-          {exactTokens(context.used)} of {exactTokens(context.size)}
-        </span>
+        {summary}
         <Button size={phone ? 'touch' : 'sm'} disabled={running || compacting} onClick={compact}>
           <Minimize2 size={14} /> {compacting ? 'Compacting…' : 'Compact'}
         </Button>

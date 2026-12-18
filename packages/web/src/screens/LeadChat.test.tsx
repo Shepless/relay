@@ -925,6 +925,27 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('Compact'))!.click());
   expect(calls('chat.compact')).toEqual([{ sessionId: CHAT }]);
 
+  await screen.answer('chat.compact', { mode: 'native', turnId: 2 });
+  const row = { id: 2, ordinal: 2, at: 0, turnId: 2, kind: 'model_switch', reason: 'compacted', fromRunner: 'claude', toRunner: 'claude', fromModel: 'opus', toModel: 'opus' };
+  const pending = { ...row, streaming: true, status: 'pending' };
+  streamChunk(screen, 2, [pending], [{ ...turnMeta(2), state: 'running' }]);
+  expect(document.querySelector('[data-model-switch]')?.textContent).toBe('Compacting conversation…');
+  expect(document.querySelector('[data-model-switch] [class~="motion-safe:animate-spin"]')).not.toBeNull();
+  expect(textButton('Compacting…').disabled).toBe(true);
+  const handoff = { strategy: 'native_compact', beforeTokens: 190000, carriedTokens: null, droppedTurns: 1, droppedToolCalls: 0, attachedDocs: [] };
+  const done = { ...row, streaming: false, status: 'switched', handoff };
+  streamChunk(screen, 3, [done], [turnMeta(2)]);
+  expect(document.querySelectorAll('[data-model-switch]')).toHaveLength(1);
+  expect(document.querySelector('[data-model-switch] button')?.textContent).toBe('Compacted');
+  expect(document.querySelector('[data-context-summary]')?.textContent).toBe('Compacted · updates on next reply');
+  streamChunk(screen, 4, [{ ...done, id: 3, ordinal: 3, turnId: 3, handoff: { ...handoff, strategy: 'fresh_handoff', carriedTokens: 10000 } }], [turnMeta(3)]);
+  expect(document.querySelector('[data-context-summary]')?.textContent).toContain('(5%) · approx.');
+  streamChunk(screen, 5, [{ ...done, id: 4, ordinal: 4, turnId: 4 }], [{ ...turnMeta(4), contextUsed: 40000, contextSize: 200000 }]);
+  expect(meter()?.getAttribute('aria-label')).toBe('Context 20% used');
+  streamChunk(screen, 6, [{ ...pending, id: 5, ordinal: 5, turnId: 5, streaming: false }], [{ ...turnMeta(5), state: 'stopped' }]);
+  expect(document.querySelector('[data-model-switch="pending"]')).toBeNull();
+  expect(textButton('Compact').disabled).toBe(false);
+
   // a message sent while the history is still read is not lost when it arrives: Up steps back through both
   await press(type('Ship it'));
   await screen.answer('chat.send', { ok: true });

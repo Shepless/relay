@@ -8,12 +8,27 @@ import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Icon } from './relay/Icon';
 
-const REASONS: Readonly<Record<ModelSwitchItem['reason'], string>> = { rate_limit: 'rate limit', you_chose: 'you chose', compacted: 'compacted' };
-
-/** What happened, in words: still handing context over, or done (a compaction says so rather than naming the model again). */
-function statusOf(item: ModelSwitchItem): string {
-  if (item.status === 'pending') return 'Context handoff pending';
-  return item.reason === 'compacted' ? 'Compacted' : `Switched to ${item.toModel ?? item.toRunner}`;
+function SwitchLabel({ item }: { readonly item: ModelSwitchItem }) {
+  if (item.reason === 'compacted') {
+    return item.status === 'pending'
+      ? <><Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />Compacting conversation…</>
+      : <>Compacted</>;
+  }
+  const status = item.status === 'pending' ? 'Context handoff pending' : `Switched to ${item.toModel ?? item.toRunner}`;
+  return (
+    <>
+      <Icon name="arrow-right-left" size={14} />
+      {item.fromRunner !== null && (
+        <>
+          <Route runner={item.fromRunner} model={item.fromModel ?? item.fromRunner} />
+          <span aria-hidden="true">→</span>
+        </>
+      )}
+      <Route runner={item.toRunner} model={item.toModel ?? item.toRunner} />
+      <span>· {status}</span>
+      <span>· {item.reason === 'rate_limit' ? 'rate limit' : 'you chose'}</span>
+    </>
+  );
 }
 
 /** A runner's brand mark and the model beside it. */
@@ -118,21 +133,13 @@ function LeftBehind({ handoff }: { readonly handoff: Handoff }) {
  * 390 px rather than scrolling sideways.
  */
 export function ModelSwitchDivider({ item, loadItemBlob }: { readonly item: ModelSwitchItem; readonly loadItemBlob: (itemId: number) => Promise<string> }) {
-  const status = statusOf(item);
   const handoff = item.status === 'switched' ? item.handoff : undefined;
   const { summary, read } = useCarriedSummary(item, handoff, loadItemBlob);
+  // Turn completion reaches subscribers even when a cancelled row is deleted without a stream tombstone.
+  if (item.reason === 'compacted' && item.status === 'pending' && !item.streaming) return null;
   const route = (
     <>
-      <Icon name="arrow-right-left" size={14} />
-      {item.fromRunner !== null && (
-        <>
-          <Route runner={item.fromRunner} model={item.fromModel ?? item.fromRunner} />
-          <span aria-hidden="true">→</span>
-        </>
-      )}
-      <Route runner={item.toRunner} model={item.toModel ?? item.toRunner} />
-      <span>· {status}</span>
-      {status !== 'Compacted' && <span>· {REASONS[item.reason]}</span>}
+      <SwitchLabel item={item} />
       {handoff !== undefined && <Icon name="chevron-down" size={14} className="transition-transform group-data-[state=open]/handoff:rotate-180" />}
     </>
   );
