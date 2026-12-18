@@ -57,6 +57,7 @@ ARG RELAY_VERSION=""
 ENV NODE_ENV=production \
     RELAY_VERSION=${RELAY_VERSION} \
     HOME=/home/relay \
+    SHELL=/bin/bash \
     RELAY_GLOBAL_DB=/home/relay/.relay-v3/global.db \
     NPM_CONFIG_YES=true \
     CHROME_PATH=/usr/bin/chromium \

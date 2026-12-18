@@ -1,5 +1,7 @@
 import type { RpcInput, StreamDelta } from '@relay-v3/contract';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import type { Writable } from 'node:stream';
 import { bridge } from './bridge';
 
@@ -24,6 +26,29 @@ class Scrollback {
     const start = this.length === capacity ? this.cursor : 0;
     return Buffer.concat([this.bytes.subarray(start, this.length), this.bytes.subarray(0, start)]).toString('base64');
   }
+}
+
+interface ShellHooks {
+  env: NodeJS.ProcessEnv;
+  loginShell: () => string | undefined;
+  exists: (path: string) => boolean;
+}
+
+const systemShell: ShellHooks = {
+  env: process.env,
+  loginShell: () => {
+    try {
+      return userInfo().shell ?? undefined;
+    } catch {
+      return undefined; // No passwd entry for this uid (common in containers).
+    }
+  },
+  exists: existsSync,
+};
+
+// Bare `sh` is dash on Debian: no Tab completion, history or Ctrl+R. SHELL is often unset in Docker.
+export function resolveShell({ env, loginShell, exists }: ShellHooks = systemShell): string {
+  return env.SHELL || loginShell() || (exists('/bin/bash') ? '/bin/bash' : 'sh');
 }
 
 interface Live {
@@ -88,8 +113,9 @@ export class ProjectTerminal {
     if (this.live) return this.live.ready;
     this.checkCleanup();
     this.size = { rows: size.rows ?? this.size.rows, cols: size.cols ?? this.size.cols };
-    const { SHELL, HOME, PATH, USER, LANG, LOGNAME, TMPDIR } = process.env;
-    const child = spawn('python3', ['-I', '-c', bridge, String(this.size.rows), String(this.size.cols), SHELL || 'sh'], {
+    const { HOME, PATH, USER, LANG, LOGNAME, TMPDIR } = process.env;
+    const SHELL = resolveShell();
+    const child = spawn('python3', ['-I', '-c', bridge, String(this.size.rows), String(this.size.cols), SHELL], {
       cwd: this.cwd, env: { SHELL, HOME, PATH, USER, LANG, LOGNAME, TMPDIR, TERM: 'xterm-256color' },
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     });

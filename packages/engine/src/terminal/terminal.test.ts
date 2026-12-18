@@ -1,11 +1,11 @@
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { expect, test, vi } from 'vitest';
 import { EngineSession } from '../views/session';
 import * as source from './bridge';
-import { ProjectTerminal } from './terminal';
+import { ProjectTerminal, resolveShell } from './terminal';
 
 function gate() {
   let resolve!: () => void;
@@ -183,5 +183,39 @@ test.skipIf(process.platform === 'win32')('a stalled IPC write holds back the ne
     release.resolve();
     await terminal.close();
     vi.unstubAllEnvs();
+  }
+});
+
+test('the shell resolves from SHELL, then the login shell, then bash, and only last bare sh', () => {
+  const resolve = (SHELL: string | undefined, loginShell: string | undefined, bash: boolean) =>
+    resolveShell({ env: { SHELL }, loginShell: () => loginShell, exists: path => bash && path === '/bin/bash' });
+  expect(resolve('/bin/zsh', '/bin/fish', true)).toBe('/bin/zsh');
+  expect(resolve(undefined, '/bin/fish', true)).toBe('/bin/fish');
+  expect(resolve(undefined, '', true)).toBe('/bin/bash');
+  expect(resolve(undefined, undefined, false)).toBe('sh');
+});
+
+test.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))('an unset SHELL starts interactive bash that completes file names on Tab', async () => {
+  vi.stubEnv('SHELL', undefined);
+  const repoDir = realpathSync(mkdtempSync(join(tmpdir(), 'relay-pty-')));
+  writeFileSync(join(repoDir, 'tab-completion-target.txt'), '');
+  const completed = gate();
+  let output = '';
+  const terminal = new ProjectTerminal(repoDir, ({ stream }) => {
+    if (stream.name !== 'terminal') return;
+    output += Buffer.from(stream.chunk.base64, 'base64').toString();
+    if (output.includes('ls tab-completion-target.txt')) completed.resolve();
+  });
+  try {
+    terminal.subscribe('t');
+    await terminal.open({});
+    terminal.write({ data: 'echo "shell=$0 $SHELL"\n' });
+    terminal.write({ data: 'ls tab-comp\t' });
+    await completed.promise;
+    expect(output).toMatch(/shell=\S*bash \S*bash/);
+  } finally {
+    await terminal.close();
+    vi.unstubAllEnvs();
+    rmSync(repoDir, { recursive: true, force: true });
   }
 });
