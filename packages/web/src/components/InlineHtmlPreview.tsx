@@ -109,20 +109,21 @@ export function readThemeTokens(css = getComputedStyle(document.documentElement)
 /** The series colours present, in order. */
 export const seriesColors = (tokens: ThemeTokens): string[] => SERIES.flatMap((name) => tokens[name] ?? []);
 
-const HTML_TAG = /<html\b[^>]*>/i;
+// Only the document prefix can introduce a root. Scripts and templates may contain whole HTML documents.
+function splitDocument(html: string) {
+  const prefix = /^(?:\s|<!--(?:(?!-->)[\s\S])*-->|<!doctype\b[^>]*>)*/i.exec(html)?.[0] ?? '';
+  const content = html.slice(prefix.length);
+  const tag = /^<html(?=\s|>)[^>]*>/i.exec(content)?.[0] ?? '';
+  return { prefix, tag, rest: content.slice(tag.length) };
+}
+
 /** The parser keeps the first of duplicate attributes, so the page's own `data-tint`/`data-theme` go before Relay's are added. */
 const TINT_ATTRIBUTE = /\s+data-(?:tint|theme)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?/gi;
 
-/** `html` whose `<html>` tag (added after a leading doctype when it has none) carries `tint` as `data-tint` and `data-theme`. */
-function withTintedRoot(html: string, tint: Tint): string {
+function withTintedRoot(root: string, tint: Tint): string {
   const attributes = ` data-tint="${tint}" data-theme="${tint}"`;
-  const root = HTML_TAG.exec(html);
-  if (root !== null) {
-    const tag = root[0].replace(TINT_ATTRIBUTE, '');
-    return html.slice(0, root.index) + tag.slice(0, 5) + attributes + tag.slice(5) + html.slice(root.index + root[0].length);
-  }
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html)?.[0] ?? '';
-  return `${doctype}<html${attributes}>${html.slice(doctype.length)}`;
+  const tag = (root || '<html>').replace(TINT_ATTRIBUTE, '');
+  return tag.slice(0, 5) + attributes + tag.slice(5);
 }
 
 /** Relay ships five chart colours. Continue the cycle unless the host supplies more. */
@@ -141,14 +142,10 @@ function readFrameTheme() {
   return { tint: appTint(), style };
 }
 
-function themedPage(html: string, { tint, style }: ReturnType<typeof readFrameTheme>): string {
-  const page = withTintedRoot(html, tint);
-  const root = HTML_TAG.exec(page);
-  const start = root === null ? 0 : root.index + root[0].length;
+function themedPage({ prefix, tag, rest }: ReturnType<typeof splitDocument>, { tint, style }: ReturnType<typeof readFrameTheme>): string {
   // Only match a leading head, never markup inside a fragment's scripts or templates.
-  const head = /^(?:\s|<!--(?:(?!-->)[\s\S])*-->)*<head(?=\s|>)[^>]*>/i.exec(page.slice(start));
-  const at = start + (head?.[0].length ?? 0);
-  return page.slice(0, at) + style + page.slice(at);
+  const head = /^(?:\s|<!--(?:(?!-->)[\s\S])*-->)*<head(?=\s|>)[^>]*>/i.exec(rest)?.[0] ?? '';
+  return prefix + withTintedRoot(tag, tint) + head + style + rest.slice(head.length);
 }
 
 /**
@@ -163,15 +160,13 @@ const ANCHOR_SCRIPT =
 /** `auto` themes Relay's own pages only, `relay` always, `none` never. */
 type FrameTheme = 'auto' | 'relay' | 'none';
 
-const ROOT_TAG_TINTED = /<html\b[^>]*\sdata-tint\b/i;
-
 /**
- * Whether `html` takes Relay's dark tokens. `auto` themes fragments (Lead's chat snippets are written for Relay) and documents
+ * `auto` themes fragments (Lead's chat snippets are written for Relay) and documents
  * that opt in with `data-tint` (a Relay mock-up); any other full `<html>` document is someone else's design and renders as written.
  */
-function shouldApplyRelayTheme(html: string, theme: FrameTheme): boolean {
+function shouldApplyRelayTheme(tag: string, theme: FrameTheme): boolean {
   if (theme !== 'auto') return theme === 'relay';
-  return !HTML_TAG.test(html) || ROOT_TAG_TINTED.test(html);
+  return tag === '' || /\sdata-tint\b/i.test(tag);
 }
 
 /**
@@ -193,7 +188,8 @@ export function HtmlFrame({
   readonly className: string;
   readonly theme?: FrameTheme;
 }) {
-  const themed = shouldApplyRelayTheme(html, theme);
+  const parts = useMemo(() => splitDocument(html), [html]);
+  const themed = shouldApplyRelayTheme(parts.tag, theme);
   const [revision, refresh] = useReducer((current: number) => current + 1, 0);
   useEffect(() => {
     if (!themed) return;
@@ -202,7 +198,7 @@ export function HtmlFrame({
     return () => observer.disconnect();
   }, [themed]);
   const liveTheme = useMemo(() => themed ? readFrameTheme() : null, [themed, revision]);
-  const page = useMemo(() => (liveTheme ? themedPage(html, liveTheme) : html) + ANCHOR_SCRIPT, [html, liveTheme]);
+  const page = useMemo(() => (liveTheme ? themedPage(parts, liveTheme) : html) + ANCHOR_SCRIPT, [html, parts, liveTheme]);
   const width = VIEWPORT_WIDTHS[device];
   return (
     <div className={cn('flex justify-center', themed ? 'bg-background' : 'bg-muted', className)}>

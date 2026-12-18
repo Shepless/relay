@@ -87,14 +87,24 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
 
   // A page with a head gets the theme before its contents, so the page's own styles stay in charge; a doctype stays first,
   // and the page's root carries the tint in place of its own.
-  const headed = '<!DOCTYPE html><html lang="en" data-tint="carbon" data-theme="light"><head><title>t</title></head><body>x</body></html>';
+  const headed = ' <!-- <html> -->\n<!DOCTYPE html><!-- page --><html lang="en" data-tint="carbon" data-theme="light"><head><title>t</title></head><body>x</body></html>';
   const bare = '<!doctype html><p>x</p>';
   const again = mount();
   act(() => again.render(<><InlineHtmlPreview html={headed} /><InlineHtmlPreview html={bare} /></>));
   const [first, second] = Array.from(document.querySelectorAll('iframe'), srcdocOf);
-  expect(first).toMatch(/^<!DOCTYPE html><html data-tint="original" data-theme="original" lang="en"><head><style data-relay-theme>.*<\/style><title>t<\/title><\/head><body>x<\/body><\/html>$/);
+  expect(first).toMatch(/^ <!-- <html> -->\n<!DOCTYPE html><!-- page --><html data-tint="original" data-theme="original" lang="en"><head><style data-relay-theme>.*<\/style><title>t<\/title><\/head><body>x<\/body><\/html>$/);
   expect(second).toMatch(/^<!doctype html><html data-tint="original" data-theme="original"><style data-relay-theme>.*<\/style><p>x<\/p>$/);
   act(() => again.unmount());
+});
+
+test('inline fragments receive the theme before scripts containing a quoted HTML document', () => {
+  const script = '<script>const page = "<html><body>x</body></html>"</script>';
+  const root = mount();
+  act(() => root.render(<InlineHtmlPreview html={script} />));
+  const page = srcdocOf(document.querySelector('iframe'));
+  expect(page).toMatch(/^<html data-tint="original" data-theme="original"><style data-relay-theme>/);
+  expect(page.endsWith(`</style>${script}`)).toBe(true);
+  act(() => root.unmount());
 });
 
 test('mounted inline documents follow tint, accent, mode and inline token changes', async () => {
