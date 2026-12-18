@@ -1,7 +1,8 @@
 import type { RpcOutput, RunId } from '@relay-v3/contract';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
-import { RelayLoader } from '../ui/relay-logo';
+import { formatElapsed } from './update-splash-state';
+import { S1StepTrack } from './StepTrack';
 import { Textarea } from '../ui/textarea';
 import type { PlaybookRun, PlaybookStep } from './chat-exchanges';
 import { CardStatus, CardActions, InlineCard } from './InlineCard';
@@ -46,40 +47,82 @@ export const RUN_STYLE: Readonly<Record<PlaybookRun['state'], { readonly tone: S
 
 const STEP_WORD: Readonly<Record<PlaybookStep['status'], string>> = { pending: 'Pending', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped' };
 
-/**
- * A playbook run Lead, the owner or one of the project's triggers started in this chat: its workflow, what it was asked, each step as it goes (a step
- * that ran opens its transcript), what each step kept, and Stop while it runs. The engine rewrites the one card in place.
- */
-export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardProps) {
+const TRACK_STATE = {
+  pending: 'pending', running: 'active', waiting: 'needs_user', succeeded: 'done', failed: 'failed', stopped: 'failed',
+} as const;
+
+function Elapsed({ start }: { readonly start: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span>{formatElapsed(now - start)}</span>;
+}
+
+export function PlaybookRunCard(props: PlaybookRunCardProps) {
+  const { run, actions } = props;
   const title = plainTitle(run.title) || run.workflowSlug;
-  const objective = plainTitle(remainingMarkdown(run.objective, title));
-  const running = run.state === 'running';
   const waiting = run.state === 'awaiting_gate';
   const style = RUN_STYLE[run.state];
-  const done = run.steps.filter((step) => step.status === 'succeeded').length;
+  const count = run.steps.reduce((total, step) => total + step.artifacts.length, 0);
+  const attachments = count ? ` · ${count} attachment${count === 1 ? '' : 's'}` : '';
+  if (!waiting && run.state !== 'running') {
+    return (
+      <InlineCard label={style.word} success={style.tone === 'completed'} summary={title + attachments}>
+        <RunDetails {...props} />
+      </InlineCard>
+    );
+  }
   return (
     <InlineCard
-      icon={running ? <RelayLoader label="Playbook running" /> : <Icon name="FlowArrow" />}
+      icon={<Icon name="FlowArrow" />}
       tone={waiting ? 'warning' : 'secondary'}
       badge={
         <>
-          <CardStatus tone={style.tone}>{style.word}</CardStatus>
-          {run.initiatedBy === 'trigger' && <span className="text-xs text-muted-foreground">Trigger</span>}
-          <span className="caption ml-auto text-muted-foreground">
-            {done}/{run.steps.length} steps
-          </span>
+          <strong className="min-w-0 flex-1 truncate font-semibold" title={title}>{title}</strong>
+          {run.initiatedBy === 'trigger' && <span className="caption text-muted-foreground">Trigger</span>}
+          <CardStatus tone={style.tone}>{waiting ? 'Needs approval' : style.word}</CardStatus>
         </>
       }
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="label truncate" title={title}>
-          {title}
-        </span>
-        <span className="caption truncate text-muted-foreground" title={run.workflowSlug}>
-          {run.workflowSlug}
-        </span>
-      </div>
-      {objective !== '' && <p className="small line-clamp-3 break-words text-muted-foreground">{objective}</p>}
+      <S1StepTrack steps={run.steps.map(({ name, status }) => ({
+        label: name.charAt(0).toUpperCase() + name.slice(1).replaceAll('_', ' '), state: TRACK_STATE[status],
+      }))} />
+      <RunInfo {...props} attachments={attachments} />
+      {waiting && actions !== null && <GateControl compact runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
+    </InlineCard>
+  );
+}
+
+function RunInfo({ attachments, ...props }: PlaybookRunCardProps & { readonly attachments: string }) {
+  const { run, actions } = props;
+  const running = run.state === 'running';
+  const prompt = running ? '' : objectiveOf(run);
+  const start = run.steps.find((step) => step.startedAt !== null)?.startedAt;
+  return (
+    <div className="flex min-w-0 flex-wrap items-start gap-2">
+      {prompt && <p className="basis-full text-muted-foreground">{prompt}</p>}
+      <details className="group min-w-0 flex-1 open:basis-full">
+        <summary className="caption flex min-h-11 cursor-pointer list-none items-center gap-1 text-muted-foreground md:min-h-7">
+          <Icon name="CaretRight" size={14} className="group-open:rotate-90" />
+          <span className="truncate">{run.workflowSlug}{attachments}</span>
+          {running && start != null && <> · <Elapsed start={start} /></>}
+        </summary>
+        <RunDetails {...props} />
+      </details>
+      {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
+    </div>
+  );
+}
+
+const objectiveOf = (run: PlaybookRun) => plainTitle(remainingMarkdown(run.objective, plainTitle(run.title) || run.workflowSlug));
+
+function RunDetails({ run, actions, openRecord }: PlaybookRunCardProps) {
+  const objective = run.state === 'awaiting_gate' ? '' : objectiveOf(run);
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {objective !== '' && <p className="small break-words text-muted-foreground">{objective}</p>}
       <ol className="-mx-2 flex min-w-0 flex-col gap-0.5" aria-label="Steps">
         {run.steps.map((step) => (
           <li key={step.name} className="min-w-0">
@@ -98,9 +141,7 @@ export function PlaybookRunCard({ run, actions, openRecord }: PlaybookRunCardPro
         ))}
       </ol>
       {run.error !== null && <p className="small break-words text-destructive">{run.error}</p>}
-      {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
-      {waiting && actions !== null && <GateControl runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
-    </InlineCard>
+    </div>
   );
 }
 
@@ -170,7 +211,7 @@ export const redoStepOf = (steps: readonly { readonly name: string; readonly typ
  * gate), Redo the step before it (the note is the feedback, so it is required) or Stop. All are disabled while one answer is
  * out; a refused answer says why and can be sent again.
  */
-export function GateControl({ runId, steps, resolveGate }: { readonly runId: RunId; readonly steps: Parameters<typeof redoStepOf>[0]; readonly resolveGate: ResolveGate }) {
+export function GateControl({ runId, steps, resolveGate, compact = false }: { readonly compact?: boolean; readonly runId: RunId; readonly steps: Parameters<typeof redoStepOf>[0]; readonly resolveGate: ResolveGate }) {
   const [note, setNote] = useState('');
   const [needsNote, setNeedsNote] = useState(false);
   const { busy, error, ask } = useAsk();
@@ -189,6 +230,7 @@ export function GateControl({ runId, steps, resolveGate }: { readonly runId: Run
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Textarea
+        className={compact ? 'min-h-10' : undefined}
         aria-label="Note for the next steps"
         placeholder={redoStep === null ? 'Optional: steer the steps after this gate' : `Optional to approve; required to redo ${redoStep}`}
         value={note}
@@ -197,11 +239,11 @@ export function GateControl({ runId, steps, resolveGate }: { readonly runId: Run
       />
       <CardActions>
         <Button variant="primary" size="sm" icon="Check" disabled={busy} onClick={() => answer(true)}>
-          Approve &amp; continue
+          {compact ? 'Approve' : 'Approve & continue'}
         </Button>
         {redoStep !== null && (
           <Button size="sm" icon="ArrowCounterClockwise" disabled={busy} onClick={redo}>
-            Redo {redoStep}
+            {compact ? 'Revise' : `Redo ${redoStep}`}
           </Button>
         )}
         <Button variant="ghost" className="text-destructive" size="sm" icon="Stop" disabled={busy} onClick={() => answer(false)}>

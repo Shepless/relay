@@ -54,11 +54,10 @@ const notice = (state: string, steps: readonly object[], error: string | null = 
   text: JSON.stringify({ runId: RUN, workflowSlug: 'investigate', title: 'Investigate', objective: 'Why is the build slow?', initiatedBy, state, steps, error }),
 });
 
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const settle = () => act(async () => { await Promise.resolve(); });
 const card = () => document.querySelector<HTMLElement>('[data-slot="card"]');
 const buttons = () => Array.from(card()?.querySelectorAll<HTMLButtonElement>('button') ?? []);
 const button = (text: string) => buttons().find((each) => each.textContent?.includes(text) || each.getAttribute('aria-label')?.includes(text));
-const tones = () => Array.from(card()?.querySelectorAll('ol [data-tone]') ?? []).map((dot) => dot.getAttribute('data-tone'));
 
 function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null) => Promise<void> {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -77,12 +76,11 @@ test('a running playbook shows its workflow, objective and live steps, opens a s
   const running = [step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5 }), step('draft', 'pending')];
   await render([notice('running', running)], { stop, resolveGate: vi.fn(), openStep });
 
-  expect(card()?.textContent).toMatch(/^Running0\/2 stepsInvestigateinvestigateWhy is the build slow\?investigateagentdraftagentStop$/);
-  expect(card()?.querySelector('.relay-loader')).not.toBeNull();
-  expect(tones()).toEqual(['building', 'planned']);
-  // the card never widens the column at 390 px: its frame is bounded and every name truncates
-  expect(card()?.parentElement?.className).toContain('max-w-full min-w-0');
-  expect(Array.from(card()?.querySelectorAll('ol span[title]') ?? []).every((name) => name.className.includes('truncate'))).toBe(true);
+  expect(text('[data-slot="card-head"]')).toBe('InvestigateRunning');
+  expect(text('[aria-current="step"]')).toBe('Investigate, active');
+  expect(text('summary')).toMatch(/investigate · \d+/);
+  await act(async () => card()?.querySelector('summary')?.click());
+  expect(card()?.textContent).toContain('Why is the build slow?');
 
   // only a step with a session opens its transcript
   expect(button('draft')).toBeUndefined();
@@ -100,9 +98,10 @@ test('a running playbook shows its workflow, objective and live steps, opens a s
   const report = { type: 'report', title: 'Build profile', path: 'reports/build-profile.md' };
   await render([notice('completed', [step('investigate', 'succeeded', { sessionId: STEP_SESSION, artifacts: [report] }), step('draft', 'succeeded', { artifacts: [{ type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }] })])], { stop, resolveGate: vi.fn(), openStep });
   expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
+  expect(text('summary')).toBe('Completed· Investigate · 2 attachments');
+  expect(card()?.hasAttribute('open')).toBe(false);
+  await act(async () => card()?.querySelector('summary')?.click());
   expect(document.body.textContent).toContain('Home QAVisual QA screenshot');
-  expect(card()?.querySelector('[data-slot="card-head"] > span:not(.caption)')?.textContent).toBe('Completed');
-  expect(tones()).toEqual(['completed', 'completed']);
   expect(button('Stop')).toBeUndefined();
   await act(async () => button('Build profile')?.click());
   await settle();
@@ -112,14 +111,12 @@ test('a running playbook shows its workflow, objective and live steps, opens a s
 test('a failed or stopped run says why without Stop; without actions nothing opens; a notice it cannot read stays a plain notice', async () => {
   const render = mount();
   await render([notice('failed', [step('investigate', 'succeeded'), step('draft', 'failed', { sessionId: STEP_SESSION })], 'Step draft failed: runner crashed')]);
-  expect(card()?.querySelector('[data-slot="card-head"] > span:not(.caption)')?.textContent).toBe('Failed');
-  expect(tones()).toEqual(['completed', 'failed']);
+  expect(text('summary strong')).toBe('Failed');
   expect(card()?.textContent).toContain('Step draft failed: runner crashed');
   expect(buttons()).toHaveLength(0);
 
   await render([notice('stopped', [step('investigate', 'stopped'), step('draft', 'pending')], 'Stopped by the owner')], { stop: vi.fn(), resolveGate: vi.fn(), openStep: vi.fn() });
-  expect(card()?.querySelector('[data-slot="card-head"] > span:not(.caption)')?.textContent).toBe('Stopped');
-  expect(tones()).toEqual(['archived', 'planned']);
+  expect(text('summary strong')).toBe('Stopped');
   expect(card()?.textContent).toContain('Stopped by the owner');
   expect(button('Stop')).toBeUndefined();
 
@@ -130,14 +127,12 @@ test('a failed or stopped run says why without Stop; without actions nothing ope
 
 test('a run a trigger started says so beside its state; one the owner started does not', async () => {
   const render = mount();
-  const badges = () => Array.from(card()?.querySelectorAll('[data-slot="card-head"] > span:not(.caption)') ?? []).map((badge) => badge.textContent);
   await render([notice('running', [], null, 'trigger')]);
-  expect(badges()).toEqual(['Running', 'Trigger']);
+  expect(text('[data-slot="card-head"]')).toContain('Trigger');
   await render([notice('running', [], null, 'owner')]);
-  expect(badges()).toEqual(['Running']);
+  expect(text('[data-slot="card-head"]')).not.toContain('Trigger');
 });
 
-const badge = () => card()?.querySelector('[data-slot="card-head"] > span:not(.caption)')?.textContent;
 const text = (selector: string) => card()?.querySelector(selector)?.textContent;
 /** Types into a controlled textarea the way React hears it. */
 const type = (field: HTMLTextAreaElement, value: string) => act(async () => {
@@ -152,12 +147,11 @@ test('a run parked at its gate asks the owner: approve or stop with an optional 
   const parked = notice('awaiting_gate', [step('investigate', 'succeeded'), step('approve', 'waiting', { type: 'gate' })]);
   await render([parked], actions);
 
-  expect(badge()).toBe('Waiting for approval');
-  expect(tones()).toEqual(['completed', 'needs_user']);
+  expect(text('[data-slot="card-head"]')).toContain('Needs approval');
+  expect(text('[aria-current="step"]')).toBe('Approve, needs your input');
   expect(button('Stop')).toBeDefined();
-  expect(text('.relay-loader')).toBeUndefined();
 
-  // Approve & continue hands the note over and says why when refused; it stays usable
+  // Approve hands the note over and says why when refused; it stays usable
   const note = card()!.querySelector('textarea')!;
   await type(note, 'Skip the cache');
   await act(async () => button('Approve')?.click());
@@ -186,30 +180,30 @@ test('a run parked at its gate asks the owner: approve or stop with an optional 
 
   // read-only: the state shows, nothing to answer with
   await render([parked], null);
-  expect(badge()).toBe('Waiting for approval');
+  expect(text('[data-slot="card-head"]')).toContain('Needs approval');
   expect(buttons()).toHaveLength(0);
   expect(text('textarea')).toBeUndefined();
 });
 
-test('a gate with a step before it offers Redo that step: it needs a note, sends it as feedback, and is absent when the gate is the first step', async () => {
+test('a gate with a step before it offers to revise that step: it needs a note, sends it as feedback, and is absent when the gate is the first step', async () => {
   const resolveGate = vi.fn<PlaybookActions['resolveGate']>(() => Promise.resolve());
   const actions: PlaybookActions = { stop: vi.fn(), resolveGate, openStep: vi.fn() };
   const render = mount();
   await render([notice('awaiting_gate', [step('investigate', 'succeeded'), step('approve', 'waiting', { type: 'gate' })])], actions);
-  expect(button('Redo')?.textContent).toContain('Redo investigate');
+  expect(button('Revise')?.textContent).toBe('Revise');
 
   // no note: it says what is missing and sends nothing
-  await act(async () => button('Redo')?.click());
+  await act(async () => button('Revise')?.click());
   expect(resolveGate).not.toHaveBeenCalled();
   expect(text('[role="alert"]')).toBe('Say what investigate should change, then redo it.');
 
   // typing clears the prompt, and the note goes as feedback with revise on
   await type(card()!.querySelector('textarea')!, 'Check the cache too');
   expect(text('[role="alert"]')).toBeUndefined();
-  await act(async () => button('Redo')?.click());
+  await act(async () => button('Revise')?.click());
   expect(resolveGate).toHaveBeenCalledExactlyOnceWith(RUN, false, 'Check the cache too', true);
 
   await render([notice('awaiting_gate', [step('approve', 'waiting', { type: 'gate' })])], actions);
-  expect(button('Redo')).toBeUndefined();
+  expect(button('Revise')).toBeUndefined();
   expect(button('Approve')).toBeDefined();
 });

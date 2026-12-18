@@ -1,8 +1,9 @@
 import type { MilestoneId } from '@relay-v3/contract';
-import { useState, type ReactNode } from 'react';
+import { useState, type ReactNode, type ComponentProps } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
-import { RelayLoader } from '../ui/relay-logo';
+import { S1StepTrack } from './StepTrack';
+import { Badge } from './relay/Badge';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CardStatus, CardActions, CardError, cardHead, InlineCard, pastOutcome, useCardAction, type CardTone } from './InlineCard';
 import { plainTitle } from './display-subject';
@@ -10,8 +11,8 @@ import { Skeleton } from './relay/Extras';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
-import { StatusIcon, WorkTypeLabel, type StatusTone } from './relay/Status';
-import { NoteForm, RELEASE_STATUS, ReleaseNotices, StepBar, milestoneName, pastPublishPoint, useReleaseAction, type Release } from './release-parts';
+import { WorkTypeLabel } from './relay/Status';
+import { NoteForm, releaseStatusOf, ReleaseNotices, StepBar, milestoneName, pastPublishPoint, useReleaseAction, type Release } from './release-parts';
 
 /**
  * A milestone's release in Lead Chat. Given the project's release actions it follows the `releases` view itself, so it
@@ -95,57 +96,69 @@ function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer
   }
 }
 
-/** The card's head: its status badge, the release workflow's badge and the version, wrapping on a narrow screen. */
-function Head({ status, version }: { readonly status: ReactNode; readonly version: string | null }) {
-  return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-      {status}
-      <WorkTypeLabel type="release" />
-      {version !== null && <span className="caption text-muted-foreground">{version}</span>}
-    </div>
-  );
+const STAGES = ['Verify', 'Draft', 'Approval', 'Publish'] as const;
+type Stage = typeof STAGES[number];
+
+function stageOf(step: Release['steps'][number]): Stage {
+  if (step.type === 'gate') return 'Approval';
+  if (step.name === 'publish' || step.type === 'publish') return 'Publish';
+  return step.type === 'agent' ? 'Draft' : 'Verify';
 }
 
-const CARD_TONE_OF: Readonly<Record<Release['state'], CardTone>> = {
-  awaiting_gate: 'warning', pending: 'info', running: 'info', held: 'destructive', released: 'success',
-};
+function currentStage(release: Release): Stage {
+  if (release.state === 'awaiting_gate') return 'Approval';
+  if (release.publishPhase != null) return 'Publish';
+  const step = release.steps.find(({ status }) => status === 'running' || status === 'failed')
+    ?? release.steps.find(({ status }) => status === 'pending');
+  return step ? stageOf(step) : 'Verify';
+}
 
-/** A release not yet out: at the gate, publishing, or held after a failed publish. Keyed on its state, so an action begun at one never carries into the next. */
+const LIVE_WORD = { Verify: 'Verifying', Draft: 'Drafting', Approval: 'Preparing approval', Publish: 'Publishing' };
+
 function OpenRelease({ release, actions }: { readonly release: Release; readonly actions: ReleaseActions }) {
-  const status = RELEASE_STATUS[release.state];
+  const status = releaseStatusOf(release);
+  const stage = currentStage(release);
   const releasing = release.state === 'pending' || release.state === 'running';
+  const failed = release.state === 'held';
+  const word = releasing ? LIVE_WORD[stage] : status.tone === 'needs_user' ? 'Needs approval' : status.word;
   return (
     <InlineCard
-      icon={releasing ? <RelayLoader label="Releasing" /> : <Icon name="RocketLaunch" />}
-      tone={CARD_TONE_OF[release.state]}
-      badge={<Head status={<CardStatus tone={status.tone}>{status.word}</CardStatus>} version={release.version} />}
+      icon={<Icon name="RocketLaunch" />}
+      tone={failed ? 'destructive' : releasing ? 'info' : 'warning'}
+      badge={
+        <>
+          <strong className="font-semibold">Release</strong>
+          {release.version !== null && <Badge className="max-w-full truncate">{release.version}</Badge>}
+          <span className="ml-auto"><CardStatus tone={status.tone}>{word}</CardStatus></span>
+        </>
+      }
     >
-      <span className="label min-w-0 break-words">{plainTitle(milestoneName(release))}</span>
-      {releasing && <Progress release={release} />}
-      <div className="small flex min-w-0 flex-col gap-1 break-words">
-        <ReleaseNotices release={release} />
-      </div>
+      <Progress release={release} stage={stage} />
+      <span className="caption truncate text-muted-foreground">{plainTitle(milestoneName(release))}</span>
+      <ReleaseCaption release={release} stage={stage} />
+      <Notes key={`notes-${release.state}`} notes={release.notes} preview={release.state === 'awaiting_gate' && !release.notYet} />
       <ReleasePublishPlan projectId={actions.projectId} release={release} />
-      <Notes notes={release.notes} />
       {!releasing && <GateActions key={release.state} release={release} actions={actions} />}
     </InlineCard>
   );
 }
 
-/** A publishing release's steps done, its step bar and, once it publishes, the phase it is in. */
-function Progress({ release }: { readonly release: Release }) {
-  const done = release.steps.filter((step) => step.status === 'succeeded').length;
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {release.steps.length > 0 && (
-        <>
-          <span className="caption text-muted-foreground">{`${done}/${release.steps.length} steps`}</span>
-          <StepBar steps={release.steps} />
-        </>
-      )}
-      {release.state === 'running' && release.publishPhase != null && <PublishPhaseTrack release={release} phase={release.publishPhase} />}
-    </div>
-  );
+type ProgressProps = { readonly release: Release; readonly stage: Stage };
+
+function ReleaseCaption({ release, stage }: ProgressProps) {
+  if (release.state === 'held' || release.notYet) {
+    const failed = release.state === 'held';
+    return (
+      <div role={failed ? 'alert' : 'status'} className={failed ? 'flex gap-2 rounded-md bg-destructive/10 p-2 text-destructive' : 'flex gap-2 rounded-md bg-warning/10 p-2 text-warning'}>
+        <Icon name={failed ? 'triangle-alert' : 'Clock'} />
+        <ReleaseNotices release={release} />
+      </div>
+    );
+  }
+  if (release.publishPhase != null) return <ReleaseNotices release={release} />;
+  if (release.state === 'awaiting_gate') return null;
+  const caption = { Verify: 'Checking the release branch.', Draft: 'Writing release notes.', Approval: 'Preparing the draft for review.', Publish: 'Publishing the release.' };
+  return <p role="status" className="caption text-muted-foreground">{caption[stage]}</p>;
 }
 
 const PHASES = [
@@ -159,26 +172,39 @@ const PHASES = [
 const phasesOf = (release: Release, phase: NonNullable<Release['publishPhase']>) =>
   PHASES.filter((each) => each.phase !== 'verify' || phase === 'verify' || release.publishPlan?.items.some((item) => item.included && item.hasVerify) === true);
 
-const phaseTone = (at: number, current: number): StatusTone => (at < current ? 'completed' : at === current ? 'building' : 'planned');
-
-/** Build → (Verify →) Git → Push: phases before the current one done, the current one live, the rest still to come. */
-function PublishPhaseTrack({ release, phase }: { readonly release: Release; readonly phase: NonNullable<Release['publishPhase']> }) {
-  const phases = phasesOf(release, phase);
-  const current = phases.findIndex((each) => each.phase === phase);
-  return (
-    <ol aria-label="Publish phases" className="caption flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      {phases.map((each, at) => (
-        <li key={each.phase} data-phase={each.phase} data-tone={phaseTone(at, current)} className="flex items-center gap-1.5">
-          {at > 0 && <Icon name="CaretRight" size={12} className="text-muted-foreground" />}
-          <StatusIcon tone={phaseTone(at, current)} size={14} />
-          <span className={at === current ? 'font-medium' : 'text-muted-foreground'}>{each.label}</span>
-        </li>
-      ))}
-    </ol>
-  );
+function Progress({ release, stage }: ProgressProps) {
+  const phase = release.publishPhase;
+  const failed = release.state === 'held';
+  if (phase != null && stage === 'Publish') {
+    const phases = phasesOf(release, phase);
+    const current = phases.findIndex((each) => each.phase === phase);
+    return (
+      <>
+        <S1StepTrack steps={phases.map(({ label }, index) => ({
+          label, state: index < current ? 'done' : index > current ? 'pending' : failed ? 'failed' : 'active',
+        }))} />
+        {release.steps.length > 0 && (
+          <details className="caption text-muted-foreground">
+            <summary className="min-h-11 cursor-pointer md:min-h-6">Workflow steps</summary>
+            <StepBar steps={release.steps} />
+          </details>
+        )}
+      </>
+    );
+  }
+  return <S1StepTrack steps={stageSteps(release, stage)} />;
 }
 
-/** At the gate: `Release <version>`, `Not yet` with a note (unless already held back) and `Dismiss`; once held: `Retry release` and `Dismiss` (not once git or the registry has been reached). */
+function stageSteps(release: Release, current: Stage): ComponentProps<typeof S1StepTrack>['steps'] {
+  // The notes agent can run before the check. Preserve real outcomes even when the visual order differs.
+  return STAGES.map((label) => {
+    if (label === current) return { label, state: release.state === 'held' ? 'failed' : 'active' };
+    const steps = release.steps.filter((step) => stageOf(step) === label);
+    const done = steps.length ? steps.every(({ status }) => status === 'succeeded') : STAGES.indexOf(label) < STAGES.indexOf(current);
+    return { label, state: done ? 'done' : 'pending' };
+  });
+}
+
 function GateActions({ release, actions }: { readonly release: Release; readonly actions: ReleaseActions }) {
   const { busy, error, run } = useReleaseAction();
   const [asking, setAsking] = useState(false);
@@ -192,13 +218,13 @@ function GateActions({ release, actions }: { readonly release: Release; readonly
       <CardActions>
         {atGate ? (
           <Button variant="primary" size="sm" icon="RocketLaunch" loading={busy} onClick={() => decide('go')}>
-            {`Release ${release.version ?? 'it'}`}
+            Publish
           </Button>
         ) : (
-          <Button variant="primary" size="sm" disabled={busy} onClick={() => void run(() => actions.retry(milestoneId))}>Retry release</Button>
+          <Button variant="primary" size="sm" icon="ArrowCounterClockwise" disabled={busy} onClick={() => void run(() => actions.retry(milestoneId))}>Retry</Button>
         )}
         {atGate && !release.notYet && <Button size="sm" disabled={busy || asking} onClick={() => setAsking(true)}>Not yet</Button>}
-        {!pastPublishPoint(release) && <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide('dismiss')}>Dismiss</Button>}
+        {!pastPublishPoint(release) && <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={() => decide('dismiss')}>Abort</Button>}
       </CardActions>
       {asking && (
         <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={busy} onCancel={() => setAsking(false)} onSend={(note) => {
@@ -211,17 +237,18 @@ function GateActions({ release, actions }: { readonly release: Release; readonly
   );
 }
 
-/** The release's notes, folded until opened so the chat stays calm. */
-function Notes({ notes }: { readonly notes: string }) {
+/** The release's notes, previewed at the approval gate. */
+function Notes({ notes, preview = false }: { readonly notes: string; readonly preview?: boolean }) {
   const text = notes.trim();
   if (text === '') return null;
   return (
-    <Collapsible className="flex min-w-0 flex-col gap-2">
+    <Collapsible defaultOpen={preview} className="flex min-w-0 flex-col gap-2">
       <CollapsibleTrigger className="group caption flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary md:min-h-0">
-        <Icon name="CaretRight" size={14} className="transition-transform group-data-[state=open]:rotate-90" />
+        <Icon name="FileText" size={16} />
         Release notes
+        <Icon name="CaretRight" size={14} className="transition-transform group-data-[state=open]:rotate-90" />
       </CollapsibleTrigger>
-      <CollapsibleContent className="min-w-0 rounded-md bg-background px-3 py-2">
+      <CollapsibleContent className="min-w-0 max-h-60 overflow-y-auto pl-5">
         <ChatMarkdown text={text} streaming={false} renderCard={() => null} />
       </CollapsibleContent>
     </Collapsible>
@@ -231,22 +258,11 @@ function Notes({ notes }: { readonly notes: string }) {
 function ShippedRelease({ projectId, release, openReleases }: { readonly projectId: string; readonly release: Release; readonly openReleases: () => void }) {
   const word = release.version === null ? 'Released' : `Released ${release.version}`;
   return (
-    <InlineCard
-      icon={<Icon name="RocketLaunch" />}
-      tone="success"
-      badge={<Head status={<CardStatus tone="released">{word}</CardStatus>} version={null} />}
-      settled={
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          {release.commitId !== null && (
-            <span className="caption text-muted-foreground">
-              Commit <code title={release.commitId} className="code text-foreground">{release.commitId.slice(0, 7)}</code>
-            </span>
-          )}
-          <Button size="sm" variant="ghost" iconRight="ArrowRight" className="ml-auto rounded-full" onClick={openReleases}>Releases</Button>
-        </div>
-      }
-    >
-      <span className="label min-w-0 break-words">{plainTitle(milestoneName(release))}</span>
+    <InlineCard label={word} summary={plainTitle(milestoneName(release))} success>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {release.commitId !== null && <code title={release.commitId} className="code text-foreground">{release.commitId.slice(0, 7)}</code>}
+        <Button size="sm" variant="ghost" iconRight="ArrowRight" className="ml-auto rounded-full" onClick={openReleases}>Releases</Button>
+      </div>
       <ReleasePublishPlan projectId={projectId} release={release} />
       <Notes notes={release.notes} />
     </InlineCard>
@@ -267,7 +283,7 @@ function SettledRelease({ shown, title, stats, settledAnswer }: { readonly shown
   return (
     <InlineCard
       icon={<Icon name="RocketLaunch" />}
-      badge={<Head status={status} version={null} />}
+      badge={<div className="flex min-w-0 flex-wrap items-center gap-2">{status}<WorkTypeLabel type="release" /></div>}
       settled={waiting ? undefined : pastOutcome(outcome)}
     >
       <span className="label min-w-0 break-words">{plainTitle(title)}</span>

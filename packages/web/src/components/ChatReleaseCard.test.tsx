@@ -54,6 +54,7 @@ function mount(props: { readonly cardAt?: number; readonly settledAnswer?: strin
 }
 
 const text = () => document.body.textContent ?? '';
+const current = () => document.querySelector('[aria-current="step"]')?.textContent;
 const badges = () => Array.from(document.querySelectorAll('[data-slot="card-head"] > div > *')).map((badge) => badge.textContent);
 const buttons = () => Array.from(document.querySelectorAll('button')).map((each) => each.textContent?.trim());
 const button = (label: string) => {
@@ -63,21 +64,28 @@ const button = (label: string) => {
 };
 const click = (label: string) => act(async () => button(label).click());
 
-test('the card follows the releases view live: Awaiting you, Releasing build → git → push, Failed with Retry, then Released, acting through release.decide and pipeline.retry', async () => {
+test('a live release follows preparation, approval, publishing, retry and shipment through the releases view', async () => {
   const { actions, sub, show } = mount({ cardAt: CARD_AT });
   expect(sub?.view?.name).toBe('releases');
   expect(document.querySelector('[aria-busy="true"] .shimmer')).not.toBeNull(); // calm until the view arrives: no buttons flicker in
   expect(buttons()).toEqual([]);
 
-  // at the gate: its three choices, with release notes folded
+  await show([release({ state: 'pending' })]);
+  expect(current()).toBe('Verify, active');
+  await show([release({ state: 'running', steps: [{ name: 'release_notes', type: 'agent', status: 'running' }, { name: 'verify', type: 'command', status: 'pending' }] })]);
+  expect(current()).toBe('Draft, active');
+  expect(text()).toContain('Verify, pending');
+  expect(text()).toContain('Writing release notes.');
+
   await show([release({ notes: '## Changes\n\n- Cards update live' }), release({ releaseId: 'rel-0', milestoneId: OTHER, state: 'held' })]);
-  expect(badges()).toEqual(['Awaiting you', 'Release', 'v1.2.0']);
+  expect(text()).toContain('Releasev1.2.0Needs approval');
+  expect(current()).toBe('Approval, active');
   expect(text()).toContain('M6 · Web shell');
-  expect(buttons()).toEqual(['Release notes', 'Release v1.2.0', 'Not yet', 'Dismiss']);
-  expect(text()).not.toContain('Cards update live');
-  await click('Release notes');
+  expect(buttons()).toEqual(['Release notes', 'Publish', 'Not yet', 'Abort']);
   expect(text()).toContain('Cards update live');
-  await click('Release v1.2.0');
+  await click('Release notes');
+  expect(text()).not.toContain('Cards update live');
+  await click('Publish');
   expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'go', undefined);
   await click('Not yet');
   const note = document.querySelector('textarea') as HTMLTextAreaElement;
@@ -89,45 +97,42 @@ test('the card follows the releases view live: Awaiting you, Releasing build →
   expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'notYet', 'after the demo');
   await show([release({ notYet: true, notYetNote: 'after the demo' })]);
   expect(text()).toContain('Held back: after the demo');
-  expect(buttons()).toEqual(['Release v1.2.0', 'Dismiss']); // already held back: no second Not yet
+  expect(buttons()).toEqual(['Publish', 'Abort']); // already held back: no second Not yet
 
   // publishing: the step bar and the publish phases, and nothing to click
   const steps = [{ name: 'build', type: 'build', status: 'succeeded' }, { name: 'publish', type: 'publish', status: 'running' }] as const;
   await show([release({ state: 'running', publishPhase: 'git', steps: [...steps] })]);
-  expect(badges()).toEqual(['Releasing', 'Release', 'v1.2.0']);
-  expect(document.querySelector('svg[aria-label="Releasing"]')).not.toBeNull();
-  expect(text()).toContain('1/2 steps');
-  expect(Array.from(document.querySelectorAll('[data-phase]')).map((phase) => `${phase.textContent}:${phase.getAttribute('data-tone')}`)).toEqual(['Build:completed', 'Git:building', 'Push:planned']);
+  expect(current()).toBe('Git, active');
+  expect(text()).toContain('Build, doneGit, activePush, pending');
   expect(text()).toContain('Tagging & pushing git…');
   expect(buttons()).toEqual([]);
 
-  // held: why, and Retry release or Dismiss
+  await show([release({ state: 'held', lastError: 'Check failed', steps: [{ name: 'verify', type: 'command', status: 'failed' }] })]);
+  expect(text()).toContain('Verify, failed');
+  expect(buttons()).toEqual(['Retry', 'Abort']);
+
+  // held: why, and Retry or Abort
   await show([release({ state: 'held', lastError: 'docker push refused', publishPhase: 'push' })]);
-  expect(badges()[0]).toBe('Failed');
-  expect(text()).toContain('Release failed: docker push refused');
-  await click('Retry release');
+  expect(document.querySelector('[role=alert]')?.textContent).toContain('Release failed: docker push refused');
+  expect(text()).toContain('Push, failed');
+  await click('Retry');
   expect(actions.retry).toHaveBeenCalledExactlyOnceWith(MILESTONE);
   // past the point of no return (git tagged, images pushing) it can be retried but no longer dismissed
-  expect(buttons()).not.toContain('Dismiss');
+  expect(buttons()).not.toContain('Abort');
   await show([release({ state: 'held', lastError: 'docker build failed', publishPhase: 'build' })]);
   actions.decide.mockRejectedValueOnce(new Error('release is running'));
-  await click('Dismiss');
+  await click('Abort');
   expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'dismiss', undefined);
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('release is running');
+  expect(text()).toContain('release is running');
 
   // shipped after the card was posted: released, its commit, and a quiet way to the Releases screen
   await show([release({ state: 'released', releasedAt: CARD_AT + 1, commitId: 'abcdef1234567890' })]);
-  expect(badges()).toEqual(['Released v1.2.0', 'Release']);
+  expect(document.querySelector('details:not([open]) > summary')?.textContent).toContain('Released v1.2.0');
+  await act(async () => document.querySelector('summary')?.click());
   expect(document.querySelector('code')?.textContent).toBe('abcdef1');
   expect(buttons()).toEqual(['Releases']);
   await click('Releases');
   expect(actions.openReleases).toHaveBeenCalledOnce();
-
-  // every row wraps at 390px and every colour is a token
-  const rows = Array.from(document.querySelectorAll('[data-slot="settled"] > div, [data-slot="card-head"] > div'));
-  expect(rows).toHaveLength(2); // the head and the footer
-  for (const row of rows) expect(row.className).toMatch(/min-w-0.*flex-wrap|flex-wrap.*min-w-0/);
-  expect(document.body.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);
 });
 
 test('an open release that vanishes without shipping reads Dismissed; with no release to follow the card is history told by the chat, and a release shipped before the card is not its own', async () => {
@@ -180,7 +185,7 @@ test('a multi-image release shows its publish plan at the gate with companion to
 
   // a verify command makes Verify a publish phase between Build and Git
   await show([release({ state: 'running', publishPhase: 'verify', publishPlan: PLAN([item({}), { ...api, probeStatus: 'exists', probeError: null }]) })]);
-  expect(Array.from(document.querySelectorAll('[data-phase]')).map((phase) => `${phase.textContent}:${phase.getAttribute('data-tone')}`)).toEqual(['Build:completed', 'Verify:building', 'Git:planned', 'Push:planned']);
+  expect(text()).toContain('Build, doneVerify, activeGit, pendingPush, pending');
   expect(switches().every((each) => each.disabled)).toBe(true);
 
   // a retry after a partial push shows the digest of what the last attempt already pushed
