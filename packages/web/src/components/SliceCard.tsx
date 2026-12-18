@@ -1,3 +1,4 @@
+import { HoldHints } from './HoldHints';
 import { sliceStatusOf, type SliceId } from '@relay-v3/contract';
 import { openSettings } from '../layouts/nav';
 import { useTransport, useView } from '../transport/react';
@@ -77,7 +78,8 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
         {children}
         {timing}
       </div>
-      {decision ? <p>{plainTitle(status.reason)}</p> : <>
+      {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
+      {!decision && <>
         {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
         <S1StepTrack steps={steps.map(step => ({ label: stepLabel(step.name), state: STEP_STATE[step.status] }))} />
       </>}
@@ -97,7 +99,7 @@ function Decision({ projectId, sliceId }: { projectId: string; sliceId: SliceId 
     () => socket.call('pipeline.resolve', { sliceId, of: 'failure', settle }, projectId), () => setResolved(true),
   );
   return <>
-    <p className="caption text-muted-foreground">Save model changes in workflow settings, then retry here. Allow accepts the work as is.</p>
+    <HoldHints decision chat />
     <CardActions>
       <Button size="sm" disabled={disabled} title="Change the model in workflow settings" onClick={() => openSettings('workflows')}>Switch model</Button>
       <Button size="sm" disabled={disabled} onClick={() => resolve('retry')}>Retry with updated models</Button>

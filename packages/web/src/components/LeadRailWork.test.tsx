@@ -135,7 +135,7 @@ test('Agents groups work once in priority order with status cues and queue posit
 
   // A held slice also present in the inbox keeps its full card and appears once.
   expect(section('Needs you')?.querySelector('h3')?.textContent).toBe('Needs you · 3');
-  expect(texts('Needs you')).toEqual([expect.stringMatching(/^Approve release v3\.14\.0M6Gatewaiting /), expect.stringMatching(/^M6-3 Gated one\d+[smhd]FeatureApproval required$/), expect.stringMatching(/^M6-4 Merge one\d+[smhd]FeatureMerge check heldBuildMerge$/)]);
+  expect(texts('Needs you')).toEqual([expect.stringMatching(/^Approve release v3\.14\.0M6Gatewaiting /), expect.stringMatching(/^M6-3 Gated one\d+[smhd]FeatureReady for review$/), expect.stringMatching(/^M6-4 Merge one\d+[smhd]FeatureMain moved under itBuildMerge$/)]);
   expect(rows('Needs you').map(tonesOf)).toEqual([['needs_user'], ['needs_user'], ['failed']]);
   const merge = rows('Needs you')[2]!;
   expect(merge.parentElement?.classList.contains('ring-destructive/20')).toBe(true);
@@ -150,15 +150,17 @@ test('Agents groups work once in priority order with status cues and queue posit
   expect(rows('Needs you')[0]?.querySelector('.flex-col')).not.toBeNull();
 });
 
-const exhausted = held('escalation_exhausted', 'The build step failed after 1 attempts');
+const exhausted = held('escalation_exhausted', 'The build step failed after 3 attempts');
+const emptyBuild = 'Nothing committed to merge: rebuild needed';
 
 test.each([
-  ['Merge check held', held('merge_failed', 'Main moved under it')],
-  ['Retries exhausted', { ...exhausted, budgetCapReached: false }],
+  [emptyBuild, { ...held('merge_failed', emptyBuild), currentStep: 'merge' }],
+  ['The build step failed after 3 attempts', { ...exhausted, budgetCapReached: false }],
 ] as const)('%s fires Retry once while pending and only Inspect opens the held slice', (reason, hold) => {
   const active = [railSlice(4, 'Failed step', hold)];
   const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active }, needs: [], releases: [] });
   expect(texts('Needs you')[0]).toContain(reason);
+  expect(section('Needs you')?.textContent).toContain('Retry uses saved models to rerun the step or start a repair. It may rebuild if no committed work is available.');
   const retry = link('Retry');
   act(() => retry.click());
   expect(retry.hasAttribute('disabled')).toBe(true);
@@ -172,9 +174,9 @@ test.each([
 });
 
 test.each([
-  ['Decision needed', held('no_model', 'Choose model')],
+  ['Choose model', held('no_model', 'Choose model')],
   ['Budget cap reached', { ...exhausted, budgetCapReached: true }],
-  ['Decision needed', exhausted],
+  ['The build step failed after 3 attempts', exhausted],
 ] as const)('%s only offers inspection for %j', (reason, hold) => {
   const active = [railSlice(7, 'Paused step', { ...hold, currentStep: 'build', stepNames: ['build', 'test'] })];
   const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active }, needs: [], releases: [] });

@@ -87,6 +87,22 @@ const RULE_OWNER_CHECKS = "UPDATE acceptance_checks SET met = 1, ruled_by = 'own
 const MERGE_LANDED = "SELECT EXISTS (SELECT 1 FROM step_dispatches WHERE run_id = ? AND step_type = 'merge' AND outcome = 'succeeded') AS landed";
 const CHECKS_UNRULED_PREFIX = 'Checks not ruled:';
 
+/** Check eligibility both when offering approval and again inside the transaction that applies it. */
+export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep: WorkflowStep | null = null) {
+  const rt = store.load(sliceId);
+  if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') {
+    throw new Error(`Slice ${sliceId} is not held at a step: retry it or put the slice back`);
+  }
+  const current = stepNamed(rt.workflow, rt.currentStep, replanStep);
+  const signOff = rt.hold.code === 'owner_requested' && rt.hold.reason.startsWith(CHECKS_UNRULED_PREFIX);
+  if (signOff) return { rt, current, signOff };
+  if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT || rt.currentStep === REBASE_REPAIR) {
+    throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
+  }
+  if (rt.currentStep === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
+  return { rt, current, signOff };
+}
+
 const backoff = (retry: number): number => Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_MAX_MS);
 
 /** The first enabled happy-path step after `after` (from the start when null). */
@@ -246,24 +262,14 @@ export class WorkflowRunner {
    */
   accept(sliceId: string): 'completed' | 'active' | 'held' {
     return this.conn.transaction(() => {
-      const rt = this.store.load(sliceId);
-      if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step`);
-      const current = stepNamed(rt.workflow, rt.currentStep, this.options.replanStep);
+      const { rt, current, signOff } = acceptancePlan(this.store, sliceId, this.options.replanStep);
       const at = this.now();
-      if (rt.hold.code === 'owner_requested' && rt.hold.reason.startsWith(CHECKS_UNRULED_PREFIX)) return this.signOffChecks(rt, current, at);
-      this.assertAcceptable(rt, current);
+      if (signOff) return this.signOffChecks(rt, current, at);
       const next = this.nextAfter(rt, current) ?? null;
       // Accepting into the merge (or completion) is the owner's sign-off on the checks, so entering it must not hold on them a second time.
       if (next === null || next.step_type === 'merge') this.ruleOwnerChecks(sliceId, at);
       return this.acceptInto(rt, next, at);
     });
-  }
-
-  private assertAcceptable(rt: SliceRuntime, current: WorkflowStep | undefined): void {
-    if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT || rt.currentStep === REBASE_REPAIR) {
-      throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
-    }
-    if (rt.currentStep === REPLAN) throw new Error('A replan cannot be accepted: retry it or put the slice back');
   }
 
   private acceptInto(rt: SliceRuntime, next: WorkflowStep | null, at: number): 'completed' | 'active' | 'held' {

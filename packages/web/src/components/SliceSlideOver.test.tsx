@@ -224,7 +224,8 @@ test('a gate needs a note to send back, and each owner hold resolves through its
   await screen.show(detail({ ...held('needs_decision', 'The review and the tests disagree', { code: 'needs_decision', dispatchId: '33333333-3333-4333-8333-333333333333' as never, summary: 'The review and the tests disagree', findings: ['No test'] }) }));
   expect(card('The review and the tests disagree')?.textContent).toContain('The review and the tests disagreeNo test'); // the summary is the heading, said once
   expect(buttons().filter((text) => text === 'Put back')).toHaveLength(1); // the card's settle, not the header's too
-  click('Accept as is');
+  expect(card('The review and the tests disagree')?.textContent).toContain('Allow skips this step and continues without changes.');
+  click('Allow');
   expect(screen.calls('pipeline.resolve').at(-1)).toEqual({ sliceId: SLICE, of: 'failure', settle: 'accept' });
 
   window.location.hash = '#/p/p1/work?tab=board';
@@ -246,17 +247,20 @@ test('a gate needs a note to send back, and each owner hold resolves through its
 test('every hold but the gate shows its plain reason, what it carries and the control that moves it on; retrying announces the scheduled attempt', async () => {
   const screen = await open();
   const log = Array.from({ length: 20 }, (_, at) => `line ${at + 1}`).join('\n');
+  const emptyBuild = 'Nothing committed to merge: rebuild needed';
   const shown: [Partial<Detail>, string, string, string, string][] = [
     [{ ...held('owner_requested', 'Changes asked for at the gate: split the card') }, 'Needs you', 'Changes asked for at the gate: split the card', '', 'Resume'],
     [{ ...held('check_did_not_run', 'The tests did not run', { code: 'check_did_not_run', stepName: 'test', lastError: log }) }, 'Check not run', 'The tests did not run', 'line 9', 'Retry'],
     [{ ...held('merge_failed', 'Merging into main failed', { code: 'merge_failed', files: ['src/a.ts'], lastError: 'CONFLICT (content): src/a.ts' }) }, 'Merge failed', 'Merging into main failed', 'src/a.tsCONFLICT (content): src/a.ts', 'Retry'],
+    [{ ...held('merge_failed', emptyBuild), currentStep: 'merge' }, 'Merge failed', emptyBuild, '', 'Retry'],
     [{ ...held('quota', 'Out of quota on codex', { code: 'quota', runners: ['codex'], earliestResetAt: null }) }, 'Waiting for quota', 'Out of quota on codex', '', 'Resume'],
-    [{ ...held('stopped', 'Stopped by you') }, 'Stopped', 'Stopped by you', '', 'Stopped by you'],
+    [{ ...held('stopped', 'Stopped by you') }, 'Stopped', 'Stopped by you', '', 'returns the slice to Planned.'],
   ];
   for (const [over, label, reason, body, control] of shown) {
     await screen.show(detail(over));
     expect(badges()).toEqual(['Feature', label]);
     const text = card(reason)?.textContent;
+    if (reason === emptyBuild) expect(text).toContain('may rebuild if no committed work is available');
     expect([text?.startsWith(`${reason}${body}`), text?.endsWith(control)]).toEqual([true, true]);
     expect(document.querySelector('textarea[aria-label="Note"]')).toBeNull(); // a refused gate is not the gate
   }
@@ -507,7 +511,7 @@ test('on a phone the actions move to a sticky footer of 44px buttons, Put back a
   // a decision's three settles wrap inside the card rather than clip at 390px
   await screen.show(detail({ ...held('needs_decision', 'The review and the tests disagree') }));
   const settles = Array.from(card('The review and the tests disagree')?.querySelectorAll('button') ?? []);
-  expect(settles.map((each) => each.textContent)).toEqual(['Accept as is', 'Fix and retry', 'Put back']);
+  expect(settles.map((each) => each.textContent)).toEqual(['Allow', 'Retry', 'Put back']);
   expect(settles.every((each) => each.className.includes('h-11') && each.parentElement?.className.includes('flex-wrap'))).toBe(true);
 });
 

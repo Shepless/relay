@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { SessionRecords } from '../acp/records';
+import { scriptedAdapters, testRunner, workflow } from '../pipeline/fixture';
+import { writeMove } from '../pipeline/fsm';
 import { ChatReads } from '../views/chat-reads';
 import { LEAD_CHAT } from '../views/fixture';
 import { approvalTools, executeApproval } from './approval-tools';
@@ -97,13 +99,59 @@ function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {
   writeFileSync(join(dir, 'uploads', 'a.txt'), 'text');
 }
 
+test('Allow requires a running workflow and accepts a held build only on approval', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  const allow = (sliceId: string) => p.tools.slice_run?.({ action: 'settle', decision: 'allow', sliceId }, LEAD);
+  await expect(allow(OTHER)).rejects.toThrow('No slice');
+  await expect(allow(SLICE)).rejects.toThrow('retry it or put the slice back');
+  expect(p.cards()).toEqual([]);
+
+  p.conn.transaction(() => writeMove(p.conn, { sliceId: SLICE, event: 'queue', to: 'queued', at: now() }));
+  testRunner(p.conn, scriptedAdapters().adapters).start(SLICE, workflow('docs'));
+  p.conn.transaction(() => writeMove(p.conn, { sliceId: SLICE, event: 'hold', at: now(),
+    hold: { code: 'escalation_exhausted', reason: 'The build step failed after 3 attempts' } }));
+  await allow(SLICE);
+  const cards = p.cards();
+  const binding = { kind: 'slice', id: SLICE };
+  expect(cards).toMatchObject([{
+    questionKind: 'approval', binding, approval: { bindings: [binding] },
+    title: expect.stringContaining('failed after 3 attempts\nSkip this step and continue'),
+    options: [{ label: 'Allow & continue' }, { label: 'Cancel' }],
+  }]);
+  expect(p.pipelineCalls).toEqual([]);
+  p.answer({ [cards[0]!.title]: 'Allow & continue' });
+  await executeApproval(p.places, LEAD_CHAT);
+  expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'failure', sliceId: SLICE, settle: 'accept' } }]);
+});
+
+test('an empty merge offers a rebuild on retry and only allows signing off outstanding checks', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  const summary = 'Nothing committed to merge: rebuild needed';
+  const { adapters } = scriptedAdapters({ merge: [{ outcome: 'failed', failureKind: 'empty_build', summary }] });
+  const runner = testRunner(p.conn, adapters);
+  p.conn.transaction(() => writeMove(p.conn, { sliceId: SLICE, event: 'queue', to: 'queued', at: now() }));
+  runner.start(SLICE, workflow('docs'));
+  await runner.run(SLICE);
+  const settle = (decision: string) => p.tools.slice_run?.({ action: 'settle', decision, sliceId: SLICE }, LEAD);
+  await expect(settle('allow')).rejects.toThrow('cannot be accepted without landing: retry it or put the slice back');
+  expect(p.cards()).toEqual([]);
+  await settle('switch');
+  expect(p.cards()[0]?.title).toContain(`${summary}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`);
+
+  p.conn.transaction(() => writeMove(p.conn, { sliceId: SLICE, event: 'hold', at: now(),
+    hold: { code: 'owner_requested', reason: 'Checks not ruled: manual-ok (Owner verified)' } }));
+  await settle('allow');
+  expect(p.cards().at(-1)?.options[0]?.label).toBe('Approve checks');
+});
+
 test('each approval action refuses a missing target, else asks on an approval card, and runs its action on the approve click', async () => {
   const p = project();
   seed(p.conn, p.dir);
   const cases = [
     { tool: 'milestone', action: 'remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone', bound: [{ kind: 'milestone', id: MILESTONE }] },
     { tool: 'slice', action: 'remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice', bound: [{ kind: 'slice', id: SLICE }] },
-    { tool: 'slice_run', action: 'settle', missing: { decision: 'allow', sliceId: OTHER }, args: { decision: 'allow', sliceId: SLICE }, approve: 'Accept it', bound: [{ kind: 'slice', id: SLICE }] },
     { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release', bound: [{ kind: 'release', id: MILESTONE }] },
     { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project', bound: [] },
     { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
@@ -128,7 +176,6 @@ test('each approval action refuses a missing target, else asks on an approval ca
   }
 
   expect(p.pipelineCalls).toEqual([
-    { name: 'pipeline.resolve', input: { of: 'failure', sliceId: SLICE, settle: 'accept' } },
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'go' } },
     { name: 'chat.end', input: { how: 'delete', sessionIds: [CHAT] } },
     { name: 'files.delete', input: { paths: ['qa/shot.png'] } },
@@ -201,6 +248,8 @@ test('a card bound to several targets keeps them all on its approval and shows n
   expect(chats).not.toHaveProperty('binding');
   expect(chats?.approval.bindings).toEqual([{ kind: 'chat', id: CHAT }, { kind: 'chat', id: other }]);
   expect(retry?.binding).toEqual({ kind: 'milestone', id: MILESTONE });
+  expect(retry?.title).toContain('Slices waiting at approval gates stay paused');
+  expect(gate?.title).toContain('Approve this gate and continue');
   expect(gate?.binding).toEqual({ kind: 'slice', id: SLICE });
 });
 
@@ -364,8 +413,12 @@ test('milestone release puts a release off or dismisses it at once, with no card
   await expect(p.tools.slice_run?.({ action: 'settle', decision: 'approve', milestoneId: MILESTONE }, LEAD)).rejects.toThrow('give its sliceId');
   await expect(p.tools.slice_run?.({ action: 'settle', decision: 'switch', milestoneId: MILESTONE, note: 'Use option B' }, LEAD)).rejects.toThrow('a note settles one slice: give its sliceId');
   await expect(p.tools.slice_run?.({ action: 'settle', decision: 'retry', sliceId: SLICE, milestoneId: MILESTONE }, LEAD)).rejects.toThrow('not both');
+  p.conn.prepare('UPDATE slices SET hold_detail_json = ? WHERE id = ?').run(JSON.stringify({
+    code: 'escalation_exhausted', stepName: 'build', attempts: 3, lastError: 'Missing build script\nFull log',
+  }), SLICE);
   const { card: retryCard } = (await p.tools.slice_run?.({ action: 'settle', decision: 'switch', sliceId: SLICE, note: 'Use option B' }, LEAD)) as { card: string };
-  p.answer({ [retryCard]: 'Try again' });
+  expect(retryCard).toContain('The build step failed after 3 attempts · Missing build script\nRetry with the saved workflow models');
+  p.answer({ [retryCard]: 'Retry step' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('slice_run settle: trying again');
   p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting for approval at gate' WHERE id = '${SLICE}'`);
   const { card } = (await p.tools.slice_run?.({ action: 'settle', decision: 'request_changes', sliceId: SLICE, note: 'Tighten the copy' }, LEAD)) as { card: string };

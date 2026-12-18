@@ -11,6 +11,8 @@ import { checkedBuckets, type CleanupBucket } from '../files/cleanup';
 import { checkedPaths } from '../files/store';
 import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
 import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
+import { acceptancePlan } from '../pipeline/runner';
+import { RuntimeStore } from '../pipeline/runtime';
 import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
@@ -84,7 +86,29 @@ const UNCLAIMED = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'qu
   AND (payload_json IS NULL OR (json_extract(payload_json, '$.approval') IS NOT NULL
     AND json_extract(payload_json, '$.approval.settledAt') IS NULL AND json_extract(payload_json, '$.state') IN ('answered', 'skipped')))
   ORDER BY ordinal`;
-const SLICE = 'SELECT title, hold_code AS code FROM slices WHERE id = ?';
+interface ApprovalSlice {
+  title: string;
+  code: string | null;
+  reason: string;
+  summary: string | null;
+}
+
+// hold_message already carries the pipeline's step, attempt count or custom stop reason.
+const SLICE = `SELECT title, hold_code AS code, hold_message AS reason,
+  CASE WHEN json_extract(hold_detail_json, '$.code') = hold_code THEN
+    coalesce(json_extract(hold_detail_json, '$.lastError'), json_extract(hold_detail_json, '$.summary'))
+  END AS summary FROM slices WHERE id = ?`;
+
+function firstLine(value: string): string {
+  const line = value.trim().split(/[\r\n]/, 1)[0] ?? '';
+  return line.length > 160 ? line.slice(0, 159) + '…' : line;
+}
+
+function heldTitle(slice: ApprovalSlice): string {
+  const reason = firstLine(slice.reason);
+  const summary = typeof slice.summary === 'string' ? firstLine(slice.summary) : '';
+  return `"${slice.title}" — ${reason}${summary && !reason.includes(summary) ? ' · ' + summary : ''}`;
+}
 /** A slice the owner may be asked to remove: `removable` only while planned and never run (runs.slice_id is ON DELETE RESTRICT). */
 const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS removable FROM slices AS s WHERE id = ?";
 /** A playbook run still open and parked at its gate: its workflow's title. */
@@ -191,12 +215,12 @@ function settlesMilestone(args: Args): boolean {
 }
 
 /** A `slice_run` `settle` card answering the gate slice `sliceId` waits at. */
-function gateCard(sliceId: SliceId, slice: { title: string; code: string | null }, action: SettleAction): CardSpec {
+function gateCard(sliceId: SliceId, slice: ApprovalSlice, action: SettleAction): CardSpec {
   if (slice.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
   return action === 'approve'
-    ? { title: `Approve "${slice.title}" at its gate?`, approveLabel: 'Approve', bindings }
-    : { title: `Send "${slice.title}" back from its gate with changes requested?`, approveLabel: 'Request changes', bindings };
+    ? { title: `${heldTitle(slice)}\nApprove this gate and continue the workflow?`, approveLabel: 'Approve & continue', bindings }
+    : { title: `${heldTitle(slice)}\nSend the work back for revision with your feedback?`, approveLabel: 'Request changes', bindings };
 }
 
 /** A `workflow` `settle_gate` card answering the gate playbook run `runId` is parked at. */
@@ -237,17 +261,22 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec {
     if (args.note !== undefined) throw new Error('a note settles one slice: give its sliceId');
     const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
     if (!milestone) throw new Error(`No milestone ${milestoneId}`);
-    return { title: `Try the failed slices of "${milestone.title}" again?`, approveLabel: 'Try again', bindings: [{ kind: 'milestone', id: milestoneId }] };
+    return { title: `Retry held steps and any held release in "${milestone.title}"? Slices waiting at approval gates stay paused.`, approveLabel: 'Retry milestone', bindings: [{ kind: 'milestone', id: milestoneId }] };
   }
   const sliceId = sliceIdOf(args);
-  const slice = conn.prepare(SLICE).get(sliceId) as { title: string; code: string | null } | undefined;
+  const slice = conn.prepare(SLICE).get(sliceId) as ApprovalSlice | undefined;
   if (!slice) throw new Error(`No slice ${sliceId}`);
   if (gate) return gateCard(sliceId, slice, action);
   if (slice.code === null || slice.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
   const bindings = [{ kind: 'slice', id: sliceId }] as const;
-  return action === 'allow'
-    ? { title: `Accept "${slice.title}" as it is, despite its failure?`, approveLabel: 'Accept it', bindings }
-    : { title: `Try "${slice.title}" again?`, approveLabel: 'Try again', bindings };
+  const title = heldTitle(slice);
+  if (action === 'allow') {
+    const { signOff } = acceptancePlan(new RuntimeStore(conn), sliceId);
+    return signOff
+      ? { title: `${title}\nMark the outstanding checks as met and continue?`, approveLabel: 'Approve checks', bindings }
+      : { title: `${title}\nSkip this step and continue without fixing the issue?`, approveLabel: 'Allow & continue', bindings };
+  }
+  return { title: `${title}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`, approveLabel: 'Retry step', bindings };
 }
 
 /**

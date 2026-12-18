@@ -1,3 +1,4 @@
+import { HoldHints } from './HoldHints';
 import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { followLink, settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
@@ -402,10 +403,11 @@ interface ReasonCardProps {
 
 /** The controls a card can offer: a resolve or resume on the slide-over's actions. */
 interface Controls {
-  readonly again: (label: 'Resume' | 'Retry') => ReactNode;
+  readonly again: ReactNode;
   readonly settle: (label: string, settle: 'retry' | 'accept' | 'putBack', variant: 'primary' | 'outline') => ReactNode;
   /** Where the card's Settings links open over. */
   readonly location: AppLocation;
+  readonly resume: boolean;
   /** The card's heading, so its body does not say it again. */
   readonly reason: string;
   /** A phone's stacked card, where a row of three buttons has to wrap. */
@@ -419,7 +421,7 @@ const beyond = (text: string | undefined, reason: string): string => (text === u
 const decide = (detail: HoldDetail | null, { settle, reason, touch }: Controls): Way => {
   const decision = of(detail, 'needs_decision');
   const summary = beyond(decision?.summary, reason);
-  const settles = [settle('Accept as is', 'accept', 'primary'), settle('Fix and retry', 'retry', 'outline'), settle('Put back', 'putBack', 'outline')];
+  const settles = [settle('Allow', 'accept', 'primary'), settle('Retry', 'retry', 'outline'), settle('Put back', 'putBack', 'outline')];
   return {
     // three 44px buttons are wider than a 390px card: they wrap there rather than clip
     controls: touch ? <div className="flex min-w-0 flex-1 flex-wrap gap-2 [&>button]:flex-1">{settles}</div> : settles,
@@ -435,7 +437,7 @@ const decide = (detail: HoldDetail | null, { settle, reason, touch }: Controls):
 const noModel = (detail: HoldDetail | null, { again, location }: Controls): Way => {
   const slots = of(detail, 'no_model')?.missingSlots ?? [];
   return {
-    controls: [go(settingsOverlayHref(location, 'subscriptions'), 'Open Subscriptions'), again('Resume')],
+    controls: [go(settingsOverlayHref(location, 'subscriptions'), 'Open Subscriptions'), again],
     body: slots.length > 0 && (
       <ul className="flex flex-col gap-1">
         {slots.map((slot) => (
@@ -451,13 +453,13 @@ const noModel = (detail: HoldDetail | null, { again, location }: Controls): Way 
 
 const noReviewer = (detail: HoldDetail | null, { again, location }: Controls): Way => {
   const reviewer = of(detail, 'no_reviewer');
-  return { controls: [go(settingsOverlayHref(location, 'workflows'), 'Edit workflow'), again('Resume')], body: reviewer !== null && muted(`${reviewer.configuredCount} configured, all from the ${reviewer.builderFamily} family.`) };
+  return { controls: [go(settingsOverlayHref(location, 'workflows'), 'Edit workflow'), again], body: reviewer !== null && muted(`${reviewer.configuredCount} configured, all from the ${reviewer.builderFamily} family.`) };
 };
 
 const mergeFailed = (detail: HoldDetail | null, { again }: Controls): Way => {
   const merge = of(detail, 'merge_failed');
   return {
-    controls: again('Retry'),
+    controls: again,
     body: merge !== null && (
       <>
         {merge.files.length > 0 && <span className="flex flex-wrap gap-1">{merge.files.map((file) => <Chip key={file} code>{file}</Chip>)}</span>}
@@ -469,7 +471,7 @@ const mergeFailed = (detail: HoldDetail | null, { again }: Controls): Way => {
 
 const quota = (detail: HoldDetail | null, { again }: Controls): Way => {
   const resetAt = of(detail, 'quota')?.earliestResetAt ?? null;
-  return { controls: again('Resume'), body: resetAt !== null && muted(`Resets ${when(resetAt)}.`) };
+  return { controls: again, body: resetAt !== null && muted(`Resets ${when(resetAt)}.`) };
 };
 
 /** A failure's output, when the hold carries one. */
@@ -480,13 +482,13 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
   needs_decision: decide,
   no_model: noModel,
   no_reviewer: noReviewer,
-  escalation_exhausted: (detail, { again }) => ({ controls: again('Retry'), body: failure(of(detail, 'escalation_exhausted')?.lastError) }),
-  check_did_not_run: (detail, { again }) => ({ controls: again('Retry'), body: failure(of(detail, 'check_did_not_run')?.lastError) }),
+  escalation_exhausted: (detail, { again }) => ({ controls: again, body: failure(of(detail, 'escalation_exhausted')?.lastError) }),
+  check_did_not_run: (detail, { again }) => ({ controls: again, body: failure(of(detail, 'check_did_not_run')?.lastError) }),
   merge_failed: mergeFailed,
   quota,
-  baseline_failing: (detail, { again, reason }) => ({ controls: again('Retry'), body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
+  baseline_failing: (detail, { again, reason }) => ({ controls: again, body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
   // Unruled checks only wait for the owner's sign-off: approving rules them met, so Resume would only hold on them again.
-  owner_requested: (_, { again, settle, reason }) => ({ controls: reason.startsWith('Checks not ruled:') ? [settle('Approve checks', 'accept', 'primary'), again('Retry')] : again('Resume') }),
+  owner_requested: (_, { again, settle, resume }) => ({ controls: resume ? again : [settle('Approve checks', 'accept', 'primary'), again] }),
   stopped: () => ({ controls: null }),
 };
 
@@ -496,15 +498,21 @@ function ReasonCard({ code, reason, detail, actions, touch }: ReasonCardProps) {
   const act = (label: string, onClick: () => void, variant: 'primary' | 'outline') => (
     <Button key={label} variant={variant} size={touch ? 'touch' : 'md'} disabled={actions.busy} onClick={onClick}>{label}</Button>
   );
+  const resume = code === 'no_model' || code === 'no_reviewer' || code === 'quota'
+    || (code === 'owner_requested' && !reason.startsWith('Checks not ruled:'));
   const controls: Controls = {
-    again: (label) => act(label, () => void actions.retry(), 'primary'),
+    again: act(resume ? 'Resume' : 'Retry', () => void actions.retry(), 'primary'),
     settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
     location,
+    resume,
     reason,
     touch,
   };
   const way = WAYS[code](detail, controls);
-  return <Hold code={code} heading={reason} actions={way.controls} touch={touch}>{way.body}</Hold>;
+  return <Hold code={code} heading={plainTitle(reason)} actions={way.controls} touch={touch}>
+    {way.body}
+    <HoldHints decision={code === 'needs_decision'} resume={resume} />
+  </Hold>;
 }
 
 const SLOT_REASON = { unconfigured: 'Not set up', signed_out: 'Signed out', unavailable: 'Unavailable', over_quota: 'Over quota' } as const;

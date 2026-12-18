@@ -1,3 +1,4 @@
+import { RETRY_HINT } from './HoldHints';
 import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { Children, Fragment, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement } from 'react';
@@ -73,21 +74,22 @@ const APPROVAL: Attention = { action: 'review', reason: 'Approval required' };
 
 function attentionFor(status: OwnerStatus, budgetCapReached: WorkRailSlice['budgetCapReached']): Attention {
   switch (status.code) {
-    case 'waiting_owner': return APPROVAL;
-    case 'merge_failed': return { action: 'retry', reason: 'Merge check held' };
-    case 'check_did_not_run': return { action: 'retry', reason: status.label };
+    case 'waiting_owner': return { action: 'review', reason: status.reason };
+    case 'merge_failed':
+    case 'check_did_not_run': return { action: 'retry', reason: status.reason };
     case 'escalation_exhausted':
       if (budgetCapReached) return { action: 'inspect', reason: 'Budget cap reached' };
-      if (budgetCapReached === false) return { action: 'retry', reason: 'Retries exhausted' };
+      if (budgetCapReached === false) return { action: 'retry', reason: status.reason };
       break;
   }
-  return { action: 'inspect', reason: 'Decision needed' };
+  return { action: 'inspect', reason: status.reason };
 }
 
 function RetryButton({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
   const socket = useTransport();
   const { pending, error, run } = useCardAction();
   return <>
+    <p className="caption w-full text-muted-foreground">{RETRY_HINT}</p>
     <Button size="sm" variant="toolbar" icon="ArrowCounterClockwise" loading={pending} onClick={event => {
       event.stopPropagation();
       run(() => socket.call('pipeline.retry', { target: 'slice', sliceId }, projectId));
@@ -149,7 +151,7 @@ function WorkMetadata({ workflow, attention, activeModel, activeRunner, activeEf
       <span className="inline-flex max-w-full overflow-hidden rounded-md bg-edge px-1.5 py-0.5">
         {workflow}
       </span>
-      {attention ? <span className={`shrink-0 truncate font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{attention.reason}</span> : activeModel && <span className="flex min-w-0 items-center gap-1">
+      {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : activeModel && <span className="flex min-w-0 items-center gap-1">
         <BrandIcon name={modelBrandOf(activeModel, activeRunner ?? '')} />
         <span className="truncate" title={activeModel}>{activeModel}</span>
         {activeEffort && <span className="shrink-0"> · {readable(activeEffort)}</span>}
