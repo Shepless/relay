@@ -45,9 +45,9 @@ export const RUN_STYLE: Readonly<Record<PlaybookRun['state'], { readonly tone: S
   stopped: { tone: 'archived', word: 'Stopped' },
 };
 
-const STEP_WORD: Readonly<Record<PlaybookStep['status'], string>> = { pending: 'Pending', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped' };
+export const STEP_WORD: Readonly<Record<PlaybookStep['status'], string>> = { pending: 'Pending', running: 'Running', waiting: 'Waiting for approval', succeeded: 'Succeeded', failed: 'Failed', stopped: 'Stopped' };
 
-const TRACK_STATE = {
+export const TRACK_STATE = {
   pending: 'pending', running: 'active', waiting: 'needs_user', succeeded: 'done', failed: 'failed', stopped: 'failed',
 } as const;
 
@@ -206,7 +206,7 @@ export function StopRun({ runId, stop }: { readonly runId: RunId; readonly stop:
 }
 
 /** The step an owner can send back at the gate the run waits at: the last non-gate step before it, as the engine picks it; null when none precedes it. */
-export const redoStepOf = (steps: readonly { readonly name: string; readonly type: string; readonly status: string }[]): string | null => {
+const redoStepOf = (steps: readonly { readonly name: string; readonly type: string; readonly status: string }[]): string | null => {
   const gateAt = steps.findIndex((step) => step.type === 'gate' && step.status === 'waiting');
   return gateAt < 0 ? null : (steps.slice(0, gateAt).findLast((step) => step.type !== 'gate')?.name ?? null);
 };

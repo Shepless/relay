@@ -98,22 +98,27 @@ test('a run opens as an inspector sheet that follows the workRail view: loading,
   screen.show(run('awaiting_gate'));
   expect(title()).toBe('Find the best launch week.');
   expect(header()).toContain('Waiting for approval');
-  expect(header()).toContain('1/2 steps');
+  const tabs = dialog()!.querySelector('[aria-label="Playbook details"]')!;
+  expect(Array.from(tabs.querySelectorAll('button'), (item) => item.textContent)).toEqual(['Overview', 'Artifacts', 'Transcript']);
+  expect(tabs.classList.contains('h-7')).toBe(true);
   expect(header()).toContain('UI Design');
   expect(header()).not.toContain('ui_design');
   expect(header()).not.toContain('opus-5');
-  expect(text()?.split('opus-5 · claude')).toHaveLength(2);
-  expect(dialog()?.querySelectorAll('button[aria-label$=" transcript"]')).toHaveLength(1);
+  expect(text()).toContain('Modelopus-5');
+  expect(dialog()?.querySelectorAll('button[aria-label$=" transcript"]')).toHaveLength(0);
   expect(dialog()?.querySelector('section[aria-label="Objective"]')?.textContent).toContain('Then plan around it.');
   expect(text()).toContain('Found week 12');
   expect(text()).not.toContain('agent');
   const steps = Array.from(dialog()!.querySelectorAll('ol[aria-label="Steps"] > li'));
-  expect(steps.map((each) => each.querySelector('[role="img"]')?.getAttribute('aria-label'))).toEqual(['Succeeded', 'Waiting for approval']);
+  expect(steps[0]?.textContent).toContain('Research');
+  expect(steps[1]?.getAttribute('aria-current')).toBe('step');
+  expect(steps[1]?.textContent).toContain('Waiting');
   expect(steps[0]?.textContent).toContain('1m'); // endedAt - startedAt
 
   screen.show(run('completed'));
   expect(header()).toContain('Completed');
   expect(dialog()?.querySelector('footer')).toBeNull();
+  act(() => button('Transcript').click());
   expect(text()).toContain('Your note: Go');
   expect(dialog()?.querySelector('textarea')).toBeNull();
 
@@ -127,13 +132,25 @@ test('a kept record opens in the viewer from its row, and a step that ran opens 
   const fetched: string[] = [];
   vi.stubGlobal('fetch', (url: string) => (fetched.push(url), Promise.resolve(new Response(null, { status: 404 }))));
   const screen = open();
-  screen.show(run('completed'));
+  const completed = run('completed');
+  screen.show({ ...completed, steps: [...completed.steps, step('design', 'agent', 'succeeded', { artifacts: [
+    { type: 'design', title: 'Launch layout', path: 'designs/launch.html' },
+    { type: 'screenshot', title: 'Mobile preview', path: 'qa/mobile.png' },
+    REPORT,
+  ] })] });
 
-  await act(async () => button('Open Launch research').click());
+  expect(text()).not.toContain(REPORT.title);
+  act(() => button('Artifacts').click());
+  const groups = Array.from(dialog()!.querySelectorAll('section:not([hidden] *)'), (section) => [
+    section.querySelector('h3')?.textContent, ...Array.from(section.querySelectorAll('button'), (row) => row.textContent),
+  ]);
+  expect(groups).toEqual([['Saved files', 'Launch researchReport', 'Launch layoutDesign'], ['QA screenshots', 'Mobile previewVisual QA screenshot']]);
+  await act(async () => button(/Launch research/).click());
   expect(fetched).toEqual([recordUrlOf('p1', REPORT.path)]);
   // a record that is gone is said, in the sheet, rather than opening an empty viewer
   expect(text()).toContain('reports/launch-research.md: This file is no longer there.');
 
+  act(() => button('Transcript').click());
   act(() => button('Open research transcript').click());
   const sheets = Array.from(document.querySelectorAll('[role="dialog"] h2'), (each) => each.textContent);
   expect(sheets).toEqual(['Find the best launch week.', 'Find the best launch week. · research']);
@@ -185,21 +202,23 @@ test('a shortened subject keeps the full objective available to expand and colla
   expect(button('Show more').getAttribute('aria-expanded')).toBe('false');
 });
 
-test('at its gate the sticky bar asks Approve, Request changes to the step before it (note required) or Stop, then offers Stop alone once running again', async () => {
+test('the human gate keeps a draft across tabs, requires feedback to revise and yields to Stop on a single running step', async () => {
   const screen = open();
   screen.show(run('awaiting_gate'));
   expect(button('Stop')).toBeDefined();
-  act(() => button('Request changes').click());
-  expect(dialog()?.querySelector('textarea')).not.toBeNull();
-  act(() => button('Request changes').click());
-  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what research should change, then send it back.');
+  expect(text()).toContain('Human gate');
+  act(() => button('Revise').click());
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe('Say what research should change, then redo it.');
   expect(screen.actions.resolveGate).not.toHaveBeenCalled();
   const note = dialog()!.querySelector('textarea')!;
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, 'Try week 14');
     note.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await act(async () => button('Request changes').click());
+  act(() => button('Artifacts').click());
+  expect(dialog()?.querySelector('textarea')?.closest('[hidden]')).not.toBeNull();
+  act(() => button('Overview').click());
+  await act(async () => button('Revise').click());
   expect(screen.actions.resolveGate).toHaveBeenLastCalledWith(RUN, false, 'Try week 14', true);
 
   await act(async () => button('Approve').click());
@@ -209,9 +228,12 @@ test('at its gate the sticky bar asks Approve, Request changes to the step befor
 
   screen.show(run('running', { steps: [step('research', 'agent', 'running', { startedAt: 1_000 })] }));
   expect(dialog()?.querySelector('textarea')).toBeNull();
+  expect(dialog()?.querySelector('ol[aria-label="Steps"]')).toBeNull();
   expect(button('Approve')).toBeUndefined();
   await act(async () => button('Stop').click());
   expect(screen.actions.stop).toHaveBeenCalledWith(RUN);
+  act(() => button('Artifacts').click());
+  expect(text()).toContain('No saved files yet.');
 });
 
 const DISPATCH = '77777777-7777-4777-8777-777777777777';
@@ -223,9 +245,11 @@ test('each step shows its latest dispatch\'s tokens and a handoff pill that unfo
   expect(screen.calls().map((message) => message.call)).toEqual([{ name: 'pipeline.runs', input: { scope: 'one', runId: RUN } }]);
   await screen.answerRuns([
     dispatch('research', { dispatchId: '88888888-8888-4888-8888-888888888888', startedAt: 500, inputTokens: 1 }),
-    dispatch('research', { inputTokens: 12_000, outputTokens: 3_100, handoff: { kind: 'plan', tokens: 900, preview: 'Plan first', fromStep: null } }),
+    dispatch('research', { effort: 'high', inputTokens: 12_000, outputTokens: 3_100, handoff: { kind: 'plan', tokens: 900, preview: 'Plan first', fromStep: null } }),
   ]);
-  const first = dialog()!.querySelector('ol[aria-label="Steps"] > li')!;
+  expect(text()).toContain('opus-5 · high');
+  act(() => button('Transcript').click());
+  const first = dialog()!.querySelector('ol[aria-label="Step transcripts"] > li')!;
   expect(first.querySelector('[data-step-tokens]')?.textContent).toBe('12k in · 0% cached · 3.1k out');
   act(() => first.querySelector<HTMLButtonElement>('[data-handoff] button')!.click());
   expect(first.textContent).toContain('Plan first');
@@ -237,6 +261,7 @@ test('pipeline.runs is read once on open, re-read only when a step transitions, 
   screen.show(run('awaiting_gate'));
   screen.show(run('awaiting_gate', { updatedAt: 5 })); // an unrelated rail patch
   expect(screen.calls()).toHaveLength(1);
+  act(() => button('Transcript').click());
   await screen.answerRuns(new Error('boom'));
   expect(text()).toContain('Token and handoff details are unavailable right now.');
   expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
