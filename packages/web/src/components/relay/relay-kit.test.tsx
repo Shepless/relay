@@ -712,6 +712,7 @@ test('a step track step given a click is a button that fires it; one without sta
   expect(one(host, 'li').className).toContain('after:bg-muted-foreground');
   const buttons = all(host, 'button');
   expect(buttons.map((each) => each.textContent)).toEqual(['Build']);
+  expect(buttons[0]?.getAttribute('type')).toBe('button');
   act(() => (buttons[0] as HTMLElement).click());
   expect(open).toHaveBeenCalledTimes(1);
 });

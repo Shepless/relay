@@ -1,14 +1,13 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { Button } from '../ui/button';
-import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { messageOf } from '../transport/error';
 import type { S1StepTrack } from './StepTrack';
-import { STEP_STATUS_TONE, type StatusTone } from './relay/Status';
+import type { StatusTone } from './relay/Status';
 
 /**
- * Release presentation shared by the Releases screen and Lead Chat's release card: the status words, the step bar, the
+ * Release presentation shared by the Releases screen and Lead Chat's release card: the status words, the step track, the
  * notices, the note form and the action runner, so a release reads the same wherever it shows.
  */
 
@@ -35,13 +34,6 @@ export const RELEASE_STATUS: Readonly<Record<Release['state'], { readonly word: 
 export function releaseStatusOf(release: Release): (typeof RELEASE_STATUS)[Release['state']] {
   return release.state === 'awaiting_gate' && release.notYet ? { word: 'Held', tone: 'held', sub: 'held back' } : RELEASE_STATUS[release.state];
 }
-
-/** A step bar segment's solid fill, in the same signal colour its tone's dot uses (a pending one `bg-border`: `bg-muted` is the card's own colour). */
-const SEGMENT: Readonly<Record<StatusTone, string>> = {
-  planned: 'bg-border', queued: 'bg-muted-foreground', building: 'bg-info motion-safe:animate-pulse', retrying: 'bg-info',
-  review: 'bg-info', needs_user: 'bg-warning', held: 'bg-muted-foreground', completed: 'bg-success',
-  released: 'bg-released', failed: 'bg-destructive', archived: 'bg-muted-foreground',
-};
 
 export const milestoneName = (release: Release): string => (release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`);
 /** What the summary must still say: the publish phase while it ships, why it failed, or that it is held back. */
@@ -70,20 +62,6 @@ export function useReleaseAction() {
     setBusy(false);
   };
   return { busy, error, run };
-}
-
-/** A run's steps as one segmented bar, each segment in its step's status tone and labelled with its name. */
-export function StepBar({ steps }: { readonly steps: Release['steps'] }) {
-  return (
-    <ol aria-label="Steps" className="grid gap-1" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
-      {steps.map((step) => (
-        <li key={step.name} data-status={step.status} className="flex min-w-0 flex-col gap-1">
-          <span aria-hidden className={cn('h-1.5 rounded-full', SEGMENT[STEP_STATUS_TONE[step.status]])} />
-          <span className="truncate text-[11px] text-muted-foreground" title={`${step.name}: ${step.status}`}>{step.name}</span>
-        </li>
-      ))}
-    </ol>
-  );
 }
 
 type TrackSteps = ComponentProps<typeof S1StepTrack>['steps'];

@@ -99,13 +99,17 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   expect(text()).toContain('Held back: after the demo');
   expect(buttons()).toEqual(['Publish', 'Abort']); // already held back: no second Not yet
 
-  // publishing: the step bar and the publish phases, and nothing to click
+  // Publishing shows the current phase separately from the recorded workflow.
   const steps = [{ name: 'build', type: 'build', status: 'succeeded' }, { name: 'publish', type: 'publish', status: 'running' }] as const;
   await show([release({ state: 'running', publishPhase: 'git', steps: [...steps] })]);
   expect(current()).toBe('Git, active');
   expect(text()).toContain('Build, doneGit, activePush, pending');
   expect(text()).toContain('Tagging & pushing git…');
   expect(buttons()).toEqual([]);
+  await act(async () => document.querySelector<HTMLElement>('details > summary')?.click());
+  const workflow = document.querySelector('details[open] ol[aria-label="Steps"]');
+  expect(workflow?.querySelector('[data-tone="done"]')?.closest('li')?.textContent).toBe('Build, done');
+  expect(workflow?.querySelector('[aria-current="step"] [data-tone="active"]')?.closest('li')?.textContent).toBe('Publish, active');
 
   await show([release({ state: 'held', lastError: 'Check failed', steps: [{ name: 'verify', type: 'command', status: 'failed' }] })]);
   expect(text()).toContain('Verify, failed');

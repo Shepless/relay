@@ -12,7 +12,7 @@ import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { WorkTypeLabel } from './relay/Status';
-import { NoteForm, releaseStatusOf, ReleaseNotices, StepBar, milestoneName, pastPublishPoint, useReleaseAction, type Release } from './release-parts';
+import { NoteForm, releaseStatusOf, ReleaseNotices, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 /**
  * A milestone's release in Lead Chat. Given the project's release actions it follows the `releases` view itself, so it
@@ -190,7 +190,7 @@ function Progress({ release, stage }: ProgressProps) {
         {release.steps.length > 0 && (
           <details className="caption text-muted-foreground">
             <summary className="min-h-11 cursor-pointer md:min-h-6">Workflow steps</summary>
-            <StepBar steps={release.steps} />
+            <S1StepTrack steps={stepTrackOf(release.steps)} />
           </details>
         )}
       </>
