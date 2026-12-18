@@ -109,11 +109,21 @@ export function readThemeTokens(css = getComputedStyle(document.documentElement)
 /** The series colours present, in order. */
 export const seriesColors = (tokens: ThemeTokens): string[] => SERIES.flatMap((name) => tokens[name] ?? []);
 
+const LEADING_TRIVIA = String.raw`\s|<!--(?:(?!-->)[\s\S])*-->`;
+const DOCUMENT_PREFIX = new RegExp(String.raw`^(?:${LEADING_TRIVIA}|<!doctype\b[^>]*>)*`, 'i');
+const HTML_OPENING_TAG = openingTag('html');
+const HEAD_OPENING_TAG = openingTag('head', `(?:${LEADING_TRIVIA})*`);
+
+function openingTag(name: 'html' | 'head', prefix = ''): RegExp {
+  // A greater-than sign only ends the tag outside a quoted attribute value.
+  return new RegExp(String.raw`^${prefix}<${name}(?=\s|>)(?:[^>"']|"[^"]*"|'[^']*')*>`, 'i');
+}
+
 // Only the document prefix can introduce a root. Scripts and templates may contain whole HTML documents.
 function splitDocument(html: string) {
-  const prefix = /^(?:\s|<!--(?:(?!-->)[\s\S])*-->|<!doctype\b[^>]*>)*/i.exec(html)?.[0] ?? '';
+  const prefix = DOCUMENT_PREFIX.exec(html)?.[0] ?? '';
   const content = html.slice(prefix.length);
-  const tag = /^<html(?=\s|>)[^>]*>/i.exec(content)?.[0] ?? '';
+  const tag = HTML_OPENING_TAG.exec(content)?.[0] ?? '';
   return { prefix, tag, rest: content.slice(tag.length) };
 }
 
@@ -144,7 +154,7 @@ function readFrameTheme() {
 
 function themedPage({ prefix, tag, rest }: ReturnType<typeof splitDocument>, { tint, style }: ReturnType<typeof readFrameTheme>): string {
   // Only match a leading head, never markup inside a fragment's scripts or templates.
-  const head = /^(?:\s|<!--(?:(?!-->)[\s\S])*-->)*<head(?=\s|>)[^>]*>/i.exec(rest)?.[0] ?? '';
+  const head = HEAD_OPENING_TAG.exec(rest)?.[0] ?? '';
   return prefix + withTintedRoot(tag, tint) + head + style + rest.slice(head.length);
 }
 

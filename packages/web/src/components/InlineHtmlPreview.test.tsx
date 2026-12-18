@@ -97,6 +97,18 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
   act(() => again.unmount());
 });
 
+test('the theme lands in the head when opening tags contain quoted greater-than signs', () => {
+  const html = `<!doctype html><html data-label='Outer > label'><!-- head follows --><head data-label="A > B"><title>x</title></head></html>`;
+  const root = mount();
+  act(() => root.render(<InlineHtmlPreview html={html} />));
+  const page = new DOMParser().parseFromString(srcdocOf(document.querySelector('iframe')), 'text/html');
+  act(() => root.unmount());
+
+  expect(page.documentElement.getAttribute('data-label')).toBe('Outer > label');
+  expect(page.head.getAttribute('data-label')).toBe('A > B');
+  expect(page.head.firstElementChild?.matches('style[data-relay-theme]')).toBe(true);
+});
+
 test('inline fragments receive the theme before scripts containing a quoted HTML document', () => {
   const script = '<script>const page = "<html><body>x</body></html>"</script>';
   const root = mount();
