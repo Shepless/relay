@@ -11,7 +11,6 @@ import { STEP_WORD, TRACK_STATE, RUN_STYLE, stepAgentOf, type PlaybookActions } 
 import { ChatMarkdown } from './ChatMarkdown';
 import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
-import { Button } from './relay/Button';
 import { StatusIcon, STEP_STATUS_TONE } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { OpenedRecord } from './records';
@@ -152,15 +151,10 @@ function RunMetadata({ run, title }: { readonly run: Run; readonly title: string
 const noCards = () => null;
 
 function Objective({ objective }: { readonly objective: string }) {
-  const [expanded, setExpanded] = useState(false);
   if (!objective.trim()) return null;
-  const long = objective.length > 280 || objective.split('\n').length > 4;
   return (
     <section aria-label="Objective" className="min-w-0 wrap-anywhere">
-      <div className={long && !expanded ? 'max-h-28 overflow-hidden' : undefined}>
-        <ChatMarkdown text={objective} streaming={false} renderCard={noCards} />
-      </div>
-      {long && <Button variant="ghost" size="sm" className="text-primary max-md:min-h-11" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'Show more'}</Button>}
+      <ChatMarkdown text={objective} streaming={false} renderCard={noCards} />
     </section>
   );
 }

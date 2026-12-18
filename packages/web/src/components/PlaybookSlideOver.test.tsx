@@ -199,14 +199,13 @@ test('an opening GFM table stays in the objective and the drawer uses the workfl
   expect(Array.from(table?.querySelectorAll('td') ?? [], (cell) => cell.textContent)).toEqual(['Ship', 'Fri']);
 });
 
-test('a shortened subject keeps the full objective available to expand and collapse', () => {
+test('a shortened subject renders the full objective without a clamp or toggle', () => {
   const screen = open();
   const objective = 'word '.repeat(100).trim();
   screen.show(run('completed', { objective }));
   expect(dialog()?.querySelector('section[aria-label="Objective"]')?.textContent).toContain(objective);
-  act(() => button('Show more').click());
-  act(() => button('Show less').click());
-  expect(button('Show more').getAttribute('aria-expanded')).toBe('false');
+  expect(text()).not.toMatch(/Show (more|less)/);
+  expect(dialog()?.querySelector('section[aria-label="Objective"] .overflow-hidden')).toBeNull();
 });
 
 test('the human gate keeps a draft across tabs, requires feedback to revise and yields to Stop on a single running step', async () => {
