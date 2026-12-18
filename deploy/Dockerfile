@@ -4,7 +4,7 @@
 # - `relay` (UID 1000) runs relay-server and its engines and owns ~/.relay-v3 (mode 0700). It has no Docker socket.
 # - `relay-docker` (dist/relay-docker.mjs, zero dependencies) is the only container given /var/run/docker.sock.
 
-FROM node:22-bookworm AS builder
+FROM --platform=$BUILDPLATFORM node:22-bookworm AS builder
 WORKDIR /build
 COPY package.json package-lock.json ./
 COPY packages/contract/package.json packages/contract/
