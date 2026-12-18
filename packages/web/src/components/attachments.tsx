@@ -18,6 +18,8 @@ interface Attachment {
   readonly error: string | null;
 }
 
+const isUploading = (file: Attachment) => file.path === null && file.error === null;
+
 const revoke = (files: readonly Attachment[]): void => {
   for (const file of files) if (file.preview !== null) URL.revokeObjectURL(file.preview);
 };
@@ -50,7 +52,7 @@ export function useAttachments(upload: Upload) {
   return {
     files,
     paths,
-    uploading: files.some((file) => file.path === null && file.error === null),
+    uploading: files.some(isUploading),
     add,
     remove: (key: number) => {
       revoke(current.current.filter((file) => file.key === key));
@@ -65,13 +67,22 @@ export function useAttachments(upload: Upload) {
 
 export type Attachments = ReturnType<typeof useAttachments>;
 
-export function AttachmentChips({ attachments, className }: { readonly attachments: Attachments; readonly className?: string }) {
+interface AttachmentChipsProps {
+  readonly attachments: Attachments;
+  readonly className?: string;
+  readonly showUploadSpinner?: boolean;
+}
+
+export function AttachmentChips({ attachments, className, showUploadSpinner = true }: AttachmentChipsProps) {
   if (attachments.files.length === 0) return null;
   return (
     <div className={cn('flex flex-wrap gap-1.5', className)}>
       {attachments.files.map((file) => (
         <span key={file.key} title={file.error ?? undefined} className={cn('caption inline-flex max-w-full items-center gap-1.5 rounded-md p-1', file.error === null ? 'bg-secondary text-foreground' : 'bg-destructive/12 text-destructive')}>
-          <ChipPreview file={file} uploading={file.path === null && file.error === null} />
+          <ChipPreview file={file} showSpinner={showUploadSpinner && isUploading(file)} />
+          {!showUploadSpinner && isUploading(file) && (
+            <span role="status" aria-label={`Uploading ${file.name}`} className="shrink-0 text-muted-foreground">Uploading</span>
+          )}
           <span className="truncate">{file.name}</span>
           <IconButton icon="x" size="sm" label={`Remove ${file.name}`} onClick={() => attachments.remove(file.key)} />
         </span>
@@ -80,12 +91,12 @@ export function AttachmentChips({ attachments, className }: { readonly attachmen
   );
 }
 
-/** A picked file's ~40 px thumbnail (its type's icon when it is not an image), under a spinner while it uploads. */
-function ChipPreview({ file, uploading }: { readonly file: Attachment; readonly uploading: boolean }) {
+/** A picked file's thumbnail or type icon with an optional upload spinner. */
+function ChipPreview({ file, showSpinner }: { readonly file: Attachment; readonly showSpinner: boolean }) {
   return (
     <span className="relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted text-muted-foreground">
       {file.preview === null ? <Icon name={KIND_ICON[file.kind]} /> : <img src={file.preview} alt="" className="size-full object-cover" />}
-      {uploading && (
+      {showSpinner && (
         <span role="img" aria-label="Uploading" className="absolute inset-0 flex items-center justify-center bg-background/60 text-foreground">
           <Spinner />
         </span>

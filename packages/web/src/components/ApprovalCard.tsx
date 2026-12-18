@@ -249,7 +249,7 @@ function OpenStep({ wizard, question, lone }: { readonly wizard: Wizard; readonl
       {(!lone || kind !== 'approval') && <p aria-current={lone ? undefined : 'step'}>{plainTitle(question.title)}</p>}
       {!lone && kind === 'multi' && <p className="caption text-muted-foreground">Select all that apply</p>}
       <Choices question={question} wizard={wizard} />
-      {writing && <AnswerBox attachments={wizard.attachments} text={draft.text} onText={(text) => wizard.edit({ text })} />}
+      {writing && <AnswerBox lone={lone} attachments={wizard.attachments} text={draft.text} onText={(text) => wizard.edit({ text })} />}
       <WizardNav wizard={wizard} lone={lone} />
     </div>
   );
@@ -383,19 +383,20 @@ function WizardNav({ wizard, lone }: { readonly wizard: Wizard; readonly lone: b
 }
 
 interface AnswerBoxProps {
+  readonly lone: boolean;
   readonly attachments: Attachments;
   readonly text: string;
   readonly onText: (text: string) => void;
 }
 
 /** A written answer, with files dropped or picked beside it; files alone are an answer too. The step's button sends it. */
-function AnswerBox({ attachments, text, onText }: AnswerBoxProps) {
+function AnswerBox({ lone, attachments, text, onText }: AnswerBoxProps) {
   const drop = useFileDrop(attachments.add);
   const picker = useFilePicker(attachments.add);
   return (
     <div {...drop.handlers} className={cn('flex flex-col gap-2 rounded-lg border border-transparent', drop.highlight)}>
       <Textarea aria-label="Your answer" placeholder="Write your answer…" value={text} onChange={(event) => onText(event.target.value)} className="bg-background" />
-      <AttachmentChips attachments={attachments} />
+      <AttachmentChips attachments={attachments} showUploadSpinner={lone} />
       {picker.element}
       <Button variant="ghost" size="sm" icon="paperclip" className="self-start rounded-full max-md:min-h-11" onClick={picker.open}>
         Attach files
