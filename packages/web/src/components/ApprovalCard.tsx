@@ -250,7 +250,7 @@ function without<T>(picks: Readonly<Record<string, T>>, key: string): Readonly<R
   return rest;
 }
 
-const ROW = 'flex h-auto min-h-11 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-secondary px-3 py-1 text-left whitespace-normal hover:bg-selected md:min-h-7';
+const ROW = 'flex h-auto min-h-11 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-secondary px-3 py-1 text-left whitespace-normal hover:bg-selected md:min-h-7 pointer-coarse:h-auto pointer-coarse:min-h-11';
 const PICKED = 'border-primary bg-selection';
 
 /** A `multi` step's answers as sent: one `- <label>` line each, so a label with a comma stays whole. */

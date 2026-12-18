@@ -378,6 +378,8 @@ test('a choice advances on Next and a multi step stays put while taps, clicks an
 
   tap(button('Here'));
   expect(button('Here').getAttribute('aria-pressed')).toBe('true');
+  expect(button('Here').classList).toContain('pointer-coarse:h-auto');
+  expect(button('Here').classList).toContain('pointer-coarse:min-h-11');
   tap(button('Next'));
   expect(host.textContent).toContain('Step 2 of 2');
   expect(host.querySelector('[aria-current="step"]')?.textContent).toContain('Which checks?');
