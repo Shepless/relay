@@ -134,5 +134,7 @@ test('chat steps identify the current step and distinguish completed and failed 
   const track = document.querySelector('ol[aria-label="Steps"]');
   expect(track?.querySelector('[aria-current="step"]')?.textContent).toBe('Repair, active');
   expect(Array.from(track?.querySelectorAll('li') ?? [], (step) => step.textContent)).toEqual(['Plan, done', 'Build, failed', 'Repair, active']);
-  expect(track?.querySelectorAll('li > .size-4.rounded-full')).toHaveLength(3);
+  expect(track?.querySelector('li:first-child > .items-start .size-4')).not.toBeNull();
+  expect(track?.querySelector('li:last-child > .items-end .size-4')).not.toBeNull();
+  expect(track?.querySelectorAll('li > .flex-1[aria-hidden]')).toHaveLength(2);
 });

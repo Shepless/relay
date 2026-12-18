@@ -41,7 +41,7 @@ function StepContent({ label, state, duration, tooltip, onClick }: Step) {
     {duration && <span className="font-normal text-muted-foreground">{duration}</span>}
   </>;
   if (!tooltip && !onClick) return content;
-  const layout = 'flex w-full min-w-0 flex-col items-center justify-start gap-[5px] rounded-sm focus-visible:outline-2 focus-visible:outline-primary';
+  const layout = 'flex w-full min-w-0 flex-col [align-items:inherit] justify-start gap-[5px] rounded-sm focus-visible:outline-2 focus-visible:outline-primary';
   const trigger = onClick
     ? <Button type="button" variant="ghost" onClick={onClick} aria-label={tooltip ?? `${label}, ${status}`}
         className={cn(layout, 'h-auto min-h-11 p-0 text-[10.5px] leading-[14px] whitespace-normal pointer-coarse:h-auto')}>{content}</Button>
@@ -61,10 +61,15 @@ export function S1StepTrack({ steps }: { readonly steps: readonly Step[] }) {
     <ol aria-label="Steps" className="flex min-w-0 overflow-x-auto py-1 tabular-nums">
       {steps.map(({ state, ...step }, index) => (
         <li key={index} aria-current={state === 'active' || state === 'needs_user' ? 'step' : undefined}
-          className={cn('relative grid min-w-12 flex-1 content-start justify-items-center gap-[5px] text-center text-[10.5px] leading-[14px]',
-            'after:pointer-events-none after:absolute after:top-[7px] after:left-[calc(50%+13px)] after:h-[1.5px] after:w-[calc(100%-26px)] after:rounded-full last:after:hidden',
-            state === 'done' && steps[index + 1]?.state !== 'pending' ? 'after:bg-success/60' : 'after:bg-muted-foreground/40')}>
-          <StepContent state={state} {...step} />
+          className="contents">
+          <div className={cn('flex max-w-24 shrink-0 flex-col gap-[5px] text-[10.5px] leading-[14px]',
+            index === 0 ? 'items-start text-left' : index === steps.length - 1 ? 'items-end text-right' : 'items-center text-center')}>
+            <StepContent state={state} {...step} />
+          </div>
+          {index < steps.length - 1 && (
+            <span aria-hidden="true" className={cn('mx-1 mt-[7px] h-[1.5px] min-w-2 flex-1 rounded-full',
+              state === 'done' && steps[index + 1]?.state !== 'pending' ? 'bg-success/60' : 'bg-muted-foreground/40')} />
+          )}
         </li>
       ))}
     </ol>

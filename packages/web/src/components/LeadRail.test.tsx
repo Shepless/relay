@@ -141,7 +141,7 @@ test('single-step playbooks show only the active header and workflow metadata', 
   await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [run] });
   const card = document.querySelector('[data-kind="playbook"]')!;
   expect(card.querySelector('p')?.textContent).toBe('UI Design');
-  expect(card.querySelector('[data-tone="building"].text-primary svg')?.classList.contains('motion-safe:animate-spin')).toBe(true);
+  expect(card.querySelector('[data-tone="active"].border-t-foreground')?.classList.contains('motion-safe:animate-spin')).toBe(true);
   expect(card.children[1]?.textContent).toBe('UI Designgpt-6');
   expect(card.childElementCount).toBe(2);
   expect(card.querySelector('[role="progressbar"], [data-slot="tooltip-trigger"]')).toBeNull();
@@ -155,7 +155,7 @@ test('Agents shows live work on Source, prioritizes owner holds and clears when 
   expect(document.querySelector('[data-kind=slice] p')?.textContent).toBe('M127-1 Build');
   expect(document.querySelector('[aria-label=Recent]')).toBeNull();
   expect(agents!.querySelector('.sr-only')?.textContent).toBe('1 active');
-  expect(document.querySelector('[data-kind=slice] [data-tone=building]')?.classList.contains('text-primary')).toBe(true);
+  expect(document.querySelector('[data-kind=slice] ol [data-tone=active]')).not.toBeNull();
   act(() => source!.click());
   const dot = agents!.querySelector('[data-tone="building"]');
   expect(Array.from(dot!.classList)).toEqual(expect.arrayContaining(['text-info', 'animate-pulse', 'motion-reduce:animate-none']));

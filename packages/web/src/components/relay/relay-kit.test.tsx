@@ -712,7 +712,7 @@ test('FullScreenStage keeps its children in place across open and close, covers 
 test('a step track step given a click is a button that fires it; one without stays plain text', () => {
   const open = vi.fn();
   const host = mount(<S1StepTrack steps={[{ label: 'Build', state: 'done', onClick: open }, { label: 'Merge', state: 'pending' }]} />);
-  expect(one(host, 'li').className).toContain('after:bg-muted-foreground');
+  expect(one(host, 'li > [aria-hidden]').className).toContain('bg-muted-foreground');
   const buttons = all(host, 'button');
   expect(buttons.map((each) => each.textContent)).toEqual(['Build']);
   expect(buttons[0]?.getAttribute('type')).toBe('button');

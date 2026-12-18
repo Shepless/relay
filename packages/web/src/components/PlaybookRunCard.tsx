@@ -2,6 +2,7 @@ import type { RpcOutput, RunId } from '@relay-v3/contract';
 import { useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { formatElapsed } from './update-splash-state';
+import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack, StepNode } from './StepTrack';
 import { Textarea } from '../ui/textarea';
 import type { PlaybookRun, PlaybookStep } from './chat-exchanges';
@@ -57,7 +58,7 @@ function Elapsed({ start }: { readonly start: number }) {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  return <span>{formatElapsed(now - start)}</span>;
+  return <span className="shrink-0 tabular-nums">{formatElapsed(now - start)}</span>;
 }
 
 export function PlaybookRunCard(props: PlaybookRunCardProps) {
@@ -86,13 +87,29 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
         </>
       }
     >
-      <S1StepTrack steps={run.steps.map(({ name, status }) => ({
-        label: name.charAt(0).toUpperCase() + name.slice(1).replaceAll('_', ' '), state: TRACK_STATE[status],
-      }))} />
+      {run.steps.length > 1 && <S1StepTrack steps={run.steps.map(({ name, status }) => ({
+        label: stepLabel(name), state: TRACK_STATE[status],
+      }))} />}
       <RunInfo {...props} attachments={attachments} />
       {waiting && actions !== null && <GateControl compact runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
     </InlineCard>
   );
+}
+
+function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string }) {
+  const single = run.steps.length === 1 ? run.steps[0] : undefined;
+  const { model, effort } = single ?? run.steps.find((step) => step.status === 'running') ?? {};
+  return <>
+    {single && <>
+      <StepNode state={TRACK_STATE[single.status]} label={STEP_WORD[single.status]} />
+      <span className="truncate font-medium text-foreground">{stepLabel(single.name)}</span>
+    </>}
+    <span className="truncate">
+      {model ? <>{single && ' · '}{model}</> : !single && run.workflowSlug}
+      {model && effort && <> · <span className="capitalize">{effort}</span></>}
+      {attachments}
+    </span>
+  </>;
 }
 
 function RunInfo({ attachments, ...props }: PlaybookRunCardProps & { readonly attachments: string }) {
@@ -100,18 +117,13 @@ function RunInfo({ attachments, ...props }: PlaybookRunCardProps & { readonly at
   const running = run.state === 'running';
   const prompt = running ? '' : objectiveOf(run);
   const start = run.steps.find((step) => step.startedAt !== null)?.startedAt;
-  const { model, effort } = run.steps.find((step) => step.status === 'running') ?? {};
   return (
     <div className="flex min-w-0 flex-wrap items-start gap-2">
       {prompt && <p className="basis-full text-muted-foreground">{prompt}</p>}
       <details className="group min-w-0 flex-1 open:basis-full">
         <summary className="caption flex min-h-11 cursor-pointer list-none items-center gap-1 text-muted-foreground md:min-h-7">
           <Icon name="chevron-right" size={14} className="group-open:rotate-90" />
-          <span className="truncate">
-            {model ?? run.workflowSlug}
-            {model && effort && <> · <span className="capitalize">{effort}</span></>}
-            {attachments}
-          </span>
+          <RunRoute run={run} attachments={attachments} />
           {running && start != null && <> · <Elapsed start={start} /></>}
         </summary>
         <RunDetails {...props} />

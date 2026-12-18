@@ -143,7 +143,8 @@ test('Agents groups work once in priority order with status cues and queue posit
 
   // the slices in flight, then the agents with their run time; a retry waits calmly and only a build spins
   expect(texts('Active')).toEqual([expect.stringMatching(/^M6-1 ComposerFeatureBuild$/), expect.stringMatching(/^M6-2 Retry oneFeatureTest$/), expect.stringMatching(/^Fix the parserCoder\d+[smhd]$/)]);
-  expect(rows('Active').map((row) => tonesOf(row)[0])).toEqual(['building', 'retrying', 'building']);
+  expect(rows('Active').map(tonesOf)).toEqual([[], [], ['building']]);
+  expect(rows('Active')[2]?.parentElement?.className).toContain('[&_[data-tone=building]]:text-foreground');
   expect(texts('Queued')).toEqual(['M6-7 Next up#1Bugfix', 'M6-8 After that#2Feature']);
   // the 336 px rail leaves a title its width: rows stack, never title, glyph and badge on one line
   expect(rows('Needs you')[0]?.querySelector('.flex-col')).not.toBeNull();
@@ -251,7 +252,7 @@ function expectStepNodes(steps: HTMLElement[]) {
   expect(nodes[1]?.querySelector('svg.lucide-x')).not.toBeNull();
   expect(nodes[3]?.className).toContain('motion-safe:animate-spin');
   expect(nodes[3]?.childElementCount).toBe(0);
-  expect(steps[2]?.parentElement?.className).toContain('after:bg-success/60');
+  expect(steps[2]?.parentElement?.nextElementSibling?.className).toContain('bg-success/60');
 }
 
 test('active repair shows one code, workflow, provider, effort and a focusable tooltip for each step', async () => {
@@ -293,6 +294,7 @@ test('multi-step playbooks show the active model and completed step durations', 
   const objective = 'Design the **daily workspace** overhaul\nwith more detail below';
   renderRail({ ...BUSY, work: { ...WORK, active: [], playbooks: [{ ...run, objective }] } });
   const card = rows('Active')[0]!;
+  expect(tonesOf(card)).toEqual([]);
   expect(card.textContent).toBe('Design the daily workspace overhaul1mResearchClaude OpusInvestigateDraftReview');
   expect(card.querySelector('[data-provider-logo="claude"]')).not.toBeNull();
   const steps = Array.from(card.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));

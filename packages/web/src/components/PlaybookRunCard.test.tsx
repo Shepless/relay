@@ -69,6 +69,13 @@ function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null
   };
 }
 
+test('a single running step shares the route and elapsed row without a track', async () => {
+  await mount()([notice('running', [step('draft_brief', 'running', { startedAt: 5, model: 'gpt-5.4', effort: 'high' })])]);
+  expect(card()?.querySelector('ol:not(details ol)')).toBeNull();
+  expect(card()?.querySelector('summary [data-tone="active"]')?.classList.contains('border-t-foreground')).toBe(true);
+  expect(text('summary')).toMatch(/^Draft brief · gpt-5\.4 · high · \d+/);
+});
+
 test('a running playbook shows its routed model, effort and elapsed time, opens a step transcript, and stops; completed, it opens what each step kept', async () => {
   const stop = vi.fn<PlaybookActions['stop']>(() => Promise.reject(new Error('Run already ended')));
   const openStep = vi.fn<PlaybookActions['openStep']>();
