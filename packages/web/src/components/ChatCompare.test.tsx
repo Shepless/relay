@@ -17,6 +17,15 @@ test('open comparisons defer rendering and preserve source on abort or invalid c
   expect(draw('{\n```').querySelector('pre code')?.textContent).toBe('{');
 });
 
+test('a closed comparison with too many malformed rows falls back to the original code', () => {
+  const source = JSON.stringify({
+    title: 'Plans',
+    columns: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    rows: Array(80_000).fill({}),
+  });
+  expect(draw(source + '\n```', true).querySelector('pre code')?.textContent).toBe(source);
+});
+
 test('closing a streaming scorecard aligns the recommendation and delta with its option', () => {
   const host = draw(JSON.stringify({
     title: 'Performance',

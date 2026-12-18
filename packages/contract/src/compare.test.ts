@@ -9,6 +9,14 @@ test('accepts four options and preserves ordered mixed values', () => {
   expect(parseCompareSpec(JSON.stringify(spec))).toEqual({ ok: true, spec });
 });
 
+test('rejects oversized malformed arrays before collecting element issues', () => {
+  const oversized = Array(80_000).fill({});
+  for (const patch of [{ columns: oversized }, { rows: oversized }, { rows: [{ label: 'Cost', values: oversized }] }]) {
+    const result = compareSpec.safeParse({ ...spec, ...patch });
+    expect(result).toMatchObject({ ok: false, issues: [{ path: '$' }] });
+  }
+});
+
 test.each([
   { columns: columns.slice(0, 1), rows: [{ label: 'Cost', values: ['Free'] }] },
   { columns: [...columns, { id: 'E', label: 'E' }], rows: [{ label: 'Cost', values: Array(5).fill('Free') }] },
