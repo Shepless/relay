@@ -502,7 +502,7 @@ function appendPlaybook(entries: Building[], item: NoticeItem): boolean {
 /** The first line of a text, trimmed. */
 const firstLine = (text: string): string => text.trim().split('\n', 1)[0]?.trim() ?? '';
 
-export const baseName = (path: string): string => path.split('/').filter(Boolean).at(-1) ?? path;
+const baseName = (path: string): string => path.split('/').filter(Boolean).at(-1) ?? path;
 
 /** A command's leading words, up to its first flag, path or quote: `git status --short` reads as `git status`. */
 function commandName(command: string): string {
