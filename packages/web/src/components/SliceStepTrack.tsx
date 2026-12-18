@@ -76,7 +76,7 @@ export function stepTranscriptOf(title: string, step: TranscriptStep | null): Tr
 }
 
 interface SliceStepTrackProps {
-  readonly detail: Pick<Detail, 'currentStep' | 'stepNames' | 'steps'>;
+  readonly detail: Pick<Detail, 'currentStep' | 'stepNames' | 'steps' | 'holdDetail'>;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
   readonly now: number;
@@ -88,11 +88,13 @@ export function elapsed(ms: number): string {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
 }
 
-function stepMs(step: Step, now: number, retrying: boolean) {
-  if (retrying && step.startedAt != null) return now - step.startedAt;
+function stepMs(step: Step, now: number, current: SliceStatus['kind'] | undefined) {
+  // Only retry backoff keeps the previous attempt's clock while waiting for a dispatch.
+  const open = step.endedAt == null && step.status === 'running';
+  if (current === 'retrying' || open) return step.startedAt == null ? null : now - step.startedAt;
+  if (current === 'building') return null;
   if (step.durationMs != null) return step.durationMs;
-  if (step.startedAt == null || (step.endedAt == null && step.status !== 'running')) return null;
-  return (step.endedAt ?? now) - step.startedAt;
+  return step.startedAt == null || step.endedAt == null ? null : step.endedAt - step.startedAt;
 }
 
 interface Entry {
@@ -168,11 +170,6 @@ export function RailSliceTrack({ slice, status, elapsedMs }: {
   return <SliceTrack entries={entries} current={currentStep} status={status} />;
 }
 
-function undispatchedMark(name: string, index: number, progress: number, currentStep: string | null, status: SliceStatus): Mark {
-  if (name === currentStep) return status.kind === 'stopped' ? 'failed' : status.kind === 'building' ? 'active' : 'held';
-  return index < progress ? 'done' : 'pending';
-}
-
 export function SliceStepTrack({ detail, status, now, durations = true }: SliceStepTrackProps) {
   const reached = new Map(detail.steps.map(step => [step.name, step]));
   const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
@@ -182,11 +179,13 @@ export function SliceStepTrack({ detail, status, now, durations = true }: SliceS
     if (recovery(step ?? { name })) return false;
     return name === detail.currentStep || (step !== undefined && step.type !== 'gate');
   });
+  const budgetCapReached = detail.holdDetail?.code === 'escalation_exhausted' ? detail.holdDetail.budgetCapReached ?? false : undefined;
+  const current = currentOutcome(status, budgetCapReached);
   const entries = names.map((name, index) => {
     const step = reached.get(name);
-    if (!step) return { name, status: undispatchedMark(name, index, progress, detail.currentStep, status) };
-    const retrying = name === detail.currentStep && status.kind === 'retrying';
-    return { name, type: step.type, status: markOf(step, status), ms: stepMs(step, now, retrying) };
+    const isCurrent = name === detail.currentStep;
+    if (!step) return { name, status: isCurrent ? current : index < progress ? 'done' : 'pending' };
+    return { name, type: step.type, status: isCurrent ? current : markOf(step, status), ms: stepMs(step, now, isCurrent ? status.kind : undefined) };
   });
   return <SliceTrack entries={entries} current={detail.currentStep} status={status} durations={durations} />;
 }

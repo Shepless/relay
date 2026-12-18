@@ -13,7 +13,7 @@ afterEach(() => void (document.body.innerHTML = ''));
 
 const marks = (detail: Partial<Pick<Detail, 'currentStep' | 'steps' | 'stepNames'>>, status: SliceStatus) => {
   const host = document.body.appendChild(document.createElement('div'));
-  act(() => createRoot(host).render(<SliceStepTrack detail={{ steps: [], currentStep: null, ...detail }} status={status} now={0} />));
+  act(() => createRoot(host).render(<SliceStepTrack detail={{ steps: [], currentStep: null, holdDetail: null, ...detail }} status={status} now={0} />));
   return Array.from(host.querySelectorAll('[aria-label="Steps"] li'), (row) => row.textContent);
 };
 

@@ -75,7 +75,7 @@ test('the three live surfaces agree through a blocking review, retry backoff, re
       const stepOutcomes = Object.fromEntries(stepNames.flatMap((name, i) => i < at || (name === 'repair' && at < i) ? [[name, attemptOutcome(name)]] : []));
       const rail = { ...common, stepNames, stepOutcomes, stepStartedAt,
         stepDurationsMs: stepNames.map(name => name in stepOutcomes ? 1_000 : null), updatedAt: 0, queuedSeq: null, milestoneCode: null, milestoneTitle: '' };
-      const detail = { currentStep, stepNames, steps };
+      const detail = { currentStep, stepNames, steps, holdDetail: null };
       act(() => root.render(<TransportProvider socket={socket}>
         <LiveSliceCard slice={slice} projectId="p" code={null} open={() => {}} />
         <ActiveWork running={[{ slice: rail, status }]} ticking playbooks={[]} agents={[]} onOpenSlice={() => {}} onOpenPlaybook={() => {}} onOpenAgent={() => {}} />
@@ -101,6 +101,42 @@ test('the three live surfaces agree through a blocking review, retry backoff, re
   } finally {
     act(() => root.unmount());
     vi.useRealTimers();
+  }
+});
+
+test.each([
+  ['build', true, 'Build · Needs you'],
+  ['build', false, 'Build · Failed'],
+  ['merge', undefined, 'Merge · Running'],
+] as const)('all three tracks agree before a new %s dispatch with budget cap %s', (currentStep, budgetCapReached, expected) => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const { socket, patch } = trackConnection();
+  const reason = budgetCapReached ? 'Budget cap 1 reached: spent 1.5' : 'Build failed';
+  const hold = budgetCapReached === undefined ? null : { code: 'escalation_exhausted', reason, since: 30_000 } as const;
+  const holdDetail = hold && { code: hold.code, stepName: currentStep, attempts: 1, lastError: reason,
+    ...(budgetCapReached && { budgetCapReached }) };
+  const common = { sliceId, milestoneId, title: 'Slice', state: 'active', hold, nextRetryAt: null, workflowSlug: 'feature', currentStep } as const;
+  const slice: ScopeSlice = { ...common, position: 1, outcome: '', steps: [], checks: { met: 0, total: 0 },
+    timing: { createdAt: 0, startedAt: 0, currentStepStartedAt: null, endedAt: null, mergeMs: null } };
+  const status = sliceStatusOf(slice);
+  const stepNames = [currentStep];
+  const rail = { ...common, stepNames, stepOutcomes: { [currentStep]: 'failed' as const }, stepDurationsMs: [30_000],
+    ...(budgetCapReached !== undefined && { budgetCapReached }), updatedAt: 30_000, queuedSeq: null, milestoneCode: null, milestoneTitle: '' };
+  const steps = [{ name: currentStep, type: currentStep, status: 'failed', startedAt: 0, endedAt: 30_000, durationMs: 30_000 }];
+  const detail = { currentStep, stepNames, steps, holdDetail };
+  try {
+    act(() => root.render(<TransportProvider socket={socket}>
+      <LiveSliceCard slice={slice} projectId="p" code={null} open={() => {}} />
+      <ActiveWork running={[{ slice: rail, status }]} ticking={false} playbooks={[]} agents={[]} onOpenSlice={() => {}} onOpenPlaybook={() => {}} onOpenAgent={() => {}} />
+      <SliceStepTrack detail={detail} status={status} now={40_000} />
+    </TransportProvider>));
+    act(() => patch({ name: 'workRail', value: { active: [rail], queued: [], recent: [], playbooks: [] } }, 1));
+    const tracks = Array.from(host.querySelectorAll('ol[aria-label="Steps"]'));
+    expect(tooltips(tracks)).toEqual([[expected], [expected], [expected]]);
+    if (!hold) expect(tracks[2]?.textContent).toBe('Merge, active—');
+  } finally {
+    act(() => root.unmount());
   }
 });
 
