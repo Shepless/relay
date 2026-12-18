@@ -300,6 +300,12 @@ export class SubscriptionService {
     this.publish();
   }
 
+  /** Records a fresh sign-in of `id`: a usage read begun before it (signed out, or another account) must not write over it. */
+  private signedIn(id: string): void {
+    this.recentlyAuthedAt.set(id, this.now());
+    this.reading.delete(id);
+  }
+
   /** Whether `id` is currently verifying an auth flow or completed fresh sign-in within the grace window. */
   private isRecentlyVerifiedOrVerifying(id: string): boolean {
     if (this.authFlows.get(id)?.phase === 'verifying') return true;
@@ -312,13 +318,13 @@ export class SubscriptionService {
     switch (input.op) {
       case 'start': {
         const result = await this.authFlows.start(this.authContext(this.require(input.id), input.methodId));
-        if (result.status === 'signed_in') this.recentlyAuthedAt.set(input.id, this.now());
+        if (result.status === 'signed_in') this.signedIn(input.id);
         return result;
       }
       case 'submit': {
         this.require(input.id);
         const result = await this.authFlows.submit(input.id, input.code);
-        if (result.status === 'signed_in') this.recentlyAuthedAt.set(input.id, this.now());
+        if (result.status === 'signed_in') this.signedIn(input.id);
         return result;
       }
       case 'cancel':
@@ -352,7 +358,7 @@ export class SubscriptionService {
       const launch = withSecretEnv(this.providers.serving(current).resolveLaunch(current), this.resolveSecrets(current.id));
       const result = await this.tools.probe(launch, methodId === undefined ? {} : { methodId });
       this.recordProbe(current, result);
-      if (result.signedIn) this.recentlyAuthedAt.set(id, this.now());
+      if (result.signedIn) this.signedIn(id);
       return result;
     });
     this.publish();
@@ -372,6 +378,7 @@ export class SubscriptionService {
     this.reading.delete(subscription.id); // a read made with the old credentials
     await this.authFlows.cancel(subscription.id);
     await this.authFlows.onSecretSet(this.authContext(subscription), envKey, value);
+    this.reading.delete(subscription.id); // a read begun while the CLI credential hook ran
     pushSecrets(this.resolveAllSecrets(), this.engines);
     await this.serialised(subscription.id, () => this.probeNow(subscription.id));
     this.publish();
@@ -388,6 +395,7 @@ export class SubscriptionService {
     this.store.subscriptions.clearSecret(subscription.id, envKey);
     this.reading.delete(subscription.id); // a read made with the cleared credential
     await this.authFlows.onSecretCleared(this.authContext(subscription), envKey);
+    this.reading.delete(subscription.id); // a read begun while the CLI credential hook ran
     pushSecrets(this.resolveAllSecrets(), this.engines);
     await this.serialised(subscription.id, () => this.probeNow(subscription.id));
     this.publish();
@@ -485,15 +493,21 @@ export class SubscriptionService {
     }
     const latest = this.store.subscriptions.get(id);
     if (!latest || !sameTool(subscription, latest)) return; // the edit's own probe, queued behind this one, records the new tool
-    if ('probe' in outcome) this.recordProbe(latest, outcome.probe);
+    if ('probe' in outcome) this.recordProbe(latest, outcome.probe, subscription);
     else this.store.subscriptions.setStatus(id, 'error', messageOf(outcome.error));
   }
 
-  /** Records what a probe found, then gives the built-in workflows' empty model steps its first model. */
-  private recordProbe(subscription: Subscription, probe: AcpProbe): void {
+  /**
+   * Records what a probe found, then gives the built-in workflows' empty model steps its first model. `before` is the
+   * subscription as the probe began (`probeNow` marks it probing meanwhile).
+   */
+  private recordProbe(subscription: Subscription, probe: AcpProbe, before: Subscription = subscription): void {
     if (probe.signedIn && (!subscription.auth.signedIn || subscription.status === 'auth_required')) {
       this.recentlyAuthedAt.set(subscription.id, this.now());
     }
+    // signed in or out outside Relay: a usage read begun before must not write the old state back. A first probe of a
+    // new subscription changes no known state, so its read stands.
+    if (probe.signedIn ? before.status === 'auth_required' : before.auth.signedIn) this.reading.delete(subscription.id);
     this.store.subscriptions.recordProbe(subscription.id, probeRecord(subscription, this.providers.serving(subscription), probe));
     const first = this.store.subscriptions.get(subscription.id)?.models[0];
     if (first) seedEmptySlots(this.store, { runner: subscription.id, model: first.id });

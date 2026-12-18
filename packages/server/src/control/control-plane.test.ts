@@ -198,17 +198,18 @@ test('the periodic usage refresh joins a read still under way instead of startin
   await next;
 });
 
-/** Tools whose `/usage` reads each wait for `finish`; everything else (a model probe) answers at once. */
+/** Tools whose `/usage` reads each wait for `finish` (a `null` percent answers signed out); everything else (a model probe) answers at once. */
 function deferredUsage() {
-  const waiting: ((percent: number) => void)[] = [];
+  const waiting: ((percent: number | null) => void)[] = [];
   const tools = fakeTools({
     probe: vi.fn<ProviderTools['probe']>(async (_launch, options) => {
       if (options?.prompt !== '/usage') return probeAnswer(['opus']);
-      const percent = await new Promise<number>((resolve) => waiting.push(resolve));
+      const percent = await new Promise<number | null>((resolve) => waiting.push(resolve));
+      if (percent === null) return probeAnswer([], { signedIn: false });
       return probeAnswer([], { transcript: `**Current session** — **${percent}%** · Resets 3pm (Europe/London)` });
     }),
   });
-  return { tools, reads: () => waiting.length, finish: (read: number, percent: number) => waiting[read]!(percent) };
+  return { tools, reads: () => waiting.length, finish: (read: number, percent: number | null) => waiting[read]!(percent) };
 }
 const usedPercents = (store: ReturnType<typeof controlStore>) => store.subscriptions.get('claude')!.quotaWindows.map((window) => window.usedPercent);
 
@@ -230,6 +231,26 @@ test('a usage read that finishes after logout leaves the account signed out', as
 
   expect(store.subscriptions.get('claude')).toMatchObject({ status: 'auth_required', auth: { signedIn: false } });
   expect(usedPercents(store)).toEqual([5]);
+});
+
+test('a usage read begun while signed out never signs out the account signed in meanwhile', async () => {
+  const { tools, reads, finish } = deferredUsage();
+  const { store, subscriptions } = plane([], tools);
+  subscriptions.add({ op: 'add', providerKey: 'claude', label: 'Claude Code' });
+  await subscriptions.signIn({ op: 'logout', id: 'claude' });
+
+  const stale = subscriptions.refreshUsage('claude', true);
+  await vi.waitFor(() => expect(reads()).toBe(1));
+  const probed = subscriptions.probe('claude', true); // finds it signed in, then reads its usage afresh
+  await vi.waitFor(() => expect(reads()).toBe(2));
+  finish(1, 20);
+  await probed;
+  finish(0, null);
+  await stale;
+
+  expect(store.subscriptions.get('claude')).toMatchObject({ auth: { signedIn: true } });
+  expect(store.subscriptions.get('claude')!.status).not.toBe('auth_required');
+  expect(usedPercents(store)).toEqual([20]);
 });
 
 test('a usage read of a removed account never writes over the account added under its id, whose own refreshes join one read', async () => {
