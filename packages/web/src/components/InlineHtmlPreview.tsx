@@ -143,6 +143,15 @@ function themedPage(html: string, tokens: ThemeTokens): string {
   return page.slice(0, at) + style + page.slice(at);
 }
 
+/**
+ * Runs inside the frame: a `srcDoc` page has no URL of its own, so a bare `#hash` link would navigate the frame to
+ * `about:srcdoc#…` (a blank page). It takes the click instead and scrolls to the `id`/`name` target, or to the top for `#`
+ * (and for a `#top` the page never defines). Appended after the page, so a doctype stays first and the page's own markup is untouched.
+ */
+const ANCHOR_SCRIPT =
+  '<script data-relay-anchors>document.addEventListener("click",function(e){var a=e.target.closest&&e.target.closest("a[href^=\\"#\\"]");if(!a)return;e.preventDefault();var id=a.getAttribute("href").slice(1);try{id=decodeURIComponent(id)}catch(_){}' +
+  'var t=id&&(document.getElementById(id)||document.getElementsByName(id)[0]);if(t)t.scrollIntoView({behavior:"smooth"});else if(id===""||id==="top")scrollTo({top:0,behavior:"smooth"})})</script>';
+
 /** `auto` themes Relay's own pages only, `relay` always, `none` never. */
 type FrameTheme = 'auto' | 'relay' | 'none';
 
@@ -177,7 +186,7 @@ export function HtmlFrame({
   readonly theme?: FrameTheme;
 }) {
   const themed = shouldApplyRelayTheme(html, theme);
-  const page = useMemo(() => (themed ? themedPage(html, readThemeTokens()) : html), [html, themed]);
+  const page = useMemo(() => (themed ? themedPage(html, readThemeTokens()) : html) + ANCHOR_SCRIPT, [html, themed]);
   const width = VIEWPORT_WIDTHS[device];
   return (
     <div className={cn('flex justify-center', themed ? 'bg-background' : 'bg-muted', className)}>

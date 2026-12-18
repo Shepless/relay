@@ -484,7 +484,7 @@ test('questions asked together are one wizard stepped by number keys, Back and S
   const frame = document.querySelector('iframe');
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
   expect(frame?.getAttribute('srcdoc')).toMatch(/^<html data-tint="original" data-theme="original"><style data-relay-theme>:root\[data-tint\]\{color-scheme:dark;.*<\/style>/);
-  expect(frame?.getAttribute('srcdoc')?.endsWith(`</style>${page}`)).toBe(true); // the page itself, after Relay's theme
+  expect(frame?.getAttribute('srcdoc')?.replace(/<script data-relay-anchors>.*<\/script>$/s, '').endsWith(`</style>${page}`)).toBe(true); // the page itself, after Relay's theme
   await click(byText('Mobile'));
   expect(document.querySelector('iframe')?.style.maxWidth).toBe('390px');
   await click(byText('Code'));

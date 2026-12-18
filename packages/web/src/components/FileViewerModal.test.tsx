@@ -136,7 +136,7 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   await settle();
   const frame = dialog()?.querySelector('iframe[sandbox="allow-scripts"]');
   expect(frame?.hasAttribute('src')).toBe(false);
-  expect(frame?.getAttribute('srcdoc')).toBe(PAGE); // someone else's document, rendered as written
+  expect(String(frame?.getAttribute('srcdoc')).startsWith(`${PAGE}<script data-relay-anchors>`)).toBe(true); // someone else's document, rendered as written (the anchor helper follows it)
   act(() => page.unmount());
 
   const binary = open('binary', 'data.bin');

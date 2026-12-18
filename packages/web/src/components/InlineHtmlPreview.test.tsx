@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { HtmlFrame, InlineHtmlPreview } from './InlineHtmlPreview';
 
@@ -15,6 +15,10 @@ const APP =
   '<script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1"></script><button id="b">0</button><script>b.onclick = () => (b.textContent = String(+b.textContent + 1));</script>';
 // jsdom gives `import.meta.url` an http scheme, so the stylesheet is found by directory.
 const css = readFileSync(join(import.meta.dirname, '../styles/tokens.css'), 'utf8');
+
+/** The anchor helper every frame carries, appended after the page; the page tests below look at the page without it. */
+const ANCHORS = /<script data-relay-anchors>(.*)<\/script>$/s;
+const srcdocOf = (frame: Element | null | undefined) => (frame?.getAttribute('srcdoc') ?? '').replace(ANCHORS, '');
 
 const mount = (): Root => createRoot(document.body.appendChild(document.createElement('div')));
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
@@ -71,7 +75,7 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
   const frames = Array.from(document.querySelectorAll('iframe'));
   expect(frames.map((frame) => frame.getAttribute('sandbox'))).toEqual(['allow-scripts', 'allow-scripts']);
   for (const frame of frames) {
-    const page = frame.getAttribute('srcdoc') ?? '';
+    const page = srcdocOf(frame);
     const style = /^<html data-tint="original" data-theme="original"><style data-relay-theme>(.*?)<\/style>/.exec(page)?.[1] ?? '';
     expect(page.slice(page.indexOf('</style>') + 8)).toBe(APP); // the page itself, untouched, after the theme
     expect(style).toMatch(/^:root\[data-tint\]\{color-scheme:dark;/); // outranks a page's bare `:root` fallbacks
@@ -87,7 +91,7 @@ test('an interactive page runs as written in Relay theme tokens, scripts allowed
   const bare = '<!doctype html><p>x</p>';
   const again = mount();
   act(() => again.render(<><InlineHtmlPreview html={headed} /><InlineHtmlPreview html={bare} /></>));
-  const [first, second] = Array.from(document.querySelectorAll('iframe'), (frame) => frame.getAttribute('srcdoc') ?? '');
+  const [first, second] = Array.from(document.querySelectorAll('iframe'), srcdocOf);
   expect(first).toMatch(/^<!DOCTYPE html><html data-tint="original" data-theme="original" lang="en"><head><title>t<\/title><style data-relay-theme>.*<\/style><\/head><body>x<\/body><\/html>$/);
   expect(second).toMatch(/^<!doctype html><html data-tint="original" data-theme="original"><style data-relay-theme>.*<\/style><p>x<\/p>$/);
   act(() => again.unmount());
@@ -100,7 +104,7 @@ test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/M
   expect(dialog()?.className).toMatch(/\bfixed\b.*\binset-0\b/);
   expect(inModal('h2').textContent).toBe('Preview');
   const frame = inModal('iframe');
-  expect(frame.getAttribute('srcdoc')).toMatch(new RegExp(`</style>${PAGE}$`));
+  expect(srcdocOf(frame)).toMatch(new RegExp(`</style>${PAGE}$`));
   expect(frame.parentElement?.className).toContain('flex-1');
 
   expect(inModal('header').contains(inDialog('Mobile') ?? null)).toBe(true); // one header: title, toggles, Close
@@ -129,7 +133,7 @@ test('a standalone non-Relay document renders untouched on a neutral canvas, whi
   const render = (html: string, theme?: 'auto' | 'relay' | 'none') => {
     act(() => root.render(<HtmlFrame html={html} device="desktop" title="t" className="h-80" {...(theme === undefined ? {} : { theme })} />));
     const frame = document.querySelector('iframe');
-    return [frame?.getAttribute('srcdoc'), frame?.parentElement?.className, frame?.className] as const;
+    return [srcdocOf(frame), frame?.parentElement?.className, frame?.className] as const;
   };
   const [untouched, canvas, frameClass] = render(standalone);
   expect(untouched).toBe(standalone);
@@ -141,4 +145,45 @@ test('a standalone non-Relay document renders untouched on a neutral canvas, whi
   expect(render(PAGE, 'none')[0]).toBe(PAGE);
   expect(render(PAGE)[1]).toContain('bg-background');
   act(() => root.unmount());
+});
+
+test('every frame, themed or not, carries an anchor helper that scrolls #id and #name links inside the page and never navigates the frame', () => {
+  const root = mount();
+  const helperOf = (html: string, theme?: 'none') => {
+    act(() => root.render(<HtmlFrame html={html} device="desktop" title="t" className="h-80" {...(theme === undefined ? {} : { theme })} />));
+    return ANCHORS.exec(document.querySelector('iframe')?.getAttribute('srcdoc') ?? '')?.[1] ?? '';
+  };
+  const themed = helperOf(PAGE);
+  const unthemed = helperOf('<!DOCTYPE html><html><body>x</body></html>');
+  expect(themed).not.toBe('');
+  expect(unthemed).toBe(themed);
+  act(() => root.unmount());
+
+  // The helper is run against a separate document, as the frame's own scripts would see theirs.
+  const frameDocument = document.implementation.createHTMLDocument('mock-up');
+  frameDocument.body.innerHTML = '<a id="l1" href="#plans">Plans</a><a id="l2" href="#">Top</a><a id="l3" href="#legacy">Old</a><a id="l4" href="#gone">Gone</a><a id="l5" href="https://example.com/">Out</a><h2 id="plans">Plans</h2><a name="legacy"></a>';
+  const scrollTo = vi.fn();
+  new Function('document', 'scrollTo', themed)(frameDocument, scrollTo);
+  const scrolled = (id: string) => {
+    const target = frameDocument.getElementById(id) ?? frameDocument.getElementsByName(id)[0];
+    const scrollIntoView = vi.fn();
+    target!.scrollIntoView = scrollIntoView;
+    return scrollIntoView;
+  };
+  const plans = scrolled('plans');
+  const legacy = scrolled('legacy');
+  const press = (id: string) => {
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    frameDocument.getElementById(id)?.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(press('l1')).toBe(true);
+  expect(plans).toHaveBeenCalledTimes(1);
+  expect(press('l3')).toBe(true);
+  expect(legacy).toHaveBeenCalledTimes(1);
+  expect(press('l2')).toBe(true); // `#` goes to the top, never to a blank frame
+  expect(scrollTo).toHaveBeenCalledTimes(1);
+  expect(press('l4')).toBe(true); // a missing target is a quiet no-op, still not a navigation
+  expect(scrollTo).toHaveBeenCalledTimes(1);
+  expect(press('l5')).toBe(false); // real links are left alone
 });
