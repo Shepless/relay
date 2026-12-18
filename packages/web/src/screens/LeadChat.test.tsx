@@ -768,15 +768,18 @@ async function roadmapTurn(screen: ReturnType<typeof renderLeadChat>) {
   };
 }
 
-test("a turn's roadmap changes show as one live card, and a slice card that card already shows is not drawn again; others stay", async () => {
+test("a turn's roadmap changes show as one live card, and a slice card that card already shows is not drawn again; others stay", async ({ onTestFinished }) => {
   const screen = renderLeadChat();
+  onTestFinished(() => { act(() => screen.root.unmount()); });
   const update = await roadmapTurn(screen);
   expect(screen.sent.filter((message) => message.view?.name === 'roadmapScope')).toHaveLength(2);
   expect(Array.from(document.querySelectorAll('[data-slice]')).map((row) => row.getAttribute('data-slice'))).toEqual([SLICE, OTHER_SLICE]);
   expect(feedText()).not.toContain('Static twin');
   expect(feedText()).toContain('Older slice');
   update(1, false);
-  expect(document.querySelector('ol[aria-label="Steps"] [aria-current="step"]')?.textContent).toBe('Build, active');
+  const current = document.querySelector('ol[aria-label="Steps"] [aria-current="step"] [role="img"]');
+  expect(current?.textContent).toBe('Build');
+  expect(current?.ariaLabel).toBe('Build · Running');
   update(2, true);
   act(() => textButton('Allow').click());
   expect(screen.callOf('pipeline.resolve')?.call?.input).toEqual({ sliceId: THIRD_SLICE, of: 'failure', settle: 'accept' });
@@ -786,7 +789,6 @@ test("a turn's roadmap changes show as one live card, and a slice card that card
   act(() => textButton('Put back').click());
   expect(screen.callOf('pipeline.putBack')?.call?.input).toMatchObject({ sliceId: THIRD_SLICE });
   expect(feedText()).toContain('Which theme first?');
-  act(() => screen.root.unmount());
 });
 
 test('Switch model opens workflow settings and waits for an explicit retry of the held slice', async () => {
