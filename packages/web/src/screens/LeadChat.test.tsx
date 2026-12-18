@@ -1246,8 +1246,8 @@ test('a tool-posted release approval is one live card that follows the releases 
   expect(feedText()).not.toContain('Needs approval'); // the release card is not a wizard question
 
   show([releaseRow()]);
-  expect(feedText()).toContain('Awaiting you');
-  act(() => textButton('Release v1.2.0').click());
+  expect(feedText()).toContain('Needs approval');
+  act(() => textButton('Publish').click());
   const decide = screen.callOf('release.decide');
   expect(decide).toMatchObject({ projectId: 'p-a', call: { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'go' } } });
   await screen.answerCall(decide, { ok: true });
@@ -1255,11 +1255,13 @@ test('a tool-posted release approval is one live card that follows the releases 
   // the Releases screen moves it on: the chat's card follows without a second subscription
   show([releaseRow({ state: 'held', lastError: 'docker push refused' })]);
   expect(feedText()).toContain('Release failed: docker push refused');
-  act(() => textButton('Retry release').click());
+  act(() => textButton('Retry').click());
   expect(screen.callOf('pipeline.retry')).toMatchObject({ call: { input: { target: 'milestone', milestoneId: MILESTONE } } });
 
   show([releaseRow({ state: 'released', releasedAt: 6_000, commitId: 'abcdef1234567890' })]);
-  expect(feedText()).toContain('Released');
+  const strip = document.querySelector<HTMLElement>('[role="list"] details:not([open]) > summary');
+  expect(strip?.textContent).toContain('Released v1.2.0');
+  act(() => strip?.click());
   act(() => textButton('Releases').click());
   expect(window.location.hash).toBe('#/p/p-a/releases');
   window.location.hash = '';
