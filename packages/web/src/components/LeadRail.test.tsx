@@ -97,6 +97,17 @@ test('blocked storage leaves keyboard resizing available', () => {
   vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
   const rail = dock();
   const handle = rail.querySelector('[role="separator"]')!;
+  act(() => void handle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowLeft' })));
+  expect(rail.style.width).toBe('348px');
+});
+
+test('the width bounds are 340-720 and clamp a narrower stored width and keyboard shrinking', () => {
+  localStorage.setItem('relay.leadRail.width', '280');
+  const rail = dock();
+  const handle = rail.querySelector('[role="separator"]')!;
+  expect(handle.getAttribute('aria-valuemin')).toBe('340');
+  expect(handle.getAttribute('aria-valuemax')).toBe('720');
+  expect(rail.style.width).toBe('340px');
   act(() => void handle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' })));
   expect(rail.style.width).toBe('340px');
 });
