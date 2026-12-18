@@ -274,7 +274,25 @@ test('an exchange shows its work live and folds it once answered, summarises com
   act(() => root.unmount());
 });
 
-test('a batched Lead wake is one envelope strip (worst dot, count, senders and tones) that opens to one card per note', async () => {
+test('a single Lead wake opens an inline preview from a hairline mail row', async () => {
+  const text = 'You have 1 new message:\n\n[report from Relay] Slice "Board polish" completed in 4m 41s (commit 789d9cfa).';
+  const root = render([owner(1, 'Ship it'), { kind: 'user_message', ...base(2), text, source: 'system', attachments: [] }]);
+  const strip = byText('Board polish completed');
+  const row = strip.closest('[data-activity][data-wake]');
+  expect(row?.className).toContain('border-y border-edge');
+  expect(strip.className).toContain('max-sm:h-11');
+  expect(strip.className).toContain('focus-visible:outline-primary');
+  expect(strip.querySelector('strong')?.textContent).toBe('Relay');
+  expect(strip.querySelector('.lucide-mail + [data-tone="completed"]')?.className).toContain('absolute');
+  expect(strip.querySelector('time')?.className).toContain('tabular-nums');
+  expect(row?.textContent).not.toContain('Commit');
+  await click(strip);
+  expect(row?.querySelector('[data-slot="collapsible-content"]')?.className).toContain('border-dashed');
+  expect(row?.querySelector('li')?.textContent).toBe('Board polish completed · 4m 41sCommit 789d9cfa');
+  act(() => root.unmount());
+});
+
+test('a batched Lead wake is one envelope strip (worst dot, count, senders and tones) that opens to separated inline notes', async () => {
   const notes = [
     '[report from Relay] Slice "Board polish" completed in 4m 41s (commit 789d9cfa).',
     '[report from Relay] Slice "Releases page" held after 9m 32s: Reviewer needs a decision',
@@ -287,18 +305,18 @@ test('a batched Lead wake is one envelope strip (worst dot, count, senders and t
   expect(strip.textContent).toContain('Relay, Architect · 1 held · 2 completed');
   expect(strip.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('held'); // the worst news colours the strip
   expect(document.body.textContent).not.toContain('You have 3 new messages');
-  const wakeCards = () => Array.from(document.getElementById(strip.getAttribute('aria-controls') ?? '')?.querySelectorAll('article') ?? [], (each) => each.textContent);
-  expect(wakeCards()).toHaveLength(0);
+  const preview = () => document.getElementById(strip.getAttribute('aria-controls') ?? '');
+  expect(preview()).toBeNull();
 
   await click(strip);
   expect(strip.getAttribute('aria-expanded')).toBe('true');
-  const cards = wakeCards();
-  expect(cards).toEqual([
+  expect(preview()?.querySelector('article')).toBeNull();
+  expect(preview()?.querySelector('ul')?.className).toContain('divide-y');
+  expect(Array.from(preview()?.querySelectorAll('li') ?? [], (note) => note.textContent)).toEqual([
     'RelayBoard polish completed · 4m 41sCommit 789d9cfa',
     'RelayReleases page held · 9m 32sReviewer needs a decision',
     'ArchitectInbox spec completed3 slices, no schema change',
   ]);
-  expect(document.getElementById(strip.getAttribute('aria-controls') ?? '')).not.toBeNull();
   act(() => root.unmount());
 });
 

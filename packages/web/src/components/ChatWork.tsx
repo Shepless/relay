@@ -4,10 +4,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/colla
 import { RelayLoader } from '../ui/relay-logo';
 import { TerminalOutput } from './ansi';
 import { activityOf, toolSummary, wakeOf, workSummary, type ActivityItem, type WakeMessage, type WakeTone, type WorkItem } from './chat-exchanges';
-import { Badge } from './relay/Badge';
 import { chatSurface } from './InlineCard';
 import { Icon, type IconName } from './relay/Icon';
-import { Card } from './relay/Panel';
 import { StatusDot, type StatusTone } from './relay/Status';
 
 /** Reads the full output of a tool call whose output the transcript cut short (`chat.itemBlob`), by its item id. */
@@ -235,47 +233,49 @@ function batchSummary(messages: readonly WakeMessage[]): string {
 
 const clock = (at: number): string => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 
-/**
- * Mail that woke Lead, as a slim envelope strip: the worst news's dot, who sent it (or how many), one line of what it
- * says and when; the whole strip opens to one card per note.
- */
 function WakeStrip({ messages, at }: { readonly messages: readonly WakeMessage[]; readonly at: number }) {
   const [first] = messages;
   if (first === undefined) return null;
   const many = messages.length > 1;
   const worst = BY_SEVERITY.find((tone) => messages.some((message) => message.tone === tone)) ?? 'info';
   return (
-    <Collapsible data-activity data-wake className="caption flex min-w-0 flex-col gap-1.5 py-1">
-      <CollapsibleTrigger className={`${chatSurface} group flex h-8 w-full items-center gap-2 px-3 text-left text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:h-11`}>
-        <Icon name="message-square" size={16} />
-        <Badge variant="outline" className="max-w-32 gap-1.5">
-          <StatusDot tone={WAKE_TONE[worst]} />
-          <span className="truncate">{many ? `${messages.length} new` : first.sender}</span>
-        </Badge>
-        <span className="min-w-0 flex-1 truncate">{many ? batchSummary(messages) : first.headline}</span>
-        <time dateTime={new Date(at).toISOString()} className="caption shrink-0">
+    <Collapsible data-activity data-wake className="caption min-w-0 border-y border-edge tabular-nums">
+      <CollapsibleTrigger className="group flex h-8 w-full items-center gap-2 px-1 text-left text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:h-11">
+        <span className="relative shrink-0">
+          <Icon name="mail" />
+          <StatusDot tone={WAKE_TONE[worst]} className="absolute -top-0.5 -right-0.5 ring-1 ring-background" />
+        </span>
+        <strong className="max-w-32 truncate font-semibold text-foreground">{many ? `${messages.length} new` : first.sender}</strong>
+        <span className={cn('min-w-0 flex-1 truncate text-muted-foreground', !many && 'group-data-[state=open]:invisible')}>{many ? batchSummary(messages) : first.headline}</span>
+        <time dateTime={new Date(at).toISOString()} className="shrink-0 tabular-nums">
           {clock(at)}
         </time>
         <Icon name="chevron-right" size={16} className="transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
       </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-1.5">
-        {messages.map((message, index) => (
-          <WakeCard key={index} message={message} />
-        ))}
+      <CollapsibleContent className="mr-1 ml-7 border-t border-dashed border-edge">
+        <ul className="divide-y divide-edge">
+          {messages.map((message, index) => (
+            <WakePreview key={index} message={message} batch={many} />
+          ))}
+        </ul>
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
-function WakeCard({ message }: { readonly message: WakeMessage }) {
+function WakePreview({ message, batch }: { readonly message: WakeMessage; readonly batch: boolean }) {
   return (
-    <Card className="gap-1.5 p-3">
-      <p className="flex min-w-0 items-center gap-2">
-        <StatusDot tone={WAKE_TONE[message.tone]} />
-        <span className="shrink-0 font-medium">{message.sender}</span>
-        <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{message.headline}</span>
+    <li className="space-y-1 py-2 [overflow-wrap:anywhere]">
+      <p className="flex items-baseline gap-2">
+        {batch && (
+          <>
+            <StatusDot tone={WAKE_TONE[message.tone]} />
+            <strong className="max-w-32 font-semibold">{message.sender}</strong>
+          </>
+        )}
+        <span className="min-w-0">{message.headline}</span>
       </p>
-      {message.body !== '' && <p className="leading-relaxed whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">{message.body}</p>}
-    </Card>
+      {message.body !== '' && <p className="leading-relaxed whitespace-pre-wrap text-muted-foreground">{message.body}</p>}
+    </li>
   );
 }
