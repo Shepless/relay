@@ -22,7 +22,7 @@ import { ensureVersionFree, nextReleaseVersion, suggestedTrainVersions } from '.
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishPhase, PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
-import type { GateFacts, PublishedImage } from '../release/publish-plan';
+import type { GateFacts, PublishedImage, PublishPlan } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
 import { withCleanTree } from '../release/clean-tree';
 import { ensureMilestoneBranch, type landMilestoneBranch } from '../git/milestone-branch';
@@ -977,11 +977,24 @@ async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { 
   }
 }
 
+/**
+ * The commit a release's publish ships: its stored pin, else the head its gate planned the companion images at, else null
+ * (no plan: the caller takes the main branch's head). A stored pin that is not the plan's head means the plan describes other
+ * code than would be tagged, so the publish refuses rather than skip an image that changed in between.
+ */
+function publishCommit(pinned: string | null, plan: PublishPlan | null): string | null {
+  if (plan === null) return pinned;
+  if (pinned !== null && pinned !== plan.headCommitId) {
+    throw new Error(`The release is pinned to ${pinned}, but its image plan was made at ${plan.headCommitId}; plan the images again before publishing`);
+  }
+  return plan.headCommitId;
+}
+
 const RELEASE_OF_KEY = 'SELECT id, version, commit_id AS commitId FROM releases WHERE idempotency_key = ?';
 
 /**
  * Publishes the release through the target it pinned: its version checked free once more (`ensureVersionFree`) and its
- * commit pinned (the main branch's head, the first time), each kept on the release before anything is published, so a
+ * commit pinned (the commit its image plan was made at, else the main branch's head, the first time), each kept on the release before anything is published, so a
  * resume publishes the same version from the same commit. Each phase it enters is recorded (`publishPhase`) and cleared
  * only when the release is released.
  */
@@ -992,9 +1005,10 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
   const store = new ReleaseStore(conn);
   await pinDeployment(deps, row.id);
   const target = pinnedDeployment(conn, request.idempotencyKey);
-  const version = await ensureVersionFree(conn, worktrees.project.repoDir, request.version, { releaseId: row.id, idempotencyKey: request.idempotencyKey }, request.signal);
   const handler = handlerFor(target);
-  const commitId = handler.pinsCommit(target) ? row.commitId ?? await worktrees.mainHead() : row.commitId;
+  // Resolved before the version check or any publish work, so a pin that disagrees with the plan fails with nothing started.
+  const commitId = handler.pinsCommit(target) ? publishCommit(row.commitId, store.publishPlan(row.id)) ?? await worktrees.mainHead() : row.commitId;
+  const version = await ensureVersionFree(conn, worktrees.project.repoDir, request.version, { releaseId: row.id, idempotencyKey: request.idempotencyKey }, request.signal);
   conn.transaction(() => store.pin(row.id, { version, ...(commitId ? { commitId } : {}) }, now()));
   const onPhase = (phase: PublishPhase): void => conn.transaction(() => store.setPhase(row.id, phase, now()));
   // A release with companion images keeps each image's digest as it is pushed, so a retry after a partial push resumes from the failed one.

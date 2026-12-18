@@ -333,7 +333,11 @@ test('the live gate plans companion images by the files changed since the last r
   const head = sh(repo, 'rev-parse', 'main');
   conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(COMPANION_DEPLOYMENT), 'r1');
   const asked: unknown[] = [];
+  const started: unknown[] = [];
+  const startedAt = (): unknown[] => [...new Set(started)]; // every image's job starts at the one commit
+  const releaseCommit = (): unknown => (conn.prepare("SELECT commit_id AS commitId FROM releases WHERE id = 'r1'").get() as { commitId: string | null }).commitId;
   const adapters = releaseLive(conn, root, repo, (input) => {
+    if (input.op === 'start') started.push(input.commitId);
     if ('targets' in input) {
       asked.push(input);
       return { results: (input.targets as { id: string; image: string; tag: string }[]).map((target) => ({ ...target, status: 'missing', digest: null, error: null })) } as unknown as ReleaseJobOutput;
@@ -358,9 +362,37 @@ test('the live gate plans companion images by the files changed since the last r
   conn.prepare("UPDATE releases SET state = 'awaiting_gate'").run(); // a plan is only written while the release can still change
   conn.transaction(() => new ReleaseStore(conn).savePublishPlan('r1', plan!, 1));
   conn.prepare("UPDATE releases SET state = 'running'").run();
-  await adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' });
+  // Main moves on while the plan is under review: the publish still ships the commit the plan was made at.
+  commit(repo, { 'updater/main.go': 'package main // moved\n' });
+  const moved = sh(repo, 'rev-parse', 'main');
+  expect(moved).not.toBe(head);
+  const request = { idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' };
+  await adapters.release.publish.publish(request);
   await adapters.settled('release:r1');
   expect(new ReleaseStore(conn).publishedImages('r1').map(({ id, status }) => [id, status])).toEqual([['docs', 'skipped'], ['primary', 'pushed'], ['updater', 'pushed'], ['signer', 'pushed']]);
+  expect(startedAt()).toEqual([head]);
+  expect(releaseCommit()).toBe(head);
+  expect(sh(join(root, 'remote.git'), 'rev-parse', 'v1.0.0^{commit}')).toBe(head);
+
+  // A pin that disagrees with the plan fails before any job starts, and is left as it was.
+  conn.prepare("UPDATE releases SET commit_id = ? WHERE id = 'r1'").run(moved);
+  started.length = 0;
+  await expect(adapters.release.publish.publish(request)).rejects.toThrow(`pinned to ${moved}, but its image plan was made at ${head}`);
+  expect(startedAt()).toEqual([]);
+  expect(releaseCommit()).toBe(moved);
+
+  // A retry before git unpins the commit and the plan, so the publish takes main's new head.
+  conn.prepare("UPDATE releases SET state = 'held', data_json = json_remove(json_remove(data_json, '$.publishPhase'), '$.publishedImages') WHERE id = 'r1'").run();
+  conn.transaction(() => new ReleaseStore(conn).unpinForRetry('r1', 2));
+  conn.prepare("UPDATE releases SET target = ? WHERE id = 'r1'").run(JSON.stringify(COMPANION_DEPLOYMENT));
+  const fresh = await adapters.release.prepareGate(new ReleaseStore(conn).load('r1')!, base);
+  expect(fresh?.headCommitId).toBe(moved);
+  conn.transaction(() => new ReleaseStore(conn).savePublishPlan('r1', { ...plan!, headCommitId: moved }, 3));
+  conn.prepare("UPDATE releases SET state = 'running' WHERE id = 'r1'").run();
+  await adapters.release.publish.publish({ ...request, version: 'v1.0.1' });
+  await adapters.settled('release:r1');
+  expect(startedAt()).toEqual([moved]);
+  expect(releaseCommit()).toBe(moved);
 });
 
 test('the live gate pins an unpinned release to the project\'s deployment and announces it even with no companions, and never overwrites a deployment saved meanwhile', async () => {
