@@ -7,7 +7,7 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailCard, RailGroup } from './lead-rail-parts';
-import { TRACK_STATE } from './PlaybookRunCard';
+import { playbookStepMs, spent, TRACK_STATE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
 import { CardError, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
@@ -159,18 +159,22 @@ function WorkMetadata({ workflow, attention, activeModel, activeRunner, activeEf
   );
 }
 
+function sliceElapsedMs(now: number | undefined, start: number | undefined) {
+  return now !== undefined && start !== undefined ? now - start : undefined;
+}
+
 export function SliceCard({ slice, status, cue, now, onOpenSlice, projectId }: SliceCardProps) {
   const attention = status.kind === 'waiting_owner' ? attentionFor(status, slice.budgetCapReached) : undefined;
-  const elapsed = now !== undefined && slice.stepStartedAt !== undefined ? duration(now - slice.stepStartedAt) : undefined;
+  const elapsedMs = sliceElapsedMs(now, slice.stepStartedAt);
   const showSteps = (now !== undefined || attention) && slice.currentStep;
-  const age = attention ? duration(Date.now() - slice.updatedAt) : cue ?? elapsed;
+  const age = attention ? duration(Date.now() - slice.updatedAt) : cue ?? (elapsedMs === undefined ? undefined : duration(elapsedMs));
   return (
     <WorkCard kind="slice" title={sliceTitle(slice)} cue={age} onClick={() => onOpenSlice(slice.sliceId)}
       attention={attention} retry={projectId ? <RetryButton projectId={projectId} sliceId={slice.sliceId} /> : undefined}
       indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}>
       <WorkMetadata attention={attention} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
-      {showSteps && <SliceSteps slice={slice} status={status} attention={attention} />}
+      {showSteps && <SliceSteps elapsedMs={elapsedMs} slice={slice} status={status} attention={attention} />}
     </WorkCard>
   );
 }
@@ -179,20 +183,15 @@ function stepOutcomeOf(outcomes: WorkRailSlice['stepOutcomes'], name: string | u
   return name !== undefined && outcomes && Object.hasOwn(outcomes, name) ? outcomes[name] : undefined;
 }
 
-function spent(done: boolean, ms: number | null | undefined) {
-  if (!done || ms == null) return '';
-  const seconds = Math.round(ms / 1000);
-  return seconds < 60 ? ` (${duration(ms)})` : ` (${Math.floor(seconds / 60)}m ${seconds % 60}s)`;
-}
-
-function SliceSteps({ slice, status, attention }: RailSlice & { attention: Attention | undefined }) {
+function SliceSteps({ slice, status, attention, elapsedMs }: RailSlice & { elapsedMs: number | undefined; attention: Attention | undefined }) {
   const { currentStep, stepNames, stepOutcomes } = slice;
   if (!currentStep) return null;
   const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
   const current = !attention ? 'running' : attention.action === 'retry' ? 'failed' : 'waiting';
   const steps = names.map((name, i) => {
     const outcome = name === currentStep ? current : stepOutcomeOf(stepOutcomes, name) ?? 'pending';
-    return railStep(name, outcome, slice.stepDurationsMs?.[i], status.kind === 'retrying');
+    const ms = name === currentStep ? elapsedMs : slice.stepDurationsMs?.[i];
+    return railStep(name, outcome, ms, status.kind === 'retrying');
   });
   return <S1StepTrack steps={steps} />;
 }
@@ -203,11 +202,11 @@ function railStep(name: string, outcome: keyof typeof TRACK_STATE, ms: number | 
   const state = TRACK_STATE[outcome];
   const label = readable(name);
   const word = state === 'active' && retrying ? 'Retrying' : STEP_WORD[state];
-  return { label, state, tooltip: `${label} · ${word}${spent(state === 'done', ms)}` };
+  return { label, state, tooltip: `${label} · ${word}${state === 'done' || state === 'active' ? spent(ms) : ''}` };
 }
 
-function playbookStep({ name, status, startedAt, endedAt }: RailPlaybook['steps'][number]) {
-  return railStep(name, status, startedAt === null || endedAt === null ? null : endedAt - startedAt);
+function playbookStep(step: RailPlaybook['steps'][number], now: number) {
+  return railStep(step.name, step.status, playbookStepMs(step, now));
 }
 
 /** A playbook run as a rail card, opening its inspector. */
@@ -227,7 +226,7 @@ export function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPl
           <span className="truncate">{plainTitle(run.title)}</span>
         </span>
       } />
-      {showSteps && <S1StepTrack steps={run.steps.map(playbookStep)} />}
+      {showSteps && <S1StepTrack steps={run.steps.map(step => playbookStep(step, now))} />}
     </WorkCard>
   );
 }

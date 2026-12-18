@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { TooltipProvider } from '../ui/tooltip';
 import type { ChatItem } from './chat-exchanges';
 import { ChatFeed, type ChatActions } from './ChatFeed';
 import type { PlaybookActions } from './PlaybookRunCard';
@@ -31,6 +32,7 @@ afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const actions: ChatActions = {
@@ -64,7 +66,7 @@ function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null
   roots.push(root);
   const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
   return async (items, playbook = null) => {
-    act(() => root.render(<ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} artifactActions={{ recordUrl }} playbook={playbook} />));
+    act(() => root.render(<TooltipProvider><ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} artifactActions={{ recordUrl }} playbook={playbook} /></TooltipProvider>));
     await settle();
   };
 }
@@ -88,7 +90,7 @@ test('a running playbook shows its routed model, effort and elapsed time, opens 
   await render([notice('running', routed)], { stop, resolveGate: vi.fn(), openStep });
 
   expect(text('[data-slot="card-head"]')).toBe('InvestigateRunning');
-  expect(text('[aria-current="step"]')).toBe('Investigate, active');
+  expect(text('[aria-current="step"]')).toBe('Investigate');
   expect(text('summary')).toMatch(/^gpt-5\.4 · high · \d+/);
   await act(async () => card()?.querySelector('summary')?.click());
   expect(card()?.textContent).toContain('Why is the build slow?');
@@ -217,4 +219,18 @@ test('a gate with a step before it offers to revise that step: it needs a note, 
   await render([notice('awaiting_gate', [step('approve', 'waiting', { type: 'gate' })])], actions);
   expect(button('Revise')).toBeUndefined();
   expect(button('Approve')).toBeDefined();
+});
+
+test('an open running tooltip counts from the step start independently of total run time', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  await mount()([notice('running', [
+    step('plan', 'succeeded', { startedAt: Date.now() - 100_000, endedAt: Date.now() - 59_000 }),
+    step('draft', 'running', { startedAt: Date.now() - 59_000 }),
+  ])]);
+  await act(async () => card()?.querySelector<HTMLElement>('[aria-current="step"] [data-slot="tooltip-trigger"]')?.focus());
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Draft · Running (59s)');
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Draft · Running (1m 0s)');
+  expect(text('summary')).toContain('1:41');
 });

@@ -1,5 +1,5 @@
 import type { RpcOutput, RunId } from '@relay-v3/contract';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { messageOf } from '../transport/error';
 import { formatElapsed } from './update-splash-state';
 import { stepLabel } from './roadmap-card-model';
@@ -52,13 +52,47 @@ export const TRACK_STATE = {
   pending: 'pending', running: 'active', waiting: 'needs_user', succeeded: 'done', failed: 'failed', stopped: 'failed',
 } as const;
 
-function Elapsed({ start }: { readonly start: number }) {
+export function spent(ms: number | null | undefined) {
+  if (ms == null) return '';
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  return seconds < 60 ? ` (${seconds}s)` : ` (${Math.floor(seconds / 60)}m ${seconds % 60}s)`;
+}
+
+export function playbookStepMs({ status, startedAt, endedAt }: Pick<PlaybookStep, 'status' | 'startedAt' | 'endedAt'>, now: number) {
+  const end = endedAt ?? (status === 'running' ? now : null);
+  return startedAt === null || end === null ? null : end - startedAt;
+}
+
+function RunProgress({ run, actions, attachments, children }: Omit<PlaybookRunCardProps, 'openRecord'> & { attachments: string; children: ReactElement }) {
+  const running = run.state === 'running';
+  const prompt = running ? '' : objectiveOf(run);
+  const start = running ? run.steps.find(step => step.startedAt !== null)?.startedAt : null;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (start == null) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
-  return <span className="shrink-0 tabular-nums">{formatElapsed(now - start)}</span>;
+  }, [start]);
+  return <>
+    {run.steps.length > 1 && <S1StepTrack steps={run.steps.map(step => {
+      const label = stepLabel(step.name);
+      const state = TRACK_STATE[step.status];
+      if (state !== 'active') return { label, state };
+      return { label, state, tooltip: `${label} · Running${spent(playbookStepMs(step, now))}` };
+    })} />}
+    <div className="flex min-w-0 flex-wrap items-start gap-2">
+      {prompt && <p className="basis-full text-muted-foreground">{prompt}</p>}
+      <details className="group min-w-0 flex-1 open:basis-full">
+        <summary className="caption flex min-h-11 cursor-pointer list-none items-center gap-1 text-muted-foreground md:min-h-7">
+          <Icon name="chevron-right" size={14} className="group-open:rotate-90" />
+          <RunRoute run={run} attachments={attachments} />
+          {start != null && <> · <span className="shrink-0 tabular-nums">{formatElapsed(now - start)}</span></>}
+        </summary>
+        {children}
+      </details>
+      {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
+    </div>
+  </>;
 }
 
 export function PlaybookRunCard(props: PlaybookRunCardProps) {
@@ -87,10 +121,9 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
         </>
       }
     >
-      {run.steps.length > 1 && <S1StepTrack steps={run.steps.map(({ name, status }) => ({
-        label: stepLabel(name), state: TRACK_STATE[status],
-      }))} />}
-      <RunInfo {...props} attachments={attachments} />
+      <RunProgress run={run} actions={actions} attachments={attachments}>
+        <RunDetails {...props} />
+      </RunProgress>
       {waiting && actions !== null && <GateControl compact runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
     </InlineCard>
   );
@@ -110,27 +143,6 @@ function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string 
       {attachments}
     </span>
   </>;
-}
-
-function RunInfo({ attachments, ...props }: PlaybookRunCardProps & { readonly attachments: string }) {
-  const { run, actions } = props;
-  const running = run.state === 'running';
-  const prompt = running ? '' : objectiveOf(run);
-  const start = run.steps.find((step) => step.startedAt !== null)?.startedAt;
-  return (
-    <div className="flex min-w-0 flex-wrap items-start gap-2">
-      {prompt && <p className="basis-full text-muted-foreground">{prompt}</p>}
-      <details className="group min-w-0 flex-1 open:basis-full">
-        <summary className="caption flex min-h-11 cursor-pointer list-none items-center gap-1 text-muted-foreground md:min-h-7">
-          <Icon name="chevron-right" size={14} className="group-open:rotate-90" />
-          <RunRoute run={run} attachments={attachments} />
-          {running && start != null && <> · <Elapsed start={start} /></>}
-        </summary>
-        <RunDetails {...props} />
-      </details>
-      {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
-    </div>
-  );
 }
 
 const objectiveOf = (run: PlaybookRun) => plainTitle(remainingMarkdown(run.objective, plainTitle(run.title) || run.workflowSlug));

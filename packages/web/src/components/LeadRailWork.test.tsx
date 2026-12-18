@@ -64,6 +64,7 @@ afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 /** A window as wide as `xl` (1280px) or not: only the rail's own `min-width: 1280px` query matches when wide. */
@@ -256,6 +257,7 @@ function expectStepNodes(steps: HTMLElement[]) {
 }
 
 test('active repair shows one code, workflow, provider, effort and a focusable tooltip for each step', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const live = railSlice(1, 'A **very long** slice title (M6-1)', {
     currentStep: 'repair', stepStartedAt: Date.now() - 42_000, activeModel: 'gpt-6.3-astra', activeRunner: 'codex',
@@ -270,7 +272,7 @@ test('active repair shows one code, workflow, provider, effort and a focusable t
   expect(slice?.querySelector('[data-provider-logo="codex"]')).not.toBeNull();
   expect(slice?.querySelector('[data-work-type="feature"] svg')).not.toBeNull();
   const steps = Array.from(slice!.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
-  expect(steps.map(step => step.ariaLabel)).toEqual(['Build · Done (1m 14s)', 'Test · Failed', 'Review · Done', 'Repair · Running', 'Merge · Pending']);
+  expect(steps.map(step => step.ariaLabel)).toEqual(['Build · Done (1m 14s)', 'Test · Failed', 'Review · Done', 'Repair · Running (42s)', 'Merge · Pending']);
   expectStepNodes(steps);
   for (const [i, trigger] of steps.entries()) {
     expect(trigger.classList.contains('flex-col')).toBe(true);
@@ -285,6 +287,7 @@ test('active repair shows one code, workflow, provider, effort and a focusable t
 });
 
 test('multi-step playbooks show the active model and completed step durations', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const run = playbook(2, 'Research', 'running', [
     step('investigate', 'agent', 'succeeded', { startedAt: 1000, endedAt: 75000 }),
@@ -298,9 +301,21 @@ test('multi-step playbooks show the active model and completed step durations', 
   expect(card.textContent).toBe('Design the daily workspace overhaul1mResearchClaude OpusInvestigateDraftReview');
   expect(card.querySelector('[data-provider-logo="claude"]')).not.toBeNull();
   const steps = Array.from(card.querySelectorAll<HTMLElement>('[data-slot="tooltip-trigger"]'));
-  expect(steps.map(step => step.ariaLabel)).toEqual(['Investigate · Done (1m 14s)', 'Draft · Running', 'Review · Pending']);
-  await act(async () => steps[0]!.focus());
-  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Investigate · Done (1m 14s)');
+  expect(steps.map(step => step.ariaLabel)).toEqual(['Investigate · Done (1m 14s)', 'Draft · Running (1m 0s)', 'Review · Pending']);
+  await act(async () => steps[1]!.focus());
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Draft · Running (1m 1s)');
 });
 
 const textOf = (row: HTMLElement | undefined, selector: string, prop: 'textContent' | 'className' = 'textContent') => row?.querySelector(selector)?.[prop];
+
+test('retrying keeps counting from the current slice step start', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const retry = railSlice(1, 'Retry', { currentStep: 'review', nextRetryAt: Date.now() + 5000, stepStartedAt: Date.now() - 83_000 });
+  renderRail({ ...BUSY, work: { ...WORK, active: [retry] } });
+  await act(async () => rows('Active')[0]?.querySelector<HTMLElement>('[data-slot="tooltip-trigger"]')?.focus());
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Review · Retrying (1m 23s)');
+  await act(async () => { vi.advanceTimersByTime(1000); });
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Review · Retrying (1m 24s)');
+});
