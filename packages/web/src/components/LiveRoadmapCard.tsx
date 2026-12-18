@@ -69,10 +69,7 @@ function ScopedCard({ mode, changes, projectId, readOnly, onOpenSlice, onOpenRoa
       const row = groups.flatMap((group) => group.rows)[0];
       if (!row) return null;
       const milestone = groups.find(group => group.mark !== null);
-      const context = <>
-        <MarkBadge mark={row.mark} />
-        {milestone && <MilestoneLine group={milestone} />}
-      </>;
+      const context = milestone && <MilestoneLine group={milestone} marked={false} />;
       return row.live ? (
         <LiveSliceCard slice={row.live} projectId={readOnly || !loaded ? null : projectId} code={row.code} open={() => onOpenSlice(row.sliceId)}>
           {context}
@@ -129,10 +126,10 @@ function Title({ text, removed, className }: { readonly text: string; readonly r
 }
 
 /** A milestone changed beside its slices: what happened to it, said quietly in one line. */
-function MilestoneLine({ group }: { readonly group: Group }) {
+function MilestoneLine({ group, marked = true }: { readonly group: Group; readonly marked?: boolean }) {
   return (
     <div className="small flex min-w-0 items-center gap-2 text-muted-foreground">
-      {group.mark !== null && <MarkBadge mark={group.mark} />}
+      {marked && group.mark !== null && <MarkBadge mark={group.mark} />}
       {group.code !== null && <span className="caption shrink-0">{group.code}</span>}
       <Title text={group.title} removed={group.mark === '−'} />
     </div>

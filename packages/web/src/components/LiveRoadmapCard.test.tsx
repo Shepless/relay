@@ -96,7 +96,7 @@ test('the card takes its mode from how much changed: a full slice card, compact 
   expect(text()).toContain('Feature');
   expect(text()).toContain('M6 · 3');
   expect(text()).toContain('Plan to merged in 10 min · merging took 9 s');
-  expect(text()).toContain('2 checks · 2 of 2 checked ›');
+  expect(text()).not.toContain('checked'); // no checks button
   expect(all('ol[aria-label="Steps"] li').map((step) => step.textContent)).toEqual(['Build, done', 'Merge, done']); // a repair step only once it ran
   cleanup();
 
@@ -117,7 +117,7 @@ test('the card takes its mode from how much changed: a full slice card, compact 
   await sliceWithMilestone.show({ milestones: [liveMilestone(6)], slices: [live(3, 6)] });
   expect(text()).toContain('Slice');
   expect(text()).toContain('M6Milestone 6');
-  expect(all('[aria-label="Added"]')).toHaveLength(2);
+  expect(all('[aria-label="Added"]')).toHaveLength(0); // no raw + marks on the one slice's card
   cleanup();
 
   // a milestone changed beside slices of another: grouped, so neither is dropped

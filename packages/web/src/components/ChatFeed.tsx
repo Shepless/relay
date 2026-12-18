@@ -2,7 +2,6 @@ import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { WorkTarget } from '../layouts/nav';
 import { cn } from '../ui/cn';
-import { RelayLoader } from '../ui/relay-logo';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { AnnotationCard } from './AnnotationCard';
@@ -566,7 +565,6 @@ function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }
           <Icon name="Sparkle" size={12} />
         </span>
         <span className="font-medium text-foreground">{author}</span>
-        {live && <RelayLoader label="Replying" className="size-3.5" />}
         {replaced === 'retried' && <Badge>Retried</Badge>}
       </div>
       {entries.map(entryView)}

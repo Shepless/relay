@@ -182,11 +182,6 @@ export function timingLine({ timing }: ScopeSlice, status: SliceStatus, now: num
   return timing.startedAt === null ? null : `Started ${span(now - timing.startedAt)} ago`;
 }
 
-/** A slice's checks: `2 checks · 2 of 2 checked`; null when it has none. */
-export function checksLine({ met, total }: ScopeSlice['checks']): string | null {
-  return total === 0 ? null : `${plural(total, 'check')} · ${met} of ${total} checked`;
-}
-
 /** A workflow step's name as a word: `fix-review` reads `Fix review`. */
 export function stepLabel(name: string): string {
   const words = name.replace(/[-_]+/g, ' ').trim();

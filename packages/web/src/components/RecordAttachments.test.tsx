@@ -161,6 +161,7 @@ test('the picker filters by name, greys out attached records, and attaches the c
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('No files match.');
   await type('Filter files', '');
 
+  expect(button('Attach').querySelector('svg.lucide-paperclip')).not.toBeNull();
   expect(button('Attach').disabled).toBe(false); // the trigger; the picker's own Attach waits for a choice
   const attach = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((each) => each.textContent === 'Attach') as HTMLButtonElement;
   expect(attach().disabled).toBe(true);

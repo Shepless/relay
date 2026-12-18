@@ -7,7 +7,7 @@ import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
 import { S1StepTrack } from './StepTrack';
-import { checksLine, stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
+import { stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { useSlideOver } from '../layouts/slide-over';
 import { Button } from './relay/Button';
@@ -65,7 +65,6 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
 }) {
   const status = sliceStatusOf(slice);
   const timing = timingLine(slice, status, Date.now());
-  const checks = checksLine(slice.checks);
   const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
   const steps = slice.steps.filter(step => step.type !== 'repair' || step.status !== 'pending');
   return (
@@ -83,7 +82,6 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
         {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
         <S1StepTrack steps={steps.map(step => ({ label: stepLabel(step.name), state: STEP_STATE[step.status] }))} />
       </>}
-      {checks && <Button variant="ghost" size="sm" className="self-start max-md:h-11" onClick={open}>{checks} ›</Button>}
       {decision && projectId && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
       <OpenSlice open={open} />
     </InlineCard>

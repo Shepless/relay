@@ -53,17 +53,19 @@ export function InlineCard(props: InlineCardProps | StripProps) {
   return (
     <div data-slot="card" className="min-w-0 [overflow-wrap:anywhere]">
       <Panel className={chatSurface}>
-        <div className="flex min-w-0 flex-col gap-2 px-3 py-2.5 text-[13px]">
-          <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-col text-[13px]">
+          <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2 border-b border-edge px-3 py-2">
             <span className="caption shrink-0 text-muted-foreground [&>svg]:size-4 [&>svg]:stroke-[1.75]">{icon}</span>
             {badge}
           </div>
-          {children}
-          {settled !== undefined && (
-            <div data-slot="settled" className="flex min-w-0 items-start gap-2 [&>span]:min-w-0 [&>svg]:mt-0.5 [&>svg]:shrink-0">
-              {settled}
-            </div>
-          )}
+          <div className="flex min-w-0 flex-col gap-2 px-3 py-2.5">
+            {children}
+            {settled !== undefined && (
+              <div data-slot="settled" className="flex min-w-0 items-start gap-2 [&>span]:min-w-0 [&>svg]:mt-0.5 [&>svg]:shrink-0">
+                {settled}
+              </div>
+            )}
+          </div>
         </div>
       </Panel>
     </div>

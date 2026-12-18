@@ -226,7 +226,7 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
   return (
     <Popover open={open} onOpenChange={toggle}>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" icon="plus">Attach</Button>
+        <Button size="sm" variant="ghost" icon="paperclip">Attach</Button>
       </PopoverTrigger>
       <PopoverContent align="end" aria-label="Attach a project file" className="flex w-[min(340px,calc(100vw-2rem))] flex-col gap-2 p-0">
         <div className="flex items-center gap-2 border-b border-border px-3 py-2 font-medium">

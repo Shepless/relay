@@ -227,7 +227,7 @@ function Choices({ question, wizard }: { readonly question: WizardQuestion; read
     </div>
   );
   return (
-    <div role="group" aria-label={title} className="flex flex-wrap gap-1.5">
+    <div role="group" aria-label={title} className="flex flex-col gap-1.5">
       {question.options.map((option, index) =>
         kind === 'multi' ? (
           <TickRow key={option.label} option={option} ticked={draft.ticks.includes(option.label)} disabled={blocked} onTick={tick} />
@@ -250,7 +250,7 @@ function without<T>(picks: Readonly<Record<string, T>>, key: string): Readonly<R
   return rest;
 }
 
-const ROW = 'flex h-auto min-h-11 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-secondary px-3 py-1 text-left whitespace-normal hover:bg-selected md:min-h-7 pointer-coarse:h-auto pointer-coarse:min-h-11';
+const ROW = 'flex h-auto min-h-11 w-full min-w-0 max-w-full cursor-pointer items-center justify-start gap-1.5 rounded-lg border border-hairline bg-secondary px-3 py-1 text-left whitespace-normal hover:bg-selected md:min-h-7 pointer-coarse:h-auto pointer-coarse:min-h-11';
 const PICKED = 'border-primary bg-selection';
 
 /** A `multi` step's answers as sent: one `- <label>` line each, so a label with a comma stays whole. */
@@ -342,7 +342,7 @@ function AnswerBox({ attachments, text, onText }: AnswerBoxProps) {
       <Textarea aria-label="Your answer" placeholder="Write your answer…" value={text} onChange={(event) => onText(event.target.value)} className="bg-background" />
       <AttachmentChips attachments={attachments} />
       {picker.element}
-      <Button variant="ghost" size="sm" icon="ArrowUp" className="self-start rounded-full max-md:min-h-11" onClick={picker.open}>
+      <Button variant="ghost" size="sm" icon="paperclip" className="self-start rounded-full max-md:min-h-11" onClick={picker.open}>
         Attach files
       </Button>
     </div>

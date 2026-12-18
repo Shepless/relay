@@ -241,6 +241,7 @@ test('an exchange shows its work live and folds it once answered, summarises com
   const feed = () => document.querySelector('[role="list"]')?.textContent ?? '';
   expect(feed()).toContain('Plan the Lead Chat screen');
   expect(byText('Working…').getAttribute('aria-expanded')).toBe('true');
+  expect(document.querySelector('[aria-label="Replying"]')).toBeNull(); // Working… says it; no loader beside Lead
   expect(feed()).toContain('Ran git status');
   expect(feed()).not.toContain('--short');
   expect(writing()).toBe(0); // the first answer is done though its turn still runs
@@ -343,6 +344,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
     for (const head of Array.from(document.querySelectorAll<HTMLElement>('[data-slot="card-head"]'))) {
       expect(head.closest('section')?.className.split(' ')).toEqual(expect.arrayContaining(['rounded-xl', 'bg-card', 'border-hairline']));
       expect(head.querySelector('.size-8')).toBeNull();
+      expect(head.className).toContain('border-edge'); // a hairline between the header and the body
       expect(head.querySelector('.caption > svg')).not.toBeNull();
       const label = head.querySelector('span:not(.caption)')?.textContent ?? '';
       (out[label] ??= []).push(head.dataset.tone ?? '');
@@ -508,7 +510,10 @@ test('a multi-select question ticks several options and an Other answer, sending
   await click(byText('Tests', 'label'));
   expect(document.body.textContent).toContain('1 of 2'); // a tick does not advance
   expect(byText('Tests', 'label').className).toContain('border-primary');
+  expect(byText('Tests', 'label').closest('[role="group"]')?.className).toContain('flex-col'); // choices stack, Other… included
+  expect(byText('Other…').parentElement).toBe(byText('Tests', 'label').parentElement);
   await click(byText('Other…'));
+  expect(byText('Attach files').querySelector('svg.lucide-paperclip')).not.toBeNull();
   type(document.querySelector('[aria-label="Your answer"]'), 'Knip');
   expect(submits()).toBe(1);
   await click(byText('Next'));
