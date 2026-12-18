@@ -71,14 +71,17 @@ type OwnerStatus = Extract<SliceStatus, { kind: 'waiting_owner' }>;
 type Attention = { action: 'review' | 'retry' | 'inspect'; reason: string };
 const APPROVAL: Attention = { action: 'review', reason: 'Approval required' };
 
-function attentionFor(status: OwnerStatus): Attention {
+function attentionFor(status: OwnerStatus, budgetCapReached: WorkRailSlice['budgetCapReached']): Attention {
   switch (status.code) {
     case 'waiting_owner': return APPROVAL;
     case 'merge_failed': return { action: 'retry', reason: 'Merge check held' };
     case 'check_did_not_run': return { action: 'retry', reason: status.label };
-    case 'escalation_exhausted': return { action: 'retry', reason: 'Retries exhausted' };
-    default: return { action: 'inspect', reason: 'Decision needed' };
+    case 'escalation_exhausted':
+      if (budgetCapReached) return { action: 'inspect', reason: 'Budget cap reached' };
+      if (budgetCapReached === false) return { action: 'retry', reason: 'Retries exhausted' };
+      break;
   }
+  return { action: 'inspect', reason: 'Decision needed' };
 }
 
 function RetryButton({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
@@ -156,7 +159,7 @@ function WorkMetadata({ workflow, attention, activeModel, activeRunner, activeEf
 }
 
 export function SliceCard({ slice, status, cue, now, onOpenSlice, projectId }: SliceCardProps) {
-  const attention = status.kind === 'waiting_owner' ? attentionFor(status) : undefined;
+  const attention = status.kind === 'waiting_owner' ? attentionFor(status, slice.budgetCapReached) : undefined;
   const elapsed = now !== undefined && slice.stepStartedAt !== undefined ? duration(now - slice.stepStartedAt) : undefined;
   const age = attention ? duration(Date.now() - slice.updatedAt) : cue ?? elapsed;
   return (

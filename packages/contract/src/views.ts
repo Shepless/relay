@@ -3,7 +3,7 @@ import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
 import { STEP_OUTPUT_KINDS } from './pipeline';
 import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, timestamp } from './rpc/common';
-import { array, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
+import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
 /**
  * Typed Views: state a screen subscribes to by name, pushed to subscribed sockets only. A view's value is what its
@@ -78,6 +78,8 @@ const workRailSlice = object({
   sliceId, milestoneId, milestoneCode: nullable(name), milestoneTitle: string(), title: string(), state: lifecycleState,
   hold: nullable(sliceHold), nextRetryAt: nullable(timestamp), currentStep: nullable(name), workflowSlug: name,
   queuedSeq: nullable(count), updatedAt: timestamp,
+  /** For exhausted escalations, retrying a capped step would grant a fresh budget. */
+  budgetCapReached: optional(boolean()),
   /** Live step metadata of an active slice: the running dispatch's runner and model, when it started, and the step's place in its workflow. */
   sliceCode: optional(string()), activeEffort: optional(string()), stepNames: optional(array(name)),
   /** Latest completed attempt elapsed time by stepNames index, null without a timed dispatch. */

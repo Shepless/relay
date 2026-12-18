@@ -22,9 +22,14 @@ const RECENT_SHOWN = 4;
 // WorkBoard numbers all siblings in plan order, including slices outside this view.
 const RANK = `(SELECT count(*) FROM slices AS sibling WHERE sibling.milestone_id = s.milestone_id
     AND (sibling.position, sibling.id) <= (s.position, s.id))`;
+// Older budget holds recorded the cap only in the runner's lastError.
 const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS milestoneCode, m.title AS milestoneTitle,
     CASE WHEN m.code IS NOT NULL AND s.state IN ('active', 'planned', 'queued') THEN m.code || '-' || ${RANK} END AS sliceCode, s.title, s.state,
     ${HOLD_COLUMNS}, s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
+    CASE WHEN s.hold_code = 'escalation_exhausted' THEN coalesce(
+      json_extract(s.hold_detail_json, '$.budgetCapReached'),
+      json_extract(s.hold_detail_json, '$.lastError') GLOB 'Budget cap [0-9]* reached: spent [0-9]*'
+    ) END AS budgetCapReached,
     s.queued_seq AS queuedSeq, s.updated_at AS updatedAt`;
 /**
  * An active slice's run, its running dispatch (the run's newest unended one, by `step_dispatches_active`) and its run's
@@ -128,6 +133,7 @@ interface RailRow extends HoldColumns {
   readonly currentStep: string | null;
   readonly workflowSlug: string;
   readonly queuedSeq: number | null;
+  readonly budgetCapReached: number | null;
   readonly updatedAt: number;
   readonly liveRunId: string | null;
   readonly activeRunner: string | null;
@@ -144,8 +150,9 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, attempts, ...shown } = row;
+  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, attempts, ...shown } = row;
   return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
+    ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
     ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
     ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep) }, liveRunId];

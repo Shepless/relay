@@ -14,6 +14,7 @@ import { opsTools } from '../tools/ops-tools';
 import { pipelineTools } from '../tools/pipeline-tools';
 import type { NotifyEvent } from '../views/chat-writes';
 import { rpc } from '../views/fixture';
+import { workRailSource } from '../views/work-rail';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
@@ -420,6 +421,7 @@ describe('Work mutations run live through relay-engine', () => {
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
     expect(sliceRow(e.conn, ids.s1).step).toBe('test');
+    expect(workRailSource(e.conn).load().active[0]?.budgetCapReached).toBe(false);
     const held = e.calls.length;
 
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
@@ -728,7 +730,8 @@ describe('Work mutations run live through relay-engine', () => {
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => sliceRow(e.conn, ids.s1).hold !== null);
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'build', hold: { code: 'escalation_exhausted', detail: { lastError: 'Budget cap 1 reached: spent 1.5' } } });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'build', hold: { code: 'escalation_exhausted', detail: { budgetCapReached: true, lastError: 'Budget cap 1 reached: spent 1.5' } } });
+    expect(workRailSource(e.conn).load().active[0]?.budgetCapReached).toBe(true);
 
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => state(e, 's1') === 'completed');

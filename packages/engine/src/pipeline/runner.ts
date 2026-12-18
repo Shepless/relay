@@ -345,7 +345,10 @@ export class WorkflowRunner {
     // A runner that reports cost is capped in dollars; one that reports only tokens, in tokens.
     const used = spend.costUsd > 0 ? spend.costUsd : spend.tokens;
     if (used < cap) return null;
-    return { code: 'escalation_exhausted', stepName: step.step_name, attempts: spend.dispatches, lastError: `Budget cap ${cap} reached: spent ${used}` };
+    return {
+      code: 'escalation_exhausted', stepName: step.step_name, attempts: spend.dispatches,
+      budgetCapReached: true, lastError: `Budget cap ${cap} reached: spent ${used}`,
+    };
   }
 
   /** Holds the slice for the owner, out of the merge queue with no retry due (inside a transaction); `on` names the step or dispatch it holds at. */

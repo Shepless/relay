@@ -133,7 +133,7 @@ const noModelFields = {
 };
 const noReviewerFields = { workflowSlug: name, stepName: name, builderFamily: name, configuredCount: count };
 const needsDecisionFields = { dispatchId, summary: string(), findings: array(string()) };
-const escalationFields = { stepName: name, attempts: count, lastError: string() };
+const escalationFields = { stepName: name, attempts: count, lastError: string(), budgetCapReached: optional(literal(true)) };
 const quotaFields = { runners: array(runner), earliestResetAt: nullable(timestamp) };
 const baselineFields = { commitId: name, summary: string() };
 

@@ -150,8 +150,15 @@ test('Agents groups work once in priority order with status cues and queue posit
   expect(rows('Needs you')[0]?.querySelector('.flex-col')).not.toBeNull();
 });
 
-test('Retry fires once while pending and only Inspect opens the held slice', () => {
-  const { opened, sent } = renderRail();
+const exhausted = held('escalation_exhausted', 'The build step failed after 1 attempts');
+
+test.each([
+  ['Merge check held', held('merge_failed', 'Main moved under it')],
+  ['Retries exhausted', { ...exhausted, budgetCapReached: false }],
+] as const)('%s fires Retry once while pending and only Inspect opens the held slice', (reason, hold) => {
+  const active = [railSlice(4, 'Failed step', hold)];
+  const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active }, needs: [], releases: [] });
+  expect(texts('Needs you')[0]).toContain(reason);
   const retry = link('Retry');
   act(() => retry.click());
   expect(retry.hasAttribute('disabled')).toBe(true);
@@ -164,10 +171,15 @@ test('Retry fires once while pending and only Inspect opens the held slice', () 
   expect(opened).toEqual([sliceId(4)]);
 });
 
-test('decision holds only offer inspection', () => {
-  const active = [railSlice(7, 'Choose model', held('no_model', 'Choose model'))];
+test.each([
+  ['Decision needed', held('no_model', 'Choose model')],
+  ['Budget cap reached', { ...exhausted, budgetCapReached: true }],
+  ['Decision needed', exhausted],
+] as const)('%s only offers inspection for %j', (reason, hold) => {
+  const active = [railSlice(7, 'Paused step', { ...hold, currentStep: 'build', stepNames: ['build', 'test'] })];
   const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active }, needs: [], releases: [] });
-  expect(texts('Needs you')[0]).toContain('Decision needed');
+  expect(texts('Needs you')[0]).toContain(reason);
+  expect(rows('Needs you')[0]?.querySelector('[aria-label="Build · Needs you"]')).not.toBeNull();
   expect(section('Needs you')?.querySelectorAll('button')).toHaveLength(1);
   act(() => link('Inspect →').click());
   expect(opened).toEqual([sliceId(7)]);
