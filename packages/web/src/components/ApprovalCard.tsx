@@ -38,6 +38,8 @@ interface ApprovalCardProps {
   readonly open: boolean | null;
   /** What was answered: just sent from this card (kept by the feed), or as the chat recorded it. */
   readonly resolved: string | undefined;
+  /** What the chat recorded for each question, by its key: lets a settled card pair every question with its own answer. Absent while only the optimistic `resolved` hint is known. */
+  readonly answers?: Readonly<Record<string, string>> | undefined;
   readonly onResolved: (summary: string) => void;
   /** Sends the answers to Lead (`chat.send { kind: 'answer' }`). */
   readonly answer: (answers: Readonly<Record<string, string>>) => Promise<unknown>;
@@ -49,11 +51,11 @@ interface ApprovalCardProps {
 /** How many options a number key picks. */
 const SHORTCUTS = 4;
 
-export function ApprovalCard({ questions, open, resolved, onResolved, answer, upload, settledExternally = false }: ApprovalCardProps) {
+export function ApprovalCard({ questions, open, resolved, answers, onResolved, answer, upload, settledExternally = false }: ApprovalCardProps) {
   const wizard = useWizard(questions, open, answer, onResolved, upload);
   const { question, step, kind } = wizard;
   if (settledExternally || resolved !== undefined || open === false || !question) {
-    return <Outcome questions={questions} resolved={resolved} external={settledExternally} />;
+    return <Outcome questions={questions} resolved={resolved} answers={answers} external={settledExternally} />;
   }
   const lone = questions.length === 1;
   const approval = kind === 'approval';
@@ -93,13 +95,55 @@ function approvedChoice(questions: readonly WizardQuestion[], resolved: string |
   return action && (resolved === action || resolved?.startsWith(`${action} — `));
 }
 
-function Outcome({ questions, resolved, external }: Pick<ApprovalCardProps, 'questions' | 'resolved'> & { readonly external: boolean }) {
+/** How a settled card reads: its label, its one-line summary, and whether it opens to question/answer pairs. */
+function outcomeOf(questions: readonly WizardQuestion[], resolved: string | undefined, answers: ApprovalCardProps['answers'], external: boolean) {
   const label = external ? 'Settled' : approvedChoice(questions, resolved) ? 'Approved' : 'Answered';
+  // Skipped questions are not counted: a card with one answer among several reads as that answer, not as "2 questions".
+  const answered = answers === undefined ? questions.length : questions.filter((item) => answers[item.key] !== undefined).length;
+  const summary = !external && answered > 1 ? `${answered} questions` : resolved || plainTitle(questions[0]?.title ?? label);
+  return { label, summary, paired: !external && questions.length > 1 && answers !== undefined && answered > 0 };
+}
+
+function Outcome({ questions, resolved, answers, external }: Pick<ApprovalCardProps, 'questions' | 'resolved' | 'answers'> & { readonly external: boolean }) {
+  const { label, summary, paired } = outcomeOf(questions, resolved, answers, external);
   return (
-    <InlineCard label={label} summary={resolved || plainTitle(questions[0]?.title ?? label)} success={!external && !!resolved}>
-      {questions.map((item) => <p key={item.key}>{plainTitle(item.title)}</p>)}
-      {resolved && <p className="whitespace-pre-wrap text-foreground">{resolved}</p>}
+    <InlineCard label={label} summary={summary} success={!external && !!resolved}>
+      {paired && answers !== undefined ? (
+        <PairedAnswers questions={questions} answers={answers} />
+      ) : (
+        <>
+          {questions.map((item) => <p key={item.key}>{plainTitle(item.title)}</p>)}
+          {resolved && <p className="whitespace-pre-wrap text-foreground">{resolved}</p>}
+        </>
+      )}
     </InlineCard>
+  );
+}
+
+/** Each question with its own answer beneath it, hairline-divided; a question left unanswered says so. */
+function PairedAnswers({ questions, answers }: { readonly questions: readonly WizardQuestion[]; readonly answers: Readonly<Record<string, string>> }) {
+  return (
+    <dl className="flex flex-col divide-y divide-hairline">
+      {questions.map((item) => {
+        const given = answers[item.key];
+        return (
+          <div key={item.key} className="flex min-w-0 flex-col gap-0.5 py-1.5 first:pt-0 last:pb-0">
+            <dt>{plainTitle(item.title)}</dt>
+            <dd className="text-foreground">{given === undefined ? <span className="text-muted-foreground">Skipped</span> : <AnswerText question={item} answer={given} />}</dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+/** A `multi` answer as a bullet per option, anything else as written. */
+function AnswerText({ question, answer }: { readonly question: WizardQuestion; readonly answer: string }) {
+  if (kindOf(question) !== 'multi') return <span className="whitespace-pre-wrap">{answer}</span>;
+  return (
+    <ul className="list-inside list-disc">
+      {answer.replace(/^- /gm, '').split('\n').filter(Boolean).map((line) => <li key={line}>{line}</li>)}
+    </ul>
   );
 }
 

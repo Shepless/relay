@@ -804,6 +804,10 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
     [items],
   );
   const open = !context.readOnly && items.some((item) => item.answer === null && item.state === 'open');
+  const answers = useMemo(
+    () => Object.fromEntries(items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [[questions[index].key, item.answer] as const]))),
+    [items, questions],
+  );
   const answered = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [shownAnswer(questions[index], item.answer)])).join(' · ');
   // Once the server settles the card (and updates it with an approval's execution outcome), prefer the authoritative answer over the optimistic local click hint.
   const resolved = !open && answered !== '' ? answered : (context.resolved[resolveKey] ?? (open ? undefined : answered));
@@ -815,6 +819,7 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
       open={open}
       settledExternally={settledExternally}
       resolved={resolved}
+      answers={answers}
       onResolved={(summary) => context.onResolve(resolveKey, summary)}
       answer={context.actions.answer}
       upload={context.actions.upload}
