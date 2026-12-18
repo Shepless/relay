@@ -1190,14 +1190,14 @@ test('answering an owner-input panel mid-turn settles on the card, never surface
   screen.flush();
   const bar = () => document.querySelector('section[aria-label="Queued"]');
   expect(bar()?.textContent).toContain('Then check docs');
-  expect(feedText()).toContain('Needs your answer');
+  expect(feedText()).toContain('Needs approval');
 
   const option = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.includes('Remove slice'));
   act(() => option?.click());
   const sendCall = screen.callOf('chat.send');
   expect(sendCall?.call?.input).toEqual({ kind: 'answer', sessionId: CHAT, answers: { 'Remove slice "Board"?': 'Remove slice' } });
   await screen.answerCall(sendCall, { ok: true });
-  expect(feedText()).toContain('You chose Remove slice.');
+  expect(feedText()).toContain('Approved· Remove slice');
 
   // Engine streams the settled card (and later its execution outcome) with no answer turn in queued and no duplicate user_message bubble.
   screen.say({
@@ -1207,7 +1207,7 @@ test('answering an owner-input panel mid-turn settles on the card, never surface
   screen.flush();
   expect(bar()?.textContent).toContain('Then check docs');
   expect(bar()?.textContent).not.toContain('Remove slice');
-  expect(feedText()).toContain('You chose Remove slice — removed.');
+  expect(feedText()).toContain('Approved· Remove slice — removed');
   expect(feedText()).not.toContain('Answer: Remove slice');
   act(() => screen.root.unmount());
 });
@@ -1243,7 +1243,7 @@ test('a tool-posted release approval is one live card that follows the releases 
   expect(screen.sent.filter((message) => message.view?.name === 'releases')).toHaveLength(1);
   expect(feedText()).not.toContain('Static twin');
   expect(feedText()).toContain('Other release'); // another milestone's markdown card stays
-  expect(feedText()).not.toContain('Needs your answer'); // the release card is not a wizard question
+  expect(feedText()).not.toContain('Needs approval'); // the release card is not a wizard question
 
   show([releaseRow()]);
   expect(feedText()).toContain('Awaiting you');
@@ -1267,11 +1267,11 @@ test('a tool-posted release approval is one live card that follows the releases 
   act(() => screen.root.unmount());
 });
 
-test("an approval settled elsewhere clears \"Needs your answer\", and a release dismissed on the Releases screen shows Dismissed on its chat card", async () => {
+test("an approval settled elsewhere clears \"Needs approval\", and a release dismissed on the Releases screen shows Dismissed on its chat card", async () => {
   const screen = renderLeadChat();
   const show = await releaseTurn(screen, [releaseApproval('open', null), sliceApproval('open', null)]);
   show([releaseRow()]);
-  expect(feedText()).toContain('Needs your answer');
+  expect(feedText()).toContain('Needs approval');
 
   show([]);
   screen.say({
@@ -1279,7 +1279,7 @@ test("an approval settled elsewhere clears \"Needs your answer\", and a release 
     stream: { name: 'chat', chunk: { items: [releaseApproval('settled', 'Dismissed'), sliceApproval('settled', 'Slice removed elsewhere')], more: false } },
   });
   screen.flush();
-  expect(feedText()).not.toContain('Needs your answer');
+  expect(feedText()).not.toContain('Needs approval');
   expect(feedText()).toContain('Dismissed: these slices were not released.');
   act(() => screen.root.unmount());
 });

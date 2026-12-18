@@ -161,7 +161,7 @@ test("a question's built-in Other row opens a written answer that takes dropped 
   expect(host.querySelector('[aria-label="Remove plan.md"]')).not.toBeNull();
 
   type(box, '  Neither  ');
-  await act(async () => Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Send answer')!.click());
+  await act(async () => Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Answer')!.click());
   expect(answer).toHaveBeenCalledWith({ q: 'Neither', 'q.files': 'uploads/plan.md' });
 });
 
@@ -363,7 +363,7 @@ function tap(target: Element) {
   act(() => (target as HTMLElement).click());
 }
 
-test('a choice step moves on at one tap; a multi step says "Pick any", stays put while taps, clicks and number keys tick it, keeps its ticks across Back, and sends them as a comma-safe list', async () => {
+test('a choice advances on Next and a multi step stays put while taps, clicks and number keys tick it, keeps its ticks across Back, and sends them as a comma-safe list', async () => {
   const answer = vi.fn(async () => undefined);
   const onResolved = vi.fn();
   const questions = [
@@ -376,11 +376,13 @@ test('a choice step moves on at one tap; a multi step says "Pick any", stays put
   const ticked = () => Array.from(host.querySelectorAll('[role="checkbox"][aria-checked="true"]')).map((box) => box.closest('label')!.textContent);
   const key = (k: string) => act(() => void host.querySelector('[role="group"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })));
 
-  expect(host.textContent).not.toContain('Pick any');
   tap(button('Here'));
-  expect(host.textContent).toContain('2 of 2');
-  expect(host.textContent).toContain('Pick any');
-  expect(button('Send answers').disabled).toBe(true);
+  expect(button('Here').getAttribute('aria-pressed')).toBe('true');
+  tap(button('Next'));
+  expect(host.textContent).toContain('Step 2 of 2');
+  expect(host.querySelector('[aria-current="step"]')?.textContent).toContain('Which checks?');
+  expect(host.textContent).toContain('Select all that apply');
+  expect(button('Answer').disabled).toBe(true);
 
   tap(row('Types, lint'));
   tap(row('Docs'));
@@ -399,7 +401,7 @@ test('a choice step moves on at one tap; a multi step says "Pick any", stays put
   act(() => button('Next').click());
   expect(ticked()).toEqual(['Types, lint', 'Tests']);
 
-  await act(async () => button('Send answers').click());
+  await act(async () => button('Answer').click());
   expect(answer).toHaveBeenCalledTimes(1);
   expect(answer).toHaveBeenCalledWith({ where: 'Here', checks: '- Types, lint\n- Tests' });
   expect(onResolved).toHaveBeenCalledWith('Where? Here · Which checks? Types, lint, Tests');

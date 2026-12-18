@@ -350,11 +350,10 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
     return out;
   };
   expect(tones()).toEqual({
-    'Answered': ['secondary'], // closed earlier on the server: history
     'Release ready': ['secondary', 'highlight'], // the older offer, then the live one
     'Rate limit': ['destructive'],
     'Slice': ['highlight'],
-    'Needs your answer': ['warning'],
+    'Single choice': ['secondary'],
     'Auto-replan': ['secondary'],
   });
   await click(byText('Open slice'));
@@ -364,8 +363,9 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
 
   expect(document.body.textContent).toContain('Enter adds a line');
   await click(byText('Ctrl + Enter'));
+  await click(byText('Answer'));
   expect(actions.answer).toHaveBeenCalledWith({ 'send-key': 'Ctrl + Enter' });
-  expect(document.body.textContent).toContain('You chose Ctrl + Enter.');
+  expect(byText('Ctrl + Enter', 'summary').textContent).toContain('Answered· Ctrl + Enter');
 
   expect(actions.move).not.toHaveBeenCalled();
   await click(byText('Move chat to codex · gpt-5.5'));
@@ -393,12 +393,10 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   expect(document.body.textContent).toContain('Which theme first?');
   expect(Array.from(document.querySelectorAll('button')).some((each) => each.textContent?.includes('Dark'))).toBe(false);
 
-  // Settled now (answered, moved, released) or offered earlier: each keeps its whole card, says how it ended, offers nothing.
+  // Settled now (answered, moved, released) or offered earlier: each reports the outcome without actions.
   const outcomes = [
-    'You chose Ctrl + Enter.',
     'You moved this chat from claude · opus to codex · gpt-5.5.',
     'Release started for M6 · Web shell',
-    'Answered.',
     'Offered earlier in this chat.',
     'claude · opus hit its rate limit earlier in this chat.',
   ];
@@ -407,11 +405,14 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
     expect(frame).not.toBeNull();
     expect(frame?.querySelectorAll('button')).toHaveLength(0);
   }
-  expect(byText('Answered.', '[data-slot="card"]').textContent).toContain('Which theme first?');
+  const strip = byText('Ctrl + Enter', 'summary').closest('details');
+  expect(strip?.open).toBe(false);
+  expect(strip?.querySelector('button')).toBeNull();
+  expect(byText('Which theme first?', 'summary').textContent).toContain('Answered');
   const moved = byText('Chat moved', 'summary');
   expect(moved.textContent).toContain('codex · gpt-5.5');
   expect(moved.closest('details')?.open).toBe(false);
-  expect(tones()).toMatchObject({ 'Answered': ['secondary', 'success'], 'Release ready': ['secondary'], 'Released': ['success'] });
+  expect(tones()).toMatchObject({ 'Release ready': ['secondary'], 'Released': ['success'] });
   expect(document.body.textContent).not.toContain(MILESTONE);
   act(() => root.unmount());
 });
@@ -427,6 +428,7 @@ test('questions asked together are one wizard stepped by number keys, Back and S
   expect(document.body.textContent).toContain('1 of 2');
   byText('Enter').focus();
   press('2');
+  await click(byText('Next'));
   expect(document.body.textContent).toContain('2 of 2');
   expect(document.body.textContent).toContain('Which theme?');
   await click(byText('Back'));
@@ -434,8 +436,9 @@ test('questions asked together are one wizard stepped by number keys, Back and S
   await click(byText('Skip'));
   expect(actions.answer).not.toHaveBeenCalled();
   await click(byText('Dim'));
+  await click(byText('Answer'));
   expect(actions.answer).toHaveBeenCalledWith({ 'Which theme?': 'Dim' });
-  expect(document.body.textContent).toContain('You chose Which theme? Dim.');
+  expect(document.body.textContent).toContain('Answered· Which theme? Dim');
 
   const frame = document.querySelector('iframe');
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
@@ -500,7 +503,7 @@ test('the feed clips sideways overflow at its one scroller: rows, bubbles, cards
 test('a multi-select question ticks several options and an Other answer, sending them together from its one Next; a question without options opens its answer box at once', async () => {
   const actions = fakeActions();
   const root = render([owner(1, 'Set it up'), question(2, 'Which checks?', ['Types', 'Lint', 'Tests'], 'multi'), question(3, 'Anything else?', [], 'choice')], actions);
-  const submits = () => Array.from(document.querySelectorAll('button')).filter((button) => /^(Next|Send)/.test(button.textContent?.trim() ?? '')).length;
+  const submits = () => Array.from(document.querySelectorAll('button')).filter((button) => /^(Next|Answer)/.test(button.textContent?.trim() ?? '')).length;
   await click(byText('Types', 'label').querySelector('[role="checkbox"]'));
   await click(byText('Tests', 'label'));
   expect(document.body.textContent).toContain('1 of 2'); // a tick does not advance
@@ -516,7 +519,7 @@ test('a multi-select question ticks several options and an Other answer, sending
   expect(document.querySelector<HTMLTextAreaElement>('[aria-label="Your answer"]')?.value).toBe('Knip');
   await click(byText('Next'));
   type(document.querySelector('[aria-label="Your answer"]'), 'No');
-  await click(byText('Send answers'));
+  await click(byText('Answer'));
   expect(actions.answer).toHaveBeenCalledWith({ 'Which checks?': '- Types\n- Tests\n- Knip', 'Anything else?': 'No' });
   act(() => root.unmount());
 });
@@ -562,8 +565,9 @@ test('when one approval of a stepped card is answered and another skipped, the s
   const [prompt, first, second] = asked as [ChatItem, Extract<ChatItem, { kind: 'question' }>, ChatItem];
   render([prompt, { ...first, state: 'answered', answer: 'Approve' }, second], actions, root);
   expect(document.body.textContent).not.toContain('1 of 2');
-  await click(byText('Remove slice'));
-  expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove Board?': 'Remove slice' });
+  await click(byText('Cancel'));
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove Board?': 'Cancel' });
+  expect(byText('Cancel', 'summary').textContent).toContain('Answered· Cancel');
   act(() => root.unmount());
 });
 
@@ -571,12 +575,8 @@ test('an approval the engine settled because its target changed elsewhere reads 
   const settled = (id: number, title: string, outcome: string): ChatItem => ({ ...(question(id, title, ['Remove slice', 'Cancel'], 'approval') as Extract<ChatItem, { kind: 'question' }>), state: 'settled', answer: outcome });
   const root = render([owner(1, 'Tidy up'), settled(2, 'Remove Board?', 'Already removed')]);
   const frame = byText('Remove Board?', '[data-slot="card"]');
-  const badge = frame.querySelector('[data-slot="card-head"] > span:not(.caption)');
-  expect(badge?.textContent).toBe('Settled');
-  expect(badge?.querySelector('[data-tone]')).toBeNull();
-  expect(frame.querySelector('[data-slot="settled"]')?.textContent).toBe('Already removed');
-  expect(frame.querySelector('[data-slot="settled"] .text-success')).toBeNull();
-  expect(frame.textContent).not.toMatch(/You chose|Needs your answer/);
+  expect(frame.querySelector('summary')?.textContent).toContain('Settled· Already removed');
+  expect(frame.querySelector('[data-slot="card-head"]')).toBeNull();
   expect(frame.querySelectorAll('button')).toHaveLength(0);
   act(() => root.unmount());
 });
@@ -592,20 +592,21 @@ test('owner-input panels (an ask_user wizard, an approval and a decision) stay o
   const replying = [...asked, inTurn(owner(7, 'Keep going'), 3), inTurn(answer(8, 'Working on it', true), 3)];
   const root = render(replying, actions, undefined, { running: true });
   const owned = (text: string) => document.body.textContent?.split(text).length ?? 0;
-  expect(Array.from(document.querySelectorAll('[data-slot="card"]')).filter((each) => each.textContent?.includes('Needs your answer'))).toHaveLength(3);
+  expect(document.querySelectorAll('[data-slot="card-head"]')).toHaveLength(3);
   expect(document.body.textContent).not.toContain('Answered');
 
   // Each panel still acts, sending only its own structured answer, and shows the outcome on itself at once.
   await click(byText('Remove slice'));
   expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove slice "Board"?': 'Remove slice' });
   await click(byText('Needs'));
+  await click(byText('Next'));
   await click(byText('Skip'));
   expect(actions.answer).toHaveBeenLastCalledWith({ 'Which view?': 'Needs' });
   await click(byText('Ctrl + Enter'));
+  await click(byText('Answer'));
   expect(actions.answer).toHaveBeenLastCalledWith({ 'send-key': 'Ctrl + Enter' });
   expect(actions.answer).toHaveBeenCalledTimes(3);
-  expect(document.body.textContent).toContain('You chose Remove slice.');
-  expect(document.body.textContent).toContain('You chose Ctrl + Enter.');
+  expect(document.body.textContent).toContain('Approved· Remove slice');
 
   // The stream brings the cards back settled (including an approval's execution outcome), and no owner message repeating an answer: the engine keeps those off the transcript.
   const before = owned('Keep going');
@@ -622,10 +623,10 @@ test('owner-input panels (an ask_user wizard, an approval and a decision) stay o
     { running: true },
   );
   expect(owned('Keep going')).toBe(before);
-  expect(document.body.textContent).toContain('You chose Remove slice — removed.');
-  expect(document.body.textContent).toContain('You chose Needs.');
+  expect(document.body.textContent).toContain('Approved· Remove slice — removed');
+  expect(document.body.textContent).toContain('Answered· Needs');
   expect(document.body.textContent).not.toMatch(/Answer: (Needs|Remove slice|Ctrl \+ Enter)/);
-  expect(Array.from(document.querySelectorAll('[data-slot="card"]')).some((each) => each.textContent?.includes('Needs your answer'))).toBe(false);
+  expect(document.querySelectorAll('[data-slot="card-head"]')).toHaveLength(0);
   act(() => root.unmount());
 });
 
