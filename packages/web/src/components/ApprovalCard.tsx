@@ -5,7 +5,6 @@ import { Textarea } from '../ui/textarea';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
 import type { DecisionOption } from './chat-text';
 import { CardActions, CardError, cardHead, InlineCard, useCardAction } from './InlineCard';
-import { S1StepTrack } from './StepTrack';
 import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
@@ -59,24 +58,33 @@ export function ApprovalCard({ questions, open, resolved, answers, onResolved, a
   }
   const lone = questions.length === 1;
   const approval = kind === 'approval';
-  const heading = lone ? headingOf(kind, question) : cardHead('secondary', 'Questions', `Step ${step + 1} of ${questions.length}`);
+  const heading = lone ? headingOf(kind, question) : cardHead('secondary', 'Questions', <StepDots questions={questions} step={step} picks={wizard.picks} />);
   return (
     <InlineCard icon={<Icon name={approval ? 'shield' : 'message-square'} />} {...heading}>
-      {!lone && <S1StepTrack steps={questions.map((item, index) => ({
-        label: stepLabel(item.title),
-        state: index === step ? 'active' : index < step && wizard.picks[item.key] !== undefined ? 'done' : 'pending',
-      }))} />}
       <OpenStep wizard={wizard} question={question} lone={lone} />
       <CardError error={wizard.action.error} />
     </InlineCard>
   );
 }
 
-function stepLabel(title: string) {
-  const words = plainTitle(title).split(' ', 4);
-  const short = words.slice(0, 3).join(' ');
-  if (short.length > 24) return Array.from(short).slice(0, 23).join('') + '…';
-  return words.length > 3 ? short + '…' : short;
+function StepDots({ questions, step, picks }: Pick<ApprovalCardProps, 'questions'> & Pick<Wizard, 'step' | 'picks'>) {
+  return (
+    <span role="status" className="inline-flex items-center gap-2">
+      <span className="sr-only">Step {step + 1} of {questions.length}</span>
+      <span className="flex flex-wrap items-center gap-1">
+        {questions.map(({ key }, index) => {
+          const answered = index < step && picks[key] !== undefined;
+          return (
+            <span key={key} className={cn('h-1.5 rounded-full',
+              index === step ? 'w-4 bg-foreground' : answered ? 'w-1.5 bg-success' : 'w-1.5 bg-muted-foreground/40')}>
+              {index < step && <span className="sr-only">Step {index + 1} {answered ? 'answered' : 'skipped'}</span>}
+            </span>
+          );
+        })}
+      </span>
+      <span aria-hidden="true" className="whitespace-nowrap">{step + 1} / {questions.length}</span>
+    </span>
+  );
 }
 
 function headingOf(kind: QuestionKind, question: WizardQuestion) {
@@ -238,7 +246,7 @@ function OpenStep({ wizard, question, lone }: { readonly wizard: Wizard; readonl
   const { kind, draft, writing } = wizard;
   return (
     <div className="flex flex-col gap-2" onKeyDown={wizard.onKeyDown}>
-      {(!lone || kind !== 'approval') && <p>{plainTitle(question.title)}</p>}
+      {(!lone || kind !== 'approval') && <p aria-current={lone ? undefined : 'step'}>{plainTitle(question.title)}</p>}
       {!lone && kind === 'multi' && <p className="caption text-muted-foreground">Select all that apply</p>}
       <Choices question={question} wizard={wizard} />
       {writing && <AnswerBox attachments={wizard.attachments} text={draft.text} onText={(text) => wizard.edit({ text })} />}
@@ -366,7 +374,7 @@ function WizardNav({ wizard, lone }: { readonly wizard: Wizard; readonly lone: b
       <div className="flex-1 max-md:hidden" />
       {!lone && <Button variant="ghost" size="sm" disabled={blocked || !skippable} onClick={skip}>Skip</Button>}
       {kind !== 'approval' && (
-        <Button variant="primary" size="sm" disabled={blocked || !ready} loading={wizard.action.pending} onClick={next}>
+        <Button variant="primary" size="sm" disabled={blocked || !ready} loading={lone && wizard.action.pending} aria-busy={wizard.action.pending || undefined} onClick={next}>
           {last ? 'Answer' : <>Next <Icon name="arrow-right" size={14} /></>}
         </Button>
       )}
