@@ -1,9 +1,10 @@
+// @vitest-environment jsdom
 import { readdirSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { expect, test } from 'vitest';
 import { ACCENTS, TINTS } from './theme';
 
-const css = readFileSync(new URL('./tokens.css', import.meta.url), 'utf8');
+const css = readFileSync(resolve(__dirname, 'tokens.css'), 'utf8');
 
 test('the root keeps the standard 16 px type scale, and every tint and accent the theme offers has its tokens, on the root and scoped', () => {
   expect(css).not.toMatch(/html\s*\{[^}]*font-size/);
@@ -154,6 +155,29 @@ test('every sidebar is recessed below the canvas and its active pill is raised',
   }
 });
 
+test('the sidebar gradient stops use the active sidebar colour on the document root', () => {
+  const root = document.documentElement;
+  const style = document.createElement('style');
+  style.textContent = css.replace(/^@import .*;$/gm, '');
+  document.head.append(style);
+  try {
+    for (const tint of [undefined, ...TINTS]) {
+      if (tint === undefined) delete root.dataset.tint;
+      else root.dataset.tint = tint;
+      const computed = getComputedStyle(root);
+      const sidebar = computed.getPropertyValue('--sidebar');
+      expect(sidebar, tint ?? 'default root').toBe(token(tintBlock(tint ?? 'original'), 'sidebar'));
+      for (const stop of ['--side-top', '--side-bottom']) {
+        const value = computed.getPropertyValue(stop);
+        expect(value === 'var(--sidebar)' ? sidebar : value, `${tint ?? 'default root'} ${stop}`).toBe(sidebar);
+      }
+    }
+  } finally {
+    delete root.dataset.tint;
+    style.remove();
+  }
+});
+
 test('original uses the approved tonal ladder and shared edges', () => {
   const original = tintBlock('original');
   expect([...SURFACES, 'side-top', 'side-bottom', 'sidebar-accent', 'selected', 'foreground', 'muted-foreground', 'border', 'input'].map((name) => token(original, name))).toEqual([
@@ -218,10 +242,10 @@ test('below md the right sheet slides vertically from the bottom (left stays a h
 });
 
 /** Every shipped source file (tests excluded: they may name a retired class to prove it is gone), as `path` relative to `src/`. */
-const SRC = fileURLToPath(new URL('..', import.meta.url));
+const SRC = resolve(__dirname, '..');
 const sources = readdirSync(SRC, { recursive: true, encoding: 'utf8' })
   .filter((path) => /\.(?:tsx?|css)$/.test(path) && !/\.test\.tsx?$/.test(path))
-  .map((path) => ({ path, lines: readFileSync(`${SRC}${path}`, 'utf8').split('\n') }));
+  .map((path) => ({ path, lines: readFileSync(resolve(SRC, path), 'utf8').split('\n') }));
 /** Where `pattern` matches in the sources under `scope`, as `path:line`; the test names the offenders when it fails. */
 const offenders = (pattern: RegExp, scope = (path: string) => !path.endsWith('.css')) =>
   sources.filter(({ path }) => scope(path)).flatMap(({ path, lines }) => lines.flatMap((line, at) => (pattern.test(line) ? [`${path}:${at + 1}`] : [])));

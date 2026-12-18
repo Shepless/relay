@@ -262,7 +262,7 @@
 
 /* Text reads at >= 4.5:1 on base surfaces and `--input` at >= 3:1 on `--background` and `--card` (checked by tokens.test.ts). */
 
-:root,
+:root:not([data-tint]),
 :root[data-tint='original'],
 [data-tint='original'] {
   --background: #151515;
