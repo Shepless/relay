@@ -49,11 +49,12 @@ function markOf(step: Step, status: SliceStatus): Mark {
  * has no session (the slide-over is closed).
  */
 export type TranscriptStep = Pick<Step, 'name' | 'agent' | 'status' | 'sessionId' | 'startedAt' | 'endedAt'>;
-export function stepTranscriptOf(title: string, step: TranscriptStep | null): RunningAgent | null {
+export type TranscriptAgent = RunningAgent & { readonly stepName?: string };
+export function stepTranscriptOf(title: string, step: TranscriptStep | null): TranscriptAgent | null {
   if (step === null || step.sessionId == null) return null;
   const mark = MARK_OF[step.status];
   const state = mark === 'active' ? 'running' : mark === 'done' ? 'done' : 'failed';
-  return { sessionId: step.sessionId, agent: step.agent ?? step.name, title: `${title} · ${step.name}`, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt ?? null };
+  return { sessionId: step.sessionId, agent: step.agent ?? step.name, title, stepName: step.name, kind: 'worker', state, startedAt: step.startedAt ?? 0, endedAt: state === 'running' ? null : step.endedAt ?? null };
 }
 
 interface SliceStepTrackProps {

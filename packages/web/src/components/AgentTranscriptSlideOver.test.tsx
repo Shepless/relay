@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import type { SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
+import { SliceSlideOver } from './SliceSlideOver';
 import type { RunningAgent } from './lead-chat-state';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,7 +18,7 @@ const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   vi.restoreAllMocks();
-  document.body.innerHTML = '';
+  unmountPages();
 });
 
 function show(shown: RunningAgent | null, onClose: () => void = () => undefined) {
@@ -63,6 +66,33 @@ test('a watched agent opens as an inspector sheet: its title, brand, state and e
   act(() => (header.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
   act(() => header.querySelector<HTMLButtonElement>('button[aria-label^="Back"]')!.click());
   expect(closed).toBe(2);
+});
+
+test('a slice transcript keeps the step visible beside a long title and switches to the compact code when the plan arrives', async () => {
+  const sliceId = '11111111-1111-4111-8111-111111111116' as SliceId;
+  const title = 'Investigate the inconsistent progress indicators across the roadmap, work board and live agent panel on mobile';
+  const wire = renderOnWire(<SliceSlideOver projectId="p1" sliceId={sliceId} onClose={vi.fn()} onOpenSlice={vi.fn()} />);
+  await wire.answer('roadmap.item', { title, plan: '' });
+  await wire.show('slice', {
+    sliceId, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'Review',
+    steps: [{ name: 'Review', type: 'review', status: 'running', sessionId: agent.sessionId, startedAt: agent.startedAt }],
+    checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false,
+  });
+  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Steps"] button')!.click());
+  const back = document.querySelector<HTMLButtonElement>('header button[aria-label^="Back"]')!;
+  expect(back.querySelector('.truncate')?.textContent).toBe(title);
+  expect(back.lastElementChild?.classList.contains('shrink-0')).toBe(true);
+  expect(back.lastElementChild?.textContent).toBe(' · Review');
+
+  const slice = { sliceId, title, state: 'active', hold: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'Review', releaseId: null, deps: [] };
+  const siblings = Array.from({ length: 5 }, (_, index) => ({
+    ...slice, sliceId: `11111111-1111-4111-8111-11111111111${index + 1}`, title: `Slice ${index + 1}`, state: 'planned', currentStep: null,
+  }));
+  await wire.show('plan', { milestones: [{
+    milestoneId: '33333333-3333-4333-8333-333333333333', code: 'M130', title: 'Work', purpose: '', status: 'active',
+    slices: [...siblings, slice],
+  }] });
+  expect(back.textContent).toBe('M130-6 · Review');
 });
 
 test('no agent shown means no sheet', () => {

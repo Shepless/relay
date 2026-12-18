@@ -1,5 +1,5 @@
 import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { followLink, settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { messageOf } from '../transport/error';
@@ -121,7 +121,7 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
   const changes = useSliceDiff(projectId, sliceId, movedKey(shown));
-  const pr = usePlanSlice(projectId, sliceId);
+  const { slice: pr, code } = usePlanSlice(projectId, sliceId);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
@@ -146,15 +146,21 @@ function SliceBody({ projectId, sliceId, place, deps, queuePosition, onClose, on
         ) : entry.status !== 'error' && <div aria-busy="true" aria-label="Loading slice"><Skeleton className="shimmer h-24" /></div>}
       </div>
     </Sheet>
-    <AgentTranscriptSlideOver projectId={projectId} agent={stepTranscriptOf(title, liveStepOf(opened, detail))} onClose={() => setOpened(null)} />
+    <AgentTranscriptSlideOver projectId={projectId} agent={stepTranscriptOf(code ?? title, liveStepOf(opened, detail))} onClose={() => setOpened(null)} />
     </>
   );
 }
 
-/** The slice as the plan view projects it (its pull request fields live there), once the plan has loaded. */
-function usePlanSlice(projectId: string, sliceId: SliceId): PlanSlice | undefined {
+/** The rail's compact code uses the one-based rank among all siblings, even when Work is filtered. */
+function usePlanSlice(projectId: string, sliceId: SliceId) {
   const plan = useLastReady(useView({ name: 'plan', projectId }));
-  return plan?.milestones.flatMap((milestone) => milestone.slices).find((each) => each.sliceId === sliceId);
+  return useMemo(() => {
+    for (const { code, slices } of plan?.milestones ?? []) {
+      const index = slices.findIndex((slice) => slice.sliceId === sliceId);
+      if (index !== -1) return { slice: slices[index], code: code === null ? null : `${code}-${index + 1}` };
+    }
+    return { slice: undefined, code: null };
+  }, [plan, sliceId]);
 }
 
 /** The opened step as the slice view now has it, so a step that finishes while its transcript is open shows it ended. */

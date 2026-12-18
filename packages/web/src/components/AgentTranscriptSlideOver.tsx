@@ -12,7 +12,7 @@ import { Icon } from './relay/Icon';
 import { modelBrandOf } from './relay/brands';
 import { StatusDot, type StatusTone } from './relay/Status';
 import { Sheet } from './relay/Templates';
-import { duration } from './SliceStepTrack';
+import { duration, type TranscriptAgent } from './SliceStepTrack';
 
 /**
  * Now, once a second while `ticking` (a running agent is shown), so its elapsed time counts up on screen. Only the
@@ -40,7 +40,7 @@ const NO_OPEN_NEEDS: ReadonlySet<string> = new Set();
 interface AgentTranscriptSlideOverProps {
   readonly projectId: string;
   /** The agent shown, as the `chats` view last listed it, or null when the slide-over is closed. */
-  readonly agent: RunningAgent | null;
+  readonly agent: TranscriptAgent | null;
   readonly onClose: () => void;
 }
 
@@ -78,23 +78,29 @@ function Telemetry({ agent, turn }: { readonly agent: RunningAgent; readonly tur
   );
 }
 
-function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: string; readonly agent: RunningAgent; readonly onClose: () => void }) {
+function TranscriptBack({ agent, onClose }: { readonly agent: TranscriptAgent; readonly onClose: () => void }) {
+  const title = plainTitle(agent.title) || 'Transcript';
+  const step = agent.stepName ? ` · ${plainTitle(agent.stepName)}` : '';
+  return (
+    <Button variant="ghost" icon="arrow-left" aria-label={`Back from ${title}${step}`} onClick={onClose}
+      className="max-w-full px-0 text-sm text-primary hover:bg-transparent hover:underline max-md:min-h-11">
+      <span className="truncate">{title}</span>
+      {step && <span className="max-w-1/2 shrink-0 truncate capitalize">{step}</span>}
+    </Button>
+  );
+}
+
+function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: string; readonly agent: TranscriptAgent; readonly onClose: () => void }) {
   const socket = useTransport();
   const stream = useChatItems(socket, projectId, agent.sessionId);
   const reads = useMemo(() => feedReads(socket, projectId, agent.sessionId), [socket, projectId, agent.sessionId]);
   const running = agent.state === 'running';
-  const title = plainTitle(agent.title) || 'Transcript';
   const turnId = stream.newest?.turnId;
   const turn = turnId == null ? undefined : stream.turns.get(turnId);
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector"
       className="max-md:h-[92vh] border-hairline [&>header]:border-b [&>header]:border-hairline"
-      title={(
-        <Button variant="ghost" icon="arrow-left" aria-label={`Back from ${title}`} onClick={onClose}
-          className="max-w-full px-0 text-sm text-primary hover:bg-transparent hover:underline max-md:min-h-11">
-          <span className="truncate">{title}</span>
-        </Button>
-      )}
+      title={<TranscriptBack agent={agent} onClose={onClose} />}
       badges={<Telemetry agent={agent} turn={turn} />}>
       <div className="flex h-full min-h-0 flex-col [&_article_p]:leading-relaxed [&_article_.bg-card_button[aria-expanded]]:w-full [&_article_.bg-card_button[aria-expanded]]:min-h-11 md:[&_article_.bg-card_button[aria-expanded]]:min-h-9">
         {stream.items.length > 0 ? (
