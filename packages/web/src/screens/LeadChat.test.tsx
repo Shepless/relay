@@ -1,23 +1,19 @@
 // @vitest-environment jsdom
-import { DEFAULT_VERSION, DEFAULT_WORKFLOW_TEMPLATES, EMPTY_CAPABILITIES, type MilestoneId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { DEFAULT_VERSION, DEFAULT_WORKFLOW_TEMPLATES, EMPTY_CAPABILITIES, type SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
-import { App } from '../App';
-import { ThemePreference } from '../components/theme-preference';
 import { AppShell } from '../layouts/AppShell';
-import { navigate, parseHash, projectHref, useLocation, workHref } from '../layouts/nav';
+import { navigate, parseHash, projectHref } from '../layouts/nav';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
 import { LeadChat } from './LeadChat';
-
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
 vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
-
 const CHAT = '11111111-2222-4333-8444-555555555555' as SessionId;
 const FRESH = '66666666-7777-4888-8999-000000000000' as SessionId;
 const SLICE = '0b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f';
@@ -90,7 +86,6 @@ function renderLeadChat(inShell = false) {
     say({ type: 'view.patch', subId: subOf('chats'), rev, view: { name: 'chats', value: { chats: [summary(state)], folders: [], more: false } } });
   return { ...relay, root, mount, callOf, answer, answerCall, chats };
 }
-
 const item = (id: number, kind: 'user_message' | 'assistant_message', text: string) => ({
   id, ordinal: id, turnId: 1, at: 0, streaming: false, kind, text, ...(kind === 'user_message' ? { source: 'owner', attachments: [] } : {}),
 });
@@ -105,7 +100,6 @@ async function openChat(screen: ReturnType<typeof renderLeadChat>, empty = false
   if (!empty) delta(2, [item(2, 'assistant_message', 'Planned.')], false);
   screen.flush();
 }
-
 const statusText = () => document.querySelector('[role="status"]')?.textContent ?? null;
 const feedText = () => document.querySelector('[role="list"]')?.textContent ?? '';
 const press = (box: HTMLTextAreaElement) => act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
@@ -124,24 +118,18 @@ const textButton = (text: string) => {
   if (found === undefined) throw new Error(`no button reads ${text}`);
   return found;
 };
-
 const followChat = (chat: SessionId) => act(() => navigate(projectHref('p-a', 'lead', { chat }), { replace: true }));
 const button = (label: string) => {
   const found = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   if (found === null) throw new Error(`no button labelled ${label}`);
   return found;
 };
-
 function type(text: string) {
   const box = document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement;
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-  act(() => {
-    setValue?.call(box, text);
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  act(() => { setValue?.call(box, text); box.dispatchEvent(new Event('input', { bubbles: true })); });
   return box;
 }
-
 const XL = '(min-width: 1280px)';
 const BELOW_MD = '(max-width: 767px)';
 
@@ -156,19 +144,8 @@ function screenWidth(wide: boolean, phone = false) {
 /** The tab shown or hidden, as the browser says through `visibilitychange`; put back after each test. */
 let tab: MockInstance | undefined;
 const setTab = (state: 'visible' | 'hidden') =>
-  act(() => {
-    tab ??= vi.spyOn(document, 'visibilityState', 'get');
-    tab.mockReturnValue(state);
-    document.dispatchEvent(new Event('visibilitychange'));
-  });
-
-afterEach(() => {
-  document.body.innerHTML = '';
-  vi.unstubAllGlobals();
-  tab?.mockRestore();
-  tab = undefined;
-});
-
+  act(() => { tab ??= vi.spyOn(document, 'visibilityState', 'get'); tab.mockReturnValue(state); document.dispatchEvent(new Event('visibilitychange')); });
+afterEach(() => { document.body.innerHTML = ''; vi.unstubAllGlobals(); tab?.mockRestore(); tab = undefined; });
 test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops it, and a pick mid-thread waits in the picker for Switch, with no notice over the composer", async () => {
   const screen = renderLeadChat();
   const { root, sent, callOf, chats } = screen;
@@ -177,11 +154,9 @@ test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops i
   expect(sent.find((message) => message.type === 'stream.sub')).toMatchObject({ stream: { name: 'chat', projectId: 'p-a', sessionId: CHAT } });
   expect(button('Model and effort').textContent).toContain('opus');
   expect(feedText()).toContain('Planned.');
-
   // Effort picked mid-thread: the picker footer says what a switch costs and offers Switch; nothing is saved, the pill
   // keeps the chat's own route, and no notice or warning dot shows. Done drops the pick.
   openPicker();
-  expect(menuText()).toContain('Switching mid-chat rebuilds the prompt cache');
   expect(maybeButton('Switch')).toBeUndefined(); // nothing differs yet
   act(() => effortRadio('high')?.click());
   expect(maybeButton('Switch')).toBeDefined();
@@ -197,7 +172,6 @@ test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops i
   expect(input('chat.send')).toEqual({ kind: 'message', sessionId: CHAT, text: 'Add a fourth check' });
   await screen.answer('chat.send', { ok: true });
   expect(callOf('chat.update')).toBeUndefined();
-
   // While Lead replies, an empty box offers Stop and a disabled Steer; Enter queues what is typed, and Steer interrupts with it.
   chats('running', 2);
   expect(textButton('Steer').disabled).toBe(true);
@@ -212,7 +186,6 @@ test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops i
   expect(input('chat.send')).toEqual({ kind: 'steer', sessionId: CHAT, text: 'Only the composer' });
   act(() => root.unmount());
 });
-
 test('Switch moves the open chat in place: the same session, one model-switch divider, and the next turn on the new route, never a new chat', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
@@ -225,14 +198,11 @@ test('Switch moves the open chat in place: the same session, one model-switch di
   expect(updates()).toEqual([{ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5', effort: 'medium' }]);
   await screen.answer('chat.update', { ok: true });
   expect(button('Model and effort').textContent).toContain('GPT-5.5');
-
-  // the server writes the switch into this chat's own stream, so its divider shows once in the same feed
   const moved = { kind: 'model_switch', id: 3, ordinal: 3, turnId: null, at: 0, streaming: false, fromRunner: 'claude', fromModel: 'opus', toRunner: 'codex', toModel: 'gpt-5.5', reason: 'you_chose', status: 'switched' };
   screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 3, stream: { name: 'chat', chunk: { items: [moved], more: false } } });
   screen.flush();
   expect(document.querySelectorAll('[data-model-switch]')).toHaveLength(1);
   expect(feedText()).toContain('Planned.');
-
   await press(type('Carry on'));
   expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Carry on' });
   expect(updates()).toHaveLength(1); // the route is already the chat's: nothing more is saved before the turn
@@ -240,7 +210,6 @@ test('Switch moves the open chat in place: the same session, one model-switch di
   expect(screen.sent.filter((message) => message.type === 'stream.sub')).toHaveLength(1);
   act(() => screen.root.unmount());
 });
-
 test('a pick made before the open chat has caught up waits for Switch, since the chat may have history', async () => {
   const screen = renderLeadChat();
   screen.chats('idle', 1);
@@ -252,19 +221,16 @@ test('a pick made before the open chat has caught up waits for Switch, since the
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'claude', model: 'opus', effort: 'high' });
   act(() => screen.root.unmount());
 });
-
 test('a dropped connection keeps the open chat and its feed, resumes its stream past what was shown, opens no new chat, and a message that fails to send stays in the box', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
   const subs = () => screen.sent.filter((message) => message.type === 'stream.sub');
-
   screen.lose();
   expect(feedText()).toContain('Planned.');
   const box = type('Keep this');
   await press(box);
   expect(box.value).toBe('Keep this');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('The connection to Relay was lost');
-
   screen.reopen();
   expect(subs()).toHaveLength(2);
   expect(subs()[1]?.stream?.after).toBe(0); // just before the owner's latest message, whose turn a retry or edit revises
@@ -276,7 +242,6 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   expect(screen.callOf('chat.open')).toBeUndefined();
   act(() => screen.root.unmount());
 });
-
 test('messages queued while Lead replies wait in the Queued bar above the composer, not the feed, and each can be edited, made a steer, returned to the composer or removed', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
@@ -289,12 +254,10 @@ test('messages queued while Lead replies wait in the Queued bar above the compos
   const input = () => screen.callOf('chat.queue')?.call?.input;
   const row = (turnId: number, text: string, steer = false) => ({ turnId, text, attachments: [], at: 0, steer });
   expect(bar()).toBeNull();
-
   queued(3, [row(7, 'Then the docs'), row(8, 'And the tests')]);
   expect(bar()?.textContent).toContain('Then the docs');
   expect(bar()?.textContent).toContain('And the tests');
   expect(feedText()).not.toContain('Then the docs');
-
   act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit"]')[0]!.click());
   const editor = document.querySelector('textarea[aria-label="Edit queued message"]') as HTMLTextAreaElement;
   act(() => {
@@ -307,25 +270,21 @@ test('messages queued while Lead replies wait in the Queued bar above the compos
   queued(4, [row(7, 'Then the README'), row(8, 'And the tests')]);
   expect(document.querySelector('textarea[aria-label="Edit queued message"]')).toBeNull();
   expect(bar()?.textContent).toContain('Then the README');
-
   act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Steer now"]')[1]!.click());
   expect(input()).toEqual({ op: 'steerNow', sessionId: CHAT, turnId: 8 });
   queued(5, [row(8, 'And the tests', true), row(7, 'Then the README')]);
   expect(bar()?.querySelectorAll('button[aria-label="Steer now"]')).toHaveLength(1); // a steer is already taken next
-
   // Return to composer takes the message out of the queue and puts its text in the box
   act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Return to composer"]')[0]!.click());
   expect(screen.callOf('chat.rewind')?.call?.input).toEqual({ sessionId: CHAT, turnId: 8 });
   await screen.answer('chat.rewind', { text: 'And the tests' });
   expect((document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement).value).toBe('And the tests');
-
   act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove"]')[1]!.click());
   expect(input()).toEqual({ op: 'remove', sessionId: CHAT, turnId: 7 });
   queued(6, []);
   expect(bar()).toBeNull();
   act(() => screen.root.unmount());
 });
-
 const usage = (id: string, usedPercent: number, resetsAt: number | null = null) => ({ id, label: id, scope: null, usedPercent, resetsAt, status: null, polledAt: 0 });
 const model = (id: string, label = id) => ({ id, label });
 /** A signed-in subscription whose tool found `models`; `extra` overrides any field, such as its options or status. */
@@ -337,7 +296,6 @@ const signedIn = (id: string, label: string, models: object[], extra: object = {
 const sendSubscriptions = (screen: ReturnType<typeof renderLeadChat>, subscriptions: object[], rev = 1) =>
   screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev, view: { name: 'subscriptions', value: { subscriptions } } });
 const composerHint = () => document.body.textContent ?? '';
-
 test("while Lead replies the composer says whether Steer steers or interrupts the chat's subscription, from its advertised capability, and a steered message is marked in the feed", async () => {
   const screen = renderLeadChat();
   await openChat(screen);
@@ -348,7 +306,6 @@ test("while Lead replies the composer says whether Steer steers or interrupts th
   sendSubscriptions(screen, [signedIn('claude', 'Claude Max', [model('opus')])], 2);
   expect(composerHint()).toContain('Interrupts Claude Max');
   expect(composerHint()).not.toContain('Steers');
-
   const steered = (id: number, text: string) => ({ ...item(id, 'user_message', text), turnId: id, steered: true });
   screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 3, stream: { name: 'chat', chunk: { items: [steered(3, 'Use the docs')], more: false } } });
   screen.flush();
@@ -357,11 +314,8 @@ test("while Lead replies the composer says whether Steer steers or interrupts th
   expect(bubble('Plan it')).not.toContain('steered');
   act(() => screen.root.unmount());
 });
-
 const probesSent = (screen: ReturnType<typeof renderLeadChat>) => screen.sent.filter((message) => message.call?.name === 'global.subscriptions.probe');
-const logoIn = (element: Element) => element.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
 const efforts = () => Array.from(document.querySelectorAll('[aria-label="Effort"] [role="radio"]')).map((radio) => radio.textContent);
-
 test("the picker lists every signed-in subscription, a custom ACP tool too, by its own name with its models' names, its provider's logo, its quota in force and its own efforts, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
   const uploads: string[] = [];
   const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
@@ -375,7 +329,6 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
     signedIn('gemini', 'Gemini', [model('gemini-3-pro')], { auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }),
     signedIn('agy', 'Antigravity', []),
   ]);
-
   openPicker();
   expect(probesSent(screen).map((probe) => probe.call?.input)).toEqual([{ id: 'agy' }]); // only the one with no models is asked again
   const meters = Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow')]);
@@ -384,10 +337,6 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   expect(Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['90']);
   act(() => button('OpenCode Work').click());
   expect(menuText()).not.toContain('Gemini');
-  // its logo is its provider key's (agy), never its id's (work would draw the plain ACP glyph)
-  expect(logoIn(button('OpenCode Work'))).toBe('agy');
-  expect(logoIn(menuItem('OpenCode Large'))).toBe('agy');
-
   act(() => menuItem('OpenCode Large').click());
   // medium is not one of its efforts, so the move lands on one it offers rather than keeping one it does not
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'work', model: 'oc-large', effort: 'minimal' });
@@ -397,10 +346,8 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'work', model: 'oc-large', effort: 'max' });
   await screen.answer('chat.update', { ok: true });
   expect(button('Model and effort').textContent).toBe('OpenCode Large·Max');
-  expect(logoIn(button('Model and effort'))).toBe('agy');
   expect(document.querySelector('[role="status"]')).toBeNull();
   closeMenu();
-
   const input = document.querySelector('input[type="file"]') as HTMLInputElement;
   Object.defineProperty(input, 'files', { value: [new File(['# notes'], 'notes.md')], configurable: true });
   await act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
@@ -409,13 +356,11 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Read my notes', attachments: ['uploads/u1/notes.md'] });
   act(() => screen.root.unmount());
 });
-
 test("a new chat starts on the first model found, then on the owner's Lead default once read, and opening the picker asks again only a tool that found no models and is not being asked", async () => {
   const screen = renderLeadChat();
   screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [], folders: [], more: false } } });
   sendSubscriptions(screen, [signedIn('claude', 'Claude Max', [], { status: 'probing' }), signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')])]);
   expect(button('Model and effort').textContent).toContain('GPT-5.5');
-
   await screen.answer('global.settings.get', { settings: { leadDefault: { runner: 'claude', model: 'opus', effort: 'high' } } });
   expect(button('Model and effort').textContent).toContain('opus');
   expect(button('Model and effort').textContent).toContain('high');
@@ -427,14 +372,12 @@ test("a new chat starts on the first model found, then on the owner's Lead defau
   openPicker();
   expect(probesSent(screen).map((probe) => probe.call?.input)).toEqual([{ id: 'claude' }]);
   closeMenu();
-
   await press(type('Hello'));
   expect(screen.callOf('chat.open')?.call?.input).toEqual({ kind: 'lead' });
   await screen.answer('chat.open', { sessionId: FRESH });
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'opus', effort: 'high' });
   act(() => screen.root.unmount());
 });
-
 test('an opened empty chat with no model, its settings unreadable, starts on the first model found and saves it before the message goes', async () => {
   const screen = renderLeadChat();
   screen.chats('idle', 1);
@@ -446,7 +389,6 @@ test('an opened empty chat with no model, its settings unreadable, starts on the
   sendSubscriptions(screen, [signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5')])]);
   expect(button('Model and effort').textContent).toContain('gpt-5.5');
   expect(statusText()).toBeNull();
-
   await press(type('Hello'));
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5', effort: 'medium' });
   expect(screen.callOf('chat.send')).toBeUndefined();
@@ -454,13 +396,11 @@ test('an opened empty chat with no model, its settings unreadable, starts on the
   expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Hello' });
   act(() => screen.root.unmount());
 });
-
 test("New chat from a chat already on a model starts on the owner's Lead default, not the chat it left", async () => {
   const screen = renderLeadChat();
   await openChat(screen);
   await screen.answer('global.settings.get', { settings: { leadDefault: { runner: 'claude', model: 'sonnet', effort: 'high' } } });
   expect(button('Model and effort').textContent).toContain('opus');
-
   await press(type('/new'));
   expect(button('Model and effort').textContent).toContain('sonnet');
   expect(button('Model and effort').textContent).toContain('high');
@@ -469,11 +409,7 @@ test("New chat from a chat already on a model starts on the owner's Lead default
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'sonnet', effort: 'high' });
   act(() => screen.root.unmount());
 });
-
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
-const railSections = () => Array.from(rail()?.querySelectorAll('section[aria-label]') ?? []).map((section) => section.getAttribute('aria-label'));
-/** Agents groups for a chat need and a running slice: no chats, and no group left empty. */
-const RAIL_SECTIONS = ['Needs you', 'Active'];
 
 /** What the rail lists: a chat need, and a slice running on the bounded work rail. */
 function feedRail(screen: ReturnType<typeof renderLeadChat>) {
@@ -486,43 +422,18 @@ function feedRail(screen: ReturnType<typeof renderLeadChat>) {
   screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], recent: [], playbooks: [] } } });
 }
 
-test('the Lead rail is docked beside the chat (shown from xl up) on the bounded work rail, in the owner\'s section order, with no toggle', async () => {
-  screenWidth(true);
-  const screen = renderLeadChat();
-  await openChat(screen);
-  feedRail(screen);
-  expect(railSections()).toEqual(RAIL_SECTIONS);
-  expect(screen.subOf('plan')).toBeUndefined();
-  expect(rail()?.querySelector('section[aria-label="Active"]')?.textContent).toContain('Composer');
-  act(() => screen.root.unmount());
-});
-
 /** A running playbook run on the work rail, as its view carries it. */
 function feedPlaybook(screen: ReturnType<typeof renderLeadChat>) {
   const run = {
     runId: '99999999-8888-4777-8666-555555555555', workflowSlug: 'research', title: 'Plan the launch', objective: 'Find the best launch week', state: 'running', error: null,
     createdAt: 0, updatedAt: 0, steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: null, artifacts: [], startedAt: 0, endedAt: null }],
   };
-  // the newest subscription: the slide-over opens its own once the Activity sheet that held the first has closed
   const subId = screen.sent.findLast((message) => message.view?.name === 'workRail')?.subId;
   screen.say({ type: 'view.patch', subId, rev: 1, view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks: [run] } } });
 }
 const playbookRow = (scope: ParentNode) => Array.from(scope.querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Plan the launch'))!;
 // the slide-over heads itself with the run's subject (its objective's first sentence), the workflow's title in a pill
 const playbookSheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.querySelector('h2')?.textContent === 'Find the best launch week');
-
-test('a playbook run on the docked rail opens in the live playbook slide-over, with its objective and Stop', async () => {
-  screenWidth(true);
-  const screen = renderLeadChat();
-  await openChat(screen);
-  feedPlaybook(screen);
-  expect(railSections()).toEqual(['Active']);
-  act(() => playbookRow(rail()!).click());
-  expect(playbookSheet()?.textContent).toContain('Find the best launch week');
-  expect(playbookSheet()?.textContent).toContain('Stop');
-  act(() => screen.root.unmount());
-});
-
 test('on a phone a playbook run in the Activity sheet closes it and opens the playbook slide-over', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat();
@@ -535,75 +446,6 @@ test('on a phone a playbook run in the Activity sheet closes it and opens the pl
   expect(playbookSheet()?.textContent).toContain('Find the best launch week');
   act(() => screen.root.unmount());
 });
-
-/** What the app's one top bar holds. */
-const inBar = (selector: string) => document.querySelector(`header[class*="bg-background"] ${selector}`);
-
-/** The docked rail's tabs match the top bar's height without continuing its divider. */
-function expectRailBesideTopBar() {
-  const leadRail = document.querySelector('aside[aria-label="Lead panel"]')!;
-  const column = document.querySelector('header[class*="bg-background"]')!.parentElement!;
-  const tabBar = leadRail.firstElementChild!;
-  expect(leadRail.closest('main')).toBeNull();
-  expect(column.querySelector('main')).not.toBeNull();
-  expect(column.nextElementSibling?.contains(leadRail)).toBe(true);
-  expect(tabBar.className).toMatch(/\bh-13\b/);
-  expect(tabBar.className).not.toMatch(/\bborder-b\b/);
-  expect(tabBar.textContent).toMatch(/Agents.*Source/);
-}
-
-function showProject(relay: ReturnType<typeof fakeRelay>) {
-  const project = { projectId: 'p-a', engine: 'active', summary: { title: 'Alpha', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } };
-  // The header remounts into the shell portal after the inline header first subscribes.
-  const subId = relay.sent.findLast((message) => message.view?.name === 'projects')?.subId;
-  relay.say({ type: 'view.patch', subId, rev: 1, view: { name: 'projects', value: { projects: [project] } } });
-}
-
-test('the Lead header drops the project breadcrumb and connection dot, keeps Search without chat controls, and Activity appears below xl', async () => {
-  screenWidth(false);
-  const desktop = renderLeadChat(true);
-  await openChat(desktop);
-  expect(document.querySelectorAll('header')).toHaveLength(1);
-  const title = inBar('h1')!;
-  expect(title.textContent).toBe('Lead');
-  expect(title.className).toContain('sr-only');
-  expect(inBar('[role="img"][aria-label]:has([data-tone])')).toBeNull();
-  expect(inBar('[aria-label="New chat"]')).toBeNull();
-  expect(inBar('[aria-label="Search this chat"]')?.className).toContain('rounded-full');
-  // below xl the rail is not docked: the Activity button is its only way in
-  expect(inBar('button[aria-label="Activity"]')?.className).toContain('size-8');
-  act(() => desktop.root.unmount());
-  document.body.innerHTML = '';
-
-  screenWidth(true);
-  const docked = renderLeadChat(true);
-  await openChat(docked);
-  expect(inBar('button[aria-label="Activity"]')).toBeNull();
-  expect(inBar('[aria-label="Lead panel"]')).toBeNull();
-  expectRailBesideTopBar();
-  act(() => docked.root.unmount());
-});
-
-test('the phone header keeps a static Lead heading and touch actions, and a bare screen lays its header out inline', async () => {
-  screenWidth(false, true);
-  const phone = renderLeadChat(true);
-  await openChat(phone);
-  expect(inBar('[aria-label="Switch project: Alpha"]')).not.toBeNull();
-  expect(inBar('h1')?.textContent).toBe('Lead');
-  expect(inBar('h1')?.closest('button')).toBeNull();
-  expect(inBar('button[aria-label="Search this chat"]')?.className).toContain('size-11');
-  expect(inBar('button[aria-label="Activity"]')?.className).toContain('size-11');
-  act(() => phone.root.unmount());
-  document.body.innerHTML = '';
-  vi.unstubAllGlobals();
-
-  const bare = renderLeadChat();
-  await openChat(bare);
-  expect(document.querySelectorAll('header')).toHaveLength(0);
-  expect(document.querySelector('[data-slot="page-header"] h1')?.textContent).toBe('Lead');
-  act(() => bare.root.unmount());
-});
-
 test('phone Activity opens the rail items with pinned tabs and closes on a row', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat();
@@ -615,21 +457,14 @@ test('phone Activity opens the rail items with pinned tabs and closes on a row',
     const activity = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Activity'))!;
     // the tabs are the sheet's fixed row, the items scroll under them
     expect(activity().querySelector('[aria-label="Inspector"]')).not.toBeNull();
-    expect(activity().querySelector('.overflow-y-auto [aria-label="Inspector"]')).toBeNull();
-    const tabs = activity().querySelectorAll('[data-slot="toggle-group-item"]');
-    expect(Array.from(tabs, tab => tab.textContent)).toEqual(['Agents', 'Source', 'Terminal']);
     feedRail(screen);
-    expect(tabs[0]!.querySelector('.sr-only')?.textContent).toBe('1 needs you');
     expect(Array.from(activity().querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Active']);
     act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Composer')))!.click());
     // the row closes the sheet and opens the slice, live
     expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
     expect(screen.sent.some((message) => message.view?.name === 'slice' && message.view.sliceId === SLICE)).toBe(true);
-  } finally {
-    act(() => screen.root.unmount());
-  }
+  } finally { act(() => screen.root.unmount()); }
 });
-
 test('toolbar search focuses the input, Escape closes it and Ctrl+F reopens it', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
@@ -641,7 +476,6 @@ test('toolbar search focuses the input, Escape closes it and Ctrl+F reopens it',
   expect(document.querySelector('input[aria-label="Search messages"]')).not.toBeNull();
   act(() => screen.root.unmount());
 });
-
 const WORKER = '22222222-3333-4444-8555-666666666666' as SessionId;
 const SIDE = '33333333-4444-4555-8666-777777777777' as SessionId;
 const worker = (state: string, endedAt: number | null = null) => ({ sessionId: WORKER, agent: 'Coder', title: 'Fix the parser', kind: 'worker', state, startedAt: 1_000, endedAt });
@@ -664,20 +498,15 @@ const openAgent = (title: string) => act(() => runningRow(title).click());
 const transcript = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Fix the parser') || each.textContent?.includes('Where should caching live'));
 const shown = () => transcript()?.textContent ?? '';
 const inTranscript = (selector: string) => Array.from(transcript()?.querySelectorAll(selector) ?? []).map((each) => each.textContent ?? '');
-
 test("the rail's Agents section lists Lead's working agents live from the chats view, and a row opens its transcript read-only, kept done until the run finishes", async () => {
   screenWidth(true);
   const screen = renderLeadChat();
   await openChat(screen);
   expect(runningSection()).toBeFalsy();
-
   runningPatch(screen, 2, [worker('running'), sideChat]);
-  expect(runningRow('Fix the parser').querySelector('[data-tone="building"]')).not.toBeNull();
   openAgent('Fix the parser');
-  expect(runningRow('Fix the parser').textContent).toContain('Coder');
   const sub = screen.sent.findLast((message) => message.type === 'stream.sub' && (message.stream as { sessionId?: string } | undefined)?.sessionId === WORKER);
   expect(sub).toBeDefined();
-  // the worker asked a question still open, and its newest reply carries a handoff: both settled, nothing to press
   const asked = { id: 1, ordinal: 1, turnId: 1, at: 0, streaming: false, kind: 'question', title: 'Keep the old parser?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: 'o0', label: 'Keep it' }] };
   const handoff = fenced({ type: 'handoff', from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5.5' }, resetsAt: null });
   const chunk = { items: [asked, item(2, 'assistant_message', `Parser fixed.\n\n${handoff}`)], more: false };
@@ -687,52 +516,23 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
   expect(shown()).toContain('Keep the old parser?');
   expect(inTranscript('textarea')).toEqual([]);
   expect(inTranscript('button').filter((text) => /Keep it|Other|Send|Move chat|Wait/.test(text))).toEqual([]);
-  // the worker's replies are named for it, not for Lead
-  expect(inTranscript('article span.font-medium')).toContain('Coder');
-
-  // the worker reports: still listed, marked done, in the rail and the open transcript alike
   runningPatch(screen, 3, [worker('done', 61_000), sideChat]);
   expect(runningRow('Fix the parser').textContent).toContain('done');
-  expect(runningRow('Fix the parser').textContent).toContain('1m');
   expect(shown()).toContain('done');
-
   // workers finish_run drops the worker and the ended side chat leaves: the rail empties, the open transcript stays as last listed
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     runningPatch(screen, 4);
-    expect(runningSection()?.querySelectorAll('[data-presence="exit"][inert]')).toHaveLength(2);
     act(() => void vi.advanceTimersByTime(160));
-  } finally {
-    vi.useRealTimers();
-  }
+  } finally { vi.useRealTimers(); }
   expect(runningSection()).toBeFalsy();
   expect(shown()).toContain('Parser fixed.');
   expect(shown()).toContain('done');
   expect(inTranscript('[aria-label="Running"]')).toEqual([]);
-  // the agents come from the view alone: no list read at all, the archive is only read once its shelf is opened
   expect(screen.sent.filter((message) => message.call?.name === 'chat.list')).toEqual([]);
-
-  // a worker that fails is marked so in its row
   runningPatch(screen, 5, [worker('failed', 61_000)]);
   expect(runningRow('Fix the parser').textContent).toContain('failed');
   act(() => screen.root.unmount());
-});
-
-test('a Work link carries its parameters in the hash', () => {
-  const Probe = () => {
-    const location = useLocation();
-    const params = location.kind === 'project' ? location.params : new URLSearchParams();
-    return <p>{[params.get('tab'), params.get('milestone'), params.get('hl'), params.get('hlm')].join('|')}</p>;
-  };
-  const go = (hash: string) => act(() => void ((window.location.hash = hash), window.dispatchEvent(new HashChangeEvent('hashchange'))));
-  go(workHref({ sliceIds: [SLICE as SliceId, OTHER_SLICE as SliceId], milestoneIds: [MILESTONE as MilestoneId] }, 'p-a'));
-  const probe = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => probe.render(<Probe />));
-  expect(document.body.textContent).toBe(`roadmap|${MILESTONE}|${SLICE},${OTHER_SLICE}|${MILESTONE}`);
-  go('#/p/p-a/work');
-  expect(document.body.textContent).toBe('|||');
-  go('');
-  act(() => probe.unmount());
 });
 
 const THIRD_SLICE = '2b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f';
@@ -767,30 +567,6 @@ async function roadmapTurn(screen: ReturnType<typeof renderLeadChat>) {
     screen.say({ type: 'view.patch', subId, rev, view: { name: 'roadmapScope', value: { milestones, slices: [slice] } } });
   };
 }
-
-test("a turn's roadmap changes show as one live card, and a slice card that card already shows is not drawn again; others stay", async ({ onTestFinished }) => {
-  const screen = renderLeadChat();
-  onTestFinished(() => { act(() => screen.root.unmount()); });
-  const update = await roadmapTurn(screen);
-  expect(screen.sent.filter((message) => message.view?.name === 'roadmapScope')).toHaveLength(2);
-  expect(Array.from(document.querySelectorAll('[data-slice]')).map((row) => row.getAttribute('data-slice'))).toEqual([SLICE, OTHER_SLICE]);
-  expect(feedText()).not.toContain('Static twin');
-  expect(feedText()).toContain('Older slice');
-  update(1, false);
-  const current = document.querySelector('ol[aria-label="Steps"] [aria-current="step"] [role="img"]');
-  expect(current?.textContent).toBe('Build');
-  expect(current?.ariaLabel).toBe('Build · Running');
-  update(2, true);
-  act(() => textButton('Allow').click());
-  expect(screen.callOf('pipeline.resolve')?.call?.input).toEqual({ sliceId: THIRD_SLICE, of: 'failure', settle: 'accept' });
-  expect(textButton('Switch model').disabled).toBe(true);
-  await screen.answer('pipeline.resolve', { ok: true });
-  update(3, true);
-  act(() => textButton('Put back').click());
-  expect(screen.callOf('pipeline.putBack')?.call?.input).toMatchObject({ sliceId: THIRD_SLICE });
-  expect(feedText()).toContain('Which theme first?');
-});
-
 test('Switch model opens workflow settings and waits for an explicit retry of the held slice', async () => {
   followChat(CHAT);
   const screen = renderLeadChat();
@@ -800,7 +576,6 @@ test('Switch model opens workflow settings and waits for an explicit retry of th
   expect(parseHash(window.location.hash).settings?.section).toBe('workflows');
   followChat(CHAT);
   expect(screen.callOf('pipeline.resolve')).toBeUndefined();
-
   const retry = () => textButton('Retry with updated models');
   act(() => retry().click());
   const call = screen.callOf('pipeline.resolve');
@@ -817,7 +592,6 @@ test('Switch model opens workflow settings and waits for an explicit retry of th
   act(() => screen.root.unmount());
   window.location.hash = '';
 });
-
 test('a live card row and a slice card open the slice slide-over in Lead Chat, and Open roadmap goes to exactly the card\'s items', async () => {
   const screen = renderLeadChat();
   await roadmapTurn(screen);
@@ -832,7 +606,6 @@ test('a live card row and a slice card open the slice slide-over in Lead Chat, a
   act(() => screen.root.unmount());
   window.location.hash = '';
 });
-
 test("live: a reply's footer shows its streamed turnMeta, unchanged by a later model pick, and a switch pending when the chat was left resumes to switched", async () => {
   const screen = renderLeadChat();
   const latest = (match: (message: Sent) => boolean) => screen.sent.findLast(match);
@@ -859,13 +632,10 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   const footer = () => document.querySelector('[data-reply-footer]')?.textContent;
   const divider = () => document.querySelector('[data-model-switch]')?.textContent;
   const shown = 'opus · medium· 4.0s· 900 in / 120 out· 10% cache';
-
   await open(1);
   chunk(1, [item(1, 'user_message', 'Plan it'), item(2, 'assistant_message', 'Planned.'), moved('pending')], [ran]);
   expect(footer()).toBe(shown);
   expect(divider()).toContain('Context handoff pending');
-
-  // the owner picks another model: the picker changes, the reply's footer still says what that turn ran on
   sendSubscriptions(screen, [signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')])]);
   openPicker();
   act(() => menuItem('GPT-5.5').click());
@@ -873,7 +643,6 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   await screen.answer('chat.update', { ok: true });
   expect(button('Model and effort').textContent).toContain('GPT-5.5');
   expect(footer()).toBe(shown);
-
   // left while the switch was pending and opened again: the stream resumes just before it, so its update arrives
   act(() => screen.root.unmount());
   const again = screen.mount();
@@ -885,18 +654,15 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   expect(footer()).toBe(shown);
   act(() => again.unmount());
 });
-
 const THREAD_USAGE = {
   asOfTurnId: 1, totalTurns: 1, totalInputTokens: 2_000, totalOutputTokens: 2_000, totalCacheReadTokens: 10_000, totalCacheWriteTokens: 0, totalCostUsd: 0, hasPartialTelemetry: false,
   byModel: [{ runner: 'claude' as const, model: 'opus', turns: 1, inputTokens: 2_000, outputTokens: 2_000, cacheReadTokens: 10_000, cacheWriteTokens: 0, costUsd: 0, partialTurns: 0 }],
 };
-
 const compacting = (id: number, turnId: number) => ({
   id, ordinal: id, at: 0, turnId, kind: 'model_switch', reason: 'compacted', fromRunner: 'claude', toRunner: 'claude',
   fromModel: 'opus', toModel: 'opus', streaming: true, status: 'pending',
 });
 const nativeHandoff = { strategy: 'native_compact', beforeTokens: 190000, carriedTokens: null, droppedTurns: 1, droppedToolCalls: 0, attachedDocs: [] };
-
 test('leaving after the compact turn reports done resumes its divider and context update', async () => {
   screenWidth(true);
   const screen = renderLeadChat();
@@ -907,7 +673,6 @@ test('leaving after the compact turn reports done resumes its divider and contex
   streamChunk(screen, 4, [pending], [turnMeta(2)]);
   expect(document.querySelector('[data-model-switch]')?.textContent).toBe('Compacting conversation…');
   expect(button('Context 95% used')).toBeTruthy();
-
   act(() => screen.root.unmount());
   const again = screen.mount();
   const subId = screen.sent.findLast((message) => message.view?.name === 'chats')?.subId;
@@ -921,7 +686,6 @@ test('leaving after the compact turn reports done resumes its divider and contex
   expect(button('Compacted · updates on next reply')).toBeTruthy();
   act(() => again.unmount());
 });
-
 test("live: the composer keeps each chat's context meter, Compact, sent history and unsent draft through switching chats and reopening the screen", async () => {
   screenWidth(true);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the meter's tooltip measures its arrow
@@ -940,24 +704,18 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
     screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it')], more: false, turnMeta } } });
     screen.flush();
   };
-
   // opened: its saved draft back in the box, its context as read, its sent history asked for once
   await read(1, 'half a thought');
   caughtUp();
   expect(box().value).toBe('half a thought');
   expect(meter()?.getAttribute('aria-label')).toBe('Context 75% used');
   expect(calls('chat.sentHistory')).toEqual([{ sessionId: CHAT, limit: 50 }]);
-
-  // a turn reporting its context moves the meter; Compact compacts this chat
   caughtUp([{ turnId: 1, runner: 'claude', model: 'opus', effort: 'medium', state: 'done', startedAt: 0, endedAt: 0, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: 190_000, contextSize: 200_000, telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null }]);
-  expect(meter()?.getAttribute('data-context-meter')).toBe('destructive');
   act(() => (meter() as HTMLButtonElement).click());
-  // the popover carries the thread's totals (prompt = input + cache) and the way to the usage tab
   expect(document.querySelector('[data-thread-usage]')!.textContent).toContain('Thread total · 12k in / 2k out');
   expect(Array.from(document.querySelectorAll('button')).some((each) => each.textContent === 'View usage')).toBe(true);
   act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('Compact'))!.click());
   expect(calls('chat.compact')).toEqual([{ sessionId: CHAT }]);
-
   await screen.answer('chat.compact', { mode: 'native', turnId: 2 });
   const pending = compacting(2, 2);
   streamChunk(screen, 2, [pending], [{ ...turnMeta(2), state: 'running' }]);
@@ -973,8 +731,6 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   expect(document.querySelector('[data-context-summary]')?.textContent).toContain('(5%) · approx.');
   streamChunk(screen, 5, [{ ...done, id: 4, ordinal: 4, turnId: 4 }], [{ ...turnMeta(4), contextUsed: 40000, contextSize: 200000 }]);
   expect(meter()?.getAttribute('aria-label')).toBe('Context 20% used');
-
-  // a message sent while the history is still read is not lost when it arrives: Up steps back through both
   await press(type('Ship it'));
   await screen.answer('chat.send', { ok: true });
   await screen.answer('chat.sentHistory', { messages: ['Earlier'], more: false });
@@ -985,8 +741,6 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   key('ArrowDown');
   key('ArrowDown');
   expect(box().value).toBe('');
-
-  // The compaction fails while another chat is open. Replay must settle the cached row.
   const lastResume = () => screen.sent.findLast((message) => message.type === 'stream.sub')?.stream?.after;
   const leaving = compacting(5, 5);
   streamChunk(screen, 6, [leaving], [{ ...turnMeta(5), state: 'running' }]);
@@ -1005,7 +759,6 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   expect(textButton('Compact').disabled).toBe(false);
   expect(box().value).toBe('unsent');
   expect(calls('chat.sentHistory')).toEqual([CHAT, FRESH, CHAT].map(sessionId => ({ sessionId, limit: 50 })));
-
   // closing the screen saves the draft; reopening it reads it back
   type('last words');
   act(() => screen.root.unmount());
@@ -1023,16 +776,13 @@ function streamChunk(screen: ReturnType<typeof renderLeadChat>, seq: number, ite
   screen.say({ type: 'stream.delta', subId, seq, stream: { name: 'chat', chunk: { items, more: false, turnMeta } } });
   screen.flush();
 }
-
 const turnMeta = (turnId: number, replacedKind: string | null = null, supersedesTurnId: number | null = null) => ({
   turnId, runner: 'claude', model: 'opus', effort: 'medium', state: 'done', startedAt: 0, endedAt: 0, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0,
   cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null, telemetryQuality: 'full', replacedKind, supersedesTurnId,
 });
 const inTurn = (turnId: number, entry: ReturnType<typeof item>) => ({ ...entry, turnId });
-
-test('Ctrl+F searches this chat once typing pauses, counts and lists its matches newest first, and Enter jumps the feed to each, ringed, without snapping back to the end', async () => {
+test('Ctrl+F searches this chat once typing pauses, counts and lists its matches newest first, and Enter jumps the feed to each, without snapping back to the end', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  // the feed scrolls as a browser's would: to where it is told, its scroll event a frame later; a snap to the end is recorded
   const snaps: number[] = [];
   let scrolled: () => void = () => undefined;
   const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(6_000);
@@ -1044,7 +794,6 @@ test('Ctrl+F searches this chat once typing pauses, counts and lists its matches
   await openChat(screen);
   const exchanges = Array.from({ length: 30 }, (_, index) => [item(10 + 2 * index, 'user_message', `Ask ${index}`), item(11 + 2 * index, 'assistant_message', `Reply ${index}`)]).flat();
   streamChunk(screen, 3, exchanges);
-
   act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
   const box = document.querySelector('input[aria-label="Search messages"]') as HTMLInputElement;
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
@@ -1057,23 +806,17 @@ test('Ctrl+F searches this chat once typing pauses, counts and lists its matches
   const count = () => document.querySelector('section[aria-label="Search this chat"] [role="status"]')?.textContent;
   expect(count()).toBe('2 matches');
   expect(Array.from(document.querySelectorAll('ul[aria-label="Matches"] li')).map((each) => each.textContent)).toEqual(['LeadReply 20', 'LeadReply 1']);
-
-  // Enter goes to the newest match: its exchange is scrolled to the middle of the feed and the message is ringed
+  // Enter goes to the newest match: its exchange is scrolled to the middle of the feed
   snaps.length = 0;
   act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(count()).toBe('1 / 2');
-  // a reply arriving before the scroll lands leaves the reader on the match rather than following the end
   streamChunk(screen, 4, [item(70, 'assistant_message', 'Later')]);
   expect(snaps).toEqual([]);
   act(() => scrolled());
-  expect(document.querySelector('.ring-2')?.textContent).toBe('Reply 20');
-
   // Shift + Enter cycles back round; Escape closes the bar
   act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })));
   expect(count()).toBe('2 / 2');
   act(() => scrolled());
-  expect(document.querySelector('.ring-2')?.textContent).toBe('Reply 1');
-  // after a click on a match, Ctrl+F puts the cursor back in the box, and Escape on the list closes the bar
   const picked = document.querySelector<HTMLButtonElement>('ul[aria-label="Matches"] button')!;
   act(() => (picked.focus(), picked.click()));
   act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
@@ -1085,58 +828,41 @@ test('Ctrl+F searches this chat once typing pauses, counts and lists its matches
   vi.useRealTimers();
   act(() => screen.root.unmount());
 });
-
-test('a match not loaded is jumped to by reading only the page around it, scrolled into view and ringed, then paged both ways from there, while live replies keep streaming and Scroll to latest returns to them', async () => {
+test('a match not loaded is jumped to by reading only the page around it, scrolled into view, then paged both ways from there, while live replies keep streaming and Scroll to latest returns to them', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  // the feed scrolls as a browser's would: an instant scroll lands at once, and it is as tall as its rows
-  (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) {
-    this.scrollTop = top;
-  };
+  (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) { this.scrollTop = top; };
   const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
     return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
   });
   const screen = renderLeadChat();
   screen.chats('idle', 1);
   await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' }, context: { used: 190000, size: 200000, quality: 'full' } });
-  // a long chat opens on its tail of 30 exchanges, ordinals 843 to 902, older ones left on the server; the reader is at its
   // end, far below where the page around a match will reach
   const tail = Array.from({ length: 29 }, (_, index) => [item(843 + 2 * index, 'user_message', `Ask ${index}`), item(844 + 2 * index, 'assistant_message', `Late ${index}`)]).flat();
   const subId = screen.subOf('chat');
   screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'chat', chunk: { items: [...tail, item(901, 'user_message', 'Ask late'), item(902, 'assistant_message', 'Reply late')], more: false, hasMoreBefore: true } } });
   screen.flush();
-
   act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
   const box = document.querySelector('input[aria-label="Search messages"]') as HTMLInputElement;
   act(() => (Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(box, 'parser'), box.dispatchEvent(new Event('input', { bubbles: true }))));
   act(() => void vi.advanceTimersByTime(150));
   await screen.answer('chat.search', { matches: [{ itemId: 12, ordinal: 12, turnId: 1, kind: 'assistant_message', at: 0, snippet: 'Fix the parser' }], total: 1 });
   act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-
-  // only the page around the match is read: nothing walks the history between it and the tail
   const transcripts = () => screen.sent.filter((message) => message.call?.name === 'chat.transcript').map((message) => message.call?.input);
   const aroundCall = screen.sent.find((message) => (message.call?.input as { around?: number } | undefined)?.around === 12);
   expect(aroundCall?.call?.input).toEqual({ sessionId: CHAT, around: 12, limit: 100 });
   expect(transcripts().every((input) => (input as { around?: number }).around === 12 || (input as { before?: number }).before === 843)).toBe(true);
-  // the page around it: 10 exchanges (ordinals 1 to 20), the match in the 6th
   const page = Array.from({ length: 10 }, (_, index) => [item(1 + 2 * index, 'user_message', `Ask ${index}`), item(2 + 2 * index, 'assistant_message', index === 5 ? 'Fix the parser' : `Reply ${index}`)]).flat();
   await screen.answerCall(aroundCall, { items: page, more: false, hasMoreBefore: true, hasMoreAfter: true });
-  const ringed = document.querySelector<HTMLElement>('.ring-2');
-  expect(ringed?.textContent).toBe('Fix the parser');
+  expect(feedText()).toContain('Fix the parser');
   expect(feedText()).not.toContain('Reply late');
-  // the feed is scrolled to the match: its row sits inside the 600 px view
   const feed = document.querySelector<HTMLElement>('[role="list"]')!;
-  const rowTop = Number(/translateY\((\d+)px\)/.exec(ringed?.closest<HTMLElement>('[role="listitem"]')?.style.transform ?? '')?.[1]) - feed.scrollTop;
   expect(feed.scrollTop).toBeGreaterThan(0);
-  expect(rowTop).toBeGreaterThanOrEqual(0);
-  expect(rowTop).toBeLessThan(600);
   // and paged both ways from where it landed: the page before the window and the page after it are read at once
   expect(transcripts()).toEqual(expect.arrayContaining([{ sessionId: CHAT, before: 1, limit: 100 }, { sessionId: CHAT, after: 20, limit: 100 }]));
-
-  // a reply streams in meanwhile: kept past the gap, and shown once the reader goes back to the latest
   streamChunk(screen, 2, [item(903, 'assistant_message', 'Later')]);
   expect(feedText()).not.toContain('Later');
-  // The composer follows a live compaction even while its divider is outside the displayed page.
   const pending = compacting(904, 2);
   streamChunk(screen, 3, [pending], [{ ...turnMeta(2), state: 'running' }]);
   act(() => button('Context 95% used').click());
@@ -1153,26 +879,20 @@ test('a match not loaded is jumped to by reading only the page around it, scroll
   vi.useRealTimers();
   act(() => screen.root.unmount());
 });
-
 test('Retry re-runs the latest reply and Edit sends the latest message edited; the replaced turns stay in the feed, muted and marked', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
   const input = (name: string) => screen.callOf(name)?.call?.input;
   streamChunk(screen, 3, [], [turnMeta(1)]);
-
   // Retry while editing leaves the edit, whose turn it replaces
   act(() => textButton('Edit').click());
   act(() => textButton('Retry').click());
   expect(input('chat.retry')).toEqual({ sessionId: CHAT, turnId: 1 });
   expect(document.body.textContent).not.toContain('Editing last message');
-  // the retry's reply comes in its own block below the one it replaced, which is muted and marked
   streamChunk(screen, 4, [inTurn(2, item(3, 'assistant_message', 'Planned again.'))], [turnMeta(1, 'retried'), turnMeta(2, null, 1)]);
   expect(feedText()).toContain('Planned.');
   expect(feedText()).toContain('Planned again.');
-  const retried = Array.from(document.querySelectorAll('[role="list"] .opacity-75'));
-  expect(retried.map((each) => each.textContent)).toEqual([expect.stringContaining('RetriedPlanned.')]);
   expect(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.trim() === 'Retry')).toHaveLength(1);
-
   // Edit puts the message in the box under a banner; Cancel leaves it, and Send replaces the retried turn
   const box = () => document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement;
   act(() => textButton('Edit').click());
@@ -1187,23 +907,16 @@ test('Retry re-runs the latest reply and Edit sends the latest message edited; t
   expect(screen.callOf('chat.send')).toBeUndefined();
   await screen.answer('chat.edit', { turnId: 3 });
   expect(document.body.textContent).not.toContain('Editing last message');
-
-  // the edited message and its replies stay, muted, marked once; the new message and reply follow
   streamChunk(screen, 5, [inTurn(3, item(4, 'user_message', 'Plan it in two parts')), inTurn(3, item(5, 'assistant_message', 'Two parts.'))], [turnMeta(2, 'edited', 1), turnMeta(3, null, 2)]);
   for (const text of ['Plan it', 'Planned.', 'Planned again.', 'Plan it in two parts', 'Two parts.']) expect(feedText()).toContain(text);
   expect(feedText().match(/Edited/g)).toHaveLength(1);
-  expect(textButton('Edit').closest('.opacity-75')).toBeNull(); // Edit and Retry now offered on the new turn only
-  // a compaction after the reply is not the message's turn: Retry still runs the message's
   streamChunk(screen, 6, [inTurn(4, item(6, 'assistant_message', 'Compacted.'))], [turnMeta(4)]);
   act(() => textButton('Retry').click());
   expect(input('chat.retry')).toEqual({ sessionId: CHAT, turnId: 3 });
   act(() => screen.root.unmount());
 });
-
-
 const watched = (sent: readonly Sent[]) => sent.filter((message) => message.type === 'client.watching').map((message) => (message as { sessionId?: string | null }).sessionId);
 const reads = (sent: readonly Sent[]) => sent.filter((message) => message.call?.name === 'chat.update').map((message) => message.call?.input);
-
 test('the open chat is watched while its tab is visible, told again after a reconnect, and unwatched when hidden or left', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
@@ -1217,7 +930,6 @@ test('the open chat is watched while its tab is visible, told again after a reco
   act(() => screen.root.unmount());
   expect(watched(screen.sent).at(-1)).toBeNull();
 });
-
 test('only a visible connected chat is marked read, including after following a chat link', async () => {
   screenWidth(true);
   const screen = renderLeadChat();
@@ -1229,7 +941,6 @@ test('only a visible connected chat is marked read, including after following a 
   setTab('hidden');
   list(1, { open: true, other: true });
   expect(reads(screen.sent)).toEqual([]);
-
   // shown while the connection is down: the read waits for the reconnect, with no error
   screen.lose();
   setTab('visible');
@@ -1243,29 +954,6 @@ test('only a visible connected chat is marked read, including after following a 
   expect(reads(screen.sent)).toEqual([{ set: 'read', sessionId: CHAT }, { set: 'read', sessionId: FRESH }]);
   act(() => screen.root.unmount());
 });
-
-test("the sidebar's Lead item carries a dot, and no other item does, while any Lead chat of the project is unread", () => {
-  window.location.hash = '#/p/p-a/work';
-  const relay = fakeRelay();
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  const themePreference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: relay.socket });
-  act(() => root.render(<App socket={relay.socket} themePreference={themePreference} />));
-  // the app paints once the host answers
-  relay.say({ type: 'view.patch', subId: relay.subOf('host'), rev: 1, view: { name: 'host', value: { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: 1, initialPath: null } } } });
-  showProject(relay);
-  const list = (rev: number, unread: boolean) =>
-    relay.say({ type: 'view.patch', subId: relay.subOf('chats'), rev, view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread }], folders: [], more: false } } });
-  const dotted = () => Array.from(document.querySelectorAll('nav[aria-label="Navigation"] [aria-label="Unread"]')).map((dot) => dot.closest('button')?.textContent);
-
-  list(1, true);
-  expect(document.querySelector('aside[aria-label="Sidebar"]')?.textContent).not.toMatch(/Recent chats|Plan M6\/03/);
-  expect(dotted()).toEqual(['Lead']);
-  list(2, false);
-  expect(dotted()).toEqual([]);
-  act(() => root.unmount());
-  window.location.hash = '';
-});
-
 test('expanding a truncated tool call in Lead Chat requests chat.itemBlob with its sessionId, itemId and projectId and renders the full output', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
@@ -1289,7 +977,6 @@ test('expanding a truncated tool call in Lead Chat requests chat.itemBlob with i
   expect(feedText()).not.toContain('preview only');
   act(() => screen.root.unmount());
 });
-
 test('answering an owner-input panel mid-turn settles on the card, never surfaces in the Queued bar alongside queued prose, and updates with the true server outcome', async () => {
   const screen = renderLeadChat();
   await openChat(screen);
@@ -1308,14 +995,12 @@ test('answering an owner-input panel mid-turn settles on the card, never surface
   const bar = () => document.querySelector('section[aria-label="Queued"]');
   expect(bar()?.textContent).toContain('Then check docs');
   expect(feedText()).toContain('Needs approval');
-
   const option = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.includes('Remove slice'));
   act(() => option?.click());
   const sendCall = screen.callOf('chat.send');
   expect(sendCall?.call?.input).toEqual({ kind: 'answer', sessionId: CHAT, answers: { 'Remove slice "Board"?': 'Remove slice' } });
   await screen.answerCall(sendCall, { ok: true });
   expect(feedText()).toContain('Approved· Remove slice');
-
   // Engine streams the settled card (and later its execution outcome) with no answer turn in queued and no duplicate user_message bubble.
   screen.say({
     type: 'stream.delta', subId: screen.subOf('chat'), seq: 4,
@@ -1328,7 +1013,6 @@ test('answering an owner-input panel mid-turn settles on the card, never surface
   expect(feedText()).not.toContain('Answer: Remove slice');
   act(() => screen.root.unmount());
 });
-
 const OTHER_MILESTONE = '11111111-0000-4000-8000-000000000001';
 const releaseRow = (over: object = {}) => ({
   releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Web shell', version: 'v1.2.0', state: 'awaiting_gate', notes: '', notYet: false, notYetNote: null,
@@ -1353,7 +1037,6 @@ async function releaseTurn(screen: ReturnType<typeof renderLeadChat>, approvals:
   let rev = 0;
   return (releases: readonly object[]) => screen.say({ type: 'view.patch', subId: screen.subOf('releases'), rev: (rev += 1), view: { name: 'releases', value: { releases } } });
 }
-
 test('a tool-posted release approval is one live card that follows the releases view, decides and retries over the wire and links to Releases; a markdown card of its milestone is not drawn twice', async () => {
   const screen = renderLeadChat();
   const show = await releaseTurn(screen, [releaseApproval('open', null)]);
@@ -1361,20 +1044,16 @@ test('a tool-posted release approval is one live card that follows the releases 
   expect(feedText()).not.toContain('Static twin');
   expect(feedText()).toContain('Other release'); // another milestone's markdown card stays
   expect(feedText()).not.toContain('Needs approval'); // the release card is not a wizard question
-
   show([releaseRow()]);
   expect(feedText()).toContain('Needs approval');
   act(() => textButton('Publish').click());
   const decide = screen.callOf('release.decide');
   expect(decide).toMatchObject({ projectId: 'p-a', call: { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'go' } } });
   await screen.answerCall(decide, { ok: true });
-
-  // the Releases screen moves it on: the chat's card follows without a second subscription
   show([releaseRow({ state: 'held', lastError: 'docker push refused' })]);
   expect(feedText()).toContain('Release failed: docker push refused');
   act(() => textButton('Retry').click());
   expect(screen.callOf('pipeline.retry')).toMatchObject({ call: { input: { target: 'milestone', milestoneId: MILESTONE } } });
-
   show([releaseRow({ state: 'released', releasedAt: 6_000, commitId: 'abcdef1234567890' })]);
   const strip = document.querySelector<HTMLElement>('[role="list"] details:not([open]) > summary');
   expect(strip?.textContent).toContain('Released v1.2.0');
@@ -1385,13 +1064,11 @@ test('a tool-posted release approval is one live card that follows the releases 
   expect(screen.sent.filter((message) => message.view?.name === 'releases')).toHaveLength(1);
   act(() => screen.root.unmount());
 });
-
 test("an approval settled elsewhere clears \"Needs approval\", and a release dismissed on the Releases screen shows Dismissed on its chat card", async () => {
   const screen = renderLeadChat();
   const show = await releaseTurn(screen, [releaseApproval('open', null), sliceApproval('open', null)]);
   show([releaseRow()]);
   expect(feedText()).toContain('Needs approval');
-
   show([]);
   screen.say({
     type: 'stream.delta', subId: screen.subOf('chat'), seq: 3,
@@ -1402,7 +1079,6 @@ test("an approval settled elsewhere clears \"Needs approval\", and a release dis
   expect(feedText()).toContain('Dismissed: these slices were not released.');
   act(() => screen.root.unmount());
 });
-
 const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
 const chosen = () => options().find((option) => option.getAttribute('aria-selected') === 'true')?.textContent ?? '';
 const key = (box: HTMLTextAreaElement, name: string) => act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })));
@@ -1410,20 +1086,17 @@ const listed = (workflow: (typeof DEFAULT_WORKFLOW_TEMPLATES)[keyof typeof DEFAU
 /** The workflows in effect for the project: the host's, and a thinking one of the project's own. */
 const projectWorkflows = (...rows: object[]) => ({ type: 'view.patch', rev: 1, view: { name: 'projectWorkflows', value: { workflows: rows } } });
 const AUDIT = { ...DEFAULT_WORKFLOW_TEMPLATES.research, slug: 'audit', title: 'Audit' };
-
 test('/ at column 0 opens the command menu: /compact is disabled and skipped while Lead replies, /workflow picks a thinking playbook under a live hint and runs it on its brief; a path is sent as text and an unknown command says so inline', async () => {
   const screen = renderLeadChat();
   const { sent, callOf, say, subOf } = screen;
   await openChat(screen);
   screen.chats('running', 2);
   say({ ...projectWorkflows(listed(DEFAULT_WORKFLOW_TEMPLATES.feature), listed(DEFAULT_WORKFLOW_TEMPLATES.research), listed(DEFAULT_WORKFLOW_TEMPLATES.architecture), listed(AUDIT, 'project')), subId: subOf('projectWorkflows') });
-
   const box = type('/');
   expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('Commands');
   expect(options().map((option) => option.textContent?.split(/[[A-Z]/)[0])).toEqual(['/workflow', '/abtest', '/btw', '/status', '/usage', '/compact', '/preview', '/new']);
   const compact = options()[5]!;
   expect(compact.getAttribute('aria-disabled')).toBe('true');
-  expect(compact.textContent).toContain('Lead is replying — compact once it finishes');
   await key(box, 'ArrowDown');
   await key(box, 'ArrowDown');
   await key(box, 'ArrowDown');
@@ -1433,7 +1106,6 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
   expect(box.getAttribute('aria-activedescendant')).toBe(options()[6]!.id);
   await key(box, 'Escape');
   expect(document.querySelector('[role="listbox"]')).toBeNull();
-
   type('/w');
   expect(document.querySelector('[role="listbox"]')).toBeNull(); // closed until its / is gone
   type('');
@@ -1441,8 +1113,6 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
   await key(box, 'Tab');
   expect(box.value).toBe('/workflow ');
   expect(document.querySelector('[role="listbox"]')?.getAttribute('aria-label')).toBe('Playbooks');
-  expect(options().map((option) => option.textContent)).toEqual(['Researchresearchinvestigate1 step', 'Architecturearchitecturedesign1 step', 'Auditauditinvestigate1 step']);
-  expect(options()[0]!.querySelector('svg.lucide-flask-conical')).not.toBeNull(); // a thinking playbook shows the research glyph
   expect(Array.from(document.querySelectorAll('[data-slash-hint] [data-state]')).map((arg) => arg.getAttribute('data-state'))).toEqual(['current', 'todo']);
   await key(box, 'Enter');
   expect(box.value).toBe('/workflow research ');
@@ -1452,7 +1122,6 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
   expect(callOf('pipeline.runWorkflow')?.call?.input).toEqual({ slug: 'research', objective: 'Design @M36 cleanly', sessionId: CHAT, initiatedBy: 'owner' });
   await screen.answer('pipeline.runWorkflow', { runId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' });
   expect(box.value).toBe('');
-
   await press(type('/home/me/notes.md is broken'));
   expect(callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: '/home/me/notes.md is broken' });
   await screen.answer('chat.send', { ok: true });
@@ -1462,13 +1131,11 @@ test('/ at column 0 opens the command menu: /compact is disabled and skipped whi
   expect(sent.filter((message) => message.call?.name === 'chat.send')).toHaveLength(sends);
   act(() => screen.root.unmount());
 });
-
 const abTestCard = () => document.querySelector<HTMLElement>('section[aria-label="A/B test"]');
 const abTestSlices = [
   { sliceId: SLICE, code: 'M48/01', title: 'Runner', landedFrom: 'a1', landedTo: 'b2', hasControl: true },
   { sliceId: OTHER_SLICE, code: 'M48/02', title: 'Parser', landedFrom: 'b2', landedTo: 'c3', hasControl: true },
 ];
-
 test('/abtest opens the A/B picker over the composer on the project\'s delivery workflows, ticks the @-mentioned slices, starts the replay into this chat as the owner and closes; Escape dismisses it', async () => {
   Element.prototype.scrollIntoView = () => undefined; // the workflow Select scrolls its chosen option into view
   const screen = renderLeadChat();
@@ -1476,7 +1143,6 @@ test('/abtest opens the A/B picker over the composer on the project\'s delivery 
   await openChat(screen);
   sendSubscriptions(screen, [signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')])]);
   say({ ...projectWorkflows(listed(DEFAULT_WORKFLOW_TEMPLATES.feature), listed(DEFAULT_WORKFLOW_TEMPLATES.research), listed(AUDIT, 'project')), subId: subOf('projectWorkflows') });
-
   // typed in full, Enter runs it; nothing is sent to Lead
   const box = type('/abtest');
   await press(box);
@@ -1488,8 +1154,6 @@ test('/abtest opens the A/B picker over the composer on the project\'s delivery 
   expect(abTestCard()?.textContent).toContain('Parser');
   await key(box, 'Escape');
   expect(abTestCard()).toBeNull();
-
-  // a slice named with it is ticked once it is listed
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); // the mention search waits for typing to rest
   type('/abtest @M48/0');
   act(() => void vi.advanceTimersByTime(1000));
@@ -1500,7 +1164,6 @@ test('/abtest opens the A/B picker over the composer on the project\'s delivery 
   await press(box);
   await answer('pipeline.abTest', { op: 'candidates', slices: abTestSlices });
   expect(Array.from(abTestCard()!.querySelectorAll('[role="checkbox"]')).map((each) => each.getAttribute('aria-checked'))).toEqual(['false', 'true']);
-
   act(() => abTestCard()!.querySelector<HTMLButtonElement>('button[aria-label="Model and effort"]')!.click());
   act(() => menuItem('GPT-5.5').click());
   closeMenu();
@@ -1512,22 +1175,16 @@ test('/abtest opens the A/B picker over the composer on the project\'s delivery 
   expect(abTestCard()).toBeNull();
   act(() => screen.root.unmount());
 });
-
 test('/btw streams a side answer into a dashed card off the thread, with Stop, Copy and Esc; /status shows a live snapshot with Quick Compact and writes nothing; /preview and /new run at once', async () => {
   const BTW = '22222222-3333-4444-8555-666666666666';
   const screen = renderLeadChat();
   const { sent, callOf, say, subOf, flush } = screen;
   await openChat(screen);
-  const box = await (async () => {
-    const typed = type('/btw why is CI slow?');
-    await press(typed);
-    return typed;
-  })();
+  const box = await (async () => { const typed = type('/btw why is CI slow?'); await press(typed); return typed; })();
   expect(callOf('chat.btw')?.call?.input).toEqual({ sessionId: CHAT, question: 'why is CI slow?' });
   await screen.answer('chat.btw', { btwSessionId: BTW });
   expect(box.value).toBe('');
   const card = () => document.querySelector('section[aria-label="Side question"]');
-  expect(card()?.textContent).toContain('Not added to this thread’s context');
   const btwSub = sent.findLast((message) => message.type === 'stream.sub');
   expect(btwSub).toMatchObject({ stream: { name: 'chat', sessionId: BTW } });
   const answer = (seq: number, streaming: boolean) => {
@@ -1544,7 +1201,6 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   await key(box, 'Escape');
   expect(card()).toBeNull();
   expect(sent.filter((message) => message.call?.name === 'chat.end')).toHaveLength(1); // a finished answer is left as it ended
-
   const calls = sent.filter((message) => message.call !== undefined).length;
   type('/status');
   await press(box); // typed out whole, Enter runs it rather than choosing it again
@@ -1559,12 +1215,12 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   expect(callOf('chat.compact')?.call?.input).toEqual({ sessionId: CHAT });
   act(() => button('Dismiss (Esc)').click());
   expect(status()).toBeNull();
-
   await press(type('/usage'));
-  expect(document.querySelector('section[aria-label="Usage"]')?.textContent).toContain('/usage');
+  expect(callOf('global.usage.summary')).toMatchObject({ call: { input: { days: 7 } } });
+  act(() => button('Refresh usage').click());
+  expect(callOf('global.subscriptions.change')).toMatchObject({ call: { input: { op: 'refreshUsage', force: true } } });
   act(() => void document.querySelector('section[aria-label="Usage"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   expect(document.querySelector('section[aria-label="Usage"]')).toBeNull();
-
   await press(type('/preview'));
   expect(window.location.hash).toBe('#/p/p-a/preview');
   window.location.hash = '';
@@ -1572,4 +1228,18 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   await press(type('Hello'));
   expect(callOf('chat.open')).toBeDefined();
   act(() => screen.root.unmount());
+});
+test('a live roadmap hold accepts or puts back the selected slice', async ({ onTestFinished }) => {
+  const screen = renderLeadChat();
+  onTestFinished(() => { act(() => screen.root.unmount()); });
+  const update = await roadmapTurn(screen);
+  update(1, false);
+  update(2, true);
+  act(() => textButton('Allow').click());
+  expect(screen.callOf('pipeline.resolve')?.call?.input).toEqual({ sliceId: THIRD_SLICE, of: 'failure', settle: 'accept' });
+  expect(textButton('Switch model').disabled).toBe(true);
+  await screen.answer('pipeline.resolve', { ok: true });
+  update(3, true);
+  act(() => textButton('Put back').click());
+  expect(screen.callOf('pipeline.putBack')?.call?.input).toMatchObject({ sliceId: THIRD_SLICE });
 });

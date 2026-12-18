@@ -10,8 +10,6 @@ import { TooltipProvider } from '../ui/tooltip';
 import { LeadActivity } from './LeadRail';
 import LeadTerminal from './LeadTerminal';
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 let terminal: Screen;
 let fit: () => void;
 const disconnect = vi.fn();
@@ -21,9 +19,7 @@ class Screen {
   textarea = document.createElement('textarea');
   open = vi.fn((host: HTMLElement) => {
     host.append(this.textarea);
-    this.textarea.addEventListener('keydown', event => {
-      if (event.key === 'Escape') this.input('\x1b');
-    });
+    this.textarea.addEventListener('keydown', event => { if (event.key === 'Escape') this.input('\x1b'); });
   });
   focus = vi.fn(() => this.textarea.focus());
   clear = vi.fn();
@@ -38,37 +34,17 @@ class Screen {
   write = vi.fn<(data: string | Uint8Array, complete?: () => void) => void>();
   finishSnapshot() { this.write.mock.calls.at(-1)?.[1]?.(); }
 }
-
 vi.mock('@xterm/xterm', () => ({ get Terminal() { return Screen; } }));
-vi.mock('@xterm/addon-fit', () => ({ FitAddon: class {
-  activate(screen: Screen) { terminal = screen; }
-  fit() { terminal.cols += 2; terminal.resize(); }
-} }));
-
-afterEach(() => {
-  unmountPages();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  document.documentElement.style.removeProperty('--background');
-});
-
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { activate(screen: Screen) { terminal = screen; } fit() { terminal.cols += 2; terminal.resize(); } } }));
+afterEach(() => { unmountPages(); vi.restoreAllMocks(); vi.unstubAllGlobals(); document.documentElement.style.removeProperty('--background'); });
 function observeResize() {
-  vi.stubGlobal('ResizeObserver', class {
-    constructor(callback: () => void) { fit = callback; }
-    observe() {}
-    disconnect = disconnect;
-  });
+  vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { fit = callback; } observe() {} disconnect = disconnect; });
 }
-
 function mount() {
   observeResize();
   return renderOnWire(<LeadTerminal projectId="p" />);
 }
-
-const terminalChunk = (seq: number, snapshot: boolean, data: string): StreamChunk => ({
-  seq, stream: { name: 'terminal', chunk: { snapshot, running: true, base64: btoa(data) } },
-});
-
+const terminalChunk = (seq: number, snapshot: boolean, data: string): StreamChunk => ({ seq, stream: { name: 'terminal', chunk: { snapshot, running: true, base64: btoa(data) } } });
 test('attaches at fitted size, replaces history before live bytes and detaches without closing the PTY', async () => {
   const subscribe = vi.spyOn(RelaySocket.prototype, 'subscribeStream');
   const wire = mount();
@@ -86,7 +62,6 @@ test('attaches at fitted size, replaces history before live bytes and detaches w
   expect(document.body.textContent).toContain('Connecting terminal…');
   terminal.input('\x1b[1;1R');
   expect(wire.calls('terminal.input')).toEqual([]);
-
   act(() => terminal.write.mock.calls[1]![1]?.());
   expect(terminal.textarea.disabled).toBe(false);
   expect(document.activeElement).toBe(terminal.textarea);
@@ -100,14 +75,10 @@ test('attaches at fitted size, replaces history before live bytes and detaches w
   expect(terminal.dispose).toHaveBeenCalledOnce();
   expect(wire.calls('terminal.close')).toEqual([]);
 });
-
 test('suspends the output stream while hidden and replays a fresh snapshot on the same PTY', async ({ onTestFinished }) => {
   observeResize();
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
-  const visibility = (value: boolean) => act(() => {
-    hidden.mockReturnValue(value);
-    document.dispatchEvent(new Event('visibilitychange'));
-  });
+  const visibility = (value: boolean) => act(() => { hidden.mockReturnValue(value); document.dispatchEvent(new Event('visibilitychange')); });
   let events!: Parameters<OpenWire>[0];
   let nextFrame: (() => void) | undefined;
   const request = vi.fn((frame: () => void) => { nextFrame = frame; return 1; });
@@ -122,14 +93,12 @@ test('suspends the output stream while hidden and replays a fresh snapshot on th
   const root = createRoot(node);
   onTestFinished(() => { act(() => root.unmount()); socket.close(); node.remove(); });
   act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><LeadTerminal projectId="p" /></TooltipProvider></TransportProvider>));
-
   const subscriptions = () => sent.filter(message => message.type === 'stream.sub');
   const delta = (subId: string, chunk: StreamChunk) => events.message(JSON.stringify({ type: 'stream.delta', subId, ...chunk }));
   visibility(true);
   await act(async () => events.message(JSON.stringify({ type: 'rpc.answer', callId: sent.find(message => message.call?.name === 'terminal.open')?.callId,
     answer: { name: 'terminal.open', output: { ok: true } } })));
   expect(subscriptions()).toEqual([]);
-
   visibility(false);
   const first = subscriptions()[0]!.subId!;
   delta(first, terminalChunk(1, true, 'initial history'));
@@ -142,7 +111,6 @@ test('suspends the output stream while hidden and replays a fresh snapshot on th
   request.mockClear();
   delta(first, terminalChunk(3, false, 'output while hidden'));
   expect(request).not.toHaveBeenCalled();
-
   visibility(false);
   const resumed = subscriptions()[1]!;
   expect(resumed.stream).toEqual({ name: 'terminal', projectId: 'p' });
@@ -159,7 +127,6 @@ test('suspends the output stream while hidden and replays a fresh snapshot on th
   expect(document.querySelector('[aria-label="Running"]')).not.toBeNull();
   expect(sent.flatMap(message => message.call?.name ?? [])).toEqual(['terminal.open', 'terminal.resize']);
 });
-
 test('Escape reaches the shell from the terminal input and closes Activity from its controls', async () => {
   observeResize();
   const noop = () => undefined;
@@ -176,10 +143,7 @@ test('Escape reaches the shell from the terminal input and closes Activity from 
   await wire.answer('terminal.open', { ok: true });
   act(() => subscribe.mock.calls[0]![1].onChunks([terminalChunk(1, true, '')]));
   act(() => terminal.finishSnapshot());
-
-  const escape = () => act(() => {
-    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-  });
+  const escape = () => act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
   expect(document.activeElement).toBe(terminal.textarea);
   escape();
   expect(wire.calls('terminal.input')).toEqual([{ data: '\x1b' }]);
@@ -189,7 +153,6 @@ test('Escape reaches the shell from the terminal input and closes Activity from 
   escape();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
-
 test('retints in place, clears locally and allows restart after an open failure', async () => {
   const root = document.documentElement;
   root.style.setProperty('--background', 'black');

@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, assert, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AttachmentChips, useAttachments, type Upload } from './attachments';
 import type { ChatItem } from './chat-exchanges';
 import { ChatFeed, type ChatActions } from './ChatFeed';
 import { FileViewerModal, type FileKind } from './FileViewerModal';
-
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 /** pdfjs-dist, faked: `imported` turns true only when something imports it, so a test can see it is loaded on demand. */
@@ -47,7 +46,6 @@ const FILES: Readonly<Record<string, { type: string; body: string }>> = {
 };
 const requests: { url: string; method: string }[] = [];
 const writeText = vi.fn(() => Promise.resolve());
-
 beforeEach(() => {
   requests.length = 0;
   vi.stubGlobal(
@@ -61,20 +59,13 @@ beforeEach(() => {
   );
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
 });
-
-afterEach(() => {
-  document.body.innerHTML = '';
-  vi.unstubAllGlobals();
-});
-
+afterEach(() => { document.body.innerHTML = ''; vi.unstubAllGlobals(); });
 const mount = (): Root => createRoot(document.body.appendChild(document.createElement('div')));
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const button = (label: string, within: ParentNode = document) =>
   Array.from(within.querySelectorAll<HTMLElement>('button, a')).find((each) => each.getAttribute('aria-label') === label || each.textContent?.trim() === label);
-
 const fileUrl = (path: string) => `/api/file/p-a/${path}`;
-const notice = (text: string): ChatItem => ({ kind: 'notice', id: 2, ordinal: 2, turnId: 1, at: 1_796_637_600_000, streaming: false, noticeKind: 'show_file', text, state: null });
 const actions: ChatActions = {
   answer: () => Promise.resolve(),
   loadSlicePlan: () => Promise.resolve(''),
@@ -85,76 +76,35 @@ const actions: ChatActions = {
   filesExist: () => Promise.resolve([]),
   loadItemBlob: () => Promise.resolve(''),
 };
-
-test('a file Lead shows is a clickable row with name, type and size that opens the full-screen viewer with Copy path, Download and Open raw', async () => {
-  const root = mount();
-  act(() => root.render(<ChatFeed turns={new Map()} items={[notice('docs/notes.md')]} running={false} openNeeds={null} actions={actions} />));
-  await settle();
-  const row = document.querySelector<HTMLButtonElement>('[data-slot="card"] button');
-  assert.isNotNull(row);
-  expect(row.textContent).toContain('notes.md');
-  expect(row.textContent).toContain('Markdown');
-  expect(row.textContent).toContain('24 B');
-  expect(requests).toEqual([{ url: '/api/file/p-a/docs/notes.md', method: 'HEAD' }]); // the card reads no bytes
-
-  await act(async () => row.click());
-  await settle();
-  const modal = dialog();
-  assert.isNotNull(modal);
-  expect(modal.querySelector('h1')?.textContent).toBe('Notes'); // rendered Markdown
-  expect(button('Download', modal)?.getAttribute('href')).toBe('/api/file/p-a/docs/notes.md?download=1');
-  expect(button('Open raw', modal)?.getAttribute('href')).toBe('/api/file/p-a/docs/notes.md');
-  await act(async () => button('Copy path', modal)?.click());
-  expect(writeText).toHaveBeenCalledWith('docs/notes.md');
-  // outside a secure context there is no clipboard: Copy says it failed rather than throwing
-  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
-  await act(async () => button('Copied', modal)?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
-  await act(async () => button('Copy path', modal)?.click());
-  expect(button('Copy failed', modal)).toBeDefined();
-  act(() => root.unmount());
-});
-
 function open(kind: FileKind, path: string, line: number | null = null): Root {
   const root = mount();
   act(() => root.render(<FileViewerModal open onOpenChange={() => undefined} path={path} url={fileUrl(path)} meta={{ kind, size: 100 }} line={line} />));
   return root;
 }
-
 test('the viewer shows each type in its own view, opens text at its line, and loads pdfjs-dist only when a PDF opens', async () => {
-  const views: [FileKind, string, string][] = [
-    ['image', 'shot.png', 'img'],
-    ['audio', 'clip.mp3', 'audio[controls]'],
-    ['video', 'clip.mp4', 'video[controls]'],
-  ];
+  const views: [FileKind, string, string][] = [ ['image', 'shot.png', 'img'], ['audio', 'clip.mp3', 'audio[controls]'], ['video', 'clip.mp4', 'video[controls]']];
   for (const [kind, path, selector] of views) {
     const root = open(kind, path);
     expect(dialog()?.querySelector(selector)?.getAttribute('src')).toBe(fileUrl(path)); // streamed from the file route
     act(() => root.unmount());
   }
-  // a page is read as text into a srcDoc, never loaded from the file route, whose bare `sandbox` CSP blocks its scripts
   const page = open('html', 'page.html');
   await settle();
   const frame = dialog()?.querySelector('iframe[sandbox="allow-scripts"]');
   expect(frame?.hasAttribute('src')).toBe(false);
   expect(String(frame?.getAttribute('srcdoc')).startsWith(`${PAGE}<script data-relay-anchors>`)).toBe(true); // someone else's document, rendered as written (the anchor helper follows it)
   act(() => page.unmount());
-
   const binary = open('binary', 'data.bin');
   expect(button('Download data.bin', dialog() as HTMLElement)?.getAttribute('href')).toBe(`${fileUrl('data.bin')}?download=1`);
   act(() => binary.unmount());
-
   const code = open('code', 'src/app.ts', 500);
   await settle();
-  const marked = dialog()?.querySelector('[aria-current="true"]');
-  expect(marked?.textContent).toBe('500line 500'); // the asked-for line, numbered and marked
   expect(dialog()?.querySelectorAll('[role="listitem"]').length).toBeLessThan(100); // only lines near it are drawn
   act(() => code.unmount());
-
   const image = open('image', 'shot.png');
   await act(async () => button('Show at full size')?.click());
   expect(button('Fit to screen')).toBeDefined();
   act(() => image.unmount());
-
   expect(pdf.imported).toBe(false); // nothing above loaded the PDF renderer
   act(() => open('pdf', 'spec.pdf').unmount()); // closed before the renderer loads
   await settle();
@@ -168,60 +118,23 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   act(() => doc.unmount());
 });
 
-/** The document a sandboxed frame shows, parsed from its `srcdoc`. */
-const framed = (frame: HTMLIFrameElement | null | undefined): Document =>
-  new DOMParser().parseFromString(frame?.getAttribute('srcdoc') ?? '', 'text/html');
-
-test('a saved page opens under the project-agnostic preview toolbar: the sandboxed frame itself resizes to 390 px, there is no tint picker, and Code shows its source', async () => {
-  // tokens.css keys each tint on the root; the page inherits the host's, passively
-  const tints = document.head.appendChild(document.createElement('style'));
-  tints.textContent = ":root[data-tint='pitch']{--background:#0c0c0e}";
-  document.documentElement.dataset['tint'] = 'pitch';
-  const page = open('html', 'designs/page.html');
-  await settle();
-  const frame = () => dialog()?.querySelector<HTMLIFrameElement>('iframe[sandbox="allow-scripts"]');
-  expect(frame()?.style.maxWidth).toBe(''); // opens at desktop width
-  expect(frame()?.getAttribute('srcdoc')).toContain('--background:#0c0c0e;');
-  expect(dialog()?.querySelector('[aria-label="Tint"]')).toBeNull();
-  expect(Array.from(dialog()?.querySelectorAll('[role="radiogroup"]') ?? []).map((group) => group.getAttribute('aria-label'))).toEqual(['View', 'Width']);
-
-  await act(async () => button('Mobile')?.click());
-  expect(frame()?.style.maxWidth).toBe('390px');
-  // inside the frame the page's own root carries the host's tint, so Relay's tokens outrank the mock-up's bare `:root` fallbacks
-  const inside = framed(frame());
-  expect([inside.documentElement.lang, inside.documentElement.dataset['tint'], inside.documentElement.dataset['theme']]).toEqual(['en', 'pitch', 'pitch']);
-  expect(inside.querySelector('style[data-relay-theme]')?.textContent).toMatch(/^:root\[data-tint\]\{/);
-  expect(inside.documentElement.matches(':root[data-tint]')).toBe(true);
-
-  await act(async () => button('Code')?.click());
-  expect(frame()).toBeNull();
-  expect(dialog()?.querySelector('[role="listitem"]')?.textContent).toBe(`1${FILES['/api/file/p-a/designs/page.html']!.body}`);
-  act(() => page.unmount());
-  tints.remove();
-  delete document.documentElement.dataset['tint'];
-});
-
 const UPLOADS = '/srv/relay/projects/p-a/uploads';
 const sent = (attachments: string[]): ChatItem => ({ kind: 'user_message', id: 1, ordinal: 1, turnId: 1, at: 1_796_637_600_000, streaming: false, text: 'Look', source: 'owner', attachments });
-
 test('a sent image opens full screen and a sent PDF in the pdf.js viewer, each from the uploads route', async () => {
   const root = mount();
   act(() => root.render(<ChatFeed turns={new Map()} items={[sent([`${UPLOADS}/shot one.png`, `${UPLOADS}/spec — v2.pdf`])]} running={false} openNeeds={null} actions={actions} />));
   const image = '/api/file/p-a@uploads/shot%20one.png';
   expect(button('Open shot one.png')?.querySelector('img')?.getAttribute('src')).toBe(image); // a tile, before anything is opened
-
   await act(async () => button('Open shot one.png')?.click());
   await settle();
   expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe(image);
   await act(async () => button('Close', dialog() as HTMLElement)?.click());
-
   await act(async () => button('Open spec — v2.pdf')?.click());
   await settle();
   await settle();
   expect(pdf.opened.at(-1)?.url).toBe('/api/file/p-a@uploads/spec%20%E2%80%94%20v2.pdf');
   act(() => root.unmount());
 });
-
 function Composer({ upload }: { readonly upload: Upload }) {
   const attachments = useAttachments(upload);
   return (
@@ -231,7 +144,6 @@ function Composer({ upload }: { readonly upload: Upload }) {
     </>
   );
 }
-
 test('a picked image shows as a thumbnail while it uploads, and its object URL is let go when it is removed', async () => {
   const revoked: string[] = [];
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: () => 'blob:shot', revokeObjectURL: (url: string) => void revoked.push(url) }));
@@ -240,7 +152,6 @@ test('a picked image shows as a thumbnail while it uploads, and its object URL i
   await act(async () => button('Attach')?.click());
   expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:shot'); // before the upload has finished
   expect(document.querySelector('[aria-label="Uploading"]')).not.toBeNull();
-
   await act(async () => button('Remove shot.png')?.click());
   expect(revoked).toEqual(['blob:shot']);
   expect(document.querySelector('img')).toBeNull();

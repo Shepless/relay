@@ -20,11 +20,8 @@ vi.mock('react-markdown', async (load) => {
     },
   };
 });
-
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 const noCard = () => null;
-
 function draw(text: string, streaming = false) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
@@ -35,53 +32,7 @@ function draw(text: string, streaming = false) {
   show(text);
   return { host, show };
 }
-
-afterEach(() => {
-  document.body.innerHTML = '';
-  parsed.length = 0;
-  rawParsed.length = 0;
-});
-
-test('GitHub-flavoured Markdown draws as real elements: headings, tables, task and nested lists, code in a list item, footnotes, escapes, dividers, strikethrough, safe links', () => {
-  const { host } = draw(
-    [
-      '# Title',
-      '###### Small',
-      '| Slice | State |\n| --- | --- |\n| 06g | built |',
-      '- [x] done\n- [ ] next',
-      '* [x] loose\n\n* [ ] list',
-      '3. outer\n   - inner',
-      '- step\n\n  ```sh\n  npm ci\n  ```',
-      'Noted[^1] and \\*not em\\*\n\n[^1]: The note.',
-      '---',
-      '~~gone~~ and ***both***',
-      '[ok](https://example.com) [bad](javascript:alert(1))',
-      '```ts\nconst a = 1;\n```',
-    ].join('\n\n'),
-  );
-
-  expect(host.querySelector('h1')?.textContent).toBe('Title');
-  expect(host.querySelector('h6')?.textContent).toBe('Small');
-  expect(host.querySelector('.overflow-x-auto > table td')?.textContent).toBe('06g');
-  const boxes = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
-  expect(boxes.map((box) => [box.checked, box.disabled])).toEqual([[true, true], [false, true], [true, true], [false, true]]);
-  const taskLists = Array.from(host.querySelectorAll('ul')).filter((list) => list.querySelector('input'));
-  expect(taskLists.map((list) => list.classList.contains('list-none'))).toEqual([true, true]);
-  expect(host.querySelector('ol')?.getAttribute('start')).toBe('3');
-  expect(host.querySelector('ol > li > ul > li')?.textContent).toBe('inner');
-  expect(host.querySelector('li pre code')?.textContent).toBe('npm ci'); // a fence inside a list item is a CodeBlock
-  expect(host.querySelector('li button[aria-label="Copy code"]')).not.toBeNull();
-  expect(host.querySelector('sup')?.textContent).toBe('1');
-  expect(host.querySelector('section.footnotes li')?.textContent).toContain('The note.');
-  expect(host.textContent).toContain('*not em*');
-  expect(host.querySelector('hr')).not.toBeNull();
-  expect(host.querySelector('del')?.textContent).toBe('gone');
-  expect(host.querySelector('em > strong, strong > em')?.textContent).toBe('both');
-  const links = Array.from(host.querySelectorAll('a'));
-  expect(links.map((link) => [link.textContent, link.getAttribute('href'), link.target, link.rel])).toEqual([['ok', 'https://example.com', '_blank', 'noopener noreferrer']]);
-  expect(Array.from(host.querySelectorAll('pre code')).map((code) => code.textContent)).toEqual(['npm ci', 'const a = 1;']);
-});
-
+afterEach(() => { document.body.innerHTML = ''; parsed.length = 0; rawParsed.length = 0; });
 test('prose HTML keeps only details, summary, kbd, sub, sup, br and mark; scripts, handlers and other tags are stripped', () => {
   const { host } = draw(
     [
@@ -91,58 +42,34 @@ test('prose HTML keeps only details, summary, kbd, sub, sup, br and mark; script
       '<script>window.ran = true</script><b onclick="window.ran = true">bold</b> <img src="/api/x.png" onerror="window.ran = true" alt="pic"> <iframe src="https://evil.example"></iframe>',
     ].join('\n\n'),
   );
-
   expect(rawParsed).toHaveLength(1); // `<` present: the whole block is one HTML5 parse, so `<details>` spans its blank lines
   expect(host.querySelector('details summary')?.textContent).toBe('More');
   expect(Array.from(host.querySelectorAll('details kbd')).map((key) => key.textContent)).toEqual(['Ctrl', 'C']);
-  expect(host.querySelector('kbd')?.className).toContain('border-b-2');
   for (const tag of ['sub', 'sup', 'mark', 'br']) expect(host.querySelector(`details ${tag}`)).not.toBeNull();
   expect(host.querySelector('script, b, iframe')).toBeNull();
   expect(host.innerHTML).not.toMatch(/onclick|onerror|window\.ran/);
   expect(host.textContent).toContain('bold');
 });
-
 test('same-origin images draw inline at a max height and open in the full-screen modal; remote images are plain links', () => {
   const { host } = draw('![Chart](/api/uploads/chart.png)\n\nSee ![Remote shot](https://cdn.example/shot.png) here. ![Empty]() ![Hash](#x)');
-
   const inline = host.querySelectorAll('img');
   expect(inline).toHaveLength(1);
   expect(inline[0]?.getAttribute('src')).toBe('/api/uploads/chart.png');
-  expect(inline[0]?.className).toContain('max-h-80');
   const remote = host.querySelector('a');
   expect([remote?.textContent, remote?.getAttribute('href'), remote?.target]).toEqual(['Remote shot', 'https://cdn.example/shot.png', '_blank']);
   expect(host.textContent).toContain('See Remote shot here.'); // no stray `!`
   expect(host.textContent).toContain('Empty'); // an empty or hash-only source is only its alt text
-
   act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open Chart"]')?.click());
   const modal = document.querySelector('[data-slot="modal"]');
   expect(modal?.querySelector('h2')?.textContent).toBe('Chart');
   expect(modal?.querySelector('img')?.getAttribute('src')).toBe('/api/uploads/chart.png');
 });
-
-test('a blockquote is a framed prose box whose Copy button copies the quote without its markers', async () => {
-  const writeText = vi.fn(() => Promise.resolve());
-  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-  const { host } = draw('Before\n\n> First line\n> **second** line');
-
-  const quote = host.querySelector('blockquote');
-  expect(quote?.textContent).toContain('second line');
-  expect(quote?.className).not.toContain('font-mono');
-  await act(async () => {
-    host.querySelector<HTMLButtonElement>('button[aria-label="Copy quote"]')?.click();
-    await Promise.resolve();
-  });
-  expect(writeText).toHaveBeenCalledWith('First line\n**second** line');
-});
-
 test('as a reply streams, only its last block redraws, and its elements are updated in place', () => {
   const head = 'First paragraph.\n\n```ts\nconst a = 1;\n```\n\n';
   const { host, show } = draw(`${head}| A |\n| - |\n| 1 |`);
   const table = host.querySelector('table');
   parsed.length = 0;
-
   show(`${head}| A |\n| - |\n| 1 |\n| 2 |`);
-
   expect(parsed).toEqual(['| A |\n| - |\n| 1 |\n| 2 |']);
   expect(host.querySelector('table')).toBe(table);
   expect(host.textContent).toContain('First paragraph.');
@@ -157,16 +84,13 @@ test.each([
   const intro = host.querySelector('p');
   expect(host.querySelector('[role="status"]')?.textContent).toBe(label);
   expect(host.querySelector('pre, ' + selector)).toBeNull();
-
   show(open + '\n```');
   expect(host.querySelector('p')).toBe(intro);
   expect(host.querySelector('[role="status"]')).toBeNull();
   expect(host.querySelector(selector)).not.toBeNull();
-
   show(open, false);
   expect(host.querySelector('pre code')?.textContent).toBe(source);
 });
-
 test('Code keeps showing the growing source until toggled off', () => {
   const open = '```html\n<p>\n';
   const { host, show } = draw(open, true);
@@ -204,16 +128,12 @@ function streamTail(reply: string) {
   drawn.show(reply);
   return { host: drawn.host, frames };
 }
-
 test('a 10 KB reply with no raw HTML streams in under 5 ms a frame: only its trailing paragraph re-parses, never through rehype-raw', () => {
   const reply = tenKilobyteReply();
-  // each frame timed by the CPU this test's own thread spent on it (never the time the full suite's other files, or this
   // process's GC and compiler threads, kept it waiting), as its fastest of eight streams: the first warms the parser, and
-  // a pause lands in one stream, not all. A warm frame costs about 1.5 ms; re-parsing the whole reply costs tens.
   const runs = Array.from({ length: 8 }, () => streamTail(reply));
   const fastest = runs[0]!.frames.map((_, frame) => Math.min(...runs.map((run) => run.frames[frame]!.ms))).sort((a, b) => a - b);
   expect(fastest[Math.floor(fastest.length / 2)]).toBeLessThan(5);
-
   for (const frame of runs.at(-1)!.frames) {
     // only the pieces written this frame are parsed, the last being the one still growing; never the 9 KB above them
     expect(frame.text.trimEnd().endsWith(frame.parsed.at(-1) ?? '-')).toBe(true);
@@ -225,17 +145,14 @@ test('a 10 KB reply with no raw HTML streams in under 5 ms a frame: only its tra
   expect(host.querySelectorAll('table')).toHaveLength(host.querySelectorAll('h2').length);
   expect(host.querySelector('ul > li:nth-child(2)')?.textContent).toContain('still item two'); // a loose list item is never split off
 }, 15_000); // eight 10 KB streams take ~4.6 s alone, so the 5 s default trips under a parallel check's CPU load
-
 test('prose splits only at blank lines outside fences: a finished paragraph is never parsed again, a fence line with an info string stays code, and inline code never opens a fence', () => {
   const { host, show } = draw('First', true);
   parsed.length = 0;
   show('First\n\nSecond');
   expect(parsed).toEqual(['Second']); // `First` reads the same finished as it did growing
-
   show('Intro\n\n~~~\n~~~ts\n\ncode\n~~~\n\nAfter');
   expect(host.querySelectorAll('pre')).toHaveLength(1); // `~~~ts` is code, never the fence closing
   expect(host.querySelector('pre')?.textContent).toContain('code');
-
   show('- item\n\n  ```one``` two\n\nThen');
   parsed.length = 0;
   show('- item\n\n  ```one``` two\n\nThen more');

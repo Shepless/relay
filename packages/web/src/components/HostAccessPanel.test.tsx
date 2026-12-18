@@ -1,30 +1,17 @@
 // @vitest-environment jsdom
+import { openWire, pageRoot, unmountPages } from '../transport/fake-wire';
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
-import { RelaySocket } from '../transport/ws';
 import { HostAccessPanel, suggestPreviewDomain } from './HostAccessPanel';
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
-const roots: Root[] = [];
 const NO_ENV = { any: false, port: false, host: false, cloudflare: false, previewDomain: false, vars: [] };
 const access = (extra: object = {}) => ({
   listenMode: 'local', bindHost: '127.0.0.1', port: 4170, authMode: 'local', tokenHint: null, activeSessionCount: 0, cloudflare: null, previewDomain: null, envManaged: NO_ENV, ...extra,
 });
-
 function render() {
-  const sent: Sent[] = [];
-  let events: { opened(): void; message(text: string): void } | undefined;
-  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
-    frames: { request: () => 1, cancel: () => undefined },
-    timer: () => () => undefined,
-  });
-  act(() => events?.opened());
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  roots.push(root);
+  const { sent, events, socket } = openWire<Sent>();
+  const root = pageRoot();
   act(() => root.render(<TransportProvider socket={socket}><HostAccessPanel /></TransportProvider>));
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   return {
@@ -33,7 +20,6 @@ function render() {
     fail: (message: string) => say({ type: 'rpc.error', callId: sent.at(-1)?.callId, error: { code: 'failed', message } }),
   };
 }
-
 const text = () => document.body.textContent ?? '';
 const button = (label: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === label) as HTMLButtonElement;
 const press = (label: string) => act(() => button(label).click());
@@ -44,13 +30,7 @@ const type = (label: string, value: string) => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
   act(() => void input.dispatchEvent(new Event('input', { bubbles: true })));
 };
-
-afterEach(() => {
-  act(() => roots.splice(0).forEach((root) => root.unmount()));
-  document.body.innerHTML = '';
-  vi.unstubAllGlobals();
-});
-
+afterEach(() => { unmountPages(); vi.unstubAllGlobals(); });
 test('this machine only needs no sign-in; choosing Network offers the token, and Save & apply sends exactly that change', async () => {
   const screen = render();
   expect(screen.calls()).toEqual([{ op: 'get' }]);
@@ -58,7 +38,6 @@ test('this machine only needs no sign-in; choosing Network offers the token, and
   expect(radio('This machine only').getAttribute('aria-checked')).toBe('true');
   expect(text()).not.toContain('Sign-in method');
   expect(button('Save & apply').disabled).toBe(true);
-
   choose('Network / Remote');
   expect(text()).toContain('Sign-in method');
   expect(text()).toContain('you can never lock yourself out');
@@ -70,7 +49,6 @@ test('this machine only needs no sign-in; choosing Network offers the token, and
   press('Discard');
   expect(radio('This machine only').getAttribute('aria-checked')).toBe('true');
 });
-
 test('the token shows as a hint, Copy reveals the real one on demand, and Rotate asks first', async () => {
   const copied = vi.fn(() => Promise.resolve());
   vi.stubGlobal('navigator', { clipboard: { writeText: copied } });
@@ -79,12 +57,10 @@ test('the token shows as a hint, Copy reveals the real one on demand, and Rotate
   expect(text()).toContain('rly_••••9f2a');
   expect(text()).toContain('2 active sessions');
   expect(text()).not.toContain('rly_secret');
-
   press('Copy');
   expect(screen.calls().at(-1)).toEqual({ op: 'revealToken' });
   await screen.answer({ access: access(), token: 'rly_secret' });
   expect(copied).toHaveBeenCalledWith('rly_secret');
-
   press('Rotate & sign out all');
   expect(screen.calls().at(-1)).toEqual({ op: 'revealToken' }); // nothing sent before the owner confirms
   act(() => button('Rotate & sign out all')?.click());
@@ -92,7 +68,6 @@ test('the token shows as a hint, Copy reveals the real one on demand, and Rotate
   act(() => confirm?.click());
   expect(screen.calls().at(-1)).toEqual({ op: 'rotateToken' });
 });
-
 test('Copy says so when there is no clipboard, and Rotate waits until token sign-in is the one in force', async () => {
   vi.stubGlobal('navigator', {});
   const screen = render();
@@ -103,7 +78,6 @@ test('Copy says so when there is no clipboard, and Rotate waits until token sign
   await screen.answer({ access: access(), token: 'rly_secret' });
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Copy failed: No clipboard outside a secure context');
 });
-
 test('Cloudflare Access fails closed without a team domain and audience, tests certs, and reports verified or the error', async () => {
   const screen = render();
   await screen.answer({ access: access({ listenMode: 'network', authMode: 'cloudflare' }) });
@@ -112,7 +86,6 @@ test('Cloudflare Access fails closed without a team domain and audience, tests c
   expect(text()).toContain('needs a team domain and at least one audience tag');
   type('Audience tag(s)', 'aud1, aud2');
   type('Allowed emails', 'me@example.com');
-
   press('Test certs');
   expect(screen.calls().at(-1)).toEqual({ op: 'testCloudflareCerts', teamDomain: 'team.cloudflareaccess.com' });
   expect(text()).toContain('Fetching certs…');
@@ -121,15 +94,12 @@ test('Cloudflare Access fails closed without a team domain and audience, tests c
   type('Team domain', 'typo.cloudflareaccess.com');
   expect(text()).not.toContain('Verified');
   type('Team domain', 'team.cloudflareaccess.com');
-
   press('Test certs');
   await screen.answer({ access: access(), certTest: { ok: false, url: 'https://x/certs', error: 'answered 404' } });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("Couldn't read signing keys");
-
   press('Save & apply');
   expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'network', authMode: 'cloudflare', cloudflare: { teamDomain: 'team.cloudflareaccess.com', audience: ['aud1', 'aud2'], allowedEmails: ['me@example.com'] }, previewDomain: null });
 });
-
 test('what the environment fixes is read-only and left out of the change', async () => {
   const screen = render();
   const cloudflare = { teamDomain: 'team.cloudflareaccess.com', audience: ['aud1'], allowedEmails: [] };
@@ -141,9 +111,7 @@ test('what the environment fixes is read-only and left out of the change', async
   press('Save & apply');
   expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'network', previewDomain: 'p.example' });
 });
-
 const atHost = (hostname: string) => vi.stubGlobal('location', { hostname });
-
 test('local mode hides the domain input behind a calm automatic row, and leaving network clears the saved domain', async () => {
   const screen = render();
   await screen.answer({ access: access({ listenMode: 'network', authMode: 'token', previewDomain: 'relay.example' }) });
@@ -155,7 +123,6 @@ test('local mode hides the domain input behind a calm automatic row, and leaving
   press('Save & apply');
   expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'local', authMode: 'local', previewDomain: null });
 });
-
 test('an environment-set preview domain stays visible in local mode and is never sent', async () => {
   const screen = render();
   await screen.answer({ access: access({ previewDomain: 'env.example', envManaged: { ...NO_ENV, any: true, previewDomain: true, vars: ['RELAY_PREVIEW_DOMAIN'] } }) });
@@ -166,14 +133,12 @@ test('an environment-set preview domain stays visible in local mode and is never
   press('Save & apply');
   expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'network', authMode: 'token' });
 });
-
 test('network mode offers the parent domain in one click, shows the example URL, and tests the route per domain', async () => {
   atHost('relay.shepless.uk');
   const screen = render();
   await screen.answer({ access: access({ listenMode: 'network', authMode: 'token' }) });
   expect(text()).toContain('/preview/<project>/');
   expect(button('Test route').disabled).toBe(true);
-
   press('Use shepless.uk');
   expect(button('Use shepless.uk')).toBeUndefined();
   expect(text()).toContain('https://preview-<project>.shepless.uk/');
@@ -185,7 +150,6 @@ test('network mode offers the parent domain in one click, shows the example URL,
   expect(text()).toContain('Verified · wildcard route reached this server');
   type('Preview domain', 'other.example');
   expect(text()).not.toContain('Verified');
-
   press('Test route');
   await screen.answer({ access: access(), previewRouteTest: { ok: false, url: 'https://preview-relay-check.other.example/__relay_preview_ping', error: 'redirected' } });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Wildcard route check failed');
@@ -193,7 +157,6 @@ test('network mode offers the parent domain in one click, shows the example URL,
   type('Preview domain', 'other.example.org');
   expect(document.querySelector('[role="alert"]')).toBeNull();
 });
-
 test('a route test that cannot be asked reports why, and an environment-set domain offers no suggestion', async () => {
   atHost('relay.shepless.uk');
   const screen = render();
@@ -203,7 +166,6 @@ test('a route test that cannot be asked reports why, and an environment-set doma
   await screen.fail('host unreachable');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('host unreachable');
 });
-
 test('the suggested preview domain is the parent, never an address, a private name or a public suffix', () => {
   const cases: ReadonlyArray<readonly [string, string | null]> = [
     ['relay.shepless.uk', 'shepless.uk'], ['Relay.Dev.Example.com.', 'dev.example.com'], ['shepless.uk', 'shepless.uk'],

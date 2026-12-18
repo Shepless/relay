@@ -7,9 +7,7 @@ import type { RelaySocket } from '../transport/ws';
 import { ChatFeed, type ChatActions, type FeedJump } from './ChatFeed';
 import type { ChatItem } from './chat-exchanges';
 import { useChatItems } from './lead-chat-state';
-
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
 const CHAT = 'c-10k' as SessionId;
 const ITEMS = 10_000;
 const owner = (ordinal: number, text = `ask ${ordinal}`): ChatItem => ({ kind: 'user_message', id: ordinal, ordinal, turnId: ordinal, at: 0, streaming: false, text, source: 'owner', attachments: [] });
@@ -17,7 +15,6 @@ const reply = (ordinal: number): ChatItem => ({ kind: 'assistant_message', id: o
 /** The 10,000-item chat on the server: 5,000 exchanges, the owner's message at each odd ordinal and the answer after it. */
 const ALL = Array.from({ length: ITEMS }, (_, index) => (index % 2 === 0 ? owner(index + 1) : reply(index + 1)));
 const TAIL = ALL.slice(-100);
-
 const actions: ChatActions = {
   answer: () => Promise.resolve(),
   loadSlicePlan: () => Promise.resolve(''),
@@ -28,7 +25,6 @@ const actions: ChatActions = {
   filesExist: () => Promise.resolve([]),
   loadItemBlob: () => Promise.resolve(''),
 };
-
 type Cursor = { readonly before?: number; readonly after?: number; readonly around?: number; readonly limit?: number };
 
 /** `chat.transcript`'s page of `ALL` for `cursor`, as the engine pages it: 100 before, after, or centred on an ordinal. */
@@ -86,7 +82,6 @@ vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(functi
 HTMLElement.prototype.scrollTo = function (this: HTMLElement, to: ScrollToOptions) {
   if (to.behavior !== 'smooth' && to.top !== undefined) this.scrollTop = to.top;
 } as HTMLElement['scrollTo'];
-
 const scroller = () => document.querySelector<HTMLElement>('[role="list"]') as HTMLElement;
 const atBottom = () => scroller().scrollTop === scroller().scrollHeight;
 const loadingRow = () => document.querySelector('[role="status"]');
@@ -135,22 +130,13 @@ async function fastest(again: () => Promise<Root>, last: () => Promise<Root>): P
   const root = await timed(last);
   return { ms: Math.min(...times.slice(2)), root };
 }
-
 beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  stream = null;
-  document.body.innerHTML = '';
-});
-
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); stream = null; document.body.innerHTML = ''; });
 test('scrolling up at fling speed prepends each older page ahead of the reader, the row in view never moving and no loading row ever shown', async () => {
   const server = fakeServer();
   const root = await open(server);
   act(() => void vi.runAllTimers());
   await server.serve();
-
-  // a viewport a frame, the network answering each page as it is asked: the reader never reaches the top first
   for (let frame = 0; frame < 60; frame += 1) {
     scrollTop(Math.max(0, scroller().scrollTop - 600));
     expect(loadingRow()).toBeNull();
@@ -163,7 +149,6 @@ test('scrolling up at fling speed prepends each older page ahead of the reader, 
   expect(server.asked.every((cursor) => cursor.before !== undefined)).toBe(true);
   act(() => root.unmount());
 }, 15_000); // ~3.1 s of DOM streaming alone, so the 5 s default trips under a parallel check's CPU load
-
 test('dragged to the top before the older page lands, a loading row shows over the feed, then the page goes in with no jump; past 300 exchanges the newest are let go and read again on the way down', async () => {
   const server = fakeServer();
   const root = await open(server);
@@ -177,7 +162,6 @@ test('dragged to the top before the older page lands, a loading row shows over t
   expect(firstInView()).toEqual(inView);
   expect(scroller().scrollTop).toBeGreaterThan(0);
   expect(loadingRow()).toBeNull();
-
   for (let page = 0; page < 5; page += 1) {
     scrollTop(0);
     await server.serve();
@@ -188,7 +172,6 @@ test('dragged to the top before the older page lands, a loading row shows over t
   expect(server.asked.at(-1)).toEqual({ sessionId: CHAT, after: stream!.items.at(-1)?.ordinal, limit: 100 });
   act(() => root.unmount());
 });
-
 test('a search jump far back reads only the page around the match and shows it', async () => {
   const server = fakeServer();
   const root = await open(server);
@@ -196,28 +179,23 @@ test('a search jump far back reads only the page around the match and shows it',
   await server.serve();
   act(() => root.render(<Feed socket={server.socket} jump={{ itemId: 42 }} />));
   reported();
-
-  // the page around the match, then (near its end) the one after it: never the newest pages, nor anything older
   expect(server.asked).toEqual([{ sessionId: CHAT, around: 42, limit: 100 }, { sessionId: CHAT, after: 91, limit: 100 }]);
   expect(stream!.items.map((item) => item.ordinal)).toEqual(ALL.slice(0, 91).map((item) => item.ordinal));
   expect(stream).toMatchObject({ hasMoreBefore: false, hasGapAfter: true });
   expect(scroller().textContent).toContain('reply 42');
   act(() => root.unmount());
 });
-
 test('live replies keep streaming in at the bottom while an older page is being read, and stay there once it lands', async () => {
   const server = fakeServer();
   const root = await open(server);
   act(() => void vi.runAllTimers()); // the older page is asked for and not yet answered
   expect(server.pending()).toBe(1);
-
   server.deliver({ items: [owner(10_001, 'ship it')], more: false });
   server.deliver({ items: [{ ...reply(10_002), streaming: true }], more: false });
   reported();
   expect(scroller().textContent).toContain('ship it');
   expect(scroller().textContent).toContain('reply 10002');
   expect(atBottom()).toBe(true);
-
   await server.serve();
   reported();
   expect(stream!.items[0]?.ordinal).toBe(9801);
@@ -226,7 +204,6 @@ test('live replies keep streaming in at the bottom while an older page is being 
   expect(atBottom()).toBe(true);
   act(() => root.unmount());
 });
-
 test('a 10,000-item chat paints its latest exchange within its paint ceiling from the newest page alone, drawing only the rows in view and never reading ordinal 1', async () => {
   const server = fakeServer();
   const { ms, root } = await fastest(() => open(fakeServer()), () => open(server));
@@ -267,13 +244,10 @@ function memoryIndexedDb(): IDBFactory {
     },
   } as unknown as IDBFactory;
 }
-
 test('reopened after a reload with a warm IndexedDB cache, the chat paints its kept tail within its paint ceiling, before the network answers anything', async () => {
   vi.stubGlobal('indexedDB', memoryIndexedDb());
   const first = await open(fakeServer());
   await act(async () => first.unmount()); // leaving writes the tail to IndexedDB
-
-  // each reload a new connection: nothing in memory, and the stream never answers
   const reload = fakeServer();
   const visit = async (socket: RelaySocket) => {
     const root = mount();
@@ -281,7 +255,6 @@ test('reopened after a reload with a warm IndexedDB cache, the chat paints its k
     return root;
   };
   const { ms, root } = await fastest(() => visit(fakeServer().socket), () => visit(reload.socket));
-
   expect(ms).toBeLessThanOrEqual(WARM_REOPEN_CEILING_MS);
   reported();
   expect(scroller().textContent).toContain('reply 10000');

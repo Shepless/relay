@@ -3,7 +3,7 @@
 import type { STACK_ICON_KEYS } from '@relay-v3/contract';
 
 /** Each brand and what assistive tech calls it. */
-export const BRANDS = {
+const BRANDS = {
   claude: 'Claude',
   agy: 'Antigravity',
   codex: 'OpenAI',
