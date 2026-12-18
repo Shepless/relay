@@ -6,7 +6,7 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
 import { hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
-import { ReleaseStore, type ReleaseRow } from '../release/store';
+import { ReleaseStore } from '../release/store';
 import { mailReleaseHold } from './release-mail';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
@@ -41,13 +41,13 @@ export class Releases {
     this.conn = options.conn;
     const { conn, adapters, now, onReleased, onStateChange } = options;
     // A gate this release passes by itself (`advance` says go at once) is no news to the owner: only a gate that waits on them is.
-    // A hold is told once, as it happens: Lead is mailed it too, so a hold re-driven or polled later never mails again.
     const told: ReleaseRunnerOptions['onStateChange'] = (release, state, at) => {
       if (state === 'awaiting_gate' && this.byItself(release.id)) return;
-      if (state === 'held') this.mailLead(release, at);
       onStateChange?.(release, state, at);
     };
-    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}), onStateChange: told });
+    // A hold is told once, as it happens: Lead is mailed it inside the hold's own transaction, so a hold re-driven or polled later never mails again.
+    const mailHold: ReleaseRunnerOptions['mailHold'] = (release, at) => mailReleaseHold(conn, release, at, options.blobs);
+    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}), onStateChange: told, mailHold, ...(options.onMail ? { onMail: options.onMail } : {}) });
     this.store = new ReleaseStore(options.conn);
   }
 
@@ -129,11 +129,6 @@ export class Releases {
   /** Ends the release step in flight as interrupted (the engine is stopping). */
   interrupt(dispatchId: string, reason: string): void {
     this.runner.interrupt(dispatchId, reason);
-  }
-
-  private mailLead(release: ReleaseRow, at: number): void {
-    const to = mailReleaseHold(this.conn, release, at, this.options.blobs);
-    if (to !== null) this.options.onMail?.(to);
   }
 
   private target(): string {

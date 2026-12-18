@@ -11,14 +11,15 @@ const FAILED_STEP = `SELECT step_name AS step, last_error AS error FROM step_dis
   ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 
 /**
- * Mails the Lead chat that owns `release` (else the owner's current Lead chat) why it was held, in one transaction;
- * answers that chat, to wake once this committed, or null when no chat is open. A long error is kept in `blobs/` by `keepMail`.
+ * Mails the Lead chat that owns `release` (else the owner's current Lead chat) why it was held; the caller's transaction,
+ * the one that holds the release, makes the mail and the hold commit or fail together. Answers that chat, to wake once
+ * that committed, or null when no chat is open. A long error is kept in `blobs/` by `keepMail`.
  */
 export function mailReleaseHold(conn: SqlConnection, release: ReleaseRow, at: number, blobs?: Pick<BlobStore, 'put'>): string | null {
   const to = ((conn.prepare(OWNING_CHAT).get(release.id) ?? conn.prepare(LEAD_CHAT).get()) as { id: string } | undefined)?.id;
   if (to === undefined) return null;
   const failed = release.runId === null ? undefined : conn.prepare(FAILED_STEP).get(release.runId) as { step: string; error: string | null } | undefined;
   const body = `Release "${release.version ?? release.idempotencyKey}" held at ${failed?.step ?? 'a step'}: ${failed?.error ?? 'its step failed'}`;
-  conn.transaction(() => keepMail(conn, { runId: release.runId, from: null, to, kind: 'report', body, at }, blobs));
+  keepMail(conn, { runId: release.runId, from: null, to, kind: 'report', body, at }, blobs);
   return to;
 }

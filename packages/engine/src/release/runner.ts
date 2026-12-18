@@ -47,6 +47,13 @@ export interface ReleaseRunnerOptions {
   readonly onReleased?: (release: ReleaseRow, milestoneIds: readonly string[]) => void;
   /** Told once, right after the transaction that brings a release to its gate or holds it commits, with when that was. */
   readonly onStateChange?: (release: ReleaseRow, state: 'awaiting_gate' | 'held', at: number) => void;
+  /**
+   * Run synchronously inside the transaction that holds a release, so the hold and its report to Lead commit or fail together;
+   * answers the session to wake (`onMail`) once that commits, or null when nobody is to be told.
+   */
+  readonly mailHold?: (release: ReleaseRow, at: number) => string | null;
+  /** Told right after a hold commits, with the session `mailHold` reported it to. */
+  readonly onMail?: (sessionId: string) => void;
 }
 
 /** Where a release stands after one `advance`. `waiting`: at its gate, for the owner's go. */
@@ -338,7 +345,10 @@ export class ReleaseRunner {
       // An abort deleted the release under this attempt: nothing is left to settle.
       if (this.store.load(release.id) === undefined) return false;
       const held = this.conn.transaction(() => this.settle(release.id, step, dispatchId, latest?.failures ?? 0, result));
-      if (held !== null) this.options.onStateChange?.(this.load(release.id), 'held', held);
+      if (held !== null) {
+        if (held.mailedTo !== null) this.options.onMail?.(held.mailedTo);
+        this.options.onStateChange?.(this.load(release.id), 'held', held.at);
+      }
       return true;
     } finally {
       this.interrupting.delete(dispatchId);
@@ -397,9 +407,9 @@ export class ReleaseRunner {
    * Records the attempt. A success the watchdog already reaped counts as the failure it recorded; a failure that spends
    * the step's budget (1 + its retries, of `failures` before this one, restarts not counted) holds the release for the
    * owner (`pause_owner`). Each owner retry opens a fresh budget, so the hold falls on every full budget spent.
-   * Answers when it held the release, else null.
+   * Answers when it held the release and whom it mailed the hold to, else null.
    */
-  private settle(releaseId: string, step: WorkflowStep, dispatchId: string, failures: number, result: { done: ReleasePatch } | { error: string }): number | null {
+  private settle(releaseId: string, step: WorkflowStep, dispatchId: string, failures: number, result: { done: ReleasePatch } | { error: string }): { at: number; mailedTo: string | null } | null {
     const at = this.now();
     const recorded = 'done' in result
       ? this.store.finishDispatch(releaseId, dispatchId, 'succeeded', null, at)
@@ -410,6 +420,6 @@ export class ReleaseRunner {
     }
     if ((failures + 1) % (step.max_retries + 1) !== 0) return null;
     this.store.setState(releaseId, 'held', at);
-    return at;
+    return { at, mailedTo: this.options.mailHold?.(this.load(releaseId), at) ?? null };
   }
 }

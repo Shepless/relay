@@ -102,3 +102,23 @@ test('a release whose step the watchdog reaped as timed out is mailed as held at
   ]);
   expect(woken).toEqual([ASSIGNED, ASSIGNED]);
 });
+
+test('a mail insert that fails rolls the hold back and wakes no one; driven again, the hold lands with exactly one mail', async () => {
+  const { conn, releases, releaseId, woken, mail } = cut({ check: () => Promise.reject(new Error('verify broke')) }, ASSIGNED);
+  conn.db.exec(`CREATE TRIGGER no_mail BEFORE INSERT ON agent_mail BEGIN SELECT RAISE(ABORT, 'mail insert failed'); END`);
+
+  await expect(releases.advance(releaseId, () => true)).rejects.toThrow('mail insert failed');
+
+  expect(conn.prepare('SELECT state FROM releases WHERE id = ?').get(releaseId)).toEqual({ state: 'running' });
+  expect(conn.prepare('SELECT count(*) AS n FROM step_dispatches WHERE step_name = ? AND ended_at IS NOT NULL').get('verify')).toEqual({ n: 0 });
+  expect(mail()).toHaveLength(0);
+  expect(woken).toEqual([]);
+
+  conn.db.exec('DROP TRIGGER no_mail');
+  await releases.advance(releaseId, () => true);
+  await releases.advance(releaseId, () => true);
+
+  expect(conn.prepare('SELECT state FROM releases WHERE id = ?').get(releaseId)).toEqual({ state: 'held' });
+  expect(mail()).toHaveLength(1);
+  expect(woken).toEqual([ASSIGNED]);
+});
