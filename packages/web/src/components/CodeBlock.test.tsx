@@ -136,6 +136,17 @@ test('an opened tool row shows its command and its real output in theme colours,
   expect(pre?.textContent).not.toMatch(/\u001b|\[[0-9;]*m/);
 });
 
+test('a work group is a borderless inline disclosure with compact 14px icons', () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const item = { kind: 'tool_call', id: 1, ordinal: 1, turnId: 1, at: 0, streaming: false, callId: 'c1', title: 'npm test', toolKind: 'execute', state: 'completed', output: '' } as const;
+  act(() => createRoot(host).render(<WorkGroup items={[item]} live={false} loadOutput={() => Promise.reject(new Error('not cut short'))} />));
+
+  const trigger = host.querySelector('button[aria-expanded]');
+  expect(host.firstElementChild?.className).toBe('caption min-w-0');
+  expect(host.querySelector('.border-hairline')).toBeNull();
+  expect(Array.from(trigger?.querySelectorAll('svg') ?? []).map((icon) => icon.getAttribute('width'))).toEqual(['14', '14']);
+});
+
 test('bare SGR codes colour an ansi fence and are stripped on Copy, while a text fence shows them literally', async () => {
   const writeText = vi.fn(() => Promise.resolve());
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });

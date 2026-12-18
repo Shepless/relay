@@ -50,7 +50,7 @@ function Expandable({
   return (
     <div className="caption min-w-0">
       <button type="button" aria-expanded={open} onClick={toggle} className={ROW}>
-        <Icon name="chevron-right" size={16} className={cn('transition-transform', open && 'rotate-90')} />
+        <Icon name="chevron-right" size={14} className={cn('transition-transform', open && 'rotate-90')} />
         {icon}
         {title}
       </button>
@@ -63,7 +63,7 @@ const DETAIL = 'code overflow-x-auto rounded-md border bg-muted px-3 py-2 whites
 
 export function ThinkingRow({ text }: { readonly text: string }) {
   return (
-    <Expandable icon={<Icon name="brain" size={16} />} title="Thinking">
+    <Expandable icon={<Icon name="brain" size={14} />} title="Thinking">
       <p className="small whitespace-pre-wrap text-muted-foreground">{text}</p>
     </Expandable>
   );
@@ -73,7 +73,7 @@ export function ThinkingRow({ text }: { readonly text: string }) {
 export function ToolDetailRow({ name, summary, detail, streaming }: { readonly name: string; readonly summary: string; readonly detail: string; readonly streaming?: boolean | undefined }) {
   return (
     <Expandable
-      icon={<Icon name="wrench" size={16} />}
+      icon={<Icon name="wrench" size={14} />}
       title={
         <>
           <span className="code">{name}</span>
@@ -94,20 +94,18 @@ export function WorkGroup({ items, live, loadOutput }: { readonly items: readonl
   const [pinned, setPinned] = useState<boolean | null>(null);
   const open = pinned ?? live;
   return (
-    <div className={`${chatSurface} px-1.5 py-0.5`}>
-      <Expandable
-        open={open}
-        onToggle={setPinned}
-        icon={live ? <RelayLoader className="size-4" /> : <Icon name="circle-check" size={16} />}
-        title={<span className="truncate">{live ? 'Working…' : workSummary(items)}</span>}
-      >
-        <div className="flex flex-col gap-0.5">
-          {items.map((item) => (
-            <WorkRow key={item.id} item={item} loadOutput={loadOutput} />
-          ))}
-        </div>
-      </Expandable>
-    </div>
+    <Expandable
+      open={open}
+      onToggle={setPinned}
+      icon={live ? <RelayLoader className="size-3.5" /> : <Icon name="circle-check" size={14} />}
+      title={<span className="truncate">{live ? 'Working…' : workSummary(items)}</span>}
+    >
+      <div className="flex flex-col gap-0.5">
+        {items.map((item) => (
+          <WorkRow key={item.id} item={item} loadOutput={loadOutput} />
+        ))}
+      </div>
+    </Expandable>
   );
 }
 
@@ -115,7 +113,7 @@ function WorkRow({ item, loadOutput }: { readonly item: WorkItem; readonly loadO
   if (item.kind === 'reasoning') return <ThinkingRow text={item.text} />;
   if (item.kind === 'edits') {
     return (
-      <Expandable icon={<Icon name="file-pen" size={16} />} title={`Edited ${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}`}>
+      <Expandable icon={<Icon name="file-pen" size={14} />} title={`Edited ${item.files.length} ${item.files.length === 1 ? 'file' : 'files'}`}>
         <ul className="code flex flex-col gap-0.5">
           {item.files.map((file) => (
             <li key={file.path} className="flex min-w-0 gap-2">
@@ -130,7 +128,7 @@ function WorkRow({ item, loadOutput }: { readonly item: WorkItem; readonly loadO
   }
   return (
     <Expandable
-      icon={<Icon name={toolIcon(item.toolKind)} size={16} />}
+      icon={<Icon name={toolIcon(item.toolKind)} size={14} />}
       title={
         <>
           <span className="truncate">{toolSummary(item)}</span>
