@@ -120,7 +120,21 @@ const atBottom = () => scroller().scrollTop === scroller().scrollHeight;
 /** The reader drags the list to `top`, as a browser reports it. */
 const scrollTop = (top: number) => act(() => void ((scroller().scrollTop = top), scroller().dispatchEvent(new Event('scroll'))));
 const chat = (length: number) => Array.from({ length }, (_, index) => (index % 2 === 0 ? owner(index + 1, `ask ${index}`) : answer(index + 1, `reply ${index}`)));
-afterEach(() => { document.body.innerHTML = ''; });
+afterEach(() => { document.body.innerHTML = ''; vi.unstubAllGlobals(); });
+test('a reply batches distinct file checks and opens only existing references at their line', async () => {
+  const filesExist = vi.fn<ChatActions['filesExist']>().mockResolvedValue(['src/app.ts']);
+  const body = Array.from({ length: 50 }, (_, index) => `line ${index + 1}`).join('\n');
+  vi.stubGlobal('fetch', async (url: string) => url === '/api/file/p-a/src/app.ts'
+    ? new Response(body, { headers: { 'content-type': 'text/plain', 'content-length': String(body.length) } })
+    : new Response(null, { status: 404 }));
+  const items = [answer(1, 'See `src/app.ts:42` and `src/gone.ts`.'), answer(2, 'Again `src/app.ts`.')];
+  const root = await act(async () => render(items, { ...fakeActions(), filesExist }));
+  expect(filesExist).toHaveBeenCalledExactlyOnceWith(['src/app.ts', 'src/gone.ts']);
+  expect(byText('src/gone.ts', 'code').closest('button, a')).toBeNull();
+  await click(byText('src/app.ts:42'));
+  expect(document.querySelector('[role="dialog"] [aria-current="true"]')?.textContent).toContain('line 42');
+  act(() => root.unmount());
+});
 test("a chat's catch-up is held until its last page, and opening it again on the same connection shows its items at once and resumes past them", () => {
   let deliver: (more: boolean, items: readonly ChatItem[]) => void = () => undefined;
   const subscribed: object[] = [];

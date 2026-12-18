@@ -1217,6 +1217,8 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   expect(status()).toBeNull();
   await press(type('/usage'));
   expect(callOf('global.usage.summary')).toMatchObject({ call: { input: { days: 7 } } });
+  act(() => textButton('30d').click());
+  expect(callOf('global.usage.summary')?.call?.input).toEqual({ days: 30 });
   act(() => button('Refresh usage').click());
   expect(callOf('global.subscriptions.change')).toMatchObject({ call: { input: { op: 'refreshUsage', force: true } } });
   act(() => void document.querySelector('section[aria-label="Usage"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));

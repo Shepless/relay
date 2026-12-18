@@ -76,6 +76,20 @@ test('as a reply streams, only its last block redraws, and its elements are upda
 });
 
 test.each([
+  ['a trailing code fence', (lines: string) => `Intro\n\n\`\`\`ts\n${lines}`],
+  ['a trailing tool fence', (lines: string) => `Intro\n\n\`\`\`tool Bash\n${lines}`],
+  ['a list item fence', (lines: string) => `- step\n\n  \`\`\`ts\n${lines.replace(/^/gm, '  ')}\n  \`\`\``],
+])('%s folds only when streaming ends', (_, reply) => {
+  const text = reply(Array.from({ length: 30 }, (_, index) => `row ${index + 1}`).join('\n'));
+  const { host, show } = draw(text, true);
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click());
+  const visibleLines = () => host.querySelector('pre')?.textContent.trimEnd().split('\n');
+  expect(visibleLines()).toHaveLength(30);
+  show(text, false);
+  expect(visibleLines()).toHaveLength(24);
+});
+
+test.each([
   ['html', 'Generating preview…', '<p>Hello</p>', 'iframe'],
   ['chart', 'Generating chart…', '{"type":"bar","title":"Merged","x":["Mon"],"series":[{"name":"Merged","values":[3]}]}', 'svg[role="img"][aria-label="Merged"]'],
 ])('%s waits for closure during streaming and exposes unfinished source on stop', (kind, label, source, selector) => {

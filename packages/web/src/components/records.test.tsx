@@ -16,20 +16,17 @@ beforeEach(() => {
   );
 });
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); });
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-function renderOpened(record: { readonly path: string; readonly url: string }) {
+async function renderOpened(record: { readonly path: string; readonly url: string }) {
   const onClose = vi.fn();
   const onFail = vi.fn();
   const root = pageRoot();
-  act(() => root.render(<OpenedRecord record={record} onClose={onClose} onFail={onFail} />));
+  await act(async () => root.render(<OpenedRecord record={record} onClose={onClose} onFail={onFail} />));
   return { onClose, onFail };
 }
 test('OpenedRecord shows a record in the viewer once its type is read, and reports a failed read then closes', async () => {
-  renderOpened({ path: 'reports/new.md', url: '/api/file/p-a@records/reports/new.md' });
-  await settle();
-  await settle();
-  const failing = renderOpened({ path: 'reports/gone.md', url: '/api/file/p-a@records/reports/gone.md' });
-  await settle();
+  await renderOpened({ path: 'reports/new.md', url: '/api/file/p-a@records/reports/new.md' });
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  const failing = await renderOpened({ path: 'reports/gone.md', url: '/api/file/p-a@records/reports/gone.md' });
   expect(failing.onFail).toHaveBeenCalledWith(expect.stringContaining('reports/gone.md'));
   expect(failing.onClose).toHaveBeenCalled();
 });
