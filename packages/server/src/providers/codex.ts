@@ -10,6 +10,8 @@ import { parseCodexAppServerRateLimits, parseCodexRateLimits } from './usage-par
 const ADAPTER_PACKAGE = ADAPTER_PACKAGES['codex-acp']!;
 /** How much of a session file's end is read first: its last rate-limit event is near the end. */
 const TAIL_BYTES = 64 * 1024;
+/** The most of a session file's end ever read: bounds memory and parsing however long the session has run. */
+const TAIL_CAP_BYTES = 1024 * 1024;
 const LOGIN_STATUS_TIMEOUT_MS = 10_000;
 const APP_SERVER_TIMEOUT_MS = 10_000;
 const CODEX_AUTH_LOSS = /not logged in|unauthenticated|expired|401/i;
@@ -32,18 +34,27 @@ async function newestSession(sessions: string): Promise<string | null> {
 }
 
 /**
- * The windows of the last rate-limit event in `file`, reading only its end: 64 KB, then four times more each time
- * none is found, up to the whole file. A line cut at the start of the read part is not JSON, so it is skipped.
+ * The windows of the last rate-limit event in `file`, reading only its last 1 MiB: 64 KB first, then four times more
+ * each time none is found, each pass taking only the bytes before those already read. A line cut at a read boundary is
+ * completed by carrying the leading partial line of the later bytes into the next pass; a line cut at the start of the
+ * capped range is not JSON, so it is skipped.
  */
 async function lastRateLimits(file: string): Promise<UsageReadResult['windows']> {
   const handle = await open(file, 'r');
   try {
     const { size } = await handle.stat();
-    for (let length = Math.min(TAIL_BYTES, size); ; length = Math.min(length * 4, size)) {
-      const buffer = Buffer.alloc(length);
-      await handle.read(buffer, 0, length, size - length);
-      const windows = parseCodexRateLimits(buffer.toString('utf8'));
-      if (windows.length > 0 || length === size) return windows;
+    const floor = Math.max(0, size - TAIL_CAP_BYTES);
+    let carry = Buffer.alloc(0);
+    for (let end = size, length = TAIL_BYTES; ; length *= 4) {
+      const start = Math.max(floor, end - length);
+      const chunk = Buffer.alloc(end - start);
+      await handle.read(chunk, 0, chunk.length, start);
+      const text = Buffer.concat([chunk, carry]);
+      const windows = parseCodexRateLimits(text.toString('utf8'));
+      if (windows.length > 0 || start === floor) return windows;
+      const firstLineEnd = text.indexOf(0x0a);
+      carry = firstLineEnd === -1 ? text : text.subarray(0, firstLineEnd);
+      end = start;
     }
   } finally {
     await handle.close();

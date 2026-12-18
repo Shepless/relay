@@ -13,6 +13,25 @@ import { ProviderRegistry } from './registry';
 import { HttpStatusError } from './types';
 import { parseAntigravityUsage, parseClaudeUsage, parseCodexAppServerRateLimits, parseCopilotUserUsage } from './usage-parsers';
 
+// Counts the bytes read through any file handle, so a test can prove how much of a session file was read.
+const bytesRead = vi.hoisted(() => ({ total: 0 }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...original,
+    open: async (...args: Parameters<typeof original.open>) => {
+      const handle = await original.open(...args);
+      const read = handle.read.bind(handle) as (...readArgs: unknown[]) => Promise<{ bytesRead: number }>;
+      (handle as unknown as { read: typeof read }).read = async (...readArgs) => {
+        const result = await read(...readArgs);
+        bytesRead.total += result.bytesRead;
+        return result;
+      };
+      return handle;
+    },
+  };
+});
+
 // A fake ACP tool: writes what it was started with to its first argument, then answers as its second says: `ok`,
 // `auth` (session/new needs sign-in) or `hang` (never answers). Stray log lines and its own requests come first.
 const FAKE_ACP = `
@@ -481,4 +500,34 @@ test('codex usage is read live from app-server with the effective env after the 
   tools.run.mockResolvedValueOnce({ code: 1, stdout: 'Not logged in' });
   await expect(codex.readUsage(sub)).resolves.toEqual({ supported: true, signedIn: false, windows: [] });
   expect(tools.rpc).not.toHaveBeenCalled();
+});
+
+test('codex session fallback reads at most the last 1 MiB, finding an event inside it and leaving usage untouched for one beyond it', async () => {
+  const event = (used: number): string => `${JSON.stringify({ timestamp: '2026-12-10T10:00:00Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_in_seconds: 60 } } } })}\n`;
+  const filler = `${JSON.stringify({ timestamp: '2026-12-10T10:00:00Z', type: 'response_item', payload: { text: 'x'.repeat(900) } })}\n`;
+  const fill = (bytes: number): string => filler.repeat(Math.ceil(bytes / filler.length));
+  const home = join(dir, 'home-cap');
+  const day = join(home, '.codex', 'sessions', '2026', '12', '10');
+  mkdirSync(day, { recursive: true });
+  const session = join(day, 'rollout-1.jsonl');
+  const codex = new ProviderRegistry(fakeTools({ homeDir: home })).get('codex');
+  const sub = subscription('codex', { command: 'codex-acp', args: [], env: {} });
+  const usedPercent = async (): Promise<number | undefined> => (await codex.readUsage(sub)).windows[0]?.usedPercent;
+  const MIB = 1024 * 1024;
+
+  // an event ~600 KB from the end: past the 64 KiB first read, so earlier non-overlapping bytes are read
+  writeFileSync(session, fill(100 * 1024) + event(42) + fill(600 * 1024));
+  bytesRead.total = 0;
+  await expect(usedPercent()).resolves.toBe(42);
+  expect(bytesRead.total).toBeLessThanOrEqual(MIB);
+
+  // an event cut in two by the 64 KiB read boundary is joined back and parsed
+  writeFileSync(session, fill(100 * 1024) + event(43) + `${'z'.repeat(64 * 1024 - 80)}\n`);
+  await expect(usedPercent()).resolves.toBe(43);
+
+  // the same event more than 1 MiB from the end is out of reach: nothing is read beyond the cap and no usage is reported
+  writeFileSync(session, fill(100 * 1024) + event(42) + fill(MIB + 64 * 1024));
+  bytesRead.total = 0;
+  await expect(codex.readUsage(sub)).resolves.toEqual({ supported: false, windows: [] });
+  expect(bytesRead.total).toBe(MIB);
 });
