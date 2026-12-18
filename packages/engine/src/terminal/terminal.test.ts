@@ -230,8 +230,9 @@ test.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))('an intera
     // The typed command echoes `$0 $SHELL` literally, so only the expanded output matches.
     await type('echo "shell=$0 $SHELL"\n', /shell=\S*bash \/bin\/bash\r\n/);
     await type('ls tab-comp\t', /pletion-target\.txt/);
-    // Only a completed name lists the file: the echoed command line follows the prompt, not a carriage return.
-    await type('\n', /\rtab-completion-target\.txt\r\n/);
+    // Only a completed name lists the file at a line start; the echoed command line has it after a space.
+    // `[\r\n]` covers Bash 5.1+ (bracketed-paste reset ends in `\r`) and older Bash such as macOS 3.2 (`\n`).
+    await type('\n', /[\r\n]tab-completion-target\.txt\r\n/);
   } finally {
     check = undefined;
     await terminal.close();
