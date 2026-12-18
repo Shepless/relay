@@ -28,9 +28,9 @@ const noCard = () => null;
 function draw(text: string, streaming = false) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
-  const show = (next: string) =>
+  const show = (next: string, writing = streaming) =>
     act(() => {
-      root.render(<ChatMarkdown text={next} streaming={streaming} renderCard={noCard} />);
+      root.render(<ChatMarkdown text={next} streaming={writing} renderCard={noCard} />);
     });
   show(text);
   return { host, show };
@@ -148,14 +148,37 @@ test('as a reply streams, only its last block redraws, and its elements are upda
   expect(host.textContent).toContain('First paragraph.');
 });
 
-test('a closed chart fence draws as a chart; one still streaming stays code', () => {
-  const chart = '{"type":"bar","title":"Merged","x":["Mon"],"series":[{"name":"Merged","values":[3]}]}';
-  const { host, show } = draw(`Here:\n\n\`\`\`chart\n${chart}`);
-  expect(host.querySelector('svg[role="img"]')).toBeNull();
-  expect(host.querySelector('pre code')?.textContent).toBe(chart);
+test.each([
+  ['html', 'Generating preview…', '<p>Hello</p>', 'iframe'],
+  ['chart', 'Generating chart…', '{"type":"bar","title":"Merged","x":["Mon"],"series":[{"name":"Merged","values":[3]}]}', 'svg[role="img"][aria-label="Merged"]'],
+])('%s waits for closure during streaming and exposes unfinished source on stop', (kind, label, source, selector) => {
+  const open = 'Here\n\n```' + kind + '\n' + source;
+  const { host, show } = draw(open, true);
+  const intro = host.querySelector('p');
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(label);
+  expect(host.querySelector('pre, ' + selector)).toBeNull();
 
-  show(`Here:\n\n\`\`\`chart\n${chart}\n\`\`\``);
-  expect(host.querySelector('svg[role="img"]')?.getAttribute('aria-label')).toBe('Merged');
+  show(open + '\n```');
+  expect(host.querySelector('p')).toBe(intro);
+  expect(host.querySelector('[role="status"]')).toBeNull();
+  expect(host.querySelector(selector)).not.toBeNull();
+
+  show(open, false);
+  expect(host.querySelector('pre code')?.textContent).toBe(source);
+});
+
+test('Code keeps showing the growing source until toggled off', () => {
+  const open = '```html\n<p>\n';
+  const { host, show } = draw(open, true);
+  const toggle = host.querySelector<HTMLButtonElement>('header button');
+  expect(toggle?.textContent).toBe('Code');
+  expect(host.textContent).toContain('1 line');
+  act(() => toggle?.click());
+  show(open + 'Hello');
+  expect(host.textContent).toContain('2 lines');
+  expect(host.querySelector('pre code')?.textContent).toBe('<p>\nHello');
+  act(() => toggle?.click());
+  expect(host.querySelector('pre')).toBeNull();
 });
 
 /** A 10 KB reply of headings, prose, a loose list and a table per section, with no raw HTML. */

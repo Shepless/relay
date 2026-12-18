@@ -7,9 +7,13 @@ import { Modal } from '../ui/modal';
 import { ChartBlock } from './ChartBlock';
 import { CodeBlock, CopyFrame } from './CodeBlock';
 import { ThinkingRow, ToolDetailRow } from './ChatWork';
-import { parseTurn, type ChatCard } from './chat-text';
+import { parseTurn, type ChatBlock, type ChatCard } from './chat-text';
 import { InlineHtmlPreview } from './InlineHtmlPreview';
 import { MermaidBlock } from './MermaidBlock';
+import { Button } from './relay/Button';
+import { Skeleton } from './relay/Extras';
+import { Icon } from './relay/Icon';
+import { Panel } from './relay/Panel';
 
 interface ChatMarkdownProps {
   readonly text: string;
@@ -37,7 +41,7 @@ export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdow
     <FileRefs.Provider value={files ?? null}>
       <div className="flex min-w-0 flex-col gap-3 text-sm leading-relaxed break-words">
         {blocks.map((block, index) => {
-          // Only the last block can still be growing: it never folds, so text being written is never hidden.
+          // Only the last block can still be growing.
           const growing = streaming && index === blocks.length - 1;
           switch (block.kind) {
             case 'text':
@@ -45,11 +49,9 @@ export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdow
             case 'code':
               return <CodeBlock key={index} lang={block.lang} text={block.text} streaming={growing} />;
             case 'html':
-              return <InlineHtmlPreview key={index} html={block.text} />;
             case 'mermaid':
-              return <MermaidBlock key={index} text={block.text} />;
             case 'chart':
-              return <ChartBlock key={index} text={block.text} />;
+              return <Visual key={index} block={block} streaming={growing} />;
             case 'thinking':
               return <ThinkingRow key={index} text={block.text} />;
             case 'tool':
@@ -64,6 +66,61 @@ export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdow
         {streaming && <span aria-label="Writing" className="-mt-2 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-primary/70" />}
       </div>
     </FileRefs.Provider>
+  );
+}
+
+type VisualBlock = Extract<ChatBlock, { closed: boolean }>;
+
+function Visual({ block, streaming }: { readonly block: VisualBlock; readonly streaming: boolean }) {
+  if (!block.closed) {
+    return streaming ? <StreamingVisualCard {...block} /> : <CodeBlock lang={block.kind} text={block.text} />;
+  }
+  switch (block.kind) {
+    case 'html':
+      return <InlineHtmlPreview html={block.text} />;
+    case 'mermaid':
+      return <MermaidBlock text={block.text} />;
+    case 'chart':
+      return <ChartBlock text={block.text} />;
+  }
+}
+
+const GENERATING_LABEL = {
+  html: 'Generating preview…',
+  chart: 'Generating chart…',
+  mermaid: 'Drawing diagram…',
+};
+
+function StreamingVisualCard({ kind, text }: VisualBlock) {
+  const [peek, setPeek] = useState(false);
+  // Count started lines without allocating another array of the streaming source.
+  let lines = 0;
+  for (let start = 0; start < text.length; ) {
+    lines++;
+    const end = text.indexOf('\n', start);
+    if (end === -1) break;
+    start = end + 1;
+  }
+  return (
+    <Panel
+      title={<span role="status" className="flex min-w-0 items-center gap-2"><Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />{GENERATING_LABEL[kind]}</span>}
+      count={`${lines} ${lines === 1 ? 'line' : 'lines'}`}
+      actions={
+        <Button variant="ghost" size="sm" className="max-md:h-11" aria-pressed={peek} onClick={() => setPeek(!peek)}>
+          Code
+        </Button>
+      }
+    >
+      {peek ? (
+        <CodeBlock lang={kind} text={text} streaming className="rounded-none border-0" />
+      ) : (
+        <div className="space-y-2 p-4">
+          <Skeleton className="h-2 w-2/3" />
+          <Skeleton className="h-2 w-5/6" />
+          <Skeleton className="h-2 w-1/2" />
+        </div>
+      )}
+    </Panel>
   );
 }
 

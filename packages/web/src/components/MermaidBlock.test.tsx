@@ -54,8 +54,9 @@ test('mermaid loads only once a diagram fence closes, draws it strictly with Rel
   const { host, show } = draw();
 
   await show('No diagram here.\n\n```ts\nconst a = 1;\n```');
-  // An open fence is code, whether the reply is still streaming or stopped short.
   await show(fence('graph TD\n  A -->', false), true);
+  expect(host.querySelector('[role="status"]')?.textContent).toBe('Drawing diagram…');
+  expect(host.querySelector('pre')).toBeNull();
   await show(fence('graph TD\n  A -->', false), false);
   expect(mermaid.loads).toBe(0);
   expect(host.textContent).not.toContain('Diagram could not be drawn');

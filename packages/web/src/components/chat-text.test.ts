@@ -8,3 +8,10 @@ test('a line opening with an inline ```span``` stays prose, so a fence after it 
     { kind: 'text', text: 'Done.' },
   ]);
 });
+
+test.each(['html', 'chart', 'mermaid'])('%s keeps its source and kind until a matching fence closes', (kind) => {
+  const open = '````' + kind + '\nsource\n```';
+  const block = { kind, text: 'source\n```' };
+  expect(parseTurn(open)).toEqual([{ ...block, closed: false }]);
+  expect(parseTurn(open + '\n````')).toEqual([{ ...block, closed: true }]);
+});
