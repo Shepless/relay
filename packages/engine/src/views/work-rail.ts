@@ -164,16 +164,31 @@ function workflowStepsOf(pipeline: string | null) {
   return workflow && Array.isArray(workflow.steps) ? enabledSteps({ steps: workflow.steps }) : [];
 }
 
+/** The workflow's steps in order, showing repair only once reached (`reached`) or current. */
+function trackSteps(pipeline: string | null, reached: (name: string) => boolean, currentStep: string | null) {
+  return workflowStepsOf(pipeline).filter((step) => step.step_type !== 'repair' || step.step_name === currentStep || reached(step.step_name));
+}
+
+/** Their names, plus a runner-inserted recovery step while it is current. */
+function trackNames(steps: ReturnType<typeof trackSteps>, currentStep: string | null): string[] {
+  const names = steps.map((step) => step.step_name);
+  if (currentStep !== null && RESERVED_STEP_NAMES.some((name) => name === currentStep) && !names.includes(currentStep)) names.push(currentStep);
+  return names;
+}
+
+/** A run's full ordered step names (the slice's detail track): none when its snapshot holds no steps. */
+export function stepNamesOf(pipeline: string | null, reached: (name: string) => boolean, currentStep: string | null): string[] {
+  return trackNames(trackSteps(pipeline, reached, currentStep), currentStep);
+}
+
 /** Keep workflow order, showing repair only once reached and adding runner-inserted recovery while it is current. */
 function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null): Partial<RailSlice> {
   const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
-  const steps = workflowStepsOf(pipeline)
-    .filter((step) => step.step_type !== 'repair' || step.step_name === currentStep || Object.hasOwn(attempts, step.step_name));
-  const names = steps.map((step) => step.step_name);
+  const reached = (name: string) => Object.hasOwn(attempts, name);
+  const steps = trackSteps(pipeline, reached, currentStep);
+  const names = trackNames(steps, currentStep);
   // Gates advance without a dispatch. Only reaching a later normal step proves approval, since recovery can bypass a gate.
-  const progress = steps.findLastIndex((step) => step.step_type !== 'repair'
-    && (step.step_name === currentStep || Object.hasOwn(attempts, step.step_name)));
-  if (currentStep !== null && RESERVED_STEP_NAMES.some((name) => name === currentStep) && !names.includes(currentStep)) names.push(currentStep);
+  const progress = steps.findLastIndex((step) => step.step_type !== 'repair' && (step.step_name === currentStep || reached(step.step_name)));
   const at = currentStep === null ? -1 : names.indexOf(currentStep);
   if (names.length === 0) return {};
   const stepOutcomes = Object.fromEntries(names.flatMap((name, index) => {

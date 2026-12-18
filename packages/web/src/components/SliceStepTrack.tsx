@@ -4,6 +4,7 @@ import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
 import type { RpcOutput, SliceStatus } from '@relay-v3/contract';
 import type { RunningAgent } from './lead-chat-state';
+import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack } from './StepTrack';
 
 /**
@@ -76,10 +77,15 @@ function stepTime(step: Step, now: number) {
 }
 
 export function SliceStepTrack({ detail, status, now }: SliceStepTrackProps) {
-  const steps = detail.steps
-    .map((step) => ({ step, mark: markOf(step, status) }))
-    .filter(({ step, mark }) => !(step.type === 'repair' && mark === 'pending'))
-    .map(({ step, mark }) => ({ label: step.name, state: TRACK_STATE[mark], duration: stepTime(step, now) }));
+  const reached = new Map(detail.steps.map((step) => [step.name, step]));
+  // The workflow's own order first, then any dispatched step it does not list (a run-inserted recovery step).
+  const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
+  const steps = names.map((name) => {
+    const step = reached.get(name);
+    return { name, step, mark: step === undefined ? 'pending' as const : markOf(step, status) };
+  })
+    .filter(({ step, mark }) => !(step?.type === 'repair' && mark === 'pending'))
+    .map(({ name, step, mark }) => ({ label: stepLabel(name), state: TRACK_STATE[mark], duration: step === undefined ? '—' : stepTime(step, now) }));
   return <S1StepTrack steps={steps} />;
 }
 

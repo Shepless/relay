@@ -190,6 +190,8 @@ export const PIPELINE_PROCEDURES = {
       /** The workflow this slice runs. */
       workflowSlug: name,
       currentStep: nullable(name),
+      /** The latest run's full ordered workflow steps (repair only once dispatched), so steps not yet reached show as upcoming; absent while the slice waits to be built. */
+      stepNames: optional(array(name)),
       /** Each step of the latest run as its latest attempt stands; `durationMs` once that attempt ended; `dispatchId`: that attempt. */
       steps: array(object({ name, type: name, status: name, durationMs: optional(nullable(count)), dispatchId: optional(dispatchId), ...stepFields })),
       /** Every dispatch still running in the latest run, each with its worker session: dual-review lanes of one step share a name, so `steps` shows only one of them. Absent when none runs. */

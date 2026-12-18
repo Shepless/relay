@@ -9,6 +9,7 @@ import { assertSavedRecord } from '../tools/records';
 import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { searchRoadmap } from './roadmap-search';
+import { stepNamesOf } from './work-rail';
 
 type Target = RpcInput<'roadmap.item'>;
 /** Where a check run's output is kept; without it a failed check shows the failure its step recorded. */
@@ -148,7 +149,7 @@ const [PASSED, FAILED] = ['passed', 'failed'] as const;
 export const resultOf = (outcome: string | null): Result => (outcome === PASSED || outcome === FAILED ? outcome : 'unknown');
 
 /** The slice's latest run, through `runs_slice`. */
-const LATEST_RUN = 'SELECT id FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT 1';
+const LATEST_RUN = 'SELECT id, pipeline_json AS pipeline FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT 1';
 /** A dispatch's standing: running until it ends, then how it ended. */
 const statusSql = (alias = ''): string => {
   const column = (name: string): string => `${alias}${name}`;
@@ -237,12 +238,22 @@ const REVIEW_OUTCOME: Record<string, Revision['outcome']> = {
   approve: 'approved', approve_with_fixes: 'approved_with_fixes', changes_needed: 'changes', needs_decision: 'needs_decision',
 };
 
+/** The latest run's steps and its workflow's full ordered step names; a slice put back to planned (or queued again) waits to be built
+ * afresh, so its stopped run's steps are not its track. */
+function latestTrack(conn: Pick<SqlConnection, 'prepare'>, row: Pick<SliceRow, 'state' | 'currentStep'>, run: { id: string; pipeline: string } | undefined) {
+  if (run === undefined || row.state === 'planned' || row.state === 'queued') return { steps: [], stepNames: [] };
+  const steps = (conn.prepare(STEPS).all(run.id) as StepRow[]).map(stepOf);
+  const reached = new Set(steps.map((step) => step.name));
+  return { steps, stepNames: stepNamesOf(run.pipeline, (name) => reached.has(name), row.currentStep) };
+}
+
 /** Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions, its ticked tasks and
  * a page of its events. A fixed number of statements, each through an index, each bounded. */
 function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>, blobs: Blobs): SliceDetail | null {
   const row = conn.prepare(SLICE).get(sliceId) as SliceRow | undefined;
   if (!row) return null;
-  const latest = (conn.prepare(LATEST_RUN).get(sliceId) as { id: string } | undefined)?.id ?? null;
+  const run = conn.prepare(LATEST_RUN).get(sliceId) as { id: string; pipeline: string } | undefined;
+  const latest = run?.id ?? null;
   const tasks = conn.prepare(TASKS_DONE).all(sliceId) as { position: number }[];
   const events = (before === undefined
     ? conn.prepare(EVENTS).all(sliceId, limit + 1)
@@ -250,11 +261,10 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
   const checks = sliceChecks(conn, sliceId);
   const attachments = readEffectiveAttachments(conn, sliceId);
   const lanes = latest === null ? [] : (conn.prepare(LANES).all(latest) as { dispatchId: DispatchId; sessionId: SessionId | null }[]);
+  const { steps, stepNames } = latestTrack(conn, row, run);
   return {
     sliceId: row.sliceId, state: row.state, hold: holdOf(row), holdDetail: parsed(row.holdDetail), nextRetryAt: row.nextRetryAt,
-    workflowSlug: row.workflowSlug, currentStep: row.currentStep,
-    // A slice put back to planned (or queued again) waits to be built afresh: its stopped run's steps are not its track.
-    steps: latest === null || row.state === 'planned' || row.state === 'queued' ? [] : (conn.prepare(STEPS).all(latest) as StepRow[]).map(stepOf),
+    workflowSlug: row.workflowSlug, currentStep: row.currentStep, ...(stepNames.length === 0 ? {} : { stepNames }), steps,
     ...(lanes.length === 0 ? {} : { lanes }),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),
     tasksDone: tasks.map((task) => task.position), ...(attachments.length === 0 ? {} : { attachments }),

@@ -210,9 +210,17 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
   engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
       VALUES ('d3', '${HELD_RUN}', 'build', 'agent', 1, 'stopped', 30, 30, 28);`);
   expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0, dispatchId: 'd3', sessionId: null, agent: null, startedAt: 30, endedAt: 28, runner: null, model: null, summary: null, attempt: 1, ...UNUSED }]);
+  // The full workflow track: steps not yet reached are listed in order, repair only once dispatched.
+  const workflow = { steps: ['build', 'test', 'repair', 'merge'].map((step) => ({ step_name: step, step_type: step === 'repair' ? 'repair' : 'agent', enabled: true })) };
+  engine.conn.db.prepare('UPDATE runs SET pipeline_json = ? WHERE id = ?').run(JSON.stringify(workflow), HELD_RUN);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).stepNames).toEqual(['build', 'test', 'merge']);
+  engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at)
+      VALUES ('d4', '${HELD_RUN}', 'repair', 'repair', 1, 'running', 31, 31);`);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).stepNames).toEqual(['build', 'test', 'repair', 'merge']);
   for (const state of ['planned', 'queued']) {
     engine.conn.db.exec(`UPDATE slices SET state = '${state}' WHERE id = '${SLICE}'`);
-    expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([]);
+    const waiting = await rpc(engine, 'pipeline.slice', { sliceId: SLICE });
+    expect([waiting.steps, waiting.stepNames]).toEqual([[], undefined]);
   }
 });
 

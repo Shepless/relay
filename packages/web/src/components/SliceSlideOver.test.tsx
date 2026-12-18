@@ -293,14 +293,21 @@ test('the step track draws each step in the shared track\'s states and leaves ou
     { name: 'merge', type: 'merge', status: 'pending' },
   ] }));
   const marks = () => Array.from(document.querySelectorAll('[aria-label="Steps"] li'), row => row.textContent);
-  expect(marks()).toEqual(['build, done4m 00s', 'review, active—', 'test, failed40s', 'merge, pending—']);
+  expect(marks()).toEqual(['Build, done4m 00s', 'Review, active—', 'Test, failed40s', 'Merge, pending—']);
 
   await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate'), steps: [{ name: 'review', type: 'review', status: 'running' }] }));
   expect(screen.calls('pipeline.runs')).toHaveLength(2); // read again as the slice moves
-  expect(marks()).toEqual(['review, needs your input—']);
+  expect(marks()).toEqual(['Review, needs your input—']);
 
   await screen.show(detail({ ...held('stopped', 'Stopped by you'), steps: [{ name: 'review', type: 'review', status: 'running' }, { name: 'repair', type: 'repair', status: 'interrupted' }] }));
-  expect(marks()).toEqual(['review, failed—', 'repair, failed—']);
+  expect(marks()).toEqual(['Review, failed—', 'Repair, failed—']);
+});
+
+test('the step track lists the whole workflow, with the steps not yet reached pending', async () => {
+  const screen = await open();
+  await screen.show(detail({ stepNames: ['build', 'test', 'review', 'merge'], steps: [{ name: 'build', type: 'agent', status: 'running', durationMs: null }] }));
+  expect(Array.from(document.querySelectorAll('[aria-label="Steps"] li'), row => row.textContent))
+    .toEqual(['Build, active—', 'Test, pending—', 'Review, pending—', 'Merge, pending—']);
 });
 
 test('Overview isolates four facts from Plan tasks, criteria and Checks evidence', async () => {
