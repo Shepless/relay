@@ -49,10 +49,10 @@ const project = (title: string) => ({ projectId: 'p-a', engine: 'cold', summary:
 test('typed RPC checks input before sending and answers against the contract; views share one subscription per ref and keep its newest valid patch', async () => {
   const { socket, sent, problems, say, lose } = connect();
 
-  await expect(socket.call('global.settings.set', { changes: { theme: 'neon' as 'carbon' } })).rejects.toMatchObject({ code: 'invalid' });
+  await expect(socket.call('global.settings.set', { changes: { theme: 'neon' as 'pitch' } })).rejects.toMatchObject({ code: 'invalid' });
   expect(sent).toEqual([]);
 
-  const saved = socket.call('global.settings.set', { changes: { theme: 'carbon' } });
+  const saved = socket.call('global.settings.set', { changes: { theme: 'pitch' } });
   const broken = socket.call('global.settings.get', {});
   const refused = socket.call('global.workflows.list', {}, 'p-a');
   const lost = socket.call('global.server.status', {});

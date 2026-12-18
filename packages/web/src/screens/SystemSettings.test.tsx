@@ -95,7 +95,7 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'serviceWorker');
 });
 
-test('General opens on Appearance alone, as grey bars until the settings are read, then six tints and one flat list of six highlights', async () => {
+test('General opens on Appearance alone, as grey bars until the settings are read, then seven tints and one flat list of six highlights', async () => {
   const screen = renderSettings();
   expect(document.querySelector('[aria-busy="true"]')).not.toBeNull();
   expect(radios('Highlight')).toEqual([]);
@@ -103,17 +103,17 @@ test('General opens on Appearance alone, as grey bars until the settings are rea
   await screen.answer('global.settings.get', { settings: SETTINGS });
   expect(document.querySelector('[aria-busy="true"]')).toBeNull();
   expect(radios('Highlight')).toEqual(['Violet*', 'Amber', 'Sky', 'Emerald', 'Rose', 'Silver']);
-  expect(radios('Surface tint')).toEqual(['OriginalNeutral*', 'GraphiteWarm stone', 'CarbonOLED black', 'MidnightSlate navy', 'ForestDeep pine', 'EspressoDark umber']);
+  expect(radios('Surface tint')).toEqual(['OriginalNeutral*', 'ObsidianSoft black', 'ZincCool gray', 'SlateDeep navy', 'PitchNear black', 'AshWarm gray', 'PineDeep green']);
   expect(document.body.textContent).not.toMatch(/From the logo|Calm/);
   expect(['Appearance', 'Lead', 'Notifications', 'Global house rules', 'Host'].map((title) => region(title) !== null)).toEqual([true, false, false, false, false]);
   expect(chrome() ?? '').toBe(''); // Appearance is not an auto-saved global.settings tab
 
-  pick('Carbon');
-  expect(radios('Surface tint')).toContain('CarbonOLED black*');
+  pick('Pitch');
+  expect(radios('Surface tint')).toContain('PitchNear black*');
   pick('Rose');
   expect(radios('Highlight')).toContain('Rose*');
   expect(document.documentElement.dataset['accent']).toBe('rose');
-  expect(screen.calls('global.settings.set')).toEqual([{ changes: { theme: 'carbon' } }, { changes: { accent: 'rose' } }]);
+  expect(screen.calls('global.settings.set')).toEqual([{ changes: { theme: 'pitch' } }, { changes: { accent: 'rose' } }]);
 
   await screen.fail('global.settings.set', 'disk full');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('disk full');

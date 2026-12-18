@@ -48,7 +48,7 @@ test('removing the connection self-update pulls with clears that setting and ann
   integrations.save(hub);
   expect(() => settings.set({ updateConnectionId: 'missing' })).toThrow(/FOREIGN KEY/);
   settings.set({ updateConnectionId: 'c1' });
-  settings.set({ theme: 'carbon' });
+  settings.set({ theme: 'pitch' });
   expect(settings.get().updateConnectionId).toBe('c1');
   announced.length = 0;
 

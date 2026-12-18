@@ -617,7 +617,7 @@ test('M43: a slice step names its dispatch, the server status carries the govern
 
 test('settings carry no model tier, effort or background knowledge upkeep', () => {
   const settings = RPC_CATALOG['global.settings.set'].input;
-  expect(settings.parse({ changes: { theme: 'carbon' } })).toEqual({ changes: { theme: 'carbon' } });
+  expect(settings.parse({ changes: { theme: 'pitch' } })).toEqual({ changes: { theme: 'pitch' } });
   expect(settings.safeParse({ changes: { theme: 'dark' } })).toMatchObject({ ok: false, issues: [{ path: '$.changes.theme' }] });
   expect(settings.parse({ changes: { leadDefault: null, spillWatermarkPercent: 100 } })).toEqual({ changes: { leadDefault: null, spillWatermarkPercent: 100 } });
   for (const [field, value] of [['modelTiers', {}], ['checkSources', true], ['deepPerDay', 1], ['highlight', 'teal'], ['spillWatermarkPercent', 0]] as const) {

@@ -5,7 +5,9 @@
  * are the authority once they arrive.
  */
 
-export const TINTS = ['original', 'graphite', 'carbon', 'midnight', 'forest', 'espresso'] as const;
+import { normalizeTint, TINTS } from '@relay-v3/contract';
+
+export { TINTS };
 export const ACCENTS = ['violet', 'amber', 'sky', 'emerald', 'rose', 'silver'] as const;
 
 export type Tint = (typeof TINTS)[number];
@@ -17,7 +19,6 @@ export interface Theme {
   readonly accent: Accent;
 }
 
-const DEFAULT_THEME: Theme = { tint: 'original', accent: 'violet' };
 /** Also read by the inline script in index.html's head. */
 const STORAGE_KEY = 'relay.theme';
 
@@ -43,8 +44,8 @@ export function savedTheme(storage: KeyValueStore): Theme {
     // A value written by something else: the default stands in, and the next choice overwrites it.
   }
   return {
-    tint: isTint(saved.tint) ? saved.tint : DEFAULT_THEME.tint,
-    accent: isAccent(saved.accent) ? saved.accent : DEFAULT_THEME.accent,
+    tint: normalizeTint(saved.tint),
+    accent: isAccent(saved.accent) ? saved.accent : 'violet',
   };
 }
 

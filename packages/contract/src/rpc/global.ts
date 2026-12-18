@@ -73,13 +73,23 @@ const governor = object({
   })),
 });
 
+export const TINTS = ['original', 'obsidian', 'zinc', 'slate', 'pitch', 'ash', 'pine'] as const;
+type Tint = (typeof TINTS)[number];
+const legacyTints: Readonly<Record<string, Tint>> = { graphite: 'ash', espresso: 'ash', carbon: 'pitch', midnight: 'slate', forest: 'pine' };
+
+/** Normalize persisted preferences before the strict settings schema sees them. */
+export function normalizeTint(value: unknown): Tint {
+  if (typeof value === 'string' && Object.hasOwn(legacyTints, value)) return legacyTints[value]!;
+  return TINTS.find((tint) => tint === value) ?? 'original';
+}
+
 /**
  * Relay's own settings, one typed object: what `get` answers and what `set` changes (a field left out is left as it is).
  * Models are chosen per workflow step, so the only model here is the Lead chat's default (null: not set), beside the
  * usage percent at which work spills sideways to another subscription.
  */
 const settings = object({
-  theme: optional(oneOf(['original', 'graphite', 'carbon', 'midnight', 'forest', 'espresso'])),
+  theme: optional(oneOf(TINTS)),
   accent: optional(oneOf(['violet', 'amber', 'sky', 'emerald', 'rose', 'silver'])),
   notify,
   notifyEvents: optional(

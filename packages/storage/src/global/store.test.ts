@@ -30,7 +30,7 @@ test('the global store reads back what it writes in every table (subscriptions i
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
 
-    store.settings.set({ theme: 'espresso', accent: 'rose', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
+    store.settings.set({ theme: 'ash', accent: 'rose', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
     store.settings.set({ notify: false, spillWatermarkPercent: 60, governorTestSlots: 3 }); // a field left out is kept
   });
 
@@ -56,7 +56,7 @@ test('the global store reads back what it writes in every table (subscriptions i
       expect(store.projects.list().map((project) => project.id)).toEqual(['p1', 'p2']);
       expect(store.pushSubscriptions.list()).toEqual([{ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' }]);
       expect(store.settings.get()).toMatchObject({
-        theme: 'espresso', accent: 'rose', notify: false, notifyEvents: { failures: false, questions: true },
+        theme: 'ash', accent: 'rose', notify: false, notifyEvents: { failures: false, questions: true },
         leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' }, spillWatermarkPercent: 60,
         governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null,
       });
@@ -137,4 +137,13 @@ test('023 keeps trigger hints sparsely, finds due schedules by the partial index
   expect(() => db.prepare('INSERT INTO trigger_wake_hints (project_id, next_schedule_at, has_preview_trigger) VALUES (?, NULL, 0)').run('p2')).toThrow(/CHECK|UNIQUE/);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('legacy settings return a valid tint and keep it across unrelated writes', () => {
+  const db = migratedGlobalDb();
+  db.exec("UPDATE settings SET theme = 'espresso'");
+  const { settings } = storeAt(db, { now: 0 });
+  expect(settings.get().theme).toBe('ash');
+  settings.set({ accent: 'sky' });
+  expect(db.prepare('SELECT theme FROM settings').get()).toEqual({ theme: 'ash' });
 });

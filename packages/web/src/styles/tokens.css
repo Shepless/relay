@@ -273,98 +273,115 @@
   --border: #313137;
   --input: #777780;
   --frame: #0b0b0d;
-  --sidebar: #1a191e;
-  --sidebar-accent: #333136;
+  --sidebar: #101011;
+  --sidebar-accent: #242426;
   --track: #212121;
   --selected: #3c3c3c;
   --composer: #262626;
-  --side-top: #1c1a1f;
-  --side-bottom: #17161a;
+  --side-top: #101011;
+  --side-bottom: #101011;
 }
 
-:root[data-tint='graphite'],
-[data-tint='graphite'] {
-  --background: #1b1a18;
-  --foreground: #e8e4de;
-  --card: #292825;
-  --secondary: #31302e;
-  --muted-foreground: #b4aea6;
-  --border: #302e2b;
-  --input: #79726b;
-  --frame: #151413;
-  --sidebar: #211f1d;
-  --sidebar-accent: #393733;
-  --track: #262524;
-  --selected: #42413f;
-  --composer: #2b2926;
+:root[data-tint='obsidian'],
+[data-tint='obsidian'] {
+  --background: #141416;
+  --foreground: #ececf0;
+  --card: #1e1e21;
+  --secondary: #27272b;
+  --muted-foreground: #aeafb6;
+  --border: #2e2e32;
+  --input: #717178;
+  --frame: #09090b;
+  --sidebar: #0e0e10;
+  --sidebar-accent: #222226;
+  --track: #1d1d20;
+  --selected: #39393f;
+  --composer: #232327;
 }
 
-:root[data-tint='carbon'],
-[data-tint='carbon'] {
-  --background: #070707;
-  --foreground: #ededed;
-  --card: #171717;
-  --secondary: #202020;
-  --muted-foreground: #a0a0a0;
-  --border: #1f1f1f;
-  --input: #656565;
-  --frame: #000000;
-  --sidebar: #101010;
-  --sidebar-accent: #292929;
-  --track: #151515;
-  --selected: #323232;
-  --composer: #1c1c1c;
+:root[data-tint='zinc'],
+[data-tint='zinc'] {
+  --background: #15181e;
+  --foreground: #e7ebf1;
+  --card: #1f232b;
+  --secondary: #282d37;
+  --muted-foreground: #b2bac7;
+  --border: #30353e;
+  --input: #707987;
+  --frame: #0a0c10;
+  --sidebar: #0f1115;
+  --sidebar-accent: #232730;
+  --track: #1e222a;
+  --selected: #39404e;
+  --composer: #232831;
 }
 
-:root[data-tint='midnight'],
-[data-tint='midnight'] {
-  --background: #131720;
+:root[data-tint='slate'],
+[data-tint='slate'] {
+  --background: #111722;
   --foreground: #e1e6ee;
-  --card: #202735;
-  --secondary: #2a3240;
-  --muted-foreground: #adb6c5;
-  --border: #2a313c;
-  --input: #667184;
-  --frame: #11141a;
-  --sidebar: #1a202b;
-  --sidebar-accent: #30394c;
-  --track: #1b2230;
-  --selected: #39455b;
-  --composer: #242a35;
+  --card: #1a2232;
+  --secondary: #232e42;
+  --muted-foreground: #adb9cd;
+  --border: #2b3445;
+  --input: #6d7c94;
+  --frame: #080c13;
+  --sidebar: #0c1018;
+  --sidebar-accent: #1f2838;
+  --track: #192131;
+  --selected: #34445e;
+  --composer: #1e2738;
 }
 
-:root[data-tint='forest'],
-[data-tint='forest'] {
-  --background: #121713;
-  --foreground: #e0e8e2;
-  --card: #1e2821;
-  --secondary: #28352e;
-  --muted-foreground: #b0beb4;
-  --border: #29322c;
-  --input: #66746a;
-  --frame: #111412;
-  --sidebar: #18201b;
-  --sidebar-accent: #304039;
+:root[data-tint='pitch'],
+[data-tint='pitch'] {
+  --background: #0c0c0e;
+  --foreground: #ededef;
+  --card: #161619;
+  --secondary: #1f1f23;
+  --muted-foreground: #a5a5ab;
+  --border: #262629;
+  --input: #68686e;
+  --frame: #020203;
+  --sidebar: #070708;
+  --sidebar-accent: #1c1c1f;
+  --track: #151518;
+  --selected: #303034;
+  --composer: #1b1b1f;
+}
+
+:root[data-tint='ash'],
+[data-tint='ash'] {
+  --background: #181715;
+  --foreground: #ece8e3;
+  --card: #23211f;
+  --secondary: #2d2a27;
+  --muted-foreground: #b9b1a9;
+  --border: #34312e;
+  --input: #80766c;
+  --frame: #0d0c0b;
+  --sidebar: #121110;
+  --sidebar-accent: #272523;
+  --track: #22201e;
+  --selected: #423e39;
+  --composer: #272522;
+}
+
+:root[data-tint='pine'],
+[data-tint='pine'] {
+  --background: #111714;
+  --foreground: #e2ebe5;
+  --card: #1a231e;
+  --secondary: #232f29;
+  --muted-foreground: #afbeb5;
+  --border: #2b352f;
+  --input: #6b7c72;
+  --frame: #080c0a;
+  --sidebar: #0c110f;
+  --sidebar-accent: #1f2b25;
   --track: #19221d;
-  --selected: #384c41;
-  --composer: #242b26;
-}
-
-:root[data-tint='espresso'],
-[data-tint='espresso'] {
-  --background: #1b1613;
-  --foreground: #ede4dc;
-  --card: #2c241f;
-  --secondary: #352b24;
-  --muted-foreground: #bcb0a5;
-  --border: #352d27;
-  --input: #7b6e63;
-  --frame: #171310;
-  --sidebar: #251f1a;
-  --sidebar-accent: #42362e;
-  --track: #271f1b;
-  --selected: #4c3d35;
-  --composer: #2f2822;
+  --selected: #35473e;
+  --composer: #1e2823;
 }
 
 /* The highlight: only --primary changes. The bare `[data-accent]` form lets a swatch paint itself in its own colour. */

@@ -7,11 +7,12 @@ import type { ThemePreference } from './theme-preference';
 
 const TINT_META: Record<Tint, { readonly label: string; readonly hint: string }> = {
   original: { label: 'Original', hint: 'Neutral' },
-  graphite: { label: 'Graphite', hint: 'Warm stone' },
-  carbon: { label: 'Carbon', hint: 'OLED black' },
-  midnight: { label: 'Midnight', hint: 'Slate navy' },
-  forest: { label: 'Forest', hint: 'Deep pine' },
-  espresso: { label: 'Espresso', hint: 'Dark umber' },
+  obsidian: { label: 'Obsidian', hint: 'Soft black' },
+  zinc: { label: 'Zinc', hint: 'Cool gray' },
+  slate: { label: 'Slate', hint: 'Deep navy' },
+  pitch: { label: 'Pitch', hint: 'Near black' },
+  ash: { label: 'Ash', hint: 'Warm gray' },
+  pine: { label: 'Pine', hint: 'Deep green' },
 };
 const ACCENT_LABELS: Record<Accent, string> = { violet: 'Violet', amber: 'Amber', sky: 'Sky', emerald: 'Emerald', rose: 'Rose', silver: 'Silver' };
 

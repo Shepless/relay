@@ -19,7 +19,9 @@
       // validates it again later) leaves the default showing.
       try {
         const theme = JSON.parse(localStorage.getItem('relay.theme') ?? '{}');
-        if (['original', 'graphite', 'carbon', 'midnight', 'forest', 'espresso'].includes(theme?.tint)) document.documentElement.dataset.tint = theme.tint;
+        const legacy = { graphite: 'ash', espresso: 'ash', carbon: 'pitch', midnight: 'slate', forest: 'pine' };
+        const tint = typeof theme?.tint === 'string' && Object.hasOwn(legacy, theme.tint) ? legacy[theme.tint] : theme?.tint;
+        if (['original', 'obsidian', 'zinc', 'slate', 'pitch', 'ash', 'pine'].includes(tint)) document.documentElement.dataset.tint = tint;
         if (['violet', 'amber', 'sky', 'emerald', 'rose', 'silver'].includes(theme?.accent)) document.documentElement.dataset.accent = theme.accent;
       } catch {}
     </script>

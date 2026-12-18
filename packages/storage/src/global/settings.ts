@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { normalizeTint, type RpcOutput } from '@relay-v3/contract';
 import type { SQLOutputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
 import { slotOf } from './workflows';
@@ -90,7 +90,7 @@ export class SettingsStore {
     const row = this.conn.prepare(SELECT_ROW).get();
     if (!row) throw new Error('global.db has no settings row: it was not migrated');
     return {
-      theme: row['theme'] as Theme,
+      theme: normalizeTint(row['theme']),
       accent: row['accent'] as Accent,
       notify: row['notify'] === 1,
       notifyEvents: mapValues(EVENT_COLUMN, (column) => row[column] === 1),

@@ -48,7 +48,7 @@ test('look-only tools declare readOnlyHint: true and take no action that changes
   }
   for (const name of ['slice', 'artifact', 'milestone']) expect(authorizeTool(name, lead), name).toMatchObject({ ok: true, tool: TOOL_REGISTRY[name] });
   for (const name of ['verdict', 'task_done', 'tests_run', 'preview']) expect(authorizeTool(name, worker), name).toMatchObject({ ok: true });
-  expect(issues('project', { action: 'set_setting', setting: 'theme', value: 'carbon', agent: 'Coder' })).toEqual(['agent: unknown field']);
+  expect(issues('project', { action: 'set_setting', setting: 'theme', value: 'pitch', agent: 'Coder' })).toEqual(['agent: unknown field']);
 });
 
 test('an action tool names each of its actions with what it needs, uses every field in some action, and a role is held to its own actions', () => {
@@ -257,7 +257,7 @@ test('every tool has a title and complete MCP hints, every parameter a descripti
 /** A valid input for each host procedure an engine may call. */
 const HOST_CALLS = {
   'global.settings.get': {},
-  'global.settings.set': { changes: { theme: 'carbon' } },
+  'global.settings.set': { changes: { theme: 'pitch' } },
   'global.subscriptions.registry': {},
   'global.subscriptions.change': { op: 'remove', id: 'agy' },
   'global.subscriptions.probe': {},

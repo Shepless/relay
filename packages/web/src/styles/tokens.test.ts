@@ -37,7 +37,7 @@ const SERIES = Array.from({ length: 5 }, (_, index) => `series-${index + 1}`);
 const wash = (signal: string, ground: string, alpha = 0.12) =>
   '#' + [1, 3, 5].map((at) => Math.round(parseInt(signal.slice(at, at + 2), 16) * alpha + parseInt(ground.slice(at, at + 2), 16) * (1 - alpha)).toString(16).padStart(2, '0')).join('');
 
-test('selected rail text reads at WCAG AA on the primary wash for all 36 tint/accent combinations', () => {
+test('selected rail text reads at WCAG AA on the primary wash for all tint/accent combinations', () => {
   const opacity = Number(rootBlock.match(/--selection:\s*color-mix\(in srgb, var\(--primary\) (\d+)%, transparent\)/)?.[1]);
   expect(opacity).toBeGreaterThanOrEqual(13);
   expect(opacity).toBeLessThanOrEqual(22);
@@ -54,7 +54,7 @@ test('selected rail text reads at WCAG AA on the primary wash for all 36 tint/ac
   }
 });
 
-test('text and every accent read at WCAG AA (>= 4.5:1) on base surfaces of every tint, and the page ground on the accent (36 combinations)', () => {
+test('text and every accent read at WCAG AA (>= 4.5:1) on base surfaces of every tint, and the page ground on the accent', () => {
   const lift = Number(css.match(/--text-color-primary: color-mix\(in srgb, var\(--primary\), white (\d+)%\)/)?.[1]) / 100;
   expect(token(rootBlock, 'primary')).toBe(accentColour('violet'));
   expect(rootBlock).toMatch(/--primary-foreground:\s*var\(--background\)/);
@@ -145,11 +145,20 @@ test('every pair of the five chart series stays apart for typical vision and und
   }
 });
 
+test('every sidebar is recessed below the canvas and its active pill is raised', () => {
+  for (const tint of TINTS) {
+    const block = tintBlock(tint);
+    const canvas = luminance(token(block, 'background')!);
+    expect(luminance(token(block, 'sidebar')!), tint).toBeLessThan(canvas);
+    expect(luminance(token(block, 'sidebar-accent')!), tint).toBeGreaterThan(canvas);
+  }
+});
+
 test('original uses the approved tonal ladder and shared edges', () => {
   const original = tintBlock('original');
   expect([...SURFACES, 'side-top', 'side-bottom', 'sidebar-accent', 'selected', 'foreground', 'muted-foreground', 'border', 'input'].map((name) => token(original, name))).toEqual([
-    '#151515', '#222222', '#2a2a2a', '#0b0b0d', '#1a191e', '#262626', '#212121',
-    '#1c1a1f', '#17161a', '#333136', '#3c3c3c', '#f0eff3', '#aaa9af', '#313137', '#777780',
+    '#151515', '#222222', '#2a2a2a', '#0b0b0d', '#101011', '#262626', '#212121',
+    '#101011', '#101011', '#242426', '#3c3c3c', '#f0eff3', '#aaa9af', '#313137', '#777780',
   ]);
   expect(rootBlock).toContain('--hairline: #ffffff1f;');
   expect(rootBlock).toContain('--edge: rgb(255 255 255 / 7%)');

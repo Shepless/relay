@@ -195,7 +195,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
-  'global.settings.get': { settings: { theme: 'carbon', governorTestSlots: null } },
+  'global.settings.get': { settings: { theme: 'pitch', governorTestSlots: null } },
   'global.usage.summary': { days: 7 },
   'global.rules': { content: '- Be plain' },
   'global.host.access': { access: { listenMode: 'local', authMode: 'local' }, certTest: { ok: true, url: 'https://team.cloudflareaccess.com/cdn-cgi/access/certs', keyCount: 2 } },
@@ -421,7 +421,7 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'project',
     calls: () => Object.entries({
-      notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'carbon', accent: 'amber', 'notifyEvents.failures': 'off',
+      notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'pitch', accent: 'amber', 'notifyEvents.failures': 'off',
       leadDefault: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2',
       updateConnectionId: 'c1', file_retention_days: '14',
       target_branch: 'main', delivery_mode: 'milestone_branch', pr_merge_mode: 'auto', milestone_merge_mode: 'direct', release_policy: 'auto_on_milestone',
