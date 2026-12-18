@@ -4,6 +4,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, t
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { BlockFrame } from './CodeBlock';
+import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Panel } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
@@ -142,6 +143,7 @@ function ChartView({ spec, height, onSelect }: { readonly spec: ChartSpec; reado
   const [active, setActive] = useState<number | null>(null);
   // A tap keeps its tooltip after the finger lifts (touch fires pointerleave then); tapping the same item again, or away, hides it.
   const pick: Pick = (index) => ({ onPointerEnter: () => setActive(index), onPointerDown: (event) => setActive((at) => (event.pointerType === 'touch' && at === index ? null : index)), onClick: () => onSelect?.(index) });
+  if (spec.type === 'stat') return <StatGrid spec={spec} />;
   const drawing = DRAW[spec.type]({ spec, width, height, active, pick });
   const step = (event: KeyboardEvent) => {
     if (event.key === 'Escape') setActive(null);
@@ -191,7 +193,7 @@ function Tooltip({ spec, index, at, width, height }: { readonly spec: ChartSpec;
 
 /** A legend for 2+ series (a donut's is its labels); one series needs none, its title names it. */
 function Legend({ spec }: { readonly spec: ChartSpec }) {
-  const names = spec.type === 'donut' ? spec.x : spec.type === 'stat' || spec.series.length < 2 ? [] : spec.series.map((series) => series.name);
+  const names = spec.type === 'donut' ? spec.x : spec.series.length < 2 ? [] : spec.series.map((series) => series.name);
   if (names.length === 0) return null;
   return (
     <ul aria-label="Legend" className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
@@ -402,29 +404,55 @@ function donut({ spec, width, height, active, pick }: Frame): Drawing {
   };
 }
 
-/** Each series' latest value, large, over a 2 px sparkline of how it got there, captioned with the label it is as of. */
-function stat({ spec, width }: Frame): Drawing {
-  const columns = Math.max(1, Math.min(spec.series.length, Math.floor(width / 160)));
-  const [cellWidth, cellHeight] = [width / columns, 92];
-  const asOf = spec.x.at(-1) ?? '';
-  return {
-    height: Math.ceil(spec.series.length / columns) * cellHeight,
-    count: 0,
-    anchor: () => ({ x: 0, y: 0 }),
-    marks: spec.series.map((series, k) => {
-      const [x0, y0] = [(k % columns) * cellWidth, Math.floor(k / columns) * cellHeight];
-      const [lo, hi] = [Math.min(...series.values), Math.max(...series.values)];
-      const sx = linear(0, Math.max(1, series.values.length - 1), x0 + 4, x0 + cellWidth - 12);
-      const sy = hi === lo ? () => y0 + 78 : linear(lo, hi, y0 + 86, y0 + 70);
-      return (
-        <g key={k} data-mark="stat">
-          {label(x0 + 4, y0 + 10, spec.series.length > 1 ? `${series.name} · ${asOf}` : asOf, { anchor: 'start' })}
-          <text x={x0 + 4} y={y0 + 42} fontSize={28} fontWeight={600} dominantBaseline="middle" style={{ fill: TEXT }}>{format(series.values.at(-1) ?? 0, spec.unit)}</text>
-          {series.values.length > 1 && <path data-mark="line" d={`M${series.values.map((value, i) => `${sx(i)},${sy(value)}`).join('L')}`} strokeWidth={2} strokeLinejoin="round" style={{ stroke: seriesColour(k), fill: 'none' }} />}
-        </g>
-      );
-    }),
-  };
+const toneClass = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' };
+
+function Sparkline({ values, colour }: { readonly values: readonly number[]; readonly colour: string }) {
+  if (values.length === 0) return null;
+  const lo = values.reduce((a, b) => Math.min(a, b));
+  const hi = values.reduce((a, b) => Math.max(a, b));
+  const sx = linear(0, Math.max(1, values.length - 1), 1, 119);
+  // Halve extreme values before subtracting if the full range would overflow.
+  const scale = Number.isFinite(hi - lo) ? 1 : 0.5;
+  const sy = hi === lo ? () => 12 : linear(lo * scale, hi * scale, 22, 2);
+  const segments = Math.min(240, values.length - 1);
+  const points = Array.from({ length: segments + 1 }, (_, i) => {
+    const index = Math.round(i * (values.length - 1) / Math.max(1, segments));
+    return `${sx(index)},${sy(valueAt(values, index) * scale)}`;
+  });
+  return (
+    <svg aria-hidden="true" className="mt-auto h-6 w-full" viewBox="0 0 120 24" preserveAspectRatio="none">
+      {values.length === 1 ? <circle cx="60" cy="12" r="2" fill={colour} /> : (
+        <path data-mark="line" d={`M${points.join('L')}`} fill="none" stroke={colour}
+          strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      )}
+    </svg>
+  );
 }
 
-const DRAW: Readonly<Record<ChartSpec['type'], (frame: Frame) => Drawing>> = { bar: cartesian, 'stacked-bar': cartesian, line: cartesian, area: cartesian, hbar: horizontal, donut, stat };
+function StatGrid({ spec }: { readonly spec: ChartSpec }) {
+  // Without metric columns, x is a timeline and each series contributes only its latest reading.
+  const metrics = spec.deltas !== undefined || spec.tones !== undefined || spec.sparklines !== undefined;
+  const labels = metrics ? spec.x : spec.x.slice(-1);
+  return (
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-2 p-3 tabular-nums">
+      {spec.series.map((series, k) => labels.map((name, i) => {
+        const index = metrics ? i : spec.x.length - 1;
+        const delta = spec.deltas?.[i];
+        const tone = toneClass[spec.tones?.[i] ?? 'neutral'];
+        const samples = metrics ? spec.sparklines?.[i] : series.values.length > 1 ? series.values : undefined;
+        return (
+          <div key={`${k}-${i}`} data-mark="stat" className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted/60 p-3 [overflow-wrap:anywhere]">
+            <span className="text-xs text-muted-foreground">{spec.series.length > 1 ? `${series.name} · ${name}` : name}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 text-2xl font-semibold text-foreground">{format(valueAt(series.values, index), spec.unit)}</span>
+              {delta && <Badge className={cn('h-auto min-h-5 max-w-full rounded-full whitespace-normal', tone)}>{delta}</Badge>}
+            </div>
+            {samples && <Sparkline values={samples} colour={seriesColour(k)} />}
+          </div>
+        );
+      }))}
+    </div>
+  );
+}
+
+const DRAW: Readonly<Record<Exclude<ChartSpec['type'], 'stat'>, (frame: Frame) => Drawing>> = { bar: cartesian, 'stacked-bar': cartesian, line: cartesian, area: cartesian, hbar: horizontal, donut };

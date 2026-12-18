@@ -14,13 +14,23 @@ const NON_NEGATIVE: ReadonlySet<ChartType> = new Set(['donut', 'stacked-bar']);
 
 const chartSeries = object({ name: string(1), values: array(number()) });
 
-const chartShape = object({ type: oneOf(CHART_TYPES), title: string(1), unit: optional(string()), x: array(string()), series: array(chartSeries) });
+const chartShape = object({ type: oneOf(CHART_TYPES), title: string(1), unit: optional(string()), x: array(string()), series: array(chartSeries),
+  deltas: optional(array(string())),
+  tones: optional(array(oneOf(['good', 'bad', 'neutral'] as const))),
+  sparklines: optional(array(array(number()))),
+});
 export type ChartSpec = Infer<typeof chartShape>;
 
 /** What the shape alone cannot say: how many labels and series, matching lengths, and signs. Null when it is sound. */
 function crossFieldIssue(spec: ChartSpec, at: string): { readonly path: string; readonly message: string } | null {
   if (spec.x.length === 0) return { path: `${at}.x`, message: 'expected at least 1 label' };
   if (spec.series.length === 0 || spec.series.length > MAX_SERIES) return { path: `${at}.series`, message: `expected 1 to ${MAX_SERIES} series` };
+  for (const key of ['deltas', 'tones', 'sparklines'] as const) {
+    const column = spec[key];
+    if (column === undefined) continue;
+    if (spec.type !== 'stat') return { path: `${at}.${key}`, message: 'expected a stat chart' };
+    if (column.length !== spec.x.length) return { path: `${at}.${key}`, message: `expected ${spec.x.length} entries (one per x label)` };
+  }
   for (const [index, series] of spec.series.entries()) {
     const path = `${at}.series[${index}].values`;
     if (series.values.length !== spec.x.length) return { path, message: `expected ${spec.x.length} values (one per x label), got ${series.values.length}` };
@@ -67,10 +77,22 @@ function seriesNameOf({ label, title }: Row): string {
   return typeof title === 'string' ? title : '';
 }
 
+function statRows(rows: readonly Row[], name: string) {
+  const metrics = rows.map((row) => ({ ...row }));
+  const columns: Row = {};
+  for (const [key, fallback] of [['delta', ''], ['tone', 'neutral'], ['sparkline', []]] as const) {
+    // Numeric columns with these names were valid series before stat metadata existed.
+    if (!rows.some((row) => key in row && typeof row[key] !== 'number')) continue;
+    columns[`${key}s`] = rows.map((row) => key in row ? row[key] : fallback);
+    for (const metric of metrics) delete metric[key];
+  }
+  return { ...seriesFromRows(metrics, name), ...columns };
+}
+
 /** The canonical `x` + `series` a recognised shorthand stands for, or null when there is none. */
 function shorthandOf(base: Row): { readonly x: unknown; readonly series: readonly unknown[] } | null {
   const { data, labels, values } = base;
-  if (Array.isArray(data) && data.every(isRecord)) return seriesFromRows(data, seriesNameOf(base));
+  if (Array.isArray(data) && data.every(isRecord)) return base.type === 'stat' ? statRows(data, seriesNameOf(base)) : seriesFromRows(data, seriesNameOf(base));
   if (Array.isArray(labels) && Array.isArray(values)) return { x: labels, series: [{ name: seriesNameOf(base), values }] };
   return null;
 }
@@ -86,6 +108,10 @@ function normalizeChartInput(input: unknown): unknown {
   if (base.type === 'pie') base.type = 'donut';
   // A canonical spec, or shorthand that is not recognised, goes on as it came, so the strict schema judges every key.
   if (base.x !== undefined || base.series !== undefined) return base;
+  if (base.type === 'stat' && base.data === undefined && Array.isArray(base.items) && base.items.every(isRecord)) {
+    base.data = base.items;
+    delete base.items;
+  }
   const shorthand = shorthandOf(base);
   if (shorthand === null) return base;
   for (const key of ['data', 'labels', 'values', 'label']) delete base[key];

@@ -81,3 +81,23 @@ test('shorthand that cannot be a chart is still refused', () => {
     if (!result.ok) expect(result.reason).toContain(reason);
   }
 });
+
+test('stat rows align optional metadata without consuming legacy numeric series', () => {
+  const base = { type: 'stat', title: 'Latency' };
+  const rows = [{ label: 'A', value: 4 }, { label: 'B', value: 2, delta: '-58%', tone: 'good', sparkline: [5, 2] }];
+  const expected = { ...base, x: ['A', 'B'], series: [{ name: 'Latency', values: [4, 2] }],
+    deltas: ['', '-58%'], tones: ['neutral', 'good'], sparklines: [[], [5, 2]] };
+  for (const key of ['items', 'data']) {
+    expect(parseChartSpec(JSON.stringify({ ...base, [key]: rows }))).toEqual({ ok: true, spec: expected });
+  }
+  expect(parseChartSpec(JSON.stringify({ ...base, data: [{ label: 'A', delta: 3 }] }))).toEqual({
+    ok: true, spec: { ...base, x: ['A'], series: [{ name: 'delta', values: [3] }] },
+  });
+});
+
+test('stat metadata must match the labels and contain valid tones and finite samples', () => {
+  for (const fields of [{ deltas: ['+1'] }, { tones: [] }, { sparklines: [[], [], []] }, { tones: ['good', 'high'] }, { sparklines: [[Infinity], []] }]) {
+    expect(chartSpec.safeParse(spec({ type: 'stat', ...fields })).ok).toBe(false);
+  }
+  expect(chartSpec.safeParse(spec({ tones: ['neutral', 'bad'] })).ok).toBe(false);
+});

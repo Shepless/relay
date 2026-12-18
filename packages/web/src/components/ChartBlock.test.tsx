@@ -233,3 +233,17 @@ test('a ChartPanel is a Panel titled by the chart, with its toolbar above the ch
   selectView(panel as Element, 'Table');
   expect(panel?.querySelector('caption')?.textContent).toBe('Slices');
 });
+
+test('stat cards pair each reading with its semantic delta and optional trend', () => {
+  const host = draw(spec('stat', one, {
+    deltas: ['-58%', '+3%', '0%'], tones: ['good', 'bad', 'neutral'], sparklines: [[3, -1, 2], [], [2, 2]],
+  }));
+  const cards = all(host, '[data-mark="stat"]');
+  expect(cards.map((card) => card.textContent)).toEqual(['Mon3-58%', 'Tue5+3%', 'Wed20%']);
+  for (const [i, colour] of ['success', 'destructive', 'muted-foreground'].entries()) {
+    expect(cards[i]?.querySelector(`.text-${colour}.tabular-nums`)?.textContent).toBe(['-58%', '+3%', '0%'][i]);
+  }
+  expect(cards[0]?.querySelector('svg path')?.getAttribute('d')).toMatch(/^M[^L]+L[^L]+L[^L]+$/);
+  expect(cards[1]?.querySelector('svg')).toBeNull();
+  expect(cards[2]?.querySelector('svg path')?.getAttribute('d')).toMatch(/^M[\d.]+,([\d.]+)L[\d.]+,\1$/);
+});
