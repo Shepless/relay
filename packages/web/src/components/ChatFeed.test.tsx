@@ -442,7 +442,9 @@ test('questions asked together are one wizard stepped by number keys, Back and S
   const page = '<button onclick="this.textContent=1">0</button>';
   const asked = [owner(1, 'Set it up'), question(2, 'Which key sends?', ['Enter', 'Ctrl + Enter']), question(3, 'Which theme?', ['Dark', 'Dim'])];
   const root = render([...asked, answer(4, `\`\`\`html\n${page}`, true)], actions);
-  expect(document.querySelector('iframe')).toBeNull(); // a page still being written is code, so its preview loads once
+  expect(document.body.textContent).toContain('Generating preview…');
+  expect(document.querySelector('iframe, pre code')).toBeNull();
+  await click(byText('Code'));
   expect(document.querySelector('pre code')?.textContent).toBe(page);
   render([...asked, answer(4, fence('html', page))], actions, root);
   expect(document.body.textContent).toContain('1 of 2');
