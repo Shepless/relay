@@ -9,6 +9,7 @@ export const CHART_TYPES = ['bar', 'hbar', 'line', 'area', 'stacked-bar', 'donut
 type ChartType = (typeof CHART_TYPES)[number];
 
 const MAX_SERIES = 8;
+const STAT_COLUMNS = ['deltas', 'tones', 'sparklines'] as const;
 /** Types whose values are parts of a whole, so a negative value has no meaning. */
 const NON_NEGATIVE: ReadonlySet<ChartType> = new Set(['donut', 'stacked-bar']);
 
@@ -25,7 +26,7 @@ export type ChartSpec = Infer<typeof chartShape>;
 function crossFieldIssue(spec: ChartSpec, at: string): { readonly path: string; readonly message: string } | null {
   if (spec.x.length === 0) return { path: `${at}.x`, message: 'expected at least 1 label' };
   if (spec.series.length === 0 || spec.series.length > MAX_SERIES) return { path: `${at}.series`, message: `expected 1 to ${MAX_SERIES} series` };
-  for (const key of ['deltas', 'tones', 'sparklines'] as const) {
+  for (const key of STAT_COLUMNS) {
     const column = spec[key];
     if (column === undefined) continue;
     if (spec.type !== 'stat') return { path: `${at}.${key}`, message: 'expected a stat chart' };
@@ -58,6 +59,7 @@ export const chartSpec: Schema<ChartSpec> = {
 
 type Row = Record<string, unknown>;
 const isRecord = (value: unknown): value is Row => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isRows = (value: unknown): value is Row[] => Array.isArray(value) && value.every(isRecord);
 const LABEL_KEYS = ['label', 'name', 'x'] as const;
 
 /** `data` rows as x labels plus one series per remaining key (`value`/`y` alone is the one series, named `seriesName`). */
@@ -92,7 +94,7 @@ function statRows(rows: readonly Row[], name: string) {
 /** The canonical `x` + `series` a recognised shorthand stands for, or null when there is none. */
 function shorthandOf(base: Row): { readonly x: unknown; readonly series: readonly unknown[] } | null {
   const { data, labels, values } = base;
-  if (Array.isArray(data) && data.every(isRecord)) return base.type === 'stat' ? statRows(data, seriesNameOf(base)) : seriesFromRows(data, seriesNameOf(base));
+  if (isRows(data)) return base.type === 'stat' ? statRows(data, seriesNameOf(base)) : seriesFromRows(data, seriesNameOf(base));
   if (Array.isArray(labels) && Array.isArray(values)) return { x: labels, series: [{ name: seriesNameOf(base), values }] };
   return null;
 }
@@ -108,14 +110,19 @@ function normalizeChartInput(input: unknown): unknown {
   if (base.type === 'pie') base.type = 'donut';
   // A canonical spec, or shorthand that is not recognised, goes on as it came, so the strict schema judges every key.
   if (base.x !== undefined || base.series !== undefined) return base;
-  if (base.type === 'stat' && base.data === undefined && Array.isArray(base.items) && base.items.every(isRecord)) {
+  if (base.type === 'stat' && base.data === undefined && isRows(base.items)) {
     base.data = base.items;
     delete base.items;
   }
   const shorthand = shorthandOf(base);
   if (shorthand === null) return base;
   for (const key of ['data', 'labels', 'values', 'label']) delete base[key];
-  return { ...base, ...shorthand };
+  const normalized = { ...base, ...shorthand };
+  // Plain items are distinct metrics. Only legacy data rows can imply a timeline.
+  if (Array.isArray(input.items) && STAT_COLUMNS.every((key) => !(key in normalized))) {
+    return { ...normalized, tones: input.items.map(() => 'neutral') };
+  }
+  return normalized;
 }
 
 /** Reads a chart spec from JSON text: the spec, or why it is not one. */

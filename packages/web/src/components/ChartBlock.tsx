@@ -406,19 +406,41 @@ function donut({ spec, width, height, active, pick }: Frame): Drawing {
 
 const toneClass = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' };
 
+/** Keep both endpoints and each bucket's extremes in time order so periodic spikes cannot disappear. */
+function sparklineIndices(values: readonly number[]): number[] {
+  const budget = 241;
+  if (values.length <= budget) return values.map((_, i) => i);
+  const buckets = Math.floor((budget - 2) / 2);
+  const indices = [0];
+  let start = 1;
+  for (let bucket = 1; bucket <= buckets; bucket++) {
+    const end = 1 + Math.floor(bucket * (values.length - 2) / buckets);
+    let min = start;
+    let max = start;
+    for (let i = start + 1; i < end; i++) {
+      const value = valueAt(values, i);
+      if (value < valueAt(values, min)) min = i;
+      if (value > valueAt(values, max)) max = i;
+    }
+    indices.push(Math.min(min, max));
+    if (min !== max) indices.push(Math.max(min, max));
+    start = end;
+  }
+  indices.push(values.length - 1);
+  return indices;
+}
+
 function Sparkline({ values, colour }: { readonly values: readonly number[]; readonly colour: string }) {
   if (values.length === 0) return null;
-  const lo = values.reduce((a, b) => Math.min(a, b));
-  const hi = values.reduce((a, b) => Math.max(a, b));
+  const indices = sparklineIndices(values);
+  const samples = indices.map((index) => valueAt(values, index));
+  const lo = Math.min(...samples);
+  const hi = Math.max(...samples);
   const sx = linear(0, Math.max(1, values.length - 1), 1, 119);
   // Halve extreme values before subtracting if the full range would overflow.
   const scale = Number.isFinite(hi - lo) ? 1 : 0.5;
   const sy = hi === lo ? () => 12 : linear(lo * scale, hi * scale, 22, 2);
-  const segments = Math.min(240, values.length - 1);
-  const points = Array.from({ length: segments + 1 }, (_, i) => {
-    const index = Math.round(i * (values.length - 1) / Math.max(1, segments));
-    return `${sx(index)},${sy(valueAt(values, index) * scale)}`;
-  });
+  const points = indices.map((index) => `${sx(index)},${sy(valueAt(values, index) * scale)}`);
   return (
     <svg aria-hidden="true" className="mt-auto h-6 w-full" viewBox="0 0 120 24" preserveAspectRatio="none">
       {values.length === 1 ? <circle cx="60" cy="12" r="2" fill={colour} /> : (

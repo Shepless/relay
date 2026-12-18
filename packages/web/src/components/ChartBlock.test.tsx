@@ -234,6 +234,24 @@ test('a ChartPanel is a Panel titled by the chart, with its toolbar above the ch
   expect(panel?.querySelector('caption')?.textContent).toBe('Slices');
 });
 
+test('stat items without metadata render as separate cards without an implied trend', () => {
+  const items = [{ label: 'A', value: 4 }, { label: 'B', value: 2 }];
+  const host = draw(JSON.stringify({ type: 'stat', title: 'Latency', items }));
+  expect(all(host, '[data-mark="stat"]').map((card) => card.textContent)).toEqual(['A4', 'B2']);
+  expect(host.querySelector('[data-mark="stat"] svg')).toBeNull();
+});
+
+test('long stat trends preserve alternating highs and lows in time order within the point budget', () => {
+  const values = Array.from({ length: 481 }, (_, i) => i % 2 * 100);
+  const host = draw(spec('stat', [{ name: 'Latency', values }], { x: values.map((_, i) => String(i)) }));
+  const path = host.querySelector('[data-mark="stat"] [data-mark="line"]')?.getAttribute('d') ?? '';
+  const points = path.slice(1).split('L').map((point) => point.split(',').map(Number));
+  expect(points.length).toBeLessThanOrEqual(241);
+  expect(new Set(points.map(([, y]) => y))).toEqual(new Set([22, 2]));
+  const times = points.map(([x]) => x);
+  expect(times.every((time, i) => i === 0 || Number(time) > Number(times[i - 1]))).toBe(true);
+});
+
 test('stat cards pair each reading with its semantic delta and optional trend', () => {
   const host = draw(spec('stat', one, {
     deltas: ['-58%', '+3%', '0%'], tones: ['good', 'bad', 'neutral'], sparklines: [[3, -1, 2], [], [2, 2]],

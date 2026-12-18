@@ -95,6 +95,16 @@ test('stat rows align optional metadata without consuming legacy numeric series'
   });
 });
 
+test('plain stat items default to neutral metrics while plain data remains a timeline', () => {
+  const base = { type: 'stat', title: 'Latency' };
+  const rows = [{ label: 'A', value: 4 }, { label: 'B', value: 2 }];
+  const timeline = { ...base, x: ['A', 'B'], series: [{ name: 'Latency', values: [4, 2] }] };
+  expect(parseChartSpec(JSON.stringify({ ...base, data: rows }))).toEqual({ ok: true, spec: timeline });
+  expect(parseChartSpec(JSON.stringify({ ...base, items: rows }))).toEqual({
+    ok: true, spec: { ...timeline, tones: ['neutral', 'neutral'] },
+  });
+});
+
 test('stat metadata must match the labels and contain valid tones and finite samples', () => {
   for (const fields of [{ deltas: ['+1'] }, { tones: [] }, { sparklines: [[], [], []] }, { tones: ['good', 'high'] }, { sparklines: [[Infinity], []] }]) {
     expect(chartSpec.safeParse(spec({ type: 'stat', ...fields })).ok).toBe(false);
