@@ -498,26 +498,51 @@ function heatScale(spec: ChartSpec) {
   return { min, max, steps, colour };
 }
 
+function moveHeatmapFocus(event: KeyboardEvent<HTMLTableSectionElement>) {
+  const cell = event.target;
+  if (!(cell instanceof HTMLTableCellElement) || !(cell.parentElement instanceof HTMLTableRowElement)) return;
+  let row = cell.parentElement.sectionRowIndex;
+  let col = cell.cellIndex;
+  switch (event.key) {
+    case 'ArrowLeft': col--; break;
+    case 'ArrowRight': col++; break;
+    case 'ArrowUp': row--; break;
+    case 'ArrowDown': row++; break;
+    default: return;
+  }
+  event.preventDefault();
+  // Column zero holds the sticky row headers.
+  if (col > 0) event.currentTarget.rows[row]?.cells[col]?.focus();
+}
+
 function Heatmap({ spec }: { readonly spec: ChartSpec }) {
   const [tip, setTip] = useState<string | null>(null);
+  const tabStop = useRef<HTMLTableCellElement>(null);
   const scale = useMemo(() => heatScale(spec), [spec]);
   // Keep pointer and focus changes independent of the size of the matrix.
   const matrix = useMemo(() => (
-    <table aria-label={spec.title} className="w-full border-separate border-spacing-0.5 whitespace-nowrap">
+    <table key={`${spec.series.length}-${spec.x.length}`} aria-label={spec.title} className="w-full border-separate border-spacing-0.5 whitespace-nowrap">
       <thead><tr><td />{spec.x.map((label, i) => (
         <th key={i} scope="col" className="min-w-11 px-1 pb-1 font-normal md:min-w-8">{label}</th>
       ))}</tr></thead>
-      <tbody>{spec.series.map(({ name, values }, row) => (
+      <tbody onKeyDown={moveHeatmapFocus}>{spec.series.map(({ name, values }, row) => (
         <tr key={row}>
           <th scope="row" className="sticky left-0 max-w-32 truncate bg-card pr-2 text-right font-normal">{name}</th>
           {values.map((value, col) => {
             const label = `${name} · ${spec.x[col]}: ${format(value, spec.unit)}`;
+            const first = row === 0 && col === 0;
             return (
-              <td key={col} data-mark="heatmap" tabIndex={0} aria-label={label} style={{ backgroundColor: scale.colour(value) }}
+              <td key={col} data-mark="heatmap" ref={first ? tabStop : undefined} tabIndex={first ? 0 : -1} aria-label={label} style={{ backgroundColor: scale.colour(value) }}
                 className="h-11 rounded-sm hover:ring-1 hover:ring-inset hover:ring-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:h-8"
                 onPointerEnter={(event) => event.pointerType !== 'touch' && setTip(label)}
                 onPointerLeave={(event) => event.pointerType !== 'touch' && setTip(null)}
-                onClick={() => setTip(label)} onFocus={() => setTip(label)} onBlur={() => setTip(null)} />
+                onClick={() => setTip(label)} onBlur={() => setTip(null)}
+                onFocus={(event) => {
+                  if (tabStop.current) tabStop.current.tabIndex = -1;
+                  tabStop.current = event.currentTarget;
+                  tabStop.current.tabIndex = 0;
+                  setTip(label);
+                }} />
             );
           })}
         </tr>

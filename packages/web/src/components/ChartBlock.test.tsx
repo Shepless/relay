@@ -283,3 +283,25 @@ test('heatmap shares stepped shading across rows and identifies hovered and focu
   fire(cells[1], 'focusout');
   expect(host.querySelector('[role="tooltip"]')).toBeNull();
 });
+
+test('heatmap has one tab stop that follows arrow navigation without wrapping at edges', () => {
+  const host = draw(spec('heatmap', two));
+  const cells = host.querySelectorAll<HTMLElement>('tbody td');
+  const stops = () => all(host, 'tbody td[tabindex="0"]');
+  const press = (key: string) => act(() => {
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  });
+  expect(stops()).toEqual([cells[0]]);
+  act(() => cells[0]?.focus());
+  press('ArrowRight');
+  press('ArrowDown');
+  expect(document.activeElement).toBe(cells[4]);
+  expect(stops()).toEqual([cells[4]]);
+  expect(host.querySelector('[role="tooltip"]')?.textContent).toBe('Failed · Tue: 0');
+  press('ArrowLeft');
+  press('ArrowLeft');
+  expect(document.activeElement).toBe(cells[3]);
+  press('ArrowUp');
+  expect(document.activeElement).toBe(cells[0]);
+  expect(stops()).toEqual([cells[0]]);
+});
