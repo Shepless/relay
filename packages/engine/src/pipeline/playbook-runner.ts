@@ -100,12 +100,16 @@ interface CardStep {
   readonly artifacts: readonly Artifact[];
   /** The step session of its latest model attempt, whose transcript the card opens; null before one starts (and for a `command` step). */
   readonly sessionId: string | null;
+  readonly model?: string | null;
+  readonly effort?: StepSlotConfig['effort'] | null;
   /** When it last started, and when it ended; null before it starts, and while it runs. */
   readonly startedAt: number | null;
   readonly endedAt: number | null;
   /** What the owner said as they approved the gate, as the steps after it are handed it; set only on a gate step they approved with a note. */
   readonly gateNote?: string;
 }
+
+type OnStepSession = (sessionId: string, route: StepSlotConfig) => void;
 
 /** One run driven now: aborted (with why) to stop or drain it, and its dispatch in flight with that step's own abort, for the watchdog. */
 interface Driven {
@@ -414,8 +418,10 @@ export class PlaybookRunner {
         this.enterGate(run, card, step, done);
         return;
       }
-      mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null });
-      const outcome = await this.runStep(run, step, done, driven, (sessionId) => mark(step.step_name, { sessionId }));
+      mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null, model: null, effort: null });
+      const outcome = await this.runStep(run, step, done, driven, (sessionId, route) => {
+        mark(step.step_name, { sessionId, model: route.model, effort: route.effort ?? null });
+      });
       if (outcome === 'interrupted') return;
       if (outcome.kind === 'failed') {
         this.finish(run, card, 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
@@ -530,7 +536,7 @@ export class PlaybookRunner {
     this.saveCard(run.sessionId, {
       ...card, state: 'running',
       steps: card.steps.map(({ gateNote, ...each }) => (redone.has(each.name)
-        ? { ...each, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null }
+        ? { ...each, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null, model: null, effort: null }
         : { ...each, ...(gateNote === undefined ? {} : { gateNote }) })),
     }, at);
   }
@@ -551,10 +557,10 @@ export class PlaybookRunner {
 
   /**
    * Runs `step` once, and again on its next route while it has retries; interrupted when the run is stopped or drained.
-   * `onSession` is told each model attempt's step session as it opens.
+   * `onSession` is told each model attempt's route and step session as it opens.
    */
   private async runStep(
-    run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: (sessionId: string) => void,
+    run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: OnStepSession,
   ): Promise<'interrupted' | { kind: 'failed'; reason: string } | { kind: 'succeeded'; summary: string; artifacts: readonly Artifact[] }> {
     const tried: StepSlotConfig[] = [];
     let reason = 'Step failed';
@@ -595,7 +601,7 @@ export class PlaybookRunner {
   /** A model step routed over its own slots , run under an `agent` lease. */
   private async model(
     run: Run, step: WorkflowStep, dispatchId: DispatchId, prior: readonly Handed[], tried: readonly StepSlotConfig[], signal: AbortSignal,
-    onSession: (sessionId: string) => void,
+    onSession: OnStepSession,
   ): Promise<Ran> {
     const snap = this.options.snapshots();
     const availability = availabilityOf(snap, this.now());
@@ -616,7 +622,7 @@ export class PlaybookRunner {
   /** One turn of a fresh ACP session, ended (and its runner gone) before this settles; a step working in the run's copy is contained by `budget`. */
   private async turn(
     run: Run, step: WorkflowStep, dispatchId: DispatchId, route: StepSlotConfig, launch: RunnerLaunch,
-    prior: readonly Handed[], signal: AbortSignal, budget: ResourceBudget | undefined, onSession: (sessionId: string) => void,
+    prior: readonly Handed[], signal: AbortSignal, budget: ResourceBudget | undefined, onSession: OnStepSession,
   ): Promise<Ran> {
     const { conn, blobs } = this.options;
     const cwd = await this.cwdOf(run);
@@ -634,7 +640,7 @@ export class PlaybookRunner {
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
       }, signal);
       live.acp = acp;
-      onSession(sessionId);
+      onSession(sessionId, route);
       const kill = (): void => acp.kill();
       signal.addEventListener('abort', kill, { once: true });
       try {

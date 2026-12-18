@@ -69,16 +69,20 @@ function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null
   };
 }
 
-test('a running playbook shows its workflow, objective and live steps, opens a step transcript, and stops; rewritten in place it opens what each step kept', async () => {
+test('a running playbook shows its routed model, effort and elapsed time, opens a step transcript, and stops; completed, it opens what each step kept', async () => {
   const stop = vi.fn<PlaybookActions['stop']>(() => Promise.reject(new Error('Run already ended')));
   const openStep = vi.fn<PlaybookActions['openStep']>();
   const render = mount();
   const running = [step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5 }), step('draft', 'pending')];
   await render([notice('running', running)], { stop, resolveGate: vi.fn(), openStep });
+  expect(text('summary')).toMatch(/investigate · \d+/); // Older notices omit the route.
+
+  const routed = [step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5, model: 'gpt-5.4', effort: 'high' }), step('draft', 'pending')];
+  await render([notice('running', routed)], { stop, resolveGate: vi.fn(), openStep });
 
   expect(text('[data-slot="card-head"]')).toBe('InvestigateRunning');
   expect(text('[aria-current="step"]')).toBe('Investigate, active');
-  expect(text('summary')).toMatch(/investigate · \d+/);
+  expect(text('summary')).toMatch(/^gpt-5\.4 · high · \d+/);
   await act(async () => card()?.querySelector('summary')?.click());
   expect(card()?.textContent).toContain('Why is the build slow?');
 

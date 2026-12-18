@@ -66,9 +66,12 @@ interface Match {
   readonly settledAnswer: string | null | undefined;
 }
 
+const isReleasedAnswer = (answer: Match['settledAnswer']): answer is 'Released' | `Released ${string}` =>
+  answer === 'Released' || answer?.startsWith('Released ') === true;
+
 /** A shipped release is this card's when the card has no time, it shipped after the card, or the chat recorded it shipped. */
 const shippedFor = (release: Release, { milestoneId, cardAt, settledAnswer }: Match): boolean =>
-  release.state === 'released' && release.milestoneId === milestoneId && (cardAt === undefined || (release.releasedAt ?? 0) >= cardAt || settledAnswer?.startsWith('Released') === true);
+  release.state === 'released' && release.milestoneId === milestoneId && (cardAt === undefined || (release.releasedAt ?? 0) >= cardAt || isReleasedAnswer(settledAnswer));
 
 function shownOf(releases: readonly Release[] | null, match: Match, sawOpen: boolean): Shown {
   if (releases === null) return { kind: 'loading' };
@@ -76,6 +79,7 @@ function shownOf(releases: readonly Release[] | null, match: Match, sawOpen: boo
   if (open !== undefined) return { kind: 'open', release: open };
   const shipped = releases.find((release) => shippedFor(release, match));
   if (shipped !== undefined) return { kind: 'shipped', release: shipped };
+  if (isReleasedAnswer(match.settledAnswer)) return { kind: 'history' };
   return sawOpen || match.settledAnswer === 'Dismissed' ? { kind: 'dismissed' } : { kind: 'history' };
 }
 
@@ -197,11 +201,11 @@ function Progress({ release, stage }: ProgressProps) {
 
 function stageSteps(release: Release, current: Stage): ComponentProps<typeof S1StepTrack>['steps'] {
   // The notes agent can run before the check. Preserve real outcomes even when the visual order differs.
-  return STAGES.map((label) => {
-    if (label === current) return { label, state: release.state === 'held' ? 'failed' : 'active' };
+  return STAGES.flatMap<ComponentProps<typeof S1StepTrack>['steps'][number]>((label) => {
+    if (label === current) return [{ label, state: release.state === 'held' ? 'failed' : 'active' }];
     const steps = release.steps.filter((step) => stageOf(step) === label);
-    const done = steps.length ? steps.every(({ status }) => status === 'succeeded') : STAGES.indexOf(label) < STAGES.indexOf(current);
-    return { label, state: done ? 'done' : 'pending' };
+    if (steps.length === 0) return [];
+    return [{ label, state: steps.every(({ status }) => status === 'succeeded') ? 'done' : 'pending' }];
   });
 }
 
@@ -275,6 +279,13 @@ const SETTLED_BADGE: Readonly<Record<Exclude<Shown['kind'], 'open' | 'shipped' |
 
 /** No open or shipped release to follow: still loading, unreadable, dismissed, or history told by what the chat recorded. */
 function SettledRelease({ shown, title, stats, settledAnswer }: { readonly shown: Exclude<Shown, { readonly release: Release }>; readonly title: string; readonly stats: Stats; readonly settledAnswer: string | null }) {
+  if (shown.kind === 'history' && isReleasedAnswer(settledAnswer)) {
+    return (
+      <InlineCard label={settledAnswer} summary={plainTitle(title)} success>
+        <ReleaseStats stats={stats} />
+      </InlineCard>
+    );
+  }
   const waiting = shown.kind === 'loading' || shown.kind === 'error';
   const status = shown.kind === 'loading'
     ? <div aria-busy="true" aria-label="Loading release"><Skeleton className="shimmer h-4 w-20 motion-safe:animate-none" /></div>

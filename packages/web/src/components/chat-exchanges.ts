@@ -64,6 +64,8 @@ export interface PlaybookStep {
   readonly artifacts: readonly RecordArtifact[];
   /** The session its latest model attempt ran in; null before one starts, for a `command` step, and on older cards. */
   readonly sessionId: SessionId | null;
+  readonly model?: string;
+  readonly effort?: string;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
   /** What the owner said as they approved this gate step, when they said anything. */
@@ -154,7 +156,8 @@ function playbookFrom({ runId, workflowSlug, title, objective, initiatedBy, stat
 
 function playbookStepFrom(raw: unknown): PlaybookStep[] {
   if (typeof raw !== 'object' || raw === null) return [];
-  const { name, type, status, artifacts, sessionId, startedAt, endedAt, gateNote } = raw as Record<string, unknown>;
+  const step = raw as Record<string, unknown>;
+  const { name, type, status, artifacts, startedAt, endedAt, gateNote } = step;
   if (!str(name) || typeof status !== 'string' || !STEP_STATUSES.has(status)) return [];
   const kept = Array.isArray(artifacts) ? artifacts.flatMap((each: unknown) => {
     const artifact = typeof each === 'object' && each !== null ? artifactFrom(each as Record<string, unknown>, null) : null;
@@ -162,9 +165,17 @@ function playbookStepFrom(raw: unknown): PlaybookStep[] {
   }) : [];
   return [{
     name, type: str(type) ? type : 'agent', status: status as PlaybookStepStatus, artifacts: kept,
-    sessionId: str(sessionId) && isId('session', sessionId) ? sessionId : null, startedAt: time(startedAt), endedAt: time(endedAt),
+    ...playbookAttemptOf(step), startedAt: time(startedAt), endedAt: time(endedAt),
     ...(str(gateNote) ? { gateNote } : {}),
   }];
+}
+
+function playbookAttemptOf({ sessionId, model, effort }: Record<string, unknown>): Pick<PlaybookStep, 'sessionId' | 'model' | 'effort'> {
+  return {
+    sessionId: str(sessionId) && isId('session', sessionId) ? sessionId : null,
+    ...(str(model) ? { model } : {}),
+    ...(str(effort) ? { effort } : {}),
+  };
 }
 
 /** Run `runId` as its card in `items` last stands; null when the items shown hold no card of it. */

@@ -100,13 +100,18 @@ function RunInfo({ attachments, ...props }: PlaybookRunCardProps & { readonly at
   const running = run.state === 'running';
   const prompt = running ? '' : objectiveOf(run);
   const start = run.steps.find((step) => step.startedAt !== null)?.startedAt;
+  const { model, effort } = run.steps.find((step) => step.status === 'running') ?? {};
   return (
     <div className="flex min-w-0 flex-wrap items-start gap-2">
       {prompt && <p className="basis-full text-muted-foreground">{prompt}</p>}
       <details className="group min-w-0 flex-1 open:basis-full">
         <summary className="caption flex min-h-11 cursor-pointer list-none items-center gap-1 text-muted-foreground md:min-h-7">
           <Icon name="CaretRight" size={14} className="group-open:rotate-90" />
-          <span className="truncate">{run.workflowSlug}{attachments}</span>
+          <span className="truncate">
+            {model ?? run.workflowSlug}
+            {model && effort && <> · <span className="capitalize">{effort}</span></>}
+            {attachments}
+          </span>
           {running && start != null && <> · <Elapsed start={start} /></>}
         </summary>
         <RunDetails {...props} />

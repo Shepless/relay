@@ -154,6 +154,28 @@ test('an open release that vanishes without shipping reads Dismissed; with no re
   expect(buttons()).toEqual([]);
 });
 
+test('approval shows only enabled stages and checks off a succeeded draft when verification is disabled', async () => {
+  const { show } = mount();
+  await show([release({ steps: [
+    { name: 'release_notes', type: 'agent', status: 'succeeded' },
+    { name: 'gate', type: 'gate', status: 'waiting' },
+    { name: 'publish', type: 'command', status: 'pending' },
+  ] })]);
+
+  expect(Array.from(document.querySelectorAll('ol[aria-label="Steps"] > li'), (step) => step.textContent))
+    .toEqual(['Draft, done', 'Approval, active', 'Publish, pending']);
+});
+
+test('a recorded shipment outside the releases view still renders a released strip with its title and stats', async () => {
+  const { show } = mount({ cardAt: CARD_AT, settledAnswer: 'Released v1.2.0' });
+  await show([]);
+
+  const summary = document.querySelector<HTMLElement>('details[data-slot="card"]:not([open]) > summary');
+  expect(summary?.textContent).toBe('Released v1.2.0· M6 · Web shell');
+  await act(async () => summary?.click());
+  expect(document.querySelector('details[open] [data-slot="settled"]')?.textContent).toBe('Slices7');
+});
+
 const item = (over: Partial<NonNullable<Release['publishPlan']>['items'][number]>): NonNullable<Release['publishPlan']>['items'][number] => ({
   id: 'primary', label: 'App', image: 'acme/app', tags: ['1.2.0'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary',
   locked: true, hasVerify: false, probeStatus: 'exists', probeError: null, ...over,
