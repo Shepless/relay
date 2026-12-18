@@ -42,6 +42,27 @@ function tooltips(tracks: readonly Element[]) {
 const sliceId = '11111111-2222-4333-8444-555555555555' as ScopeSlice['sliceId'];
 const milestoneId = '66666666-7777-4888-8999-000000000000' as ScopeSlice['milestoneId'];
 
+test('chat pairs workflow and timing with the running model in a 16px card', () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const slice: ScopeSlice = {
+    sliceId, milestoneId, position: 1, title: 'Slice', state: 'active', hold: null, nextRetryAt: null,
+    workflowSlug: 'feature', currentStep: 'build', outcome: '', steps: [], checks: { met: 0, total: 0 },
+    timing: { createdAt: 0, startedAt: 0, currentStepStartedAt: 0, endedAt: null, mergeMs: null },
+    activeRunner: 'codex', activeModel: 'live-model', activeEffort: 'high',
+  };
+  try {
+    act(() => root.render(<LiveSliceCard slice={slice} projectId={null} code={null} open={() => {}} />));
+    const row = host.querySelector('.gap-4.p-4 > .justify-between');
+    expect(row?.firstElementChild?.querySelector('[data-work-type]')?.textContent).toBe('Feature');
+    expect(row?.firstElementChild?.textContent).toContain('Started');
+    expect(row?.lastElementChild?.querySelector('[data-provider-logo="codex"]')).toBeTruthy();
+    expect(row?.lastElementChild?.textContent).toBe('live-model · High');
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 function expectRepairState(track: Element, at: number) {
   expect(track.querySelector('polygon') !== null).toBe(at < 3);
   expect(track.querySelectorAll('[data-tone]')[3]?.getAttribute('data-tone')).toBe(at < 3 ? 'looped' : at === 3 ? 'active' : 'done');

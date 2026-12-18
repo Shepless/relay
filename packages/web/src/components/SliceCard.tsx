@@ -3,16 +3,19 @@ import { isDone, isInFlight, sliceStatusOf, type SliceId } from '@relay-v3/contr
 import { openSettings } from '../layouts/nav';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
+import { BrandIcon } from './relay/BrandIcon';
+import { modelBrandOf } from './relay/brands';
+import { Panel } from './relay/Panel';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
 import { RailSliceTrack, SliceStepTrack, SliceTrack, useNow } from './SliceStepTrack';
-import { timingLine, type ScopeSlice } from './roadmap-card-model';
+import { stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { useSlideOver } from '../layouts/slide-over';
 import { Button } from './relay/Button';
 import type { ChatCard } from './chat-text';
-import { CardActions, CardError, CardStatus, InlineCard, useCardAction } from './InlineCard';
+import { CardActions, CardError, CardStatus, chatSurface, InlineCard, useCardAction } from './InlineCard';
 
 type SliceCardData = Extract<ChatCard, { type: 'slice' }>;
 
@@ -81,32 +84,57 @@ function ActiveTrack({ slice, projectId }: { slice: ScopeSlice; projectId: strin
     elapsedMs={live.stepStartedAt == null ? undefined : now - live.stepStartedAt} />;
 }
 
+function SliceMetadata({ slice, status, children }: {
+  slice: ScopeSlice; status: ReturnType<typeof sliceStatusOf>; children?: React.ReactNode;
+}) {
+  const timing = timingLine(slice, status, Date.now());
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
+      <div className="inline-flex max-w-full flex-wrap items-center gap-2 overflow-hidden">
+        <span className="inline-flex text-foreground/80 *:text-inherit">
+          <WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={stepLabel(slice.workflowSlug)} />
+        </span>
+        {children}
+        {timing}
+      </div>
+      {status.kind === 'building' && slice.activeModel && (
+        <span className="ml-auto flex min-w-0 items-center gap-1">
+          <BrandIcon name={modelBrandOf(slice.activeModel, slice.activeRunner ?? '')} />
+          <span className="truncate" title={slice.activeModel}>{slice.activeModel}</span>
+          {slice.activeEffort && <span className="shrink-0"> · {stepLabel(slice.activeEffort)}</span>}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function LiveSliceCard({ slice, code, projectId, open, children }: {
   slice: ScopeSlice; code: string | null; projectId: string | null; open: () => void; children?: React.ReactNode;
 }) {
   const status = sliceStatusOf(slice);
-  const timing = timingLine(slice, status, Date.now());
   const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
   return (
-    <InlineCard icon={<Icon name="square-kanban" />} badge={<>
-      <strong className="min-w-0 flex-1">{code && `${code} · `}{plainTitle(slice.title)}</strong>
-      <CardStatus tone={SLICE_STATUS_TONE[status.kind]}>{status.label}</CardStatus>
-    </>}>
-      <div className="caption flex flex-wrap items-center gap-2 text-muted-foreground">
-        <WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} />
-        {children}
-        {timing}
-      </div>
-      {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
-      {!decision && <>
-        {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
-        {projectId && isDone(status) ? <FinishedTrack slice={slice} projectId={projectId} />
-          : projectId && slice.currentStep ? <ActiveTrack slice={slice} projectId={projectId} />
-          : <SliceTrack entries={slice.steps} current={slice.currentStep} status={status} />}
-      </>}
-      {decision && projectId && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
-      <OpenSlice open={open} />
-    </InlineCard>
+    <div data-slot="card" className="min-w-0 wrap-anywhere">
+      <Panel className={chatSurface}>
+        <div className="flex min-w-0 flex-col gap-4 p-4 text-[13px]">
+          <div data-slot="card-head" data-tone="secondary" className="flex min-w-0 flex-wrap items-center gap-2">
+            <Icon name="square-kanban" size={16} className="shrink-0 text-muted-foreground" />
+            <strong className="min-w-0 flex-1">{code && `${code} · `}{plainTitle(slice.title)}</strong>
+            <CardStatus tone={SLICE_STATUS_TONE[status.kind]}>{status.label}</CardStatus>
+          </div>
+          <SliceMetadata slice={slice} status={status}>{children}</SliceMetadata>
+          {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
+          {!decision && <>
+            {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
+            {projectId && isDone(status) ? <FinishedTrack slice={slice} projectId={projectId} />
+              : projectId && slice.currentStep ? <ActiveTrack slice={slice} projectId={projectId} />
+              : <SliceTrack entries={slice.steps} current={slice.currentStep} status={status} />}
+          </>}
+          {decision && projectId && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
+          <OpenSlice open={open} />
+        </div>
+      </Panel>
+    </div>
   );
 }
 

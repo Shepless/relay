@@ -91,6 +91,7 @@ test('each slice shows its workflow\'s enabled steps: a run\'s own, else the hos
   seedSlices(engine, M1, 3, 1, 'lean');
   seedSlices(engine, M1, 4, 1, 'feature');
   seedRun(engine, 4);
+  engine.conn.db.exec(`UPDATE step_dispatches SET runner_kind = 'codex', model_id = 'live-model', effort = 'high' WHERE id = 'u4'`);
   seedSlices(engine, M1, 5, 1, 'feature', 'completed');
   engine.conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at)
     VALUES ('${run(5)}', '${slice(5)}', 'migrated', '{}', 'completed', 50, 60, 60);`);
@@ -99,6 +100,7 @@ test('each slice shows its workflow\'s enabled steps: a run\'s own, else the hos
   } });
   const names = (scope: Scope) => scope.slices.map((s) => s.steps.map((step) => `${step.name}:${step.status}`));
 
+  expect(last(engine.sent).slices[3]).toMatchObject({ activeRunner: 'codex', activeModel: 'live-model', activeEffort: 'high' });
   expect(names(last(engine.sent))).toEqual([
     ['build:pending', 'test:pending', 'merge:pending'], // docs: no review
     ['build:pending', 'test:pending', 'review:pending', 'merge:pending'],
@@ -115,6 +117,13 @@ test('each slice shows its workflow\'s enabled steps: a run\'s own, else the hos
   const after = names(last(engine.sent));
   expect(after[2]).toEqual(['build:pending', 'merge:pending']);
   expect(after[3]).toEqual(['build:succeeded', 'test:running', 'review:pending', 'repair:succeeded', 'merge:pending']);
+
+  engine.conn.transaction(() => {
+    engine.conn.prepare(`UPDATE step_dispatches SET state = 'done', outcome = 'succeeded', ended_at = 150 WHERE id = 'u4'`).run();
+    engine.conn.changed('step_dispatches', 'u4');
+  });
+  await settle();
+  expect(last(engine.sent).slices[3]).not.toHaveProperty('activeModel');
 });
 
 test('a card follows transitions, merges and its milestones\' counts live, and leaves out ids that are gone', async () => {

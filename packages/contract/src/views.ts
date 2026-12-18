@@ -56,7 +56,11 @@ const stateCounts = object({
 const scopeMilestone = object({
   milestoneId, code: nullable(name), title: string(), position: count, status: oneOf(['scoped', 'active', 'shipped']), stateCounts,
 });
+const activeDispatch = {
+  activeRunner: optional(name), activeModel: optional(string()), activeEffort: optional(string()),
+};
 const scopeSlice = object({
+  ...activeDispatch,
   sliceId, milestoneId, position: count, title: string(), state: lifecycleState, hold: nullable(sliceHold), nextRetryAt: nullable(timestamp),
   workflowSlug: name, currentStep: nullable(name),
   /** The plan's one-line outcome, never its whole Markdown. */
@@ -81,12 +85,12 @@ const workRailSlice = object({
   /** For exhausted escalations, retrying a capped step would grant a fresh budget. */
   budgetCapReached: optional(boolean()),
   /** Live step metadata of an active slice: the running dispatch's runner and model, when it started, and the step's place in its workflow. */
-  sliceCode: optional(string()), activeEffort: optional(string()), stepNames: optional(array(name)),
+  sliceCode: optional(string()), stepNames: optional(array(name)),
   /** Latest completed attempt elapsed time by stepNames index, null without a timed dispatch. */
   stepDurationsMs: optional(array(nullable(count))),
   /** Finished outcomes of the latest attempts on the track. Steps with no such outcome are pending or current. */
   stepOutcomes: optional(record(oneOf(['succeeded', 'failed']))),
-  activeRunner: optional(name), activeModel: optional(string()), stepStartedAt: optional(timestamp),
+  ...activeDispatch, stepStartedAt: optional(timestamp),
   stepIndex: optional(count), stepTotal: optional(count),
 });
 /** A record a playbook step kept: a report, a design or a Visual QA screenshot, by its path under the project's records. */

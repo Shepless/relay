@@ -40,6 +40,7 @@ const RUNS = `SELECT id AS runId, pipeline_json AS workflow, created_at AS start
   FROM runs WHERE id IN (SELECT value FROM json_each(?))`;
 /** The latest attempt at each step of those runs (its other columns are the max-attempt row's), by the unique dispatch key. */
 const ATTEMPTS = `SELECT run_id AS runId, step_name AS name, step_type AS type,
+    runner_kind AS activeRunner, model_id AS activeModel, effort AS activeEffort,
     CASE WHEN ended_at IS NULL THEN 'running' ELSE coalesce(outcome, state) END AS status,
     created_at AS startedAt, ended_at AS endedAt, active_ms AS activeMs, max(attempt) AS attempt
   FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id, step_name`;
@@ -88,6 +89,9 @@ interface Attempt {
   readonly status: string;
   readonly startedAt: number;
   readonly endedAt: number | null;
+  readonly activeRunner: string | null;
+  readonly activeModel: string | null;
+  readonly activeEffort: string | null;
   readonly activeMs: number | null;
 }
 
@@ -145,6 +149,16 @@ function mergeMs(attempts: ReadonlyMap<string, Attempt>): number | null {
   return merge.endedAt === null ? null : Math.max(0, merge.endedAt - merge.startedAt);
 }
 
+function dispatchMetadata(running: Attempt | undefined) {
+  if (!running) return {};
+  const { activeRunner, activeModel, activeEffort } = running;
+  return {
+    ...(activeRunner && { activeRunner }),
+    ...(activeModel && { activeModel }),
+    ...(activeEffort && { activeEffort }),
+  };
+}
+
 function sliceView(row: SliceRow, run: RunRow | undefined, attempts: ReadonlyMap<string, Attempt>, workflows: KnownWorkflows): ScopeSlice {
   const plan = readPlan(row.plan);
   const steps = (run && runSteps(run.workflow)) ?? stepsOf(row.workflowSlug, workflows);
@@ -161,6 +175,7 @@ function sliceView(row: SliceRow, run: RunRow | undefined, attempts: ReadonlyMap
     nextRetryAt: row.nextRetryAt,
     workflowSlug: row.workflowSlug,
     currentStep: row.currentStep,
+    ...dispatchMetadata(running),
     outcome: plan.outcomeLine,
     steps: sliceSteps(steps, attempts, status),
     // A slice whose checks are not stored yet counts its plan's, none of them met.
