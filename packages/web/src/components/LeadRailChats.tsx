@@ -294,7 +294,7 @@ function ChatsTrigger({ count, unread, ...props }: ComponentProps<typeof Button>
   return (
     <Button variant="ghost" size="sm" iconRight="chevron-down" className="shrink-0 tabular-nums text-muted-foreground" {...props}>
       {chatCountLabel(count)}
-      {unread && <span role="img" aria-label="Other chats unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
+      {unread && <StatusDot tone="primary" label="Other chats unread" />}
     </Button>
   );
 }
@@ -434,7 +434,7 @@ function ChatRow({ phone, chat, current, onOpen, children }: ChatRowProps) {
             <StatusDot tone="building" className="motion-safe:animate-pulse" />
           </span>
         )}
-        {chat.unread === true && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
+        {chat.unread === true && <StatusDot tone="primary" label="Unread" />}
       </button>
       {children}
     </li>

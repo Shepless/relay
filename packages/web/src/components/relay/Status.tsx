@@ -1,7 +1,7 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, type SliceStatus } from '@relay-v3/contract';
 import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
-import { Icon, type IconName } from './Icon';
+import { Icon, Spinner, type IconName } from './Icon';
 
 /** Eleven tones on five signal colours (grey for not moving, blue in motion, amber waiting on you, red broke, green done, teal shipped); each has its own glyph, and dots their own shape, so colour is never the only cue. */
 export type StatusTone = 'planned' | 'queued' | 'held' | 'archived' | 'building' | 'retrying' | 'review' | 'needs_user' | 'failed' | 'completed' | 'released';
@@ -64,7 +64,9 @@ export function StatusIcon({ tone, size = 16, animate = true, className }: Statu
   const status = STATUS[tone];
   return (
     <span data-tone={tone} className={cn('inline-flex shrink-0', status.text, className)}>
-      <Icon name={status.glyph} size={size} className={tone === 'building' && animate ? 'motion-safe:animate-spin [animation-duration:1.6s]' : undefined} />
+      {tone === 'building' && animate
+        ? <Spinner size={size} className="[animation-duration:1.6s]" />
+        : <Icon name={status.glyph} size={size} />}
     </span>
   );
 }
@@ -87,15 +89,24 @@ export function StatusBadge({ tone, children, icon = true }: StatusBadgeProps) {
   );
 }
 
+const DOT = {
+  ...STATUS,
+  primary: { text: 'text-primary', dot: 'rounded-full bg-current' },
+  warning: { text: 'text-warning', dot: 'rounded-full bg-current' },
+};
+
 interface StatusDotProps {
-  readonly tone: StatusTone;
+  readonly tone: keyof typeof DOT;
+  readonly label?: string;
+  readonly role?: 'img' | 'status';
   readonly className?: string;
 }
 
 /** 6px shape for dense strips only. Prefer StatusIcon. */
-export function StatusDot({ tone, className }: StatusDotProps) {
-  const status = STATUS[tone];
-  return <span data-tone={tone} className={cn('inline-block size-1.5 shrink-0', status.text, status.dot, className)} aria-hidden="true" />;
+export function StatusDot({ tone, className, label, role = 'img' }: StatusDotProps) {
+  const status = DOT[tone];
+  return <span data-tone={tone} className={cn('inline-block size-1.5 shrink-0', status.text, status.dot, className)}
+    role={label ? role : undefined} aria-label={label} aria-hidden={label ? undefined : true} />;
 }
 
 /** A slice's glyph from its one `sliceStatusOf` status. */

@@ -94,12 +94,15 @@ test('all 11 status tones have their own glyph, and slice status wrappers follow
     'muted-foreground', 'muted-foreground', 'muted-foreground', 'muted-foreground', 'info', 'info', 'info', 'warning', 'destructive', 'success', 'released',
   ]);
   expect(classOf(<StatusIcon tone="building" />)).toContain('inline-flex');
-  expect(renderToStaticMarkup(<StatusIcon tone="building" />)).toContain('animate-spin');
+  expect(renderToStaticMarkup(<StatusIcon tone="building" />)).toContain('motion-safe:animate-spin');
   expect(renderToStaticMarkup(<StatusIcon tone="building" animate={false} />)).not.toContain('animate-spin');
 
   const badge = mount(<><StatusBadge tone="needs_user">Needs you</StatusBadge><StatusBadge tone="failed" icon={false}>Failed</StatusBadge></>);
   expect(all(badge, '[data-tone]').map((each) => [each.textContent, each.querySelector('svg') !== null])).toEqual([['Needs you', true], ['Failed', false]]);
   expect(one(mount(<StatusDot tone="review" />), 'span').getAttribute('aria-hidden')).toBe('true');
+
+  const warning = one(mount(<StatusDot tone="warning" label="A step needs a model" />), '[role="img"]');
+  expect([warning.getAttribute('aria-hidden'), warning.getAttribute('aria-label'), warning.classList.contains('text-warning')]).toEqual([null, 'A step needs a model', true]);
 
   const slices = [
     sliceStatusOf({ state: 'planned', hold: null }),

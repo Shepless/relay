@@ -15,7 +15,7 @@ import { BrandIcon } from './relay/BrandIcon';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Field, Input } from './relay/Form';
-import { Icon } from './relay/Icon';
+import { Spinner } from './relay/Icon';
 import { Column, Row, Text } from './relay/Layout';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusBadge, type StatusTone } from './relay/Status';
@@ -183,7 +183,7 @@ function MachineStep({ onNext }: { readonly onNext: () => void }) {
         <Text variant="small" muted>Relay looked for the tools it works with. Anything missing is optional — you can add it later.</Text>
       </Column>
       <Row gap={2} wrap>
-        {probe === null && <Text variant="small" muted><Icon name="loader-circle" size={14} className="mr-1 inline motion-safe:animate-spin" />Checking this machine…</Text>}
+        {probe === null && <Text variant="small" muted><Spinner size={14} className="mr-1 inline" />Checking this machine…</Text>}
         {capabilities !== null && <Summary tools={tools} onRecheck={recheck} />}
       </Row>
       {probe !== null && 'error' in probe && <Callout tone="attention" icon="triangle-alert" title="Relay could not check this machine" description={probe.error} actions={<Button size="sm" onClick={() => recheck()}>Check again</Button>} />}

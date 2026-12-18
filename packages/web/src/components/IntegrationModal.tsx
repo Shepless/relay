@@ -9,7 +9,7 @@ import { Modal } from '../ui/modal';
 import { BrandIcon } from './relay/BrandIcon';
 import { Button } from './relay/Button';
 import { Field, Input, Select } from './relay/Form';
-import { Icon, type IconName } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 import { Column, Row, Text } from './relay/Layout';
 
 /** The registry a new connection starts on: Docker Hub. */
@@ -256,7 +256,6 @@ function TokenField({ token, saved, cleared, autoFocus, onChange, onClear }: Tok
   );
 }
 
-const OUTCOME_ICON: Readonly<Record<Outcome['kind'], IconName>> = { testing: 'loader-circle', passed: 'circle-check', failed: 'circle-alert' };
 
 /** What the last Test said, inline; before any test, what Test does. */
 function TestOutcome({ outcome, host }: { readonly outcome: Outcome | null; readonly host: string }) {
@@ -264,7 +263,9 @@ function TestOutcome({ outcome, host }: { readonly outcome: Outcome | null; read
   const tone = { testing: 'bg-secondary text-muted-foreground', passed: 'bg-success/12 text-success', failed: 'bg-destructive/12 text-destructive' }[outcome.kind];
   return (
     <p role={outcome.kind === 'failed' ? 'alert' : 'status'} aria-live="polite" className={cn('small m-0 flex items-start gap-2 rounded-md px-2.5 py-2 break-words', tone)}>
-      <Icon name={OUTCOME_ICON[outcome.kind]} size={14} className={cn('mt-0.5 shrink-0', outcome.kind === 'testing' && 'motion-safe:animate-spin')} />
+      {outcome.kind === 'testing'
+        ? <Spinner size={14} className="mt-0.5" />
+        : <Icon name={outcome.kind === 'passed' ? 'circle-check' : 'circle-alert'} size={14} className="mt-0.5" />}
       <span className="min-w-0">{outcome.kind === 'testing' ? `Contacting ${host}…` : outcome.message}</span>
     </p>
   );

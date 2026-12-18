@@ -6,12 +6,12 @@ import { compactTokens } from './format-tokens';
 import { Button } from './relay/Button';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
-import { Icon } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 
 function SwitchLabel({ item }: { readonly item: ModelSwitchItem }) {
   if (item.reason === 'compacted') {
     return item.status === 'pending'
-      ? <><Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />Compacting conversation…</>
+      ? <><Spinner size={14} />Compacting conversation…</>
       : <>Compacted</>;
   }
   const status = item.status === 'pending' ? 'Context handoff pending' : `Switched to ${item.toModel ?? item.toRunner}`;

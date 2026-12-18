@@ -1,11 +1,12 @@
 import type { WorkflowDefinition } from '@relay-v3/contract';
-import { Activity, ChevronLeft, ChevronRight, FlaskConical, Gauge, LoaderCircle, MessageCircleQuestion, Minimize2, MonitorPlay, Plus, Slash, Workflow, type LucideIcon } from 'lucide-react';
+import { Activity, ChevronLeft, ChevronRight, FlaskConical, Gauge, MessageCircleQuestion, Minimize2, MonitorPlay, Plus, Slash, Workflow, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import type { Mention } from './composer-trigger';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
+import { Spinner } from './relay/Icon';
 import { IconTile } from './relay/Panel';
 import { workTypeFromSlug } from './relay/Status';
 import { commandsMatching, slashTrigger, SLASH_COMMANDS, type SlashCommand, type SlashCommandName, type SlashHint as Hint, type SlashTrigger } from './slash-commands';
@@ -194,7 +195,7 @@ function MenuBody({ menu, onPick }: { readonly menu: SlashMenu; readonly onPick:
   if (menu.loading) {
     return (
       <div role="status" aria-busy="true" className="caption flex items-center gap-2 px-3 py-3 text-muted-foreground">
-        <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" /> Loading playbooks…
+        <Spinner size={14} /> Loading playbooks…
       </div>
     );
   }

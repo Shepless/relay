@@ -7,7 +7,7 @@ import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { ChatMarkdown } from './ChatMarkdown';
 import { HtmlFrame, openPreview, PreviewToolbar } from './InlineHtmlPreview';
-import { Icon } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 import { messageOf } from '../transport/error';
 
 /** How a file is shown: decided by the type the file route sends it as, so the server's one MIME table is the only rule. */
@@ -175,7 +175,7 @@ function Loading({ label }: { readonly label: string }) {
   return (
     <Centred>
       <span role="img" aria-label={label} className="text-muted-foreground">
-        <Icon name="loader-circle" size={20} className="motion-safe:animate-spin" />
+        <Spinner size={20} />
       </span>
     </Centred>
   );

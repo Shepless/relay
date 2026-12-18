@@ -3,7 +3,7 @@ import { formatBytes } from './files-grouping';
 import { fileKindOf, FileViewerModal, type FileKind, type FileMeta } from './FileViewerModal';
 import { chatSurface } from './InlineCard';
 import { Button } from './relay/Button';
-import { Icon } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 
 const KIND_LABEL: Readonly<Record<FileKind, string>> = {
   markdown: 'Markdown',
@@ -77,7 +77,7 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
         </span>
         {size !== null && <span className="caption shrink-0 text-muted-foreground">{size}</span>}
         <span className="caption shrink-0 text-muted-foreground">{KIND_LABEL[kind]}</span>
-        {state.status === 'loading' && <span role="img" aria-label="Reading the file" className="text-muted-foreground"><Icon name="loader-circle" className="motion-safe:animate-spin" /></span>}
+        {state.status === 'loading' && <span role="img" aria-label="Reading the file" className="text-muted-foreground"><Spinner /></span>}
         {state.status === 'ready' && <Icon name="chevron-right" className="text-muted-foreground" />}
       </Button>
       {nested && <span id={pathId} hidden>{path}</span>}

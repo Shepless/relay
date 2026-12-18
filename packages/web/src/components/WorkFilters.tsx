@@ -4,7 +4,7 @@ import { Input, Select } from './relay/Form';
 import { PickRow } from './relay/Mobile';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Toolbar } from './relay/Shell';
-import { StatusIcon } from './relay/Status';
+import { StatusDot, StatusIcon } from './relay/Status';
 import { RailLabel, Sheet } from './relay/Templates';
 import { LANES, SliceWorkType, laneOf, type Entry, type LaneId, type PlanIndex } from './WorkBoard';
 
@@ -105,7 +105,7 @@ export function FilterButton({ filter, withScope, onClick }: Pick<FilterProps, '
   return (
     <span className="relative">
       <IconButton icon="sliders-horizontal" label={count === 0 ? 'Filter' : `Filter, ${count} active`} size="touch" onClick={onClick} />
-      {count > 0 && <span aria-hidden="true" className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-primary" />}
+      {count > 0 && <StatusDot tone="primary" className="absolute top-2.5 right-2.5" />}
     </span>
   );
 }

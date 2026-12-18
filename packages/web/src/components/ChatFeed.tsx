@@ -24,7 +24,8 @@ import { ReplyFooter } from './ReplyFooter';
 import { PlaybookRunCard, type PlaybookActions } from './PlaybookRunCard';
 import { Badge } from './relay/Badge';
 import { IconButton, Button } from './relay/Button';
-import { Icon, type IconName } from './relay/Icon';
+import { Icon, Spinner, type IconName } from './relay/Icon';
+import { StatusDot } from './relay/Status';
 import { netChanges, scopeIds } from './roadmap-card-model';
 import { SliceCard } from './SliceCard';
 import { TurnArtifactsCard, type ArtifactActions } from './TurnArtifactsCard';
@@ -343,7 +344,7 @@ function useIdlePrefetch(loadOlder: (() => void) | undefined) {
 function LoadingOlder() {
   return (
     <div role="status" className="pointer-events-none absolute top-2 left-1/2 z-10 mt-(--feed-inset) flex -translate-x-1/2 items-center gap-1.5 caption rounded-full border border-border bg-card px-3 py-1 text-muted-foreground">
-      <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />
+      <Spinner size={14} />
       Loading earlier messages
     </div>
   );
@@ -357,7 +358,7 @@ function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonl
       <div className="mx-auto flex w-full justify-end [max-inline-size:41rem]">
         <span className="pointer-events-auto relative">
           <IconButton icon="chevron-down" label="Scroll to latest" variant="outline" onClick={onClick} className="size-11 rounded-full bg-card md:size-9" />
-          {unread && <span aria-label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background" />}
+          {unread && <StatusDot tone="primary" label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 ring-2 ring-background" />}
         </span>
       </div>
     </div>

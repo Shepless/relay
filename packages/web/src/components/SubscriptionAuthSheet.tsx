@@ -16,7 +16,7 @@ import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Field, Input, Select } from './relay/Form';
-import { Icon } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 import { Column, Divider, Row, Text } from './relay/Layout';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusBadge, type StatusTone } from './relay/Status';
@@ -358,7 +358,7 @@ function ActiveInteractionStep({ providerKey, interaction, verifying, pending, c
 function FlowSpinnerBox({ verifying }: { readonly verifying: boolean }) {
   return (
     <Row gap={3} className="rounded-md border border-border bg-background p-3">
-      <Icon name="loader-circle" className="text-info motion-safe:animate-spin" />
+      <Spinner className="text-info" />
       <Column gap={0} className="flex-1">
         <Text variant="label">
           <span role="status">{verifying ? 'Verifying sign-in…' : 'Starting sign-in…'}</span>
@@ -533,7 +533,7 @@ function BrowserCodeStep({ providerKey, interaction, verifying, pending, code, o
       </form>
       {verifying && (
         <Row gap={2} className="rounded-md border border-border bg-background p-3">
-          <Icon name="loader-circle" className="text-info motion-safe:animate-spin" />
+          <Spinner className="text-info" />
           <Text variant="small" muted as="span"><span role="status">Verifying sign-in…</span></Text>
         </Row>
       )}
@@ -591,7 +591,7 @@ function DeviceCodeStep({ providerKey, interaction, verifying }: DeviceCodeStepP
         </div>
       )}
       <Row gap={2} className="rounded-md border border-border bg-background p-3">
-        <Icon name="loader-circle" className="text-info motion-safe:animate-spin" />
+        <Spinner className="text-info" />
         <Text variant="small" muted as="span">
           <span role="status">{verifying ? 'Verifying sign-in…' : 'Waiting for approval in your browser…'}</span>
         </Text>

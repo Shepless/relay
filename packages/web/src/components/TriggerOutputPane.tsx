@@ -16,7 +16,7 @@ import { Row, Spacer, Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
 import { DrillPage } from './relay/Mobile';
 import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
-import { StatusBadge, type StatusTone } from './relay/Status';
+import { StatusDot, StatusBadge, type StatusTone } from './relay/Status';
 import { MasterDetail } from './relay/Templates';
 import { duration } from './SliceStepTrack';
 import { describeCron } from './trigger-schedule';
@@ -43,7 +43,7 @@ export const firesText = (trigger: Trigger): string => (trigger.eventKind === nu
 
 /** The unread cue: a small dot in the primary colour, named for assistive tech. */
 export function UnreadDot() {
-  return <span role="img" aria-label="Unread" className="inline-block size-1.5 shrink-0 rounded-full bg-primary" />;
+  return <StatusDot tone="primary" label="Unread" />;
 }
 
 /**

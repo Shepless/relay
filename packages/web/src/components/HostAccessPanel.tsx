@@ -8,7 +8,7 @@ import { Button } from './relay/Button';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Callout } from './relay/Extras';
 import { Field, Input } from './relay/Form';
-import { Icon } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 import { Panel, PanelRow, SettingRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusBadge } from './relay/Status';
@@ -213,7 +213,7 @@ function useRouteTest(domain: string): readonly [RouteTest, () => void] {
 }
 
 function RouteTestStatus({ test }: { readonly test: RouteTest }) {
-  if (test.state === 'busy') return <span role="status" className="small flex items-center gap-1 text-info"><Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />Checking wildcard route…</span>;
+  if (test.state === 'busy') return <span role="status" className="small flex items-center gap-1 text-info"><Spinner size={14} />Checking wildcard route…</span>;
   if (test.state !== 'done') return null;
   return test.ok
     ? <span role="status"><StatusBadge tone="completed">Verified · wildcard route reached this server</StatusBadge></span>
@@ -315,7 +315,7 @@ function CloudflareRows({ form, locked, onChange }: { readonly form: Form; reado
         {field('Allowed emails', 'emails', false)}
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" icon="shield" disabled={domain === '' || test.state === 'busy'} onClick={run}>Test certs</Button>
-          {test.state === 'busy' && <span role="status" className="small flex items-center gap-1 text-info"><Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />Fetching certs…</span>}
+          {test.state === 'busy' && <span role="status" className="small flex items-center gap-1 text-info"><Spinner size={14} />Fetching certs…</span>}
           {test.state === 'done' && test.ok && <span role="status"><StatusBadge tone="completed">Verified · {test.keyCount ?? 0} public signing {test.keyCount === 1 ? 'key' : 'keys'} found</StatusBadge></span>}
         </div>
         {test.state === 'done' && !test.ok && (

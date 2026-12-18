@@ -5,6 +5,7 @@ import { useHeaderSlot } from '../../layouts/header-slot';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { IconButton } from './Button';
 import { Icon, type IconName } from './Icon';
+import { StatusDot } from './Status';
 
 interface NavItemDef {
   readonly id: string;
@@ -56,7 +57,7 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
               >
                 <Icon name={item.icon} size={18} className={on ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                {item.unread && !on ? <span role="img" aria-label={item.unreadLabel ?? 'Unread'} className="size-1.5 shrink-0 rounded-full bg-primary" /> : null}
+                {item.unread && !on ? <StatusDot tone="primary" label={item.unreadLabel ?? 'Unread'} /> : null}
                 {touch && !compact && !headings && on ? <Icon name="check" className="text-primary" /> : null}
               </button>
             );

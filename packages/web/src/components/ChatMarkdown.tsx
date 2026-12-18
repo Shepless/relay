@@ -12,7 +12,7 @@ import { InlineHtmlPreview } from './InlineHtmlPreview';
 import { MermaidBlock } from './MermaidBlock';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
-import { Icon } from './relay/Icon';
+import { Spinner } from './relay/Icon';
 import { Panel } from './relay/Panel';
 
 interface ChatMarkdownProps {
@@ -103,7 +103,7 @@ function StreamingVisualCard({ kind, text }: VisualBlock) {
   }
   return (
     <Panel
-      title={<span role="status" className="flex min-w-0 items-center gap-2"><Icon name="loader-circle" size={14} className="motion-safe:animate-spin" />{GENERATING_LABEL[kind]}</span>}
+      title={<span role="status" className="flex min-w-0 items-center gap-2"><Spinner size={14} />{GENERATING_LABEL[kind]}</span>}
       count={`${lines} ${lines === 1 ? 'line' : 'lines'}`}
       actions={
         <Button variant="ghost" size="sm" className="max-md:h-11" aria-pressed={peek} onClick={() => setPeek(!peek)}>

@@ -5,7 +5,7 @@ import { Icon, type IconName } from '../relay/Icon';
 import { PickRow } from '../relay/Mobile';
 import { IconTile } from '../relay/Panel';
 import { Rail, RailItem, RailLabel, Sheet } from '../relay/Templates';
-import { WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
+import { StatusDot, WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import type { Origin } from './WorkflowNotices';
 import { STEP_DRAG_TYPE } from './WorkflowCanvas';
 import type { PaletteId } from './WorkflowNodes';
@@ -48,8 +48,8 @@ const GROUPS = [{ id: 'ai', title: 'AI steps' }, { id: 'checks', title: 'Checks 
 
 const Dots = ({ entry }: { readonly entry: ListEntry }) => (
   <>
-    {entry.unsaved && <span role="img" aria-label="Unsaved changes" className="size-1.5 shrink-0 rounded-full bg-primary" />}
-    {entry.needsModel && <span role="img" aria-label="A step needs a model" className="size-1.5 shrink-0 rounded-full bg-warning" />}
+    {entry.unsaved && <StatusDot tone="primary" label="Unsaved changes" />}
+    {entry.needsModel && <StatusDot tone="warning" label="A step needs a model" />}
   </>
 );
 

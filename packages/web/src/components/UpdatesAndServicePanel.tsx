@@ -4,7 +4,7 @@ import { messageOf } from '../transport/error';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
-import { Icon } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 import { Panel, PanelRow, SettingRow } from './relay/Panel';
 import { StatusBadge } from './relay/Status';
 
@@ -122,7 +122,7 @@ function Updating({ target, stage }: { readonly target: string | null; readonly 
   return (
     <PanelRow top>
       <div role="status" className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <span className="label flex items-center gap-2"><Icon name="loader-circle" size={14} className="text-info motion-safe:animate-spin" />{`Updating${target === null ? '' : ` to ${version(target)}`}${stage === null ? '' : ` · ${stage}`}`}</span>
+        <span className="label flex items-center gap-2"><Spinner size={14} className="text-info" />{`Updating${target === null ? '' : ` to ${version(target)}`}${stage === null ? '' : ` · ${stage}`}`}</span>
         <span className="small text-muted-foreground">Relay will reconnect on its own. Running agents pause and resume.</span>
       </div>
     </PanelRow>

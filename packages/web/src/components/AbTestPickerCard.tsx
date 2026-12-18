@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { CardAction } from './BtwCard';
 import { DEFAULT_ROUTE } from './lead-chat-state';
 import { Button } from './relay/Button';
-import { Icon } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 import { Panel, PanelRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { isEffort, ModelPicker, type LeadRoute, type Provider } from './ModelPicker';
@@ -129,7 +129,7 @@ export function AbTestPickerCard({ workflows, providers, onPickerOpenChange, men
       <PanelRow top className="flex-col items-stretch gap-3">
         {workflows === null ? (
           <p role="status" className="caption flex items-center gap-2 text-muted-foreground">
-            <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" /> Loading workflows…
+            <Spinner size={14} /> Loading workflows…
           </p>
         ) : workflow === undefined ? (
           <p className="caption text-muted-foreground">This project has no delivery workflow to replay.</p>
@@ -209,7 +209,7 @@ function Slices({ read, step, ticked, full, onToggle }: SlicesProps) {
   if (read === null) {
     return (
       <p role="status" className="caption flex items-center gap-2 text-muted-foreground">
-        <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" /> Loading finished slices…
+        <Spinner size={14} /> Loading finished slices…
       </p>
     );
   }

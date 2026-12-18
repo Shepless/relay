@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { cn } from '../ui/cn';
 import { fileKindOf, type FileKind } from './FileViewerModal';
 import { IconButton } from './relay/Button';
-import { Icon, type IconName } from './relay/Icon';
+import { Icon, Spinner, type IconName } from './relay/Icon';
 
 /** Uploads one file and answers the path it was stored under. */
 export type Upload = (file: File) => Promise<string>;
@@ -87,7 +87,7 @@ function ChipPreview({ file, uploading }: { readonly file: Attachment; readonly 
       {file.preview === null ? <Icon name={KIND_ICON[file.kind]} /> : <img src={file.preview} alt="" className="size-full object-cover" />}
       {uploading && (
         <span role="img" aria-label="Uploading" className="absolute inset-0 flex items-center justify-center bg-background/60 text-foreground">
-          <Icon name="loader-circle" className="motion-safe:animate-spin" />
+          <Spinner />
         </span>
       )}
     </span>

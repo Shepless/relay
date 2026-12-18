@@ -1,5 +1,5 @@
 import { sliceStatusOf } from '@relay-v3/contract';
-import { AtSign, LoaderCircle, TriangleAlert } from 'lucide-react';
+import { AtSign, TriangleAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
@@ -7,7 +7,7 @@ import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { mentionId, type Mention } from './composer-trigger';
 import { Button } from './relay/Button';
-import { Icon } from './relay/Icon';
+import { Icon, Spinner } from './relay/Icon';
 import { MILESTONE_STATUS_TONE, SLICE_STATUS_TONE, StatusBadge, StatusDot, WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
 
 /** How long typing rests before the roadmap is searched, so a code typed quickly is searched once. */
@@ -156,7 +156,7 @@ function MentionBody({ projectId, picker, ids, onPick }: { readonly projectId: s
   if (found.status === 'loading') {
     return (
       <div role="status" aria-busy="true" className="caption flex items-center gap-2 px-3 py-3 text-muted-foreground">
-        <LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" /> Searching the roadmap…
+        <Spinner size={14} /> Searching the roadmap…
       </div>
     );
   }

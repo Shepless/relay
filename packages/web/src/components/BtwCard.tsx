@@ -7,7 +7,7 @@ import type { ChatItem, TurnMeta } from './chat-exchanges';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CodeBlock';
 import { useChatItems } from './lead-chat-state';
-import { Icon, type IconName } from './relay/Icon';
+import { Icon, Spinner, type IconName } from './relay/Icon';
 import { IconButton } from './relay/Button';
 
 /** A `/btw` side question asked of Lead: its hidden one-shot session (`chat.btw`) and what was asked. */
@@ -96,7 +96,7 @@ export function BtwCard({ btw, answer, onStop, onDismiss }: BtwCardProps) {
               <ChatMarkdown text={answer.text} streaming={answer.streaming} renderCard={noCard} />
             ) : answer.answering ? (
               <p role="status" className="caption flex items-center gap-2 text-muted-foreground">
-                <Icon name="loader-circle" size={14} className="motion-safe:animate-spin" /> Lead is thinking…
+                <Spinner size={14} /> Lead is thinking…
               </p>
             ) : null}
             {answer.failure !== null && (

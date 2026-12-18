@@ -2,7 +2,7 @@ import type { ComponentProps, ReactNode } from 'react';
 import { Button as UiButton } from '../../ui/button';
 import { cn } from '../../ui/cn';
 import { Kbd } from './Badge';
-import { Icon, type IconName } from './Icon';
+import { Icon, Spinner, type IconName } from './Icon';
 
 interface ButtonProps extends ComponentProps<'button'> {
   /** primary: the one main action in a region. danger: outline with red text; solid red only inside a confirm dialog. */
@@ -23,7 +23,7 @@ export function Button({ variant = 'outline', size = 'md', type = 'button', icon
   const iconSize = size === 'touch' ? 18 : 14;
   return (
     <UiButton type={type} variant={variant} size={size} className={cn('tabular-nums', block && 'flex w-full flex-1', className)} disabled={disabled || loading} aria-busy={loading || undefined} {...rest}>
-      {loading ? <Icon name="loader-circle" size={iconSize} className="motion-safe:animate-spin" /> : icon ? <Icon name={icon} size={iconSize} /> : null}
+      {loading ? <Spinner size={iconSize} /> : icon ? <Icon name={icon} size={iconSize} /> : null}
       {children}
       {iconRight ? <Icon name={iconRight} size={iconSize} /> : null}
       {shortcut && <Kbd>{shortcut}</Kbd>}

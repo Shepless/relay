@@ -5,7 +5,7 @@ import { RelayLoader } from '../ui/relay-logo';
 import { TerminalOutput } from './ansi';
 import { activityOf, toolSummary, wakeOf, workSummary, type ActivityItem, type WakeMessage, type WakeTone, type WorkItem } from './chat-exchanges';
 import { chatSurface } from './InlineCard';
-import { Icon, type IconName } from './relay/Icon';
+import { Icon, Spinner, type IconName } from './relay/Icon';
 import { StatusDot, type StatusTone } from './relay/Status';
 
 /** Reads the full output of a tool call whose output the transcript cut short (`chat.itemBlob`), by its item id. */
@@ -170,7 +170,7 @@ function FullOutput({ item, loadOutput }: { readonly item: ToolCallItem; readonl
       {text !== '' && <TerminalOutput text={text} className={DETAIL} streaming={isRunning(item.state)} />}
       {loaded === null && (
         <p role="status" className="caption flex items-center gap-1.5 text-muted-foreground">
-          <Icon name="loader-circle" size={12} className="motion-safe:animate-spin" />
+          <Spinner size={12} />
           Loading the full output
         </p>
       )}
@@ -183,7 +183,7 @@ function FullOutput({ item, loadOutput }: { readonly item: ToolCallItem; readonl
 const isRunning = (state: string): boolean => state === 'pending' || state === 'running' || state === 'in_progress';
 
 function ToolState({ state }: { readonly state: string }) {
-  if (isRunning(state)) return <span role="img" aria-label="Running" className="inline-flex"><Icon name="loader-circle" size={12} className="motion-safe:animate-spin" /></span>;
+  if (isRunning(state)) return <span role="img" aria-label="Running" className="inline-flex"><Spinner size={12} /></span>;
   if (state === 'failed' || state === 'error') return <span role="img" aria-label="Failed" className="inline-flex text-destructive"><Icon name="x" size={12} /></span>;
   return null;
 }

@@ -21,6 +21,7 @@ import {
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Progress } from './relay/Form';
+import { StatusDot } from './relay/Status';
 
 const POLL_TIMEOUT_MS = 1_200;
 const TICK_MS = 1_000;
@@ -229,7 +230,7 @@ function SplashConsole({ state, reloading, onReload, copyText }: ConsoleProps) {
         ))}
       </ol>
       <div className="flex min-w-0 items-center gap-2 border-t px-3 py-2 font-mono text-[11px] sm:text-xs">
-        <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full bg-primary', !isFinal(state.phase) && 'splash-hb')} />
+        <StatusDot tone="primary" className={cn(!isFinal(state.phase) && 'splash-hb')} />
         <span className="min-w-0 flex-1 truncate text-muted-foreground">{heartbeat(state)}</span>
       </div>
       <SplashHelp state={state} reloading={reloading} onReload={onReload} copyText={copyText} />
