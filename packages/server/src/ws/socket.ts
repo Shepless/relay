@@ -9,6 +9,8 @@ const ACCEPT_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 // Leave room for a full base64 terminal snapshot and concurrent view updates.
 const MAX_QUEUED_BYTES = 8 * 1024 * 1024;
+// One 2 MiB chat.files read can expand to 12 MiB of JSON escapes plus its envelope.
+const MAX_REPLY_BYTES = 16 * 1024 * 1024;
 
 /** How often a quiet socket is pinged; one that has sent nothing by the next ping is gone. */
 const KEEP_ALIVE_MS = 30_000;
@@ -56,16 +58,23 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
     clearInterval(keepAlive);
     events.closed?.();
   };
+  let largeReplyBytes = 0;
   // the header and payload go out as one write, without copying the payload into a frame buffer
   const write = (opcode: number, payload: Buffer | string): void => {
     if (!open || !socket.writable) return;
     const length = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.length;
     const header = frameHeader(opcode, length);
-    if (socket.writableLength + header.length + length > MAX_QUEUED_BYTES) return destroy();
+    const bytes = header.length + length;
+    const large = bytes > MAX_QUEUED_BYTES;
+    if (large) {
+      if (bytes > MAX_REPLY_BYTES || socket.writableLength > 0) return destroy();
+      largeReplyBytes = bytes;
+    } else if (socket.writableLength + bytes > MAX_QUEUED_BYTES + largeReplyBytes) return destroy();
     socket.cork();
     try {
       socket.write(header);
-      if (length > 0) socket.write(payload);
+      if (large) socket.write(payload, () => { largeReplyBytes = 0; });
+      else if (length > 0) socket.write(payload);
     } finally {
       socket.uncork();
     }

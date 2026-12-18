@@ -468,7 +468,9 @@ export class EngineSession {
     this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
     try {
       try {
-        await Promise.all([this.terminal.close(), this.options.runner?.close(), this.options.btw?.close()]);
+        // A failed terminal teardown must not skip the other runners or close SQLite under them.
+        const terminal = this.terminal.close().catch(error => console.error('relay-engine: closing terminal failed', error));
+        await Promise.all([terminal, this.options.runner?.close(), this.options.btw?.close()]);
         await this.options.tools?.drain();
         await this.options.pipeline?.close();
         await Promise.allSettled(this.calls);

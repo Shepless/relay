@@ -400,13 +400,45 @@ test('terminal controls and output share the selected project engine', async () 
   client.close();
 });
 
-test('a stalled socket can queue a full terminal snapshot but is disconnected before output grows unbounded', async () => {
-  const { mux, sent, holds, engine, settle } = host();
+function upgradeRequest() {
   const req = new IncomingMessage(new Socket());
   req.headers = { upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' };
+  return req;
+}
+
+test('a drained socket carries a fully escaped 2 MiB file and the next message while the reply drains', () => {
+  const output = { files: [{ path: 'file', content: '\0'.repeat(2 * 1024 * 1024) }] } satisfies RpcOutput<'chat.files'>;
+  const reply = JSON.stringify({ type: 'rpc.answer', callId: 1, answer: { name: 'chat.files', output } });
+  const writes: Buffer[] = [];
+  let drain: (() => void) | undefined;
+  const socket = new Duplex({
+    read() {},
+    write(chunk: Buffer, _, done) {
+      writes.push(chunk);
+      if (chunk.length === reply.length) drain = done;
+      else done();
+    },
+  });
+  acceptWebSocket(upgradeRequest(), socket, Buffer.alloc(0), peer => {
+    peer.send(reply);
+    peer.send('next');
+    return { message() {}, closed() {} };
+  });
+  try {
+    expect(socket.destroyed).toBe(false);
+    expect(writes.at(-1)?.toString()).toBe(reply);
+    drain?.();
+    expect(writes.at(-1)?.toString()).toBe('next');
+  } finally {
+    socket.destroy();
+  }
+});
+
+test('a stalled socket can queue a full terminal snapshot but is disconnected before output grows unbounded', async () => {
+  const { mux, sent, holds, engine, settle } = host();
   // Withhold the write callback so no bytes ever drain.
   const socket = new Duplex({ read() {}, write() {} });
-  acceptWebSocket(req, socket, Buffer.alloc(0), peer => {
+  acceptWebSocket(upgradeRequest(), socket, Buffer.alloc(0), peer => {
     const client = mux.connect(peer);
     client.message(JSON.stringify({ type: 'stream.sub', subId: 'shell', stream: { name: 'terminal', projectId: 'p' } }));
     return client;

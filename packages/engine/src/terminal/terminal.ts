@@ -41,6 +41,7 @@ export class ProjectTerminal {
   private readonly pending = new Map<string, Chunk | null>();
   private sending = false;
   private stopping: Promise<void> | undefined;
+  private cleanupError: Error | undefined;
 
   constructor(private readonly cwd: string | undefined, private readonly send: (delta: StreamDelta) => void | Promise<void>) {}
 
@@ -85,6 +86,7 @@ export class ProjectTerminal {
     if (!this.cwd) throw new Error('Project directory unavailable');
     if (this.stopping) throw new Error('Terminal is closing');
     if (this.live) return this.live.ready;
+    this.checkCleanup();
     this.size = { rows: size.rows ?? this.size.rows, cols: size.cols ?? this.size.cols };
     const { SHELL, HOME, PATH, USER, LANG, LOGNAME, TMPDIR } = process.env;
     const child = spawn('python3', ['-I', '-c', bridge, String(this.size.rows), String(this.size.cols), SHELL || 'sh'], {
@@ -93,23 +95,31 @@ export class ProjectTerminal {
     });
     const control = child.stdio[3] as Writable;
     this.history = new Scrollback();
-    const closed = new Promise<void>(resolve => child.once('close', () => {
+    let started = false;
+    const closed = new Promise<void>(resolve => child.once('close', (code, signal) => {
+      if (code !== 0 && (started || this.stopping)) {
+        this.cleanupError = new Error(`Could not confirm terminal session cleanup (bridge exited with ${signal ?? code})`);
+      }
       this.live = undefined;
       this.broadcast();
       resolve();
     }));
+    const stopOnError = () => {
+      void this.close().catch(error => console.error('relay-engine: closing terminal failed', error));
+    };
     const ready = new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        void this.close();
+        stopOnError();
         reject(new Error('Terminal startup timed out'));
       }, 5000);
       child.on('error', reject);
       for (const pipe of [child.stdin, child.stdout, child.stderr, control]) {
-        pipe.on('error', () => { void this.close(); });
+        pipe.on('error', stopOnError);
       }
       // A single byte cannot be split across stream reads.
       child.stderr.once('data', (data: Buffer) => {
         if (data[0] !== 1) return;
+        started = true;
         clearTimeout(timeout);
         resolve();
       });
@@ -140,20 +150,30 @@ export class ProjectTerminal {
     input.write(data);
   }
 
+  private checkCleanup(): void {
+    const error = this.cleanupError;
+    this.cleanupError = undefined;
+    if (error) throw error;
+  }
+
   async close(): Promise<void> {
     if (this.stopping) return this.stopping;
     this.history = undefined;
-    if (!this.live) return;
+    if (!this.live) return this.checkCleanup();
     const { child, control, closed } = this.live;
-    this.stopping = closed;
+    this.stopping = closed.then(() => this.checkCleanup());
     control.end();
     child.stdin.destroy();
     child.stdout.destroy();
     const stop = setTimeout(() => child.kill(), 300);
-    const kill = setTimeout(() => child.kill('SIGKILL'), 2000);
-    await closed;
-    clearTimeout(stop);
-    clearTimeout(kill);
-    this.stopping = undefined;
+    // Allow both bounded process scans, the hangup grace period and reaping.
+    const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
+    try {
+      await this.stopping;
+    } finally {
+      clearTimeout(stop);
+      clearTimeout(kill);
+      this.stopping = undefined;
+    }
   }
 }

@@ -1,9 +1,10 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { expect, test, vi } from 'vitest';
 import { EngineSession } from '../views/session';
+import * as source from './bridge';
 import { ProjectTerminal } from './terminal';
 
 function gate() {
@@ -43,12 +44,18 @@ test.skipIf(process.platform === 'win32')('a project PTY replays its byte tail a
     await run(`echo shell=$$; sh -c 'trap "" HUP; echo background=$$; sleep 600; echo done' &`, /background=\d+\r\n/);
     const leader = Number(/shell=(\d+)/.exec(output)?.[1]);
     const background = Number(/background=(\d+)/.exec(output)?.[1]);
+    expect(() => process.kill(-background, 0)).not.toThrow(); // A distinct job-control group.
     return () => {
       for (const pid of [leader, background]) expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
     };
   };
   try {
     await subscribe();
+    // Exercise the Linux fallback on restart with a HUP-resistant group. Later launches use real ps.
+    if (process.platform === 'linux') {
+      const withoutPs = `import os\nos.defpath = os.devnull\n${source.bridge}`;
+      vi.spyOn(source, 'bridge', 'get').mockReturnValueOnce(withoutPs);
+    }
     await session.answer('terminal.open', { rows: 33, cols: 94 });
     const checkRestart = await jobs();
     await run('pwd; echo "$TERM"; stty size', /33 94\r\n/);
@@ -72,6 +79,34 @@ test.skipIf(process.platform === 'win32')('a project PTY replays its byte tail a
     await session.drain();
     checkDrain();
   } finally {
+    vi.restoreAllMocks();
+    await session.drain();
+    vi.unstubAllEnvs();
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('losing process discovery rejects restart and prevents another shell launch', async () => {
+  const repoDir = mkdtempSync(join(tmpdir(), 'relay-pty-'));
+  vi.stubEnv('SHELL', 'sh');
+  const session = new EngineSession({
+    repoDir, conn: openProjectDatabase(':memory:', Date.now), blobs: new BlobStore(join(repoDir, 'blobs')),
+    version: '3.0.0', onClosed: () => undefined, send: () => undefined,
+  });
+  const restricted = `import os, sys
+def restrict(event, args):
+    if event in ("subprocess.Popen", "os.scandir") and args[0] in ("ps", "/proc") and os.path.exists("restricted"):
+        raise PermissionError("Process listing denied")
+sys.addaudithook(restrict)
+${source.bridge}`;
+  vi.spyOn(source, 'bridge', 'get').mockReturnValue(restricted);
+  try {
+    await session.answer('terminal.open', {});
+    writeFileSync(join(repoDir, 'restricted'), '');
+    await expect(session.answer('terminal.restart', {})).rejects.toThrow(/terminal session cleanup/);
+    await expect(session.answer('terminal.open', {})).rejects.toThrow(/Could not start/);
+  } finally {
+    vi.restoreAllMocks();
     await session.drain();
     vi.unstubAllEnvs();
     rmSync(repoDir, { recursive: true, force: true });

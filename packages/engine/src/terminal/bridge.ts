@@ -52,27 +52,48 @@ def pump():
 def stop(*_):
     raise SystemExit
 
-def session_groups(leader):
-    # Darwin ps lacks Linux's SID selector. Both support listing PIDs, and
-    # getsid still identifies background jobs after their terminal hangs up.
-    groups = set()
+def process_ids():
+    # Darwin ps lacks Linux's SID selector. A usable listing must include us.
+    me = os.getpid()
     try:
-        pids = subprocess.check_output(["ps", "-A", "-o", "pid="],
-                                       env={"PATH": os.defpath}, timeout=0.5)
+        data = subprocess.check_output(["ps", "-A", "-o", "pid="],
+                                       env={"PATH": os.defpath}, stderr=subprocess.DEVNULL, timeout=0.5)
+        pids = {int(token) for token in data.split() if token.isdigit()}
+        if me not in pids:
+            raise OSError("Incomplete ps listing")
+        return pids
+    except (OSError, subprocess.SubprocessError):
+        if sys.platform != "linux":
+            raise
+    # Minimal Linux installations can lack ps entirely.
+    deadline = time.monotonic() + 0.2
+    pids = set()
+    with os.scandir("/proc") as entries:
+        for entry in entries:
+            if time.monotonic() > deadline:
+                raise TimeoutError("Process enumeration timed out")
+            if entry.name.isdigit():
+                pids.add(int(entry.name))
+    if me not in pids:
+        raise OSError("Incomplete procfs listing")
+    return pids
+
+def discover(groups, leader):
+    # Keep known groups for best-effort signalling even if a later scan fails.
+    try:
+        pids = process_ids()
     except (OSError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
-        return groups
-    for token in pids.split():
-        if not token.isdigit():
-            continue
-        pid = int(token)
+        return False
+    for pid in pids:
         try:
             if os.getsid(pid) == leader:
                 groups.add(os.getpgid(pid))
         except (ProcessLookupError, PermissionError):
             continue
-    return groups
+    return True
 
+process_ids()  # Refuse to start a session we cannot enumerate at teardown.
 resize(int(sys.argv[1]), int(sys.argv[2]))
 shell = subprocess.Popen([sys.argv[3], "-i"], stdin=slave, stdout=slave,
                          stderr=slave, preexec_fn=controlling_terminal)
@@ -90,8 +111,9 @@ finally:
         foreground = os.tcgetpgrp(master)
     except OSError:
         foreground = 0
-    groups = session_groups(shell.pid) | {shell.pid, foreground}
+    groups = {shell.pid, foreground}
     groups.difference_update({0, -1})
+    discover(groups, shell.pid)
     # Hang up first so an interactive shell can notify its jobs and save history.
     os.close(master)
     def notify(sig):
@@ -106,7 +128,7 @@ finally:
     except subprocess.TimeoutExpired:
         pass
     # Catch groups created during the shell's hangup handlers.
-    groups.update(session_groups(shell.pid))
+    complete = discover(groups, shell.pid)
     notify(signal.SIGKILL)
     shell.wait(timeout=0.2)
     # A job may have been reparented. Give init a bounded interval to reap it.
@@ -115,4 +137,6 @@ finally:
         notify(0)
         if groups:
             time.sleep(0.005)
+    if not complete or groups:
+        raise RuntimeError("Could not confirm terminal session cleanup")
 `;
