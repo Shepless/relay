@@ -29,8 +29,27 @@ export function latestContext(turns: ReadonlyMap<number, TurnMeta>, read: Contex
     latestTurn = meta.turnId;
     latest = measured(meta.contextUsed, meta.contextSize ?? read?.size, meta.telemetryQuality ?? 'partial');
   }
-  if (compact?.turnId == null || compact.turnId <= latestTurn) return latest;
+  if (compact?.turnId == null || compact.turnId < latestTurn) return latest;
+  if (compact.turnId === latestTurn && !isPreCompactionCount(compact.handoff, turns, latestTurn)) return latest;
   return afterCompact(compact.handoff, turns.get(compact.turnId), latest);
+}
+
+/** A native `/compact` turn can still report the window it just emptied; a genuine drop (below this share of the old count) is kept. */
+const STALE_SHARE = 0.9;
+
+/** Whether the compact turn's own count is the pre-compaction window: near `beforeTokens`, or, when unknown, unchanged from the turn before. */
+function isPreCompactionCount(handoff: ModelSwitchItem['handoff'], turns: ReadonlyMap<number, TurnMeta>, compactTurn: number): boolean {
+  const used = turns.get(compactTurn)?.contextUsed;
+  if (used == null || handoff?.strategy !== 'native_compact') return false;
+  if (handoff.beforeTokens !== null) return used >= handoff.beforeTokens * STALE_SHARE;
+  let priorTurn = -1;
+  let prior: number | null = null;
+  for (const meta of turns.values()) {
+    if (meta.contextUsed === null || meta.turnId >= compactTurn || meta.turnId <= priorTurn) continue;
+    priorTurn = meta.turnId;
+    prior = meta.contextUsed;
+  }
+  return used === prior;
 }
 
 function afterCompact(handoff: ModelSwitchItem['handoff'], turn: TurnMeta | undefined, previous: MeterContext): MeterContext {

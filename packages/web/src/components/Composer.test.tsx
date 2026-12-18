@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { RelaySocket } from '../transport/ws';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { ApprovalCard } from './ApprovalCard';
-import type { TurnMeta } from './chat-exchanges';
+import type { ModelSwitchItem, TurnMeta } from './chat-exchanges';
 import { Composer, QueuedBar, useDraftSaver } from './Composer';
 import { ContextMeter, latestContext, type ContextUse, type ThreadUsage } from './ContextMeter';
 
@@ -196,6 +196,21 @@ test('the context meter follows the latest turn that reported its context, warns
   const busy = meter({ used: 1, size: 2, quality: 'full' }, true);
   act(() => (busy.querySelector('[data-context-meter]') as HTMLButtonElement).click());
   expect(Array.from(document.querySelectorAll('button')).filter((button) => button.textContent?.includes('Compact')).at(-1)!.disabled).toBe(true);
+});
+
+test('a native compact turn that still reports the pre-compaction window shows Compacted at once; a real drop and a later turn are measured', () => {
+  const read: ContextUse = { used: 1_000, size: 200_000, quality: 'full' };
+  const compact = (beforeTokens: number | null): ModelSwitchItem => ({
+    kind: 'model_switch', id: 7, ordinal: 7, turnId: 2, at: 0, streaming: false, fromRunner: 'agy', fromModel: null, toRunner: 'agy', toModel: null, reason: 'compacted', status: 'switched',
+    handoff: { beforeTokens, carriedTokens: null, droppedTurns: 0, droppedToolCalls: 0, attachedDocs: [], strategy: 'native_compact' },
+  });
+  const stale = new Map([[1, meta(1, 136_400, 1_000_000)], [2, meta(2, 136_400, 1_000_000)]]);
+  expect(latestContext(stale, read, compact(136_400))).toBe('Compacted · updates on next reply');
+  expect(latestContext(stale, read, compact(null))).toBe('Compacted · updates on next reply');
+  const reduced = new Map([[1, meta(1, 180_000, 200_000)], [2, meta(2, 9_000, 200_000)]]);
+  expect(latestContext(reduced, read, compact(180_000))).toEqual({ used: 9_000, size: 200_000, quality: 'full' });
+  stale.set(3, meta(3, 12_000, 1_000_000));
+  expect(latestContext(stale, read, compact(136_400))).toEqual({ used: 12_000, size: 1_000_000, quality: 'full' });
 });
 
 test("the context meter's popover adds thread totals per model once the thread has a turn, and its usage action closes it", () => {
