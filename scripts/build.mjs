@@ -53,7 +53,7 @@ await Promise.all([
   nodeBuild(NODE_PROGRAMS),
   // the `relay` command is run directly (package.json `bin`), so it carries its own shebang and is executable
   nodeBuild(CLI_PROGRAM, { banner: { js: '#!/usr/bin/env node' } }).then(() => chmodSync(join(DIST, 'relay-cli.mjs'), 0o755)),
-  vite({ configFile: join(ROOT, 'packages/web/vite.config.ts') }),
+  vite({ configFile: join(ROOT, 'packages/web/vite.config.ts'), define: { __RELAY_BUILD_VERSION__: JSON.stringify(version) } }),
 ]);
 const seconds = ((performance.now() - started) / 1000).toFixed(2);
 console.log(`Built ${Object.keys({ ...NODE_PROGRAMS, ...CLI_PROGRAM }).join(', ')} and web into dist/ (v${version}) in ${seconds}s`);

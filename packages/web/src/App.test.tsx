@@ -26,7 +26,7 @@ afterEach(() => { document.body.innerHTML = ''; window.history.replaceState(null
 const EXISTING_HOST = { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: 1, initialPath: null } };
 
 /** The app at `hash` over a socket whose views the test patches by name; its host view is answered at once unless `host` is false. */
-function renderApp(hash: string, { host = true }: { readonly host?: boolean } = {}) {
+function renderApp(hash: string, { host = true, bundleVersion }: { readonly host?: boolean; readonly bundleVersion?: string } = {}) {
   window.history.replaceState(null, '', hash);
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(code?: number): void } | undefined;
@@ -37,7 +37,7 @@ function renderApp(hash: string, { host = true }: { readonly host?: boolean } = 
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   const reload = vi.fn();
-  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} reload={reload} />));
+  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} reload={reload} {...(bundleVersion === undefined ? {} : { bundleVersion })} />));
   let rev = 0;
   const send = (name: string, value: object) => {
     const subId = sent.findLast((message) => message.type === 'view.sub' && message.view?.name === name)?.subId;
@@ -108,6 +108,35 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   splashOnly();
   act(() => app.events?.closed());
   splashOnly();
+  act(() => app.root.unmount());
+});
+const reloadOffers = () => Array.from(document.querySelectorAll('[role="status"]')).filter((each) => each.textContent?.includes('Reload to use the new version'));
+const pressIn = (container: Element, label: string) => act(() => Array.from(container.querySelectorAll('button')).find((each) => each.textContent === label || each.getAttribute('aria-label') === label)?.click());
+test('a tab whose bundle is older than the host after a reconnect offers one reload, which never reloads by itself, and a dismissal holds until the host version changes again', async () => {
+  const app = renderApp('#/home', { bundleVersion: '3.20.0' });
+  expect(reloadOffers()).toHaveLength(0);
+  await app.patch('host', { ...EXISTING_HOST, version: '3.21.0' });
+  const [offer, ...others] = reloadOffers();
+  expect(others).toHaveLength(0);
+  expect(app.reload).not.toHaveBeenCalled();
+  pressIn(offer as Element, 'Reload');
+  expect(app.reload).toHaveBeenCalledTimes(1);
+  pressIn(offer as Element, 'Dismiss');
+  expect(reloadOffers()).toHaveLength(0);
+  await app.patch('host', { ...EXISTING_HOST, version: '3.21.0', updateAvailable: null });
+  expect(reloadOffers()).toHaveLength(0);
+  await app.patch('host', { ...EXISTING_HOST, version: '3.22.0' });
+  expect(reloadOffers()).toHaveLength(1);
+  act(() => app.root.unmount());
+});
+test('no reload is offered while the versions match, or while the update splash is up', async () => {
+  const app = renderApp('#/home', { bundleVersion: '3.20.0' });
+  await app.patch('host', { ...EXISTING_HOST, version: '3.20.0' });
+  expect(reloadOffers()).toHaveLength(0);
+  await app.patch('host', { ...EXISTING_HOST, version: '3.21.0' });
+  expect(reloadOffers()).toHaveLength(1);
+  act(() => app.events?.message(JSON.stringify({ type: 'server.lifecycle', mode: 'updating', fromVersion: '3.20.0', toVersion: '3.21.0', startedAt: 1, fromBootId: 'old-boot' })));
+  expect(reloadOffers()).toHaveLength(0);
   act(() => app.root.unmount());
 });
 const dockIcon = (section: string) => document.querySelector<HTMLButtonElement>(`[data-settings-dock] button[data-settings-section="${section}"]`);

@@ -1,7 +1,9 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { BUNDLE_VERSION } from './build-version';
 import { FirstRunWizard } from './components/FirstRunWizard';
 import { QuickSwitcher } from './components/QuickSwitcher';
+import { StaleBundleOffer } from './components/StaleBundleOffer';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
@@ -37,13 +39,15 @@ interface AppProps {
   readonly themePreference: ThemePreference;
   /** Reloads the page; replaced in tests. */
   readonly reload?: () => void;
+  /** The version this web bundle was built as; replaced in tests. */
+  readonly bundleVersion?: string | null;
 }
 
 /**
  * The web app: the shell around the place the location hash names. Once the server announces an update or restart,
  * the update splash replaces all of it, so no half-empty shell paints while the server is away.
  */
-export function App({ socket, themePreference, reload = reloadPage }: AppProps) {
+export function App({ socket, themePreference, reload = reloadPage, bundleVersion = BUNDLE_VERSION }: AppProps) {
   const lifecycle = useStore(socket.lifecycle, whole);
   const connection = useStore(socket.connection, whole);
   // Latched: the first announcement holds the splash until the page reloads, whatever the socket does meanwhile.
@@ -60,7 +64,7 @@ export function App({ socket, themePreference, reload = reloadPage }: AppProps) 
     <TransportProvider socket={socket}>
       <TooltipProvider>
         <SlideOverProvider>
-          <Workspace themePreference={themePreference} offline={connection !== 'open'} />
+          <Workspace themePreference={themePreference} offline={connection !== 'open'} bundleVersion={bundleVersion} reload={reload} />
         </SlideOverProvider>
       </TooltipProvider>
     </TransportProvider>
@@ -104,7 +108,7 @@ function projectTitleOf(projects: { readonly projects: readonly { readonly proje
 }
 
 /** The shell and its page, both read from the location hash alone. */
-function Workspace({ themePreference, offline }: { readonly themePreference: ThemePreference; readonly offline: boolean }) {
+function Workspace({ themePreference, offline, bundleVersion, reload }: { readonly themePreference: ThemePreference; readonly offline: boolean; readonly bundleVersion: string | null; readonly reload: () => void }) {
   const location = useLocation();
   const projectsView = useView(PROJECTS_VIEW);
   const projects = useLastReady(projectsView);
@@ -150,6 +154,8 @@ function Workspace({ themePreference, offline }: { readonly themePreference: The
         updateTo={updateTo}
         offline={offline}
       />
+      {/* The host's version is read on load and after every reconnect, so a tab that missed the update message still learns of it. */}
+      <StaleBundleOffer bundleVersion={bundleVersion} hostVersion={version} reload={reload} />
     </FirstRunGate>
   );
 }
