@@ -178,7 +178,7 @@ export function ReleaseNotesEditor({ projectId, release }: { readonly projectId:
             )}
           </div>
           {showing === 'preview'
-            ? <div className="min-w-0 rounded-md border border-border px-3 py-2 text-[13px]">{release.notes.trim() === '' ? <span className="text-muted-foreground">No notes yet.</span> : <ChatMarkdown text={release.notes} streaming={false} renderCard={() => null} />}</div>
+            ? <div className="min-w-0 text-[13px] [overflow-wrap:anywhere]">{release.notes.trim() === '' ? <span className="text-muted-foreground">No notes yet.</span> : <ChatMarkdown text={release.notes} streaming={false} renderCard={() => null} />}</div>
             : (
               <>
                 <Textarea aria-label="Release notes markdown" rows={10} className="font-mono" value={draft} onChange={(event) => setDraft(event.target.value)} />

@@ -58,17 +58,25 @@ function useImageDecisions(projectId: string, release: Release) {
   return { busy, error, decide };
 }
 
+function ImageWarning({ message, children }: { readonly message: string; readonly children: ReactNode }) {
+  return (
+    <div role="alert" className="flex min-w-0 items-start gap-2">
+      <Icon name="triangle-alert" size={14} className="mt-0.5 text-warning" />
+      <span className="small min-w-0 flex-1 text-muted-foreground [overflow-wrap:anywhere]">{message}</span>
+      {children}
+    </div>
+  );
+}
+
 /** A recipe saved or reset dropped the plan, and companion images may be among what the release pushes: they are asked about again before it can go. */
 function UncheckedImages({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
   const { busy, error, decide } = useImageDecisions(projectId, release);
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">Images to publish</h4>
-      <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-warning/35 bg-warning/12 px-3 py-2">
-        <Icon name="triangle-alert" size={14} className="text-warning" />
-        <span className="small min-w-0 flex-1 break-words">The deployment changed, so the images this release pushes have not been checked. Reprobe it before releasing.</span>
+      <ImageWarning message="The deployment changed, so the images this release pushes have not been checked. Reprobe it before releasing.">
         <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Reprobe</Button>
-      </div>
+      </ImageWarning>
       {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
     </div>
   );
@@ -83,13 +91,9 @@ function PlannedImages({ projectId, release, plan, pushed }: { readonly projectI
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">Images to publish</h4>
       {failed.length > 0 && (
-        <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-warning/35 bg-warning/12 px-3 py-2">
-          <Icon name="triangle-alert" size={14} className="text-warning" />
-          <span className="small min-w-0 flex-1 break-words">
-            {`The registry could not be checked for ${failed.map((item) => item.label).join(', ')}${failed[0]?.probeError ? `: ${failed[0].probeError}` : ''}. Retry it before releasing.`}
-          </span>
+        <ImageWarning message={`The registry could not be checked for ${failed.map((item) => item.label).join(', ')}${failed[0]?.probeError ? `: ${failed[0].probeError}` : ''}. Retry it before releasing.`}>
           {editable && <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Retry probe</Button>}
-        </div>
+        </ImageWarning>
       )}
       <ul aria-label="Images to publish" className="flex min-w-0 flex-col gap-1.5">
         {plan.items.map((item) => (
