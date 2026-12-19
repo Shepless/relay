@@ -3,7 +3,8 @@
 // repository at a time: a caller that asks while one is running waits for that run's answer.
 import { formatCheckLabel, type ProjectCheck } from '@relay-v3/contract';
 import { readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { realpathSync, statSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { revParse } from '../git/git';
 import type { LeaseGrant, Leased } from './containment';
@@ -118,6 +119,24 @@ interface RunChecksOptions {
   readonly idleTimeoutMs?: number | undefined;
   readonly onOutput?: (chunk: string) => void;
   readonly now?: () => number;
+  /** The slice's changed paths (base to HEAD, both sides of a rename, deletions); only a check that names `CHANGED_FILES_ENV` is given them. */
+  readonly changedFiles?: readonly string[] | undefined;
+}
+
+/** A check opts in to the changed-file list by naming this variable in its command; it holds the path of a file of NUL-separated repository paths. */
+export const CHANGED_FILES_ENV = 'RELAY_CHANGED_FILES';
+const MAX_CHANGED_FILES = 2000;
+const MAX_CHANGED_BYTES = 128 * 1024;
+
+/** The paths as a list a check may trust, or undefined (a full run) when there are none, too many, too long or any is not a plain repository-relative path. */
+function validChangedFiles(files: readonly string[] | undefined): readonly string[] | undefined {
+  if (files === undefined || files.length === 0 || files.length > MAX_CHANGED_FILES) return undefined;
+  let bytes = 0;
+  for (const file of files) {
+    bytes += Buffer.byteLength(file) + 1;
+    if (file === '' || file.includes('\0') || file.startsWith('/') || file.split('/').includes('..')) return undefined;
+  }
+  return bytes > MAX_CHANGED_BYTES ? undefined : files;
 }
 
 /**
@@ -131,11 +150,22 @@ export function runChecks(options: RunChecksOptions): Promise<RanCheck[]> {
 }
 
 async function runInOrder(options: RunChecksOptions, grant: Pick<LeaseGrant, 'budget' | 'waitMs'>): Promise<RanCheck[]> {
+  const changed = validChangedFiles(options.changedFiles);
+  const listDir = changed && options.checks.some(({ command }) => command.includes(CHANGED_FILES_ENV)) ? mkdtempSync(join(tmpdir(), 'relay-changed-')) : undefined;
+  try {
+    if (listDir && changed) writeFileSync(join(listDir, 'files'), changed.join('\0'));
+    return await runEach(options, grant, listDir && join(listDir, 'files'));
+  } finally {
+    if (listDir) rmSync(listDir, { recursive: true, force: true });
+  }
+}
+
+async function runEach(options: RunChecksOptions, grant: Pick<LeaseGrant, 'budget' | 'waitMs'>, listFile: string | undefined): Promise<RanCheck[]> {
   const { timeoutMs, now = Date.now } = options;
   const deadline = timeoutMs === undefined ? undefined : now() + timeoutMs;
   const ran: RanCheck[] = [];
   for (const [index, check] of options.checks.entries()) {
-    const { result, last } = await runOne(options, grant, { check, index, deadline });
+    const { result, last } = await runOne(options, grant, { check, index, deadline, listFile });
     ran.push({ check, result });
     if (last) break;
   }
@@ -145,7 +175,7 @@ async function runInOrder(options: RunChecksOptions, grant: Pick<LeaseGrant, 'bu
 /** One check's run, and whether the checks after it are not to run (the stop or the shared time budget ended them). */
 async function runOne(
   options: RunChecksOptions, { budget, waitMs }: Pick<LeaseGrant, 'budget' | 'waitMs'>,
-  { check, index, deadline }: { check: ProjectCheck; index: number; deadline: number | undefined },
+  { check, index, deadline, listFile }: { check: ProjectCheck; index: number; deadline: number | undefined; listFile: string | undefined },
 ): Promise<{ result: RanCheck['result']; last: boolean }> {
   const { rootDir, signal, idleTimeoutMs, onOutput, now = Date.now } = options;
   // The first check always asks the runner, which says why a stopped run did not start; later ones are ruled here.
@@ -156,10 +186,15 @@ async function runOne(
   if (!folder.ok) return { result: notRun('did_not_run', folder.reason), last: false };
   const result = await runCommand({
     command: check.command, cwd: folder.dir, repoRoot: folder.root, checkDeps: true, signal, budget, leaseWaitMs: index === 0 ? waitMs : 0,
+    ...listEnv(check, listFile),
     ...limitsOf(remaining, idleTimeoutMs, onOutput),
   });
   return { result, last: result.classification === 'timed_out' && deadline !== undefined && now() >= deadline };
 }
+
+/** The changed-file list's path as the environment of a check that names it. */
+const listEnv = ({ command }: ProjectCheck, listFile: string | undefined): Pick<CommandOptions, 'env'> =>
+  listFile && command.includes(CHANGED_FILES_ENV) ? { env: { [CHANGED_FILES_ENV]: listFile } } : {};
 
 /** The limits a run is given, each only when set (the runner's options take no explicit `undefined`). */
 const limitsOf = (timeoutMs: number | undefined, idleTimeoutMs: number | undefined, onOutput: ((chunk: string) => void) | undefined): Partial<Pick<CommandOptions, 'timeoutMs' | 'idleTimeoutMs' | 'onOutput'>> => ({

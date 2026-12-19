@@ -329,11 +329,12 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   }
   const checks = readProjectChecks(deps.conn);
   if (checks.length === 0) return { passed: true, summary: 'No project check is set' };
-  const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, await diff()).selected : checks;
+  const changed = diff ? await diff() : undefined;
+  const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, changed).selected : checks;
   let beat = deps.now();
   const lease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
   const ran = await runChecks({
-    checks: selected, rootDir: cwd, lease, signal, idleTimeoutMs: limits?.idle_timeout_ms || undefined,
+    checks: selected, rootDir: cwd, lease, signal, changedFiles: changed, idleTimeoutMs: limits?.idle_timeout_ms || undefined,
     ...(limits ? { timeoutMs: limits.timeout_ms } : {}),
     onOutput: () => {
       const at = deps.now();

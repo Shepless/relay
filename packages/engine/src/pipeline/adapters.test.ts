@@ -20,7 +20,8 @@ import { ReleaseRunner } from '../release/runner';
 import { computePublishPlan } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
 import type { SliceId } from '@relay-v3/contract';
-import { liveAdapters, releaseNotes, stepTask, type LiveDeps } from './adapters';
+import { liveAdapters, releaseNotes, runCheck, stepTask, type LiveDeps } from './adapters';
+import { CHANGED_FILES_ENV } from './project-check';
 import { addPlannedSlice, assembleEngine, seedProject, waitUntil, writeIn } from './assembled.fixture';
 import { addSlice, sliceRow, testProject, workflow } from './fixture';
 
@@ -169,7 +170,7 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
   };
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }) } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), changedFiles: async () => [] } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     leases,
@@ -505,9 +506,11 @@ function checkStepOver(checks: { cwd: string; command: string }[], changed: () =
   conn.transaction(() => writeProjectChecks(conn, checks));
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Tests pass', 'tests', 0)");
   const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
+  const worktrees = { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => changed() } as unknown as Worktrees;
+  const blobs = new BlobStore(join(dir, 'blobs'));
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), leases,
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => changed() } as unknown as Worktrees,
+    conn, blobs, now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), leases,
+    worktrees,
     tools: undefined as never, snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }), spawn: () => { throw new Error('no runner here'); },
   });
   const step = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
@@ -517,7 +520,9 @@ function checkStepOver(checks: { cwd: string; command: string }[], changed: () =
   });
   const recorded = () => conn.prepare('SELECT cwd, command, outcome, lease_wait_ms IS NOT NULL AS waited FROM check_runs ORDER BY id').all().map((row) => ({ ...row }));
   const met = () => (conn.prepare("SELECT met FROM acceptance_checks WHERE check_key = 'tests'").get() as { met: number }).met;
-  return { conn, run, recorded, met };
+  /** A check run the way a release verify or baseline runs it: no slice record, no diff scope. */
+  const unscoped = () => runCheck({ conn, blobs, now: () => 5, leases, worktrees }, dir, new AbortController().signal, () => undefined);
+  return { conn, run, recorded, met, unscoped };
 }
 
 test('a slice build runs the root checks and the subfolder checks its diff touches under one lease, one run each with its folder, and proves its tests only when all pass', async () => {
@@ -537,6 +542,38 @@ test('a slice build runs the root checks and the subfolder checks its diff touch
   expect(await run()).toMatchObject({ outcome: 'failed', failureKind: 'tests_failed', summary: expect.stringMatching(/^The project check in ticket fetcher: [\s\S]*fetcher broke/) });
   expect(recorded().slice(2).map(({ cwd, outcome }) => [cwd, outcome])).toEqual([['.', 'passed'], ['game', 'passed'], ['ticket fetcher', 'failed']]);
   expect(met()).toBe(0);
+});
+
+/** A command that passes only when the changed-file list holds exactly `expected` (NUL-separated in the file `$RELAY_CHANGED_FILES` names). */
+const receives = (expected: string) => `test "$(tr '\\0' '|' < "$${CHANGED_FILES_ENV}")" = '${expected}'`;
+/** Passes only when the variable is unset; its name is split so the command does not opt in. */
+const receivesNothing = `! env | grep -q "${CHANGED_FILES_ENV.slice(0, 8)}""${CHANGED_FILES_ENV.slice(8)}"`;
+const receivesNone = `test -z "$${CHANGED_FILES_ENV}"`;
+
+test('a single configured command that names the changed-file variable receives the diff; an ordered check that does not opt in does not', async () => {
+  const single = checkStepOver([{ cwd: '.', command: receives('src/a.ts|src/b.ts') }], () => ['src/a.ts', 'src/b.ts']);
+  expect(await single.run()).toMatchObject({ outcome: 'succeeded' });
+  const plain = checkStepOver([{ cwd: '.', command: receivesNothing }, { cwd: 'game', command: receivesNothing }], () => ['game/a.ts']);
+  expect(await plain.run()).toMatchObject({ outcome: 'succeeded' });
+});
+
+test('spaces, unicode, shell metacharacters, both sides of a rename and deletions arrive intact and are never run as shell', async () => {
+  const odd = ['a b/é ü.ts', '$(touch pwned);x.ts', 'old name.ts', 'new name.ts', 'gone.ts'];
+  const { run } = checkStepOver([{ cwd: '.', command: `${receives(odd.join('|'))} && test ! -e pwned` }], () => odd);
+  expect(await run()).toMatchObject({ outcome: 'succeeded' });
+});
+
+test.each([
+  ['unknown', undefined], ['empty', []], ['oversized', Array.from({ length: 2001 }, (_, i) => `f${i}.ts`)],
+  ['ambiguous (outside the repository)', ['../escape.ts']], ['ambiguous (absolute)', ['/etc/passwd']],
+])('an %s diff sends no list, so the check runs in full', async (_name, files) => {
+  const { run } = checkStepOver([{ cwd: '.', command: receivesNone }], () => files as string[]);
+  expect(await run()).toMatchObject({ outcome: 'succeeded' });
+});
+
+test('a run with no slice record or diff scope (release verify, an unscoped baseline) never receives a list', async () => {
+  const { unscoped } = checkStepOver([{ cwd: '.', command: receivesNone }], () => ['src/a.ts']);
+  expect(await unscoped()).toMatchObject({ passed: true });
 });
 
 test('a failing check whose early backend failure is followed by a long passing frontend build still tells the repair the failure', async () => {
