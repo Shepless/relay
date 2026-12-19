@@ -3,7 +3,11 @@ import { checkScope, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
 const TEST_FILE = /\.test\.tsx?$/;
-/** Vitest workers for a leaf's related run: the measured sweet spot for a few web files, never above the grant. */
+/**
+ * Vitest workers for a leaf's related run, never above the grant. More workers barely help: on 21 related files 4 took
+ * ~16 s against ~13 s at 8 or 14, while `typecheck:tests` (~23 s) sets the leaf's wall time, so 4 leaves the slots to
+ * the gates beside it (measurements in the slice's leaf-parity report).
+ */
 const LEAF_WORKERS = 4;
 // `vitest related` exits 0 when nothing relates to the files, which would be a green run that tested nothing.
 const NO_TESTS = /No test files found/;
