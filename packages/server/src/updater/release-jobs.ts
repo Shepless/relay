@@ -108,7 +108,7 @@ interface BuildSource {
   release(): Promise<void>;
 }
 
-export const MAX_JOBS = 64;
+const MAX_JOBS = 64;
 const SOURCE_PREFIX = 'relay-release-';
 const KEEP_VERSIONS = 3;
 const BUILD_MS = 30 * 60_000;
