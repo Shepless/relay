@@ -66,15 +66,16 @@ export function SliceRow({ projectId, entry, index, layout, highlighted, onOpen 
     setBusy(false);
   };
   return (
-    <div data-slice={slice.sliceId} data-highlighted={highlighted || undefined} className={cn('group/slice rounded-md wrap-anywhere tabular-nums hover:bg-secondary focus-within:bg-secondary', highlighted && HIGHLIGHT)}>
+    <div data-slice={slice.sliceId} data-highlighted={highlighted || undefined} className={cn('group/slice border-t border-hairline first:border-t-0 wrap-anywhere tabular-nums hover:bg-secondary focus-within:bg-secondary', highlighted && HIGHLIGHT)}>
       <StatusRow
         layout={layout}
+        tone={SLICE_STATUS_TONE[status.kind]}
         code={code}
         title={slice.title}
         workType={workTypeFromSlug(slice.workflowSlug)}
         meta={metaOf(countsOf(entry), slice)}
         cue={cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />}
-        badge={<WorkStatus tone={SLICE_STATUS_TONE[status.kind]} word={statusText(status, cue)} />}
+        badge={<span className="text-xs text-muted-foreground">{statusText(status, cue)}</span>}
         actions={quick === null ? null : (
           <Button size="sm" variant={quick === 'Stop' ? 'outline' : 'primary'} disabled={busy} onClick={(event) => void run(event, quick)} className="transition-opacity group-focus-within/slice:opacity-100 group-hover/slice:opacity-100 [@media(hover:hover)]:opacity-0 motion-reduce:transition-none">{quick}</Button>
         )}
