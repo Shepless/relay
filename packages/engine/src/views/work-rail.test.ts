@@ -366,6 +366,14 @@ test.each([
     stepOutcomes: { build: 'succeeded', repair: 'succeeded' },
   },
   {
+    scenario: 'Test running a third time after two changes_needed reviews and two repairs',
+    currentStep: 'test',
+    attempts: [['build', 1, 'succeeded'], ['test', 1, 'succeeded'], ['review', 1, 'succeeded', 'changes_needed'], ['repair', 1, 'succeeded'],
+      ['test', 2, 'succeeded'], ['review', 2, 'succeeded', 'changes_needed'], ['repair', 2, 'succeeded']],
+    stepNames: ['build', 'test', 'review', 'repair', 'merge'], stepIndex: 2,
+    stepOutcomes: { build: 'succeeded', repair: 'succeeded' },
+  },
+  {
     scenario: 'Merge after repeated repair',
     currentStep: 'merge',
     attempts: [['repair', 1, 'succeeded'], ['repair', 2, 'succeeded'], ['review', 2, 'succeeded']],

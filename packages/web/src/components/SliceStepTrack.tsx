@@ -125,20 +125,31 @@ function trackStep(entry: Entry, state: TrackState, retrying: boolean, durations
   return { label, state, tooltip: `${label} · ${word}${time}`, ...(durations ? { duration: ms == null ? '—' : elapsed(ms) } : {}) };
 }
 
+/**
+ * The steps a track shows, each in the state it draws, and, once a repair succeeded behind the current step, the dashed
+ * return from that repair to the step running again.
+ */
+export function trackLayout(entries: readonly Entry[], current: string | null, status: SliceStatus) {
+  const shown = entries.filter(step => visible(step, status.kind === 'stopped' ? null : current));
+  const to = shown.findIndex(step => step.name === current);
+  // Only the latest return remains successful downstream in the live projections. A stopped slice is not running again.
+  const from = to < 0 || status.kind === 'stopped' ? -1 : shown.findIndex((step, index) =>
+    index > to && (recovery(step) || step.type === 'gate') && MARK_OF[step.status] === 'done');
+  const steps = shown.map((entry, index) => {
+    const mark = index === to && isInFlight(status) ? 'active' : MARK_OF[entry.status] ?? 'pending';
+    const state: TrackState = index === from ? 'looped' : to >= 0 && index > to ? 'pending' : TRACK_STATE[mark];
+    return { entry, state };
+  });
+  return { steps, loopBack: from < 0 ? undefined : { from, to } };
+}
+
 export function SliceTrack({ entries, current, status, durations = false }: {
   entries: readonly Entry[]; current: string | null; status: SliceStatus; durations?: boolean;
 }) {
-  const shown = entries.filter(step => visible(step, status.kind === 'stopped' ? null : current));
-  const to = shown.findIndex(step => step.name === current);
-  // Only the latest return remains successful downstream in the live projections.
-  const from = to < 0 ? -1 : shown.findIndex((step, index) =>
-    index > to && (recovery(step) || step.type === 'gate') && MARK_OF[step.status] === 'done');
-  const steps = shown.map((step, index) => {
-    const mark = index === to && isInFlight(status) ? 'active' : MARK_OF[step.status] ?? 'pending';
-    const state = index === from ? 'looped' : to >= 0 && index > to ? 'pending' : TRACK_STATE[mark];
-    return { ...trackStep(step, state, status.kind === 'retrying', durations), inlineStatus: durations || current === null };
-  });
-  return <TooltipProvider><S1StepTrack steps={steps} loopBack={from < 0 ? undefined : { from, to }} /></TooltipProvider>;
+  const { steps, loopBack } = trackLayout(entries, current, status);
+  const shown = steps.map(({ entry, state }) => (
+    { ...trackStep(entry, state, status.kind === 'retrying', durations), inlineStatus: durations || current === null }));
+  return <TooltipProvider><S1StepTrack steps={shown} loopBack={loopBack} /></TooltipProvider>;
 }
 
 type RailSlice = ViewValue<'workRail'>['active'][number];
@@ -153,21 +164,26 @@ function currentOutcome(status: SliceStatus, budgetCapReached: boolean | undefin
   return status.kind === 'stopped' || retryableStep(status, budgetCapReached) ? 'failed' : 'waiting';
 }
 
-export function RailSliceTrack({ slice, status, elapsedMs }: {
-  slice: RailSlice; status: SliceStatus; elapsedMs: number | undefined;
-}) {
+/** The rail's track as entries: only a success after the current step marks a recovery, so a custom recovery name still counts. */
+export function railEntries(slice: RailSlice, status: SliceStatus, elapsedMs: number | undefined) {
   const { currentStep, stepNames, stepOutcomes } = slice;
-  if (!currentStep) return null;
+  if (!currentStep) return [];
   const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
   const at = names.indexOf(currentStep);
   const current = currentOutcome(status, slice.budgetCapReached);
-  const entries = names.map((name, i) => {
+  return names.map((name, i) => {
     const outcome = stepOutcomes && Object.hasOwn(stepOutcomes, name) ? stepOutcomes[name] : undefined;
     // The rail omits stale downstream outcomes, so a success here identifies even a custom recovery name.
     return { name, status: i === at ? current : outcome ?? 'pending', recovery: i > at && outcome === 'succeeded',
       ms: i === at ? elapsedMs : slice.stepDurationsMs?.[i] };
   });
-  return <SliceTrack entries={entries} current={currentStep} status={status} />;
+}
+
+export function RailSliceTrack({ slice, status, elapsedMs }: {
+  slice: RailSlice; status: SliceStatus; elapsedMs: number | undefined;
+}) {
+  if (!slice.currentStep) return null;
+  return <SliceTrack entries={railEntries(slice, status, elapsedMs)} current={slice.currentStep} status={status} />;
 }
 
 export function SliceStepTrack({ detail, status, now, durations = true }: SliceStepTrackProps) {
