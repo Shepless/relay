@@ -99,21 +99,28 @@ function ReturnArrow({ from, to }: LoopBack) {
   );
 }
 
+/** Whether the line between a step and the next is drawn as passed. */
+const passed = (steps: readonly Step[], index: number) => steps[index]?.state === 'done' && steps[index + 1]?.state !== 'pending';
+
+/**
+ * Equal-width cells, so nodes are evenly spaced however long a label is; the label wraps and centres under its node. Each
+ * cell draws its own half of the line to either neighbour, so every node is joined to the next.
+ */
 export function S1StepTrack({ steps, loopBack }: { readonly steps: readonly Step[]; readonly loopBack?: LoopBack | undefined }) {
   if (!steps.length) return null;
+  const half = (joined: boolean, side: string) => (
+    <span aria-hidden="true" className={cn('absolute top-[7px] h-[1.5px] rounded-full', side, joined ? 'bg-success/60' : 'bg-muted-foreground/40')} />
+  );
   return (
     <ol aria-label="Steps" className={cn('relative flex min-w-0 scrollbar-none overflow-x-auto overflow-y-hidden py-1 tabular-nums', loopBack && 'pb-5')}>
       {steps.map(({ state, ...step }, index) => (
         <li key={index} aria-current={state === 'active' || state === 'needs_user' ? 'step' : undefined}
           className="contents">
-          <div className={cn('flex max-w-24 shrink-0 flex-col gap-[5px] text-[10.5px] leading-[14px]',
-            index === 0 ? 'items-start text-left' : index === steps.length - 1 ? 'items-end text-right' : 'items-center text-center')}>
+          <div className="relative flex min-w-12 flex-1 basis-0 flex-col items-center gap-[5px] text-center text-[10.5px] leading-[14px]">
+            {index > 0 && half(passed(steps, index - 1), 'left-0 right-[calc(50%+12px)]')}
+            {index < steps.length - 1 && half(passed(steps, index), 'right-0 left-[calc(50%+12px)]')}
             <StepContent state={state} {...step} />
           </div>
-          {index < steps.length - 1 && (
-            <span aria-hidden="true" className={cn('mx-1 mt-[7px] h-[1.5px] min-w-2 flex-1 rounded-full',
-              state === 'done' && steps[index + 1]?.state !== 'pending' ? 'bg-success/60' : 'bg-muted-foreground/40')} />
-          )}
           {index === loopBack?.from && <ReturnArrow {...loopBack} />}
         </li>
       ))}

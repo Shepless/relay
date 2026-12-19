@@ -125,26 +125,52 @@ function trackStep(entry: Entry, state: TrackState, retrying: boolean, durations
   return { label, state, tooltip: `${label} · ${word}${time}`, ...(durations ? { duration: ms == null ? '—' : elapsed(ms) } : {}) };
 }
 
+/** The recoveries of a failed merge. The engine lists them last (or omits them); they run just before Merge. Replan restarts the run instead. */
+const isMergeRecovery = (name: string) => RESERVED_STEP_NAMES.some(reserved => reserved === name && reserved !== 'replan');
+const isReview = (step: Entry) => step.type === 'review' || step.name === 'review';
+
+/** The entries with each merge recovery moved to sit just before Merge, in the order the engine listed them. */
+function beforeMerge(entries: readonly Entry[]): Entry[] {
+  const moved = entries.filter(step => isMergeRecovery(step.name));
+  const rest = entries.filter(step => !isMergeRecovery(step.name));
+  const merge = rest.findIndex(step => step.type === 'merge' || step.name === 'merge');
+  return moved.length === 0 || merge < 0 ? [...entries] : [...rest.slice(0, merge), ...moved, ...rest.slice(merge)];
+}
+
 /**
- * The steps a track shows, each in the state it draws, and, once a repair succeeded behind the current step, the dashed
- * return from that repair to where the engine restarts checks (`recheckStep`): the first check or review step. That is a
- * fixed fact, so the arrow stays on it while the current step moves on to Review. Without such a step shown before the
- * current one, it falls back to the current step.
+ * Where the dashed return starts: the recovery that succeeded and put the slice back on an earlier step. A repair or merge
+ * recovery behind the current step, or, once checks pass again and Merge runs, a merge recovery before it. The latest merge
+ * recovery wins over a repair; none while a merge recovery is itself running or a slice is stopped.
+ */
+function returnFrom(shown: readonly Entry[], to: number, status: SliceStatus): number {
+  const current = shown[to];
+  if (!current || status.kind === 'stopped' || isMergeRecovery(current.name)) return -1;
+  const behind = shown.flatMap((step, index) => index > to && (recovery(step) || step.type === 'gate') && MARK_OF[step.status] === 'done' ? [index] : []);
+  const merged = behind.findLast(index => isMergeRecovery(shown[index]?.name ?? ''));
+  return merged ?? behind[0] ?? shown.findLastIndex((step, index) => index < to && isMergeRecovery(step.name) && MARK_OF[step.status] === 'done');
+}
+
+/**
+ * The steps a track shows, each in the state it draws, and, once a repair or merge recovery succeeded, the dashed return
+ * from it to where the engine restarts checks (`recheckStep`): the first check or review step. That is a fixed fact, so
+ * the arrow stays on it while the current step moves on. After a merge recovery the engine goes from the re-run check
+ * straight to Merge, so the steps between (Review, Repair) keep their done state; only a rebase repair that strayed out of
+ * scope reviews again, so its Review stays as it stands (pending until it runs).
  */
 export function trackLayout(entries: readonly Entry[], current: string | null, status: SliceStatus) {
-  const shown = entries.filter(step => visible(step, status.kind === 'stopped' ? null : current));
+  const shown = beforeMerge(entries).filter(step => visible(step, status.kind === 'stopped' ? null : current));
   const to = shown.findIndex(step => step.name === current);
-  // Only the latest return remains successful downstream in the live projections. A stopped slice is not running again.
-  const from = to < 0 || status.kind === 'stopped' ? -1 : shown.findIndex((step, index) =>
-    index > to && (recovery(step) || step.type === 'gate') && MARK_OF[step.status] === 'done');
+  const from = returnFrom(shown, to, status);
   const recheck = shown.findIndex(step => step.type === 'command' || step.type === 'review');
-  const target = from >= 0 && recheck >= 0 && recheck <= to ? recheck : to;
+  const target = from >= 0 && recheck >= 0 && recheck < from && recheck <= to ? recheck : to;
+  const reviewSkipped = from > to && shown[from]?.name === 'resolve_conflict';
+  const skipped = (entry: Entry, index: number) => from > to && index > to && index < from && (reviewSkipped || !isReview(entry));
   const steps = shown.map((entry, index) => {
     const mark = index === to && isInFlight(status) ? 'active' : MARK_OF[entry.status] ?? 'pending';
-    const state: TrackState = index === from ? 'looped' : to >= 0 && index > to ? 'pending' : TRACK_STATE[mark];
+    const state: TrackState = index === from ? 'looped' : skipped(entry, index) ? 'done' : to >= 0 && index > to ? 'pending' : TRACK_STATE[mark];
     return { entry, state };
   });
-  return { steps, loopBack: from < 0 ? undefined : { from, to: target } };
+  return { steps, loopBack: from < 0 || target >= from ? undefined : { from, to: target } };
 }
 
 export function SliceTrack({ entries, current, status, durations = false }: {
