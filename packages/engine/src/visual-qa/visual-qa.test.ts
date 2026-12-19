@@ -1,14 +1,14 @@
 // Visual QA: request validation (SSRF, traversal, capture cap), the capture loop over a fake BrowserDriver, guaranteed
 // teardown, the 1-slot mutex, and (when Chromium is installed) one real-browser smoke run.
 import { findChromiumBinary } from '@relay-v3/storage/cdp';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AUDIT_SCRIPT } from './audit-script';
 import { allowHostOf, cdpBrowserDriver, chromiumFlags } from './cdp';
 import { runVisualQa } from './runner';
-import type { BrowserDriver, BrowserPage, PageSource } from './types';
+import { VIEWPORTS, type BrowserDriver, type BrowserPage, type PageSource } from './types';
 
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 let root: string;
@@ -237,7 +237,7 @@ test.runIf(process.platform === 'linux')('a browser that fails after starting ha
   expect(remainingProfiles()).toEqual([]);
 });
 
-test.skipIf(!findChromiumBinary().path)('real Chromium: a broken mobile layout is found, a clean page is clean', async () => {
+test.skipIf(!findChromiumBinary().path)('real Chromium: detects mobile overflow and captures a clean page at 2x on desktop and mobile', async () => {
   // without a viewport meta tag mobile Chromium lays the page out 980px wide (as phones do), so nothing would overflow
   writeFileSync(join(root, 'designs', 'wide.html'), '<meta name="viewport" content="width=device-width"><body style="margin:0"><div class="wide" style="width:600px;height:20px"></div>'
     + '<div class="scroller" style="overflow-x:auto"><div style="width:2000px;height:10px"></div></div></body>');
@@ -247,8 +247,15 @@ test.skipIf(!findChromiumBinary().path)('real Chromium: a broken mobile layout i
   const wide = await runVisualQa({ target: 'designs/wide.html', root, outDir: out, viewports: ['mobile'] });
   expect(wide.ok ? wide.issues.map(({ kind, selector }) => [kind, selector]) : wide).toEqual([['horizontal_overflow', 'body > div.wide']]);
   const clean = await runVisualQa({ target: 'designs/clean.html', root, outDir: out, tints: ['dark'] });
-  expect(clean.ok ? clean.issues : clean).toEqual([]);
-  expect(clean.ok && clean.captures.every(({ file }) => existsSync(file) && readFileSync(file).subarray(0, 8).equals(PNG))).toBe(true);
+  if (!clean.ok) throw new Error(clean.detail);
+  expect(clean.issues).toEqual([]);
+  expect(clean.captures).toHaveLength(2);
+  for (const { file, viewport } of clean.captures) {
+    const png = readFileSync(file);
+    expect(png.subarray(0, 8)).toEqual(PNG);
+    // PNG IHDR stores the physical pixel width at byte 16.
+    expect(png.readUInt32BE(16)).toBe(2 * VIEWPORTS[viewport].width);
+  }
   expect(remainingProfiles()).toEqual([]);
 }, 60_000);
 
@@ -263,13 +270,4 @@ test.skipIf(!findChromiumBinary().path)('real Chromium: reduced motion is emulat
   const result = await runVisualQa({ target: 'designs/settled.html', root, outDir: out, viewports: ['desktop'] });
   const found = result.ok ? result.issues.map(({ kind, selector }) => [kind, selector]) : result;
   expect(found).toEqual([['horizontal_overflow', 'body > div.fade'], ['horizontal_overflow', 'body > div.calm']]);
-}, 60_000);
-
-test.skipIf(!findChromiumBinary().path)('real Chromium: captures are 2x Retina, so a 390px mobile viewport is a 780px-wide PNG', async () => {
-  writeFileSync(join(root, 'designs', 'clean.html'), '<body><main><h1>Hello</h1></main></body>');
-  const result = await runVisualQa({ target: 'designs/clean.html', root, outDir: out, viewports: ['mobile'] });
-  const file = result.ok ? result.captures[0]?.file : undefined;
-  expect(file).toBeDefined();
-  // PNG IHDR: width is the big-endian uint32 at byte 16
-  expect(readFileSync(file!).readUInt32BE(16)).toBe(780);
 }, 60_000);
