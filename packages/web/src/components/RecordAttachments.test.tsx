@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { pageRoot, unmountPages } from '../transport/fake-wire';
-import type { RpcOutput, SliceAttachment, SliceId } from '@relay-v3/contract';
+import type { MilestoneId, RpcOutput, SliceAttachment, SliceId } from '@relay-v3/contract';
 import { act, type ComponentProps } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
@@ -9,6 +9,7 @@ import { TooltipProvider } from '../ui/tooltip';
 import { AttachmentLine } from './RecordAttachments';
 type Sent = { readonly type: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
+const MILESTONE = '22222222-2222-4222-8222-222222222222' as MilestoneId;
 /** What `/api/file` serves: one readable report. */
 const ROUTES: Record<string, { type: string; body: string }> = { '/api/file/p1@records/reports/m60-architect.md': { type: 'text/markdown; charset=utf-8', body: '# Architect plan' } };
 type Listing = RpcOutput<'files.list'>;
@@ -190,7 +191,7 @@ test('the picker shows loading, then a failed listing with Retry, then the files
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('No project files yet.');
 });
 test('a read-only line (archived milestone) keeps the label and chips but offers no Attach or Detach', async () => {
-  const screen = await render({ variant: 'milestone', target: { target: 'milestone', milestoneId: SLICE }, readOnly: true, attachments: [own('designs/drawer-chips.html')] });
+  const screen = await render({ variant: 'milestone', target: { target: 'milestone', milestoneId: MILESTONE }, readOnly: true, attachments: [own('designs/drawer-chips.html')] });
   await screen.answer('files.list', LISTING);
   expect(rows()).toEqual(['Drawer chips']);
   expect(document.querySelector('section')?.textContent).toContain('Attached');

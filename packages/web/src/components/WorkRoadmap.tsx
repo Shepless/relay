@@ -119,7 +119,22 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
   return <div ref={shell} className="contents">{body}</div>;
 }
 
-type DesktopProps = WorkRoadmapProps & { readonly railHeader: ReactNode; readonly empty: ReactNode; readonly milestone: Milestone | undefined; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
+type ArchivedProps = Pick<WorkRoadmapProps, 'projectId' | 'archived' | 'changes'> & {
+  readonly layout: { readonly railHeader: ReactNode; readonly rail: ReactNode };
+  readonly milestone: Milestone | undefined;
+  readonly empty: ReactNode;
+};
+
+/** The chosen archived milestone: its attachments read-only in the header (no Attach or Detach) above Unarchive. */
+function ArchivedDetail({ layout, projectId, milestone, empty, archived, changes }: ArchivedProps) {
+  return (
+    <MasterDetail {...layout} {...(milestone && { detailHeader: <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} readOnly /> })}>
+      {empty ?? <ArchivedMilestones archived={milestone ? { ...archived, plan: { milestones: [milestone] } } : archived} busy={changes.busy} onUnarchive={changes.unarchive} layout="inline" />}
+    </MasterDetail>
+  );
+}
+
+type DesktopProps =WorkRoadmapProps & { readonly railHeader: ReactNode; readonly empty: ReactNode; readonly milestone: Milestone | undefined; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
 
 /** The rail of live milestones beside the chosen one's header (its progress, layout, Build ready and `⋯`) and rows or graph. */
 function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, types, archived, changes, railHeader, empty, milestone, onChoose, onArchive }: DesktopProps) {
@@ -149,11 +164,7 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
     </Rail>
   );
   const layout = { railHeader, rail };
-  if (filter.scope === 'archived') return (
-    <MasterDetail {...layout} {...(milestone && { detailHeader: <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} readOnly /> })}>
-      {empty ?? <ArchivedMilestones archived={milestone ? { ...archived, plan: { milestones: [milestone] } } : archived} busy={changes.busy} onUnarchive={changes.unarchive} layout="inline" />}
-    </MasterDetail>
-  );
+  if (filter.scope === 'archived') return <ArchivedDetail layout={layout} projectId={projectId} milestone={milestone} empty={empty} archived={archived} changes={changes} />;
   if (!milestone) return <MasterDetail {...layout}>{empty ?? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />}</MasterDetail>;
   const entries = matchingEntries(milestone, index, filter);
   const status = MILESTONE_STATUS_TONE[milestone.status];

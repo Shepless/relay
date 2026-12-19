@@ -280,6 +280,9 @@ test('the Archived scope reads archived milestones on demand, each with Unarchiv
   expect(document.querySelector('[aria-label="Search slices"]')).toBeNull();
   await screen.answer('roadmap.get', { milestones: [{ ...PLAN.milestones[1], archivedAt: Date.now() - 2 * HOUR }] });
   const list = byLabel('Archived milestones');
+  // the archived milestone's attachment line is read-only: no Attach
+  expect(byLabel('Attached records')).not.toBeNull();
+  expect(() => button('Attach')).toThrow();
   await click(button('Unarchive', list));
   expect(button('Unarchive', list).disabled).toBe(true);
   await click(button('Unarchive', list)); // ignored while in flight
@@ -287,7 +290,6 @@ test('the Archived scope reads archived milestones on demand, each with Unarchiv
   await screen.answer('roadmap.archiveMilestone', { ok: true });
   expect(screen.calls('roadmap.get')).toHaveLength(2);
   await screen.answer('roadmap.get', { milestones: [] });
-  expect(button('Attach').disabled).toBe(true);
   expect(document.querySelector('[data-empty-state="page"]')).not.toBeNull();
   await click(seg('Active'));
 });
@@ -446,10 +448,9 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
     await screen.answer('files.list', FILES);
     const chips = () => Array.from(document.querySelectorAll('[data-attachment]'), (each) => each.textContent);
     expect(chips()).toEqual(['Architect']);
-    // the chips sit with the milestone: above its slices on a desktop, under them on a phone
+    // the chips sit with the milestone, above its slices on a desktop and a phone alike
     const chip = document.querySelector('[data-attachment]') as HTMLElement;
-    const [before, after] = phone ? [card(READY), chip] : [chip, card(READY)];
-    expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chip.compareDocumentPosition(card(READY)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await act(async () => button('Architect').click()); // the viewer reads the file as it opens
     await settle();
