@@ -163,8 +163,12 @@ export function trackLayout(entries: readonly Entry[], current: string | null, s
   const from = returnFrom(shown, to, status);
   const recheck = shown.findIndex(step => step.type === 'command' || step.type === 'review');
   const target = from >= 0 && recheck >= 0 && recheck < from && recheck <= to ? recheck : to;
-  const reviewSkipped = from > to && shown[from]?.name === 'resolve_conflict';
-  const skipped = (entry: Entry, index: number) => from > to && index > to && index < from && (reviewSkipped || !isReview(entry));
+  // Only a merge recovery skips ahead to Merge; after an ordinary repair the engine walks every later step again.
+  const recovering = from > to && isMergeRecovery(shown[from]?.name ?? '');
+  // A rebase repair reviews again only when it strayed out of scope, a flag the client cannot see, so its Review stays
+  // pending and may then be skipped.
+  const reviewSkipped = recovering && shown[from]?.name === 'resolve_conflict';
+  const skipped = (entry: Entry, index: number) => recovering && index > to && index < from && (reviewSkipped || !isReview(entry));
   const steps = shown.map((entry, index) => {
     const mark = index === to && isInFlight(status) ? 'active' : MARK_OF[entry.status] ?? 'pending';
     const state: TrackState = index === from ? 'looped' : skipped(entry, index) ? 'done' : to >= 0 && index > to ? 'pending' : TRACK_STATE[mark];

@@ -60,6 +60,13 @@ describe('trackLayout', () => {
       expect(trackLayout(entries, 'review', building).loopBack).toEqual({ from: 3, to: 1 });
       expect(trackLayout(entries, 'review', stopped).loopBack).toBeUndefined();
     });
+
+    it('keeps every later step pending after an ordinary repair, since the engine walks them all again', () => {
+      const [build, test, ...rest] = flow('running', 'pending');
+      const withE2e = [build, test, { name: 'e2e', type: 'command', status: 'pending' }, ...rest];
+      expect(trackLayout(withE2e, 'test', building).loopBack).toEqual({ from: 4, to: 1 });
+      expect(states(withE2e, 'test')).toEqual(['build:done', 'test:active', 'e2e:pending', 'review:pending', 'repair:looped', 'merge:pending']);
+    });
   });
 
   describe('merge recovery runs just before Merge and skips what the build already passed', () => {
