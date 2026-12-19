@@ -75,7 +75,7 @@ const lane = (label: string) => document.querySelector(`section[aria-label="${la
 const card = (sliceId: SliceId) => document.querySelector<HTMLElement>(`[data-slice="${sliceId}"]`) as HTMLElement;
 /** The pressable row or card inside a slice's wrapper. */
 const pressable = (sliceId: SliceId) => card(sliceId).querySelector<HTMLElement>('[role="button"]') as HTMLElement;
-const titlesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[data-slice] > span:first-child') ?? []).map((each) => each.textContent);
+const slicesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[data-slice]') ?? [], (each) => each.getAttribute('data-slice'));
 const dialog = () => document.querySelector('[role="dialog"]');
 const openSliceCode = () => dialog()?.querySelector('header code')?.textContent;
 const press = (element: Element, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
@@ -237,9 +237,9 @@ test('search and status filters narrow the Roadmap rows and the Board, count the
   choose('All statuses');
   expect(rowTitles()).toEqual([RUNNING]);
   await tab('Board');
-  expect(titlesIn('In progress')).toEqual(['Engine']);
+  expect(slicesIn('In progress')).toEqual([RUNNING]);
   await click(button('Clear filters', lane('Queued') as HTMLElement));
-  expect(titlesIn('Queued')).toEqual(['Tests']);
+  expect(slicesIn('Queued')).toEqual([QUEUED]);
   expect(byLabel<HTMLInputElement>('Search slices').value).toBe('');
 });
 test('at 390px the Roadmap lists its milestones, a milestone drills into its own page with Build ready as the footer, and the header Filter icon opens a form sheet', async () => {
@@ -290,13 +290,12 @@ test('at 390px the Roadmap lists its milestones, a milestone drills into its own
     delete (window as Partial<Window>).matchMedia;
   }
 });
-test('at 390px the Board has lane pills, a touch target spanning title and chevron, and a sticky Build ready footer', async () => {
+test('at 390px the Board has lane pills, a card that opens its slice, and a sticky Build ready footer', async () => {
   window.matchMedia = PHONE;
   try {
     const screen = await render('#/p/p1/work?tab=board');
     await click(seg('Planned'));
-    const opener = button('Screen', card(READY));
-    act(() => void opener.querySelector('svg')?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await click(pressable(READY));
     await screen.show('slice', { ...DETAIL, sliceId: READY, state: 'planned' });
     expect(openSliceCode()).toBe('M6-02');
     await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
@@ -376,7 +375,7 @@ test('a ?slice= that is no slice id opens nothing', async () => { await render('
 test('Board approval targets the selected gate', async () => {
   const screen = await render();
   await tab('Board');
-  await click(card(GATE));
+  await click(pressable(GATE));
   await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'active', ...hold('waiting_owner') });
   await click(button('Approve', dialog() as HTMLElement));
   expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);

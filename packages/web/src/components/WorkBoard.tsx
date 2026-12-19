@@ -3,11 +3,11 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button } from './relay/Button';
-import { Icon } from './relay/Icon';
+import { plainTitle } from './display-subject';
+import { ItemCard } from './relay/ItemCard';
 import { Pills } from './relay/Extras';
 import { MobileBody } from './relay/Mobile';
-import { Card, EmptyState } from './relay/Panel';
-import { SLICE_STATUS_TONE, SliceStatusDot, StatusBadge, StatusDot, StatusIcon, WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
+import { SliceStatusIcon, StatusIcon, WorkTypeLabel, workTypeFromSlug, type StatusTone } from './relay/Status';
 import { duration } from './SliceStepTrack';
 
 /**
@@ -140,8 +140,6 @@ export const LANES: readonly Lane[] = [
   { id: 'done', label: 'Done', empty: 'Nothing merged yet', tone: 'completed', kinds: ['merged', 'released'] },
 ];
 const LANE_OF = Object.fromEntries(LANES.flatMap((lane) => lane.kinds.map((kind) => [kind, lane]))) as Readonly<Record<SliceStatus['kind'], Lane>>;
-/** The kinds a lane's label already says: Planned, Queued, In progress (running) and Done (merged); a Needs you or Held card names its hold. */
-const SAID_BY_LANE = new Set<SliceStatus['kind']>(['planned', 'queued', 'building', 'merged']);
 const DONE_SHOWN = 4;
 
 /** The lane a status kind belongs to, by its id: the one grouping the Board and the filters share. */
@@ -173,25 +171,23 @@ export function WorkBoard({ index, onOpen, onClearFilters }: WorkBoardProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [allDone, setAllDone] = useState(false);
   const shown = LANES.filter((lane) => lane.whenAny === undefined || lanes[lane.id].length > 0);
-  const body = (lane: Lane, card: (entry: Entry) => ReactNode) => (
-    <LaneCards lane={lane} entries={lanes[lane.id]} clip={lane.id === 'done' && !allDone} card={card} onShowAll={() => setAllDone(true)} onClearFilters={onClearFilters} />
+  const body = (lane: Lane) => (
+    <LaneCards lane={lane} entries={lanes[lane.id]} clip={lane.id === 'done' && !allDone}
+      card={(entry) => <BoardCard key={entry.slice.sliceId} entry={entry} cue={cueOf(entry, index)} onOpen={onOpen} />}
+      onShowAll={() => setAllDone(true)} onClearFilters={onClearFilters} />
   );
-  if (phone) return <PhoneBoard lanes={lanes} shown={shown} body={(lane) => body(lane, (entry) => <PhoneCard key={entry.slice.sliceId} entry={entry} cue={cueOf(entry, index)} onOpen={onOpen} />)} />;
+  if (phone) return <PhoneBoard lanes={lanes} shown={shown} body={body} />;
   return (
     <div className="flex h-full scroll-pl-3 snap-x gap-3 overflow-x-auto p-3">
       {shown.map((lane) => (
-        <section
-          key={lane.id}
-          aria-label={lane.label}
-          className={cn('flex h-full w-rail-list shrink-0 snap-start flex-col overflow-hidden rounded-lg border bg-card/40', lane.id === 'needs' ? 'border-warning/35' : 'border-border')}
-        >
-          <h2 className="m-0 flex h-11 shrink-0 items-center gap-2 px-3 text-sm font-semibold">
+        <section key={lane.id} aria-label={lane.label} className="flex h-full w-rail-list shrink-0 snap-start flex-col">
+          <h2 className="mb-1 flex h-8 shrink-0 items-center gap-2 px-1 text-[13px] font-semibold">
             <StatusIcon tone={lane.tone} size={14} animate={false} />
             {lane.label}
             <span className="text-xs font-medium tabular-nums text-muted-foreground">{lanes[lane.id].length}</span>
           </h2>
-          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
-            {body(lane, (entry) => <BoardCard key={entry.slice.sliceId} entry={entry} cue={cueOf(entry, index)} onOpen={onOpen} />)}
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-0.5">
+            {body(lane)}
           </div>
         </section>
       ))}
@@ -214,7 +210,7 @@ function LaneCards({ lane, entries, clip, card, onShowAll, onClearFilters }: Lan
   if (entries.length === 0) {
     return (
       <>
-        <EmptyState size="inline" description={onClearFilters === undefined ? lane.empty : `${lane.empty} that matches your filters`} />
+        <p className="px-1 text-xs text-muted-foreground">{lane.empty}{onClearFilters && ' that matches your filters'}</p>
         {onClearFilters !== undefined && <Button size="sm" onClick={onClearFilters}>Clear filters</Button>}
       </>
     );
@@ -223,7 +219,7 @@ function LaneCards({ lane, entries, clip, card, onShowAll, onClearFilters }: Lan
   return (
     <>
       {clipped.map(card)}
-      {clipped.length < entries.length && <Button size="sm" variant="ghost" className="self-start" onClick={onShowAll}>Show all {entries.length}</Button>}
+      {clipped.length < entries.length && <Button size="sm" variant="ghost" className="self-start tabular-nums" onClick={onShowAll}>Show all {entries.length}</Button>}
     </>
   );
 }
@@ -247,7 +243,7 @@ function PhoneBoard({ lanes, shown, body }: PhoneBoardProps) {
           aria-label="Board lanes"
           value={current.id}
           onValueChange={(id) => setPicked(id as LaneId)}
-          items={shown.map((lane) => ({ value: lane.id, label: lane.label, count: lanes[lane.id].length, leading: <StatusDot tone={lane.tone} /> }))}
+          items={shown.map((lane) => ({ value: lane.id, label: lane.label, count: lanes[lane.id].length, leading: <StatusIcon tone={lane.tone} size={14} animate={false} /> }))}
         />
       </div>
       <MobileBody>
@@ -263,55 +259,28 @@ interface CardProps {
   readonly onOpen: (sliceId: SliceId) => void;
 }
 
-/** Every card keeps its dot even when the lane already names its status. */
-function CardBadge({ entry: { status }, cue }: Pick<CardProps, 'entry' | 'cue'>) {
-  const dot = <SliceStatusDot status={status} />;
-  const label = SAID_BY_LANE.has(status.kind) ? (cue?.tone === 'step' ? cue.text : null) : statusText(status, cue);
-  return label === null ? dot : <StatusBadge tone={SLICE_STATUS_TONE[status.kind]} icon={false}>{dot}{label}</StatusBadge>;
-}
-
-/** A cue that is not a step (that is the badge's): when it waits, is ready or merged. */
-const CardCue = ({ cue }: { readonly cue: Cue | null }) => (cue === null || cue.tone === 'step' ? null : <span className={cn('text-xs', CUE_TONE[cue.tone] || 'text-muted-foreground')}>{cue.text}</span>);
-
 function BoardCard({ entry, cue, onOpen }: CardProps) {
-  const { slice, place } = entry;
-  return (
-    <button
-      type="button"
-      data-slice={slice.sliceId}
-      onClick={() => onOpen(slice.sliceId)}
-      className="flex w-full cursor-pointer flex-col gap-2 rounded-md border border-border bg-card p-3 text-left hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-    >
-      <span className="label break-words">{slice.title}</span>
-      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <SliceWorkType slug={slice.workflowSlug} />
-        <span className="text-xs tabular-nums text-muted-foreground">{place}</span>
-        <CardBadge entry={entry} cue={cue} />
-        <CardCue cue={cue} />
-      </span>
-    </button>
-  );
-}
-
-/** A phone card: its title opens the slice, its place, type, status and cue below; a slice that needs the owner offers `Review` at 44px. */
-function PhoneCard({ entry, cue, onOpen }: CardProps) {
   const { slice, place, status } = entry;
+  const review = status.kind === 'waiting_owner';
   const open = () => onOpen(slice.sliceId);
   return (
-    <div data-slice={slice.sliceId}>
-      <Card>
-        <button type="button" onClick={open} className="flex min-h-11 w-full items-center gap-2 rounded-sm text-left text-[15px] leading-5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
-          <span className="min-w-0 flex-1 wrap-anywhere">{slice.title}</span>
-          <Icon name="chevron-right" className="text-muted-foreground" />
-        </button>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-xs tabular-nums text-muted-foreground">{place}</span>
-          <SliceWorkType slug={slice.workflowSlug} />
-          <CardBadge entry={entry} cue={cue} />
-          <CardCue cue={cue} />
+    <div data-slice={slice.sliceId} className={cn(
+      'min-w-0 shrink-0 rounded-lg border bg-card hover:bg-secondary',
+      review ? 'border-warning/20' : 'border-border',
+    )}>
+      <ItemCard kind="slice" indicator={<SliceStatusIcon status={status} />} title={plainTitle(slice.title)}
+        cue={cue?.text} onClick={open}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground tabular-nums">
+          <span className="max-w-full truncate"><SliceWorkType slug={slice.workflowSlug} /></span>
+          <span className="truncate">{place}</span>
+          {'reason' in status && <span className={cn('truncate', review && 'text-warning')}>{plainTitle(status.reason)}</span>}
         </div>
-        {status.kind === 'waiting_owner' && <Button variant="primary" size="touch" block onClick={open}>Review</Button>}
-      </Card>
+      </ItemCard>
+      {review && (
+        <div className="px-2.5 pb-2.5">
+          <Button size="sm" className="rounded-full" variant="primary" onClick={open}>Review →</Button>
+        </div>
+      )}
     </div>
   );
 }
