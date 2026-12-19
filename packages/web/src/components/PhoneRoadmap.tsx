@@ -87,7 +87,7 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       backLabel="Roadmap"
       backTo={backTo}
       meta={<WorkStatus {...status} />}
-      actions={<MilestoneMenu milestone={milestone} onArchive={onArchive} />}
+      actions={<MilestoneMenu milestone={milestone} onArchive={onArchive} touch />}
       footer={ready === 0 ? null : <BuildReady key={milestone.milestoneId} projectId={projectId} count={ready} milestoneId={milestone.milestoneId} />}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2">

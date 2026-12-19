@@ -94,6 +94,11 @@ test("Relay's controls are drawn at board A's touch sizes", () => {
   expect(read('components/relay/Form.tsx')).toContain("GHOST_TOUCH = 'touch-target pointer-coarse:data-[size=default]:h-9");
 });
 
+test("the phone milestone's header menu is the small ghost icon: 32px drawn, 44px tap area", () => {
+  expect(read('components/MilestoneParts.tsx')).toContain("variant={touch ? 'ghost' : 'outline'}\n        size={touch ? 'sm' : 'md'}");
+  expect(read('components/PhoneRoadmap.tsx')).toContain('<MilestoneMenu milestone={milestone} onArchive={onArchive} touch />');
+});
+
 test('desktop sizes are unchanged', () => {
   const button = read('ui/button.tsx');
   for (const size of ["sm: 'h-7 px-2.5", "md: 'h-8 px-3", "'icon-sm': 'size-7 p-0", "'icon-md': 'size-8 p-0'"]) expect(button).toContain(size);

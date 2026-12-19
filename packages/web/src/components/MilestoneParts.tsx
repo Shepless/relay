@@ -56,7 +56,10 @@ export function MilestoneProgress({ milestone, thin = false }: { readonly milest
  */
 const SETTLED = new Set<SliceStatus['kind']>(['planned', 'merged', 'released']);
 
-/** The milestone's `⋯`: Archive, disabled with its count while slices are in flight, confirmed while planned slices remain. */
+/**
+ * The milestone's `⋯`: Archive, disabled with its count while slices are in flight, confirmed while planned slices remain.
+ * `touch` is the phone header's quiet ghost icon, the small size that is drawn 32px with a 44x44 tap area.
+ */
 export function MilestoneMenu({ milestone, onArchive, touch = false }: { readonly milestone: Milestone; readonly onArchive: (milestone: Milestone) => void; readonly touch?: boolean }) {
   const [confirming, setConfirming] = useState(false);
   const kinds = milestone.slices.map((slice) => statusOf(slice).kind);
@@ -67,7 +70,7 @@ export function MilestoneMenu({ milestone, onArchive, touch = false }: { readonl
       <ActionMenu
         label={`${name(milestone)} actions`}
         variant={touch ? 'ghost' : 'outline'}
-        size="md"
+        size={touch ? 'sm' : 'md'}
         items={[{
           id: 'archive',
           label: 'Archive milestone',
