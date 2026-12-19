@@ -19,7 +19,10 @@ beforeEach(() => {
   mkdirSync(join(root, 'designs'));
   writeFileSync(join(root, 'designs', 'Board View.html'), '<main>board</main>');
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
 
 /** A page recording what the runner asked of it. */
 function fakePage(overrides: Partial<BrowserPage> = {}) {
@@ -172,8 +175,11 @@ test('runs are serialised one browser at a time, FIFO', async () => {
   expect(order).toEqual(['open first', 'close first', 'open second']);
 });
 
-/** The temp profiles Chromium runs leave behind (there should be none). */
-const profiles = () => new Set(readdirSync(tmpdir()).filter((name) => name.startsWith('relay-visual-qa-')));
+/** Concurrent Visual QA runs can create profiles in the system temp directory during the test. */
+function isolateProfiles() {
+  vi.stubEnv(process.platform === 'win32' ? 'TEMP' : 'TMPDIR', root);
+  return () => readdirSync(root).filter((name) => name.startsWith('relay-visual-qa-'));
+}
 
 /** Whether `pid` has gone, or is only a zombie left for its new parent to reap. */
 function goneOrZombie(pid: number): boolean {
@@ -190,14 +196,14 @@ test.runIf(process.platform === 'linux')('a browser that fails after starting ha
   const fake = join(root, 'fake-chromium');
   // starts a grandchild, then announces a DevTools address nothing listens on, so the connection fails
   writeFileSync(fake, `#!/bin/sh\nsleep 30 &\necho "$$ $!" > '${pids}'\necho "DevTools listening on ws://127.0.0.1:9/devtools/browser/x" >&2\nwait\n`, { mode: 0o755 });
-  const before = profiles();
+  const remainingProfiles = isolateProfiles();
   const result = await runVisualQa(
     { target: 'designs/Board View.html', root, outDir: out }, cdpBrowserDriver(() => ({ path: fake, reason: 'test' })),
   );
   expect(result.ok ? 'captured' : result.error).toBe('capture_failed');
   const [shell, grandchild] = readFileSync(pids, 'utf8').trim().split(' ').map(Number);
   await vi.waitFor(() => expect([shell, grandchild].every((pid) => goneOrZombie(pid!))).toBe(true));
-  expect([...profiles()].filter((name) => !before.has(name))).toEqual([]);
+  expect(remainingProfiles()).toEqual([]);
 });
 
 test.skipIf(!findChromiumBinary().path)('real Chromium: a broken mobile layout is found, a clean page is clean', async () => {
@@ -205,14 +211,14 @@ test.skipIf(!findChromiumBinary().path)('real Chromium: a broken mobile layout i
   writeFileSync(join(root, 'designs', 'wide.html'), '<meta name="viewport" content="width=device-width"><body style="margin:0"><div class="wide" style="width:600px;height:20px"></div>'
     + '<div class="scroller" style="overflow-x:auto"><div style="width:2000px;height:10px"></div></div></body>');
   writeFileSync(join(root, 'designs', 'clean.html'), '<body><main style="max-width:100%"><h1>Hello</h1></main></body>');
-  const before = profiles();
+  const remainingProfiles = isolateProfiles();
 
   const wide = await runVisualQa({ target: 'designs/wide.html', root, outDir: out, viewports: ['mobile'] });
   expect(wide.ok ? wide.issues.map(({ kind, selector }) => [kind, selector]) : wide).toEqual([['horizontal_overflow', 'body > div.wide']]);
   const clean = await runVisualQa({ target: 'designs/clean.html', root, outDir: out, tints: ['dark'] });
   expect(clean.ok ? clean.issues : clean).toEqual([]);
   expect(clean.ok && clean.captures.every(({ file }) => existsSync(file) && readFileSync(file).subarray(0, 8).equals(PNG))).toBe(true);
-  expect([...profiles()].filter((name) => !before.has(name))).toEqual([]);
+  expect(remainingProfiles()).toEqual([]);
 }, 60_000);
 
 test.skipIf(!findChromiumBinary().path)('real Chromium: reduced motion is emulated and finite animations are finished before the audit, infinite ones are left running', async () => {
