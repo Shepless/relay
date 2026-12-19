@@ -5,6 +5,8 @@
 // full Vitest run. Each gate takes one slot of the budget, except the ones that fan out: `test` takes as many slots
 // as it has Vitest workers, and the `node --test` gates take as many as the test files they run at once. Each gate
 // prints one line when it ends; the whole output of every failed gate is printed last (see check-run.mjs).
+// With `--scope=<json>` (the check-scope selection) only the affected packages are checked: one pooled Vitest run over
+// them, and only the gates they can reach (see scopedPhases in check-run.mjs). Without it the full check runs.
 // Exits 1 if any gate fails.
 import { spawn } from 'node:child_process';
 import { checkBudget, slotPool } from './check-budget.mjs';

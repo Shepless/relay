@@ -92,3 +92,13 @@ test('a task queued by the end of another (build then test) goes ahead of the ga
   gate.finish();
   await Promise.all(all);
 });
+
+test('a scoped check\'s one pooled Vitest run holds all its workers while the fast gates share the rest', async () => {
+  const { checkPhases } = await import('./check-run.mjs');
+  const [fast, slow] = checkPhases([`--scope=${JSON.stringify({ packages: ['engine', 'server'], guards: [] })}`], 4, 2);
+  const budget = 5;
+  const heaviest = Math.max(...slow.map((item) => item.weight));
+  assert.ok(heaviest <= budget, 'a gate heavier than the pool would never be admitted');
+  assert.equal(slow.filter((item) => item.script === 'test').length, 1);
+  assert.ok(fast.every((item) => item.weight === 1));
+});

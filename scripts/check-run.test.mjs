@@ -1,7 +1,7 @@
 // node --test relay-v3/scripts/: `npm run check` skips the slow phase after a failed fast gate, and prints failures last.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkPhases, finalReport, gateLine, runPhases } from './check-run.mjs';
+import { checkPhases, finalReport, gateLine, parseScope, runPhases } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
 const fakeRun = (failing, ran) => async ({ script }) => {
@@ -51,4 +51,54 @@ test('a passing check prints only the verdict, and a gate line says what happene
   assert.equal(finalReport(report, '3.0'), '\nv3 check passed in 3.0s');
   assert.equal(gateLine({ script: 'lint', ok: false, seconds: '2.0', detail: '(spawn failed) ' }), '✗ lint: FAILED in 2.0s (spawn failed)');
   assert.equal(gateLine({ script: 'knip', ok: true, seconds: '1.2' }), '✓ knip: passed in 1.2s');
+});
+
+const scope = (value) => `--scope=${JSON.stringify(value)}`;
+const shape = (phase) => phase.map(({ script, weight, args }) => [script, weight, args]);
+
+test('a scoped check lints the selected packages and runs them in one pooled Vitest run within the worker slots', () => {
+  const [fast, slow] = checkPhases([scope({ packages: ['web'], guards: ['packages/web/src/styles/tokens.test.ts'] })], 3, 2);
+  assert.deepEqual(shape(fast), [
+    ['typecheck', 1, []], ['lint:paths', 1, ['packages/web', 'packages/web/src/styles/tokens.test.ts']], ['knip', 1, []],
+  ]);
+  assert.deepEqual(shape(slow), [['test', 3, ['--maxWorkers=3', '--minWorkers=1', 'packages/web']]]);
+});
+
+test('a guard outside the selected packages is added to the same Vitest run, and fitness joins when it can be reached', () => {
+  const parity = 'packages/engine/src/tools/lead-parity.test.ts';
+  const [, slow] = checkPhases([scope({ packages: ['contract'], guards: [parity] })], 4, 2);
+  assert.deepEqual(shape(slow), [
+    ['test', 4, ['--maxWorkers=4', '--minWorkers=1', 'packages/contract', parity]], ['check:fitness', 2, []],
+  ]);
+});
+
+test('bundles are built in the first phase, before the Vitest run that consumes them, for engine and storage', () => {
+  for (const pkg of ['engine', 'storage']) {
+    const [fast, slow] = checkPhases([scope({ packages: [pkg], guards: [] })], 3, 2);
+    assert.equal(fast[0].script, 'build');
+    assert.ok(slow.some((item) => item.script === 'test'));
+  }
+  assert.ok(!checkPhases([scope({ packages: ['server'], guards: [] })], 3, 2)[0].some((item) => item.script === 'build'));
+});
+
+test('--static with a scope drops only Vitest', () => {
+  const [, slow] = checkPhases([scope({ packages: ['engine'], guards: [] }), '--static'], 3, 2);
+  assert.deepEqual(slow.map((item) => item.script), ['check:fitness']);
+});
+
+test('no selection, a full selection or an unreadable one runs the full check exactly as before', () => {
+  const full = checkPhases([], 3, 2);
+  for (const arg of [scope({ full: true, reason: 'x' }), scope({ packages: [], guards: [] }), scope({ packages: ['nope'], guards: [] }),
+    scope({ packages: ['web'], guards: ['--config=evil'] }), '--scope=not json']) {
+    assert.deepEqual(checkPhases([arg], 3, 2), full, arg);
+    assert.equal(parseScope([arg]), null);
+  }
+});
+
+test('a failed scoped gate keeps every started gate\'s output and skips the pooled Vitest run', async () => {
+  const scoped = checkPhases([scope({ packages: ['web'], guards: [] })], 3, 2);
+  const report = await runPhases(scoped, fakeRun(['typecheck', 'lint:paths'], []));
+  assert.deepEqual(report.skipped, ['test']);
+  const text = finalReport(report, '2.0');
+  assert.ok(text.includes('output of typecheck') && text.includes('output of lint:paths') && !text.includes('output of knip'));
 });

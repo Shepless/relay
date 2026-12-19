@@ -1,9 +1,55 @@
 // The scheduling and reporting rules of `npm run check` (see check.mjs), kept free of processes so they are testable.
 
+const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
+const GUARD = /^packages\/[a-z]+\/src\/[\w./-]+\.test\.tsx?$/;
+
+/**
+ * The check-scope selection passed as `--scope=<json>` (`{ packages, guards }`, see check-scope.mjs), or null for the
+ * full check. Anything missing, unreadable or `full` is null: a malformed selection must never narrow the check.
+ */
+export function parseScope(argv) {
+  const raw = argv.find((arg) => arg.startsWith('--scope='));
+  if (raw === undefined) return null;
+  try {
+    const { full, packages, guards } = JSON.parse(raw.slice('--scope='.length));
+    const valid = full !== true && Array.isArray(packages) && Array.isArray(guards)
+      && packages.every((pkg) => SCOPE_PACKAGES.includes(pkg)) && guards.every((guard) => typeof guard === 'string' && GUARD.test(guard))
+      && packages.length + guards.length > 0;
+    return valid ? { packages: SCOPE_PACKAGES.filter((pkg) => packages.includes(pkg)), guards } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Scoped phases: the selected packages' lint, one pooled Vitest run over them, and only the gates they can affect. */
+function scopedPhases(scope, workers, nodeTestWidth, withTests) {
+  const dirs = scope.packages.map((pkg) => `packages/${pkg}`);
+  // lead-tools, crash-restart (engine) and the migrator CLI test (storage) run the built bundles, so those packages
+  // build in the first phase, before the Vitest run that consumes them.
+  const needsBundles = scope.packages.includes('engine') || scope.packages.includes('storage');
+  const fast = [
+    ...(needsBundles ? [{ script: 'build', weight: 1, args: [] }] : []),
+    { script: 'typecheck', weight: 1, args: [] },
+    { script: 'lint:paths', weight: 1, args: [...dirs, ...scope.guards] },
+    { script: 'knip', weight: 1, args: [] },
+  ];
+  const slow = [];
+  if (withTests) {
+    const guards = scope.guards.filter((guard) => !dirs.some((dir) => guard.startsWith(`${dir}/`)));
+    slow.push({ script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1', ...dirs, ...guards] });
+  }
+  // The fitness gates guard the contract and the engine/server seam; a web-only change cannot reach them.
+  if (scope.packages.some((pkg) => pkg !== 'web')) slow.push({ script: 'check:fitness', weight: nodeTestWidth, args: [] });
+  return [fast, slow];
+}
+
 export function checkPhases(argv, workers, nodeTestWidth) {
+  const withTests = !argv.includes('--static');
+  const scope = parseScope(argv);
+  if (scope) return scopedPhases(scope, workers, nodeTestWidth, withTests);
   const fast = ['build', 'typecheck', 'lint', 'knip'].map((script) => ({ script, weight: 1, args: [] }));
   const slow = ['check:fitness', 'check:scripts'].map((script) => ({ script, weight: nodeTestWidth, args: [] }));
-  if (!argv.includes('--static')) {
+  if (withTests) {
     slow.unshift({ script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1'] });
   }
   return [fast, slow];
