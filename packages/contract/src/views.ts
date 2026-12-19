@@ -90,6 +90,8 @@ const workRailSlice = object({
   stepDurationsMs: optional(array(nullable(count))),
   /** Finished outcomes of the latest attempts on the track. Steps with no such outcome are pending or current. */
   stepOutcomes: optional(record(oneOf(['succeeded', 'failed']))),
+  /** Each workflow step's type by name (recovery steps the workflow lacks have none), so the track can tell where checks restart. */
+  stepTypes: optional(record(name)),
   ...activeDispatch, stepStartedAt: optional(timestamp),
   stepIndex: optional(count), stepTotal: optional(count),
 });

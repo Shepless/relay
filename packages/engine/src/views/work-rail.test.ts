@@ -397,6 +397,7 @@ test.each([
   }
   const live = workRailSource(conn).load().active[0];
   expect(live?.stepOutcomes).toEqual(stepOutcomes);
+  expect(live?.stepTypes).toMatchObject({ test: 'command', review: 'review' });
   expect(live?.stepDurationsMs).toEqual(stepNames.map(name => name in stepOutcomes ? attempts.findLast(([step]) => step === name)?.[1] ?? null : null));
   expect(live).toMatchObject({ currentStep, stepNames, stepIndex, stepTotal: stepNames.length });
   await expectReviewOutcome(conn, stepOutcomes);

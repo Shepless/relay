@@ -257,7 +257,7 @@ function trackOf(pipeline: string | null, attemptsJson: string | null, currentSt
     return outcome ? [[name, outcome] as const] : [];
   }));
   const stepDurationsMs = names.map(name => Object.hasOwn(stepOutcomes, name) ? attempts[name]?.[2] ?? null : null);
-  return { stepNames: names, stepOutcomes, stepDurationsMs, ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }) };
+  return { stepNames: names, stepOutcomes, stepDurationsMs, stepTypes: Object.fromEntries(types), ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }) };
 }
 
 /** Whether two field values show the same: equal, or flat objects (a hold) with equal fields. */

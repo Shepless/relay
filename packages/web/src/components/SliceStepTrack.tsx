@@ -127,7 +127,9 @@ function trackStep(entry: Entry, state: TrackState, retrying: boolean, durations
 
 /**
  * The steps a track shows, each in the state it draws, and, once a repair succeeded behind the current step, the dashed
- * return from that repair to the step running again.
+ * return from that repair to where the engine restarts checks (`recheckStep`): the first check or review step. That is a
+ * fixed fact, so the arrow stays on it while the current step moves on to Review. Without such a step shown before the
+ * current one, it falls back to the current step.
  */
 export function trackLayout(entries: readonly Entry[], current: string | null, status: SliceStatus) {
   const shown = entries.filter(step => visible(step, status.kind === 'stopped' ? null : current));
@@ -135,12 +137,14 @@ export function trackLayout(entries: readonly Entry[], current: string | null, s
   // Only the latest return remains successful downstream in the live projections. A stopped slice is not running again.
   const from = to < 0 || status.kind === 'stopped' ? -1 : shown.findIndex((step, index) =>
     index > to && (recovery(step) || step.type === 'gate') && MARK_OF[step.status] === 'done');
+  const recheck = shown.findIndex(step => step.type === 'command' || step.type === 'review');
+  const target = from >= 0 && recheck >= 0 && recheck <= to ? recheck : to;
   const steps = shown.map((entry, index) => {
     const mark = index === to && isInFlight(status) ? 'active' : MARK_OF[entry.status] ?? 'pending';
     const state: TrackState = index === from ? 'looped' : to >= 0 && index > to ? 'pending' : TRACK_STATE[mark];
     return { entry, state };
   });
-  return { steps, loopBack: from < 0 ? undefined : { from, to } };
+  return { steps, loopBack: from < 0 ? undefined : { from, to: target } };
 }
 
 export function SliceTrack({ entries, current, status, durations = false }: {
@@ -174,7 +178,7 @@ export function railEntries(slice: RailSlice, status: SliceStatus, elapsedMs: nu
   return names.map((name, i) => {
     const outcome = stepOutcomes && Object.hasOwn(stepOutcomes, name) ? stepOutcomes[name] : undefined;
     // The rail omits stale downstream outcomes, so a success here identifies even a custom recovery name.
-    return { name, status: i === at ? current : outcome ?? 'pending', recovery: i > at && outcome === 'succeeded',
+    return { name, ...(slice.stepTypes?.[name] ? { type: slice.stepTypes[name] } : {}), status: i === at ? current : outcome ?? 'pending', recovery: i > at && outcome === 'succeeded',
       ms: i === at ? elapsedMs : slice.stepDurationsMs?.[i] };
   });
 }

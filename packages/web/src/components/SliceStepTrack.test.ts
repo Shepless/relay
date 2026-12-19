@@ -32,4 +32,33 @@ describe('trackLayout', () => {
     const repaired = [{ name: 'build', status: 'succeeded' }, { name: 'test', status: 'running' }, { name: 'repair', type: 'repair', status: 'succeeded' }];
     expect(trackLayout(repaired, 'test', stopped).loopBack).toBeUndefined();
   });
+
+  describe('the return always lands on where checks restart', () => {
+    const flow = (test: string, review: string) => [
+      { name: 'build', type: 'agent', status: 'succeeded' }, { name: 'test', type: 'command', status: test },
+      { name: 'review', type: 'review', status: review }, { name: 'repair', type: 'repair', status: 'succeeded' }, { name: 'merge', type: 'merge', status: 'pending' },
+    ];
+
+    it('points at Test while it re-runs and still at Test once Review is running', () => {
+      expect(trackLayout(flow('running', 'pending'), 'test', building).loopBack).toEqual({ from: 3, to: 1 });
+      const reviewing = flow('succeeded', 'running');
+      expect(trackLayout(reviewing, 'review', building).loopBack).toEqual({ from: 3, to: 1 });
+      expect(states(reviewing, 'review')).toEqual(['build:done', 'test:done', 'review:active', 'repair:looped', 'merge:pending']);
+    });
+
+    it('targets the first review without a test step, and the current step when no check type is known', () => {
+      const reviewFirst = [{ name: 'build', type: 'agent', status: 'succeeded' }, { name: 'review', type: 'review', status: 'running' }, { name: 'repair', type: 'repair', status: 'succeeded' }];
+      expect(trackLayout(reviewFirst, 'review', building).loopBack).toEqual({ from: 2, to: 1 });
+      const untyped = flow('succeeded', 'running').map(({ name, status }) => ({ name, status }));
+      expect(trackLayout(untyped, 'review', building).loopBack).toEqual({ from: 3, to: 2 });
+    });
+
+    it('applies on the rail track, whose step types come from the workflow, and not to a stopped slice', () => {
+      const rail = { currentStep: 'review', stepNames: names, stepOutcomes: { build: 'succeeded', test: 'succeeded', repair: 'succeeded' },
+        stepTypes: { build: 'agent', test: 'command', review: 'review', repair: 'repair', merge: 'merge' }, stepDurationsMs: [] };
+      const entries = railEntries(rail as never, building, 5);
+      expect(trackLayout(entries, 'review', building).loopBack).toEqual({ from: 3, to: 1 });
+      expect(trackLayout(entries, 'review', stopped).loopBack).toBeUndefined();
+    });
+  });
 });
