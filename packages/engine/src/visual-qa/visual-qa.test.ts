@@ -175,6 +175,37 @@ test('runs are serialised one browser at a time, FIFO', async () => {
   expect(order).toEqual(['open first', 'close first', 'open second']);
 });
 
+test('a queued run starts its timeout at its own turn; an abort while queued exits at once and frees the queue for the next run', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const order: string[] = [];
+  const driver = (name: string, page: BrowserPage): BrowserDriver => ({ open: async () => (order.push(`open ${name}`), page) });
+  const request = { target: 'designs/Board View.html', root, outDir: out, viewports: ['desktop'] as const, timeoutMs: 7_000 };
+  try {
+    const first = runVisualQa(request, driver('first', fakePage({ load: () => gate }).page));
+    await vi.waitFor(() => expect(order).toEqual(['open first']));
+    expect(timeout.mock.calls).toEqual([[7_000]]);
+
+    const controller = new AbortController();
+    const aborted = runVisualQa({ ...request, signal: controller.signal }, driver('aborted', fakePage().page));
+    const patient = runVisualQa(request, driver('patient', fakePage().page));
+    await vi.waitFor(() => expect(order).toEqual(['open first']));
+    expect(timeout.mock.calls).toEqual([[7_000]]);
+
+    controller.abort(new Error('owner stopped it'));
+    expect(await aborted).toEqual({ ok: false, error: 'capture_failed', detail: 'Visual QA stopped: owner stopped it' });
+    expect(order).toEqual(['open first']);
+
+    release();
+    expect((await Promise.all([first, patient])).every((result) => result.ok)).toBe(true);
+    expect(order).toEqual(['open first', 'open patient']);
+    expect(timeout.mock.calls).toEqual([[7_000], [7_000]]);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
 /** Concurrent Visual QA runs can create profiles in the system temp directory during the test. */
 function isolateProfiles() {
   vi.stubEnv(process.platform === 'win32' ? 'TEMP' : 'TMPDIR', root);
@@ -232,4 +263,13 @@ test.skipIf(!findChromiumBinary().path)('real Chromium: reduced motion is emulat
   const result = await runVisualQa({ target: 'designs/settled.html', root, outDir: out, viewports: ['desktop'] });
   const found = result.ok ? result.issues.map(({ kind, selector }) => [kind, selector]) : result;
   expect(found).toEqual([['horizontal_overflow', 'body > div.fade'], ['horizontal_overflow', 'body > div.calm']]);
+}, 60_000);
+
+test.skipIf(!findChromiumBinary().path)('real Chromium: captures are 2x Retina, so a 390px mobile viewport is a 780px-wide PNG', async () => {
+  writeFileSync(join(root, 'designs', 'clean.html'), '<body><main><h1>Hello</h1></main></body>');
+  const result = await runVisualQa({ target: 'designs/clean.html', root, outDir: out, viewports: ['mobile'] });
+  const file = result.ok ? result.captures[0]?.file : undefined;
+  expect(file).toBeDefined();
+  // PNG IHDR: width is the big-endian uint32 at byte 16
+  expect(readFileSync(file!).readUInt32BE(16)).toBe(780);
 }, 60_000);

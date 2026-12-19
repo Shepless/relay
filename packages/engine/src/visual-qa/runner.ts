@@ -183,7 +183,7 @@ async function capture(plan: Plan, driver: BrowserDriver, signal: AbortSignal): 
   }
 }
 
-/** One browser per engine at a time: each run's turn comes after every run called before it (a queued run's timeout keeps ticking). */
+/** One browser per engine at a time: each run's turn comes after every run called before it (a queued run's timeout starts only at its turn). */
 let tail: Promise<void> = Promise.resolve();
 
 /** Joins the queue now, in call order; `release` frees the slot only once the run's own turn has come and gone. */
@@ -216,9 +216,19 @@ export async function runVisualQa(request: VisualQaRequest, driver: BrowserDrive
     } catch (error) {
       return failure('invalid_request', error instanceof RequestError ? error.message : `Could not read the target: ${message(error)}`);
     }
+    if (request.signal) {
+      try {
+        // releasing while still queued is safe: `tail` waits on `turn` before `done`, so the next run still follows the in-flight one
+        await untilAborted(turn, request.signal);
+      } catch (error) {
+        return failure('capture_failed', message(error));
+      }
+    } else {
+      await turn;
+    }
+    // the timeout covers the capture itself, never the wait for the browser
     const timeoutMs = Math.min(Math.max(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, 1), MAX_TIMEOUT_MS);
     const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(request.signal ? [request.signal] : [])]);
-    await turn;
     return await capture(plan, driver, signal);
   } finally {
     release();

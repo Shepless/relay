@@ -14,6 +14,8 @@ const MAX_ERRORS = 50;
 const MAX_ERROR_CHARS = 500;
 /** Requests tracked at once while they await their response. */
 const MAX_REQUESTS = 500;
+/** Retina captures, so 1px hairlines and touch-density details stay legible. */
+const DEVICE_SCALE_FACTOR = 2;
 /** Chromium refuses screenshots taller than this. */
 const MAX_CAPTURE_HEIGHT = 16_384;
 
@@ -77,7 +79,7 @@ class CdpPage implements BrowserPage {
   }
 
   async setViewport({ width, height, mobile }: Viewport): Promise<void> {
-    await this.#send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+    await this.#send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: DEVICE_SCALE_FACTOR, mobile });
   }
 
   async load(source: PageSource): Promise<void> {
