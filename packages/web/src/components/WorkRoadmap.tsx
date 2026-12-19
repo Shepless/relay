@@ -16,7 +16,7 @@ import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
-import { type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
+import { type Entry, type Milestone, type Plan, type PlanIndex } from './work-index';
 
 /**
  * The Roadmap: on a desktop a `MasterDetail` with the live milestones in its rail and the chosen one's slices as

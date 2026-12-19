@@ -10,7 +10,7 @@ import { MilestoneBranch } from './MilestoneBranch';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { BuildReady, plannedIn } from './BuildReady';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
-import type { Milestone, PlanIndex } from './WorkBoard';
+import type { Milestone, PlanIndex } from './work-index';
 
 /**
  * The phone Roadmap: one panel listing the milestones (or the archived ones), each opening as a `DrillPage` of its

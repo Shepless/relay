@@ -14,7 +14,7 @@ import { Column } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
 import { EmptyState } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
-import { ago } from './WorkBoard';
+import { ago } from './work-index';
 import { TrainCard, slicesWord, type Train } from './release-train';
 import { NoteForm, milestoneName, pastPublishPoint, releaseStatusOf, runReleaseAction, type ReleaseActionState, type Release } from './release-parts';
 import { useImageDecisions } from './ReleasePublishPlan';

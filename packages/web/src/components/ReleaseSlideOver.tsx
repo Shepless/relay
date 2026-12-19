@@ -12,7 +12,7 @@ import { WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
 import { CopyButton } from './CodeBlock';
-import { ago } from './WorkBoard';
+import { ago } from './work-index';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
 import { milestoneLabel, slicesWord } from './release-train';
 import { ReleaseNotices, ReleaseStatus, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, type Release } from './release-parts';

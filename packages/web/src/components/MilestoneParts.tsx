@@ -10,7 +10,7 @@ import { ActionMenu } from './relay/Menu';
 import { EmptyState, Panel, StatusRow } from './relay/Panel';
 import { SliceStatusDot } from './relay/Status';
 import { AttachmentLine } from './RecordAttachments';
-import { ago, statusOf, type Milestone, type Plan } from './WorkBoard';
+import { ago, statusOf, type Milestone, type Plan } from './work-index';
 import { messageOf } from '../transport/error';
 
 /**

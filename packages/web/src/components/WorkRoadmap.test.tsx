@@ -7,7 +7,7 @@ import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
 import { BELOW_MD } from '../ui/use-media-query';
-import { indexOf, type Milestone, type Plan } from './WorkBoard';
+import { indexOf, type Milestone, type Plan } from './work-index';
 import { NO_FILTER } from './WorkFilters';
 import { WorkRoadmap } from './WorkRoadmap';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

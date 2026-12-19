@@ -18,7 +18,7 @@ import { StatusDot, StatusBadge, type StatusTone } from './relay/Status';
 import { duration } from './SliceStepTrack';
 import { describeCron } from './trigger-schedule';
 import { EVENT_LABEL, type Trigger } from './TriggerSheet';
-import { ago } from './WorkBoard';
+import { ago } from './work-index';
 import { messageOf } from '../transport/error';
 
 type TriggerRun = RpcOutput<'triggers.runs'>['runs'][number];

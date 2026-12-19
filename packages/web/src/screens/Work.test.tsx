@@ -74,16 +74,11 @@ const button = (text: string, within: ParentNode = document) => {
   return found;
 };
 const click = (element: HTMLElement) => act(() => element.click());
-/** A Radix tab selects on mouse down, not on click. */
-const tab = (label: string) => act(() => void Array.from(document.querySelectorAll('[role="tab"]')).find((each) => each.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
-const selectedTab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
 /** A segment of a SegmentedControl, by its label (a count may follow it). */
 const seg = (label: string, within: ParentNode = document) => Array.from(within.querySelectorAll<HTMLElement>('[role="radio"]')).find((each) => each.textContent?.startsWith(label)) as HTMLElement;
-const lane = (label: string) => document.querySelector(`section[aria-label="${label}"]`);
 const card = (sliceId: SliceId) => document.querySelector<HTMLElement>(`[data-slice="${sliceId}"]`) as HTMLElement;
 /** The pressable row or card inside a slice's wrapper. */
 const pressable = (sliceId: SliceId) => card(sliceId).querySelector<HTMLElement>('[role="button"]') as HTMLElement;
-const slicesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[data-slice]') ?? [], (each) => each.getAttribute('data-slice'));
 const dialog = () => document.querySelector('[role="dialog"]');
 const openSliceHeader = () => dialog()?.querySelector('header')?.textContent;
 const press = (element: Element, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
@@ -102,67 +97,36 @@ const railItem = (text: string) => Array.from(document.querySelectorAll<HTMLElem
 const rowTitles = () => Array.from(document.querySelectorAll('[data-slice]')).map((each) => each.getAttribute('data-slice'));
 const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 const PHONE = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
-test('work-states: the pending plan follows the selected tab and a failed read replaces the busy state with an inline alert', async () => {
+test('work-states: the pending roadmap and a failed read replaces the busy state with an inline alert', async () => {
   const screen = await render(undefined, true);
   expect(byLabel('Loading roadmap').getAttribute('aria-busy')).toBe('true');
   expect(seg('Archived').matches(':disabled')).toBe(true);
-  await tab('Board');
-  expect(byLabel('Loading board').getAttribute('aria-busy')).toBe('true');
   await screen.failView('plan', 'Plan unavailable');
   expect(document.querySelector('[aria-busy="true"]')).toBeNull();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plan unavailable');
 });
 
-test('an empty Board disables filters until the first milestone arrives, even before it has slices', async () => {
-  const screen = await render('#/p/p1/work?tab=board', true);
-  await screen.show('plan', { milestones: [] });
-  const filters = () => [byLabel<HTMLInputElement>('Search slices'), button('All0', byLabel('Status')), byLabel<HTMLButtonElement>('Work type')].map((control) => control.disabled);
-  expect(document.querySelector('[data-empty-state="page"]')).not.toBeNull();
-  expect(filters()).toEqual([true, true, true]);
-  await screen.show('plan', { milestones: [{ ...PLAN.milestones[0], slices: [] }] });
-  expect(lane('Planned')).not.toBeNull();
-  expect(filters()).toEqual([false, false, false]);
-});
-
-test('an empty Board closes the phone filter sheet and clears a search when the last milestone leaves', async () => {
-  vi.stubGlobal('matchMedia', PHONE);
-  const screen = await render('#/p/p1/work?tab=board', true);
-  await screen.show('plan', PLAN);
-  await click(byLabel('Search slices'));
-  await type(byLabel<HTMLInputElement>('Search slices'), 'unmatched');
-  await click(byLabel('Filter'));
-  await screen.show('plan', { milestones: [] });
-  expect(dialog()).toBeNull();
-  expect(byLabel<HTMLButtonElement>('Filter').disabled).toBe(true);
-  await screen.show('plan', PLAN);
-  expect(dialog()).toBeNull();
-  expect(card(GATE)).not.toBeNull();
-});
-
-test.each(['desktop Roadmap', 'phone Board'])('the %s keeps its selection across a plan error and resubscription', async (layout) => {
-  const phone = layout === 'phone Board';
-  if (phone) vi.stubGlobal('matchMedia', PHONE);
-  window.history.replaceState(null, '', phone ? '#/p/p1/work?tab=board' : '#/p/p1/work');
+test('the Roadmap keeps its selection across a plan error and resubscription', async () => {
+  window.history.replaceState(null, '', '#/p/p1/work');
   const { sent, events, socket } = openWire<{ view?: { name: string }; subId: string }>();
   const root = pageRoot();
   act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Work projectId="p1" /></TooltipProvider></TransportProvider>));
   const subId = sent.find((frame) => frame.view?.name === 'plan')!.subId;
   const showPlan = () => act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name: 'plan', value: PLAN } })));
   showPlan();
-  await click(phone ? seg('Queued') : railItem('Cutover'));
-  const selectedSlice = phone ? QUEUED : LATER;
+  await click(railItem('Cutover'));
   act(() => events?.message(JSON.stringify({ type: 'sub.error', subId, error: { code: 'failed', message: 'Plan disconnected' } })));
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plan disconnected');
-  expect(card(selectedSlice).closest('[hidden]')).not.toBeNull();
+  expect(card(LATER).closest('[hidden]')).not.toBeNull();
   await click(button('Try again'));
   showPlan();
   expect(document.querySelector('[role="alert"]')).toBeNull();
-  expect(card(selectedSlice).closest('[hidden]')).toBeNull();
+  expect(card(LATER).closest('[hidden]')).toBeNull();
 });
 
-test('Roadmap is the first and default tab, and main tests show as `main passing`, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
+test('Work has no view switch, and main tests show as `main passing`, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
   const screen = await render();
-  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => [each.textContent, each.getAttribute('aria-selected')])).toEqual([['Roadmap', 'true'], ['Board', 'false']]);
+  expect(document.querySelector('[role="tab"]')).toBeNull();
   expect(document.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Main passing · checked 2h ago');
   await screen.show('baseline', { standing: 'failing', checkedAt: Date.now() - 2 * HOUR });
   expect(document.querySelector('[role="status"]')).toBeNull();
@@ -179,24 +143,10 @@ test('Roadmap is the first and default tab, and main tests show as `main passing
   expect(document.body.textContent).not.toContain('Tests failing on main');
   expect(document.querySelector('[role="status"]')).toBeNull();
 });
-test('the tab lives in the URL: Board pushes ?tab=board, a reload and Back or Forward land on the same view, and Roadmap returns to the clean link', async () => {
-  await render();
-  const entries = window.history.length;
-  await tab('Board');
-  expect(window.location.hash).toBe('#/p/p1/work?tab=board');
-  expect(window.history.length).toBe(entries + 1);
-  expect(selectedTab()).toBe('Board');
-  go('#/p/p1/work'); // Back
-  expect(selectedTab()).toBe('Roadmap');
-  go('#/p/p1/work?tab=board'); // Forward
-  expect(selectedTab()).toBe('Board');
-  await tab('Roadmap');
-  expect(window.location.hash).toBe('#/p/p1/work');
-  expect(selectedTab()).toBe('Roadmap');
-  unmountPages();
-  document.body.innerHTML = '';
+test('an old ?tab=board link opens the Roadmap', async () => {
   await render('#/p/p1/work?tab=board');
-  expect(selectedTab()).toBe('Board');
+  expect(document.querySelector('[role="tab"]')).toBeNull();
+  expect(railItem('Work screen').getAttribute('aria-selected')).toBe('true');
 });
 test('the Roadmap rail picks a milestone whose slices are rows with their badge, act in place and open slices', async () => {
   const screen = await render();
@@ -228,12 +178,10 @@ test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly it
   const scrolled: Element[] = [];
   Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
   await render();
-  await tab('Board');
   const highlighted = () => Array.from(document.querySelectorAll('[data-highlighted]')).map((each) => each.getAttribute('data-slice') ?? each.textContent?.slice(0, 2));
   const railLit = (text: string) => railItem(text).querySelector('[data-highlighted]') !== null;
   // two slices of M1 and M1 itself: only those, the other five slices and M2 stay plain
   go(workHref({ sliceIds: [READY, RUNNING], milestoneIds: [M1] }, 'p1'));
-  expect(selectedTab()).toBe('Roadmap');
   expect(highlighted()).toEqual(['M6', READY, RUNNING]);
   expect([railLit('Work screen'), railLit('Cutover')]).toEqual([true, false]);
   expect(scrolled).toEqual([card(READY)]);
@@ -293,17 +241,6 @@ test('the Archived scope reads archived milestones on demand, each with Unarchiv
   expect(document.querySelector('[data-empty-state="page"]')).not.toBeNull();
   await click(seg('Active'));
 });
-test('Board switches to archived lanes on demand and returns to the live plan without another archive read', async () => {
-  const screen = await render('#/p/p1/work?tab=board');
-  await click(seg('Archived'));
-  await screen.answer('roadmap.get', { milestones: [PLAN.milestones[1]] });
-  expect(slicesIn('Planned')).toEqual([LATER]);
-  expect(slicesIn('Queued')).toEqual([]);
-  await click(seg('Active'));
-  expect(slicesIn('Queued')).toEqual([QUEUED]);
-  expect(screen.calls('roadmap.get')).toEqual([{ archived: 'only' }]);
-});
-
 const shortcuts = () => Array.from(byLabel('Status').querySelectorAll('button'), (item) => item.textContent);
 const summary = () => Array.from(document.querySelectorAll('[role="status"]')).find((line) => line.textContent?.startsWith('Showing'));
 
@@ -334,20 +271,15 @@ test('status-counts: the selected milestone, type and search constrain counts in
   expect(summary()).toBeUndefined();
 });
 
-test('active-line, chip-remove-label, board-ok: shared filters carry over and Clear all restores the board', async () => {
+test('active-line, chip-remove-label: Clear all restores the list', async () => {
   await render();
   expect(summary()).toBeUndefined();
   await click(button('In progress2', byLabel('Status')));
   await type(byLabel<HTMLInputElement>('Search slices'), 'eng');
   expect(summary()?.textContent).toContain('Showing 1 of 10 slices');
-  await tab('Board');
-  expect(summary()?.textContent).toContain('Showing 1 of 11 slices');
-  expect(slicesIn('In progress')).toEqual([RUNNING]);
   await click(byLabel('Remove search filter eng'));
-  expect(slicesIn('In progress')).toEqual([RUNNING, RETRY]);
-  expect(slicesIn('Queued')).toEqual([]);
+  expect(rowTitles()).toEqual([RUNNING, RETRY]);
   await click(button('Clear all'));
-  expect(slicesIn('Queued')).toEqual([QUEUED]);
   expect(summary()).toBeUndefined();
 });
 test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drills into its own page with Build ready as the footer, and the header Filter icon opens a form sheet', async () => {
@@ -402,22 +334,6 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     delete (window as Partial<Window>).matchMedia;
   }
 });
-test('at 390px the Board has lane pills, a card that opens its slice, and a sticky Build ready footer', async () => {
-  window.matchMedia = PHONE;
-  try {
-    const screen = await render('#/p/p1/work?tab=board');
-    await click(seg('Planned'));
-    await click(pressable(READY));
-    await screen.show('slice', { ...DETAIL, sliceId: READY, state: 'planned' });
-    expect(openSliceHeader()).toContain('M6 › 02');
-    await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
-    await click(button('Build ready · 1'));
-    expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
-  } finally {
-    delete (window as Partial<Window>).matchMedia;
-  }
-});
-
 /** `/api/file` serving the one report the viewer opens. */
 function stubRecords() {
   const routes: Record<string, () => object> = {
@@ -475,17 +391,16 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
   }
 });
 test('a ?slice= deep link opens that slice and closing it clears only ?slice', async () => {
-  const screen = await render(`#/p/p1/work?tab=board&slice=${BLOCKED}`);
+  const screen = await render(`#/p/p1/work?slice=${BLOCKED}`);
   await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
   expect(openSliceHeader()).toContain('M6 › 03');
   await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
   expect(dialog()).toBeNull();
-  expect(window.location.hash).toBe('#/p/p1/work?tab=board');
+  expect(window.location.hash).toBe('#/p/p1/work');
 });
-test('a ?slice= that is no slice id opens nothing', async () => { await render('#/p/p1/work?tab=board&slice=not-a-slice'); expect(dialog()).toBeNull(); });
-test('Board approval targets the selected gate', async () => {
+test('a ?slice= that is no slice id opens nothing', async () => { await render('#/p/p1/work?slice=not-a-slice'); expect(dialog()).toBeNull(); });
+test('Roadmap approval targets the selected gate', async () => {
   const screen = await render();
-  await tab('Board');
   await click(pressable(GATE));
   await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'active', ...hold('waiting_owner') });
   await click(button('Approve', dialog() as HTMLElement));

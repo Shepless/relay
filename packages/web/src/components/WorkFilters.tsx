@@ -6,11 +6,11 @@ import { SegmentedControl } from './relay/SegmentedControl';
 import { Chip } from './relay/Extras';
 import { StatusDot, StatusIcon } from './relay/Status';
 import { RailLabel, Sheet } from './relay/Templates';
-import { LANES, SliceWorkType, laneOf, type Entry, type Milestone, type LaneId, type PlanIndex } from './WorkBoard';
+import { LANES, SliceWorkType, laneOf, type Entry, type Milestone, type LaneId, type PlanIndex } from './work-index';
 
 /**
- * The Work screen's one filter state, shared by the Roadmap and Board: which milestones
- * (live or archived), a search, a status group and a work type. Statuses group as the Board's lanes do, from
+ * The Work screen's one filter state, used by the Roadmap: which milestones
+ * (live or archived), a search, a status group and a work type. Statuses group as the status lanes do, from
  * `sliceStatusOf` kinds only.
  */
 
@@ -30,7 +30,7 @@ export const NO_FILTER: WorkFilter = { scope: 'active', query: '', status: 'all'
 export const cleared = (filter: WorkFilter): WorkFilter => ({ ...NO_FILTER, scope: filter.scope });
 
 /** Whether the filter narrows the slices at all (the scope picks milestones, not slices). */
-export const narrows = ({ query, status, type }: WorkFilter): boolean => query.trim() !== '' || status !== 'all' || type !== 'all';
+const narrows = ({ query, status, type }: WorkFilter): boolean => query.trim() !== '' || status !== 'all' || type !== 'all';
 
 /** Whether a slice shows under the filter: its title or place has the search, its status is in the group, its workflow is the type. */
 function matches({ slice, place, status }: Entry, { query, status: group, type }: WorkFilter): boolean {
@@ -38,12 +38,6 @@ function matches({ slice, place, status }: Entry, { query, status: group, type }
   return (group === 'all' || laneOf(status.kind) === group)
     && (type === 'all' || slice.workflowSlug === type)
     && (needle === '' || slice.title.toLowerCase().includes(needle) || place.toLowerCase().includes(needle));
-}
-
-/** The plan narrowed to matching slices; the same index when nothing narrows it. */
-export function narrowed(index: PlanIndex, filter: WorkFilter): PlanIndex {
-  if (!narrows(filter)) return index;
-  return { ...index, entries: new Map([...index.entries].filter(([, entry]) => matches(entry, filter))) };
 }
 
 /** The workflow slugs the plan uses, each once. */
@@ -96,12 +90,12 @@ function statusCounts({ filter, index, milestone }: ListProps) {
 }
 
 function StatusShortcuts(props: ListProps) {
-  const { filter, onChange, disabled = false } = props;
+  const { filter, onChange } = props;
   const { counts, total } = statusCounts(props);
   const items = [
-    { value: 'all', label: 'All', count: total, disabled },
+    { value: 'all', label: 'All', count: total },
     ...LANES.filter(({ id }) => counts.has(id)).map(({ id, label, tone }) => ({
-      value: id, label: <><StatusIcon tone={tone} animate={false} />{label}</>, count: counts.get(id) ?? 0, disabled,
+      value: id, label: <><StatusIcon tone={tone} animate={false} />{label}</>, count: counts.get(id) ?? 0,
     })),
   ];
   return (
@@ -127,20 +121,19 @@ function FilterChips({ filter, onChange, phone }: ListProps) {
 interface ListProps extends FilterProps, FilterSource {
   readonly types: readonly string[];
   readonly shownCount: number;
-  readonly disabled?: boolean;
   readonly phone: boolean;
 }
 
 export function SliceFilters(props: ListProps) {
-  const { filter, onChange, types, shownCount, disabled = false, phone } = props;
+  const { filter, onChange, types, shownCount, phone } = props;
   const [searching, setSearching] = useState(false);
   const result = <span className="md:ml-auto max-md:mr-auto text-xs text-muted-foreground tabular-nums">{shownCount} {shownCount === 1 ? 'slice' : 'slices'}</span>;
-  const search = <Input disabled={disabled} type="search" icon="search" variant="quiet" size={phone ? 'touch' : 'sm'} autoFocus={phone} aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className={phone ? 'flex-1' : 'w-44'} />;
+  const search = <Input type="search" icon="search" variant="quiet" size={phone ? 'touch' : 'sm'} autoFocus={phone} aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className={phone ? 'flex-1' : 'w-44'} />;
   const expanded = searching || filter.query !== '';
   if (phone) return (
     <>
       {expanded ? search : result}
-      <IconButton disabled={disabled} size="touch" icon={expanded ? 'x' : 'search'} label={expanded ? 'Close search' : 'Search slices'} onClick={() => {
+      <IconButton size="touch" icon={expanded ? 'x' : 'search'} label={expanded ? 'Close search' : 'Search slices'} onClick={() => {
         setSearching(!expanded);
         onChange({ ...filter, query: '' });
       }} />
@@ -151,7 +144,7 @@ export function SliceFilters(props: ListProps) {
     <>
       <StatusShortcuts {...props} />
       {search}
-      <Select disabled={disabled} variant="ghost" size="sm" aria-label="Work type" label="Type" value={filter.type}
+      <Select variant="ghost" size="sm" aria-label="Work type" label="Type" value={filter.type}
         options={[{ value: 'all', label: 'All' }, ...types.map((slug) => ({ value: slug, label: <SliceWorkType slug={slug} /> }))]}
         onValueChange={(type) => onChange({ ...filter, type })} />
       <ActiveFilters {...props} />
@@ -173,7 +166,7 @@ function ActiveFilters(props: ListProps) {
 }
 
 function PhoneFilters(props: ListProps) {
-  const { filter, onChange, types, shownCount, disabled } = props;
+  const { filter, onChange, types, shownCount } = props;
   const [open, setOpen] = useState(false);
   const status = LANES.find((lane) => lane.id === filter.status);
   const count = Number(status !== undefined) + Number(filter.type !== 'all');
@@ -182,7 +175,7 @@ function PhoneFilters(props: ListProps) {
   return (
     <>
       <span className="relative">
-        <IconButton disabled={disabled} icon="sliders-horizontal" label={count === 0 ? 'Filter' : `Filter, ${count} on`} size="touch" onClick={() => setOpen(true)} />
+        <IconButton icon="sliders-horizontal" label={count === 0 ? 'Filter' : `Filter, ${count} on`} size="touch" onClick={() => setOpen(true)} />
         {count > 0 && <StatusDot tone="primary" className="pointer-events-none absolute top-2.5 right-2.5" />}
       </span>
       {count > 0 && <div className="flex w-full flex-wrap gap-2 pb-2">

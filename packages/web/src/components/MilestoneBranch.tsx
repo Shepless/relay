@@ -5,7 +5,7 @@ import { useTransport } from '../transport/react';
 import { PrBadge } from './PrBadge';
 import { Button } from './relay/Button';
 import { Row } from './relay/Layout';
-import type { Milestone } from './WorkBoard';
+import type { Milestone } from './work-index';
 
 interface Landing { readonly target: string; readonly mode: 'direct' | 'pull_request' }
 

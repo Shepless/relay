@@ -8,7 +8,7 @@ import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Panel, PanelRow } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
-import { ago } from './WorkBoard';
+import { ago } from './work-index';
 
 interface StatusCardProps {
   readonly projectId: string;

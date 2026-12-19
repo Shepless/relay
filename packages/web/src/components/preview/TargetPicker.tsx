@@ -1,7 +1,7 @@
 import type { PreviewTarget } from '@relay-v3/contract';
 import { useMemo } from 'react';
 import { useLastReady, useView } from '../../transport/react';
-import { indexOf, type PlanIndex } from '../WorkBoard';
+import { indexOf, type PlanIndex } from '../work-index';
 import { Select } from '../relay/Form';
 import { isLive, type Control, type Status } from './preview-state';
 

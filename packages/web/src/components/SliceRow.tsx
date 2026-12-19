@@ -8,7 +8,7 @@ import { PrBadge } from './PrBadge';
 import { Button } from './relay/Button';
 import { StatusRow } from './relay/Panel';
 import { SLICE_STATUS_TONE, StatusDot, type StatusTone, workTypeFromSlug } from './relay/Status';
-import { CueText, cueOf, isReady, statusText, type Entry, type PlanIndex } from './WorkBoard';
+import { CueText, cueOf, isReady, statusText, type Entry, type PlanIndex } from './work-index';
 
 export function WorkRows({ children }: { readonly children: ReactNode }) {
   return <div className="min-w-0 shrink-0 tabular-nums not-has-[[data-slice]]:overflow-hidden not-has-[[data-slice]]:rounded-lg not-has-[[data-slice]]:bg-card">{children}</div>;

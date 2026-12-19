@@ -5,7 +5,7 @@ import { createContext, useContext, useMemo, useSyncExternalStore, type CSSPrope
 import { cn } from '../ui/cn';
 import { SliceStatusBadge, SliceStatusIcon } from './relay/Status';
 import { EmptyState } from './relay/Panel';
-import { SliceWorkType, statusOf } from './WorkBoard';
+import { SliceWorkType, statusOf } from './work-index';
 
 /**
  * A milestone's slices as a read-only dependency graph on `@xyflow/react`: laid out by dependency depth (left→right,

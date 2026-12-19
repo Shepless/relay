@@ -11,7 +11,7 @@ import { Column, Divider, Row, Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
 import { Card, IconTile } from './relay/Panel';
 import { StatusBadge, type StatusTone } from './relay/Status';
-import { ago } from './WorkBoard';
+import { ago } from './work-index';
 
 const STATUS: Readonly<Record<ReturnType<typeof mcpCardStatus>, { readonly label: string; readonly tone: StatusTone }>> = {
   connected: { label: 'Connected', tone: 'completed' },

@@ -24,7 +24,7 @@ import { StatusDot, MILESTONE_STATUS_TONE } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
 import { Page, Sheet } from '../components/relay/Templates';
 import { useDraft, useRemote, type Remote } from '../components/SettingsPanel';
-import { ago } from '../components/WorkBoard';
+import { ago } from '../components/work-index';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';

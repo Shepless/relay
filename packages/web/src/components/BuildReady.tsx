@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
-import type { Milestone, PlanIndex } from './WorkBoard';
+import type { Milestone, PlanIndex } from './work-index';
 
 /** Queues every ready slice (of one milestone, when given); shown only while there is one. */
 export function BuildReady({ projectId, count, milestoneId, touch = false }: { readonly projectId: string; readonly count: number; readonly milestoneId?: MilestoneId; readonly touch?: boolean }) {

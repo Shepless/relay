@@ -14,7 +14,7 @@ import { Column, Divider, Grid, Row, Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { Card, EmptyState, IconTile } from '../components/relay/Panel';
 import { StatusBadge, type StatusTone } from '../components/relay/Status';
-import { ago } from '../components/WorkBoard';
+import { ago } from '../components/work-index';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
 import { useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';

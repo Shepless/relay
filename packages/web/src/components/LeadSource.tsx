@@ -1,7 +1,7 @@
 import type { SliceId } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { ChangedFilesList } from './diff/ChangedFilesList';
-import { ago } from './WorkBoard';
+import { ago } from './work-index';
 import { Menu } from './relay/Menu';
 import { EmptyState } from './relay/Panel';
 import { DiffStat } from './diff/DiffFile';
