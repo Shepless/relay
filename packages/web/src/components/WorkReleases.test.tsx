@@ -4,6 +4,7 @@ import type { MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test } from 'vitest';
 import { WorkReleases } from './WorkReleases';
+import { slicesWord } from './release-train';
 type Release = RpcOutput<'release.list'>['releases'][number];
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const [M6, M5, M7] = [id(100), id(101), id(102)] as [MilestoneId, MilestoneId, MilestoneId];
@@ -160,6 +161,27 @@ test('a release held back at the gate shows a save failure while its notes are f
   expect(disclosure.open).toBe(false);
   expect(alert?.textContent).toBe('Could not save notes');
   expect(alert?.closest('details:not([open])')).toBeNull();
+});
+test('an unpinned milestone release counts and lists only completed slices still available to publish', async () => {
+  const screen = render();
+  const train = RUNNING({ milestoneId: null, milestoneCode: null, sliceCount: 3 });
+  await screen.show('releases', { releases: [release({ sliceCount: 0 }), train, { ...SHIPPED, milestoneId: M6, milestoneCode: 'M6', sliceCount: 0 }] });
+  await openCard();
+  const completed = { state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [] };
+  const available = ['Board', 'Roadmap'];
+  await screen.show('plan', { milestones: [{
+    milestoneId: M6, code: 'M6', title: 'Work screen', purpose: '', status: 'active',
+    slices: [
+      ...available.map((title, i) => ({ ...completed, sliceId: id(i), title })),
+      { ...completed, sliceId: id(3), title: 'Pending', state: 'planned' },
+      { ...completed, sliceId: id(4), title: 'Pinned', releaseId: train.releaseId },
+    ],
+  }] });
+  const [open, inFlight, shipped] = Array.from(document.querySelectorAll('[data-kind="release"]'));
+  expect(open?.textContent).toContain(slicesWord(available.length));
+  expect(inFlight?.textContent).toContain(slicesWord(3));
+  expect(shipped?.textContent).toContain(slicesWord(0));
+  expect(Array.from(document.querySelectorAll('ul[aria-label="Included slices"] li'), (row) => row.firstElementChild?.textContent)).toEqual(available);
 });
 test('Changes on a release reads its combined diff once opened, and closes again', async () => {
   const screen = render();

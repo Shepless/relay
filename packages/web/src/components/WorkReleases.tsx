@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { sliceStatusOf, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { messageOf } from '../transport/error';
@@ -44,25 +44,43 @@ function useOpenPullRequests(projectId: string): Pulls {
   return pulls;
 }
 
-/** The plan's slices grouped by the release that shipped them and by milestone, or null until the plan has been read. */
-interface PlanSlices { readonly byRelease: ReadonlyMap<string, readonly PlanSlice[]>; readonly byMilestone: ReadonlyMap<string, readonly PlanSlice[]> }
+interface PlanSlices {
+  readonly byRelease: ReadonlyMap<string, readonly PlanSlice[]>;
+  readonly availableByMilestone: ReadonlyMap<string, readonly PlanSlice[]>;
+}
 
-function useSlicesByRelease(projectId: string): ((release: Release) => readonly PlanSlice[] | null) | null {
+function usePlanSlices(projectId: string): PlanSlices | null {
   const plan = useLastReady(useView({ name: 'plan', projectId }));
-  const grouped = useMemo((): PlanSlices | null => {
+  return useMemo(() => {
     if (plan === null) return null;
     const byRelease = new Map<string, PlanSlice[]>();
-    for (const slice of plan.milestones.flatMap((milestone) => milestone.slices)) {
-      if (slice.releaseId === null) continue;
-      const shipped = byRelease.get(slice.releaseId);
-      if (shipped === undefined) byRelease.set(slice.releaseId, [slice]);
-      else shipped.push(slice);
+    const availableByMilestone = new Map<string, PlanSlice[]>();
+    for (const milestone of plan.milestones) {
+      const available: PlanSlice[] = [];
+      for (const slice of milestone.slices) {
+        if (slice.releaseId === null) {
+          if (sliceStatusOf(slice).kind === 'merged') available.push(slice);
+          continue;
+        }
+        const pinned = byRelease.get(slice.releaseId);
+        if (pinned === undefined) byRelease.set(slice.releaseId, [slice]);
+        else pinned.push(slice);
+      }
+      availableByMilestone.set(milestone.milestoneId, available);
     }
-    return { byRelease, byMilestone: new Map(plan.milestones.map((milestone) => [milestone.milestoneId, milestone.slices])) };
+    return { byRelease, availableByMilestone };
   }, [plan]);
-  // A combined release spans milestones and a reused milestone spans releases, so the slices that carry the release's id
-  // are its own; only a release none has shipped yet (still in flight) falls back to its milestone's slices.
-  return useMemo(() => (grouped === null ? null : (release: Release) => grouped.byRelease.get(release.releaseId) ?? (release.milestoneId === null ? undefined : grouped.byMilestone.get(release.milestoneId)) ?? null), [grouped]);
+}
+
+function releaseContents(release: Release, plan: PlanSlices | null) {
+  const pinned = plan?.byRelease.get(release.releaseId) ?? null;
+  const count = release.sliceCount ?? pinned?.length;
+  // The releases view counts pins. Publishing an unpinned legacy milestone takes its available slices instead.
+  if (release.state !== 'released' && release.milestoneId !== null && (count ?? 0) === 0) {
+    const slices = plan?.availableByMilestone.get(release.milestoneId) ?? null;
+    return { slices, count: slices?.length };
+  }
+  return { slices: pinned, count };
 }
 
 /** Keyed on the project, so nothing read for one project (its releases, its pull requests) shows under another. */
@@ -93,7 +111,7 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
   const entry = useView({ name: 'releases', projectId });
   const value = useLastReady(entry);
   const pulls = useOpenPullRequests(projectId);
-  const slicesOf = useSlicesByRelease(projectId);
+  const plan = usePlanSlices(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const [openId, setOpenId] = useState<string | null>(null);
   if (value === null) return <ReleasesPending error={entry.status === 'error' ? entry.message : null} />;
@@ -106,7 +124,7 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
   // the open pull requests belong to the newest release still in flight
   const disclosure = (release: Release, newest: boolean): DisclosureProps => ({
     projectId, release, phone,
-    slices: slicesOf?.(release) ?? null,
+    ...releaseContents(release, plan),
     pulls: newest ? pulls : NO_PULLS,
     open: openId === release.releaseId,
     onToggle: () => setOpenId((current) => (current === release.releaseId ? null : release.releaseId)),
@@ -153,7 +171,7 @@ function ReleaseGroups({ projectId, train, latest, phone, prepared, shipped }: R
 interface DisclosureProps {
   readonly projectId: string;
   readonly release: Release;
-  /** The release's slices from the plan, or null until it is read or when the plan holds neither them nor the milestone. */
+  readonly count: number | undefined;
   readonly slices: readonly PlanSlice[] | null;
   readonly pulls: Pulls;
   readonly open: boolean;
@@ -233,11 +251,10 @@ function decisions(release: Release, size: ButtonSize, calls: ReturnType<typeof 
 }
 
 function ReleaseCard(props: DisclosureProps) {
-  const { projectId, release, slices, phone, open, onToggle } = props;
+  const { projectId, release, count, phone, open, onToggle } = props;
   const calls = useReleaseCalls(projectId, release);
   const [asking, setAsking] = useState(false);
   const status = releaseStatusOf(release);
-  const count = release.sliceCount ?? slices?.length;
   const title = [release.version, plainTitle(milestoneName(release))].filter(Boolean).join(' · ');
   return (
     <Column>
