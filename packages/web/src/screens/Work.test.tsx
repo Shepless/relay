@@ -77,7 +77,7 @@ const card = (sliceId: SliceId) => document.querySelector<HTMLElement>(`[data-sl
 const pressable = (sliceId: SliceId) => card(sliceId).querySelector<HTMLElement>('[role="button"]') as HTMLElement;
 const slicesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[data-slice]') ?? [], (each) => each.getAttribute('data-slice'));
 const dialog = () => document.querySelector('[role="dialog"]');
-const openSliceCode = () => dialog()?.querySelector('header code')?.textContent;
+const openSliceHeader = () => dialog()?.querySelector('header')?.textContent;
 const press = (element: Element, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
 /** Types into a React-controlled input as the browser does: the native value, then `input`. */
 const type = (input: HTMLInputElement, value: string) => act(() => {
@@ -146,7 +146,7 @@ test('the Roadmap rail picks a milestone whose slices are rows with their badge,
   expect(dialog()).toBeNull();
   await click(pressable(BLOCKED));
   await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
-  expect(openSliceCode()).toBe('M6-03');
+  expect(openSliceHeader()).toContain('M6 › 03');
   await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement); // the inspector's Close is an icon button
   await click(button('Build ready · 2'));
   expect(screen.calls('pipeline.build').at(-1)).toEqual({ target: 'ready', milestoneId: M1 });
@@ -297,7 +297,7 @@ test('at 390px the Board has lane pills, a card that opens its slice, and a stic
     await click(seg('Planned'));
     await click(pressable(READY));
     await screen.show('slice', { ...DETAIL, sliceId: READY, state: 'planned' });
-    expect(openSliceCode()).toBe('M6-02');
+    expect(openSliceHeader()).toContain('M6 › 02');
     await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
     await click(button('Build ready · 1'));
     expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
@@ -366,7 +366,7 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
 test('a ?slice= deep link opens that slice and closing it clears only ?slice', async () => {
   const screen = await render(`#/p/p1/work?tab=board&slice=${BLOCKED}`);
   await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
-  expect(openSliceCode()).toBe('M6-03');
+  expect(openSliceHeader()).toContain('M6 › 03');
   await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
   expect(dialog()).toBeNull();
   expect(window.location.hash).toBe('#/p/p1/work?tab=board');
