@@ -110,34 +110,36 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   splashOnly();
   act(() => app.root.unmount());
 });
-const reloadOffers = () => Array.from(document.querySelectorAll('[role="status"]')).filter((each) => each.textContent?.includes('Reload to use the new version'));
-const pressIn = (container: Element, label: string) => act(() => Array.from(container.querySelectorAll('button')).find((each) => each.textContent === label || each.getAttribute('aria-label') === label)?.click());
-test('a tab whose bundle is older than the host after a reconnect offers one reload, which never reloads by itself, and a dismissal holds until the host version changes again', async () => {
+const reloadButton = () => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.startsWith('Reload for'));
+const pillText = () => document.querySelector('footer .rounded-full')?.textContent;
+test('a tab behind the host after a reconnect offers a reload in the status pill, which never reloads by itself; matching versions, offline and the update splash show none', async () => {
   const app = renderApp('#/home', { bundleVersion: '3.20.0' });
-  expect(reloadOffers()).toHaveLength(0);
-  await app.patch('host', { ...EXISTING_HOST, version: '3.21.0' });
-  const [offer, ...others] = reloadOffers();
-  expect(others).toHaveLength(0);
+  expect(reloadButton()).toBeUndefined();
+  await app.patch('host', { ...EXISTING_HOST, version: 'v3.21.0', updateAvailable: 'v3.22.0' });
+  expect(reloadButton()?.textContent).toBe('Reload for v3.21.0');
+  expect(document.querySelector('[role="status"]')).toBeNull();
+  expect(document.querySelector('footer a')).toBeNull();
   expect(app.reload).not.toHaveBeenCalled();
-  pressIn(offer as Element, 'Reload');
+  act(() => reloadButton()?.click());
   expect(app.reload).toHaveBeenCalledTimes(1);
-  pressIn(offer as Element, 'Dismiss');
-  expect(reloadOffers()).toHaveLength(0);
-  await app.patch('host', { ...EXISTING_HOST, version: '3.21.0', updateAvailable: null });
-  expect(reloadOffers()).toHaveLength(0);
-  await app.patch('host', { ...EXISTING_HOST, version: '3.22.0' });
-  expect(reloadOffers()).toHaveLength(1);
+  await app.patch('host', { ...EXISTING_HOST, version: 'v3.20.0', updateAvailable: 'v3.22.0' });
+  expect(reloadButton()).toBeUndefined();
+  expect(document.querySelector('footer a')?.textContent).toBe('v3.20.0');
+  await app.patch('host', { ...EXISTING_HOST, version: 'v3.21.0' });
+  act(() => app.events?.closed());
+  expect(reloadButton()).toBeUndefined();
+  expect(pillText()).toContain('Offline');
+  expect(pillText()).toContain('v3.21.0');
   act(() => app.root.unmount());
 });
-test('no reload is offered while the versions match, or while the update splash is up', async () => {
+test('the reload control is reachable in the phone drawer with a 44px target', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 999px)', addEventListener() {}, removeEventListener() {} }));
   const app = renderApp('#/home', { bundleVersion: '3.20.0' });
-  await app.patch('host', { ...EXISTING_HOST, version: '3.20.0' });
-  expect(reloadOffers()).toHaveLength(0);
-  await app.patch('host', { ...EXISTING_HOST, version: '3.21.0' });
-  expect(reloadOffers()).toHaveLength(1);
-  act(() => app.events?.message(JSON.stringify({ type: 'server.lifecycle', mode: 'updating', fromVersion: '3.20.0', toVersion: '3.21.0', startedAt: 1, fromBootId: 'old-boot' })));
-  expect(reloadOffers()).toHaveLength(0);
+  await app.patch('host', { ...EXISTING_HOST, version: 'v3.21.0' });
+  act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Open navigation"]')?.click());
+  expect(reloadButton()?.className).toContain('min-h-11');
   act(() => app.root.unmount());
+  vi.unstubAllGlobals();
 });
 const dockIcon = (section: string) => document.querySelector<HTMLButtonElement>(`[data-settings-dock] button[data-settings-section="${section}"]`);
 const modalTitle = () => document.querySelector('[data-slot="modal"] h2')?.textContent;

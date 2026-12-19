@@ -1,9 +1,8 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
-import { BUNDLE_VERSION } from './build-version';
+import { BUNDLE_VERSION, bundleIsBehind } from './build-version';
 import { FirstRunWizard } from './components/FirstRunWizard';
 import { QuickSwitcher } from './components/QuickSwitcher';
-import { StaleBundleOffer } from './components/StaleBundleOffer';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
@@ -138,6 +137,7 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
         unreadScreens={unreadScreens}
         version={version}
         updateTo={updateTo}
+        onReload={bundleIsBehind(bundleVersion, version) ? reload : null}
         offline={offline}
       >
         <Page location={location} projectId={projectId} themePreference={themePreference} />
@@ -154,8 +154,6 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
         updateTo={updateTo}
         offline={offline}
       />
-      {/* The host's version is read on load and after every reconnect, so a tab that missed the update message still learns of it. */}
-      <StaleBundleOffer bundleVersion={bundleVersion} hostVersion={version} reload={reload} />
     </FirstRunGate>
   );
 }

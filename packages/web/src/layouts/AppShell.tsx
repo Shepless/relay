@@ -24,6 +24,8 @@ interface AppShellProps {
   readonly version: string | null;
   /** The newer version the owner can update to, if any. */
   readonly updateTo: string | null;
+  /** Reloads the page when this tab runs older web code than the server (it missed the update); null when it is current. */
+  readonly onReload?: (() => void) | null;
   /** Whether the socket to the server is down: System settings cannot be opened then. */
   readonly offline?: boolean;
   readonly children: ReactNode;
@@ -58,7 +60,7 @@ interface NavigationProps extends Omit<AppShellProps, 'children'> {
   setDrawerOpen: (open: boolean) => void;
 }
 
-function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, offline, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
+function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, onReload = null, offline, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
   const close = () => setDrawerOpen(false);
   const project = location.kind === 'project' ? location : null;
   const pages = PROJECT_NAV.map((item): NavItem => ({
@@ -78,7 +80,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
       const item = PROJECT_NAV.find(page => page.id === value);
       if (item) { close(); navigate(projectHref(project.projectId, item.id)); }
     }} />,
-    footer: <SidebarFooter location={location} touch={phone} offline={offline} version={version} updateTo={updateTo} onNavigate={close} />,
+    footer: <SidebarFooter location={location} touch={phone} offline={offline} version={version} updateTo={updateTo} onReload={onReload} onNavigate={close} />,
   };
   return phone ? <NavDrawer {...sidebar} open={drawerOpen} onOpenChange={setDrawerOpen} />
     : <NavRail {...sidebar} className="w-[var(--workspace-left)] border-r border-hairline" />;
@@ -117,10 +119,11 @@ interface RailProps {
   readonly offline: boolean;
   readonly version: string | null;
   readonly updateTo: string | null;
+  readonly onReload: (() => void) | null;
   readonly onNavigate: () => void;
 }
 
-function SidebarFooter({ location, touch, offline, version, updateTo, onNavigate }: RailProps) {
+function SidebarFooter({ location, touch, offline, version, updateTo, onReload, onNavigate }: RailProps) {
   const activeSection = location.settings?.section ?? null;
   // Another section replaces the open one in place, so Back still closes Settings in one step.
   const go = (href: string) => {
@@ -142,7 +145,7 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onNavigate
           <span aria-hidden="true" className={cn('size-1.5 rounded-full', offline ? 'bg-muted-foreground' : 'bg-success')} />
           {offline ? 'Offline' : 'Connected'}
         </span>
-        {version !== null && <><span aria-hidden>·</span><VersionLine version={version} updateTo={updateTo} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} /></>}
+        {version !== null && <><span aria-hidden>·</span><VersionLine version={version} updateTo={updateTo} onReload={offline ? null : onReload} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} /></>}
       </div>
     </footer>
   );
@@ -231,16 +234,30 @@ function PhoneLeading({ menuDot, drawerOpen, projectTitle, onMenu, onProject }: 
 interface VersionLineProps {
   readonly version: string;
   readonly updateTo: string | null;
+  /** The reload to offer in place of the version (never while offline, when the server cannot be reached to load from). */
+  readonly onReload: (() => void) | null;
   readonly offline: boolean;
   /** Server & Updates' Updates tab, over the page the owner is on. */
   readonly href: string;
   readonly onOpen: (href: string) => void;
 }
 
-/** The running version and, when there is one, the update to take (not while offline, when settings cannot open). */
-function VersionLine({ version, updateTo, offline, href, onOpen }: VersionLineProps) {
+/**
+ * The running version and, when there is one, the update to take (not while offline, when settings cannot open). A tab
+ * behind the server offers its reload first, since only a reload shows the server's own state correctly.
+ */
+function VersionLine({ version, updateTo, onReload, offline, href, onOpen }: VersionLineProps) {
   const pill = 'break-all';
   const label = shownVersion(version);
+  if (onReload !== null) {
+    return (
+      <button type="button" onClick={onReload}
+        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md text-primary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary min-[1000px]:min-h-0 min-[1000px]:min-w-0">
+        <Icon name="rotate-cw" size={12} />
+        <span className={pill}>Reload for {label}</span>
+      </button>
+    );
+  }
   if (updateTo === null) return <span className={pill}>{label}</span>;
   const action = `Update to ${shownVersion(updateTo)}`;
   if (offline) return <span className={pill} aria-disabled="true" title={action}>{label}</span>;
