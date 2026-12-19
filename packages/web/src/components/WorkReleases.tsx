@@ -96,14 +96,33 @@ const awaitsOwner = (release: Release): boolean => release.state === 'awaiting_g
 /** The next train, only once it carries a slice. */
 const trainOf = (train: Train | undefined): Train | null => (train !== undefined && train.slices.length > 0 ? train : null);
 
-function ReleasesPending({ error }: { readonly error: string | null }) {
-  if (error !== null) return <Failure message={error} />;
+function CardSkeleton({ title, meta, actions = false }: { title: string; meta: string; actions?: boolean }) {
   return (
-    <div role="status" aria-label="Loading releases" aria-busy="true" className="flex flex-col gap-3">
-      <Skeleton className="h-3 w-28" />
-      <Skeleton className="h-48 rounded-lg" />
-      <Skeleton className="mt-1 h-3 w-20" />
-      <Skeleton className="h-14 rounded-lg" />
+    <div className="flex flex-col gap-2 rounded-lg border bg-card p-3">
+      <div className="flex items-center gap-2">
+        <Skeleton className="size-4 rounded-full" />
+        <Skeleton className={cn('h-3.5', title)} />
+        {actions && <Skeleton className="ml-auto h-3 w-7" />}
+      </div>
+      <Skeleton className={cn('ml-6 h-3', meta)} />
+      {actions && (
+        <div className="flex gap-2 md:ml-6">
+          <Skeleton className="h-11 w-30 rounded-full md:h-7" />
+          <Skeleton className="h-11 w-18 rounded-full md:h-7" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReleasesPending() {
+  return (
+    <div role="status" aria-label="Loading releases" aria-busy="true" className="flex flex-col gap-2">
+      <Skeleton className="mx-1 my-2 h-3.5 w-28" />
+      <CardSkeleton title="w-[62%]" meta="w-[46%]" actions />
+      <Skeleton className="mx-1 mt-5 mb-2 h-3.5 w-20" />
+      <CardSkeleton title="w-[54%]" meta="w-[38%]" />
+      <CardSkeleton title="w-[48%]" meta="w-[30%]" />
     </div>
   );
 }
@@ -133,7 +152,8 @@ function ReleaseList({ projectId, value, footer, error }: {
   const gates = useReleaseGates(value?.releases);
   const cards = useRef(new Map<string, HTMLDivElement>());
   const [openId, setOpenId] = useState<string | null>(null);
-  if (value === null) return <ReleasesPending error={error} />;
+  if (error !== null) return <EmptyState tone="error" icon="circle-alert" title="Releases could not be read" description={error} />;
+  if (value === null) return <ReleasesPending />;
   const prepared = value.releases.filter((release) => release.state !== 'released');
   const shipped = value.releases.filter((release) => release.state === 'released');
   const train = trainOf(value.train);
@@ -235,8 +255,11 @@ function Group({ name, tone, count, children }: {
   );
 }
 
+type GateDecision = 'go' | 'notYet' | 'dismiss' | 'abort';
+type GateAction = GateDecision | 'retry' | 'image';
+
 interface Gate extends ReleaseActionState {
-  readonly image: boolean;
+  readonly action: GateAction | null;
   readonly draft: string | null;
 }
 
@@ -247,7 +270,7 @@ function useReleaseGates(releases: readonly Release[] | undefined) {
   const gates = new Map<string, Store<Gate>>();
   for (const release of releases ?? []) {
     const key = gateKey(release);
-    gates.set(key, previous.get(key) ?? new Store<Gate>({ image: false, busy: false, error: null, draft: null }));
+    gates.set(key, previous.get(key) ?? new Store<Gate>({ action: null, busy: false, error: null, draft: null }));
   }
   if (gates.size !== previous.size || [...gates.keys()].some((key) => !previous.has(key))) setPrevious(gates);
   return gates;
@@ -258,17 +281,19 @@ const gateKey = (release: Release) => `${release.releaseId}:${release.state}:${r
 function useReleaseCalls({ projectId, release, gate }: ReleaseCardProps) {
   const socket = useTransport();
   const state = useStore(gate, (value) => value);
-  const run = (call: () => Promise<unknown>, image = false) => runReleaseAction(call, (result) =>
-    gate.update((current) => ({ ...result, image, draft: image ? current.draft : null })));
+  const run = (action: GateAction, call: () => Promise<unknown>) => runReleaseAction(call, (result) => {
+    const keepDraft = action === 'image' || (action === 'notYet' && (result.busy || result.error !== null));
+    gate.update((current) => ({ ...result, action, draft: keepDraft ? current.draft : null }));
+  });
   const setDraft = (draft: string | null) => gate.update((current) => ({ ...current, draft }));
-  const decide = (decision: 'go' | 'notYet' | 'dismiss' | 'abort', note = '') =>
-    void run(() => socket.call('release.decide', { ...(release.milestoneId === null ? { releaseId: release.releaseId } : { milestoneId: release.milestoneId }), decision, ...(note === '' ? {} : { note }) }, projectId));
+  const decide = (decision: GateDecision, note = '') =>
+    void run(decision, () => socket.call('release.decide', { ...(release.milestoneId === null ? { releaseId: release.releaseId } : { milestoneId: release.milestoneId }), decision, ...(note === '' ? {} : { note }) }, projectId));
   // Retrying a milestone's release also retries its held slices; a train (no milestone) retries the release alone.
-  const retry = () => void run(() => (release.milestoneId === null
+  const retry = () => void run('retry', () => (release.milestoneId === null
     ? socket.call('release.decide', { releaseId: release.releaseId, decision: 'retry' }, projectId)
     : socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId)));
-  const runImage = (call: () => Promise<unknown>) => run(call, true);
-  return { ...state, setDraft, decide, retry, runImage };
+  const runImage = (call: () => Promise<unknown>) => run('image', call);
+  return { ...state, pending: state.busy ? state.action : null, image: state.action === 'image', setDraft, decide, retry, runImage };
 }
 
 type Calls = ReturnType<typeof useReleaseCalls>;
@@ -277,21 +302,30 @@ const Failure = ({ message }: { readonly message: string }) => <p role="alert" c
 
 const hasDecisions = (release: Release) => release.state === 'awaiting_gate' || release.state === 'held';
 
+function MoreActions({ calls, size, drawer, version }: {
+  calls: Calls; size: 'sm' | 'md' | 'touch'; drawer: boolean; version: string | null;
+}) {
+  const props = { size, className: cn('flex-none!', drawer && 'mr-auto') };
+  const label = 'More release actions';
+  if (calls.busy) {
+    return <Button {...props} className={cn(props.className, 'aspect-square px-0')} disabled aria-label={label} icon="ellipsis" loading={calls.pending === 'dismiss'} />;
+  }
+  return <ActionMenu {...props} label={label}
+    items={[{ id: 'dismiss', label: version === null ? 'Dismiss' : `Dismiss ${version}`, onSelect: () => calls.decide('dismiss') }]} />;
+}
+
 function decisions(release: Release, size: 'sm' | 'md' | 'touch', calls: Calls, drawer: boolean) {
   if (!hasDecisions(release)) return null;
   const { busy, decide, retry } = calls;
   return (
     <ButtonGroup stretch={size === 'touch'} className={cn(drawer && 'w-full flex-row-reverse')}>
       {release.state === 'held'
-        ? <Button className="rounded-full" variant={drawer ? 'primary' : 'outline'} icon="refresh-cw" size={size} disabled={busy} onClick={retry}>Retry</Button>
-        : <Button className="min-w-0 rounded-full max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} onClick={() => decide('go')}>
+        ? <Button className="rounded-full" variant={drawer ? 'primary' : 'outline'} icon="refresh-cw" size={size} disabled={busy} loading={calls.pending === 'retry'} onClick={retry}>Retry</Button>
+        : <Button className="min-w-0 rounded-full max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} loading={calls.pending === 'go'} onClick={() => decide('go')}>
             <span className="truncate">{`Release ${release.version ?? 'it'}`}</span>
           </Button>}
       {awaitsOwner(release) && <Button className={cn('rounded-full max-md:px-3', !drawer && 'max-md:flex-none!')} size={size} disabled={busy || calls.draft !== null} onClick={() => calls.setDraft('')}>Not yet</Button>}
-      {!pastPublishPoint(release) && (
-        <ActionMenu label="More release actions" size={size} className={cn('flex-none!', drawer && 'mr-auto')}
-          items={[{ id: 'dismiss', label: release.version === null ? 'Dismiss' : `Dismiss ${release.version}`, disabled: busy, onSelect: () => decide('dismiss') }]} />
-      )}
+      {!pastPublishPoint(release) && <MoreActions calls={calls} size={size} drawer={drawer} version={release.version} />}
     </ButtonGroup>
   );
 }
@@ -319,7 +353,7 @@ function ReleaseInspector(props: ReleaseCardProps & { pulls: Pulls; planError: s
   if (!props.open) return null;
   const focusCard = () => cards.current.get(release.releaseId)?.querySelector<HTMLElement>('[data-kind="release"]')?.focus();
   return (
-    <ReleaseSlideOver {...props} notes={notes} images={images} busy={calls.busy}
+    <ReleaseSlideOver {...props} notes={notes} images={images} busy={calls.busy} aborting={calls.pending === 'abort'}
       onAbort={() => calls.decide('abort')} onClose={props.onToggle} focusCard={focusCard}
       footer={<>
         {calls.draft === null && decisions(release, phone ? 'touch' : 'md', calls, true)}

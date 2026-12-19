@@ -1,10 +1,10 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { useState, type ComponentProps, type ReactNode } from 'react';
-import { Button } from '../ui/button';
+import { Button } from './relay/Button';
 import { Textarea } from '../ui/textarea';
 import { messageOf } from '../transport/error';
 import type { S1StepTrack } from './StepTrack';
-import type { StatusTone } from './relay/Status';
+import { StatusIcon, type StatusTone } from './relay/Status';
 
 /**
  * Release presentation shared by the Releases screen and Lead Chat's release card: the status words, the step track, the
@@ -22,17 +22,22 @@ const PUBLISH_PHASE_LABEL: Readonly<Record<NonNullable<Release['publishPhase']>,
 };
 
 /** A release's one status word and tone: being prepared and publishing both read as releasing, a held one as failed. */
-export const RELEASE_STATUS: Readonly<Record<Release['state'], { readonly word: string; readonly tone: StatusTone; readonly sub: string }>> = {
-  awaiting_gate: { word: 'Awaiting you', tone: 'needs_user', sub: 'ready to ship' },
-  pending: { word: 'Releasing', tone: 'building', sub: 'preparing' },
-  running: { word: 'Releasing', tone: 'building', sub: 'publishing' },
-  held: { word: 'Failed', tone: 'failed', sub: 'publish failed' },
-  released: { word: 'Released', tone: 'released', sub: 'shipped' },
+type Status = { readonly word: string; readonly tone: StatusTone };
+const RELEASE_STATUS: Readonly<Record<Release['state'], Status>> = {
+  awaiting_gate: { word: 'Awaiting you', tone: 'needs_user' },
+  pending: { word: 'Releasing', tone: 'building' },
+  running: { word: 'Releasing', tone: 'building' },
+  held: { word: 'Failed', tone: 'failed' },
+  released: { word: 'Released', tone: 'released' },
 };
 
 /** A release's one status word and tone as the Releases screen shows it: one the owner held back at the gate reads as held, a failed publish as failed. */
-export function releaseStatusOf(release: Release): (typeof RELEASE_STATUS)[Release['state']] {
-  return release.state === 'awaiting_gate' && release.notYet ? { word: 'Held', tone: 'held', sub: 'held back' } : RELEASE_STATUS[release.state];
+export function releaseStatusOf(release: Release): Status {
+  return release.state === 'awaiting_gate' && release.notYet ? { word: 'Held', tone: 'held' } : RELEASE_STATUS[release.state];
+}
+
+export function ReleaseStatus({ tone, word }: Status) {
+  return <span className="inline-flex items-center gap-1"><StatusIcon tone={tone} size={14} />{word}</span>;
 }
 
 export const milestoneName = (release: Release): string => (release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`);
@@ -105,10 +110,10 @@ export function NoteForm({ confirm, prompt, draft, optional = false, busy, touch
   const size = touch ? 'touch' : 'sm';
   return (
     <div className="flex w-full flex-col gap-1.5">
-      <Textarea aria-label={prompt} placeholder={prompt} rows={2} value={note} onChange={(event) => setNote(event.target.value)} />
+      <Textarea disabled={busy} aria-label={prompt} placeholder={prompt} rows={2} value={note} onChange={(event) => setNote(event.target.value)} />
       <div className="flex gap-1.5">
-        <Button size={size} variant="primary" className="cursor-pointer" disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
-        <Button size={size} variant="ghost" className="cursor-pointer" onClick={onCancel}>Cancel</Button>
+        <Button size={size} variant="primary" loading={busy} disabled={!optional && trimmed === ''} onClick={() => onSend(trimmed)}>{confirm}</Button>
+        <Button size={size} variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>
     </div>
   );

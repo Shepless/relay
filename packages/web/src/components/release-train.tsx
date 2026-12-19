@@ -71,7 +71,7 @@ function CutControls({ projectId, latest, phone, footer }: Omit<TrainCardProps, 
   const tag = bump === 'custom' ? custom.trim() : versions[bump];
   const cut = (
     <Button className="rounded-full" variant="primary" icon="rocket" size={phone ? 'touch' : 'md'}
-      disabled={busy || tag === ''} onClick={() => void run(() => socket.call('release.cut', { title: tag }, projectId))}>
+      loading={busy} disabled={tag === ''} onClick={() => void run(() => socket.call('release.cut', { title: tag }, projectId))}>
       Cut release
     </Button>
   );
@@ -91,10 +91,10 @@ function CutControls({ projectId, latest, phone, footer }: Omit<TrainCardProps, 
             { value: 'minor', label: `Minor ${versions.minor}` },
             { value: 'major', label: `Major ${versions.major}` },
             { value: 'custom', label: 'Custom' },
-          ]}
+          ].map((item) => ({ ...item, disabled: busy }))}
         />
       </div>
-      {bump === 'custom' && <Input className="max-md:h-11" aria-label="Custom tag" placeholder={versions.minor} value={custom} onChange={(event) => setCustom(event.target.value)} />}
+      {bump === 'custom' && <Input disabled={busy} className="max-md:h-11" aria-label="Custom tag" placeholder={versions.minor} value={custom} onChange={(event) => setCustom(event.target.value)} />}
       {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
       <div className="flex items-start gap-3">
         <span className="min-w-0 flex-1 text-xs text-muted-foreground">Relay writes release notes and verifies in a clean worktree, then waits for your approval before publishing.</span>

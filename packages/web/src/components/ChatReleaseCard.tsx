@@ -5,14 +5,14 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/colla
 import { S1StepTrack } from './StepTrack';
 import { Badge } from './relay/Badge';
 import { ChatMarkdown } from './ChatMarkdown';
-import { CardStatus, CardActions, CardError, cardHead, InlineCard, pastOutcome, useCardAction, type CardTone } from './InlineCard';
+import { CardActions, CardError, cardHead, InlineCard, pastOutcome, useCardAction, type CardTone } from './InlineCard';
 import { plainTitle } from './display-subject';
 import { Skeleton } from './relay/Extras';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { WorkTypeLabel } from './relay/Status';
-import { NoteForm, releaseStatusOf, ReleaseNotices, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, type Release } from './release-parts';
+import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 /**
  * A milestone's release in Lead Chat. Given the project's release actions it follows the `releases` view itself, so it
@@ -133,7 +133,7 @@ function OpenRelease({ release, actions }: { readonly release: Release; readonly
         <>
           <strong className="font-semibold">Release</strong>
           {release.version !== null && <Badge className="max-w-full truncate">{release.version}</Badge>}
-          <span className="ml-auto"><CardStatus tone={status.tone}>{word}</CardStatus></span>
+          <span className="ml-auto"><ReleaseStatus tone={status.tone} word={word} /></span>
         </>
       }
     >
@@ -289,7 +289,7 @@ function SettledRelease({ shown, title, stats, settledAnswer }: { readonly shown
   const waiting = shown.kind === 'loading' || shown.kind === 'error';
   const status = shown.kind === 'loading'
     ? <div aria-busy="true" aria-label="Loading release"><Skeleton className="shimmer h-4 w-20 motion-safe:animate-none" /></div>
-    : <CardStatus tone={waiting ? 'planned' : 'archived'}>{SETTLED_BADGE[shown.kind]}</CardStatus>;
+    : <ReleaseStatus tone={waiting ? 'planned' : 'archived'} word={SETTLED_BADGE[shown.kind]} />;
   const outcome = shown.kind === 'dismissed' ? 'Dismissed: these slices were not released.' : (settledAnswer ?? 'Release settled');
   return (
     <InlineCard

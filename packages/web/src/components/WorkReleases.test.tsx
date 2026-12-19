@@ -35,9 +35,27 @@ const tab = (name: string) => act(() => void buttons().find((each) => each.getAt
 const drawerButton = (name: string) => buttons().find((each) => each.closest('[role="dialog"]') && each.textContent?.trim() === name) as HTMLButtonElement;
 const sections = () => Array.from(document.querySelectorAll('section'));
 const RUNNING = (over: Partial<Release> = {}) => release({ releaseId: 'rel-7', milestoneId: M7, milestoneCode: 'M7', milestoneTitle: 'Next', version: '3.7.0', state: 'running', publishPhase: 'push', ...over });
+test('the releases view leaves loading for an empty page and replaces stale data on a read failure', async () => {
+  const screen = render();
+  expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
+  await screen.show('releases', { releases: [] });
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  expect(document.querySelector('[data-empty-state="page"]')).not.toBeNull();
+  await screen.show('releases', { releases: [release()] });
+  expect(button('Release 3.6.0').disabled).toBe(false);
+  await screen.failView('releases', 'engine unavailable');
+  expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('engine unavailable');
+  expect(document.querySelector('[data-kind="release"]')).toBeNull();
+});
+
 test('the gate goes, holds back with a note, or dismisses from the menu, and a failed release retries', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release()] });
+  await click(button('Release 3.6.0'));
+  expect(button('Release 3.6.0').getAttribute('aria-busy')).toBe('true');
+  expect(button('Not yet').disabled).toBe(true);
+  expect(button('More release actions').disabled).toBe(true);
+  await screen.fail('release.decide', 'tag already exists');
   await click(button('Not yet'));
   change(document.querySelector('textarea') as HTMLElement, '  After the demo ');
   await openCard();
@@ -54,6 +72,7 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   expect([document.querySelector('[role="alert"]')?.textContent, button('Release 3.6.0').disabled]).toEqual(['already dismissed', false]);
   await click(button('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([
+    { milestoneId: M6, decision: 'go' },
     { milestoneId: M6, decision: 'notYet', note: 'After the demo today' },
     { milestoneId: M6, decision: 'dismiss' },
     { milestoneId: M6, decision: 'go' },
@@ -93,6 +112,8 @@ test('a train ready to cut lists its slices by milestone and cuts with the chose
   await click(button('Show 2 slices'));
   expect(card.querySelector('code')?.textContent).toBe('b4780de');
   await click(button('Cut release'));
+  expect(button('Cut release').getAttribute('aria-busy')).toBe('true');
+  expect(button('Custom').disabled).toBe(true);
   expect(screen.calls('release.cut')).toEqual([{ title: 'v3.6.0' }]);
   await screen.fail('release.cut', 'a release is already open');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('a release is already open');

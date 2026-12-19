@@ -9,14 +9,14 @@ import { Sheet } from './relay/Templates';
 import { Tabs } from './relay/Tabs';
 import { plainTitle } from './display-subject';
 import { S1StepTrack } from './StepTrack';
-import { StatusIcon, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
 import { milestoneLabel, slicesWord } from './release-train';
-import { ReleaseNotices, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
+import { ReleaseNotices, ReleaseStatus, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
 export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
@@ -33,6 +33,7 @@ interface ReleaseSlideOverProps {
   readonly pulls: Pulls;
   readonly phone: boolean;
   readonly busy: boolean;
+  readonly aborting: boolean;
   readonly onAbort: () => void;
   readonly notes: ReturnType<typeof useReleaseNotes>;
   readonly images: ReturnType<typeof useImageDecisions>;
@@ -77,10 +78,9 @@ export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
 }
 
 function ReleaseMetadata({ release, count }: Pick<ReleaseSlideOverProps, 'release' | 'count'>) {
-  const status = releaseStatusOf(release);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-muted-foreground">
-      <span className="inline-flex items-center gap-1"><StatusIcon tone={status.tone} size={14} />{status.word}</span>
+      <ReleaseStatus {...releaseStatusOf(release)} />
       {count !== undefined && <span>{slicesWord(count)}</span>}
       {release.commitId !== null && <CommitLine commitId={release.commitId} />}
       <span>{ago(release.releasedAt ?? release.updatedAt)}</span>
@@ -88,11 +88,11 @@ function ReleaseMetadata({ release, count }: Pick<ReleaseSlideOverProps, 'releas
   );
 }
 
-function ReleaseFooter({ release, phone, busy, onAbort, footer }: ReleaseSlideOverProps) {
+function ReleaseFooter({ release, phone, busy, aborting, onAbort, footer }: ReleaseSlideOverProps) {
   const preparing = release.state === 'pending' || release.state === 'running';
   return (
     <>
-      {preparing && <Button variant="danger" className="ml-auto max-md:w-full" size={phone ? 'touch' : 'md'} disabled={busy || pastPublishPoint(release)} onClick={onAbort}>Abort release</Button>}
+      {preparing && <Button variant="danger" className="ml-auto max-md:w-full" size={phone ? 'touch' : 'md'} loading={aborting} disabled={busy || pastPublishPoint(release)} onClick={onAbort}>Abort release</Button>}
       {footer}
     </>
   );
@@ -250,7 +250,7 @@ function ReleaseNotesEditor({ projectId, release, phone, notes }: ReleaseSlideOv
           <>
             <Textarea aria-label="Release notes markdown" rows={10} className="font-mono" value={draft} onChange={(event) => setDraft(event.target.value)} />
             <div className="flex gap-1.5">
-              <Button size={size} variant="primary" disabled={busy || draft === release.notes} onClick={() => void run(() => socket.call('release.editNotes', { releaseId: release.releaseId, notes: draft }, projectId))}>Save notes</Button>
+              <Button size={size} variant="primary" loading={busy} disabled={draft === release.notes} onClick={() => void run(() => socket.call('release.editNotes', { releaseId: release.releaseId, notes: draft }, projectId))}>Save notes</Button>
               <Button size={size} variant="ghost" disabled={busy} onClick={() => setDraft(null)}>Discard</Button>
             </div>
           </>
