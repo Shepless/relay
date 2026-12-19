@@ -60,7 +60,7 @@ type ImageActions = ReturnType<typeof useImageDecisions>;
 export function PublishImages({ release, actions }: { readonly release: Release; readonly actions: ImageActions }) {
   if (!hasPublishImages(release)) return null;
   const { publishedImages, publishPlan } = release;
-  if (release.state === 'released') return publishedImages != null ? <ShippedImages title="Published images" images={publishedImages} /> : null;
+  if (release.state === 'released') return publishedImages != null ? <ShippedImages title="Published images" images={publishedImages} plan={publishPlan} /> : null;
   if (publishPlan != null) return <PlannedImages actions={actions} release={release} plan={publishPlan} pushed={publishedImages ?? []} />;
   if (release.imagesUnchecked === true) return <UncheckedImages actions={actions} />;
   return publishedImages != null ? <ShippedImages title="Pushed so far" images={publishedImages} /> : null;
@@ -90,6 +90,11 @@ function ImageWarning({ message, children }: { readonly message: string; readonl
       {children}
     </div>
   );
+}
+
+function UnwatchedSourcesWarning({ item }: { readonly item: PlanItem | undefined }) {
+  if (!item?.unwatchedSources?.length) return null;
+  return <ImageWarning message={unwatchedSourcesWarning(item.label, item.unwatchedSources)} />;
 }
 
 /** A recipe saved or reset dropped the plan, and companion images may be among what the release pushes: they are asked about again before it can go. */
@@ -134,9 +139,7 @@ function PlannedImages({ actions, release, plan, pushed }: { readonly actions: I
                 <PushedMark image={digests.get(item.id)} />
               </ImageLine>
             </div>
-            {item.unwatchedSources && item.unwatchedSources.length > 0 && (
-              <ImageWarning message={unwatchedSourcesWarning(item.label, item.unwatchedSources)} />
-            )}
+            <UnwatchedSourcesWarning item={item} />
           </li>
         ))}
       </ul>
@@ -155,18 +158,20 @@ function PushedMark({ image }: { readonly image: PublishedImage | undefined }) {
   );
 }
 
-function ShippedImages({ title, images }: { readonly title: string; readonly images: readonly PublishedImage[] }) {
+function ShippedImages({ title, images, plan }: { readonly title: string; readonly images: readonly PublishedImage[]; readonly plan?: Release['publishPlan'] }) {
+  const itemsById = new Map(plan?.items.map((item) => [item.id, item]));
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">{title}</h4>
       <ul aria-label={title} className="flex min-w-0 flex-col gap-1.5">
         {images.map((image) => (
-          <li key={image.id} data-status={image.status} className="flex min-w-0 items-center gap-3">
+          <li key={image.id} data-status={image.status} className="flex min-w-0 flex-col gap-1">
             <ImageLine label={image.label} image={image.image} tags={image.tags} muted={image.status === 'skipped'}>
               {image.status === 'skipped' && <Badge variant="outline">{`Skipped · ${REASON_LABEL[image.reason]}`}</Badge>}
               {image.digest !== null && image.status === 'pushed' && <Digest digest={image.digest} />}
               {image.verified && <Badge>Verified</Badge>}
             </ImageLine>
+            <UnwatchedSourcesWarning item={itemsById.get(image.id)} />
           </li>
         ))}
       </ul>

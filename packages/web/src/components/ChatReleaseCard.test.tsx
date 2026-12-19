@@ -123,6 +123,20 @@ test('a multi-image release shows its publish plan at the gate with companion to
   await show([release({ imagesUnchecked: true })]);
   await click('Reprobe');
   expect(calls().at(-1)).toEqual({ releaseId: 'rel-1', decision: 'reprobe' });
-  await show([release({ state: 'running', publishPhase: 'verify', publishPlan: PLAN([item({}), { ...api, probeStatus: 'exists', probeError: null }]) })]);
+  const publishPlan = PLAN([item({}), { ...api, probeStatus: 'exists', probeError: null, unwatchedSources: ['db/readiness.py'] }]);
+  await show([release({ state: 'running', publishPhase: 'verify', publishPlan })]);
   expect(switches().every((each) => each.disabled)).toBe(true);
+  const warnings = () => Array.from(document.querySelectorAll('li [role="alert"]'), (alert) => alert.textContent);
+  const planned = warnings();
+  expect(planned).toEqual([expect.stringContaining('API copies db/readiness.py')]);
+  await show([release({
+    state: 'released', releasedAt: CARD_AT + 1, publishPlan,
+    publishedImages: [
+      { id: api.id, label: api.label, image: api.image, tags: api.tags, status: 'skipped', reason: api.reason, digest: null, verified: false },
+      { id: 'primary', label: 'App', image: 'acme/app', tags: ['1.2.0'], status: 'pushed', reason: 'primary', digest: 'sha256:abc', verified: false },
+    ],
+  })]);
+  await act(async () => document.querySelector('summary')?.click());
+  expect(warnings()).toEqual(planned);
+  expect(document.querySelector('li[data-status="skipped"] [role="alert"]')?.textContent).toBe(planned[0]);
 });
