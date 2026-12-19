@@ -92,7 +92,7 @@ const archiveItem = (milestone: string) => {
   press(byLabel(`${milestone} actions`), 'Enter');
   return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((each) => each.textContent?.includes('Archive milestone')) as HTMLElement;
 };
-const railItem = (text: string) => Array.from(document.querySelectorAll<HTMLElement>('aside [role="button"]')).find((each) => each.textContent?.includes(text)) as HTMLElement;
+const railItem = (text: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"][aria-label="Milestones"] [role="option"]')).find((each) => each.textContent?.includes(text)) as HTMLElement;
 const rowTitles = () => Array.from(document.querySelectorAll('[data-slice]')).map((each) => each.getAttribute('data-slice'));
 const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 const PHONE = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
@@ -192,7 +192,7 @@ test('the tab lives in the URL: Board pushes ?tab=board, a reload and Back or Fo
 });
 test('the Roadmap rail picks a milestone whose slices are rows with their badge, act in place and open slices', async () => {
   const screen = await render();
-  expect(railItem('Work screen').getAttribute('aria-current')).toBe('true');
+  expect(railItem('Work screen').getAttribute('aria-selected')).toBe('true');
   // plain `#/p/p1/work` highlights nothing and offers nothing to clear
   expect(document.querySelector('[data-highlighted]')).toBeNull();
   await click(button('Retry', card(QUOTA)));
