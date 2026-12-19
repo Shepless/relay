@@ -29,13 +29,14 @@ const click = (element: Element) => act(() => (element as HTMLElement).click());
 /** Opens a `⋯` menu the way a keyboard does (Radix opens on pointer down or Enter, never on a bare click). */
 const openMenu = () => act(() => void button('More release actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
 const menuItem = (text: string) => Array.from(document.querySelectorAll('[role="menuitem"]')).find((each) => each.textContent?.startsWith(text));
-/** The cards of the screen in order: the gate Callout, each in-flight Panel, then the shipped Panel. */
+const openCard = () => click(document.querySelector('[data-kind="release"]') as Element);
 const sections = () => Array.from(document.querySelectorAll('section'));
 const RUNNING = (over: Partial<Release> = {}) => release({ releaseId: 'rel-7', milestoneId: M7, milestoneCode: 'M7', milestoneTitle: 'Next', version: '3.7.0', state: 'running', publishPhase: 'push', ...over });
 test('the gate goes, holds back with a note, or dismisses from the menu, and a failed release retries', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release()] });
   await click(button('Not yet'));
+  expect(document.querySelector('[data-kind="release"]')?.getAttribute('aria-expanded')).toBe('false');
   act(() => {
     const note = document.querySelector('textarea') as HTMLTextAreaElement;
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, '  After the demo ');
@@ -102,6 +103,7 @@ test('a train ready to cut lists its slices by milestone and cuts with the chose
 test('once a release is open the next train is a strip with Cut release disabled, and an empty train shows no card', async () => {
   const screen = render();
   await screen.show('releases', { train: TRAIN, releases: [RUNNING({ publishPhase: null })] });
+  await openCard();
   expect(buttons().some((each) => each.textContent?.trim() === 'Edit')).toBe(false); // notes stay locked while running
   expect(button('Cut release').disabled).toBe(true);
   expect(button('Abort release').disabled).toBe(false); // still verifying: nothing pushed yet
@@ -115,6 +117,7 @@ test('the notes editor previews, saves an edit for a train release and says who 
   const screen = render();
   await screen.show('releases', { releases: [release({ milestoneId: null, notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
   await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Updated externally', notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
+  await openCard();
   const disclosure = document.querySelector('details') as HTMLDetailsElement;
   expect(disclosure.open).toBe(false);
   await click(disclosure.querySelector('summary') as Element);
@@ -144,6 +147,7 @@ test('the notes editor previews, saves an edit for a train release and says who 
 test('a release held back at the gate shows a save failure while its notes are folded', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release({ notYet: true })] });
+  await openCard();
   const disclosure = document.querySelector('details') as HTMLDetailsElement;
   const summary = disclosure.querySelector('summary') as Element;
   await click(summary);
@@ -160,6 +164,7 @@ test('a release held back at the gate shows a save failure while its notes are f
 test('Changes on a release reads its combined diff once opened, and closes again', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release()] });
+  await openCard();
   expect(screen.calls('git.diff')).toEqual([]);
   click(button('Changes'));
   expect(screen.calls('git.diff')).toEqual([{ target: 'release', releaseId: 'rel-6' }]);
@@ -174,6 +179,7 @@ test('the primary image is locked, companions can be toggled and failed probes r
   await screen.show('releases', { releases: [release()] });
   const worker = planItem({ id: 'worker', label: 'Worker', image: 'acme/worker', reason: 'unchanged', defaultReason: 'unchanged', locked: false, included: false, defaultIncluded: false, probeStatus: 'error', probeError: 'registry timed out' });
   await screen.show('releases', { releases: [release({ publishPlan: { computedAt: 1, baseCommitId: null, headCommitId: 'abcdef1', items: [planItem(), worker] } })] });
+  await openCard();
   const switches = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="switch"]'));
   expect(switches.map((each) => each.disabled)).toEqual([true, false]);
   expect(document.body.textContent).toContain('could not be checked for Worker: registry timed out');
