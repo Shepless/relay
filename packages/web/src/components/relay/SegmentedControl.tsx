@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { segmentSize } from '../../ui/segmented';
+import { cn } from '../../ui/cn';
+import { segmentFits, segmentSize } from '../../ui/segmented';
 import { ToggleGroup, ToggleGroupItem } from '../../ui/toggle-group';
 
 interface SegmentedControlItem {
@@ -26,8 +27,9 @@ interface SegmentedControlProps {
 export function SegmentedControl({ items, value, onValueChange, size = 'md', block, pressedButtons, 'aria-label': ariaLabel }: SegmentedControlProps) {
   const classes = segmentSize(size, block);
   return (
+    // Two to five options always fit, so the track never scrolls and each segment keeps its 44px touch reach.
     // Radix reports '' when the lit segment is pressed again; one segment is always chosen, so that is not a change
-    <ToggleGroup type="single" {...(pressedButtons && { role: 'group' })} value={value} aria-label={ariaLabel} onValueChange={(next) => next !== '' && onValueChange?.(next)} className={classes.track}>
+    <ToggleGroup type="single" {...(pressedButtons && { role: 'group' })} value={value} aria-label={ariaLabel} onValueChange={(next) => next !== '' && onValueChange?.(next)} className={cn(classes.track, segmentFits)}>
       {items.map((item) => (
         <ToggleGroupItem key={item.value} value={item.value} disabled={item.disabled} className={classes.item}
           {...(pressedButtons && { role: 'button', 'aria-checked': undefined, 'aria-pressed': item.value === value })}>

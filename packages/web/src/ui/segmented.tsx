@@ -1,14 +1,23 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { cn } from './cn';
 
-export const segmentTrack = 'relative isolate inline-flex w-fit max-w-full shrink-0 gap-0.5 rounded-full border border-edge bg-track overflow-x-auto p-[3px]';
+/*
+ * A track scrolls sideways when its segments outgrow it (Tabs). Its items' `touch-target` ::after reaches past its top and
+ * bottom, so the track clips vertically (`overflow-y-hidden`) instead of becoming a vertical scroller; a scrolling track's
+ * segments are hit at their drawn height. A track that always fits takes `segmentFits`, so the reach is not clipped.
+ */
+export const segmentTrack = 'relative isolate inline-flex w-fit max-w-full shrink-0 gap-0.5 rounded-full border border-edge bg-track overflow-x-auto overflow-y-hidden p-[3px]';
+export const segmentFits = 'pointer-coarse:overflow-visible';
 export const segmentItem = 'relative z-10 inline-flex touch-target cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 font-medium whitespace-nowrap text-muted-foreground outline-none transition-[color] hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 [&:is([data-state=on],[data-state=active])]:bg-selected [&:is([data-state=on],[data-state=active])]:peer-[:not([hidden])]/pill:bg-transparent [&:is([data-state=on],[data-state=active])]:text-foreground';
 
 const GROUP = {
-  slim: 'h-7 items-center border-0 p-[2px] inset-ring inset-ring-edge pointer-coarse:h-9',
-  sm: 'h-7', md: 'h-8', touch: 'flex h-9 w-full',
+  slim: 'h-7 items-center border-0 p-[2px] inset-ring inset-ring-edge pointer-coarse:h-auto',
+  sm: 'h-7', md: 'h-8', touch: 'flex h-8 w-full border-0 p-[2px] inset-ring inset-ring-edge',
 } as const;
-const ITEM = { slim: 'h-6 text-xs pointer-coarse:h-8', sm: 'text-xs', md: 'text-[13px]', touch: 'h-8 flex-1 text-sm' } as const;
+// Each item fills the track's content box: touch 32 - 2 * 2 = 28 (board A: track 32, item 28). On touch the slim track is
+// sized by its 32px items (36). `segmentItem` already carries `touch-target`; the slim item repeats it so its touch-only
+// height sits next to the utility (touch-density.test.ts), and cn keeps one copy.
+const ITEM = { slim: 'h-6 text-xs touch-target pointer-coarse:h-8', sm: 'text-xs', md: 'text-[13px]', touch: 'h-7 flex-1 text-sm' } as const;
 
 export function segmentSize(size: keyof typeof GROUP, block = false) {
   return {
