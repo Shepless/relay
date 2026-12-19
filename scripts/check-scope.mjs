@@ -23,8 +23,14 @@ const PROTOCOL = /^src\/(?:rpc\/|ipc\.ts$|schema\.ts$|streams\.ts$|views\.ts$|en
 const MIGRATION = /^src\/migrations\//;
 // Engine and server only meet over IPC, so engine edits at that seam also run the server.
 const ENGINE_IPC = /^src\/(?:main\.ts$|index\.ts$|ipc)/;
-const WEB_VISUAL = /^src\/(?:styles\/|ui\/|components\/relay\/|screens\/|layouts\/)|\.css$/;
-const ACTIONS_TOOLS = /^src\/(?:tools\/|actions)|^src\/(?:tools|tool-schemas|registry)\.ts$/;
+// Lead tools, their registry, and the RPC side parity reaches: the project/settings/chat handlers, the handler map
+// the session assembles, and the pipeline procedures (consumers no static import of the tools reveals).
+const ACTIONS_TOOLS = {
+  contract: /^src\/(?:actions|(?:tools|tool-schemas|registry)\.ts$)/,
+  engine: /^src\/(?:tools\/|actions|views\/(?:[\w-]+-handlers|session|chat-reads)\.ts$|pipeline\/coordinator\.ts$)/,
+};
+// Shared test fixtures (`fixture.ts`, `*.fixture.ts`, `chat-card-fixture.ts`) and the storage test kit.
+const FIXTURE = /(?:^|\/)[\w.-]*fixture\.ts$|(?:^|\/)testing\//;
 
 const full = (reason) => ({ full: true, reason });
 
@@ -62,12 +68,13 @@ function classify(path, deleted) {
   if (deleted) return `${path} was removed or renamed; dependents cannot be trusted`;
   if (PROTOCOL.test(rel)) return `${path} changes the wire protocol`;
   if (pkg === 'storage' && MIGRATION.test(rel)) return `${path} is a migration`;
-  if (/(?:^|\/)(?:fixtures?|__fixtures__|testing)\//.test(rel)) return `${path} is a shared fixture`;
+  if (FIXTURE.test(rel)) return `${path} is a shared fixture`;
   const packages = [...DEPENDENTS[pkg]];
   if (pkg === 'engine' && ENGINE_IPC.test(rel)) packages.push('server');
   const guards = [];
-  if (pkg === 'web' && WEB_VISUAL.test(rel)) guards.push(TOKEN_GUARD);
-  if (ACTIONS_TOOLS.test(rel) && (pkg === 'engine' || pkg === 'contract')) guards.push(PARITY_GUARD);
+  // The token guard scans every shipped web source (.ts, .tsx, .css) under src/, so any of them can break it.
+  if (pkg === 'web') guards.push(TOKEN_GUARD);
+  if (ACTIONS_TOOLS[pkg]?.test(rel)) guards.push(PARITY_GUARD);
   return { packages, guards };
 }
 

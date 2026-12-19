@@ -1,4 +1,4 @@
-// node --test relay-v3/scripts/: a changed-file list selects the packages its real dependents need, or widens to full.
+// Run by `npm run check:scripts`: a changed-file list selects the packages its real dependents need, or widens to full.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkScope } from './check-scope.mjs';
@@ -31,7 +31,10 @@ test('shared files, protocol, config, lockfiles, migrations, fixtures and unknow
   isFull('packages/contract/src/rpc/catalog.ts');
   isFull('packages/contract/src/ipc.ts');
   isFull('packages/storage/src/migrations/project/031-x.sql');
-  isFull('packages/engine/src/pipeline/fixtures/run.ts');
+  isFull('packages/engine/src/git/fixture.ts');
+  isFull('packages/engine/src/pipeline/run-command.fixture.ts');
+  isFull('packages/web/src/components/chat-card-fixture.ts');
+  isFull('packages/storage/src/testing/budget.ts');
   isFull('packages/web/src/data.json');
   isFull('docs/v3-storage.md');
   isFull('packages/nope/src/a.ts');
@@ -49,8 +52,15 @@ test('visual sources keep the token guard and actions/tools keep the Lead parity
   const visual = pick('packages/web/src/screens/Home.tsx');
   assert.deepEqual(visual.guards, ['packages/web/src/styles/tokens.test.ts']);
   assert.deepEqual(pick('packages/web/src/styles/tokens.css').guards, visual.guards);
-  assert.deepEqual(pick('packages/web/src/transport/rpc.ts').guards, []);
-  assert.deepEqual(pick('packages/engine/src/tools/ops-tools.ts').guards, ['packages/engine/src/tools/lead-parity.test.ts']);
+  for (const source of ['components/AbTestCard.tsx', 'App.tsx', 'main.tsx', 'transport/rpc.ts']) {
+    assert.deepEqual(pick(`packages/web/src/${source}`).guards, visual.guards, source);
+  }
+  const parity = ['packages/engine/src/tools/lead-parity.test.ts'];
+  for (const source of ['tools/ops-tools.ts', 'views/project-handlers.ts', 'views/settings-handlers.ts', 'views/chat-handlers.ts', 'pipeline/coordinator.ts']) {
+    assert.deepEqual(pick(`packages/engine/src/${source}`).guards, parity, source);
+  }
+  assert.deepEqual(pick('packages/contract/src/registry.ts').guards, parity);
+  assert.deepEqual(pick('packages/engine/src/git/worktrees.ts').guards, []);
   assert.deepEqual(pick('packages/engine/src/tools/actions.ts', 'packages/web/src/ui/button.tsx').guards.length, 2);
 });
 
