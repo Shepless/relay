@@ -70,7 +70,7 @@ function CutControls({ projectId, latest, phone, footer }: Omit<TrainCardProps, 
   const versions = bumpedVersions(latest);
   const tag = bump === 'custom' ? custom.trim() : versions[bump];
   const cut = (
-    <Button className="rounded-full" variant="primary" icon="rocket" size={phone ? 'touch' : 'md'}
+    <Button className="rounded-full" variant="primary" icon="rocket" size="md"
       loading={busy} disabled={tag === ''} onClick={() => void run(() => socket.call('release.cut', { title: tag }, projectId))}>
       Cut release
     </Button>
@@ -83,7 +83,7 @@ function CutControls({ projectId, latest, phone, footer }: Omit<TrainCardProps, 
       <div className="overflow-x-auto max-md:[&>div]:h-13 max-md:[&>div]:w-max max-md:[&>div]:max-w-none">
         <SegmentedControl
           aria-label="Version bump"
-          size={phone ? 'touch' : 'md'}
+          size="md"
           value={bump}
           onValueChange={(next) => setBump(next as Bump)}
           items={[
@@ -119,7 +119,7 @@ export function TrainCard({ projectId, train, latest, blocked, phone, footer }: 
       {(!blocked || open) && <TrainSlices train={train} open={open} onChange={setOpen} />}
       {blocked ? (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <Button className="rounded-full" variant="outline" icon="rocket" size={phone ? 'touch' : 'sm'} disabled title={reason}>Cut release</Button>
+          <Button className="rounded-full" variant="outline" icon="rocket" size="sm" disabled title={reason}>Cut release</Button>
           {reason}
         </div>
       ) : (

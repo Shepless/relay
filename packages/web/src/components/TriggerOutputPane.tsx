@@ -137,7 +137,7 @@ interface TriggerOutputPaneProps extends TriggerDetailProps {
   readonly starts: number;
 }
 
-export function TriggerHeader({ projectId, trigger, title, phone, onEdit, onStarted }: TriggerHeaderProps) {
+export function TriggerHeader({ projectId, trigger, title, onEdit, onStarted }: TriggerHeaderProps) {
   const actions = useTriggerActions(projectId, trigger, onStarted);
   return (
     <>
@@ -145,7 +145,7 @@ export function TriggerHeader({ projectId, trigger, title, phone, onEdit, onStar
         <Text as="h2" variant="title" truncate>{title}</Text>
         <StatusBadge tone={trigger.enabled ? 'completed' : 'archived'}>{trigger.enabled ? 'Active' : 'Paused'}</StatusBadge>
         <Spacer />
-        <ButtonGroup><TriggerActions actions={actions} size={phone ? 'touch' : 'md'} onEdit={onEdit} /></ButtonGroup>
+        <ButtonGroup><TriggerActions actions={actions} onEdit={onEdit} /></ButtonGroup>
       </Row>
       {actions.error !== null && <Failure text={actions.error} />}
     </>
@@ -187,25 +187,24 @@ function TriggerFacts({ trigger, workflowTitle }: { readonly trigger: Trigger; r
 
 interface TriggerActionsProps {
   readonly actions: ReturnType<typeof useTriggerActions>;
-  readonly size: 'md' | 'touch';
   readonly onEdit: () => void;
 }
 
 /** Run now, Edit and a menu with Delete (asked once more before it is sent); why the last one failed shows above the facts. */
-function TriggerActions({ actions, size, onEdit }: TriggerActionsProps) {
+function TriggerActions({ actions, onEdit }: TriggerActionsProps) {
   if (actions.confirming) {
     return (
       <>
-        <Button size={size} variant="ghost" onClick={() => actions.confirm(false)}>Keep</Button>
-        <Button size={size} variant="danger" disabled={actions.busy !== null} onClick={actions.remove}>Confirm delete</Button>
+        <Button size="md" variant="ghost" onClick={() => actions.confirm(false)}>Keep</Button>
+        <Button size="md" variant="danger" disabled={actions.busy !== null} onClick={actions.remove}>Confirm delete</Button>
       </>
     );
   }
   return (
     <>
-      <Button size={size} variant="ghost" icon="play" disabled={actions.busy !== null} onClick={actions.runNow}>{actions.busy === 'run' ? 'Starting…' : 'Run now'}</Button>
-      <Button size={size} variant="ghost" icon="pen-line" onClick={onEdit}>Edit</Button>
-      <ActionMenu label="Trigger actions" size={size} className="flex-none!" items={[{ id: 'delete', label: 'Delete', icon: 'trash-2', destructive: true, disabled: actions.busy !== null, onSelect: () => actions.confirm(true) }]} />
+      <Button size="md" variant="ghost" icon="play" disabled={actions.busy !== null} onClick={actions.runNow}>{actions.busy === 'run' ? 'Starting…' : 'Run now'}</Button>
+      <Button size="md" variant="ghost" icon="pen-line" onClick={onEdit}>Edit</Button>
+      <ActionMenu label="Trigger actions" size="md" className="flex-none!" items={[{ id: 'delete', label: 'Delete', icon: 'trash-2', destructive: true, disabled: actions.busy !== null, onSelect: () => actions.confirm(true) }]} />
     </>
   );
 }

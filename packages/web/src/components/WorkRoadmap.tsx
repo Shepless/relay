@@ -100,7 +100,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
   const milestone = selectedMilestone(visible, chosen);
   const railHeader = <>
     {props.scope}
-    <Input type="search" icon="search" variant="quiet" size={phone ? 'touch' : 'sm'} aria-label="Search milestones" placeholder="Search milestones" value={query} onChange={(event) => setQuery(event.target.value)} />
+    <Input type="search" icon="search" variant="quiet" size="sm" aria-label="Search milestones" placeholder="Search milestones" value={query} onChange={(event) => setQuery(event.target.value)} />
   </>;
   const empty = milestones.length === 0 && source?.milestones.length ? <EmptyState size="panel" description="No milestones match" action={<Button onClick={() => setQuery('')}>Clear search</Button>} /> : null;
   const archiveList = { ...archived, plan: archived.plan && visible };

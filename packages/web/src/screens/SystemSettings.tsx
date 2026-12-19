@@ -533,12 +533,11 @@ function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
   readonly onBackup: () => void; readonly onAsk: (action: keyof typeof CONFIRM) => void;
 }) {
   const phone = useMediaQuery(BELOW_MD);
-  const size = phone ? 'touch' : 'sm';
   return (
     <Panel title="Upkeep">
-      <SettingRow label="Backup" description="A snapshot of Relay's data" control={<Button size={size} block={phone} loading={busy === 'backup'} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
-      <SettingRow label="Docker" description="Frees disk from unused containers, images and build cache" control={<Button size={size} block={phone} disabled={!idle} onClick={() => onAsk('dockerPrune')}>Prune Docker</Button>} />
-      <SettingRow label="Restart" description="Relay goes offline for a moment" control={<Button size={size} block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
+      <SettingRow label="Backup" description="A snapshot of Relay's data" control={<Button size="sm" block={phone} loading={busy === 'backup'} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
+      <SettingRow label="Docker" description="Frees disk from unused containers, images and build cache" control={<Button size="sm" block={phone} disabled={!idle} onClick={() => onAsk('dockerPrune')}>Prune Docker</Button>} />
+      <SettingRow label="Restart" description="Relay goes offline for a moment" control={<Button size="sm" block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
       {outcome !== null && (
         <PanelRow>
           <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>

@@ -1,7 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
-import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { IconButton } from './relay/Button';
 import { Input } from './relay/Form';
 
@@ -26,7 +25,6 @@ const SEARCH_DEBOUNCE_MS = 150;
  * Enter goes to the next match (Shift + Enter the one before), a click goes to that one, and Escape anywhere in it closes it.
  */
 export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarProps) {
-  const size = useMediaQuery(BELOW_MD) ? 'touch' : 'sm';
   const [query, setQuery] = useState('');
   const box = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -59,7 +57,7 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
         <div className="flex min-w-0 items-center gap-1">
           <Input
             icon="search"
-            size={size}
+            size="sm"
             aria-label="Search messages"
             placeholder="Search this chat…"
             ref={box}
@@ -74,9 +72,9 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
           <span role="status" className="caption shrink-0 text-muted-foreground">
             {matchCount(query.trim(), result, at)}
           </span>
-          <IconButton icon="chevron-up" label="Previous match" size={size} disabled={matches.length === 0} onClick={() => step(-1)} />
-          <IconButton icon="chevron-down" label="Next match" size={size} disabled={matches.length === 0} onClick={() => step(1)} />
-          <IconButton icon="x" label="Close search" size={size} onClick={onClose} />
+          <IconButton icon="chevron-up" label="Previous match" size="sm" disabled={matches.length === 0} onClick={() => step(-1)} />
+          <IconButton icon="chevron-down" label="Next match" size="sm" disabled={matches.length === 0} onClick={() => step(1)} />
+          <IconButton icon="x" label="Close search" size="sm" onClick={onClose} />
         </div>
         {error !== null && (
           <p role="alert" className="caption text-destructive">

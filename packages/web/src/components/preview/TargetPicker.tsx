@@ -36,11 +36,12 @@ interface TargetPickerProps {
   readonly status: Status;
   readonly busy: boolean;
   readonly control: (input: Control) => void;
-  readonly size: 'sm' | 'touch';
+  /** Fill the width (the phone controls sheet) instead of the toolbar's 12rem. */
+  readonly block?: boolean;
 }
 
 /** Which branch/worktree the preview runs: picking one (re)starts the preview on it. */
-export function TargetPicker({ projectId, status, busy, control, size }: TargetPickerProps) {
+export function TargetPicker({ projectId, status, busy, control, block }: TargetPickerProps) {
   const plan = useLastReady(useView({ name: 'plan', projectId }));
   const { entries } = useMemo(() => indexOf(plan), [plan]);
   const own = status.targets[0];
@@ -52,9 +53,9 @@ export function TargetPicker({ projectId, status, busy, control, size }: TargetP
   return (
     <Select
       aria-label="Branch or worktree"
-      size={size}
+      size="sm"
       disabled={busy}
-      className={size === 'touch' ? 'w-full' : 'w-48'}
+      className={block ? 'w-full' : 'w-48'}
       value={targetKey(status)}
       onValueChange={onChange}
       options={[{ value: OWN_CHECKOUT, label: own === undefined ? 'Project checkout' : targetLabel(own, entries) }, ...worktrees.map((each) => ({ value: each.path, label: targetLabel(each, entries) }))]}

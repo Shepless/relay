@@ -6,7 +6,7 @@ import { Button } from './relay/Button';
 import type { Milestone, PlanIndex } from './work-index';
 
 /** Queues every ready slice (of one milestone, when given); shown only while there is one. */
-export function BuildReady({ projectId, count, milestoneId, touch = false }: { readonly projectId: string; readonly count: number; readonly milestoneId?: MilestoneId; readonly touch?: boolean }) {
+export function BuildReady({ projectId, count, milestoneId }: { readonly projectId: string; readonly count: number; readonly milestoneId?: MilestoneId }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -20,7 +20,7 @@ export function BuildReady({ projectId, count, milestoneId, touch = false }: { r
   return (
     <>
       {error !== null && <span role="alert" className="small text-destructive">{error}</span>}
-      <Button variant="primary" size={touch ? 'touch' : 'md'} icon="play" disabled={busy} onClick={() => void build()}>Build ready · {count}</Button>
+      <Button variant="primary" size="md" icon="play" disabled={busy} onClick={() => void build()}>Build ready · {count}</Button>
     </>
   );
 }

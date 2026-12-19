@@ -68,8 +68,8 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
   }));
   const sidebar = {
     header: sidebarHeader ?? <div className="flex w-full items-center gap-1">
-      <ContextSwitcher choices={projectChoices} projectId={project?.projectId ?? null} title={project ? projectTitle ?? project.projectId : 'Home'} touch={phone} onNavigate={close} />
-      <Button variant="toolbar" size={phone ? 'touch' : 'sm'} icon="search" aria-label="Quick switcher" aria-haspopup="dialog"
+      <ContextSwitcher choices={projectChoices} projectId={project?.projectId ?? null} title={project ? projectTitle ?? project.projectId : 'Home'} onNavigate={close} />
+      <Button variant="toolbar" size="sm" icon="search" aria-label="Quick switcher" aria-haspopup="dialog"
         disabled={!onOpenQuickSwitcher} className="gap-1 px-2 text-xs" onClick={() => { close(); onOpenQuickSwitcher?.(); }}>
         Search <kbd className="font-sans text-muted-foreground">⌘K</kbd>
       </Button>

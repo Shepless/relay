@@ -7,18 +7,20 @@ import { Switch as UiSwitch } from '../../ui/switch';
 import { Textarea as UiTextarea } from '../../ui/textarea';
 import { Icon, type IconName } from './Icon';
 
-/** `ui/input.tsx` is 32 px tall and 16 px text below `md` (iOS Safari zooms the page on a smaller focused field), so `touch` only adds height and padding. */
-const FIELD_SIZE = { sm: 'h-7', md: 'h-[34px]', touch: 'h-11 px-3 md:text-[15px]' } as const;
+/** `ui/input.tsx` is 16 px text below `md` (iOS Safari zooms the page on a smaller focused field) and draws 36 px on touch with its own 44 px reach. */
+const FIELD_SIZE = { sm: 'h-7', md: 'h-[34px]' } as const;
 
 const TOOLBAR = 'rounded-full border-raised-edge bg-edge enabled:hover:not-focus-visible:border-raised-edge enabled:hover:bg-glass-edge aria-expanded:bg-glass-edge pointer-coarse:text-[16px]!';
 const FILTER_FIELD = 'border-0 focus-visible:ring-ring pointer-coarse:text-[16px]!';
+/** The ghost select is drawn 36px on touch; `touch-target` gives it the 44x44 reach. */
+const GHOST_TOUCH = 'touch-target pointer-coarse:data-[size=default]:h-9 pointer-coarse:data-[size=sm]:h-9';
 
 interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
   readonly icon?: IconName;
   /** Red outline. Pair with Field's error text. */
   readonly invalid?: boolean;
-  /** md 32, sm 28 (Toolbar), touch 44. */
-  readonly size?: 'sm' | 'md' | 'touch';
+  /** md 32, sm 28 (Toolbar); both are 36 on touch. */
+  readonly size?: 'sm' | 'md';
   readonly variant?: 'default' | 'toolbar' | 'quiet';
   /** Monospace: commands, branch names, roles. */
   readonly code?: boolean;
@@ -62,7 +64,7 @@ interface SelectProps {
   readonly value: ReactNode;
   readonly onValueChange?: (value: string) => void;
   readonly options?: readonly SelectOption[];
-  readonly size?: 'sm' | 'md' | 'touch';
+  readonly size?: 'sm' | 'md';
   readonly variant?: 'default' | 'toolbar' | 'ghost';
   /** Visible prefix and default accessible name for ghost filters. */
   readonly label?: string;
@@ -75,7 +77,7 @@ interface SelectProps {
 const ONLY = '__only';
 
 /** `ui/select.tsx` sets its height by `data-size`, so the trigger's size goes through that attribute, not a plain `h-*`. */
-const TRIGGER = { sm: { size: 'sm', className: '' }, md: { size: 'default', className: 'data-[size=default]:h-[34px]' }, touch: { size: 'default', className: 'data-[size=default]:h-11 px-3 text-[15px]' } } as const;
+const TRIGGER = { sm: { size: 'sm', className: '' }, md: { size: 'default', className: 'data-[size=default]:h-[34px]' } } as const;
 
 /** Choose one of many. On Radix Select: type-ahead, arrow keys, Esc. */
 export function Select({ value, onValueChange, options, size = 'md', variant, label, disabled, className, 'aria-label': ariaLabel }: SelectProps) {
@@ -90,7 +92,7 @@ export function Select({ value, onValueChange, options, size = 'md', variant, la
           'min-w-0',
           TRIGGER[size].className,
           variant === 'toolbar' && TOOLBAR,
-          variant === 'ghost' && [FILTER_FIELD, 'gap-1.5 bg-transparent px-2 enabled:hover:bg-secondary focus:bg-secondary aria-expanded:bg-secondary *:data-[slot=select-value]:font-medium'],
+          variant === 'ghost' && [FILTER_FIELD, GHOST_TOUCH, 'gap-1.5 bg-transparent px-2 enabled:hover:bg-secondary focus:bg-secondary aria-expanded:bg-secondary *:data-[slot=select-value]:font-medium'],
           // Radix copies the selected label into the trigger, including its menu text size.
           (variant === 'toolbar' || variant === 'ghost') && 'pointer-coarse:[&_[data-slot=select-value]_span]:[font-size:inherit]',
           className,
@@ -146,7 +148,7 @@ interface CheckboxProps {
 /** Selects an option that applies on submit. On Radix Checkbox; what it shows is always `checked`. */
 export function Checkbox({ checked, onCheckedChange, children, disabled }: CheckboxProps) {
   return (
-    <label className={cn('inline-flex min-h-8 cursor-pointer items-center gap-2 text-[13px] leading-[18px] wrap-anywhere pointer-coarse:min-h-11', disabled && 'cursor-not-allowed opacity-50')}>
+    <label className={cn('touch-target inline-flex min-h-8 cursor-pointer items-center gap-2 text-[13px] leading-[18px] wrap-anywhere pointer-coarse:min-h-9', disabled && 'cursor-not-allowed opacity-50')}>
       <UiCheckbox className="disabled:opacity-100" checked={checked} disabled={disabled} onCheckedChange={(next) => onCheckedChange?.(next)} />
       {children}
     </label>

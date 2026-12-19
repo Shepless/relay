@@ -183,16 +183,15 @@ export const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b
  * Inline in the popover; stacked on a phone, the cue over two touch-size buttons that share the width.
  */
 function SwitchFooter({ stacked, held, onDone, onSwitch }: { readonly stacked: boolean; readonly held: LeadRoute | null; readonly onDone: () => void; readonly onSwitch: (route: LeadRoute) => void }) {
-  const size = stacked ? 'touch' : 'sm';
   return (
     <div className={cn(stacked ? 'flex w-full flex-col items-stretch gap-2' : 'flex shrink-0 flex-row items-center gap-2 border-t px-3 py-1.5')}>
       <span className={cn('min-w-0 text-[11px] text-muted-foreground', !stacked && 'flex-1')}>Switching mid-chat rebuilds the prompt cache</span>
       <ButtonGroup stretch={stacked}>
-        <Button variant="ghost" size={size} className={stacked ? undefined : 'h-6 px-2 text-xs'} onClick={onDone}>
+        <Button variant="ghost" size="sm" className={stacked ? undefined : 'h-6 px-2 text-xs'} onClick={onDone}>
           Done
         </Button>
         {held !== null && (
-          <Button variant="primary" size={size} className={stacked ? undefined : 'h-6 px-2 text-xs'} onClick={() => onSwitch(held)}>
+          <Button variant="primary" size="sm" className={stacked ? undefined : 'h-6 px-2 text-xs'} onClick={() => onSwitch(held)}>
             Switch
           </Button>
         )}

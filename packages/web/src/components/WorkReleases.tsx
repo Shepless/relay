@@ -308,7 +308,7 @@ const Failure = ({ message }: { readonly message: string }) => <p role="alert" c
 const hasDecisions = (release: Release) => release.state === 'awaiting_gate' || release.state === 'held';
 
 function MoreActions({ calls, size, drawer, version }: {
-  calls: Calls; size: 'sm' | 'md' | 'touch'; drawer: boolean; version: string | null;
+  calls: Calls; size: 'sm' | 'md'; drawer: boolean; version: string | null;
 }) {
   const props = { size, className: cn('flex-none!', drawer && 'mr-auto') };
   const label = 'More release actions';
@@ -319,11 +319,11 @@ function MoreActions({ calls, size, drawer, version }: {
     items={[{ id: 'dismiss', label: version === null ? 'Dismiss' : `Dismiss ${version}`, onSelect: () => calls.decide('dismiss') }]} />;
 }
 
-function decisions(release: Release, size: 'sm' | 'md' | 'touch', calls: Calls, drawer: boolean) {
+function decisions(release: Release, size: 'sm' | 'md', stretch: boolean, calls: Calls, drawer: boolean) {
   if (!hasDecisions(release)) return null;
   const { busy, decide, retry } = calls;
   return (
-    <ButtonGroup stretch={size === 'touch'} className={cn(drawer && 'w-full flex-row-reverse')}>
+    <ButtonGroup stretch={stretch} className={cn(drawer && 'w-full flex-row-reverse')}>
       {release.state === 'held'
         ? <Button className="rounded-full" variant={drawer ? 'primary' : 'outline'} icon="refresh-cw" size={size} disabled={busy} loading={calls.pending === 'retry'} onClick={retry}>Retry</Button>
         : <Button className="min-w-0 rounded-full max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} loading={calls.pending === 'go'} onClick={() => decide('go')}>
@@ -335,11 +335,11 @@ function decisions(release: Release, size: 'sm' | 'md' | 'touch', calls: Calls, 
   );
 }
 
-function Feedback({ calls, phone, drawer = false }: { readonly calls: Calls; readonly phone: boolean; readonly drawer?: boolean }) {
+function Feedback({ calls, drawer = false }: { readonly calls: Calls; readonly drawer?: boolean }) {
   return (
     <>
       {calls.draft !== null && (
-        <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={calls.busy} loading={calls.pending === 'notYet'} touch={phone}
+        <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={calls.busy} loading={calls.pending === 'notYet'}
           draft={{ value: calls.draft, onChange: calls.setDraft }} onCancel={() => calls.setDraft(null)}
           onSend={(note) => calls.decide('notYet', note)} />
       )}
@@ -361,8 +361,8 @@ function ReleaseInspector(props: ReleaseCardProps & { pulls: Pulls; planError: s
     <ReleaseSlideOver {...props} notes={notes} images={images} busy={calls.busy} aborting={calls.pending === 'abort'}
       onAbort={() => calls.decide('abort')} onClose={props.onToggle} focusCard={focusCard}
       footer={<>
-        {calls.draft === null && decisions(release, phone ? 'touch' : 'md', calls, true)}
-        <Feedback calls={calls} phone={phone} drawer />
+        {calls.draft === null && decisions(release, 'md', phone, calls, true)}
+        <Feedback calls={calls} drawer />
       </>} />
   );
 }
@@ -380,7 +380,7 @@ function ReleaseCard(props: ReleaseCardProps) {
       }} className={cn('min-w-0 rounded-lg border bg-card hover:bg-secondary', awaitsOwner(release) ? 'border-warning/20' : 'border-border', open && 'bg-selection')}>
         <ItemCard kind="release" expanded={open} indicator={<StatusIcon tone={status.tone} />} title={title}
           cue={ago(release.releasedAt ?? release.updatedAt)} onClick={onToggle}
-          actions={decisions(release, phone ? 'touch' : 'sm', calls, false)}>
+          actions={decisions(release, 'sm', phone, calls, false)}>
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground max-md:text-[13px]">
             {count !== undefined && <span>{slicesWord(count)}</span>}
             {release.commitId !== null && <code title={release.commitId}>{release.commitId.slice(0, 7)}</code>}
@@ -388,7 +388,7 @@ function ReleaseCard(props: ReleaseCardProps) {
           </div>
         </ItemCard>
       </div>
-      {!open && <Feedback calls={calls} phone={phone} />}
+      {!open && <Feedback calls={calls} />}
     </Column>
   );
 }

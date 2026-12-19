@@ -150,7 +150,7 @@ function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: str
 
 /** New trigger, once there is a list to add to (the welcome page has its own). */
 function NewTrigger({ phone, onNew }: { readonly phone: boolean; readonly onNew: () => void }) {
-  if (phone) return <IconButton icon="plus" label="New trigger" size="touch" onClick={onNew} />;
+  if (phone) return <IconButton icon="plus" label="New trigger" size="md" onClick={onNew} />;
   return <Button variant="ghost" size="sm" icon="plus" onClick={onNew}>New trigger</Button>;
 }
 

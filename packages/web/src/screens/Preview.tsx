@@ -296,14 +296,14 @@ const exitCodeOf = (status: Status): number | null => (status.state === 'running
 /** What the canvas shows, from the preview's state and surface alone. */
 function Canvas(props: CanvasProps) {
   const { status, projectId, phone, busy, control, onLogs, onConfigure } = props;
-  if (isFirstRun(status)) return <FirstRun projectId={projectId} phone={phone} busy={busy} onConfigure={onConfigure} />;
+  if (isFirstRun(status)) return <FirstRun projectId={projectId} busy={busy} onConfigure={onConfigure} />;
   if (status.state === 'failed') return <Failed projectId={projectId} status={status} phone={phone} busy={busy} onRestart={() => control({ action: 'restart' })} onLogs={onLogs} />;
   if (status.state === 'starting') return <Starting status={status} />;
   if (status.surface === 'console' && hasOutput(status)) {
     const context = { command: commandOf(status), target: status.target?.branch ?? null, exitCode: exitCodeOf(status) };
     return <ConsoleView key={props.logKey} projectId={projectId} phone={phone} canWrite={status.capabilities.stdin && status.state === 'running'} context={context} />;
   }
-  if (status.state === 'stopped') return <Stopped phone={phone} busy={busy} onStart={() => control({ action: 'start' })} />;
+  if (status.state === 'stopped') return <Stopped busy={busy} onStart={() => control({ action: 'start' })} />;
   return <RunningCanvas {...props} />;
 }
 
@@ -445,10 +445,10 @@ function PhoneHeader(tools: Tools) {
       title={lead}
       actions={
         <ButtonGroup className="gap-1">
-          {console ? <IconButton icon="rotate-ccw" label="Re-run" size="touch" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
-          {status.surface === 'web' ? <IconButton icon="pen-line" label="Annotate" size="touch" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Annotate' : 'Annotate (preview not running)'} onClick={onAnnotate} /> : null}
+          {console ? <IconButton icon="rotate-ccw" label="Re-run" size="md" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
+          {status.surface === 'web' ? <IconButton icon="pen-line" label="Annotate" size="md" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Annotate' : 'Annotate (preview not running)'} onClick={onAnnotate} /> : null}
           {!console && !isFirstRun(status) ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
-          <IconButton icon="ellipsis" label="Preview controls" size="touch" onClick={onControls} />
+          <IconButton icon="ellipsis" label="Preview controls" size="md" onClick={onControls} />
         </ButtonGroup>
       }
     />
@@ -462,7 +462,7 @@ function LogsButton({ phone, errors, onClick }: { readonly phone: boolean; reado
   if (phone) {
     return (
       <span className="relative inline-flex">
-        <IconButton icon="scroll-text" label={label} size="touch" onClick={onClick} />
+        <IconButton icon="scroll-text" label={label} size="md" onClick={onClick} />
         {count === null ? null : <span className="pointer-events-none absolute -top-0.5 -right-0.5">{count}</span>}
       </span>
     );
@@ -477,7 +477,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
   if (status.surface === 'console') {
     return (
       <Toolbar result={logs}>
-        {status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} size="sm" /> : null}
+        {status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} /> : null}
         <span className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-secondary px-2">
           <Icon name="terminal" size={14} className="text-muted-foreground" />
           <span className="code truncate" title={commandOf(status)}>{commandOf(status)}</span>
@@ -489,7 +489,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
   }
   return (
     <Toolbar result={logs}>
-      {status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} size="sm" /> : null}
+      {status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} /> : null}
       {status.surface === 'web' ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
       <ReloadButton {...tools} />
       {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'} onClick={tools.onAnnotate}>Annotate</Button> : null}
@@ -564,9 +564,9 @@ function MoreActions({ status, busy, control, onConfigure }: Tools) {
 
 /** The product in a new tab: a link while it has an address, else a disabled button. */
 function OpenLink({ url, touch }: { readonly url: string | null; readonly touch: boolean }) {
-  if (url === null) return <IconButton icon="external-link" label="Open in new tab" size={touch ? 'touch' : 'sm'} disabled />;
+  if (url === null) return <IconButton icon="external-link" label="Open in new tab" size="sm" disabled />;
   return (
-    <LinkButton asChild size={touch ? 'icon-touch' : 'icon-sm'} variant="ghost">
+    <LinkButton asChild size="icon-sm" variant="ghost">
       <a href={url} target="_blank" rel="noreferrer" aria-label="Open in new tab" title="Open in new tab"><Icon name="external-link" size={touch ? 18 : 16} /></a>
     </LinkButton>
   );

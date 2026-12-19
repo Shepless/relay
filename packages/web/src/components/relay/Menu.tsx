@@ -58,7 +58,7 @@ interface ActionMenuProps {
   readonly items: MenuProps['items'];
   /** ghost inside rows and cards; outline in a ButtonGroup. */
   readonly variant?: 'outline' | 'ghost';
-  readonly size?: 'sm' | 'md' | 'touch';
+  readonly size?: 'sm' | 'md';
   readonly defaultOpen?: boolean;
   readonly className?: string;
 }

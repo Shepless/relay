@@ -14,10 +14,13 @@ type ChipProps = {
   | { readonly onRemove?: never; readonly removeLabel?: never }
 );
 
+/** Drawn 32px on touch, 28px for a removable one (the active-filter line); `touch-target` gives both the 44x44 reach. */
+const CHIP_TOUCH = { plain: 'touch-target pointer-coarse:h-8', removable: 'touch-target pointer-coarse:h-7' } as const;
+
 /** A small attached object: a file, a path, a mention. */
 export function Chip({ icon, onRemove, removeLabel, code, children }: ChipProps) {
   return (
-    <span className={cn('inline-flex h-6 max-w-full shrink-0 items-center gap-1.5 rounded-sm bg-secondary px-2 text-xs text-foreground', code && 'font-mono')}>
+    <span className={cn('inline-flex h-6 max-w-full shrink-0 items-center gap-1.5 rounded-sm bg-secondary px-2 text-xs text-foreground', onRemove ? CHIP_TOUCH.removable : CHIP_TOUCH.plain, code && 'font-mono')}>
       {icon ? <Icon name={icon} size={12} className="text-muted-foreground" /> : null}
       <span className="truncate">{children}</span>
       {onRemove ? (
@@ -78,7 +81,7 @@ export function Pills({ items, value, onValueChange, 'aria-label': ariaLabel }: 
             tabIndex={item.value === tabStop ? 0 : -1}
             onClick={() => onValueChange?.(item.value)}
             onKeyDown={(event) => move(event, index)}
-            className={cn('inline-flex h-8 pointer-coarse:h-11 shrink-0 items-center gap-1.5 rounded-md pointer-coarse:rounded-full border px-3 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-primary', on ? 'border-transparent bg-foreground/[0.13] text-foreground' : 'border-raised-edge text-muted-foreground')}
+            className={cn('touch-target inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md pointer-coarse:rounded-full border px-3 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-primary', on ? 'border-transparent bg-foreground/[0.13] text-foreground' : 'border-raised-edge text-muted-foreground')}
           >
             {item.leading}
             {item.label}

@@ -7,12 +7,12 @@ export const segmentItem = 'relative z-10 inline-flex touch-target cursor-pointe
 
 const GROUP = {
   slim: 'h-7 items-center border-0 p-[2px] inset-ring inset-ring-edge pointer-coarse:h-auto',
-  sm: 'h-7', md: 'h-8', touch: 'flex h-8 w-full border-0 p-[2px] inset-ring inset-ring-edge',
+  sm: 'h-7', md: 'h-8', touch: 'h-8 border-0 p-[2px] inset-ring inset-ring-edge',
 } as const;
 // Each item fills the track's content box: touch 32 - 2 * 2 = 28 (board A: track 32, item 28). On touch the slim track is
 // sized by its 32px items (36). `segmentItem` already carries `touch-target`; the slim item repeats it so its touch-only
 // height sits next to the utility (touch-density.test.ts), and cn keeps one copy.
-const ITEM = { slim: 'h-6 text-xs touch-target pointer-coarse:h-8', sm: 'text-xs', md: 'text-[13px]', touch: 'h-7 flex-1 text-sm' } as const;
+const ITEM = { slim: 'h-6 text-xs touch-target pointer-coarse:h-8', sm: 'text-xs', md: 'text-[13px]', touch: 'h-7 text-[13px]' } as const;
 
 export function segmentSize(size: keyof typeof GROUP, block = false) {
   return {

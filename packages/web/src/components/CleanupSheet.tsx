@@ -36,12 +36,12 @@ const filesOf = (count: number): string => `${count} ${count === 1 ? 'file' : 'f
  * `files.settings`; a window set another way (the Lead's) is listed too, so the Select never shows a blank. A refusal
  * says why under the Select and leaves the saved window as it was.
  */
-export function RetentionSelect({ projectId, days, onSaved, size = 'md', offLabel = 'Never' }: {
+export function RetentionSelect({ projectId, days, onSaved, offLabel = 'Never' }: {
   readonly projectId: string;
   /** The saved window in days; null: off. */
   readonly days: number | null;
   readonly onSaved: (days: number | null) => void;
-  readonly size?: 'sm' | 'md' | 'touch';
+  readonly size?: 'sm' | 'md';
   /** What the window being off is called. */
   readonly offLabel?: string;
 }) {
@@ -59,7 +59,7 @@ export function RetentionSelect({ projectId, days, onSaved, size = 'md', offLabe
   };
   return (
     <div className="flex w-full min-w-0 flex-col items-stretch gap-1 md:w-auto md:items-end">
-      <Select aria-label="Auto-clean after" size={size} className="w-full md:w-36" disabled={saving.busy} value={days === null ? NEVER : String(days)} options={options} onValueChange={choose} />
+      <Select aria-label="Auto-clean after" size="md" className="w-full md:w-36" disabled={saving.busy} value={days === null ? NEVER : String(days)} options={options} onValueChange={choose} />
       {saving.error !== null && <p role="alert" className="small m-0 break-words text-destructive">{saving.error}</p>}
     </div>
   );
@@ -75,14 +75,12 @@ interface CleanupSheetProps {
 /** What a clean-up would delete now (read afresh each time it opens): a skeleton while it reads, and why not (with Retry) when it cannot. */
 export function CleanupSheet({ projectId, onClose, onCleaned }: CleanupSheetProps) {
   const socket = useTransport();
-  const phone = useMediaQuery(BELOW_MD);
   const read = () => socket.call('files.cleanup', { op: 'preview' }, projectId);
   const preview = useRemote(read);
-  const size = phone ? 'touch' : 'md';
   const close = (open: boolean) => !open && onClose();
   if (preview.value !== null) return <CleanupForm projectId={projectId} preview={preview.value} onClose={onClose} onCleaned={onCleaned} />;
   return (
-    <Sheet open onOpenChange={close} kind="form" title="Clean up files" footer={<Button size={size} onClick={onClose}>Cancel</Button>}>
+    <Sheet open onOpenChange={close} kind="form" title="Clean up files" footer={<Button size="md" onClick={onClose}>Cancel</Button>}>
       <div className="flex flex-col gap-3 p-4">
         {preview.error === null
           ? <div role="status" aria-label="Counting files" className="flex flex-col gap-2"><Skeleton className="h-10" /><Skeleton className="h-10" /><Skeleton className="h-10" /></div>
@@ -103,7 +101,6 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
   const [picked, setPicked] = useState<ReadonlySet<Bucket>>(() => new Set(DEFAULT_BUCKETS.filter((bucket) => preview.buckets[bucket].count > 0)));
   const [retention, setRetention] = useState(preview.retentionDays);
   const [running, setRunning] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
-  const size = phone ? 'touch' : 'md';
   const chosen = CLEANUP_BUCKETS.filter((bucket) => picked.has(bucket));
   const files = chosen.reduce((sum, bucket) => sum + preview.buckets[bucket].count, 0);
   const bytes = chosen.reduce((sum, bucket) => sum + preview.buckets[bucket].bytes, 0);
@@ -119,10 +116,10 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
 
   const footer = (
     <>
-      <Button size={size} disabled={running.busy} onClick={onClose}>Cancel</Button>
+      <Button size="md" disabled={running.busy} onClick={onClose}>Cancel</Button>
       {!phone && <span className="flex-1" />}
       {/* a phone's footer is too narrow for the full label: the button takes the rest of the row and its label truncates */}
-      <Button size={size} variant="danger" icon="trash-2" className={cn('min-w-0 shrink', phone && 'flex-1')} disabled={chosen.length === 0} loading={running.busy} onClick={run}>
+      <Button size="md" variant="danger" icon="trash-2" className={cn('min-w-0 shrink', phone && 'flex-1')} disabled={chosen.length === 0} loading={running.busy} onClick={run}>
         <span className="truncate">{running.busy ? 'Deleting…' : `Delete selected · ${filesOf(files)} · ${formatBytes(bytes)}`}</span>
       </Button>
     </>
@@ -146,7 +143,7 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
         <Callout tone="neutral" icon="shield" title="Protected" description="Living Docs and files attached to active milestones or slices are never included." />
         <Panel>
           <SettingRow label="Auto-clean unlinked screenshots & uploads after" description="Runs nightly. Same protections apply."
-            control={<RetentionSelect projectId={projectId} days={retention} onSaved={setRetention} size={size} />} />
+            control={<RetentionSelect projectId={projectId} days={retention} onSaved={setRetention} />} />
         </Panel>
         {running.error !== null && <p role="alert" className="small m-0 break-words text-destructive">{running.error}</p>}
       </div>

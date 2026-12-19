@@ -111,13 +111,13 @@ interface View {
   readonly onSelecting: (selecting: boolean) => void;
 }
 
-const SelectToggle = ({ view, size }: { readonly view: View; readonly size: 'sm' | 'touch' }) => (
+const SelectToggle = ({ view, size }: { readonly view: View; readonly size: 'sm' | 'md' }) => (
   <Button size={size} variant={view.selecting ? 'primary' : 'ghost'} icon="square-check" aria-pressed={view.selecting} onClick={() => view.onSelecting(!view.selecting)}>Select</Button>
 );
 
 const modeControl = (view: View, size: 'sm' | 'touch') => <SegmentedControl size={size} aria-label="Layout" items={MODES} value={view.mode} onValueChange={(next) => view.onMode(next as GroupMode)} />;
-const searchBox = (view: View, size: 'sm' | 'touch') => (
-  <Input variant="quiet" icon="search" size={size} aria-label="Search files" type="search" placeholder="Search files, milestones, notes…" value={view.query} onChange={(event) => view.onQuery(event.currentTarget.value)} className="flex-1 md:basis-40" />
+const searchBox = (view: View) => (
+  <Input variant="quiet" icon="search" size="sm" aria-label="Search files" type="search" placeholder="Search files, milestones, notes…" value={view.query} onChange={(event) => view.onQuery(event.currentTarget.value)} className="flex-1 md:basis-40" />
 );
 
 function Files({ projectId }: { readonly projectId: string }) {
@@ -209,7 +209,7 @@ interface HeaderActionsProps {
 
 /** The page's actions: start a Living Doc, upload files, clean up. */
 const HeaderActions = ({ phone, canClean, onNewDoc, onUpload, onCleanUp }: HeaderActionsProps) => (phone
-  ? <><IconButton icon="plus" label="New doc" size="touch" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="touch" onClick={onUpload} /><IconButton icon="eraser" label="Clean up" size="touch" disabled={!canClean} onClick={onCleanUp} /></>
+  ? <><IconButton icon="plus" label="New doc" size="md" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="md" onClick={onUpload} /><IconButton icon="eraser" label="Clean up" size="md" disabled={!canClean} onClick={onCleanUp} /></>
   : <><Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button><Button icon="upload" onClick={onUpload}>Upload</Button><Button icon="eraser" disabled={!canClean} onClick={onCleanUp}>Clean up…</Button></>);
 
 function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; readonly view: View; readonly onFilters: () => void }) {
@@ -218,8 +218,8 @@ function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; read
   if (phone) return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        {searchBox(view, 'touch')}
-        <Button variant="ghost" size="touch" icon="sliders-horizontal" onClick={onFilters}>Filter</Button>
+        {searchBox(view)}
+        <Button variant="ghost" size="md" icon="sliders-horizontal" onClick={onFilters}>Filter</Button>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1 basis-52">{modeControl(view, 'touch')}</div>
@@ -230,7 +230,7 @@ function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; read
   );
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {searchBox(view, 'sm')}
+      {searchBox(view)}
       <Select variant="ghost" label="Kind" size="sm" value={view.kind} onValueChange={(next) => view.onKind(next as KindFilter)}
         options={KIND_FILTERS.map(({ value, label }) => ({
           value, label: <>{label}<span className="ml-2 tabular-nums text-muted-foreground in-[[data-slot=select-value]]:hidden">{view.counts[value]}</span></>,
@@ -429,7 +429,7 @@ function GroupPanel({ group, expanded, projectId, phone, onToggle, children }: G
     <>
       {status !== null && <span className="caption inline-flex shrink-0 items-center gap-1.5 text-muted-foreground"><StatusDot tone={status.tone} />{status.word}</span>}
       {!phone && group.caption !== null && <span className="caption font-normal text-muted-foreground">{group.caption}</span>}
-      {toMilestone !== null && (phone ? <IconButton icon="external-link" label={`Open milestone ${group.title}`} size="touch" onClick={toMilestone} /> : <Button size="sm" variant="ghost" onClick={toMilestone}>Open milestone</Button>)}
+      {toMilestone !== null && (phone ? <IconButton icon="external-link" label={`Open milestone ${group.title}`} size="md" onClick={toMilestone} /> : <Button size="sm" variant="ghost" onClick={toMilestone}>Open milestone</Button>)}
     </>
   );
   return <Panel className={LIST_STYLE} title={title} count={group.files.length} actions={actions}>{children}</Panel>;
@@ -505,7 +505,7 @@ function FileActions({ file, phone, onAttach, onDelete }: FileActionsProps) {
   ] as const;
   return (
     <span {...stop} className="flex shrink-0 items-center">
-      {phone ? <ActionMenu label={`Actions for ${file.name}`} variant="ghost" size="touch" items={actions} /> : (
+      {phone ? <ActionMenu label={`Actions for ${file.name}`} variant="ghost" size="md" items={actions} /> : (
         <>
           <IconButton icon="paperclip" size="sm" label={`Attach ${file.name}`} title="Attach to…" onClick={() => onAttach(file.path)} />
           <IconButton icon="trash-2" size="sm" label={`Delete ${file.name}`} title="Delete" className="hover:text-destructive" onClick={() => onDelete(file.path)} />
@@ -559,17 +559,17 @@ function BulkBar({ chosen, onClear, onAttach, onDelete }: BulkBarProps) {
 /** A phone's filters: the kind and Select, which the desktop filter line holds. */
 function FilterSheet({ open, onOpenChange, view }: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly view: View }) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} kind="form" title="Filter files" footer={<Button variant="primary" size="touch" block onClick={() => onOpenChange(false)}>Done</Button>}>
+    <Sheet open={open} onOpenChange={onOpenChange} kind="form" title="Filter files" footer={<Button variant="primary" size="md" block onClick={() => onOpenChange(false)}>Done</Button>}>
       <div className="flex flex-col gap-4 p-4">
         <div role="group" aria-label="Kind" className="flex flex-col">
           {KIND_FILTERS.map(({ value, label }) => (
-            <Button key={value} size="touch" variant="ghost" aria-pressed={view.kind === value} onClick={() => view.onKind(value)}>
+            <Button key={value} size="md" variant="ghost" aria-pressed={view.kind === value} onClick={() => view.onKind(value)}>
               {label}<span className="ml-auto tabular-nums text-muted-foreground">{view.counts[value]}</span>
               {view.kind === value && <Icon name="check" size={16} />}
             </Button>
           ))}
         </div>
-        <SelectToggle view={view} size="touch" />
+        <SelectToggle view={view} size="md" />
       </div>
     </Sheet>
   );
@@ -660,7 +660,7 @@ function RulesSheet({ set, onClose }: { readonly set: RuleSet; readonly onClose:
   };
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="form" title={set.title} badges={<Badge variant="outline">{set.scope}</Badge>}
-      footer={<RulesFooter set={set} phone={phone} unchanged={set.value === null || content === set.value.content} onCancel={onClose} onSave={() => void save()} />}>
+      footer={<RulesFooter set={set} unchanged={set.value === null || content === set.value.content} onCancel={onClose} onSave={() => void save()} />}>
       <div className="flex flex-col gap-2 p-4 md:px-6">
         {set.value !== null
           ? <Textarea code aria-label={set.title} rows={phone ? 16 : 18} className="field-sizing-fixed resize-y" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
@@ -674,18 +674,16 @@ function RulesSheet({ set, onClose }: { readonly set: RuleSet; readonly onClose:
 
 interface RulesFooterProps {
   readonly set: RuleSet;
-  readonly phone: boolean;
   readonly unchanged: boolean;
   readonly onCancel: () => void;
   readonly onSave: () => void;
 }
 
-function RulesFooter({ set, phone, unchanged, onCancel, onSave }: RulesFooterProps) {
-  const size = phone ? 'touch' : 'md';
+function RulesFooter({ set, unchanged, onCancel, onSave }: RulesFooterProps) {
   return (
     <>
-      <Button size={size} onClick={onCancel}>Cancel</Button>
-      <Button variant="primary" size={size} disabled={unchanged} loading={set.busy} onClick={onSave}>{set.busy ? 'Saving…' : 'Save'}</Button>
+      <Button size="md" onClick={onCancel}>Cancel</Button>
+      <Button variant="primary" size="md" disabled={unchanged} loading={set.busy} onClick={onSave}>{set.busy ? 'Saving…' : 'Save'}</Button>
     </>
   );
 }

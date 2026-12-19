@@ -69,9 +69,9 @@ function ServiceRows({ services }: { readonly services: Status['services'] }) {
 
 /** The run toggle: Stop while it is up, else Start (Restart's action after a failure). */
 function RunToggle({ status, busy, stopping, control }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'stopping' | 'control'>) {
-  if (isLive(status.state)) return <Button block size="touch" icon="square" disabled={stopping || (busy && status.state !== 'starting')} onClick={() => control({ action: 'stop' })}>Stop</Button>;
+  if (isLive(status.state)) return <Button block size="md" icon="square" disabled={stopping || (busy && status.state !== 'starting')} onClick={() => control({ action: 'stop' })}>Stop</Button>;
   return (
-    <Button block size="touch" icon="play" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: status.state === 'failed' ? 'restart' : 'start' })}>
+    <Button block size="md" icon="play" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: status.state === 'failed' ? 'restart' : 'start' })}>
       Start
     </Button>
   );
@@ -92,9 +92,9 @@ function Facts({ status }: { readonly status: Status }) {
 function BrowserAction({ status, busy, control }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control'>) {
   const state = browserStateOf(status);
   if (state === null) return null;
-  if (state === 'launching') return <Button size="touch" loading>Opening…</Button>;
-  if (state === 'open') return <Button size="touch" icon="x" disabled={busy} onClick={() => control({ action: 'closeBrowser' })}>Close browser</Button>;
-  return <Button size="touch" icon="app-window" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'openBrowser' })}>Browser</Button>;
+  if (state === 'launching') return <Button size="md" loading>Opening…</Button>;
+  if (state === 'open') return <Button size="md" icon="x" disabled={busy} onClick={() => control({ action: 'closeBrowser' })}>Close browser</Button>;
+  return <Button size="md" icon="app-window" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'openBrowser' })}>Browser</Button>;
 }
 
 function Actions({ status, busy, control, onLogs }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control' | 'onLogs'>) {
@@ -103,18 +103,18 @@ function Actions({ status, busy, control, onLogs }: Pick<MobileControlsSheetProp
     <div className="grid grid-cols-2 gap-2">
       {status.surface === 'console' ? (
         <>
-          <Button size="touch" icon="rotate-ccw" disabled={rerunnable} onClick={() => control({ action: 'restart' })}>Re-run</Button>
-          <Button size="touch" icon="trash-2" disabled={busy} onClick={() => control({ action: 'clearLogs' })}>Clear</Button>
+          <Button size="md" icon="rotate-ccw" disabled={rerunnable} onClick={() => control({ action: 'restart' })}>Re-run</Button>
+          <Button size="md" icon="trash-2" disabled={busy} onClick={() => control({ action: 'clearLogs' })}>Clear</Button>
         </>
       ) : (
         <>
-          <Button size="touch" icon="refresh-cw" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })}>Reload</Button>
-          <Button size="touch" icon="rotate-ccw" disabled={rerunnable} onClick={() => control({ action: 'restart' })}>Restart</Button>
+          <Button size="md" icon="refresh-cw" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })}>Reload</Button>
+          <Button size="md" icon="rotate-ccw" disabled={rerunnable} onClick={() => control({ action: 'restart' })}>Restart</Button>
         </>
       )}
-      <Button size="touch" icon="scroll-text" onClick={onLogs}>Logs</Button>
+      <Button size="md" icon="scroll-text" onClick={onLogs}>Logs</Button>
       <BrowserAction status={status} busy={busy} control={control} />
-      {status.adapter === 'web-compose' ? <Button size="touch" icon="wrench" disabled={busy} onClick={() => control({ action: 'rebuild' })}>Rebuild</Button> : null}
+      {status.adapter === 'web-compose' ? <Button size="md" icon="wrench" disabled={busy} onClick={() => control({ action: 'rebuild' })}>Rebuild</Button> : null}
     </div>
   );
 }
@@ -148,12 +148,12 @@ export function MobileControlsSheet(props: MobileControlsSheetProps) {
       footer={
         <>
           <RunToggle {...props} />
-          <Button block variant="primary" size="touch" icon="sliders-horizontal" onClick={onConfigure}>Configure</Button>
+          <Button block variant="primary" size="md" icon="sliders-horizontal" onClick={onConfigure}>Configure</Button>
         </>
       }
     >
       <div className="flex flex-col gap-4 p-4">
-        {status.capabilities.worktrees && !first ? <Section title="Branch / worktree"><TargetPicker projectId={projectId} status={status} busy={busy} control={control} size="touch" /></Section> : null}
+        {status.capabilities.worktrees && !first ? <Section title="Branch / worktree"><TargetPicker projectId={projectId} status={status} busy={busy} control={control} block /></Section> : null}
         {first ? <p className="small text-muted-foreground">No services yet. Configure how Relay runs this project to enable Start, Reload and Annotate.</p> : <><Facts status={status} /><Actions {...props} /><KeepRunning {...props} /></>}
       </div>
     </Sheet>

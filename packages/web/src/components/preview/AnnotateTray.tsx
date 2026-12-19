@@ -80,7 +80,7 @@ export function AnnotateBar({ session, sender }: TrayProps) {
   const first = annotation.selected ?? 1;
   return (
     <>
-      <IconButton icon="x" label="Cancel annotate" size="touch" onClick={onExit} />
+      <IconButton icon="x" label="Cancel annotate" size="md" onClick={onExit} />
       <ToolSwitch tool={annotation.tool} connected={connected} onChange={annotation.setTool} size="sm" />
       <BridgeDot connected={connected} />
       <span className="min-w-0 flex-1" />
@@ -109,13 +109,13 @@ export function MobilePinSheet({ session }: { readonly session: AnnotateSession 
             onValueChange={(value) => annotation.select(Number(value))}
           />
         </div>
-        <IconButton icon="x" label="Close pin sheet" size="touch" onClick={() => annotation.select(null)} />
+        <IconButton icon="x" label="Close pin sheet" size="md" onClick={() => annotation.select(null)} />
       </div>
       <PinFields pin={pin} touch onChange={(patch) => annotation.update(pin.n, patch)} />
       <ContextPills session={session} />
       <div className="flex gap-2">
-        <Button variant="danger" size="touch" icon="trash-2" onClick={() => annotation.remove(pin.n)}>Delete</Button>
-        <Button variant="primary" size="touch" icon="check" block onClick={() => annotation.select(null)}>Done</Button>
+        <Button variant="danger" size="md" icon="trash-2" onClick={() => annotation.remove(pin.n)}>Delete</Button>
+        <Button variant="primary" size="md" icon="check" block onClick={() => annotation.select(null)}>Done</Button>
       </div>
     </section>
   );

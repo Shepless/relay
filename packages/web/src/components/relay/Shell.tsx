@@ -116,7 +116,7 @@ export function NavDrawer({ open, onOpenChange, header, groups, headings, active
           <div className="flex h-15 shrink-0 items-center gap-1 pr-1 pl-2">
             <div className="min-w-0 flex-1">{header}</div>
             <SheetClose asChild>
-              <IconButton icon="x" label="Close navigation" size="touch" />
+              <IconButton icon="x" label="Close navigation" size="md" />
             </SheetClose>
           </div>
           <nav aria-label="Navigation" className={cn(PAGES, !headings && 'gap-4')}>

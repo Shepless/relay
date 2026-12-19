@@ -86,11 +86,11 @@ function ReleaseMetadata({ release, count }: Pick<ReleaseSlideOverProps, 'releas
   );
 }
 
-function ReleaseFooter({ release, phone, busy, aborting, onAbort, footer }: ReleaseSlideOverProps) {
+function ReleaseFooter({ release, busy, aborting, onAbort, footer }: ReleaseSlideOverProps) {
   const preparing = release.state === 'pending' || release.state === 'running';
   return (
     <>
-      {preparing && <Button variant="danger" className="ml-auto max-md:w-full" size={phone ? 'touch' : 'md'} loading={aborting} disabled={busy || pastPublishPoint(release)} onClick={onAbort}>Abort release</Button>}
+      {preparing && <Button variant="danger" className="ml-auto max-md:w-full" size="md" loading={aborting} disabled={busy || pastPublishPoint(release)} onClick={onAbort}>Abort release</Button>}
       {footer}
     </>
   );
@@ -225,7 +225,7 @@ export function useReleaseNotes(save: (notes: string) => void, saving: boolean) 
 }
 
 function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseSlideOverProps) {
-  const size = phone ? 'touch' : 'sm';
+  const segmentSize = phone ? 'touch' : 'sm';
   const { save, saving, draft, setDraft } = notes;
   const editable = notesEditable(release);
   const preview = !editable || draft === null;
@@ -235,7 +235,7 @@ function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseSlideOverPro
         <span className="label">Release notes <small className="text-muted-foreground">{`· ${sourceNote(release)}${editable ? ' · editable until you publish' : ''}`}</small></span>
         <span className="flex-1" />
         {editable && (
-          <SegmentedControl aria-label="Notes mode" size={size} value={preview ? 'preview' : 'edit'}
+          <SegmentedControl aria-label="Notes mode" size={segmentSize} value={preview ? 'preview' : 'edit'}
             onValueChange={(next) => setDraft(next === 'edit' ? release.notes : null)}
             items={[{ value: 'preview', label: 'Preview' }, { value: 'edit', label: 'Edit' }]}
           />
@@ -247,8 +247,8 @@ function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseSlideOverPro
           <>
             <Textarea aria-label="Release notes markdown" rows={10} className="font-mono" value={draft} onChange={(event) => setDraft(event.target.value)} />
             <div className="flex gap-1.5">
-              <Button size={size} variant="primary" loading={saving} disabled={busy || draft === release.notes} onClick={() => save(draft)}>Save notes</Button>
-              <Button size={size} variant="ghost" disabled={busy} onClick={() => setDraft(null)}>Discard</Button>
+              <Button size="sm" variant="primary" loading={saving} disabled={busy || draft === release.notes} onClick={() => save(draft)}>Save notes</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(null)}>Discard</Button>
             </div>
           </>
         )}

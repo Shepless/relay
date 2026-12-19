@@ -121,7 +121,7 @@ function SliceBody({ projectId, sliceId, place: suppliedPlace, deps, queuePositi
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
   const note = putting && canPutBack(shown) ? (
-    <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} touch={phone} onCancel={() => setPutting(false)}
+    <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} onCancel={() => setPutting(false)}
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
   ) : null;
   const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
@@ -336,14 +336,13 @@ function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) 
   const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<boolean>>> = {
     Build: actions.build, Unqueue: () => actions.stop(true), Stop: () => actions.stop(false), Retry: actions.retry, Revert: actions.revert,
   };
-  const size = touch ? 'touch' : 'md';
   return (
     <>
-      {deletable && <ActionMenu label="Slice actions" size={size} items={[
+      {deletable && <ActionMenu label="Slice actions" size="md" items={[
         { id: 'delete', label: 'Delete slice', icon: 'trash-2', destructive: true, disabled: actions.busy, onSelect: () => setConfirming(true) },
       ]} />}
       {acts.map((act) => (
-        <Button key={act} variant={act === 'Build' || act === 'Retry' ? 'primary' : 'outline'} size={size}
+        <Button key={act} variant={act === 'Build' || act === 'Retry' ? 'primary' : 'outline'} size="md"
           block={touch && (act === 'Stop' || act === 'Put back')}
           className={act === 'Stop' || act === 'Unqueue' ? 'mr-auto rounded-full' : 'rounded-full'}
           {...(ACTION_ICON[act] && { icon: ACTION_ICON[act] })} disabled={actions.busy}
@@ -509,7 +508,7 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
 function ReasonCard({ code, reason, detail, actions, touch }: ReasonCardProps) {
   const location = useLocation();
   const act = (label: string, onClick: () => void, variant: 'primary' | 'outline') => (
-    <Button key={label} variant={variant} size={touch ? 'touch' : 'md'} disabled={actions.busy} onClick={onClick}>{label}</Button>
+    <Button key={label} variant={variant} size="md" disabled={actions.busy} onClick={onClick}>{label}</Button>
   );
   const resume = code === 'no_model' || code === 'no_reviewer' || code === 'quota'
     || (code === 'owner_requested' && !reason.startsWith('Checks not ruled:'));
@@ -535,16 +534,15 @@ function GateCard({ projectId, attachments, worktree, actions, touch }: { readon
   const [note, setNote] = useState('');
   const [missing, setMissing] = useState(false);
   const trimmed = note.trim();
-  const size = touch ? 'touch' : 'md';
   const changes = () => (trimmed === '' ? setMissing(true) : void actions.resolve({ of: 'gate', approve: false, note: trimmed, revise: true }));
   return (
     <Hold code="waiting_owner" heading="Review the work at its gate" touch={touch} actions={[
-      <Button key="approve" variant="primary" size={size} disabled={actions.busy} onClick={() => void actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}>Approve</Button>,
-      <Button key="changes" size={size} disabled={actions.busy} onClick={changes}>Changes needed</Button>,
+      <Button key="approve" variant="primary" size="md" disabled={actions.busy} onClick={() => void actions.resolve({ of: 'gate', approve: true, ...(trimmed === '' ? {} : { note: trimmed }) })}>Approve</Button>,
+      <Button key="changes" size="md" disabled={actions.busy} onClick={changes}>Changes needed</Button>,
     ]}>
       <div className="flex flex-col gap-2">
         <QaProofStrip projectId={projectId} attachments={attachments} />
-        {worktree !== null && <div className="flex"><PreviewSliceButton projectId={projectId} worktree={worktree} size={size} /></div>}
+        {worktree !== null && <div className="flex"><PreviewSliceButton projectId={projectId} worktree={worktree} /></div>}
         <Textarea aria-label="Note" invalid={missing && trimmed === ''} rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What should change" />
       </div>
     </Hold>

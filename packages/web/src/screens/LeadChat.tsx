@@ -35,7 +35,7 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
-import { BELOW_MD, useMediaQuery, XL_UP } from '../ui/use-media-query';
+import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 
 /** The Lead chat of `projectId`; remounted per project so no thread state crosses over. */
@@ -774,7 +774,6 @@ interface ChatHeaderProps {
 
 function ChatHeader({ onSearch, activity }: ChatHeaderProps) {
   const docked = useMediaQuery(XL_UP);
-  const phone = useMediaQuery(BELOW_MD);
   const [activityOpen, setActivityOpen] = useState(false);
   // Docking unmounts the sheet; drop its open flag so shrinking back below `xl` does not reopen it.
   if (docked && activityOpen) setActivityOpen(false);
@@ -785,8 +784,8 @@ function ChatHeader({ onSearch, activity }: ChatHeaderProps) {
         title={<h1 className="sr-only">Lead</h1>}
         actions={
           <div className="flex shrink-0 items-center gap-1.5">
-            {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size={phone ? 'touch' : 'md'} onClick={onSearch} />}
-            {!docked && <IconButton variant="toolbar" icon="panel-right" label="Activity" size={phone ? 'touch' : 'md'} onClick={() => setActivityOpen(true)} />}
+            {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size="md" onClick={onSearch} />}
+            {!docked && <IconButton variant="toolbar" icon="panel-right" label="Activity" size="md" onClick={() => setActivityOpen(true)} />}
           </div>
         }
       />

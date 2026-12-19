@@ -74,7 +74,7 @@ export function MilestoneMenu({ milestone, onArchive, touch = false }: { readonl
       <ActionMenu
         label={`${name(milestone)} actions`}
         variant={touch ? 'ghost' : 'outline'}
-        size={touch ? 'touch' : 'md'}
+        size="md"
         items={[{
           id: 'archive',
           label: 'Archive milestone',
@@ -214,7 +214,7 @@ export function ArchivedMilestones({ archived, busy, onUnarchive, layout }: { re
                     title={milestone.title}
                     meta={<MilestoneProgress milestone={milestone} />}
                     cue={milestone.archivedAt === undefined ? null : `Archived ${ago(milestone.archivedAt)}`}
-                    actions={<Button size={layout === 'stacked' ? 'touch' : 'sm'} disabled={busy} onClick={() => onUnarchive(milestone)}>Unarchive</Button>}
+                    actions={<Button size="sm" disabled={busy} onClick={() => onUnarchive(milestone)}>Unarchive</Button>}
                   />
                 </div>
               ))}

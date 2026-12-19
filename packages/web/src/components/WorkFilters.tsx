@@ -55,10 +55,9 @@ interface FilterProps {
   readonly onChange: (filter: WorkFilter) => void;
 }
 
-export function WorkScope({ filter, onChange, active, archived, phone, block }: FilterProps & {
+export function WorkScope({ filter, onChange, active, archived, block }: FilterProps & {
   readonly active: number | undefined;
   readonly archived: number | undefined;
-  readonly phone: boolean;
   readonly block: boolean;
 }) {
   const disabled = active === undefined;
@@ -66,7 +65,7 @@ export function WorkScope({ filter, onChange, active, archived, phone, block }: 
     { value: 'active', label: 'Active', disabled, ...(active === undefined ? {} : { count: active }) },
     { value: 'archived', label: 'Archived', disabled, ...(archived === undefined ? {} : { count: archived }) },
   ];
-  return <SegmentedControl aria-label="Milestones shown" block={block} size={phone ? 'touch' : 'sm'} items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
+  return <SegmentedControl aria-label="Milestones shown" block={block} size="sm" items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
 }
 
 interface FilterSource {
@@ -128,12 +127,12 @@ export function SliceFilters(props: ListProps) {
   const { filter, onChange, types, shownCount, phone } = props;
   const [searching, setSearching] = useState(false);
   const result = <span className="md:ml-auto max-md:mr-auto text-xs text-muted-foreground tabular-nums">{shownCount} {shownCount === 1 ? 'slice' : 'slices'}</span>;
-  const search = <Input type="search" icon="search" variant="quiet" size={phone ? 'touch' : 'sm'} autoFocus={phone} aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className={phone ? 'flex-1' : 'w-44'} />;
+  const search = <Input type="search" icon="search" variant="quiet" size="sm" autoFocus={phone} aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className={phone ? 'flex-1' : 'w-44'} />;
   const expanded = searching || filter.query !== '';
   if (phone) return (
     <>
       {expanded ? search : result}
-      <IconButton size="touch" icon={expanded ? 'x' : 'search'} label={expanded ? 'Close search' : 'Search slices'} onClick={() => {
+      <IconButton size="md" icon={expanded ? 'x' : 'search'} label={expanded ? 'Close search' : 'Search slices'} onClick={() => {
         setSearching(!expanded);
         onChange({ ...filter, query: '' });
       }} />
@@ -175,7 +174,7 @@ function PhoneFilters(props: ListProps) {
   return (
     <>
       <span className="relative">
-        <IconButton icon="sliders-horizontal" label={count === 0 ? 'Filter' : `Filter, ${count} on`} size="touch" onClick={() => setOpen(true)} />
+        <IconButton icon="sliders-horizontal" label={count === 0 ? 'Filter' : `Filter, ${count} on`} size="md" onClick={() => setOpen(true)} />
         {count > 0 && <StatusDot tone="primary" className="pointer-events-none absolute top-2.5 right-2.5" />}
       </span>
       {count > 0 && <div className="flex w-full flex-wrap gap-2 pb-2">
@@ -183,8 +182,8 @@ function PhoneFilters(props: ListProps) {
       </div>}
       <Sheet open={open} onOpenChange={setOpen} kind="form" side="bottom" title="Filter slices"
         footer={<>
-          <Button size="touch" disabled={count === 0} onClick={() => onChange({ ...filter, type: 'all', status: 'all' })}>Clear</Button>
-          <Button variant="primary" size="touch" block onClick={() => setOpen(false)}>Show {shownCount} {shownCount === 1 ? 'slice' : 'slices'}</Button>
+          <Button size="md" disabled={count === 0} onClick={() => onChange({ ...filter, type: 'all', status: 'all' })}>Clear</Button>
+          <Button variant="primary" size="md" block onClick={() => setOpen(false)}>Show {shownCount} {shownCount === 1 ? 'slice' : 'slices'}</Button>
         </>}
       >
         <div className="px-2"><RailLabel>Status</RailLabel></div>

@@ -123,19 +123,17 @@ function StackBody({ found, retry }: { readonly found: Found; readonly retry: ()
 
 interface FirstRunProps {
   readonly projectId: string;
-  readonly phone: boolean;
   readonly busy: boolean;
   readonly onConfigure: () => void;
 }
 
 /** A project with no saved preview: what Relay found in the checkout, and three ways to set it up. */
-export function FirstRun({ projectId, phone, busy, onConfigure }: FirstRunProps) {
+export function FirstRun({ projectId, busy, onConfigure }: FirstRunProps) {
   const socket = useTransport();
   const { found, retry } = useDetection(projectId);
   const lead = useAskLead(projectId);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const size = phone ? 'touch' : 'md';
   const detection = found.phase === 'ready' ? found.detection : null;
   const autoDetect = () => {
     if (detection?.suggested == null) return;
@@ -156,9 +154,9 @@ export function FirstRun({ projectId, phone, busy, onConfigure }: FirstRunProps)
         </header>
         <StackBody found={found} retry={retry} />
         <footer className="flex flex-wrap items-center gap-2 border-t border-border p-3">
-          <Button variant="primary" size={size} icon="sparkles" disabled={saving || busy || detection?.suggested == null} onClick={autoDetect}>Auto-detect</Button>
-          <Button size={size} icon="message-square" loading={lead.phase === 'sending'} onClick={askLead}>Ask Lead to configure</Button>
-          <Button size={size} icon="sliders-horizontal" onClick={onConfigure}>Configure manually</Button>
+          <Button variant="primary" size="md" icon="sparkles" disabled={saving || busy || detection?.suggested == null} onClick={autoDetect}>Auto-detect</Button>
+          <Button size="md" icon="message-square" loading={lead.phase === 'sending'} onClick={askLead}>Ask Lead to configure</Button>
+          <Button size="md" icon="sliders-horizontal" onClick={onConfigure}>Configure manually</Button>
         </footer>
       </section>
       {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
@@ -232,7 +230,6 @@ interface FailedProps {
 export function Failed({ projectId, status, phone, busy, onRestart, onLogs }: FailedProps) {
   const lead = useAskLead(projectId);
   const { title, tail } = failureOf(status);
-  const size = phone ? 'touch' : 'md';
   const askFix = () => lead.ask(`The preview failed: ${title}.${tail === null ? '' : `\n\nLast output:\n${tail.slice(-TAIL_CHARS)}`}\n\nPlease find the cause and fix it.`);
   return (
     <Centered>
@@ -244,9 +241,9 @@ export function Failed({ projectId, status, phone, busy, onRestart, onLogs }: Fa
         stacked={phone}
         actions={
           <>
-            <Button variant="primary" size={size} icon="sparkles" loading={lead.phase === 'sending'} onClick={askFix}>Ask Lead to fix</Button>
-            <Button size={size} icon="rotate-ccw" disabled={busy} onClick={onRestart}>Restart</Button>
-            <Button size={size} icon="scroll-text" onClick={onLogs}>Open logs</Button>
+            <Button variant="primary" size="md" icon="sparkles" loading={lead.phase === 'sending'} onClick={askFix}>Ask Lead to fix</Button>
+            <Button size="md" icon="rotate-ccw" disabled={busy} onClick={onRestart}>Restart</Button>
+            <Button size="md" icon="scroll-text" onClick={onLogs}>Open logs</Button>
           </>
         }
       >
@@ -258,14 +255,14 @@ export function Failed({ projectId, status, phone, busy, onRestart, onLogs }: Fa
 }
 
 /** A configured preview that is not running. */
-export function Stopped({ phone, busy, onStart }: { readonly phone: boolean; readonly busy: boolean; readonly onStart: () => void }) {
+export function Stopped({ busy, onStart }: { readonly busy: boolean; readonly onStart: () => void }) {
   return (
     <div className="grid h-full place-items-center">
       <EmptyState
         icon="monitor-off"
         title="The preview is stopped"
         description="Start it to see the product here."
-        action={<Button variant="primary" size={phone ? 'touch' : 'md'} icon="play" disabled={busy} onClick={onStart}>Start</Button>}
+        action={<Button variant="primary" size="md" icon="play" disabled={busy} onClick={onStart}>Start</Button>}
       />
     </div>
   );

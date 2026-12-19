@@ -76,7 +76,7 @@ function IntegrationsScreen({ tab, onRetry }: { readonly tab: ConnectionsTab; re
       <SettingsModalChrome
         tabCounts={tabCounts}
         tabActions={phone
-          ? <IconButton icon="plus" label="Add connection" variant="primary" size="touch" onClick={add} />
+          ? <IconButton icon="plus" label="Add connection" variant="primary" size="md" onClick={add} />
           : <Button size="sm" variant="primary" icon="plus" onClick={add}>Add connection</Button>}
       />
       {body}

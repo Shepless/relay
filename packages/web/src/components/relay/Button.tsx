@@ -7,8 +7,8 @@ import { Icon, Spinner, type IconName } from './Icon';
 interface ButtonProps extends ComponentProps<'button'> {
   /** primary: the one main action in a region. danger: outline with red text; solid red only inside a confirm dialog. */
   readonly variant?: 'primary' | 'outline' | 'toolbar' | 'ghost' | 'danger';
-  /** sm 28 (toolbars), md 32 (default), touch 44 (mobile). */
-  readonly size?: 'sm' | 'md' | 'touch';
+  /** sm 28 (toolbars), md 32 (default); on touch screens 32 and 36 with a 44x44 tap area. */
+  readonly size?: 'sm' | 'md';
   readonly icon?: IconName;
   readonly shortcut?: string;
   readonly iconRight?: IconName;
@@ -20,12 +20,11 @@ interface ButtonProps extends ComponentProps<'button'> {
 
 /** The text button, on `ui/button`. It never submits an enclosing form unless it says `type="submit"`. */
 export function Button({ variant = 'outline', size = 'md', type = 'button', icon, iconRight, shortcut, loading, block, className, children, disabled, ...rest }: ButtonProps) {
-  const iconSize = size === 'touch' ? 18 : 14;
   return (
     <UiButton type={type} variant={variant} size={size} className={cn('tabular-nums', block && 'flex w-full flex-1', className)} disabled={disabled || loading} aria-busy={loading || undefined} {...rest}>
-      {loading ? <Spinner size={iconSize} /> : icon ? <Icon name={icon} size={iconSize} /> : null}
+      {loading ? <Spinner size={14} /> : icon ? <Icon name={icon} size={14} /> : null}
       {children}
-      {iconRight ? <Icon name={iconRight} size={iconSize} /> : null}
+      {iconRight ? <Icon name={iconRight} size={14} /> : null}
       {shortcut && <Kbd>{shortcut}</Kbd>}
     </UiButton>
   );
@@ -41,7 +40,7 @@ interface IconButtonProps extends Omit<ButtonProps, 'icon' | 'iconRight' | 'chil
 export function IconButton({ icon, label, variant = 'ghost', size = 'md', type = 'button', ...rest }: IconButtonProps) {
   return (
     <UiButton type={type} variant={variant} size={`icon-${size}`} aria-label={label} title={label} {...rest}>
-      <Icon name={icon} size={size === 'touch' ? 18 : 16} />
+      <Icon name={icon} size={16} />
     </UiButton>
   );
 }

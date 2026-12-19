@@ -95,7 +95,7 @@ export function ConsoleView({ projectId, phone, canWrite, context }: ConsoleView
           <Button size="sm" icon="rotate-cw" onClick={reconnect}>Reconnect</Button>
         </div>
       )}
-      {canWrite && !docked ? <StdinBar projectId={projectId} phone={phone} /> : null}
+      {canWrite && !docked ? <StdinBar projectId={projectId} /> : null}
       {selection !== null && (
         <SendBar projectId={projectId} phone={phone} selection={selection} log={log} context={context} bottom={canWrite ? 'bottom-16' : 'bottom-4'} onSelect={setSelection} />
       )}
@@ -170,12 +170,11 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
       .catch((failure: unknown) => setError(messageOf(failure)))
       .finally(() => setSending(false));
   };
-  const size = phone ? 'touch' : 'sm';
   const range = <Badge variant="outline">{count === 1 ? `Line ${selection.from}` : `Lines ${selection.from}–${selection.to}`}</Badge>;
-  const tagSelect = <Select aria-label="Tag" size={size} value={tag} options={TAGS} onValueChange={(value) => isTag(value) && setTag(value)} />;
-  const clear = <IconButton icon="x" label="Clear selection" size={size} onClick={() => onSelect(null)} />;
-  const noteInput = <Input aria-label="Note for Lead" size={size} className="min-w-0 flex-1" placeholder="Add a note (optional)" value={note} onChange={(event) => setNote(event.target.value)} />;
-  const submit = <Button type="submit" variant="primary" size={size} icon="send" disabled={sending || problem !== null} title={problem ?? undefined}>Send to Lead</Button>;
+  const tagSelect = <Select aria-label="Tag" size="sm" value={tag} options={TAGS} onValueChange={(value) => isTag(value) && setTag(value)} />;
+  const clear = <IconButton icon="x" label="Clear selection" size="sm" onClick={() => onSelect(null)} />;
+  const noteInput = <Input aria-label="Note for Lead" size="sm" className="min-w-0 flex-1" placeholder="Add a note (optional)" value={note} onChange={(event) => setNote(event.target.value)} />;
+  const submit = <Button type="submit" variant="primary" size="sm" icon="send" disabled={sending || problem !== null} title={problem ?? undefined}>Send to Lead</Button>;
   return (
     <form onSubmit={send} aria-label="Send selection to Lead" className={cn(phone ? 'shrink-0 border-t border-border bg-card p-3' : cn('absolute left-1/2 w-[min(720px,calc(100%-32px))] -translate-x-1/2 rounded-lg border border-primary/45 bg-card p-2 shadow-lg', bottom))}>
       {phone ? (
@@ -195,7 +194,7 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
 }
 
 /** Writes a line to the running process's standard input. */
-function StdinBar({ projectId, phone }: { readonly projectId: string; readonly phone: boolean }) {
+function StdinBar({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -214,8 +213,8 @@ function StdinBar({ projectId, phone }: { readonly projectId: string; readonly p
   return (
     <form onSubmit={submit} aria-label="Standard input" className="shrink-0 border-t border-border bg-card p-2">
       <div className="flex items-center gap-2">
-        <Input code aria-label="Standard input" size={phone ? 'touch' : 'md'} className="min-w-0 flex-1" placeholder="Write to stdin…" maxLength={STDIN_MAX_CHARS} value={text} onChange={(event) => setText(event.target.value)} />
-        <Button type="submit" size={phone ? 'touch' : 'md'} icon="corner-down-left" disabled={sending || text === ''}>Send</Button>
+        <Input code aria-label="Standard input" size="md" className="min-w-0 flex-1" placeholder="Write to stdin…" maxLength={STDIN_MAX_CHARS} value={text} onChange={(event) => setText(event.target.value)} />
+        <Button type="submit" size="md" icon="corner-down-left" disabled={sending || text === ''}>Send</Button>
       </div>
       {error !== null && <p role="alert" className="caption mt-1.5 text-destructive">{error}</p>}
     </form>

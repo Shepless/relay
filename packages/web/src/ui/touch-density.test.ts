@@ -8,8 +8,8 @@ const css = read('styles/tokens.css');
 
 // Rows of menus, selects and sliders are whole-row targets by design.
 const ROWS = ['ui/dropdown-menu.tsx', 'ui/select.tsx', 'ui/slider.tsx'];
-// Still drawn 44px on touch until slices 2, 3 and 6 migrate them; delete each entry as it goes.
-const TO_MIGRATE = ['ui/modal.tsx', 'components/relay/Extras.tsx', 'components/relay/Form.tsx'];
+// Still drawn 44px on touch until a later slice migrates it; delete each entry as it goes.
+const TO_MIGRATE = ['ui/modal.tsx'];
 
 const files = ['ui', 'components/relay'].flatMap((dir) =>
   readdirSync(join(src, dir)).filter((name) => /\.tsx?$/.test(name) && !/\.test\./.test(name)).map((name) => `${dir}/${name}`));
@@ -63,8 +63,8 @@ test('the tap area is an invisible, centred 44x44 on touch screens, and Button a
   const scroller = read('ui/tabs.tsx').match(/<div className="([^"]+)">\s*<SelectionIndicator \/>\s*\{children\}/)?.[1];
   expect(scroller?.split(' ')).toEqual(expect.arrayContaining(['contents', 'pointer-coarse:flex', 'overflow-x-auto', '-my-3', 'py-3']));
   // Track content box = item height: touch 32 - 2 * 2px = 28, slim sized by its items.
-  expect(segmented).toContain("touch: 'flex h-8 w-full border-0 p-[2px]");
-  expect(segmented).toContain("touch: 'h-7 flex-1");
+  expect(segmented).toContain("touch: 'h-8 border-0 p-[2px]");
+  expect(segmented).toContain("touch: 'h-7 text-[13px]'");
 });
 
 test('the Input is drawn 36px on touch and hit 44px through its transparent border band', () => {
@@ -75,9 +75,20 @@ test('field text stays at least 16px on touch', () => {
   expect(read('ui/input.tsx')).toMatch(/fieldClasses = '[^']*max-md:text-\[16px\][^']*pointer-coarse:text-\[16px\]/);
 });
 
+test("Relay's controls are drawn at board A's touch sizes", () => {
+  const button = read('ui/button.tsx');
+  for (const size of ["sm: 'h-7 px-2.5 text-[13px] leading-[18px] touch-target pointer-coarse:h-8'", "md: 'h-8 px-3 text-[13px] leading-[18px] touch-target pointer-coarse:h-9'", "'icon-sm': 'size-7 p-0 touch-target pointer-coarse:size-8'"]) expect(button).toContain(size);
+  expect(button).not.toContain('touch:');
+  const extras = read('components/relay/Extras.tsx');
+  expect(extras).toContain("plain: 'touch-target pointer-coarse:h-8'");
+  expect(extras).toContain("removable: 'touch-target pointer-coarse:h-7'");
+  expect(extras).toMatch(/touch-target inline-flex h-8 shrink-0/);
+  expect(read('components/relay/Form.tsx')).toContain("GHOST_TOUCH = 'touch-target pointer-coarse:data-[size=default]:h-9");
+});
+
 test('desktop sizes are unchanged', () => {
   const button = read('ui/button.tsx');
-  for (const size of ["sm: 'h-7 px-2.5", "md: 'h-8 px-3", "'icon-sm': 'size-7 p-0'", "'icon-md': 'size-8 p-0'"]) expect(button).toContain(size);
+  for (const size of ["sm: 'h-7 px-2.5", "md: 'h-8 px-3", "'icon-sm': 'size-7 p-0", "'icon-md': 'size-8 p-0'"]) expect(button).toContain(size);
   const segmented = read('ui/segmented.tsx');
   for (const size of ["sm: 'h-7'", "md: 'h-8'", "slim: 'h-7", "slim: 'h-6"]) expect(segmented).toContain(size);
   expect(read('ui/input.tsx')).toContain("'flex h-8 w-full min-w-0");

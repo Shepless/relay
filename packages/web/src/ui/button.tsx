@@ -19,14 +19,12 @@ const buttonVariants = cva(
         danger: 'border-raised-edge bg-transparent text-destructive hover:bg-destructive/10 active:bg-foreground/12',
         destructive: 'border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80',
       },
-      // Drawn at 28-36px; `touch-target` gives touch screens the 44x44 reach.
+      // Desktop 28/32px; touch 32/36px. Each touch size repeats `touch-target` (the base carries it too) so it sits beside its height, as the guard test requires.
       size: {
-        sm: 'h-7 px-2.5 text-[13px] leading-[18px]',
-        md: 'h-8 px-3 text-[13px] leading-[18px]',
-        touch: 'h-9 px-4 text-[15px] leading-5',
-        'icon-sm': 'size-7 p-0',
+        sm: 'h-7 px-2.5 text-[13px] leading-[18px] touch-target pointer-coarse:h-8',
+        md: 'h-8 px-3 text-[13px] leading-[18px] touch-target pointer-coarse:h-9',
+        'icon-sm': 'size-7 p-0 touch-target pointer-coarse:size-8',
         'icon-md': 'size-8 p-0',
-        'icon-touch': 'size-9 p-0',
       },
     },
     defaultVariants: { variant: 'outline', size: 'md' },

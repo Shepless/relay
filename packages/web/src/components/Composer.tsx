@@ -226,7 +226,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
           </div>
         </MentionPicker>
         {files.element}
-        <IconButton icon="paperclip" label="Attach files" size={touch ? 'touch' : 'md'} onClick={files.open} />
+        <IconButton icon="paperclip" label="Attach files" size="md" onClick={files.open} />
         <div className="@container/composer flex min-w-0 flex-1 justify-end [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12">{picker}</div>
         <div className="flex shrink-0 items-center gap-1">
           {meter}
@@ -272,18 +272,17 @@ interface SendControlsProps {
 
 /** Send (Queue while Lead replies), with Steer beside it while Lead replies, and Stop in its place while nothing is typed. */
 function SendControls({ touch, running, hasMessage, canSend, onSubmit, onStop }: SendControlsProps) {
-  const size = touch ? 'touch' : 'md';
   return (
     <>
       {running && (!touch || hasMessage) && (
-        <Button size={size} className="rounded-full" icon="zap" disabled={!canSend} onClick={() => onSubmit(true)}>
+        <Button size="md" className="rounded-full" icon="zap" disabled={!canSend} onClick={() => onSubmit(true)}>
           Steer
         </Button>
       )}
       {running && !hasMessage ? (
-        <IconButton icon="square" className="rounded-full" label="Stop" variant="outline" size={size} onClick={onStop} />
+        <IconButton icon="square" className="rounded-full" label="Stop" variant="outline" size="md" onClick={onStop} />
       ) : (
-        <IconButton icon="arrow-up" className="rounded-full disabled:bg-secondary disabled:text-muted-foreground" label={running ? 'Queue' : 'Send'} variant="primary" size={size} disabled={!canSend} onClick={() => onSubmit(false)} />
+        <IconButton icon="arrow-up" className="rounded-full disabled:bg-secondary disabled:text-muted-foreground" label={running ? 'Queue' : 'Send'} variant="primary" size="md" disabled={!canSend} onClick={() => onSubmit(false)} />
       )}
     </>
   );
@@ -567,7 +566,6 @@ interface QueuedBarProps {
 
 /** The messages waiting while Lead replies, one compact row each, with Edit, Return to composer, Remove and Steer now; nothing while none wait. */
 export function QueuedBar({ queued, onEdit, onRemove, onRewind, onSteerNow }: QueuedBarProps) {
-  const size = useMediaQuery(BELOW_MD) ? 'touch' : 'sm';
   const [editing, setEditing] = useState<{ readonly turnId: number; readonly text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   if (queued.length === 0) return null;
@@ -607,10 +605,10 @@ export function QueuedBar({ queued, onEdit, onRemove, onRewind, onSteerNow }: Qu
                 className="max-h-32 min-h-9 resize-none"
               />
               <div className="flex justify-end gap-1">
-                <Button size={size} variant="ghost" onClick={() => setEditing(null)}>
+                <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
                   Cancel
                 </Button>
-                <Button size={size} variant="primary" disabled={saving || draft.text.trim() === ''} onClick={save}>
+                <Button size="sm" variant="primary" disabled={saving || draft.text.trim() === ''} onClick={save}>
                   Save
                 </Button>
               </div>
@@ -622,10 +620,10 @@ export function QueuedBar({ queued, onEdit, onRemove, onRewind, onSteerNow }: Qu
                 {message.text}
               </span>
               {message.attachments.length > 0 && <span className="caption shrink-0 text-muted-foreground">+{message.attachments.length}</span>}
-              <IconButton icon="pen-line" label="Edit" size={size} onClick={() => setEditing({ turnId: message.turnId, text: message.text })} />
-              {!message.steer && <IconButton icon="zap" label="Steer now" size={size} onClick={() => onSteerNow(message.turnId)} />}
-              <IconButton icon="undo-2" label="Return to composer" size={size} onClick={() => onRewind(message.turnId)} />
-              <IconButton icon="x" label="Remove" size={size} onClick={() => onRemove(message.turnId)} />
+              <IconButton icon="pen-line" label="Edit" size="sm" onClick={() => setEditing({ turnId: message.turnId, text: message.text })} />
+              {!message.steer && <IconButton icon="zap" label="Steer now" size="sm" onClick={() => onSteerNow(message.turnId)} />}
+              <IconButton icon="undo-2" label="Return to composer" size="sm" onClick={() => onRewind(message.turnId)} />
+              <IconButton icon="x" label="Remove" size="sm" onClick={() => onRemove(message.turnId)} />
             </li>
           );
         })}

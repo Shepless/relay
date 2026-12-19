@@ -82,8 +82,8 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       backLabel="Roadmap"
       backTo={backTo}
       meta={<WorkStatus {...status} />}
-      actions={<MilestoneMenu milestone={milestone} onArchive={onArchive} touch />}
-      footer={ready === 0 ? null : <BuildReady key={milestone.milestoneId} projectId={projectId} count={ready} milestoneId={milestone.milestoneId} touch />}
+      actions={<MilestoneMenu milestone={milestone} onArchive={onArchive} />}
+      footer={ready === 0 ? null : <BuildReady key={milestone.milestoneId} projectId={projectId} count={ready} milestoneId={milestone.milestoneId} />}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2">
         <SliceFilters index={index} milestone={milestone} phone filter={filter} onChange={onFilter} types={types} shownCount={entries.length} />
@@ -93,7 +93,7 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
         {milestone.code !== null && <Text variant="caption" muted className="tabular-nums">{milestone.code}</Text>}
         <MilestoneProgress milestone={milestone} />
       </Row>
-      <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} touch />
+      <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} />
       <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
       {milestone.slices.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." />
         : entries.length === 0 ? <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />

@@ -169,12 +169,11 @@ export function Workflows({ projectId }: { readonly projectId: string | null }) 
   const value = selected === null ? 'global' : 'project:' + selected;
   const draftState = useState<Drafts>({});
   const providers = useProviders(useTransport());
-  const phone = useMediaQuery(BELOW_MD);
   return (
     <>
       <div className="flex shrink-0 items-center gap-3 border-b border-hairline px-4 py-2">
         <span className="label">Scope</span>
-        <Select aria-label="Workflow scope" size={phone ? 'touch' : 'sm'} className="w-full md:w-64 [&>span]:truncate"
+        <Select aria-label="Workflow scope" size="sm" className="w-full md:w-64 [&>span]:truncate"
           options={options} value={value} onValueChange={(next) => setSelected(next === 'global' ? null : next.slice('project:'.length))} />
       </div>
       <CallError message={view.status === 'error' ? view.message : null} />
@@ -368,7 +367,7 @@ interface EditorHeaderProps {
 
 /** New, in the modal's header: an icon on a phone. */
 const NewButton = ({ phone, onNew }: { readonly phone: boolean; readonly onNew: () => void }) =>
-  (phone ? <IconButton icon="plus" label="New workflow" size="touch" onClick={onNew} /> : <Button icon="plus" size="sm" onClick={onNew}>New</Button>);
+  (phone ? <IconButton icon="plus" label="New workflow" size="md" onClick={onNew} /> : <Button icon="plus" size="sm" onClick={onNew}>New</Button>);
 
 /** The modal header's part: the Unsaved status, and Save and New (New is an icon on a phone). */
 function EditorHeader({ phone, unsaved, canSave, onSave, onNew }: EditorHeaderProps) {

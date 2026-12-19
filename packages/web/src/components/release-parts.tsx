@@ -97,25 +97,22 @@ interface NoteFormProps {
   readonly draft?: { readonly value: string; readonly onChange: (note: string) => void };
   readonly busy: boolean;
   readonly loading?: boolean;
-  /** Its buttons are 44px tall: a phone's sticky footer. */
-  readonly touch?: boolean;
   readonly onSend: (note: string) => void;
   readonly onCancel: () => void;
 }
 
 /** A note field that sends its note trimmed (a required one only once written), or is cancelled. */
-export function NoteForm({ confirm, prompt, draft, optional = false, busy, loading = busy, touch = false, onSend, onCancel }: NoteFormProps) {
+export function NoteForm({ confirm, prompt, draft, optional = false, busy, loading = busy, onSend, onCancel }: NoteFormProps) {
   const [local, setLocal] = useState('');
   const note = draft?.value ?? local;
   const setNote = draft?.onChange ?? setLocal;
   const trimmed = note.trim();
-  const size = touch ? 'touch' : 'sm';
   return (
     <div className="flex w-full flex-col gap-1.5">
       <Textarea disabled={busy} aria-label={prompt} placeholder={prompt} rows={2} value={note} onChange={(event) => setNote(event.target.value)} />
       <div className="flex gap-1.5">
-        <Button size={size} variant="primary" loading={loading} disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
-        <Button size={size} variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+        <Button size="sm" variant="primary" loading={loading} disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
       </div>
     </div>
   );

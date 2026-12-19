@@ -40,7 +40,7 @@ export function QaProofStrip({ projectId, attachments }: { readonly projectId: s
 }
 
 /** Opens the slice's live worktree in Preview; nothing while it has none. */
-export function PreviewSliceButton({ projectId, worktree, size = 'md' }: { readonly projectId: string; readonly worktree: { readonly path: string } | null; readonly size?: 'md' | 'touch' }) {
+export function PreviewSliceButton({ projectId, worktree }: { readonly projectId: string; readonly worktree: { readonly path: string } | null }) {
   if (worktree === null) return null;
-  return <Button size={size} onClick={() => navigate(projectHref(projectId, 'preview', { target: worktree.path }))}>Preview this slice</Button>;
+  return <Button onClick={() => navigate(projectHref(projectId, 'preview', { target: worktree.path }))}>Preview this slice</Button>;
 }

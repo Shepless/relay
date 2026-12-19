@@ -3,7 +3,6 @@ import { Minimize2 } from 'lucide-react';
 import { useState } from 'react';
 import { Button as UiButton } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
-import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import type { ModelSwitchItem, TurnMeta } from './chat-exchanges';
 import { compactTokens, exactTokens, promptTokens } from './format-tokens';
 import { Button } from './relay/Button';
@@ -129,7 +128,6 @@ function meterDisplay(context: MeterContext) {
 
 export function ContextMeter({ context, activeCompact = false, running, onCompact, threadUsage, onOpenUsage }: ContextMeterProps) {
   const popover = useHoverPopover();
-  const phone = useMediaQuery(BELOW_MD);
   const [starting, setCompacting] = useState(false);
   const compacting = starting || activeCompact;
   const display = meterDisplay(context);
@@ -154,7 +152,7 @@ export function ContextMeter({ context, activeCompact = false, running, onCompac
       <PopoverTrigger asChild {...popover.trigger}>
         <UiButton
           variant="ghost"
-          size={phone ? 'icon-touch' : 'icon-md'}
+          size="icon-md"
           className={TONE[shown]}
           aria-label={label}
           data-context-meter={shown}
@@ -167,7 +165,7 @@ export function ContextMeter({ context, activeCompact = false, running, onCompac
       </PopoverTrigger>
       <PopoverContent side="top" className="small flex flex-col items-start gap-1.5 tabular-nums" {...popover.content}>
         {summary}
-        <Button size={phone ? 'touch' : 'sm'} disabled={running || compacting} onClick={compact}>
+        <Button size="sm" disabled={running || compacting} onClick={compact}>
           <Minimize2 size={14} /> {compacting ? 'Compacting…' : 'Compact'}
         </Button>
         {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThreadTotals usage={threadUsage} onOpenUsage={openUsage} />}

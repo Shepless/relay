@@ -110,14 +110,13 @@ function FileRetention({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const read = () => socket.call('files.settings', { op: 'get' }, projectId);
   const retention = useRemote(read);
-  const phone = useMediaQuery(BELOW_MD);
   return (
     <Panel title="File retention">
       {retention.value === null ? (retention.busy && <PanelRow><Skeleton className="h-6 w-32" /></PanelRow>) : (
         <SettingRow
           label="Auto-clean unlinked screenshots & uploads after"
           description="Living Docs and files attached to active milestones or slices are never deleted."
-          control={<RetentionSelect projectId={projectId} days={retention.value.retentionDays} size={phone ? 'touch' : 'md'} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
+          control={<RetentionSelect projectId={projectId} days={retention.value.retentionDays} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
         />
       )}
       {retention.error !== null && <PanelRow><p role="alert" className="small text-destructive">{retention.error}</p></PanelRow>}

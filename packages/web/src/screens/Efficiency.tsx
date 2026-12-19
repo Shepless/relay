@@ -87,8 +87,8 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   const [tab, setTab] = useState<Tab>('releases');
   const phone = useMediaQuery(BELOW_MD);
   const tabs = <Tabs variant={phone ? 'equal' : 'bar'} items={TABS} value={tab} onValueChange={choose(TABS, setTab)} />;
-  const range = <SegmentedControl size={phone ? 'touch' : 'sm'} aria-label="Window" items={WINDOWS} value={window} onValueChange={choose(WINDOWS, setWindow)} />;
-  const refresh = <IconButton icon="refresh-cw" label="Refresh" variant="outline" size={phone ? 'touch' : 'md'} disabled={loaded.status === 'loading'} onClick={reload} />;
+  const range = <SegmentedControl size="sm" aria-label="Window" items={WINDOWS} value={window} onValueChange={choose(WINDOWS, setWindow)} />;
+  const refresh = <IconButton icon="refresh-cw" label="Refresh" variant="outline" size="md" disabled={loaded.status === 'loading'} onClick={reload} />;
   return (
     <>
       {phone ? (

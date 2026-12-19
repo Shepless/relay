@@ -95,7 +95,6 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
   const change = (fields: Partial<DocFields>) => setDraft((now) => ({ ...now, ...fields }));
   const dirty = (Object.keys(initial) as (keyof DocFields)[]).some((key) => draft[key] !== initial[key]);
   const requestClose = () => (dirty ? setAsking('discard') : onClose());
-  const size = phone ? 'touch' : 'md';
 
   const save = () => {
     setSaving({ busy: true, error: null });
@@ -107,10 +106,10 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
 
   const footer = (
     <>
-      {file !== null && <Button size={size} variant="danger" icon="trash-2" disabled={saving.busy} onClick={() => setAsking('delete')}>Delete doc</Button>}
+      {file !== null && <Button size="md" variant="danger" icon="trash-2" disabled={saving.busy} onClick={() => setAsking('delete')}>Delete doc</Button>}
       <span className="flex-1" />
-      <Button size={size} disabled={saving.busy} onClick={requestClose}>Cancel</Button>
-      <Button size={size} variant="primary" disabled={!dirty || draft.title.trim() === ''} loading={saving.busy} onClick={save}>{saving.busy ? 'Saving…' : 'Save'}</Button>
+      <Button size="md" disabled={saving.busy} onClick={requestClose}>Cancel</Button>
+      <Button size="md" variant="primary" disabled={!dirty || draft.title.trim() === ''} loading={saving.busy} onClick={save}>{saving.busy ? 'Saving…' : 'Save'}</Button>
     </>
   );
   return (
@@ -119,9 +118,9 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
         title={file === null ? 'New doc' : <Text variant="code" truncate>{file.name}</Text>}
         badges={dirty ? <Badge variant="outline">Unsaved changes</Badge> : undefined}>
         <div className="flex flex-col gap-4 p-4 md:px-6">
-          <Field label="Title"><Input aria-label="Title" size={size} value={draft.title} onChange={(event) => change({ title: event.currentTarget.value })} /></Field>
+          <Field label="Title"><Input aria-label="Title" size="md" value={draft.title} onChange={(event) => change({ title: event.currentTarget.value })} /></Field>
           <Field label="Summary" hint="One line, shown in the prompt index so agents know when to read this doc.">
-            <Input aria-label="Summary" size={size} value={draft.summary} onChange={(event) => change({ summary: event.currentTarget.value })} />
+            <Input aria-label="Summary" size="md" value={draft.summary} onChange={(event) => change({ summary: event.currentTarget.value })} />
           </Field>
           <Panel>
             <SettingRow label="Always include in every prompt"

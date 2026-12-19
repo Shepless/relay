@@ -70,12 +70,12 @@ const checked = (on: boolean) => (on ? <Icon name="check" size={14} className="t
 export function PhoneToolbar({ workflow, onPolicy, onReplace, removal, busy, onRemoval, onPick, onAddStep }: PhoneToolbarProps) {
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-1">
-      <Button size="touch" iconRight="chevrons-up-down" aria-label={`Workflow: ${workflow.title}`} className="min-w-0 flex-1 justify-between" onClick={onPick}>
+      <Button size="md" iconRight="chevrons-up-down" aria-label={`Workflow: ${workflow.title}`} className="min-w-0 flex-1 justify-between" onClick={onPick}>
         <span className="truncate">{workflow.title}</span>
       </Button>
-      <IconButton icon="plus" label="Add step" size="touch" onClick={onAddStep} />
+      <IconButton icon="plus" label="Add step" size="md" onClick={onAddStep} />
       <ActionMenu
-        label="Workflow actions" size="touch"
+        label="Workflow actions" size="md"
         items={[
           { heading: 'On failure' },
           ...POLICIES.map((policy) => ({ id: `policy-${policy.value}`, label: policy.label, disabled: !allowed(policy, workflow), trailing: checked(policy.value === workflow.onFailure), onSelect: () => onPolicy(policy.value) })),

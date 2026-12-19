@@ -170,7 +170,7 @@ function ProjectCard({ project, phone, onRemove }: { readonly project: Project; 
             project.path !== undefined && <Text variant="caption" muted truncate>{project.path}</Text>
           )}
         </Column>
-        <ActionMenu label={`More actions for ${title}`} variant="ghost" size={phone ? 'touch' : 'sm'} className="relative z-10" items={[{ id: 'remove', label: 'Remove project…', icon: 'trash-2', destructive: true, onSelect: onRemove }]} />
+        <ActionMenu label={`More actions for ${title}`} variant="ghost" size="sm" className="relative z-10" items={[{ id: 'remove', label: 'Remove project…', icon: 'trash-2', destructive: true, onSelect: onRemove }]} />
       </Row>
       {phone ? (
         (summary.needs > 0 || summary.releaseReady > 0) && <Row gap={2}>{badges}</Row>
@@ -211,7 +211,7 @@ function SubscriptionSummary({ phone }: { readonly phone: boolean }) {
   const subscriptions = useLastReady(entry)?.subscriptions;
   const now = Date.now();
   const manage = phone
-    ? <Button variant="ghost" size="touch" iconRight="arrow-right" onClick={openSubscriptions}>Manage subscriptions</Button>
+    ? <Button variant="ghost" size="md" iconRight="arrow-right" onClick={openSubscriptions}>Manage subscriptions</Button>
     : <TextLink arrow onClick={openSubscriptions}>Manage subscriptions</TextLink>;
   return (
     <Panel title="Subscription usage" actions={manage}>

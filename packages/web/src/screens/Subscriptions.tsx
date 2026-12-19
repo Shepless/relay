@@ -106,10 +106,10 @@ export function Subscriptions({ tab }: SubscriptionsProps) {
   const all = (call: () => Promise<unknown>) => () => run(ALL, call);
   const actions = open !== 'accounts' ? undefined : (
     <>
-      {phone ? <IconButton icon="plus" label="Add subscription" variant="primary" size="touch" onClick={add} /> : <Button size="sm" variant="primary" icon="plus" onClick={add}>Add subscription</Button>}
+      {phone ? <IconButton icon="plus" label="Add subscription" variant="primary" size="md" onClick={add} /> : <Button size="sm" variant="primary" icon="plus" onClick={add}>Add subscription</Button>}
       <ActionMenu
         label="Subscription actions"
-        size={phone ? 'touch' : 'sm'}
+        size="sm"
         items={[
           { id: 'updates', label: 'Check updates', icon: 'arrow-up', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.change', { op: 'checkUpdates' })) },
           { id: 'probe', label: 'Refresh all', icon: 'refresh-cw', disabled: allBusy, onSelect: all(() => socket.call('global.subscriptions.probe', { force: true })) },

@@ -192,7 +192,7 @@ export function LeadRailChats({ projectId, leadChats, known, opened, status, onO
       <PanelActions phone={phone} onNewChat={() => leave(onNewChat)} onSearch={onSearch === null ? null : () => leave(onSearch, true)} />
       <div className={cn('flex flex-col gap-2', phone ? 'px-4 pb-2' : 'px-1 pb-1')}>
         {undo !== null && <UndoToast key={undo.seq} text={undo.text} onUndo={() => file(undo.chat, undo.archived, false)} onExpire={expireUndo} className="shadow-none" />}
-        <ShelfPicker phone={phone} shelf={shelf} onShelf={setShelf} active={leadChats.length} archived={archived} />
+        <ShelfPicker shelf={shelf} onShelf={setShelf} active={leadChats.length} archived={archived} />
         {alert !== null && (
           <p role="alert" className="caption break-words text-destructive">
             {alert}
@@ -311,11 +311,11 @@ function PanelActions({ phone, onNewChat, onSearch }: PanelActionsProps) {
   if (phone) {
     return (
       <ButtonGroup stretch className="px-4 pb-3">
-        <Button variant="primary" size="touch" icon="plus" onClick={onNewChat}>
+        <Button variant="primary" size="md" icon="plus" onClick={onNewChat}>
           New chat
         </Button>
         {onSearch !== null && (
-          <Button size="touch" icon="search" onClick={onSearch}>
+          <Button size="md" icon="search" onClick={onSearch}>
             Search this chat
           </Button>
         )}
@@ -338,7 +338,6 @@ function PanelActions({ phone, onNewChat, onSearch }: PanelActionsProps) {
 }
 
 interface ShelfPickerProps {
-  readonly phone: boolean;
   readonly shelf: Shelf;
   readonly onShelf: (shelf: Shelf) => void;
   readonly active: number;
@@ -346,11 +345,11 @@ interface ShelfPickerProps {
 }
 
 /** Active or Archived, each with its count (the archive's only once read, `+` while more are to load). */
-function ShelfPicker({ phone, shelf, onShelf, active, archived }: ShelfPickerProps) {
+function ShelfPicker({ shelf, onShelf, active, archived }: ShelfPickerProps) {
   return (
     <SegmentedControl
       aria-label="Chats shown"
-      size={phone ? 'touch' : 'md'}
+      size="md"
       value={shelf}
       onValueChange={(next) => onShelf(next === 'archived' ? 'archived' : 'active')}
       items={[
@@ -386,7 +385,7 @@ function ChatList({ phone, shown, empty, opened, renaming, more, onLoadMore, onO
     <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
       {shown.map((chat) =>
         chat.sessionId === renaming ? (
-          <RenameRow key={chat.sessionId} phone={phone} chat={chat} onSave={(title) => onRename(chat, title)} onCancel={onRenameCancel} />
+          <RenameRow key={chat.sessionId} chat={chat} onSave={(title) => onRename(chat, title)} onCancel={onRenameCancel} />
         ) : (
           <ChatRow key={chat.sessionId} phone={phone} chat={chat} current={chat.sessionId === opened} onOpen={() => onOpen(chat)}>
             <ChatMenu phone={phone} chat={chat} onRename={() => onRenameStart(chat)} onArchive={(archive) => onArchive(chat, archive, true)} onDelete={() => onDelete(chat)} />
@@ -395,7 +394,7 @@ function ChatList({ phone, shown, empty, opened, renaming, more, onLoadMore, onO
       )}
       {more && (
         <li className="px-1">
-          <Button variant="ghost" size={phone ? 'touch' : 'sm'} block onClick={onLoadMore}>
+          <Button variant="ghost" size="sm" block onClick={onLoadMore}>
             Load more
           </Button>
         </li>
@@ -459,7 +458,7 @@ function ChatMenu({ phone, chat, onRename, onArchive, onDelete }: ChatMenuProps)
         <IconButton
           icon="ellipsis"
           label={`Chat actions for ${titleOf(chat)}`}
-          size={phone ? 'touch' : 'md'}
+          size="md"
           className={cn('shrink-0', !phone && 'max-xl:size-11 xl:opacity-0 xl:group-hover/row:opacity-100 xl:focus-visible:opacity-100 xl:data-[state=open]:opacity-100')}
         />
       </DropdownMenuTrigger>
@@ -482,7 +481,7 @@ function ChatMenu({ phone, chat, onRename, onArchive, onDelete }: ChatMenuProps)
 }
 
 /** A chat's title being edited in place of its row: Enter saves it (never blank), Esc leaves it as it was. */
-function RenameRow({ phone, chat, onSave, onCancel }: { readonly phone: boolean; readonly chat: ChatSummary; readonly onSave: (title: string) => void; readonly onCancel: () => void }) {
+function RenameRow({ chat, onSave, onCancel }: { readonly chat: ChatSummary; readonly onSave: (title: string) => void; readonly onCancel: () => void }) {
   const [text, setText] = useState(chat.title);
   const blank = text.trim() === '';
   const key = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -500,7 +499,7 @@ function RenameRow({ phone, chat, onSave, onCancel }: { readonly phone: boolean;
         autoFocus
         aria-label="Chat title"
         invalid={blank}
-        size={phone ? 'touch' : 'md'}
+        size="md"
         value={text}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={key}
@@ -512,7 +511,6 @@ function RenameRow({ phone, chat, onSave, onCancel }: { readonly phone: boolean;
 
 /** Asks before a chat and its whole transcript go for good; a failed delete is said here, the dialog left open. */
 function DeleteChat({ chat, onClose, onDelete }: { readonly chat: ChatSummary | null; readonly onClose: () => void; readonly onDelete: (chat: ChatSummary) => Promise<void> }) {
-  const phone = useMediaQuery(BELOW_MD);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const close = () => {
@@ -532,7 +530,6 @@ function DeleteChat({ chat, onClose, onDelete }: { readonly chat: ChatSummary | 
       setBusy(false);
     }
   };
-  const size = phone ? 'touch' : 'md';
   return (
     <Modal open={chat !== null} onOpenChange={(open) => !open && !busy && close()} title="Delete chat" description="Deletes the chat and its transcript for good" size="dialog">
       <div className="flex flex-col gap-4 p-4">
@@ -545,10 +542,10 @@ function DeleteChat({ chat, onClose, onDelete }: { readonly chat: ChatSummary | 
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button size={size} disabled={busy} onClick={close}>
+          <Button size="md" disabled={busy} onClick={close}>
             Cancel
           </Button>
-          <Button variant="danger" size={size} disabled={busy} onClick={() => void confirm()}>
+          <Button variant="danger" size="md" disabled={busy} onClick={() => void confirm()}>
             {busy ? 'Deleting…' : 'Delete'}
           </Button>
         </div>

@@ -48,7 +48,7 @@ interface DrillPageProps {
   readonly backTo: string;
   /** Right side of the back bar: the item's status. */
   readonly meta?: ReactNode;
-  /** IconButton size="touch", at most two. */
+  /** IconButton size="md", at most two. */
   readonly actions?: ReactNode;
   /** Sticky buttons for the item's own actions. */
   readonly footer?: ReactNode;
@@ -88,7 +88,7 @@ interface DrillBarProps {
 export function DrillBar({ backLabel, onBack, meta, autoFocus = false }: DrillBarProps) {
   return (
     <div className="flex h-11 shrink-0 items-center gap-1 pr-4 pl-1">
-      <IconButton icon="arrow-left" label={`Back to ${backLabel}`} size="touch" autoFocus={autoFocus} onClick={onBack} />
+      <IconButton icon="arrow-left" label={`Back to ${backLabel}`} size="md" autoFocus={autoFocus} onClick={onBack} />
       <span className="flex-1 text-sm font-medium">{backLabel}</span>
       {meta}
     </div>
