@@ -149,14 +149,21 @@ export function SliceFilters(props: ListProps) {
         options={[{ value: 'all', label: 'All' }, ...types.map((slug) => ({ value: slug, label: <SliceWorkType slug={slug} /> }))]}
         onValueChange={(type) => onChange({ ...filter, type })} />
       {children}
-      {narrows(filter) && (
-        <div role="status" className="flex w-full min-w-0 flex-wrap items-center gap-2 text-xs tabular-nums">
-          <span>Showing {shownCount} of {props.milestone?.slices.length ?? props.index.entries.size} slices</span>
-          <FilterChips {...props} />
-          <Button variant="ghost" size="sm" onClick={() => onChange(cleared(filter))}>Clear all</Button>
-        </div>
-      )}
+      <ActiveFilters {...props} />
     </>
+  );
+}
+
+/** "Showing N of M slices" with a chip per active filter, only while the filter narrows the list. */
+function ActiveFilters(props: ListProps) {
+  const { filter, onChange, shownCount, milestone, index } = props;
+  if (!narrows(filter)) return null;
+  return (
+    <div role="status" className="flex w-full min-w-0 flex-wrap items-center gap-2 text-xs tabular-nums">
+      <span>Showing {shownCount} of {milestone?.slices.length ?? index.entries.size} slices</span>
+      <FilterChips {...props} />
+      <Button variant="ghost" size="sm" onClick={() => onChange(cleared(filter))}>Clear all</Button>
+    </div>
   );
 }
 
