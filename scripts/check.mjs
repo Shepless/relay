@@ -11,9 +11,10 @@
 // changed files, the web type check and the related tests together). Without either the full check runs.
 // Exits 1 if any gate fails.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { checkBudget, slotPool } from './check-budget.mjs';
-import { cacheIsStale, checkPhases, finalReport, gateLine, runPhases, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, runPhases, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
@@ -28,24 +29,39 @@ const env = {
   GOMAXPROCS: process.env.GOMAXPROCS || String(budget),
 };
 
-// Per-worktree caches (dist/cache: ESLint content cache, test type-check build info) die with the worktree's dist/ and
-// are dropped whenever the toolchain key changes, so a stale result cannot pass.
+// Per-worktree caches (dist/cache: ESLint content cache, test type-check build info) die with the worktree's dist/.
+// A toolchain change drops them all and an import-graph change drops the ESLint cache (see check-run.mjs), so a stale
+// result cannot pass. These keys are checked here only: `npm run lint:paths` run by hand after an install or an import
+// edit can replay stale results, so use it through `npm run check`. The release check's `lint` never uses a cache; its
+// `typecheck:tests` does reuse the build info, which tsc itself invalidates soundly from file hashes and options.
 const CACHE_DIR = 'dist/cache';
-const KEY_FILE = `${CACHE_DIR}/toolchain.key`;
-const key = toolchainKey(process.version, (file) => readFileSync(file, 'utf8'));
-let storedKey = null;
-try {
-  storedKey = readFileSync(KEY_FILE, 'utf8');
-} catch {
-  // first run in this worktree
-}
-if (cacheIsStale(storedKey, key)) {
-  rmSync(CACHE_DIR, { recursive: true, force: true });
+const read = (file) => readFileSync(file, 'utf8');
+
+/** Removes `paths` when the key stored in `keyFile` is not `key`, then stores `key` (renamed into place, so never torn). */
+function renewCache(keyFile, key, paths) {
+  let stored = null;
+  try {
+    stored = read(keyFile);
+  } catch {
+    // first run in this worktree
+  }
+  if (!cacheIsStale(stored, key)) return;
+  for (const path of paths) rmSync(path, { recursive: true, force: true });
   mkdirSync(CACHE_DIR, { recursive: true });
-  writeFileSync(KEY_FILE, key);
+  writeFileSync(`${keyFile}.tmp`, key);
+  renameSync(`${keyFile}.tmp`, keyFile);
 }
 
-const argv = withChangedScope(process.argv.slice(2), (file) => readFileSync(file, 'utf8'), existsSync);
+const SOURCE = /\.[cm]?[jt]sx?$/;
+const sourceFiles = () => readdirSync('packages').flatMap((pkg) => {
+  const src = join('packages', pkg, 'src');
+  return existsSync(src) ? readdirSync(src, { recursive: true }).filter((file) => SOURCE.test(file)).map((file) => join(src, file)) : [];
+});
+
+renewCache(join(CACHE_DIR, 'toolchain.key'), toolchainKey(process.version, read), [CACHE_DIR]);
+renewCache(join(CACHE_DIR, 'eslint-graph.key'), importGraphKey(sourceFiles(), read), [join(CACHE_DIR, 'eslint')]);
+
+const argv = withChangedScope(process.argv.slice(2), read, existsSync);
 const phases = checkPhases(argv, workers, nodeTestWidth);
 
 /** Runs one npm script with its output captured, and prints one line when it ends. */

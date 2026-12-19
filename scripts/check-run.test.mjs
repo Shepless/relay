@@ -1,7 +1,7 @@
 // node --test relay-v3/scripts/: `npm run check` skips the slow phase after a failed fast gate, and prints failures last.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cacheIsStale, checkPhases, finalReport, gateLine, parseScope, runPhases, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, parseScope, runPhases, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
 const fakeRun = (failing, ran) => async ({ script }) => {
@@ -207,10 +207,33 @@ test('the toolchain key changes with the lockfile, a config or the Node version,
   assert.equal(base, toolchainKey('v22.20.0', read(files)));
   assert.equal(cacheIsStale(base, base), false);
   for (const changed of [toolchainKey('v22.21.0', read(files)), toolchainKey('v22.20.0', read({ ...files, 'package-lock.json': 'c' })),
-    toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.json': '{}' }))]) {
+    toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.json': '{}' })), toolchainKey('v22.20.0', read({ ...files, 'packages/web/tsconfig.json': '{}' }))]) {
     assert.equal(cacheIsStale(base, changed), true);
   }
   assert.equal(cacheIsStale(null, base), true);
+});
+
+test('an added, removed or renamed file or a changed import drops the lint cache, so a cleared cycle is relinted', () => {
+  // The repair that clears a no-cycle error: B stops importing A, so unchanged A must not replay its cached cycle.
+  const files = {
+    'packages/web/src/a.ts': "import { b } from './b';\nexport const a = () => b;",
+    'packages/web/src/b.ts': "import type { A } from './a';\nexport const b = 1;\nexport * from './c';",
+  };
+  const key = (contents) => importGraphKey(Object.keys(contents), (file) => contents[file]);
+  const base = key(files);
+  assert.equal(base, key({ 'packages/web/src/b.ts': files['packages/web/src/b.ts'], 'packages/web/src/a.ts': files['packages/web/src/a.ts'] }));
+  // a body edit keeps the cache warm
+  assert.equal(cacheIsStale(base, key({ ...files, 'packages/web/src/a.ts': "import { b } from './b';\nexport const a = () => b + 1;" })), false);
+  const { ['packages/web/src/b.ts']: removed, ...withoutB } = files;
+  for (const changed of [
+    { ...files, 'packages/web/src/b.ts': "export const b = 1;\nexport * from './c';" },
+    { ...files, 'packages/web/src/b.ts': `${removed}\nconst lazy = () => import('./d');` },
+    { ...files, 'packages/web/src/c.ts': 'export const c = 1;' },
+    withoutB,
+    { ...withoutB, 'packages/web/src/b2.ts': removed },
+  ]) {
+    assert.equal(cacheIsStale(base, key(changed)), true);
+  }
 });
 
 test('caches are per worktree under dist/, only the changed-file lint uses the ESLint cache, and the full lint does not', async () => {
