@@ -1,0 +1,66 @@
+// node --test relay-v3/scripts/: a changed-file list selects the packages its real dependents need, or widens to full.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { checkScope } from './check-scope.mjs';
+
+const pick = (...changes) => {
+  const scope = checkScope(changes);
+  assert.equal(scope.full, false, scope.reason);
+  return scope;
+};
+const isFull = (...changes) => assert.equal(checkScope(changes).full, true);
+
+test('each package selects its dependents and multiple selections are unioned', () => {
+  assert.deepEqual(pick('packages/contract/src/lifecycle.ts').packages, ['contract', 'storage', 'engine', 'server', 'web']);
+  assert.deepEqual(pick('packages/storage/src/db.ts').packages, ['storage', 'engine', 'server']);
+  assert.deepEqual(pick('packages/engine/src/git/worktrees.ts').packages, ['engine']);
+  assert.deepEqual(pick('packages/engine/src/main.ts').packages, ['engine', 'server']);
+  assert.deepEqual(pick('packages/server/src/cli/main.ts').packages, ['server']);
+  assert.deepEqual(pick('packages/web/src/App.tsx').packages, ['web']);
+  assert.deepEqual(pick('packages/server/src/boot.ts', 'packages/web/src/App.tsx').packages, ['server', 'web']);
+  assert.deepEqual(pick('packages/web/src/App.test.tsx').packages, ['web']);
+});
+
+test('shared files, protocol, config, lockfiles, migrations, fixtures and unknown paths fall back to full', () => {
+  isFull('package.json');
+  isFull('package-lock.json');
+  isFull('tsconfig.base.json');
+  isFull('scripts/check.mjs');
+  isFull('fitness/gates.test.mjs');
+  isFull('packages/web/package.json');
+  isFull('packages/contract/src/rpc/catalog.ts');
+  isFull('packages/contract/src/ipc.ts');
+  isFull('packages/storage/src/migrations/project/031-x.sql');
+  isFull('packages/engine/src/pipeline/fixtures/run.ts');
+  isFull('packages/web/src/data.json');
+  isFull('docs/v3-storage.md');
+  isFull('packages/nope/src/a.ts');
+});
+
+test('renames consider both paths and deletes only stay scoped for test files', () => {
+  assert.deepEqual(pick({ status: 'R', oldPath: 'packages/web/src/a.test.ts', path: 'packages/web/src/b.test.ts' }).packages, ['web']);
+  isFull({ status: 'R', oldPath: 'packages/web/src/a.ts', path: 'packages/web/src/b.ts' });
+  isFull({ status: 'R', oldPath: 'packages/web/src/a.ts', path: 'packages/engine/src/a.ts' });
+  isFull({ status: 'D', path: 'packages/engine/src/a.ts' });
+  assert.deepEqual(pick({ status: 'D', path: 'packages/engine/src/a.test.ts' }).packages, ['engine']);
+});
+
+test('visual sources keep the token guard and actions/tools keep the Lead parity guard', () => {
+  const visual = pick('packages/web/src/screens/Home.tsx');
+  assert.deepEqual(visual.guards, ['packages/web/src/styles/tokens.test.ts']);
+  assert.deepEqual(pick('packages/web/src/styles/tokens.css').guards, visual.guards);
+  assert.deepEqual(pick('packages/web/src/transport/rpc.ts').guards, []);
+  assert.deepEqual(pick('packages/engine/src/tools/ops-tools.ts').guards, ['packages/engine/src/tools/lead-parity.test.ts']);
+  assert.deepEqual(pick('packages/engine/src/tools/actions.ts', 'packages/web/src/ui/button.tsx').guards.length, 2);
+});
+
+test('empty, oversized, traversing or malformed input widens instead of passing green', () => {
+  isFull();
+  assert.equal(checkScope(undefined).full, true);
+  isFull(...Array.from({ length: 501 }, (_, i) => `packages/web/src/f${i}.ts`));
+  isFull('packages/web/src/../../../x.ts');
+  isFull('/etc/passwd');
+  isFull('packages/web/src/a\nb.ts');
+  isFull({ status: 'M' });
+  isFull(null);
+});

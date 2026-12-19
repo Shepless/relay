@@ -1,0 +1,102 @@
+// Turns a changed-file list into the smallest safe check selection: which packages' gates to run, which cross-package
+// guards to keep, or `full`. Pure: no I/O, so the rule table below is the whole behaviour. Anything this table does not
+// positively recognise widens to full; a fast result must never be a green run that checked nothing.
+
+const PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
+/** Packages a change in one package can break, following the one-way import order (engine and server meet over IPC only). */
+const DEPENDENTS = {
+  contract: PACKAGES,
+  storage: ['storage', 'engine', 'server'],
+  engine: ['engine'],
+  server: ['server'],
+  web: ['web'],
+};
+const MAX_CHANGES = 500;
+
+const TOKEN_GUARD = 'packages/web/src/styles/tokens.test.ts';
+const PARITY_GUARD = 'packages/engine/src/tools/lead-parity.test.ts';
+
+const CODE = /\.(?:ts|tsx|css)$/;
+const TEST = /\.test\.(?:ts|tsx)$/;
+// Wire protocol and shared schemas: every package parses these, so no closure is trusted.
+const PROTOCOL = /^src\/(?:rpc\/|ipc\.ts$|schema\.ts$|streams\.ts$|views\.ts$|envelopes)/;
+const MIGRATION = /^src\/migrations\//;
+// Engine and server only meet over IPC, so engine edits at that seam also run the server.
+const ENGINE_IPC = /^src\/(?:main\.ts$|index\.ts$|ipc)/;
+const WEB_VISUAL = /^src\/(?:styles\/|ui\/|components\/relay\/|screens\/|layouts\/)|\.css$/;
+const ACTIONS_TOOLS = /^src\/(?:tools\/|actions)|^src\/(?:tools|tool-schemas|registry)\.ts$/;
+
+const full = (reason) => ({ full: true, reason });
+
+/** A repo-relative POSIX path with no traversal, absolute root, NUL or newline, else null. */
+function cleanPath(path) {
+  if (typeof path !== 'string' || path === '' || /[\0\r\n\\]/.test(path)) return null;
+  if (path.startsWith('/') || path.split('/').some((part) => part === '..' || part === '')) return null;
+  return path;
+}
+
+/** One change as `{ path, oldPath?, status }`; a bare string means a modified file. */
+function normalise(change) {
+  const entry = typeof change === 'string' ? { path: change, status: 'M' } : change;
+  if (!entry || typeof entry !== 'object') return null;
+  const path = cleanPath(entry.path);
+  const oldPath = entry.oldPath === undefined ? undefined : cleanPath(entry.oldPath);
+  if (path === null || oldPath === null) return null;
+  return { path, oldPath, status: entry.status ?? 'M' };
+}
+
+/** `{ pkg, rel }` for a path inside packages/<pkg>/, else null. */
+function inPackage(path) {
+  const [root, pkg, ...rest] = path.split('/');
+  if (root !== 'packages' || !PACKAGES.includes(pkg) || rest.length === 0) return null;
+  return { pkg, rel: rest.join('/') };
+}
+
+/** Selection for one path that still exists, or a full-reason string. `deleted` paths need a trustworthy graph. */
+function classify(path, deleted) {
+  const where = inPackage(path);
+  if (!where) return `${path} is outside the packages' source`;
+  const { pkg, rel } = where;
+  if (!rel.startsWith('src/') || !CODE.test(rel)) return `${path} is not package source or a test`;
+  if (TEST.test(rel)) return { packages: [pkg], guards: [] }; // nothing imports a test file, deleted or not
+  if (deleted) return `${path} was removed or renamed; dependents cannot be trusted`;
+  if (PROTOCOL.test(rel)) return `${path} changes the wire protocol`;
+  if (pkg === 'storage' && MIGRATION.test(rel)) return `${path} is a migration`;
+  if (/(?:^|\/)(?:fixtures?|__fixtures__|testing)\//.test(rel)) return `${path} is a shared fixture`;
+  const packages = [...DEPENDENTS[pkg]];
+  if (pkg === 'engine' && ENGINE_IPC.test(rel)) packages.push('server');
+  const guards = [];
+  if (pkg === 'web' && WEB_VISUAL.test(rel)) guards.push(TOKEN_GUARD);
+  if (ACTIONS_TOOLS.test(rel) && (pkg === 'engine' || pkg === 'contract')) guards.push(PARITY_GUARD);
+  return { packages, guards };
+}
+
+/** Every path a change touches: both sides of a rename, flagged when the old side no longer exists. */
+function touched({ path, oldPath, status }) {
+  const gone = status === 'D' ? [path] : oldPath === undefined ? [] : [oldPath];
+  const kept = status === 'D' ? [] : [path];
+  return [...kept.map((p) => [p, false]), ...gone.map((p) => [p, true])];
+}
+
+/**
+ * @param {ReadonlyArray<string | {path: string, oldPath?: string, status?: string}>} changes
+ * @returns {{full: true, reason: string} | {full: false, packages: string[], guards: string[]}}
+ */
+export function checkScope(changes) {
+  if (!Array.isArray(changes) || changes.length === 0) return full('no changed-file context');
+  if (changes.length > MAX_CHANGES) return full('too many changed files to trust a selection');
+  const packages = new Set();
+  const guards = new Set();
+  for (const change of changes) {
+    const entry = normalise(change);
+    if (!entry) return full('unreadable changed-file entry');
+    for (const [path, deleted] of touched(entry)) {
+      const picked = classify(path, deleted);
+      if (typeof picked === 'string') return full(picked);
+      picked.packages.forEach((p) => packages.add(p));
+      picked.guards.forEach((g) => guards.add(g));
+    }
+  }
+  if (packages.size === 0 && guards.size === 0) return full('selection matched nothing');
+  return { full: false, packages: PACKAGES.filter((p) => packages.has(p)), guards: [...guards].sort() };
+}
