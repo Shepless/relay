@@ -3,6 +3,8 @@ import { checkScope, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
 const TEST_FILE = /\.test\.tsx?$/;
+/** Vitest workers for a leaf's related run: the measured sweet spot for a few web files, never above the grant. */
+const LEAF_WORKERS = 4;
 // `vitest related` exits 0 when nothing relates to the files, which would be a green run that tested nothing.
 const NO_TESTS = /No test files found/;
 const GUARD = /^packages\/[a-z]+\/src\/[\w./-]+\.test\.tsx?$/;
@@ -33,27 +35,32 @@ function validLeaf(leaf, packages) {
 }
 
 /**
- * The leaf gate: changed-file lint, the web project's type check and the tests related to the changed files (changed
- * tests and guards included, as `vitest related` runs a test file itself), side by side in one phase. The related run
- * widens to the whole package when nothing relates (see widenOnEmpty). Knip always runs. Fitness runs when production
- * source changed, because its typed `sliceStatusOf` scan reads it; test-source typing only when a test changed.
+ * The leaf gate: changed-file lint, the web project's type check, test-source typing, knip and the tests related to
+ * the changed files, side by side in one phase. `vitest related` is given the changed files alone (changed tests are
+ * run because it always runs a test file it is named), so an edit nothing tests selects no file and widens to the whole
+ * package (see widenOnEmpty). The guards run in their own `vitest run`: named to `related` they would always make it
+ * non-empty and hide that widening. Test sources are typed on every leaf, since Vitest strips types and a source edit
+ * can break a test's call. Fitness runs when production source changed, because its typed `sliceStatusOf` scan reads it.
  */
 function leafPhases(scope, workers, nodeTestWidth, withTests) {
-  const files = [...new Set([...scope.leaf, ...scope.guards])];
+  const guards = scope.guards.filter((guard) => !scope.leaf.includes(guard));
   const gates = [
-    { script: 'lint:paths', weight: 1, args: files },
+    { script: 'lint:paths', weight: 1, args: [...scope.leaf, ...guards] },
     { script: 'typecheck:refs', weight: 1, args: ['packages/web'] },
+    { script: 'typecheck:tests', weight: 1, args: [] },
     { script: 'knip', weight: 1, args: [] },
   ];
-  if (scope.leaf.some((file) => TEST_FILE.test(file))) gates.push({ script: 'typecheck:tests', weight: 1, args: [] });
-  if (scope.leaf.some((file) => !TEST_FILE.test(file))) gates.push({ script: 'check:fitness', weight: nodeTestWidth, args: [] });
   if (withTests) {
-    const pooled = [`--maxWorkers=${workers}`, '--minWorkers=1'];
+    // A related run is a handful of files, so it takes a few slots and starts beside the other gates (the slot pool is
+    // first-come, and the whole grant would hold it back until they all ended); only the widened package run takes all.
+    const related = Math.min(workers, LEAF_WORKERS);
     gates.push({
-      script: 'test:related', weight: workers, args: [...pooled, ...files],
-      widen: { script: 'test', weight: workers, args: [...pooled, 'packages/web'] },
+      script: 'test:related', weight: related, args: [`--maxWorkers=${related}`, '--minWorkers=1', ...scope.leaf],
+      widen: { script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1', 'packages/web'] },
     });
+    if (guards.length > 0) gates.push({ script: 'test', weight: 1, args: ['--maxWorkers=1', '--minWorkers=1', ...guards] });
   }
+  if (scope.leaf.some((file) => !TEST_FILE.test(file))) gates.push({ script: 'check:fitness', weight: nodeTestWidth, args: [] });
   return [gates];
 }
 
