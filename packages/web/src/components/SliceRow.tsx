@@ -45,16 +45,18 @@ interface SliceRowProps {
   readonly index: PlanIndex;
   /** inline: a desktop row with its hover action. stacked: a phone row that only opens the slice. */
   readonly layout: 'inline' | 'stacked';
+  readonly opened: SliceId | null;
   readonly highlighted: boolean;
   readonly onOpen: (sliceId: SliceId) => void;
 }
 
 /** A slice as a `StatusRow`: its place, title, type, counts, one cue and status; a desktop row also builds, stops or retries it in place. */
-export function SliceRow({ projectId, entry, index, layout, highlighted, onOpen }: SliceRowProps) {
+export function SliceRow({ projectId, entry, index, layout, opened, highlighted, onOpen }: SliceRowProps) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { slice, code, status } = entry;
+  const selected = opened === slice.sliceId;
   const cue = cueOf(entry, index);
   const quick = layout === 'inline' ? quickOf(entry, index) : null;
   const run = async (event: MouseEvent, act: Quick) => {
@@ -66,7 +68,16 @@ export function SliceRow({ projectId, entry, index, layout, highlighted, onOpen 
     setBusy(false);
   };
   return (
-    <div data-slice={slice.sliceId} data-highlighted={highlighted || undefined} className={cn('group/slice border-t border-hairline first:border-t-0 wrap-anywhere tabular-nums hover:bg-secondary focus-within:bg-secondary', highlighted && HIGHLIGHT)}>
+    <div
+      data-slice={slice.sliceId}
+      data-highlighted={highlighted || undefined}
+      aria-current={selected || undefined}
+      className={cn(
+        'group/slice border-t border-hairline first:border-t-0 wrap-anywhere tabular-nums',
+        highlighted && HIGHLIGHT,
+        selected ? 'bg-selection' : 'hover:bg-secondary focus-within:bg-secondary',
+      )}
+    >
       <StatusRow
         layout={layout}
         tone={SLICE_STATUS_TONE[status.kind]}

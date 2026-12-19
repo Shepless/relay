@@ -33,6 +33,7 @@ interface PhoneRoadmapProps {
   readonly archiveBusy: boolean;
   readonly onArchive: (milestone: Milestone) => void;
   readonly onUnarchive: (milestone: Milestone) => void;
+  readonly opened: SliceId | null;
   readonly onOpen: (sliceId: SliceId) => void;
   /** The slice rows a link highlights, exactly these. */
   readonly highlighted: ReadonlySet<SliceId>;
@@ -40,8 +41,8 @@ interface PhoneRoadmapProps {
   readonly filterButton: ReactNode;
 }
 
-export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, onOpen, highlighted, filterButton }: PhoneRoadmapProps) {
-  if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} onOpen={onOpen} highlighted={highlighted} filterButton={filterButton} />;
+export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, opened, onOpen, highlighted, filterButton }: PhoneRoadmapProps) {
+  if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} opened={opened} onOpen={onOpen} highlighted={highlighted} filterButton={filterButton} />;
   return (
     <MobileBody>
       {filter.scope === 'archived' ? <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} layout="stacked" />
@@ -70,10 +71,10 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
   );
 }
 
-type PageProps = Pick<PhoneRoadmapProps, 'projectId' | 'backTo' | 'index' | 'filter' | 'onFilter' | 'onArchive' | 'onOpen' | 'highlighted' | 'filterButton'> & { readonly milestone: Milestone };
+type PageProps = Pick<PhoneRoadmapProps, 'projectId' | 'backTo' | 'index' | 'filter' | 'onFilter' | 'onArchive' | 'opened' | 'onOpen' | 'highlighted' | 'filterButton'> & { readonly milestone: Milestone };
 
 /** A milestone opened from the list: its progress, its slices that match the filters, its records; Back returns to the list. */
-function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, onArchive, onOpen, highlighted, filterButton }: PageProps) {
+function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, onArchive, opened, onOpen, highlighted, filterButton }: PageProps) {
   const status = MILESTONE_STATUS_TONE[milestone.status];
   const entries = milestone.slices.flatMap((slice) => {
     const entry = index.entries.get(slice.sliceId);
@@ -96,7 +97,7 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} touch />
       {milestone.slices.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." />
         : entries.length === 0 ? <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />
-        : <WorkRows>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</WorkRows>}
+        : <WorkRows>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</WorkRows>}
       <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
     </DrillPage>
   );

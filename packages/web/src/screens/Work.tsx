@@ -117,6 +117,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
       projectId={projectId}
       plan={plan}
       index={index}
+      opened={opened}
       onOpen={setOpened}
       initialMilestoneId={linked}
       highlightSliceIds={highlight.slices}

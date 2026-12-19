@@ -33,6 +33,7 @@ const firstShown = (plan: Plan): Milestone | undefined =>
 interface WorkRoadmapProps {
   readonly projectId: string;
   readonly plan: Plan;
+  readonly opened?: SliceId | null;
   readonly index: PlanIndex;
   readonly onOpen: (sliceId: SliceId) => void;
   /** The milestone a link opens on; a later link chooses again, the owner's own pick stands until then. */
@@ -88,7 +89,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
   const body = phone ? (
     <PhoneRoadmap
       projectId={props.projectId} milestones={plan.milestones} milestone={props.drilled} onDrill={props.onDrill} backTo={props.backTo} index={index} filter={filter} onFilter={onFilter}
-      archived={archived} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} onOpen={onOpen} highlighted={highlightSliceIds} filterButton={props.filterButton}
+      archived={archived} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} opened={props.opened ?? null} onOpen={onOpen} highlighted={highlightSliceIds} filterButton={props.filterButton}
     />
   ) : filter.scope === 'archived' ? (
     <Page toolbar={props.toolbar}><ArchivedMilestones archived={archived} busy={changes.busy} onUnarchive={changes.unarchive} layout="inline" /></Page>
@@ -104,7 +105,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
 type DesktopProps = WorkRoadmapProps & { readonly milestone: Milestone; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
 
 /** The rail of live milestones beside the chosen one's header (its progress, layout, Build ready and `⋯`) and rows or graph. */
-function DesktopRoadmap({ projectId, plan, index, onOpen, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, toolbar, milestone, onChoose, onArchive }: DesktopProps) {
+function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, toolbar, milestone, onChoose, onArchive }: DesktopProps) {
   const [mode, setMode] = useState<'list' | 'graph'>('list');
   const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
   const status = MILESTONE_STATUS_TONE[milestone.status];
@@ -154,7 +155,7 @@ function DesktopRoadmap({ projectId, plan, index, onOpen, highlightSliceIds, hig
   );
   return (
     <MasterDetail toolbar={toolbar} rail={rail} detailHeader={header}>
-      {mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows projectId={projectId} milestone={milestone} index={index} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />}
+      {mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />}
     </MasterDetail>
   );
 }
@@ -164,13 +165,14 @@ interface RowsProps {
   readonly milestone: Milestone;
   readonly index: PlanIndex;
   readonly onOpen: (sliceId: SliceId) => void;
+  readonly opened: SliceId | null;
   readonly highlighted: ReadonlySet<SliceId>;
   readonly filter: WorkFilter;
   readonly onFilter: (filter: WorkFilter) => void;
 }
 
 /** The milestone's slices that match the filters; when none does, why, with a way to clear them. */
-function SliceRows({ projectId, milestone, index, onOpen, highlighted, filter, onFilter }: RowsProps) {
+function SliceRows({ projectId, milestone, index, opened, onOpen, highlighted, filter, onFilter }: RowsProps) {
   if (milestone.slices.length === 0) return <EmptyState size="panel" icon="square-kanban" description="This milestone has no slices yet. Slices appear once the Lead has planned it." />;
   const entries = milestone.slices.flatMap((slice) => {
     const entry = index.entries.get(slice.sliceId);
@@ -179,7 +181,7 @@ function SliceRows({ projectId, milestone, index, onOpen, highlighted, filter, o
   if (entries.length === 0) return <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />;
   return (
     <WorkRows>
-      {entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="inline" highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}
+      {entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="inline" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}
     </WorkRows>
   );
 }
