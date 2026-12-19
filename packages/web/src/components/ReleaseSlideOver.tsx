@@ -105,7 +105,7 @@ function Overview({ release, pulls, phone, images: actions }: ReleaseSlideOverPr
   return (
     <>
       {empty && <p className="text-muted-foreground">No details recorded.</p>}
-      {track && <DetailSection title="Steps"><div className="overflow-x-auto"><S1StepTrack steps={stepTrackOf(release.steps)} /></div></DetailSection>}
+      {track && <DetailSection title="Steps"><S1StepTrack steps={stepTrackOf(release.steps)} /></DetailSection>}
       {notices && <FlightNotices release={release} phone={phone} />}
       {closed.length > 0 && <p>{closed.join(' · ')}</p>}
       {images && <PublishImages release={release} actions={actions} />}

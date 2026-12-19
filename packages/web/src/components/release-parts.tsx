@@ -4,6 +4,7 @@ import { Button } from './relay/Button';
 import { Textarea } from '../ui/textarea';
 import { messageOf } from '../transport/error';
 import type { S1StepTrack } from './StepTrack';
+import { stepLabel } from './roadmap-card-model';
 import { StatusIcon, type StatusTone } from './relay/Status';
 
 /**
@@ -83,8 +84,8 @@ const TRACK_STATE: Readonly<Record<Release['steps'][number]['status'], TrackStep
   pending: 'pending', running: 'active', succeeded: 'done', failed: 'failed', waiting: 'needs_user',
 };
 
-/** A release's steps as the `StepTrack`'s: each step's name in sentence case, in the state its status maps to. */
-export const stepTrackOf = (steps: Release['steps']): TrackSteps => steps.map((step) => ({ label: step.name.charAt(0).toUpperCase() + step.name.slice(1), state: TRACK_STATE[step.status] }));
+/** A release's steps as the `StepTrack`'s: each step's name as a word (`release_gate` reads `Release gate`), in the state its status maps to. */
+export const stepTrackOf = (steps: Release['steps']): TrackSteps => steps.map((step) => ({ label: stepLabel(step.name), state: TRACK_STATE[step.status] }));
 
 interface NoteFormProps {
   /** What the button that sends it reads. */

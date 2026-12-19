@@ -577,6 +577,14 @@ body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
   }
 }
 
+/* A strip that scrolls by swipe or keyboard but never draws a scrollbar (standard property, then WebKit's pseudo-element). */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* ── Type scale ────────────────────────────────────────────────────────────────── */
 @utility display {
   letter-spacing: -0.025em;

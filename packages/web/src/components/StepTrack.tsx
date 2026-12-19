@@ -102,7 +102,7 @@ function ReturnArrow({ from, to }: LoopBack) {
 export function S1StepTrack({ steps, loopBack }: { readonly steps: readonly Step[]; readonly loopBack?: LoopBack | undefined }) {
   if (!steps.length) return null;
   return (
-    <ol aria-label="Steps" className={cn('relative flex min-w-0 overflow-x-auto py-1 tabular-nums', loopBack && 'pb-5')}>
+    <ol aria-label="Steps" className={cn('relative flex min-w-0 scrollbar-none overflow-x-auto overflow-y-hidden py-1 tabular-nums', loopBack && 'pb-5')}>
       {steps.map(({ state, ...step }, index) => (
         <li key={index} aria-current={state === 'active' || state === 'needs_user' ? 'step' : undefined}
           className="contents">
