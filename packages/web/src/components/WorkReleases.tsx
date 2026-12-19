@@ -1,5 +1,5 @@
-import { sliceStatusOf } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { sliceStatusOf, type RpcOutput } from '@relay-v3/contract';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Store, useStore } from '../transport/store';
 import { messageOf } from '../transport/error';
@@ -7,6 +7,7 @@ import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button, ButtonGroup } from './relay/Button';
 import { Skeleton } from './relay/Extras';
+import { Icon } from './relay/Icon';
 import { ItemCard } from './relay/ItemCard';
 import { plainTitle } from './display-subject';
 import { Column } from './relay/Layout';
@@ -78,9 +79,15 @@ function releaseContents(release: Release, plan: PlanSlices | null) {
   return { slices: pinned, count };
 }
 
+interface ReleasesProps {
+  readonly projectId: string;
+  readonly header?: (branch: string | null) => ReactNode;
+  readonly footer?: HTMLElement | null;
+}
+
 /** Keyed on the project, so nothing read for one project (its releases, its pull requests) shows under another. */
-export function WorkReleases({ projectId }: { readonly projectId: string }) {
-  return <ProjectReleases key={projectId} projectId={projectId} />;
+export function WorkReleases(props: ReleasesProps) {
+  return <ProjectReleases key={props.projectId} {...props} />;
 }
 
 /** A release the owner has not yet decided on: at the gate and not held back. */
@@ -102,16 +109,31 @@ function ReleasesPending({ error }: { readonly error: string | null }) {
 }
 
 /** The groups of the Releases screen, to go inside its `Page`. */
-function ProjectReleases({ projectId }: { readonly projectId: string }) {
+function ProjectReleases({ projectId, header, footer }: ReleasesProps) {
   const entry = useView({ name: 'releases', projectId });
   const value = useLastReady(entry);
+  return (
+    <>
+      {header?.(value?.train?.targetBranch ?? null)}
+      <ReleaseList projectId={projectId} value={value} footer={footer ?? null}
+        error={entry.status === 'error' ? entry.message : null} />
+    </>
+  );
+}
+
+function ReleaseList({ projectId, value, footer, error }: {
+  readonly projectId: string;
+  readonly value: RpcOutput<'release.list'> | null;
+  readonly footer: HTMLElement | null;
+  readonly error: string | null;
+}) {
   const pulls = useOpenPullRequests(projectId);
   const plan = usePlanSlices(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const gates = useReleaseGates(value?.releases);
   const cards = useRef(new Map<string, HTMLDivElement>());
   const [openId, setOpenId] = useState<string | null>(null);
-  if (value === null) return <ReleasesPending error={entry.status === 'error' ? entry.message : null} />;
+  if (value === null) return <ReleasesPending error={error} />;
   const prepared = value.releases.filter((release) => release.state !== 'released');
   const shipped = value.releases.filter((release) => release.state === 'released');
   const train = trainOf(value.train);
@@ -132,7 +154,7 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
   return (
     <>
       <ReleaseGroups projectId={projectId} train={train} latest={shipped[0]?.version ?? null}
-        phone={phone} prepared={active} shipped={history} />
+        phone={phone} footer={footer} prepared={active} shipped={history} />
       {inspectors.map((item) => (
         <ReleaseInspector key={item.release.releaseId} {...item}
           planError={plan.error} pulls={item === active[0] ? pulls : NO_PULLS} />
@@ -142,6 +164,7 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
 }
 
 interface ReleaseGroupsProps {
+  readonly footer: HTMLElement | null;
   readonly projectId: string;
   readonly train: Train | null;
   /** The newest shipped version, the base the train's version picker bumps from. */
@@ -152,11 +175,15 @@ interface ReleaseGroupsProps {
 }
 
 /** Gates first, then releases in flight, the next train (on top while nothing is prepared), then shipped history. */
-function ReleaseGroups({ projectId, train, latest, phone, prepared, shipped }: ReleaseGroupsProps) {
+function ReleaseGroups({ projectId, train, latest, phone, footer, prepared, shipped }: ReleaseGroupsProps) {
   const gates = prepared.filter((props) => awaitsOwner(props.release));
   const inFlight = prepared.filter((props) => !awaitsOwner(props.release));
   const blocked = prepared.length > 0;
-  const trainCard = train === null ? null : <TrainCard projectId={projectId} train={train} latest={latest} blocked={blocked} phone={phone} />;
+  const trainCard = train === null ? null : (
+    <Group name="Next train" count={train.slices.length}>
+      <TrainCard projectId={projectId} train={train} latest={latest} blocked={blocked} phone={phone} footer={footer} />
+    </Group>
+  );
   return (
     <Column gap={3} className="tabular-nums [overflow-wrap:anywhere]">
       {!blocked && trainCard}
@@ -184,13 +211,26 @@ interface ReleaseCardProps {
 function ReleaseGroup({ name, tone, items }: { readonly name: string; readonly tone: StatusTone; readonly items: readonly ReleaseCardProps[] }) {
   if (!items.length) return null;
   return (
+    <Group name={name} tone={tone} count={items.length}>
+      {items.map((props) => <ReleaseCard key={props.release.releaseId} {...props} />)}
+    </Group>
+  );
+}
+
+function Group({ name, tone, count, children }: {
+  readonly name: string;
+  readonly tone?: StatusTone;
+  readonly count: number;
+  readonly children: ReactNode;
+}) {
+  return (
     <section aria-label={name} className="flex min-w-0 flex-col gap-2">
       <h2 className="flex h-8 items-center gap-2 px-1 text-[13px] font-semibold">
-        <StatusIcon tone={tone} size={14} animate={false} />
+        {tone ? <StatusIcon tone={tone} size={14} animate={false} /> : <Icon name="clock" size={14} className="text-muted-foreground" />}
         {name}
-        <span className="text-xs font-medium tabular-nums text-muted-foreground">{items.length}</span>
+        <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span>
       </h2>
-      {items.map((props) => <ReleaseCard key={props.release.releaseId} {...props} />)}
+      {children}
     </section>
   );
 }

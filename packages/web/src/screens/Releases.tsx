@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { Icon } from '../components/relay/Icon';
 import { WorkReleases } from '../components/WorkReleases';
 import { PageHeader } from '../components/relay/Shell';
 import { Page } from '../components/relay/Templates';
@@ -7,12 +9,18 @@ import { Page } from '../components/relay/Templates';
  * the shipped ones, over the live `releases` view.
  */
 export function Releases({ projectId }: { readonly projectId: string }) {
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   return (
     <>
-      <PageHeader title="Releases" />
       <Page width="narrow" gap={4}>
-        <WorkReleases projectId={projectId} />
+        <WorkReleases projectId={projectId} footer={footer} header={(branch) => (
+          <PageHeader title="Releases" meta={branch && <>
+            <Icon name="git-branch" size={14} />
+            <span className="truncate">{`Releases to ${branch}`}</span>
+          </>} />
+        )} />
       </Page>
+      <div ref={setFooter} className="shrink-0 empty:hidden" />
     </>
   );
 }
