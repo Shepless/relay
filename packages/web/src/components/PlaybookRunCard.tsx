@@ -11,7 +11,7 @@ import { plainTitle, remainingMarkdown } from './display-subject';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import type { StatusTone } from './relay/Status';
-import { RecordRow } from './TurnArtifactsCard';
+import { AttachmentLine } from './RecordAttachments';
 
 /** The owner's answer to a gate: approve it (with an optional steering note), stop the run, or `revise`: send the step before the gate back with the note as feedback. */
 export type ResolveGate = (runId: RunId, approve: boolean, note?: string, revise?: boolean) => Promise<unknown>;
@@ -188,15 +188,8 @@ const objectiveOf = (run: PlaybookRun) => plainTitle(remainingMarkdown(run.objec
 function StepKept({ step, openRecord }: { readonly step: PlaybookStep; readonly openRecord: PlaybookRunCardProps['openRecord'] }) {
   return <>
     {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
-    {step.artifacts.length > 0 && (
-      <ul className="flex min-w-0 flex-col gap-0.5">
-        {step.artifacts.map((artifact) => (
-          <li key={artifact.path} className="min-w-0">
-            <RecordRow artifact={artifact} openRecord={openRecord} />
-          </li>
-        ))}
-      </ul>
-    )}
+    <AttachmentLine variant="chat" onOpen={openRecord}
+      attachments={step.artifacts.map(({ path, title, type }) => ({ path, title, kind: type }))} />
   </>;
 }
 

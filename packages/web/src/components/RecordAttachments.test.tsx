@@ -42,7 +42,7 @@ const inheritedOf = (path: string, note = ''): SliceAttachment => ({ ...own(path
 const settle = () => act(async () => {});
 
 /** The chips on a fake wire: `answer`/`fail` settle the newest call of a name; `calls` lists what each was sent. */
-async function render(props: Partial<ComponentProps<typeof AttachmentLine>> = {}) {
+async function render(props: Partial<Exclude<ComponentProps<typeof AttachmentLine>, { variant: 'chat' }>> = {}) {
   const sent: Sent[] = [];
   const onError = vi.fn();
   let events: { opened(): void; message(text: string): void } | undefined;
@@ -126,14 +126,6 @@ test('a viewer detach names the file, closes and reports failure inline', async 
   expect(button('M60 architect').disabled).toBe(true);
   await screen.fail('roadmap.detach', 'denied');
   expect(document.querySelector('[role=alert]')?.textContent).toContain('denied');
-});
-test('chat records open without attachment mutation controls', async () => {
-  const screen = await render({ variant: 'chat', attachments: [own('reports/m60-architect.md')] });
-  await screen.answer('files.list', LISTING);
-  await click('M60 architect');
-  expect(document.querySelector('[role="dialog"] h1')?.textContent).toBe('Architect plan');
-  expect(document.querySelector('[aria-label^="Detach"]')).toBeNull();
-  expect(Array.from(document.querySelectorAll('button')).some(item => item.textContent === 'Attach')).toBe(false);
 });
 test('measured overflow reserves more, expands and collapses', async () => {
   const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(345);

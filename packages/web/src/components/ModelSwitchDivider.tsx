@@ -1,6 +1,8 @@
+import { recordKindOf } from '@relay-v3/contract';
 import { useRef, useState } from 'react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import type { ModelSwitchItem } from './chat-exchanges';
+import { AttachmentLine } from './RecordAttachments';
 import { CopyButton } from './CodeBlock';
 import { compactTokens } from './format-tokens';
 import { Button } from './relay/Button';
@@ -85,7 +87,22 @@ function useCarriedSummary(item: ModelSwitchItem, handoff: Handoff | undefined, 
   return { summary, read };
 }
 
-function CarriedOver({ handoff, summary, onRetry }: { readonly handoff: Handoff; readonly summary: Summary; readonly onRetry: () => void }) {
+type OpenRecord = ((path: string) => void) | null;
+
+function CarriedDocs({ docs, openRecord }: { readonly docs: readonly string[]; readonly openRecord: OpenRecord }) {
+  const records = docs.flatMap((path) => recordKindOf(path) === 'doc' ? [{ path, kind: 'doc' as const }] : []);
+  const labels = docs.filter((doc) => recordKindOf(doc) !== 'doc');
+  return (
+    <div data-handoff-docs className="flex flex-col gap-1">
+      {labels.length > 0 && <ul className="caption flex flex-wrap gap-1 text-muted-foreground">
+        {labels.map((label) => <li key={label} className="max-w-full truncate rounded-sm border px-1.5">{label}</li>)}
+      </ul>}
+      <AttachmentLine variant="chat" attachments={records} onOpen={openRecord} />
+    </div>
+  );
+}
+
+function CarriedOver({ handoff, summary, onRetry, openRecord }: { readonly handoff: Handoff; readonly summary: Summary; readonly onRetry: () => void; readonly openRecord: OpenRecord }) {
   const full = summary.state === 'ready' ? summary.text : (handoff.carriedSummary ?? '');
   return (
     <section data-handoff-carried className="flex min-w-0 flex-col gap-1.5">
@@ -98,13 +115,7 @@ function CarriedOver({ handoff, summary, onRetry }: { readonly handoff: Handoff;
           <Button size="sm" variant="ghost" onClick={onRetry}>Retry</Button>
         </p>
       )}
-      {handoff.attachedDocs.length > 0 && (
-        <ul data-handoff-docs className="caption flex flex-wrap gap-1 text-muted-foreground">
-          {handoff.attachedDocs.map((doc) => (
-            <li key={doc} className="max-w-full truncate rounded-sm border px-1.5">{doc}</li>
-          ))}
-        </ul>
-      )}
+      {handoff.attachedDocs.length > 0 && <CarriedDocs docs={handoff.attachedDocs} openRecord={openRecord} />}
       {full !== '' && (
         <div className="self-start">
           <CopyButton text={full} label="Copy summary" />
@@ -132,7 +143,7 @@ function LeftBehind({ handoff }: { readonly handoff: Handoff }) {
  * hairlines, old provider and model `→` new, each with its brand mark, then what happened and why. It wraps at
  * 390 px rather than scrolling sideways.
  */
-export function ModelSwitchDivider({ item, loadItemBlob }: { readonly item: ModelSwitchItem; readonly loadItemBlob: (itemId: number) => Promise<string> }) {
+export function ModelSwitchDivider({ item, loadItemBlob, openRecord = null }: { readonly item: ModelSwitchItem; readonly loadItemBlob: (itemId: number) => Promise<string>; readonly openRecord?: OpenRecord }) {
   const handoff = item.status === 'switched' ? item.handoff : undefined;
   const { summary, read } = useCarriedSummary(item, handoff, loadItemBlob);
   // A turn that ended without a handoff keeps its row for subscribers replaying a cached spinner.
@@ -164,7 +175,7 @@ export function ModelSwitchDivider({ item, loadItemBlob }: { readonly item: Mode
       </div>
       <CollapsibleContent className="mt-2 flex flex-col gap-3 rounded-md border bg-card p-3 text-left">
         <p className="small text-muted-foreground">{STRATEGIES[handoff.strategy]}</p>
-        <CarriedOver handoff={handoff} summary={summary} onRetry={read} />
+        <CarriedOver handoff={handoff} summary={summary} onRetry={read} openRecord={openRecord} />
         <LeftBehind handoff={handoff} />
       </CollapsibleContent>
     </Collapsible>

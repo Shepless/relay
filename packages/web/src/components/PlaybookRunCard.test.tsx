@@ -61,8 +61,10 @@ test('a running playbook shows its routed model, effort and elapsed time, opens 
   expect(card()?.hasAttribute('open')).toBe(false);
   await act(async () => card()?.querySelector('summary')?.click());
   expect(button('Stop')).toBeUndefined();
+  expect(card()?.querySelector('[aria-label^="Detach"]')).toBeNull();
   await act(async () => button('Build profile')?.click());
   await settle();
+  expect(document.querySelector('[role="dialog"] h1')?.textContent).toBe('Build profile');
 });
 const text = (selector: string) => card()?.querySelector(selector)?.textContent;
 /** Types into a controlled textarea the way React hears it. */

@@ -184,18 +184,23 @@ test('a hold on unruled checks offers Approve checks, which accepts them', async
   click('Approve checks');
   expect(screen.calls('pipeline.resolve')).toEqual([{ sliceId: SLICE, of: 'failure', settle: 'accept' }]);
 });
-test('Plan lists the designs and specs between the tasks and the notes: own ones detachable, the milestone\'s marked and read-only', async () => {
+test('drawer-line: Overview lists attached records and only own records can be detached', async () => {
   const screen = await open();
   await screen.show(detail({ attachments: [
     { path: 'qa/slide-over-390.png', kind: 'screenshot', note: '', source: 'slice' },
     { path: 'reports/m60-architect.md', kind: 'report', note: '§2.5', source: 'milestone' },
   ] }));
-  tab('Plan');
   await screen.answer('files.list', { retentionDays: null, files: [{ path: 'reports/m60-architect.md', kind: 'report', name: 'm60-architect.md', title: 'M60 architect', summary: null, alwaysInclude: false, bytes: 1, mtimeMs: 1, attachments: [], origin: null }] });
-  act(() => (document.querySelector('button[aria-label="Detach Slide over 390"]') as HTMLButtonElement).click());
+  const line = document.querySelector('[aria-label="Attached records"]');
+  expect(line?.textContent).toContain('Attached2');
+  expect(line?.querySelector('[aria-label="From milestone M6"]')?.textContent).toBe('M6');
+  expect(Array.from(line?.querySelectorAll('button[aria-label^="Detach "]') ?? [], (button) => button.getAttribute('aria-label'))).toEqual(['Detach Slide over 390']);
+  await act(async () => line?.querySelector<HTMLButtonElement>('button[aria-label="Detach Slide over 390"]')?.click());
   expect(screen.calls('roadmap.detach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'qa/slide-over-390.png' }]);
   await screen.fail('roadmap.detach', 'not attached');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe("Couldn't detach Slide over 390: not attached");
+  tab('Plan');
+  expect(document.querySelector('[aria-label="Attached records"]')).toBeNull();
 });
 test('on a phone the actions move to a sticky footer of 44px buttons, Put back asks why there, and the hold card stacks', async () => {
   stubPhone();

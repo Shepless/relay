@@ -59,7 +59,7 @@ test('several files in a turn share one Files card and each row opens the viewer
   await settle();
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('42line 42');
 });
-test('a turn that shows a file, keeps a report, a design and a screenshot, and proposes knowledge draws one card of five rows, each opening (a proposal is read-only)', async () => {
+test('chat-line: saved records open from compact chips alongside file references and proposals', async () => {
   const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
   await render(
     [
@@ -73,16 +73,19 @@ test('a turn that shows a file, keeps a report, a design and a screenshot, and p
   );
   expect(cards()).toHaveLength(1);
   const card = cards()[0] as HTMLElement;
-  expect(card.querySelectorAll('li')).toHaveLength(5);
   expect(card.getAttribute('aria-label')).toBe('Saved & shared');
   const opens = ['app.ts:3', 'Audit', 'Home page', 'Home QA'].map((title) => button(title, card) as HTMLElement);
-  expect(card.textContent?.match(/Visual QA screenshot/g)).toHaveLength(1);
+  expect(card.textContent).not.toContain('Attached');
+  expect(button('Attach', card)).toBeUndefined();
+  expect(card.querySelector('[aria-label^="Detach"]')).toBeNull();
   await act(async () => opens[0]?.click());
   await settle();
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('3line 3');
   closeDialog();
   await act(async () => opens[1]?.click());
   await settle();
+  expect(dialog()?.querySelector('h1')?.textContent).toBe('Audit');
+  expect(dialog()?.querySelector('[aria-label^="Detach"]')).toBeNull();
   closeDialog();
   await act(async () => opens[2]?.click());
   await settle();

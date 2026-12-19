@@ -75,7 +75,11 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
   const read = useMemo(() => (markdown === undefined ? null : readPlan(markdown)), [markdown]);
   if (tab === 'timeline') return <TimelineTab {...{ projectId, detail, status, diff, runs, onOpenTranscript }} />;
   if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
-  if (tab === 'overview') return <Overview {...{ detail, status, runs, branch, notice }} />;
+  if (tab === 'overview') return <>
+    <Overview {...{ detail, status, runs, branch, notice }} />
+    <AttachmentLine variant="slice" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
+      targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
+  </>;
   if (read === null) return <div aria-busy="true" aria-label="Loading plan"><Skeleton className="shimmer h-24" /></div>;
   if (tab === 'checks') return <div className="flex flex-col gap-4">
     <ProjectChecks key={detail.steps.map(step => step.status).join()} projectId={projectId} sliceId={detail.sliceId} />
@@ -93,8 +97,6 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
           <span className="wrap-anywhere">{inlineCode(item.text)}</span>
         </PanelRow>)}
       </Section>}
-      <AttachmentLine variant="slice" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
-        targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
       {deps.length > 0 && <Section title="Depends on"><PanelRow className="flex-wrap">
         {deps.map(dep => <Button key={dep.sliceId} size="sm" className="max-md:min-h-11" onClick={() => onOpenSlice(dep.sliceId)}>
           {dep.place}<SliceStatusBadge status={dep.status} />

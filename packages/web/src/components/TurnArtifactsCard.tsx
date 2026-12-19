@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { TurnArtifact } from './chat-exchanges';
+import { AttachmentLine } from './RecordAttachments';
 import { FileCard } from './FileCard';
 import { chatSurface } from './InlineCard';
 import { Button } from './relay/Button';
@@ -50,14 +51,16 @@ export function TurnArtifactsCard({ artifacts, ids, fileUrl, openFile, openRecor
   if (artifacts.length === 1 && lone?.type === 'file') return <FileCard shown={lone.line === null ? lone.path : `${lone.path}:${lone.line}`} fileUrl={fileUrl} />;
   const onlyFiles = artifacts.every((artifact) => artifact.type === 'file');
   const labels = fileLabels(artifacts);
+  const firstRecord = artifacts.findIndex(isRecord);
+  const records = artifacts.filter(isRecord).map(({ type, path, title }) => ({ kind: type, path, title }));
   return (
     <ul data-slot="card" aria-label={onlyFiles ? 'Files' : 'Saved & shared'} className={`${chatSurface} divide-y divide-hairline py-0.5`}>
-      {artifacts.map((artifact, index) => (
+      {artifacts.map((artifact, index) => isRecord(artifact) && index !== firstRecord ? null : (
         <li key={ids[index]} className="min-w-0">
           {artifact.type === 'file' && (
             <OpenRow icon={<Icon name="file-code" />} title={`${labels.get(artifact.path) ?? artifact.path}${artifact.line === null ? '' : `:${artifact.line}`}`} detail="File" hint={artifact.path} onOpen={() => openFile(artifact.path, artifact.line)} />
           )}
-          {isRecord(artifact) && <RecordRow artifact={artifact} openRecord={openRecord} />}
+          {index === firstRecord && <AttachmentLine variant="chat" attachments={records} onOpen={openRecord} />}
           {artifact.type === 'proposal' && <ProposalRow proposal={artifact} />}
         </li>
       ))}

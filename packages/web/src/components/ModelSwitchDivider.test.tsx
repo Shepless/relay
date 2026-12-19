@@ -11,9 +11,9 @@ const item = (change: Partial<ModelSwitchItem> = {}): ModelSwitchItem => ({
   kind: 'model_switch', id: 7, ordinal: 7, turnId: null, at: 0, streaming: false, fromRunner: 'claude', fromModel: 'opus', toRunner: 'codex', toModel: 'gpt-5.5',
   reason: 'you_chose', status: 'switched', ...change,
 });
-function draw(row: ModelSwitchItem, loadItemBlob: (id: number) => Promise<string> = async () => '') {
+function draw(row: ModelSwitchItem, loadItemBlob: (id: number) => Promise<string> = async () => '', openRecord: ((path: string) => void) | null = null) {
   const host = document.body.appendChild(document.createElement('div'));
-  act(() => createRoot(host).render(<ModelSwitchDivider item={row} loadItemBlob={loadItemBlob} />));
+  act(() => createRoot(host).render(<ModelSwitchDivider item={row} loadItemBlob={loadItemBlob} openRecord={openRecord} />));
   const open = () => act(() => host.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!.click());
   return { host, open };
 }
@@ -63,4 +63,16 @@ test('a read that outlives its row never settles into the next one, which reads 
   expect(load.mock.calls).toEqual([[1], [2]]);
   await act(async () => pending.get(2)!('summary of 2'));
   expect(host.querySelector('[data-handoff-carried]')!.textContent).toContain('summary of 2');
+});
+
+test('handoff docs open as records while rules stay plain labels', () => {
+  const openRecord = vi.fn();
+  const { host, open } = draw(item({ handoff: { ...HANDOFF, attachedDocs: ['Global rules', 'docs/house.md'] } }), undefined, openRecord);
+  open();
+  const docs = host.querySelector('[data-handoff-docs]');
+  expect(docs?.querySelector('li')?.textContent).toBe('Global rules');
+  const buttons = docs?.querySelectorAll('button');
+  expect(buttons).toHaveLength(1);
+  act(() => buttons?.[0]?.click());
+  expect(openRecord).toHaveBeenCalledWith('docs/house.md');
 });

@@ -4,7 +4,7 @@ import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Skeleton } from './relay/Extras';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { OpenedRecord, recordIcon } from './records';
 import { FileThumb } from './FileThumb';
 import type { ProjectFile } from './files-grouping';
@@ -46,23 +46,48 @@ function useRecordList(projectId: string, wanted: boolean) {
 }
 type RecordList = ReturnType<typeof useRecordList>;
 
-type LineProps = {
+type EditableLineProps = {
   readonly projectId: string;
   readonly attachments: readonly ShownAttachment[];
   readonly onError: (message: string) => void;
-} & ({ readonly variant: 'chat' } | {
   readonly variant: 'slice' | 'milestone';
   readonly target: AttachTarget;
   readonly targetLabel?: string | undefined;
   readonly milestoneLabel?: string | undefined;
   /** Shows the records without Attach or Detach (an archived milestone). */
   readonly readOnly?: boolean;
-});
+};
+
+type ChatLineProps = {
+  readonly variant: 'chat';
+  readonly attachments: readonly (Pick<ShownAttachment, 'path' | 'kind'> & { readonly title?: string })[];
+  readonly onOpen: ((path: string) => void) | null;
+};
 
 interface Row extends ShownAttachment { readonly title: string; readonly missing: boolean }
 const inherited = (row: ShownAttachment): boolean => row.source === 'milestone';
 
-export function AttachmentLine(props: LineProps) {
+export function AttachmentLine(props: EditableLineProps | ChatLineProps) {
+  return props.variant === 'chat' ? <ChatAttachmentLine {...props} /> : <EditableAttachmentLine {...props} />;
+}
+
+function ChatAttachmentLine({ attachments, onOpen }: ChatLineProps) {
+  if (!attachments.length) return null;
+  return (
+    <div className="min-w-0 [--under:var(--card)]">
+      <TooltipProvider>
+        <ChipRow labelled={false} loading={false} picker={null}>
+          {attachments.map(({ path, kind, title }, index) => (
+            <AttachmentChip key={`${path}:${index}`} row={{ path, kind, title: title ?? recordTitleOf(path), note: '', missing: false }}
+              busy={false} open={onOpen} active={false} />
+          ))}
+        </ChipRow>
+      </TooltipProvider>
+    </div>
+  );
+}
+
+function EditableAttachmentLine(props: EditableLineProps) {
   const { projectId, attachments, onError, variant } = props;
   const socket = useTransport();
   const list = useRecordList(projectId, attachments.length > 0);
@@ -71,7 +96,6 @@ export function AttachmentLine(props: LineProps) {
   const [error, setError] = useState<string | null>(null);
   const close = useCallback(() => setOpened(null), []);
   const detach = (path: string) => {
-    if (props.variant === 'chat') return;
     close();
     setError(null);
     setDetaching((now) => new Set(now).add(path));
@@ -83,11 +107,11 @@ export function AttachmentLine(props: LineProps) {
   const kept = useMemo(() => list.records && new Set(list.records.map((file) => file.path)), [list.records]);
   const rows = attachments.map((item) => ({ ...item, title: recordTitleOf(item.path), missing: kept !== null && !kept.has(item.path) }));
   const current = rows.find((row) => row.path === opened);
-  const controls = props.variant === 'chat' || props.readOnly ? {} : { detach, milestone: props.milestoneLabel ?? 'milestone' };
-  const picker = props.variant !== 'chat' && !props.readOnly && <AttachRecordPopover {...props} list={list} targetLabel={props.targetLabel} milestoneLabel={props.milestoneLabel} />;
+  const controls = props.readOnly ? {} : { detach, milestone: props.milestoneLabel ?? 'milestone' };
+  const picker = !props.readOnly && <AttachRecordPopover {...props} list={list} targetLabel={props.targetLabel} milestoneLabel={props.milestoneLabel} />;
   return (
     <section aria-label="Attached records" className={cn('min-w-0', variant === 'slice' ? '[--under:var(--card)]' : '[--under:var(--background)]')}>
-      <ChipRow labelled={variant !== 'chat'} loading={rows.length > 0 && kept === null && list.error === null} picker={picker}>
+      <ChipRow labelled loading={rows.length > 0 && kept === null && list.error === null} picker={picker} showEmptyLabel={variant === 'slice'}>
         {rows.map((row) => <AttachmentChip key={row.path} row={row} busy={detaching.has(row.path)} open={setOpened} active={row === current} {...controls} />)}
       </ChipRow>
       {error && <p role="alert" className="caption wrap-anywhere text-destructive">{error}</p>}
@@ -109,7 +133,7 @@ interface ChipProps extends Controls {
   readonly row: Row;
   readonly busy: boolean;
   readonly active: boolean;
-  readonly open: (path: string) => void;
+  readonly open: ((path: string) => void) | null;
 }
 
 function ChipIcon({ row, busy }: Pick<ChipProps, 'row' | 'busy'>) {
@@ -120,11 +144,11 @@ function AttachmentChip({ row, busy, active, open, ...controls }: ChipProps) {
   const { detach, milestone } = controls;
   const [missingOpen, setMissingOpen] = useState(false);
   const trigger = (
-    <Button variant="ghost" disabled={busy} aria-label={row.missing ? `${row.title} (missing)` : row.title} onClick={() => { if (!row.missing) open(row.path); }}
+    <Button variant="ghost" disabled={busy || open === null} aria-label={row.missing ? `${row.title} (missing)` : row.title} onClick={() => { if (!row.missing) open?.(row.path); }}
       className="relative h-8 min-w-0 shrink rounded-sm border-0 px-2.5 text-sm font-normal text-foreground after:absolute after:-inset-y-1.5 after:inset-x-0 hover:bg-transparent aria-expanded:bg-transparent pointer-coarse:h-8 md:h-6 md:px-2 md:text-xs md:after:hidden">
       <ChipIcon row={row} busy={busy} />
       <span className={cn('max-w-[11ch] truncate md:max-w-[18ch]', row.missing && 'text-muted-foreground')}>{row.title}</span>
-      {inherited(row) && milestone && <span className="caption text-muted-foreground">{milestone}</span>}
+      {inherited(row) && milestone && <span className="caption inline-flex shrink-0 items-center gap-0.5 text-muted-foreground" aria-label={`From milestone ${milestone}`}><Icon name="flag" size={12} />{milestone}</span>}
     </Button>
   );
   return (
@@ -151,8 +175,8 @@ function AttachmentChip({ row, busy, active, open, ...controls }: ChipProps) {
   );
 }
 
-function ChipRow({ children, loading, picker, labelled }: {
-  readonly labelled: boolean; readonly children: readonly ReactElement[]; readonly loading: boolean; readonly picker: ReactNode;
+function ChipRow({ children, loading, picker, labelled, showEmptyLabel = false }: {
+  readonly labelled: boolean; readonly children: readonly ReactElement[]; readonly loading: boolean; readonly picker: ReactNode; readonly showEmptyLabel?: boolean;
 }) {
   const count = children.length;
   const phone = useMediaQuery(BELOW_MD);
@@ -193,10 +217,7 @@ function ChipRow({ children, loading, picker, labelled }: {
   const overflow = count > limit;
   return (
     <div ref={line} className="relative flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-3 md:gap-y-1.5">
-      {labelled && count > 0 && <span data-fixed className="label inline-flex items-center gap-1 tabular-nums">
-        <Icon name="paperclip" size={14} className="md:hidden" /><span className="hidden md:inline">Attached</span>{count}
-      </span>}
-      {count === 0 && labelled && <span className="caption text-muted-foreground">No attachments yet</span>}
+      {labelled && <AttachedLabel count={count} showEmptyLabel={showEmptyLabel} />}
       {loading ? (
         <span aria-busy="true" className="flex min-w-0 flex-1 gap-1.5"><Skeleton className="h-8 w-24 md:h-6" /><Skeleton className="h-8 w-16 md:h-6" /></span>
       ) : children.map((child, index) => (
@@ -210,6 +231,16 @@ function ChipRow({ children, loading, picker, labelled }: {
       {picker && <span data-fixed className="inline-flex">{picker}</span>}
     </div>
   );
+}
+
+/** The editable line's "Attached N" label; with nothing attached it shows only where `showEmptyLabel` asks, beside "No attachments yet". */
+function AttachedLabel({ count, showEmptyLabel }: { readonly count: number; readonly showEmptyLabel: boolean }) {
+  return <>
+    {(count > 0 || showEmptyLabel) && <span data-fixed className="label inline-flex items-center gap-1 tabular-nums">
+      <Icon name="paperclip" size={14} className="md:hidden" /><span className="hidden md:inline">Attached</span>{count > 0 && count}
+    </span>}
+    {count === 0 && <span className="caption text-muted-foreground">No attachments yet</span>}
+  </>;
 }
 
 const day = (at: number): string => new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
