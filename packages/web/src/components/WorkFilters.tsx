@@ -80,7 +80,8 @@ interface FilterSource {
   readonly milestone?: Milestone;
 }
 
-function StatusShortcuts({ filter, onChange, index, milestone, disabled = false }: ListProps) {
+/** Slice counts per status group under every filter but the status itself, so each count is what picking that status would show. */
+function statusCounts({ filter, index, milestone }: ListProps) {
   const counts = new Map<LaneId, number>();
   const withoutStatus = { ...filter, status: 'all' } as const;
   const candidates = milestone ? matchingEntries(milestone, index, withoutStatus) : index.entries.values();
@@ -91,6 +92,12 @@ function StatusShortcuts({ filter, onChange, index, milestone, disabled = false 
     counts.set(lane, (counts.get(lane) ?? 0) + 1);
     total++;
   }
+  return { counts, total };
+}
+
+function StatusShortcuts(props: ListProps) {
+  const { filter, onChange, disabled = false } = props;
+  const { counts, total } = statusCounts(props);
   const items = [
     { value: 'all', label: 'All', count: total, disabled },
     ...LANES.filter(({ id }) => counts.has(id)).map(({ id, label, tone }) => ({
@@ -172,6 +179,8 @@ function PhoneFilters(props: ListProps) {
   const [open, setOpen] = useState(false);
   const status = LANES.find((lane) => lane.id === filter.status);
   const count = Number(status !== undefined) + Number(filter.type !== 'all');
+  const { counts, total } = statusCounts(props);
+  const number = (value: number) => <span className="text-xs text-muted-foreground tabular-nums">{value}</span>;
   return (
     <>
       <span className="relative">
@@ -188,9 +197,9 @@ function PhoneFilters(props: ListProps) {
         </>}
       >
         <div className="px-2"><RailLabel>Status</RailLabel></div>
-        <PickRow selected={filter.status === 'all'} onClick={() => onChange({ ...filter, status: 'all' })}>All statuses</PickRow>
-        {LANES.map((lane) => (
-          <PickRow key={lane.id} leading={<StatusIcon tone={lane.tone} animate={false} />} selected={filter.status === lane.id} onClick={() => onChange({ ...filter, status: lane.id })}>{lane.label}</PickRow>
+        <PickRow selected={filter.status === 'all'} trailing={number(total)} onClick={() => onChange({ ...filter, status: 'all' })}>All statuses</PickRow>
+        {LANES.filter(({ id }) => counts.has(id)).map((lane) => (
+          <PickRow key={lane.id} leading={<StatusIcon tone={lane.tone} animate={false} />} selected={filter.status === lane.id} trailing={number(counts.get(lane.id) ?? 0)} onClick={() => onChange({ ...filter, status: lane.id })}>{lane.label}</PickRow>
         ))}
         <div className="px-2"><RailLabel>Work type</RailLabel></div>
         <PickRow selected={filter.type === 'all'} onClick={() => onChange({ ...filter, type: 'all' })}>All types</PickRow>

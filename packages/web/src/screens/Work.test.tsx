@@ -62,6 +62,12 @@ async function render(hash = '#/p/p1/work', pending = false) {
   if (screen.views().includes('baseline')) await screen.show('baseline', { standing: 'passing', checkedAt: Date.now() - 2 * HOUR });
   return screen;
 }
+/** A Filter sheet row: its label followed by its count. */
+const pick = (label: string) => {
+  const found = Array.from(dialog()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find((each) => each.textContent?.trim().replace(/\d+$/, '') === label);
+  if (found === undefined) throw new Error(`no row ${label}`);
+  return found;
+};
 const button = (text: string, within: ParentNode = document) => {
   const found = Array.from(within.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text);
   if (found === undefined) throw new Error(`no button ${text}`);
@@ -364,7 +370,9 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     expect(rowTitles()).toEqual([MERGED]);
     await click(byLabel('Close search'));
     await click(byLabel('Filter'));
-    await click(button('Planned', dialog() as HTMLElement));
+    expect(pick('All statuses').textContent).toBe('All statuses10');
+    expect(pick('Planned').textContent).toMatch(/\d+$/);
+    await click(pick('Planned'));
     await click(button('Feature', dialog() as HTMLElement));
     expect(byLabel('Filter, 2 on')).not.toBeNull();
     expect(rowTitles()).toEqual([READY]);
