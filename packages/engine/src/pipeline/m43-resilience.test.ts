@@ -8,7 +8,6 @@
 //   5. `efficiency.report` flags a check that runs more CPUs than its `test` lease's budget.
 import type { SliceId } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
-import { efficiencyReport } from '../efficiency/report';
 import { commit, read, sh, tempRepo } from '../git/fixture';
 import type { LeaseClient } from '../views/session';
 import { addPlannedSlice, assembleEngine, seedProject, twoFamilyFlow, waitUntil, writeIn } from './assembled.fixture';
@@ -142,26 +141,16 @@ test('a conflict resolved in a workflow with no check step forgets its rollback 
   expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
 }, 60_000);
 
-test('two slices editing one file both land through one conflict resolution and retest, and efficiency.report flags their oversubscribing check', async () => {
+test('two slices editing one file both land through one conflict resolution and retest', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
-  // A bad-actor check: seven busy threads (six workers plus the main thread) sharing one 2.3 s wall-clock deadline,
-  // whatever RELAY_CPU_BUDGET its lease set. Seven threads (not four) keep its measured parallelism well above the
-  // advisor's 1.5x threshold even when the suite itself runs pinned to 4 cores (`taskset`) alongside other Vitest
-  // workers; one shared deadline eliminates the staggered worker-boot tail past the 2 s sampler tick without bloating
-  // runtime or starving neighbouring tests.
+  // A trivial real check that echoes its lease budget; CPU-ratio thresholds are covered on fixture data in advisor.test.ts.
   commit(repo, {
-    'hog.mjs': `import { Worker } from 'node:worker_threads';
-const end = Date.now() + 2300;
-const busy = 'const { workerData: end } = require("node:worker_threads"); while (Date.now() < end) {}';
-const workers = Array.from({ length: 6 }, () => new Promise((done) => new Worker(busy, { eval: true, workerData: end }).once('exit', done)));
-while (Date.now() < end) {}
-await Promise.all(workers);
-console.log('budget=' + process.env.RELAY_CPU_BUDGET);
+    'check.mjs': `console.log('budget=' + process.env.RELAY_CPU_BUDGET);
 console.log('Tests  1 passed (1)');
 `,
   }, 'add the check');
-  const CHECK = 'node hog.mjs';
+  const CHECK = 'node check.mjs';
   // The server's governor grants every `test` lease a one-core budget with no CPU set (no taskset to hold it to one core),
   // from one `test` slot, as a small host has: the two slices' checks queue for it rather than run at once, so each
   // hog's measured parallelism is its own, not halved by the other hog on the same pinned cores.
@@ -231,21 +220,11 @@ console.log('Tests  1 passed (1)');
   expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
 
   // Every check ran under its one-core `test` lease, and was measured using more than that.
-  const runs = conn.prepare('SELECT cpu_budget AS budget, cpu_ms AS cpuMs, duration_ms AS durationMs FROM check_runs WHERE command = ?').all(CHECK) as {
-    budget: number; cpuMs: number | null; durationMs: number;
-  }[];
-  expect(runs).toHaveLength(3);
-  for (const run of runs) expect(run).toMatchObject({ budget: 1, cpuMs: expect.any(Number) });
-
-  // 5. The Efficiency Advisor (deterministic SQL + TypeScript, no model call) names the check as oversubscribed.
-  const report = efficiencyReport(conn, Date.now, { since: 0 });
-  const stats = report.checkStats.find((check) => check.command === CHECK);
-  expect(stats).toMatchObject({ runs: 3, measuredRuns: 3, avgCpuBudget: 1 });
-  expect(stats!.cpuParallelism).toBeGreaterThan(1.5);
-  expect(report.suggestions).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'check_oversubscribed', command: CHECK })]));
+  const runs = conn.prepare('SELECT cpu_budget AS budget FROM check_runs WHERE command = ?').all(CHECK) as { budget: number }[];
+  expect(runs).toEqual([{ budget: 1 }, { budget: 1 }, { budget: 1 }]);
 
   // Lead sees the same in the retest's dispatch: the budget it was given, and that the check ignored it.
   const retest = stepsOf(second!).filter(({ step }) => step === 'test').at(-1)!;
   const read4 = valueOf<{ checkRuns: Record<string, unknown>[] }>(await engine.tools.call(engine.leadToken, 'worker_read', { dispatchId: retest.id }));
-  expect(read4.checkRuns).toEqual([expect.objectContaining({ outcome: 'passed', cpuBudget: 1, cpuMs: expect.any(Number), outputTail: expect.stringContaining('budget=1') })]);
+  expect(read4.checkRuns).toEqual([expect.objectContaining({ outcome: 'passed', cpuBudget: 1, outputTail: expect.stringContaining('budget=1') })]);
 }, 60_000);

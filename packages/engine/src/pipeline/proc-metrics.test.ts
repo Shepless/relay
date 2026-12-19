@@ -45,8 +45,8 @@ test('the sampler keeps peaks and the host load before and at its peak', async (
   proc(50, [100, 50, 0, 0], 10 * 1024, [51]);
   proc(51, [50, 0, 0, 0], 20 * 1024);
   const loads = [0.5, 2.25, 1];
-  const sampler = new ProcSampler(50, { procRoot: root, platform: 'linux', load: () => loads.shift() ?? 1, intervalMs: 5 });
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  const sampler = new ProcSampler(50, { procRoot: root, platform: 'linux', load: () => loads.shift() ?? 1, intervalMs: 60_000 });
+  // The constructor's own tick is the one sample; stop() awaits it, so no timer wait is needed.
   expect(await sampler.stop()).toEqual({ cpuMs: 2000, peakRssMb: 30, peakProcs: 2, hostLoadBefore: 0.5, hostLoadPeak: 2.25 });
 });
 
