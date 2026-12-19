@@ -61,10 +61,11 @@ test('a scoped check lints the selected packages and runs them in one pooled Vit
   assert.deepEqual(shape(fast), [
     ['typecheck', 1, []], ['lint:paths', 1, ['packages/web', 'packages/web/src/styles/tokens.test.ts']], ['knip', 1, []],
   ]);
-  assert.deepEqual(shape(slow), [['test', 3, ['--maxWorkers=3', '--minWorkers=1', 'packages/web']]]);
+  // Fitness runs even for web-only: its typed status scan over packages/web/src is the sliceStatusOf guard.
+  assert.deepEqual(shape(slow), [['test', 3, ['--maxWorkers=3', '--minWorkers=1', 'packages/web']], ['check:fitness', 2, []]]);
 });
 
-test('a guard outside the selected packages is added to the same Vitest run, and fitness joins when it can be reached', () => {
+test('a guard outside the selected packages is added to the same Vitest run', () => {
   const parity = 'packages/engine/src/tools/lead-parity.test.ts';
   const [, slow] = checkPhases([scope({ packages: ['contract'], guards: [parity] })], 4, 2);
   assert.deepEqual(shape(slow), [
@@ -72,10 +73,10 @@ test('a guard outside the selected packages is added to the same Vitest run, and
   ]);
 });
 
-test('bundles are built in the first phase, before the Vitest run that consumes them, for engine and storage', () => {
+test('the Node bundles alone are built in the first phase, before the Vitest run that consumes them, for engine and storage', () => {
   for (const pkg of ['engine', 'storage']) {
     const [fast, slow] = checkPhases([scope({ packages: [pkg], guards: [] })], 3, 2);
-    assert.equal(fast[0].script, 'build');
+    assert.deepEqual(shape([fast[0]]), [['build', 1, ['--node']]]);
     assert.ok(slow.some((item) => item.script === 'test'));
   }
   assert.ok(!checkPhases([scope({ packages: ['server'], guards: [] })], 3, 2)[0].some((item) => item.script === 'build'));
@@ -98,7 +99,7 @@ test('no selection, a full selection or an unreadable one runs the full check ex
 test('a failed scoped gate keeps every started gate\'s output and skips the pooled Vitest run', async () => {
   const scoped = checkPhases([scope({ packages: ['web'], guards: [] })], 3, 2);
   const report = await runPhases(scoped, fakeRun(['typecheck', 'lint:paths'], []));
-  assert.deepEqual(report.skipped, ['test']);
+  assert.deepEqual(report.skipped, ['test', 'check:fitness']);
   const text = finalReport(report, '2.0');
   assert.ok(text.includes('output of typecheck') && text.includes('output of lint:paths') && !text.includes('output of knip'));
 });

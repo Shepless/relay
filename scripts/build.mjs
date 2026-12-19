@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // One command builds Relay v3: esbuild bundles the Node programs and Vite builds the web app, into dist/.
+// `--node` builds only the Node programs, for checks whose tests run the bundles but never the web app.
 import { build as esbuild } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build as vite } from 'vite';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
@@ -32,6 +32,7 @@ function buildVersion() {
   return JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
 }
 
+const nodeOnly = process.argv.includes('--node');
 const started = performance.now();
 const version = buildVersion();
 const nodeBuild = (programs, extra = {}) =>
@@ -53,7 +54,9 @@ await Promise.all([
   nodeBuild(NODE_PROGRAMS),
   // the `relay` command is run directly (package.json `bin`), so it carries its own shebang and is executable
   nodeBuild(CLI_PROGRAM, { banner: { js: '#!/usr/bin/env node' } }).then(() => chmodSync(join(DIST, 'relay-cli.mjs'), 0o755)),
-  vite({ configFile: join(ROOT, 'packages/web/vite.config.ts'), define: { __RELAY_BUILD_VERSION__: JSON.stringify(version) } }),
+  // Loaded only when needed, so a `--node` build skips Vite entirely.
+  ...(nodeOnly ? [] : [import('vite').then(({ build: vite }) =>
+    vite({ configFile: join(ROOT, 'packages/web/vite.config.ts'), define: { __RELAY_BUILD_VERSION__: JSON.stringify(version) } }))]),
 ]);
 const seconds = ((performance.now() - started) / 1000).toFixed(2);
-console.log(`Built ${Object.keys({ ...NODE_PROGRAMS, ...CLI_PROGRAM }).join(', ')} and web into dist/ (v${version}) in ${seconds}s`);
+console.log(`Built ${Object.keys({ ...NODE_PROGRAMS, ...CLI_PROGRAM }).join(', ')}${nodeOnly ? '' : ' and web'} into dist/ (v${version}) in ${seconds}s`);

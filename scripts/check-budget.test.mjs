@@ -93,12 +93,22 @@ test('a task queued by the end of another (build then test) goes ahead of the ga
   await Promise.all(all);
 });
 
-test('a scoped check\'s one pooled Vitest run holds all its workers while the fast gates share the rest', async () => {
-  const { checkPhases } = await import('./check-run.mjs');
-  const [fast, slow] = checkPhases([`--scope=${JSON.stringify({ packages: ['engine', 'server'], guards: [] })}`], 4, 2);
-  const budget = 5;
-  const heaviest = Math.max(...slow.map((item) => item.weight));
-  assert.ok(heaviest <= budget, 'a gate heavier than the pool would never be admitted');
-  assert.equal(slow.filter((item) => item.script === 'test').length, 1);
-  assert.ok(fast.every((item) => item.weight === 1));
+test('a scoped check run through the slot pool never holds more than the budget, its Vitest run taking every slot', async () => {
+  const { checkPhases, runPhases } = await import('./check-run.mjs');
+  const { budget, workers } = checkBudget({ RELAY_CPU_BUDGET: '3' }, 20);
+  const pool = slotPool(budget);
+  // engine builds its bundles too, so the fast phase holds more weight-1 gates than the budget has slots.
+  const phases = checkPhases([`--scope=${JSON.stringify({ packages: ['engine', 'server'], guards: [] })}`], workers, Math.floor(budget / 2));
+  let busy = 0;
+  let peak = 0;
+  const report = await runPhases(phases, ({ script, weight }) => pool.run(weight, async () => {
+    busy += Math.min(weight, budget);
+    peak = Math.max(peak, busy);
+    await new Promise(setImmediate);
+    busy -= Math.min(weight, budget);
+    return { script, ok: true };
+  }));
+  assert.equal(peak, budget);
+  assert.deepEqual(report.results.map((result) => result.script), phases.flat().map((gate) => gate.script));
+  assert.equal(report.results.filter((result) => result.script === 'test').length, 1);
 });

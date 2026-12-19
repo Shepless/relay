@@ -21,25 +21,25 @@ export function parseScope(argv) {
   }
 }
 
-/** Scoped phases: the selected packages' lint, one pooled Vitest run over them, and only the gates they can affect. */
+/** Scoped phases: the selected packages' lint, one pooled Vitest run over them, and the fitness gates. */
 function scopedPhases(scope, workers, nodeTestWidth, withTests) {
   const dirs = scope.packages.map((pkg) => `packages/${pkg}`);
-  // lead-tools, crash-restart (engine) and the migrator CLI test (storage) run the built bundles, so those packages
-  // build in the first phase, before the Vitest run that consumes them.
+  // lead-tools, crash-restart (engine) and the migrator CLI test (storage) run the built Node bundles, so those
+  // packages build them (not the web app, which no test runs) in the first phase, before the Vitest run.
   const needsBundles = scope.packages.includes('engine') || scope.packages.includes('storage');
   const fast = [
-    ...(needsBundles ? [{ script: 'build', weight: 1, args: [] }] : []),
+    ...(needsBundles ? [{ script: 'build', weight: 1, args: ['--node'] }] : []),
     { script: 'typecheck', weight: 1, args: [] },
     { script: 'lint:paths', weight: 1, args: [...dirs, ...scope.guards] },
     { script: 'knip', weight: 1, args: [] },
   ];
-  const slow = [];
+  // Fitness runs for every selection, web-only too: its typed status scan over packages/web/src is the only
+  // enforcement that screens derive slice status solely from `sliceStatusOf`.
+  const slow = [{ script: 'check:fitness', weight: nodeTestWidth, args: [] }];
   if (withTests) {
     const guards = scope.guards.filter((guard) => !dirs.some((dir) => guard.startsWith(`${dir}/`)));
-    slow.push({ script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1', ...dirs, ...guards] });
+    slow.unshift({ script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1', ...dirs, ...guards] });
   }
-  // The fitness gates guard the contract and the engine/server seam; a web-only change cannot reach them.
-  if (scope.packages.some((pkg) => pkg !== 'web')) slow.push({ script: 'check:fitness', weight: nodeTestWidth, args: [] });
   return [fast, slow];
 }
 
