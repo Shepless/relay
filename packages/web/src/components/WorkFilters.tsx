@@ -5,6 +5,7 @@ import { PickRow } from './relay/Mobile';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Chip } from './relay/Extras';
 import { StatusDot, StatusIcon } from './relay/Status';
+import { PageHeader } from './relay/Shell';
 import { RailLabel, Sheet } from './relay/Templates';
 import { LANES, SliceWorkType, laneOf, type Entry, type Milestone, type LaneId, type PlanIndex } from './work-index';
 
@@ -55,18 +56,64 @@ interface FilterProps {
   readonly onChange: (filter: WorkFilter) => void;
 }
 
-/** Fills the desktop rail header; on a phone it is board A's 32px touch bar, sized to its content. */
-export function WorkScope({ filter, onChange, active, archived, phone }: FilterProps & {
+/** Fills the desktop rail header; a phone switches scope in the Filter sheet instead (`PhoneWorkHeader`). */
+export function WorkScope({ filter, onChange, active, archived }: FilterProps & {
   readonly active: number | undefined;
   readonly archived: number | undefined;
-  readonly phone: boolean;
 }) {
   const disabled = active === undefined;
   const items = [
     { value: 'active', label: 'Active', disabled, ...(active === undefined ? {} : { count: active }) },
     { value: 'archived', label: 'Archived', disabled, ...(archived === undefined ? {} : { count: archived }) },
   ];
-  return <SegmentedControl aria-label="Milestones shown" block={!phone} size={phone ? 'touch' : 'sm'} items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
+  return <SegmentedControl aria-label="Milestones shown" block size="sm" items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
+}
+
+/**
+ * The phone list's one 44px header: the title, a search icon that swaps the title for the milestone search, and a
+ * filter icon whose sheet holds Active / Archived. The icon carries a dot while Archived is on.
+ */
+export function PhoneWorkHeader({ filter, onChange, active, archived, query, onQuery }: FilterProps & {
+  readonly active: number | undefined;
+  readonly archived: number | undefined;
+  readonly query: string;
+  readonly onQuery: (query: string) => void;
+}) {
+  const [searching, setSearching] = useState(false);
+  const [open, setOpen] = useState(false);
+  const expanded = searching || query !== '';
+  const disabled = active === undefined;
+  const on = filter.scope === 'archived';
+  const count = (value: number | undefined) => value === undefined ? null : <span className="text-xs text-muted-foreground tabular-nums">{value}</span>;
+  const pick = (scope: Scope, label: string, value: number | undefined) => (
+    <PickRow selected={filter.scope === scope} trailing={count(value)} onClick={() => !disabled && onChange({ ...filter, scope })}>{label}</PickRow>
+  );
+  return (
+    <>
+      <PageHeader
+        title={expanded
+          ? <Input type="search" icon="search" variant="quiet" size="sm" autoFocus aria-label="Search milestones" placeholder="Search milestones" value={query} onChange={(event) => onQuery(event.target.value)} className="flex-1" />
+          : 'Work'}
+        actions={<>
+          <IconButton icon={expanded ? 'x' : 'search'} label={expanded ? 'Close search' : 'Search milestones'} onClick={() => {
+            setSearching(!expanded);
+            onQuery('');
+          }} />
+          <span className="relative">
+            <IconButton icon="sliders-horizontal" label={on ? 'Filter, 1 on' : 'Filter'} onClick={() => setOpen(true)} />
+            {on && <StatusDot tone="primary" className="pointer-events-none absolute top-2.5 right-2.5" />}
+          </span>
+        </>}
+      />
+      <Sheet open={open} onOpenChange={setOpen} kind="form" side="bottom" title="Filter milestones"
+        footer={<Button variant="primary" size="md" block onClick={() => setOpen(false)}>Done</Button>}
+      >
+        <div className="px-2"><RailLabel>Show</RailLabel></div>
+        {pick('active', 'Active', active)}
+        {pick('archived', 'Archived', archived)}
+      </Sheet>
+    </>
+  );
 }
 
 interface FilterSource {

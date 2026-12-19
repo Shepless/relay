@@ -10,7 +10,7 @@ import { MasterDetail, Rail } from '../components/relay/Templates';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { SliceDep } from '../components/SliceTabs';
 import { ago, indexOf, type Plan, type PlanIndex } from '../components/work-index';
-import { WorkScope, NO_FILTER, typesOf, type WorkFilter } from '../components/WorkFilters';
+import { PhoneWorkHeader, WorkScope, NO_FILTER, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { WorkRoadmap } from '../components/WorkRoadmap';
 import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
@@ -77,11 +77,12 @@ function useWorkPlan(projectId: string) {
 function useWorkData(projectId: string) {
   const { plan, error, retry } = useWorkPlan(projectId);
   const [filter, setFilter] = useState<WorkFilter>(NO_FILTER);
+  const [query, setQuery] = useState('');
   const archived = useArchivedPlan(projectId, filter.scope === 'archived');
   const changes = useMilestoneArchive(projectId, archived.reload);
   const index = useMemo(() => indexOf(plan), [plan]);
   const types = useMemo(() => typesOf(index), [index]);
-  return { plan, pending: { error, retry }, filter, setFilter, archived, changes, index, types };
+  return { plan, pending: { error, retry }, filter, setFilter, query, setQuery, archived, changes, index, types };
 }
 
 function useOpenedSlice(linkedSlice: SliceId | null, clearSlice: () => void) {
@@ -101,8 +102,8 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
   const { highlight, linked, linkedSlice, clearHighlight, clearSlice } = useWorkLocation(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const { opened, open } = useOpenedSlice(linkedSlice, clearSlice);
-  const { plan, pending, filter, setFilter, archived, changes, index, types } = useWorkData(projectId);
-  const scope = <WorkScope filter={filter} onChange={setFilter} phone={phone} active={plan?.milestones.length} archived={archived.plan?.milestones.length} />;
+  const { plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types } = useWorkData(projectId);
+  const scope = <WorkScope filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} />;
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
   const drilled = phone && filter.scope === 'active' && pending.error === null ? milestoneOf(plan, linked) : undefined;
   const content = plan === null ? null : (
@@ -121,6 +122,8 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
       archived={archived}
       changes={changes}
       scope={scope}
+      query={query}
+      onQuery={setQuery}
       types={types}
       drilled={drilled}
       onDrill={(milestoneId) => navigate(projectHref(projectId, 'work', { milestone: milestoneId }))}
@@ -130,18 +133,18 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
   const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
   return (
     <>
-      {phone ? <PhoneWork top={drilled === undefined}>{body}</PhoneWork> : <DesktopWork projectId={projectId}>{body}</DesktopWork>}
+      {phone ? <PhoneWork header={drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null}>{body}</PhoneWork> : <DesktopWork projectId={projectId}>{body}</DesktopWork>}
       <ArchiveToast changes={changes} />
       <OpenedSlice projectId={projectId} sliceId={opened} index={index} onOpen={open} />
     </>
   );
 }
 
-/** Work on a phone: the header over the Roadmap (a drilled milestone brings its own bar, so `top` is off). */
-function PhoneWork({ top, children }: { readonly top: boolean; readonly children: ReactNode }) {
+/** Work on a phone: the header over the Roadmap (a drilled milestone brings its own bar, so `header` is none). */
+function PhoneWork({ header, children }: { readonly header: ReactNode; readonly children: ReactNode }) {
   return (
     <>
-      {top && <PageHeader title="Work" />}
+      {header}
       {children}
     </>
   );
@@ -184,7 +187,7 @@ function PlanPending({ error, phone, scope, retry }: { readonly scope: ReactNode
   );
   return (
     <div role="status" aria-label="Loading roadmap" aria-busy="true" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {phone ? <>{scope}{rows}</> : (
+      {phone ? rows : (
         <MasterDetail railHeader={scope} rail={<Rail label="Milestones">{rows}</Rail>} detailHeader={<Skeleton className="h-16" />}>{rows}</MasterDetail>
       )}
     </div>

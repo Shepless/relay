@@ -289,6 +289,27 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     expect(document.querySelector('[role="status"]')).toBeNull(); // main tests are not in the phone header
     expect(document.querySelector('[aria-label="Search slices"]')).toBeNull();
     expect(rowTitles()).toEqual([]);
+    // phone-work-header / phone-rows: no full-width switcher, no dot grid, thin bar with its count, quiet Build ready
+    expect(document.querySelector('[aria-label="Milestones shown"]')).toBeNull();
+    expect(byLabel('Filter')).not.toBeNull();
+    expect(document.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(document.body.textContent).toMatch(/\d+\/\d+ merged/);
+    expect(document.body.textContent).toMatch(/Build ready · \d+/);
+    await click(byLabel('Search milestones'));
+    await type(byLabel<HTMLInputElement>('Search milestones'), 'zzz-none');
+    expect(document.body.textContent).toContain('No milestones match');
+    await click(byLabel('Close search'));
+    expect(byLabel('Search milestones')).not.toBeNull();
+    // archived-in-sheet: Archived switches from the Filter sheet; the dot and quiet line show while it is on
+    await click(byLabel('Filter'));
+    await click(pick('Archived'));
+    await click(button('Done', dialog() as HTMLElement));
+    expect(byLabel('Filter, 1 on')).not.toBeNull();
+    expect(document.body.textContent).toContain('Showing archived milestones');
+    await click(byLabel('Filter, 1 on'));
+    await click(pick('Active'));
+    await click(button('Done', dialog() as HTMLElement));
+    expect(document.body.textContent).not.toContain('Showing archived milestones');
     const milestoneRow = (text: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes(text)) as HTMLElement;
 
     await click(milestoneRow('Work screen'));

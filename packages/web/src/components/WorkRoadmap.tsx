@@ -49,6 +49,9 @@ interface WorkRoadmapProps {
   /** Archiving and unarchiving; owned by the screen so its Undo outlives a tab change. */
   readonly changes: MilestoneArchive;
   readonly scope: ReactNode;
+  /** The milestone search; the screen owns it so a phone's header icon can drive it. */
+  readonly query: string;
+  readonly onQuery: (query: string) => void;
   readonly types: readonly string[];
   /** Phone: the milestone the link or the owner drilled into, or none for the list. */
   readonly drilled: Milestone | undefined;
@@ -89,24 +92,22 @@ function searchMilestones(source: Plan | null, query: string) {
 }
 
 export function WorkRoadmap(props: WorkRoadmapProps) {
-  const { plan, index, onOpen, initialMilestoneId, highlightSliceIds, highlightMilestoneIds, filter, onFilter, archived, changes } = props;
+  const { plan, index, onOpen, initialMilestoneId, highlightSliceIds, highlightMilestoneIds, filter, onFilter, archived, changes, query, onQuery } = props;
   const [chosen, setChosen] = useChosen(initialMilestoneId);
   const shell = useScrollToHighlight(highlightSliceIds, highlightMilestoneIds);
   const phone = useMediaQuery(BELOW_MD);
-  const [query, setQuery] = useState('');
   const source = filter.scope === 'active' ? plan : archived.plan;
   const milestones = searchMilestones(source, query);
   const visible = { milestones };
   const milestone = selectedMilestone(visible, chosen);
   const railHeader = <>
     {props.scope}
-    <Input type="search" icon="search" variant="quiet" size="sm" aria-label="Search milestones" placeholder="Search milestones" value={query} onChange={(event) => setQuery(event.target.value)} />
+    <Input type="search" icon="search" variant="quiet" size="sm" aria-label="Search milestones" placeholder="Search milestones" value={query} onChange={(event) => onQuery(event.target.value)} />
   </>;
-  const empty = milestones.length === 0 && source?.milestones.length ? <EmptyState size="panel" description="No milestones match" action={<Button onClick={() => setQuery('')}>Clear search</Button>} /> : null;
+  const empty = milestones.length === 0 && source?.milestones.length ? <EmptyState size="panel" description="No milestones match" action={<Button onClick={() => onQuery('')}>Clear search</Button>} /> : null;
   const archiveList = { ...archived, plan: archived.plan && visible };
   const body = phone ? (
     <>
-      {!props.drilled && <div className="flex shrink-0 flex-col gap-2 px-4 py-2">{railHeader}</div>}
       {empty && !props.drilled ? empty : <PhoneRoadmap
         projectId={props.projectId} milestones={milestones} milestone={props.drilled} onDrill={props.onDrill} backTo={props.backTo} index={index} filter={filter} onFilter={onFilter}
         archived={archiveList} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} opened={props.opened ?? null} onOpen={onOpen} highlighted={highlightSliceIds} types={props.types}

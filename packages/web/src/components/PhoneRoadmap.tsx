@@ -1,7 +1,6 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { ArchivedMilestones, MilestoneAttachments, MilestoneMenu, MilestoneProgress, type ArchivedPlan } from './MilestoneParts';
 import { Button } from './relay/Button';
-import { Icon } from './relay/Icon';
 import { Column, Row, Text } from './relay/Layout';
 import { DrillPage, MobileBody } from './relay/Mobile';
 import { EmptyState, PanelRow } from './relay/Panel';
@@ -43,31 +42,37 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
   if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} opened={opened} onOpen={onOpen} highlighted={highlighted} types={types} />;
   return (
     <MobileBody>
+      {filter.scope === 'archived' && <Text variant="small" muted as="p" className="px-4 py-2">Showing archived milestones</Text>}
       {filter.scope === 'archived' ? <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} layout="stacked" />
         : milestones.length === 0 ? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
         : (
-          <WorkRows>
-            {milestones.map((each) => {
-              const tone = MILESTONE_STATUS_TONE[each.status];
-              return (
-                <PanelRow key={each.milestoneId} touch top onClick={() => onDrill(each.milestoneId)}>
-                  <Column gap={1} className="flex-1 gap-1.5!">
-                    <Row gap={2}>
-                      {each.code !== null && <Text variant="caption" muted>{each.code}</Text>}
-                      <WorkStatus {...tone} />
-                    </Row>
-                    <Text variant="label" className="text-[15px] wrap-anywhere">{each.title}</Text>
-                    <MilestoneProgress milestone={each} dots />
-                  </Column>
-                  <Icon name="chevron-right" className="self-center text-muted-foreground" />
-                </PanelRow>
-              );
-            })}
-          </WorkRows>
+          <>
+            <BuildReady projectId={projectId} count={readyIn(index)} quiet />
+            <div className="flex min-w-0 shrink-0 flex-col divide-y divide-border tabular-nums">
+              {milestones.map((each) => {
+                const tone = MILESTONE_STATUS_TONE[each.status];
+                return (
+                  <PanelRow key={each.milestoneId} touch top onClick={() => onDrill(each.milestoneId)}>
+                    <Column gap={1} className="flex-1 gap-1.5!">
+                      <Row gap={2}>
+                        {each.code !== null && <Text variant="caption" muted>{each.code}</Text>}
+                        <WorkStatus {...tone} />
+                      </Row>
+                      <Text variant="label" className="line-clamp-2 text-[15px] wrap-anywhere">{each.title}</Text>
+                      <MilestoneProgress milestone={each} thin />
+                    </Column>
+                  </PanelRow>
+                );
+              })}
+            </div>
+          </>
         )}
     </MobileBody>
   );
 }
+
+/** Slices ready to build anywhere in the plan; the list's one quiet `Build ready` line shows only while it is above zero. */
+const readyIn = (index: PlanIndex): number => [...index.entries.values()].filter((entry) => entry.status.kind === 'planned').length;
 
 type PageProps = Pick<PhoneRoadmapProps, 'projectId' | 'backTo' | 'index' | 'filter' | 'onFilter' | 'onArchive' | 'opened' | 'onOpen' | 'highlighted' | 'types'> & { readonly milestone: Milestone };
 

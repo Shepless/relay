@@ -8,7 +8,6 @@ import { Skeleton } from './relay/Extras';
 import { Progress } from './relay/Form';
 import { ActionMenu } from './relay/Menu';
 import { EmptyState, Panel, StatusRow } from './relay/Panel';
-import { SliceStatusDot } from './relay/Status';
 import { AttachmentLine } from './RecordAttachments';
 import { ago, statusOf, type Milestone, type Plan } from './work-index';
 import { messageOf } from '../transport/error';
@@ -38,20 +37,14 @@ export function MilestoneAttachments({ projectId, milestone, readOnly = false }:
   );
 }
 
-/** Merged of all, as a bar and words; with `dots`, a dot per slice in roadmap order at the far end. */
-export function MilestoneProgress({ milestone, dots = false }: { readonly milestone: Milestone; readonly dots?: boolean }) {
-  const statuses = milestone.slices.map((slice) => statusOf(slice));
-  const merged = statuses.filter(isDone).length;
-  const total = statuses.length;
+/** Merged of all, as a bar and words; `thin` is the phone row's 3px bar that fills the line. */
+export function MilestoneProgress({ milestone, thin = false }: { readonly milestone: Milestone; readonly thin?: boolean }) {
+  const merged = milestone.slices.filter((slice) => isDone(statusOf(slice))).length;
+  const total = milestone.slices.length;
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2">
-      <Progress value={total === 0 ? 0 : (merged / total) * 100} className="w-24 shrink-0" />
+      <Progress value={total === 0 ? 0 : (merged / total) * 100} className={thin ? 'h-[3px] min-w-0 flex-1' : 'w-24 shrink-0'} />
       <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">{merged}/{total} merged</span>
-      {dots && total > 0 && (
-        <span aria-hidden className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-          {statuses.map((status, at) => <SliceStatusDot key={at} status={status} />)}
-        </span>
-      )}
     </span>
   );
 }
