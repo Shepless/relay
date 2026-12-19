@@ -38,7 +38,7 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
       {groups.map((items, index) => (
         <div key={items[0]?.id} className="flex shrink-0 flex-col gap-0.5">
           {headings && (headings[index]
-            ? <h2 className={cn('px-2.25 pb-1.25 text-[11px] leading-4 font-medium text-muted-foreground max-md:font-semibold max-md:tracking-[0.06em] max-md:uppercase', index > 0 && 'mt-4.5')}>{headings[index]}</h2>
+            ? <h2 className={cn('px-2.25 pb-1.25 text-[11px] leading-4 font-medium text-muted-foreground max-md:relay-overline', index > 0 && 'mt-4.5')}>{headings[index]}</h2>
             : <hr className="mx-2.25 mt-2.5 mb-2.25 border-hairline" />)}
           {items.map((item) => {
             const on = item.id === activeId;
@@ -141,7 +141,7 @@ export function TopBar({ leading, children }: TopBarProps) {
   return (
     <header className={cn(
       'flex h-[calc(--spacing(11)+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] md:h-13 md:pt-0 min-w-0 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2 md:gap-4 md:pr-3 md:pl-5',
-      'has-[.top-fade-header]:absolute has-[.top-fade-header]:inset-x-0 has-[.top-fade-header]:top-0 has-[.top-fade-header]:z-20 has-[.top-fade-header]:h-(--header-height) has-[.top-fade-header]:max-md:h-[calc(--spacing(11)+env(safe-area-inset-top))]',
+      'has-[.top-fade-header]:absolute has-[.top-fade-header]:inset-x-0 has-[.top-fade-header]:top-0 has-[.top-fade-header]:z-20 has-[.top-fade-header]:h-(--header-height)',
       'has-[.top-fade-header]:border-b-0 has-[.top-fade-header]:bg-transparent',
     )}>
       {leading}

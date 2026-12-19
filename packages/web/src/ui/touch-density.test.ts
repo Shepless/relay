@@ -90,7 +90,10 @@ test('phone shell: 44px header with a 16px title, 53px footer, 44px rows, 11px s
   expect(shell).toContain('max-md:text-base');
   expect(read('components/relay/Mobile.tsx')).toContain('pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]');
   const panel = read('components/relay/Panel.tsx');
-  expect(panel).toContain('max-md:text-[11px]');
-  expect(panel).not.toContain('min-h-13 min-w-0');
+  expect(panel).toContain('max-md:min-h-7 max-md:relay-overline');
+  expect(read('components/relay/Shell.tsx')).toContain('max-md:relay-overline');
+  // Phone rows: 44px minimum, 8/16 padding on the 16px gutter; desktop keeps its own sizes.
+  expect(panel).toContain("'grid min-h-11 min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-4 py-2 tabular-nums md:flex md:min-h-9 md:px-3 md:py-1'");
+  expect(panel).toContain("'flex min-h-11 min-w-0 items-start gap-3 px-4 py-2 md:min-h-13 md:py-3'");
   expect(read('components/relay/Mobile.tsx')).toContain('min-h-11 w-full');
 });

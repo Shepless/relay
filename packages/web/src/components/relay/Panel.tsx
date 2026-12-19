@@ -36,7 +36,7 @@ export function Panel({ title, count, actions, tone = 'default', className, chil
   return (
     <section data-slot="panel" className={cn('shrink-0 overflow-hidden rounded-lg border bg-card', NESTED_SURFACE, PANEL_BORDER[tone], className)}>
       {title != null ? (
-        <header className="flex min-h-11 items-center gap-2 border-b border-hairline px-4 text-[13px] font-semibold max-md:text-[11px] max-md:tracking-[0.06em] max-md:text-muted-foreground max-md:uppercase">
+        <header className="flex min-h-11 items-center gap-2 border-b border-hairline px-4 text-[13px] font-semibold max-md:min-h-7 max-md:relay-overline max-md:text-muted-foreground">
           {title}
           {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
           <span className="flex-1" />
@@ -158,7 +158,7 @@ const CAPTION = 'text-xs tabular-nums text-muted-foreground';
 
 function StackedStatusRow({ tone, icon, code, title, workType, meta, cue, badge, actions, onClick }: StatusRowProps) {
   return (
-    <div {...pressable(onClick)} className={cn('flex min-h-11 min-w-0 items-start gap-3 px-4 py-3 md:min-h-13', ROW_FOCUS, onClick && 'cursor-pointer active:bg-foreground/12')}>
+    <div {...pressable(onClick)} className={cn('flex min-h-11 min-w-0 items-start gap-3 px-4 py-2 md:min-h-13 md:py-3', ROW_FOCUS, onClick && 'cursor-pointer active:bg-foreground/12')}>
       <span className="flex pt-0.5">
         <RowLead tone={tone} icon={icon} />
       </span>
@@ -205,7 +205,7 @@ function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, ba
     <div
       {...pressable(onClick)}
       className={cn(
-        'grid min-h-11 min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-3 py-2.5 tabular-nums md:flex md:min-h-9 md:py-1',
+        'grid min-h-11 min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-4 py-2 tabular-nums md:flex md:min-h-9 md:px-3 md:py-1',
         ROW_FOCUS, onClick && 'cursor-pointer active:bg-foreground/12',
       )}
     >
