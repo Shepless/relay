@@ -1,11 +1,12 @@
 import { isId, type MilestoneId, type SliceId } from '@relay-v3/contract';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { BuildReady } from '../components/BuildReady';
 import { ArchiveToast, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
 import { Button, ButtonGroup } from '../components/relay/Button';
 import { MobileBody, MobileFooter } from '../components/relay/Mobile';
 import { Skeleton } from '../components/relay/Extras';
-import { PageHeader } from '../components/relay/Shell';
+import { EmptyState } from '../components/relay/Panel';
+import { PageHeader, Toolbar } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
 import { CanvasPage, MasterDetail, Rail } from '../components/relay/Templates';
@@ -82,6 +83,12 @@ export function Work({ projectId }: { readonly projectId: string }) {
   return <ProjectWork key={projectId} projectId={projectId} />;
 }
 
+function useWorkPlan(projectId: string) {
+  const entry = useView({ name: 'plan', projectId });
+  const plan = useLastReady(entry);
+  return entry.status === 'error' ? { plan: null, error: entry.message } : { plan, error: null };
+}
+
 function ProjectWork({ projectId }: { readonly projectId: string }) {
   const { view, highlight, linked, linkedSlice, onView, clearHighlight, clearSlice } = useWorkLocation(projectId);
   const phone = useMediaQuery(BELOW_MD);
@@ -95,8 +102,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
     if (sliceId === null && linkedSlice !== null) clearSlice();
   };
   const [filtering, setFiltering] = useState(false);
-  const entry = useView({ name: 'plan', projectId });
-  const plan = useLastReady(entry);
+  const { plan, error } = useWorkPlan(projectId);
   const index = useMemo(() => indexOf(plan), [plan]);
   const [filter, setFilter] = useState<WorkFilter>(NO_FILTER);
   const archivedScope = view === 'roadmap' && filter.scope === 'archived';
@@ -108,10 +114,11 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
   const drilled = phone && view === 'roadmap' && filter.scope === 'active' ? milestoneOf(plan, linked) : undefined;
   const archivedCount = milestoneCount(archived.plan);
-  const toolbar = <WorkToolbar {...filters} counts={{ active: milestoneCount(plan), archived: archivedCount }} result={resultOf(archivedScope, archivedCount, shown.entries.size)} />;
+  const emptyBoard = view === 'board' && milestoneCount(plan) === 0;
+  const toolbar = <WorkToolbar {...filters} disabled={emptyBoard} counts={{ active: milestoneCount(plan), archived: archivedCount }} result={resultOf(archivedScope, archivedCount, shown.entries.size)} />;
   const tabs = <Tabs variant={phone ? 'equal' : 'bar'} items={VIEWS} value={view} onValueChange={(next) => onView(next as View)} />;
   const content = plan === null ? null : view === 'board' ? (
-    <div className="contents wrap-anywhere tabular-nums"><WorkBoard index={shown} onOpen={setOpened} onClearFilters={narrows(filter) ? () => setFilter(cleared(filter)) : undefined} /></div>
+    <BoardContent empty={emptyBoard} index={shown} onOpen={setOpened} onClearFilters={narrows(filter) ? () => setFilter(cleared(filter)) : undefined} />
   ) : (
     <WorkRoadmap
       projectId={projectId}
@@ -134,18 +141,31 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
       backTo={projectHref(projectId, 'work')}
     />
   );
-  const layout = { projectId, view, tabs, ready, content, pending: <PlanPending view={view} phone={phone} error={entry.status === 'error' ? entry.message : null} /> };
+  const layout = { projectId, view, tabs, ready, content, pending: <PlanPending view={view} phone={phone} error={error} /> };
   return (
     <>
       {phone ? (
         <>
-          <PhoneWork {...layout} top={drilled === undefined} filterButton={<FilterButton {...filters} onClick={() => setFiltering(true)} />} />
+          <PhoneWork {...layout} top={drilled === undefined} filterButton={<FilterButton {...filters} disabled={emptyBoard} onClick={() => setFiltering(true)} />} />
           <FilterSheet {...filters} open={filtering} onOpenChange={setFiltering} shownCount={shown.entries.size} />
         </>
       ) : <DesktopWork {...layout} toolbar={toolbar} />}
       <ArchiveToast changes={changes} />
       <OpenedSlice projectId={projectId} sliceId={opened} index={index} onOpen={open} />
     </>
+  );
+}
+
+function BoardContent({ empty, ...props }: ComponentProps<typeof WorkBoard> & { readonly empty: boolean }) {
+  if (empty) return (
+    <div className="flex min-h-0 flex-1 overflow-y-auto md:h-full">
+      <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
+    </div>
+  );
+  return (
+    <div className="contents wrap-anywhere tabular-nums">
+      <WorkBoard {...props} />
+    </div>
   );
 }
 
@@ -189,31 +209,58 @@ function DesktopWork({ projectId, view, tabs, ready, content, pending, toolbar }
 
 /** The plan before it arrives: loading, or why it could not be read. */
 function PlanPending({ error, view, phone }: { readonly error: string | null; readonly view: View; readonly phone: boolean }) {
-  if (error !== null) return <p role="alert" className="small p-4 text-destructive">{error}</p>;
-  const board = view === 'board';
+  if (error !== null) return <EmptyState tone="error" icon="circle-alert" title="Couldn’t read the plan" description={error} />;
+  const toolbar = <Toolbar><Skeleton className="h-7 w-60 rounded-full" /><Skeleton className="h-7 w-28 rounded-full" /><Skeleton className="h-7 w-24 rounded-full" /></Toolbar>;
   const rows = (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col divide-y divide-border">
       {['w-3/4', 'w-1/2', 'w-2/3', 'w-5/6'].map((width) => (
-        <div key={width} className="flex flex-col gap-2 rounded-md bg-card p-3">
+        <div key={width} className="flex items-center gap-3 px-3 py-4">
+          <Skeleton className="size-4 rounded-full" />
           <Skeleton className={`h-3 ${width}`} />
-          <Skeleton className="h-2 w-1/3" />
         </div>
       ))}
     </div>
   );
-  const toolbar = <Skeleton className="m-3 h-7" />;
   return (
-    <div role="status" aria-label={board ? 'Loading board' : 'Loading roadmap'} aria-busy="true" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {phone ? rows : board ? (
-        <CanvasPage toolbar={toolbar}>
-          <div className="flex gap-3 overflow-hidden p-3">
-            {[1, 2, 3, 4].map((lane) => <div key={lane} className="w-rail-list shrink-0">{rows}</div>)}
-          </div>
-        </CanvasPage>
-      ) : (
+    <div role="status" aria-label={view === 'board' ? 'Loading board' : 'Loading roadmap'} aria-busy="true" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {view === 'board' ? <BoardSkeleton phone={phone} toolbar={toolbar} /> : phone ? rows : (
         <MasterDetail toolbar={toolbar} rail={<Rail label="Milestones">{rows}</Rail>} detailHeader={<Skeleton className="h-16" />}>{rows}</MasterDetail>
       )}
     </div>
+  );
+}
+
+function BoardSkeleton({ phone, toolbar }: { readonly phone: boolean; readonly toolbar: ReactNode }) {
+  const cards = [
+    ['w-4/5', 'w-1/2'], ['w-2/3', 'w-2/5'], ['w-5/6', 'w-1/2'],
+  ].map(([title, meta]) => (
+    <div key={title} className="flex flex-col gap-3 rounded-lg bg-card p-3">
+      <Skeleton className={`h-3 ${title}`} />
+      <Skeleton className={`h-2 ${meta}`} />
+    </div>
+  ));
+  if (phone) return (
+    <>
+      <div className="flex gap-2">
+        {['w-28', 'w-30', 'w-21'].map((width) => <Skeleton key={width} className={`h-11 rounded-full ${width}`} />)}
+      </div>
+      <div className="mt-3 flex flex-col gap-3">{cards}</div>
+    </>
+  );
+  return (
+    <CanvasPage toolbar={toolbar}>
+      <div className="flex gap-3 overflow-hidden p-3">
+        {[1, 2, 3, 4].map((lane) => (
+          <div key={lane} className="w-rail-list shrink-0">
+            <div className="mb-1 flex h-8 items-center gap-2 px-1">
+              <Skeleton className="size-3.5 rounded-full" />
+              <Skeleton className="h-2.5 w-18" />
+            </div>
+            <div className="flex flex-col gap-2 p-0.5">{cards.slice(0, lane % 2 ? 3 : 2)}</div>
+          </div>
+        ))}
+      </div>
+    </CanvasPage>
   );
 }
 

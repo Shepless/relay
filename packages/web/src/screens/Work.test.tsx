@@ -94,6 +94,30 @@ const railItem = (text: string) => Array.from(document.querySelectorAll<HTMLElem
 const rowTitles = () => Array.from(document.querySelectorAll('[data-slice]')).map((each) => each.getAttribute('data-slice'));
 const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 const PHONE = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+test('the pending plan follows the selected tab and a failed read replaces the busy state with a page alert', async () => {
+  const screen = await render(undefined, true);
+  expect(byLabel('Loading roadmap').getAttribute('aria-busy')).toBe('true');
+  await tab('Board');
+  expect(byLabel('Loading board').getAttribute('aria-busy')).toBe('true');
+  await screen.failView('plan', 'Plan unavailable');
+  expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('Plan unavailable');
+});
+
+test('an empty Board disables filters until the first milestone arrives, even before it has slices', async () => {
+  const screen = await render('#/p/p1/work?tab=board', true);
+  await screen.show('plan', { milestones: [] });
+  const filters = () => ['Search slices', 'Status', 'Work type'].map((label) => byLabel<HTMLInputElement | HTMLButtonElement>(label).disabled);
+  expect(document.querySelector('[data-empty-state="page"]')).not.toBeNull();
+  expect(document.body.textContent).toContain('0 slices');
+  expect(filters()).toEqual([true, true, true]);
+  await screen.show('plan', { milestones: [{ ...PLAN.milestones[0], slices: [] }] });
+  expect(lane('Planned')).not.toBeNull();
+  expect(filters()).toEqual([false, false, false]);
+  await screen.failView('plan', 'Plan disconnected');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plan disconnected');
+});
+
 test('Roadmap is the first and default tab, and main tests show as `main passing`, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
   const screen = await render();
   expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => [each.textContent, each.getAttribute('aria-selected')])).toEqual([['Roadmap', 'true'], ['Board', 'false']]);
@@ -301,7 +325,8 @@ test('at 390px the Board has lane pills, a card that opens its slice, and a stic
     await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
     await click(button('Build ready · 1'));
     expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
-    await click(byLabel('Filter'));
+    await screen.show('plan', { milestones: [] });
+    expect(byLabel<HTMLButtonElement>('Filter').disabled).toBe(true);
   } finally {
     delete (window as Partial<Window>).matchMedia;
   }

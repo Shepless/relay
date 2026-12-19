@@ -66,6 +66,7 @@ interface FilterProps {
 const ALL_STATUSES = [{ value: 'all', label: 'All statuses' }, ...LANES.map((lane) => ({ value: lane.id, label: lane.label }))];
 
 interface ToolbarProps extends FilterProps {
+  readonly disabled: boolean;
   /** How many milestones each scope holds, once known. */
   readonly counts: { readonly active: number | null; readonly archived: number | null };
   /** The muted count at the right: "5 slices". */
@@ -73,20 +74,21 @@ interface ToolbarProps extends FilterProps {
 }
 
 /** Desktop: the scope (Roadmap only), search and two selects in one row; the archived scope has no slices to narrow. */
-export function WorkToolbar({ filter, onChange, types, withScope, counts, result }: ToolbarProps) {
+export function WorkToolbar({ filter, onChange, types, withScope, counts, result, disabled }: ToolbarProps) {
   const archived = withScope && filter.scope === 'archived';
   const scopes = [
     { value: 'active', label: 'Active', ...(counts.active === null ? {} : { count: counts.active }) },
     { value: 'archived', label: 'Archived', ...(counts.archived === null ? {} : { count: counts.archived }) },
   ];
   return (
-    <Toolbar result={result}>
+    <Toolbar result={result === null ? null : <span className="tabular-nums">{result}</span>}>
       {withScope && <SegmentedControl aria-label="Milestones shown" size="sm" items={scopes} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />}
       {!archived && (
         <>
-          <Input type="search" icon="search" variant="toolbar" size="sm" aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className="w-60" />
-          <Select variant="toolbar" size="sm" aria-label="Status" value={filter.status} options={ALL_STATUSES} onValueChange={(status) => onChange({ ...filter, status: status as WorkFilter['status'] })} />
+          <Input disabled={disabled} type="search" icon="search" variant="toolbar" size="sm" aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className="w-60" />
+          <Select disabled={disabled} variant="toolbar" size="sm" aria-label="Status" value={filter.status} options={ALL_STATUSES} onValueChange={(status) => onChange({ ...filter, status: status as WorkFilter['status'] })} />
           <Select
+            disabled={disabled}
             variant="toolbar"
             size="sm"
             aria-label="Work type"
@@ -101,11 +103,11 @@ export function WorkToolbar({ filter, onChange, types, withScope, counts, result
 }
 
 /** Phone: the top bar's Filter icon, marked while any filter differs from the default. */
-export function FilterButton({ filter, withScope, onClick }: Pick<FilterProps, 'filter' | 'withScope'> & { readonly onClick: () => void }) {
+export function FilterButton({ filter, withScope, onClick, disabled = false }: Pick<FilterProps, 'filter' | 'withScope'> & { readonly disabled?: boolean; readonly onClick: () => void }) {
   const count = activeCount(filter, withScope);
   return (
     <span className="relative">
-      <IconButton icon="sliders-horizontal" label={count === 0 ? 'Filter' : `Filter, ${count} active`} size="touch" onClick={onClick} />
+      <IconButton disabled={disabled} icon="sliders-horizontal" label={count === 0 ? 'Filter' : `Filter, ${count} active`} size="touch" onClick={onClick} />
       {count > 0 && <StatusDot tone="primary" className="absolute top-2.5 right-2.5" />}
     </span>
   );
