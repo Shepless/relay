@@ -1,0 +1,23 @@
+import { expect, test } from 'vitest';
+import { dockerfileSources } from './dockerfile-sources';
+
+test('COPY and ADD collect local operands once, relative to the context', () => {
+  expect(dockerfileSources([
+    'copy --link --chown=app:app ./src/ \\',
+    '  # build metadata',
+    '  /VERSION /app/',
+    'ADD --chmod=644 ["../logo file.png", "VERSION", "/assets/"]',
+    'COPY . /work',
+  ].join('\n'))).toEqual(['src', 'VERSION', 'logo file.png', '.']);
+});
+
+test('stage files, remote sources and inline file bodies do not come from the context', () => {
+  expect(dockerfileSources([
+    'COPY --link --from=builder /bin/app /app',
+    'ADD https://example.org/file /tmp/',
+    "COPY <<'EOF' /Dockerfile",
+    'COPY ignored /tmp/',
+    'EOF',
+    'ADD local.tar /data/',
+  ].join('\n'))).toEqual(['local.tar']);
+});

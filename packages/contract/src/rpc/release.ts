@@ -55,6 +55,7 @@ const publishPlanItem = object({
   locked: boolean(),
   hasVerify: boolean(),
   verifyCommand: optional(name),
+  unwatchedSources: optional(array(string(1))),
   probeStatus: oneOf(['exists', 'missing', 'error', 'skipped']),
   probeError: nullable(string()),
 });

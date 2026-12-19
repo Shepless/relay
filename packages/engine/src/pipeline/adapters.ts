@@ -908,6 +908,8 @@ async function gateFacts(deps: LiveDeps, releaseId: string, baseCommitId: string
   const connectionId = target.integrationKey === 'docker-registry' ? target.connectionId : undefined;
   return {
     target, headCommitId,
+    readHeadFile: (path) => runGit(worktrees.project.repoDir, ['cat-file', 'blob', `${headCommitId}:${path}`], AbortSignal.timeout(5000))
+      .catch(() => null),
     changedFiles: () => (baseCommitId === null ? Promise.resolve([]) : changedPaths(worktrees.project.repoDir, baseCommitId, headCommitId)),
     probe: async (targets) => {
       if (!bridge) throw new Error('The registry is asked through relay-docker, which this engine cannot reach');

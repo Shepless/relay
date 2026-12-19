@@ -1,4 +1,4 @@
-import type { CompanionImage, DeploymentTarget } from '@relay-v3/contract';
+import { RPC_CATALOG, type CompanionImage, type DeploymentTarget } from '@relay-v3/contract';
 import { expect, test, vi } from 'vitest';
 import { applyImageOverrides, computePublishPlan, hasProbeErrors, type ImageOverrides, type PlanProbe, type PublishPlan } from './publish-plan';
 
@@ -21,13 +21,13 @@ function registry(answers: Record<string, Answer>): { probe: PlanProbe; asked: {
   return { probe, asked };
 }
 
-interface Given { target: DeploymentTarget; answers: Record<string, Answer>; changed: string[]; base: string | null; overrides: ImageOverrides }
+interface Given { readHeadFile: (path: string) => Promise<string | null>; target: DeploymentTarget; answers: Record<string, Answer>; changed: string[]; base: string | null; overrides: ImageOverrides }
 async function plan(given: Partial<Given> & { target: DeploymentTarget }): Promise<{ plan: PublishPlan | null; asked: { id: string; image: string; tag: string }[][]; changedFiles: ReturnType<typeof vi.fn> }> {
   const { probe, asked } = registry(given.answers ?? {});
   const changedFiles = vi.fn(() => Promise.resolve(given.changed ?? []));
   const computed = await computePublishPlan({
     target: given.target, version: '1.2.0', headCommitId: 'head', baseCommitId: given.base === undefined ? 'base' : given.base,
-    changedFiles, probe, overrides: given.overrides ?? {}, now: 7,
+    changedFiles, readHeadFile: given.readHeadFile ?? (() => Promise.resolve(null)), probe, overrides: given.overrides ?? {}, now: 7,
   });
   return { plan: computed, asked, changedFiles };
 }
@@ -143,5 +143,43 @@ test('a plan computed with kept overrides applies those of companions still ther
   const { plan: computed } = await plan({ target: targetOf(companion('a'), companion('m', { publishPolicy: 'manual' })), overrides: { m: true, removed: false, primary: false } });
   expect(computed?.items.map(({ id, included, reason }) => ({ id, included, reason }))).toEqual([
     { id: 'primary', included: true, reason: 'primary' }, { id: 'a', included: true, reason: 'always' }, { id: 'm', included: true, reason: 'owner_override' },
+  ]);
+});
+
+test('unwatched updater inputs survive release.list without changing the publish verdict', async () => {
+  const readiness = 'backend/app/db/readiness.py';
+  const target = targetOf(companion('updater', {
+    publishPolicy: 'on_change', dockerfile: 'deploy/updater/Dockerfile', context: '.', watchPaths: ['deploy/updater/**', 'docker-compose.prod.yml'],
+  }));
+  const { plan: publishPlan } = await plan({
+    target, changed: [readiness], answers: { updater: 'exists' },
+    readHeadFile: (path) => Promise.resolve(path === 'deploy/updater/Dockerfile' ? [
+      'COPY deploy/updater/requirements.txt /app/',
+      'COPY backend/app/db/readiness.py /app/',
+      'COPY docker-compose.prod.yml /app/',
+    ].join('\n') : null),
+  });
+  expect(verdict(publishPlan, 'updater')).toEqual({ included: false, reason: 'unchanged', probeStatus: 'exists' });
+  const release = {
+    releaseId: 'r', milestoneId: null, milestoneCode: null, milestoneTitle: '', version: '1.2.0', state: 'awaiting_gate', notes: '',
+    notYet: false, notYetNote: null, steps: [], publishPlan, commitId: 'head', releasedAt: null, updatedAt: 7,
+  };
+  const parsed = RPC_CATALOG['release.list'].output.parse({ releases: [release] });
+  expect(parsed.releases[0]?.publishPlan?.items.map((item) => item.unwatchedSources)).toEqual([undefined, [readiness]]);
+});
+
+test('shared Dockerfiles are checked once against each context and only eligible, readable builds warn', async () => {
+  const readHeadFile = vi.fn((path: string) => Promise.resolve(path === 'Dockerfile' ? 'COPY config /app/' : null));
+  const watched = { publishPolicy: 'on_change', watchPaths: ['Dockerfile', 'app/**'] } as const;
+  const { plan: computed } = await plan({ readHeadFile, target: targetOf(
+    companion('covered', { ...watched, context: 'app' }),
+    companion('other', { ...watched, context: 'worker', watchPaths: ['src/**'] }),
+    companion('missing', { ...watched, dockerfile: 'missing' }),
+    companion('empty', { publishPolicy: 'on_change', dockerfile: 'empty' }),
+    companion('always', { dockerfile: 'always', watchPaths: ['src/**'] }),
+  ) });
+  expect(readHeadFile.mock.calls.flat().sort()).toEqual(['Dockerfile', 'missing']);
+  expect(computed?.items.filter((item) => 'unwatchedSources' in item)).toMatchObject([
+    { id: 'other', unwatchedSources: ['Dockerfile', 'worker/config'] },
   ]);
 });

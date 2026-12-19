@@ -1,8 +1,8 @@
 // Which images a release pushes. The primary image always goes; each companion goes by its own publish policy, judged
 // once when the release reaches its gate and kept on the release (`$.publishPlan`) for the owner to read and toggle.
-// Pure but for the two reads it is handed: the files changed since the last shipped release, and the registry's
-// answer for the few companions whose policy needs to know what the registry holds.
+import { posix } from 'node:path';
 import { matchesWatchPath, type CompanionImage, type DeploymentTarget, type RpcOutput } from '@relay-v3/contract';
+import { dockerfileSources } from './dockerfile-sources';
 
 type ReleaseView = RpcOutput<'release.list'>['releases'][number];
 export type PublishPlan = NonNullable<ReleaseView['publishPlan']>;
@@ -32,13 +32,15 @@ export interface PlanInputs {
   readonly baseCommitId: string | null;
   /** The paths that changed between base and head (`git diff --name-only --no-renames`), read only when a policy needs them. */
   readonly changedFiles: () => Promise<readonly string[]>;
+  /** Optional diagnostic read at headCommitId. Missing or unreadable files yield null. */
+  readonly readHeadFile?: (path: string) => Promise<string | null>;
   readonly probe: PlanProbe;
   readonly overrides: ImageOverrides;
   readonly now: number;
 }
 
-/** What a host gives a gate to plan by: the release's pinned deployment, its head commit, and the two reads the policies may need. */
-export type GateFacts = Pick<PlanInputs, 'target' | 'headCommitId' | 'changedFiles' | 'probe'>;
+/** What a host gives a gate to plan by: the release's pinned deployment, its head commit, and the reads the plan may need. */
+export type GateFacts = Pick<PlanInputs, 'target' | 'headCommitId' | 'changedFiles' | 'readHeadFile' | 'probe'>;
 
 type Verdict = { readonly included: boolean; readonly reason: DefaultReason };
 /** A companion's verdict: settled by its policy, or by what the registry holds of its image. */
@@ -68,6 +70,30 @@ async function changedSince(inputs: PlanInputs, companions: readonly CompanionIm
   } catch (failure) {
     return { why: `Could not list what changed since the last release: ${errorText(failure)}` };
   }
+}
+
+// Bound synchronous parsing of repository content. Oversized files are treated as unreadable.
+const MAX_DOCKERFILE_CHARS = 256 * 1024;
+
+async function watchWarnings(companions: readonly CompanionImage[], read: PlanInputs['readHeadFile']): Promise<Map<string, string[]>> {
+  const warnings = new Map<string, string[]>();
+  if (!read) return warnings;
+  const files = new Map<string, Promise<string[] | null>>();
+  await Promise.all(companions.map(async ({ id, publishPolicy, watchPaths, dockerfile = 'Dockerfile', context = '.' }) => {
+    if (publishPolicy !== 'on_change' || !watchPaths?.length) return;
+    const path = posix.normalize(dockerfile);
+    let pending = files.get(path);
+    if (!pending) {
+      pending = read(path).then((text) => text === null || text.length > MAX_DOCKERFILE_CHARS ? null : dockerfileSources(text));
+      files.set(path, pending);
+    }
+    const sources = await pending;
+    if (!sources) return;
+    const paths = new Set([path, ...sources.map((source) => posix.join(context, source))]);
+    const missed = [...paths].filter((file) => !matchesWatchPath(file, watchPaths));
+    if (missed.length) warnings.set(id, missed);
+  }));
+  return warnings;
 }
 
 function judge(companion: CompanionImage, baseCommitId: string | null, changed: readonly string[] | { readonly why: string }): Judged {
@@ -147,7 +173,7 @@ export async function computePublishPlan(inputs: PlanInputs): Promise<PublishPla
   const { target, version, baseCommitId } = inputs;
   const companions = 'registry' in target ? target.companions ?? [] : [];
   if (!('registry' in target) || companions.length === 0) return null;
-  const changed = await changedSince(inputs, companions);
+  const [changed, warnings] = await Promise.all([changedSince(inputs, companions), watchWarnings(companions, inputs.readHeadFile)]);
   const judged = companions.map((companion) => ({ companion, tags: tagsOf(companion, version), judged: judge(companion, baseCommitId, changed) }));
   const answers = await askRegistry(inputs.probe, judged.filter(({ judged: verdict }) => verdict.kind === 'registry')
     .map(({ companion, tags }) => ({ id: companion.id, image: companion.image, tag: probeTagOf(tags) })));
@@ -157,7 +183,9 @@ export async function computePublishPlan(inputs: PlanInputs): Promise<PublishPla
   };
   const items = judged.map(({ companion, tags, judged: verdict }) => {
     const { verdict: settled, probe } = settle(verdict, answers.get(companion.id));
-    return itemOf(companion, tags, settled, probe);
+    const item = itemOf(companion, tags, settled, probe);
+    const unwatchedSources = warnings.get(companion.id);
+    return unwatchedSources ? { ...item, unwatchedSources } : item;
   });
   const ids = new Set(companions.map(({ id }) => id));
   const kept = Object.fromEntries(Object.entries(inputs.overrides).filter(([id]) => ids.has(id)));
