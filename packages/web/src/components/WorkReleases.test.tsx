@@ -31,18 +31,15 @@ const click = (element: Element) => act(() => (element as HTMLElement).click());
 const openMenu = () => act(() => void button('More release actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
 const menuItem = (text: string) => Array.from(document.querySelectorAll('[role="menuitem"]')).find((each) => each.textContent?.startsWith(text));
 const openCard = () => click(document.querySelector('[data-kind="release"]') as Element);
+const tab = (name: string) => act(() => void buttons().find((each) => each.getAttribute('role') === 'tab' && each.textContent?.startsWith(name))?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+const drawerButton = (name: string) => buttons().find((each) => each.closest('[role="dialog"]') && each.textContent?.trim() === name) as HTMLButtonElement;
 const sections = () => Array.from(document.querySelectorAll('section'));
 const RUNNING = (over: Partial<Release> = {}) => release({ releaseId: 'rel-7', milestoneId: M7, milestoneCode: 'M7', milestoneTitle: 'Next', version: '3.7.0', state: 'running', publishPhase: 'push', ...over });
 test('the gate goes, holds back with a note, or dismisses from the menu, and a failed release retries', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release()] });
   await click(button('Not yet'));
-  expect(document.querySelector('[data-kind="release"]')?.getAttribute('aria-expanded')).toBe('false');
-  act(() => {
-    const note = document.querySelector('textarea') as HTMLTextAreaElement;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(note, '  After the demo ');
-    note.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  change(document.querySelector('textarea') as HTMLElement, '  After the demo ');
   await click(button('Hold it back'));
   await screen.answer('release.decide', { ok: true });
   await screen.show('releases', { releases: [release({ notYet: true, notYetNote: 'After the demo' })] });
@@ -59,11 +56,13 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   ]);
   await screen.answer('release.decide', { ok: true });
   await screen.show('releases', { releases: [release({ state: 'held', lastError: 'docker push: denied' })] });
-  await click(button('Retry'));
+  await openCard();
+  await click(drawerButton('Retry'));
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M6 }]);
   await screen.answer('pipeline.retry', { ok: true });
   await screen.show('releases', { releases: [release({ releaseId: 'rel-train', milestoneId: null, state: 'held', lastError: 'check failed' })] });
-  await click(button('Retry'));
+  await openCard();
+  await click(drawerButton('Retry'));
   expect(screen.calls('release.decide').at(-1)).toEqual({ releaseId: 'rel-train', decision: 'retry' });
 });
 const change = (field: HTMLElement, value: string) => act(() => {
@@ -105,6 +104,7 @@ test('once a release is open the next train is a strip with Cut release disabled
   const screen = render();
   await screen.show('releases', { train: TRAIN, releases: [RUNNING({ publishPhase: null })] });
   await openCard();
+  await tab('Notes');
   expect(buttons().some((each) => each.textContent?.trim() === 'Edit')).toBe(false); // notes stay locked while running
   expect(button('Cut release').disabled).toBe(true);
   expect(button('Abort release').disabled).toBe(false); // still verifying: nothing pushed yet
@@ -114,53 +114,31 @@ test('once a release is open the next train is a strip with Cut release disabled
   await screen.answer('release.decide', { ok: true });
   await screen.show('releases', { train: { ...TRAIN, slices: [], milestones: [] }, releases: [SHIPPED] });
 });
-test('the notes editor previews, saves an edit for a train release and says who wrote the notes', async () => {
+test('the notes editor previews, saves an edit for a train release and keeps failures visible across tabs', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release({ milestoneId: null, notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
   await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Updated externally', notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
   await openCard();
-  const disclosure = document.querySelector('details') as HTMLDetailsElement;
-  expect(disclosure.open).toBe(false);
-  await click(disclosure.querySelector('summary') as Element);
+  await tab('Notes');
   await click(button('Edit'));
   expect((document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLTextAreaElement).value).toBe('## Updated externally');
   expect(button('Save notes').disabled).toBe(true); // nothing changed yet
   change(document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLElement, '## Mine');
-  const summary = disclosure.querySelector('summary') as Element;
-  await click(summary);
-  await click(summary);
-  expect(disclosure.open).toBe(true);
+  await click(button('Close'));
+  await openCard();
+  await tab('Notes');
   await click(button('Save notes'));
   expect(screen.calls('release.editNotes')).toEqual([{ releaseId: 'rel-6', notes: '## Mine' }]);
-  await click(summary);
+  await tab('Overview');
   await screen.fail('release.editNotes', 'release already published');
   const alert = document.querySelector('[role="alert"]');
-  expect(disclosure.open).toBe(false);
   expect(alert?.textContent).toBe('release already published');
-  expect(alert?.closest('details:not([open])')).toBeNull();
   await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Mine', notesSource: 'owner' })] });
-  await click(button('Not yet'));
+  await click(drawerButton('Not yet'));
   await click(button('Hold it back'));
   await screen.answer('release.decide', { ok: true });
-  await click(button('Release 3.6.0'));
+  await click(drawerButton('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([{ releaseId: 'rel-6', decision: 'notYet' }, { releaseId: 'rel-6', decision: 'go' }]);
-});
-test('a release held back at the gate shows a save failure while its notes are folded', async () => {
-  const screen = render();
-  await screen.show('releases', { releases: [release({ notYet: true })] });
-  await openCard();
-  const disclosure = document.querySelector('details') as HTMLDetailsElement;
-  const summary = disclosure.querySelector('summary') as Element;
-  await click(summary);
-  await click(button('Edit'));
-  change(document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLElement, '## Mine');
-  await click(button('Save notes'));
-  await click(summary);
-  await screen.fail('release.editNotes', 'Could not save notes');
-  const alert = document.querySelector('[role="alert"]');
-  expect(disclosure.open).toBe(false);
-  expect(alert?.textContent).toBe('Could not save notes');
-  expect(alert?.closest('details:not([open])')).toBeNull();
 });
 test('an unpinned milestone release counts and lists only completed slices still available to publish', async () => {
   const screen = render();
@@ -177,20 +155,20 @@ test('an unpinned milestone release counts and lists only completed slices still
       { ...completed, sliceId: id(4), title: 'Pinned', releaseId: train.releaseId },
     ],
   }] });
+  await tab('Slices');
   const [open, inFlight, shipped] = Array.from(document.querySelectorAll('[data-kind="release"]'));
   expect(open?.textContent).toContain(slicesWord(available.length));
   expect(inFlight?.textContent).toContain(slicesWord(3));
   expect(shipped?.textContent).toContain(slicesWord(0));
   expect(Array.from(document.querySelectorAll('ul[aria-label="Included slices"] li'), (row) => row.firstElementChild?.textContent)).toEqual(available);
 });
-test('Changes on a release reads its combined diff once opened, and closes again', async () => {
+test('Changes on a release reads its combined diff only on demand', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release()] });
   await openCard();
   expect(screen.calls('git.diff')).toEqual([]);
-  click(button('Changes'));
+  await tab('Changes');
   expect(screen.calls('git.diff')).toEqual([{ target: 'release', releaseId: 'rel-6' }]);
-  click(button('Changes'));
 });
 const planItem = (over: Partial<NonNullable<Release['publishPlan']>['items'][number]> = {}): NonNullable<Release['publishPlan']>['items'][number] => ({
   id: 'primary', label: 'App', image: 'acme/app', tags: ['3.6.0'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary',

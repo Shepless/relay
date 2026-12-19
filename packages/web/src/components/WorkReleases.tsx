@@ -1,32 +1,22 @@
-import { sliceStatusOf, type RpcOutput } from '@relay-v3/contract';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { sliceStatusOf } from '@relay-v3/contract';
+import { useEffect, useMemo, useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { messageOf } from '../transport/error';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button, ButtonGroup } from './relay/Button';
-import { Callout, Skeleton } from './relay/Extras';
+import { Skeleton } from './relay/Extras';
 import { ItemCard } from './relay/ItemCard';
 import { plainTitle } from './display-subject';
 import { Column } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
-import { S1StepTrack } from './StepTrack';
-import { EmptyState, Panel, PanelRow } from './relay/Panel';
-import { StatusIcon, type StatusTone, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
-import { ChatMarkdown } from './ChatMarkdown';
-import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
-import { CopyButton } from './CodeBlock';
+import { EmptyState } from './relay/Panel';
+import { StatusIcon, type StatusTone } from './relay/Status';
 import { ago } from './WorkBoard';
-import { hasPublishImages, ReleasePublishPlan } from './ReleasePublishPlan';
-import { NotesDisclosure, ReleaseNotesEditor, TrainCard, milestoneLabel, slicesWord, type Train } from './release-train';
-import { NoteForm, ReleaseNotices, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
+import { TrainCard, slicesWord, type Train } from './release-train';
+import { NoteForm, milestoneName, pastPublishPoint, releaseStatusOf, useReleaseAction, type Release } from './release-parts';
+import { ReleaseSlideOver, useReleaseNotes, type PlanSlice, type Pulls } from './ReleaseSlideOver';
 
-type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
-type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
-type Pulls = { readonly open: readonly PullRequest[]; readonly error: string | null };
-
-/** How many included slices the details list before folding the rest into `+ N more`. */
-const INCLUDED_SHOWN = 8;
 const NO_PULLS: Pulls = { open: [], error: null };
 
 /** The open pull requests, read once and only when the project releases through them. */
@@ -122,7 +112,7 @@ function ProjectReleases({ projectId }: { readonly projectId: string }) {
     return <EmptyState size="page" icon="rocket" title="Nothing unreleased" description="Completed slices collect here once they land. Cut a release whenever the train is worth shipping; milestones don't have to finish first." />;
   }
   // the open pull requests belong to the newest release still in flight
-  const disclosure = (release: Release, newest: boolean): DisclosureProps => ({
+  const disclosure = (release: Release, newest: boolean): ReleaseCardProps => ({
     projectId, release, phone,
     ...releaseContents(release, plan),
     pulls: newest ? pulls : NO_PULLS,
@@ -147,8 +137,8 @@ interface ReleaseGroupsProps {
   /** The newest shipped version, the base the train's version picker bumps from. */
   readonly latest: string | null;
   readonly phone: boolean;
-  readonly prepared: readonly DisclosureProps[];
-  readonly shipped: readonly DisclosureProps[];
+  readonly prepared: readonly ReleaseCardProps[];
+  readonly shipped: readonly ReleaseCardProps[];
 }
 
 /** Gates first, then releases in flight, the next train (on top while nothing is prepared), then shipped history. */
@@ -168,7 +158,7 @@ function ReleaseGroups({ projectId, train, latest, phone, prepared, shipped }: R
   );
 }
 
-interface DisclosureProps {
+interface ReleaseCardProps {
   readonly projectId: string;
   readonly release: Release;
   readonly count: number | undefined;
@@ -180,7 +170,7 @@ interface DisclosureProps {
   readonly onToggle: () => void;
 }
 
-function ReleaseGroup({ name, tone, items }: { readonly name: string; readonly tone: StatusTone; readonly items: readonly DisclosureProps[] }) {
+function ReleaseGroup({ name, tone, items }: { readonly name: string; readonly tone: StatusTone; readonly items: readonly ReleaseCardProps[] }) {
   if (!items.length) return null;
   return (
     <section aria-label={name} className="flex min-w-0 flex-col gap-2">
@@ -208,67 +198,39 @@ function useReleaseCalls(projectId: string, release: Release) {
   return { busy, error, decide, retry };
 }
 
-type ButtonSize = 'sm' | 'touch';
-
-function ChangesToggle({ open, size, onToggle }: { readonly open: boolean; readonly size: ButtonSize; readonly onToggle: () => void }) {
-  return <Button variant="ghost" size={size} icon="git-branch" aria-expanded={open} onClick={onToggle}>Changes</Button>;
-}
-
-/** Still in the pre-publish verify phase (not yet building, tagging, or pushing). */
-const isVerifying = (release: Release): boolean => (release.state === 'pending' || release.state === 'running') && release.publishPhase == null;
-
-/** The step the clean-worktree check is on, said once under the track. */
-const verifyingLine = (release: Release): string => `Verifying in a clean worktree${release.commitId === null ? '' : ` of ${release.commitId.slice(0, 7)}`} · your checkout is untouched`;
-
-function ReleaseFailed({ release, phone }: { readonly release: Release; readonly phone: boolean }) {
-  const detail = release.lastError?.trim() || 'No reason was recorded';
-  if (release.publishPhase == null) {
-    return <Callout tone="destructive" icon="circle-alert" stacked={phone} title="Verify failed in the clean worktree" description={`${detail}. Nothing was published. Fix it and retry, or dismiss this cut.`} />;
-  }
-  const suffix = pastPublishPoint(release) ? 'Fix it and retry to finish publishing.' : 'Nothing was pushed. Fix it and retry, or dismiss this cut.';
-  return <Callout tone="destructive" icon="circle-alert" stacked={phone} title="Publish failed" description={`${detail}. ${suffix}`} />;
-}
-
 const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
 
-function decisions(release: Release, size: ButtonSize, calls: ReturnType<typeof useReleaseCalls>, asking: boolean, ask: () => void) {
-  if (release.state !== 'awaiting_gate' && release.state !== 'held') return null;
+const hasDecisions = (release: Release) => release.state === 'awaiting_gate' || release.state === 'held';
+
+function decisions(release: Release, size: 'sm' | 'md' | 'touch', calls: ReturnType<typeof useReleaseCalls>, asking: boolean, ask: () => void, drawer: boolean) {
+  if (!hasDecisions(release)) return null;
   const { busy, decide, retry } = calls;
   return (
-    <ButtonGroup stretch={size === 'touch'}>
+    <ButtonGroup stretch={size === 'touch'} className={cn(drawer && 'w-full flex-row-reverse')}>
       {release.state === 'held'
-        ? <Button className="rounded-full" icon="refresh-cw" size={size} disabled={busy} onClick={retry}>Retry</Button>
+        ? <Button className="rounded-full" variant={drawer ? 'primary' : 'outline'} icon="refresh-cw" size={size} disabled={busy} onClick={retry}>Retry</Button>
         : <Button className="min-w-0 rounded-full max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} onClick={() => decide('go')}>
             <span className="truncate">{`Release ${release.version ?? 'it'}`}</span>
           </Button>}
-      {awaitsOwner(release) && <Button className="rounded-full max-md:flex-none! max-md:px-3" size={size} disabled={busy || asking} onClick={ask}>Not yet</Button>}
+      {awaitsOwner(release) && <Button className={cn('rounded-full max-md:px-3', !drawer && 'max-md:flex-none!')} size={size} disabled={busy || asking} onClick={ask}>Not yet</Button>}
       {!pastPublishPoint(release) && (
-        <ActionMenu label="More release actions" size={size} className="flex-none!"
+        <ActionMenu label="More release actions" size={size} className={cn('flex-none!', drawer && 'mr-auto')}
           items={[{ id: 'dismiss', label: release.version === null ? 'Dismiss' : `Dismiss ${release.version}`, disabled: busy, onSelect: () => decide('dismiss') }]} />
       )}
     </ButtonGroup>
   );
 }
 
-function ReleaseCard(props: DisclosureProps) {
+function ReleaseCard(props: ReleaseCardProps) {
   const { projectId, release, count, phone, open, onToggle } = props;
+  const notes = useReleaseNotes();
   const calls = useReleaseCalls(projectId, release);
   const [asking, setAsking] = useState(false);
   const status = releaseStatusOf(release);
   const title = [release.version, plainTitle(milestoneName(release))].filter(Boolean).join(' · ');
-  return (
-    <Column>
-      <div className={cn('min-w-0 rounded-lg border bg-card hover:bg-secondary', awaitsOwner(release) ? 'border-warning/20' : 'border-border', open && 'bg-selection')}>
-        <ItemCard kind="release" expanded={open} indicator={<StatusIcon tone={status.tone} />} title={title}
-          cue={ago(release.releasedAt ?? release.updatedAt)} onClick={onToggle}
-          actions={decisions(release, phone ? 'touch' : 'sm', calls, asking, () => setAsking(true))}>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground max-md:text-[13px]">
-            {count !== undefined && <span>{slicesWord(count)}</span>}
-            {release.commitId !== null && <code title={release.commitId}>{release.commitId.slice(0, 7)}</code>}
-            <span>{status.word}</span>
-          </div>
-        </ItemCard>
-      </div>
+  const controls = (drawer: boolean) => decisions(release, phone ? 'touch' : drawer ? 'md' : 'sm', calls, asking, () => setAsking(true), drawer);
+  const feedback = (
+    <>
       {asking && (
         <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={calls.busy} touch={phone} onCancel={() => setAsking(false)} onSend={(note) => {
           setAsking(false);
@@ -276,129 +238,25 @@ function ReleaseCard(props: DisclosureProps) {
         }} />
       )}
       {calls.error !== null && <Failure message={calls.error} />}
-      <InlinePanels {...props} busy={calls.busy} onAbort={() => calls.decide('abort')} />
+    </>
+  );
+  return (
+    <Column>
+      <div className={cn('min-w-0 rounded-lg border bg-card hover:bg-secondary', awaitsOwner(release) ? 'border-warning/20' : 'border-border', open && 'bg-selection')}>
+        <ItemCard kind="release" expanded={open} indicator={<StatusIcon tone={status.tone} />} title={title}
+          cue={ago(release.releasedAt ?? release.updatedAt)} onClick={onToggle}
+          actions={controls(false)}>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground max-md:text-[13px]">
+            {count !== undefined && <span>{slicesWord(count)}</span>}
+            {release.commitId !== null && <code title={release.commitId}>{release.commitId.slice(0, 7)}</code>}
+            <span>{status.word}</span>
+          </div>
+        </ItemCard>
+      </div>
+      {open ? (
+        <ReleaseSlideOver {...props} notes={notes} busy={calls.busy} onAbort={() => calls.decide('abort')} onClose={onToggle}
+          footer={<>{!asking && controls(true)}{feedback}</>} />
+      ) : feedback}
     </Column>
-  );
-}
-
-/** What a release in flight says about itself under its track: why it failed, its notices, or the clean-worktree check it is on. */
-function FlightNotices({ release, phone }: { readonly release: Release; readonly phone: boolean }) {
-  return (
-    <>
-      {release.state === 'held'
-        ? <PanelRow top><ReleaseFailed release={release} phone={phone} /></PanelRow>
-        : hasReleaseNotice(release) && <PanelRow top className="flex-col items-start gap-1 text-[13px]"><ReleaseNotices release={release} /></PanelRow>}
-      {isVerifying(release) && <PanelRow top className="text-xs text-muted-foreground">{verifyingLine(release)}</PanelRow>}
-    </>
-  );
-}
-
-function InlinePanels({ projectId, release, slices, pulls, open, phone, busy, onAbort }: DisclosureProps & { readonly busy: boolean; readonly onAbort: () => void }) {
-  const [changes, setChanges] = useState(false);
-  const shipped = release.state === 'released';
-  const preparing = release.state === 'pending' || release.state === 'running';
-  const size = phone ? 'touch' : 'sm';
-  // Preserve unsaved notes across toggles. History and diffs only mount when requested.
-  if (!open && shipped) return null;
-  return (
-    <Panel className={open ? '' : 'hidden'}>
-      {!shipped && (
-        <>
-          <FlightNotices release={release} phone={phone} />
-          <PanelRow top><ReleaseNotesEditor projectId={projectId} release={release} /></PanelRow>
-        </>
-      )}
-      {open && <PanelRow top><ReleaseDetails projectId={projectId} release={release} slices={slices} pulls={pulls} /></PanelRow>}
-      <PanelRow className="flex-wrap">
-        {preparing && <Button variant="danger" size={size} disabled={busy || pastPublishPoint(release)} onClick={onAbort}>Abort release</Button>}
-        <ChangesToggle open={changes} size={size} onToggle={() => setChanges((now) => !now)} />
-      </PanelRow>
-      {open && changes && <PanelRow top><ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} /></PanelRow>}
-    </Panel>
-  );
-}
-
-interface ReleaseDetailsProps {
-  readonly projectId: string;
-  readonly release: Release;
-  readonly slices: readonly PlanSlice[] | null;
-  readonly pulls: Pulls;
-}
-
-/** The open pull requests, or why they could not be read. */
-function PullRequests({ pulls }: { readonly pulls: Pulls }) {
-  return (
-    <>
-      {pulls.error !== null && <p className="text-xs text-muted-foreground">{pulls.error}</p>}
-      {pulls.open.length > 0 && (
-        <DetailSection title="Open pull requests">
-          <ul aria-label="Open pull requests" className="flex flex-col gap-1">
-            {pulls.open.map((pull) => (
-              <li key={pull.number} className="flex min-w-0 items-center gap-2">
-                <a href={pull.url} target="_blank" rel="noreferrer" className="caption text-primary hover:underline">#{pull.number}</a>
-                <span className="min-w-0 truncate">{pull.title}</span>
-              </li>
-            ))}
-          </ul>
-        </DetailSection>
-      )}
-    </>
-  );
-}
-
-/** Everything the summary leaves out: the commit, the step track, the included slices, the full notes and any open pull requests. */
-function ReleaseDetails({ projectId, release, slices, pulls }: ReleaseDetailsProps) {
-  const notes = release.state === 'released' ? release.notes.trim() : '';
-  const track = release.steps.length > 0;
-  const included = slices !== null && slices.length > 0;
-  const images = hasPublishImages(release);
-  const closed = (release.milestones ?? []).filter((milestone) => milestone.released).map(milestoneLabel);
-  const parts = [closed.length > 0, release.commitId !== null, images, track, included, notes !== '', pulls.error !== null, pulls.open.length > 0];
-  return (
-    <div role="region" aria-label={`${milestoneName(release)} details`} className="flex min-w-0 flex-1 flex-col gap-4 text-[13px] animate-in fade-in-0">
-      {!parts.includes(true) && <p className="text-muted-foreground">No details recorded.</p>}
-      {release.commitId !== null && <CommitLine commitId={release.commitId} />}
-      {closed.length > 0 && <p>{closed.join(' · ')}</p>}
-      {track && <div className="overflow-x-auto"><S1StepTrack steps={stepTrackOf(release.steps)} /></div>}
-      {images && <ReleasePublishPlan projectId={projectId} release={release} />}
-      {included && <DetailSection title={`Included slices · ${slices.length}`}><IncludedSlices slices={slices} /></DetailSection>}
-      {notes !== '' && <NotesDisclosure><ChatMarkdown text={notes} streaming={false} renderCard={() => null} /></NotesDisclosure>}
-      <PullRequests pulls={pulls} />
-    </div>
-  );
-}
-
-/** The commit the release was cut from, shortened, with a copy of the whole SHA. */
-function CommitLine({ commitId }: { readonly commitId: string }) {
-  return (
-    <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-      Commit<code title={commitId} className="font-mono text-foreground">{commitId.slice(0, 7)}</code>
-      <CopyButton text={commitId} label="Copy commit SHA" />
-    </div>
-  );
-}
-
-function DetailSection({ title, children }: { readonly title: string; readonly children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <h4 className="small mb-2 text-muted-foreground">{title}</h4>
-      {children}
-    </div>
-  );
-}
-
-/** The milestone's slices by work type; on a phone the type drops, so the title keeps its room. */
-function IncludedSlices({ slices }: { readonly slices: readonly PlanSlice[] }) {
-  const more = slices.length - INCLUDED_SHOWN;
-  return (
-    <ul aria-label="Included slices" className="flex flex-col gap-1.5">
-      {slices.slice(0, INCLUDED_SHOWN).map((slice) => (
-        <li key={slice.sliceId} className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate">{slice.title}</span>
-          <span className="max-sm:hidden"><WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} /></span>
-        </li>
-      ))}
-      {more > 0 && <li className="text-xs text-muted-foreground">{`+ ${more} more`}</li>}
-    </ul>
   );
 }
