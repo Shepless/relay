@@ -99,12 +99,12 @@ function WorkCard({ attention, retry, ...card }: ComponentProps<typeof ItemCard>
   attention: Attention | undefined;
   retry?: ReactElement | undefined;
 }) {
-  if (!attention) return <ItemCard {...card} />;
+  if (!attention) return <ItemCard singleLine {...card} />;
   const failed = attention.action === 'retry';
   const review = attention.action === 'review';
   return (
     <div className={`rounded-xl ring-1 ring-inset ${failed ? 'ring-destructive/20' : 'ring-warning/20'}`}>
-      <ItemCard {...card} indicator={<StatusDot tone={failed ? 'failed' : 'needs_user'} className="size-2 rotate-0 rounded-full ring-4 ring-current/10" />} />
+      <ItemCard singleLine {...card} indicator={<StatusDot tone={failed ? 'failed' : 'needs_user'} className="size-2 rotate-0 rounded-full ring-4 ring-current/10" />} />
       <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5">
         {failed && retry}
         <Button size="sm" className="rounded-full" variant={review ? 'primary' : 'ghost'} onClick={card.onClick}>
@@ -294,7 +294,7 @@ export function ActiveWork({ running, playbooks, agents, ticking, onOpenSlice, o
           <StatusRow
             layout="stacked"
             tone={tone}
-            title={plainTitle(agent.title)}
+            title={<span className="block truncate" title={plainTitle(agent.title)}>{plainTitle(agent.title)}</span>}
             meta={agent.agent}
             cue={elapsedOf(agent, now)}
             badge={agent.state === 'running' ? undefined : <StatusBadge tone={tone} icon={false}>{agent.state}</StatusBadge>}

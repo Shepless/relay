@@ -115,3 +115,15 @@ test('rows open the selected slice, agent transcript or release list', () => {
   act(() => rows('Needs you')[0]!.click());
   expect(window.location.hash).toBe('#/p/p1/releases');
 });
+
+test('rail slice, playbook-less agent cards keep one-line titles with the full title in a tooltip', () => {
+  const long = 'A very long slice title that would otherwise wrap onto a second line in the rail';
+  renderRail({ ...BUSY, work: { ...WORK, active: [railSlice(9, long, { currentStep: 'build' })] } });
+  const title = Array.from(section('Active')?.querySelectorAll<HTMLElement>('p[title]') ?? []).find((el) => el.title.includes('A very long'))!;
+  expect(title.className).toContain('truncate');
+  expect(title.className).not.toContain('line-clamp');
+  expect(title.title).toBe(title.textContent);
+  expect(title.textContent).toMatch(/^M6-9 /);
+  const agent = section('Active')?.querySelector<HTMLElement>('span.truncate[title="Fix the parser"]');
+  expect(agent?.textContent).toBe('Fix the parser');
+});
