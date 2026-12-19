@@ -82,3 +82,15 @@ test('desktop sizes are unchanged', () => {
   for (const size of ["sm: 'h-7'", "md: 'h-8'", "slim: 'h-7", "slim: 'h-6"]) expect(segmented).toContain(size);
   expect(read('ui/input.tsx')).toContain("'flex h-8 w-full min-w-0");
 });
+
+test('phone shell: 44px header with a 16px title, 53px footer, 44px rows, 11px section labels, safe-area insets kept', () => {
+  const shell = read('components/relay/Shell.tsx');
+  expect(shell).toContain('h-[calc(--spacing(11)+env(safe-area-inset-top))]');
+  expect(shell).toContain('md:h-13');
+  expect(shell).toContain('max-md:text-base');
+  expect(read('components/relay/Mobile.tsx')).toContain('pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]');
+  const panel = read('components/relay/Panel.tsx');
+  expect(panel).toContain('max-md:text-[11px]');
+  expect(panel).not.toContain('min-h-13 min-w-0');
+  expect(read('components/relay/Mobile.tsx')).toContain('min-h-11 w-full');
+});

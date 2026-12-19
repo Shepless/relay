@@ -36,7 +36,7 @@ export function Panel({ title, count, actions, tone = 'default', className, chil
   return (
     <section data-slot="panel" className={cn('shrink-0 overflow-hidden rounded-lg border bg-card', NESTED_SURFACE, PANEL_BORDER[tone], className)}>
       {title != null ? (
-        <header className="flex min-h-11 items-center gap-2 border-b border-hairline px-4 text-[13px] font-semibold">
+        <header className="flex min-h-11 items-center gap-2 border-b border-hairline px-4 text-[13px] font-semibold max-md:text-[11px] max-md:tracking-[0.06em] max-md:text-muted-foreground max-md:uppercase">
           {title}
           {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
           <span className="flex-1" />
@@ -49,7 +49,7 @@ export function Panel({ title, count, actions, tone = 'default', className, chil
 }
 
 interface PanelRowProps {
-  /** 52px minimum for touch lists. */
+  /** 44px minimum for touch lists. */
   readonly touch?: boolean;
   /** Top-align the children, for rows whose text wraps. */
   readonly top?: boolean;
@@ -60,7 +60,7 @@ interface PanelRowProps {
 
 export function PanelRow({ touch, top, className, onClick, children }: PanelRowProps) {
   return (
-    <div {...pressable(onClick)} className={cn('flex min-w-0 gap-3 px-4', ROW_FOCUS, top ? 'items-start py-3' : 'items-center py-2', touch ? 'min-h-13' : 'min-h-12', onClick && 'cursor-pointer hover:bg-secondary active:bg-foreground/12', className)}>
+    <div {...pressable(onClick)} className={cn('flex min-w-0 gap-3 px-4', ROW_FOCUS, top ? 'items-start py-3' : 'items-center py-2', touch ? 'min-h-11' : 'min-h-12', onClick && 'cursor-pointer hover:bg-secondary active:bg-foreground/12', className)}>
       {children}
     </div>
   );
@@ -158,7 +158,7 @@ const CAPTION = 'text-xs tabular-nums text-muted-foreground';
 
 function StackedStatusRow({ tone, icon, code, title, workType, meta, cue, badge, actions, onClick }: StatusRowProps) {
   return (
-    <div {...pressable(onClick)} className={cn('flex min-h-13 min-w-0 items-start gap-3 px-4 py-3', ROW_FOCUS, onClick && 'cursor-pointer active:bg-foreground/12')}>
+    <div {...pressable(onClick)} className={cn('flex min-h-11 min-w-0 items-start gap-3 px-4 py-3 md:min-h-13', ROW_FOCUS, onClick && 'cursor-pointer active:bg-foreground/12')}>
       <span className="flex pt-0.5">
         <RowLead tone={tone} icon={icon} />
       </span>
@@ -205,14 +205,14 @@ function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, ba
     <div
       {...pressable(onClick)}
       className={cn(
-        'grid min-h-13 min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-3 py-2.5 tabular-nums md:flex md:min-h-9 md:py-1',
+        'grid min-h-11 min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-3 py-2.5 tabular-nums md:flex md:min-h-9 md:py-1',
         ROW_FOCUS, onClick && 'cursor-pointer active:bg-foreground/12',
       )}
     >
       <span className="flex w-5 shrink-0 justify-center"><RowLead tone={tone} icon={icon} /></span>
       <div className="flex min-w-0 items-center gap-2.5 md:contents">
         {code != null ? <span className={cn('min-w-5.5 shrink-0', CAPTION)}>{code}</span> : null}
-        <span className="label flex-1 truncate max-md:text-[15px] md:min-w-20">{title}</span>
+        <span className="label flex-1 truncate max-md:text-sm md:min-w-20">{title}</span>
         {link}
       </div>
       <div className={cn('col-start-2 row-start-2 flex min-w-0 items-center gap-2 whitespace-nowrap md:max-w-[55%] md:gap-3.5', CAPTION)}>

@@ -8,9 +8,9 @@ import { IconButton } from './Button';
 /** A touch list row used inside picker Sheets. */
 export function PickRow({ leading, children, trailing, selected, onClick }: { readonly leading?: ReactNode; readonly children: ReactNode; readonly trailing?: ReactNode; readonly selected?: boolean; readonly onClick?: () => void }) {
   return (
-    <button type="button" onClick={onClick} aria-current={selected || undefined} className="flex min-h-13 w-full items-center gap-3 px-4 text-left active:bg-foreground/12 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+    <button type="button" onClick={onClick} aria-current={selected || undefined} className="flex min-h-11 w-full items-center gap-3 px-4 text-left active:bg-foreground/12 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
       {leading}
-      <span className="min-w-0 flex-1 truncate text-[15px] leading-5 font-medium">{children}</span>
+      <span className="min-w-0 flex-1 truncate text-sm leading-5 font-medium">{children}</span>
       {trailing}
       {selected ? <Icon name="check" size={18} className="text-primary" /> : null}
     </button>
@@ -36,7 +36,7 @@ export function MobileBody({ children, flush, end }: { readonly children: ReactN
 
 /** Sticky action bar above the tab bar. */
 export function MobileFooter({ children }: { readonly children: ReactNode }) {
-  return <div className="flex shrink-0 gap-2 border-t border-border bg-background px-4 py-3 [&>button]:flex-1">{children}</div>;
+  return <div className="flex shrink-0 gap-2 border-t border-border bg-background px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] [&>button]:flex-1">{children}</div>;
 }
 
 interface DrillPageProps {
