@@ -65,7 +65,17 @@ export function Select({ value, onValueChange, options, size = 'md', variant, di
   const shown = options ?? [{ value: ONLY, label: value }];
   return (
     <UiSelect value={options ? String(value) : ONLY} onValueChange={onValueChange} disabled={disabled}>
-      <SelectTrigger size={TRIGGER[size].size} aria-label={ariaLabel} className={cn('min-w-0', TRIGGER[size].className, variant === 'toolbar' && TOOLBAR, className)}>
+      <SelectTrigger
+        size={TRIGGER[size].size}
+        aria-label={ariaLabel}
+        className={cn(
+          'min-w-0',
+          TRIGGER[size].className,
+          // Radix copies the selected label into the trigger, including its menu text size.
+          variant === 'toolbar' && [TOOLBAR, 'pointer-coarse:[&_[data-slot=select-value]_span]:[font-size:inherit]'],
+          className,
+        )}
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent position="popper" align="start">
