@@ -62,8 +62,8 @@ describe('trackLayout', () => {
     });
 
     it('keeps every later step pending after an ordinary repair, since the engine walks them all again', () => {
-      const [build, test, ...rest] = flow('running', 'pending');
-      const withE2e = [build, test, { name: 'e2e', type: 'command', status: 'pending' }, ...rest];
+      const withE2e = flow('running', 'pending');
+      withE2e.splice(2, 0, { name: 'e2e', type: 'command', status: 'pending' });
       expect(trackLayout(withE2e, 'test', building).loopBack).toEqual({ from: 4, to: 1 });
       expect(states(withE2e, 'test')).toEqual(['build:done', 'test:active', 'e2e:pending', 'review:pending', 'repair:looped', 'merge:pending']);
     });
