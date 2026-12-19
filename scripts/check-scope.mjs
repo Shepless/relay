@@ -12,10 +12,14 @@ const DEPENDENTS = {
   web: ['web'],
 };
 const MAX_CHANGES = 500;
+export const MAX_LEAF_FILES = 20;
 
 const TOKEN_GUARD = 'packages/web/src/styles/tokens.test.ts';
 const PARITY_GUARD = 'packages/engine/src/tools/lead-parity.test.ts';
 
+// A leaf is a plain web .ts/.tsx source or test: nothing depends on the web package, and `vitest related` follows
+// static imports only. Styles and anything else stay on the package gate (the token guard reads them off disk).
+export const LEAF_FILE = /^packages\/web\/src\/[\w./-]+\.tsx?$/;
 const CODE = /\.(?:ts|tsx|css)$/;
 const TEST = /\.test\.(?:ts|tsx)$/;
 // Wire protocol and shared schemas: every package parses these, so no closure is trusted.
@@ -85,18 +89,27 @@ function touched({ path, oldPath, status }) {
   return [...kept.map((p) => [p, false]), ...gone.map((p) => [p, true])];
 }
 
+/** The changed files a leaf run lints and relates tests to, or null when the change is not a narrow web-only edit. */
+function leafOf(entries, packages) {
+  if (packages.size !== 1 || !packages.has('web') || entries.length > MAX_LEAF_FILES) return null;
+  const plain = entries.every(({ path, oldPath, status }) => oldPath === undefined && status !== 'D' && LEAF_FILE.test(path));
+  return plain ? entries.map(({ path }) => path) : null;
+}
+
 /**
  * @param {ReadonlyArray<string | {path: string, oldPath?: string, status?: string}>} changes
- * @returns {{full: true, reason: string} | {full: false, packages: string[], guards: string[]}}
+ * @returns {{full: true, reason: string} | {full: false, packages: string[], guards: string[], leaf: string[] | null}}
  */
 export function checkScope(changes) {
   if (!Array.isArray(changes) || changes.length === 0) return full('no changed-file context');
   if (changes.length > MAX_CHANGES) return full('too many changed files to trust a selection');
   const packages = new Set();
   const guards = new Set();
+  const entries = [];
   for (const change of changes) {
     const entry = normalise(change);
     if (!entry) return full('unreadable changed-file entry');
+    entries.push(entry);
     for (const [path, deleted] of touched(entry)) {
       const picked = classify(path, deleted);
       if (typeof picked === 'string') return full(picked);
@@ -105,5 +118,5 @@ export function checkScope(changes) {
     }
   }
   if (packages.size === 0 && guards.size === 0) return full('selection matched nothing');
-  return { full: false, packages: PACKAGES.filter((p) => packages.has(p)), guards: [...guards].sort() };
+  return { full: false, packages: PACKAGES.filter((p) => packages.has(p)), guards: [...guards].sort(), leaf: leafOf(entries, packages) };
 }

@@ -74,3 +74,14 @@ test('empty, oversized, traversing or malformed input widens instead of passing 
   isFull({ status: 'M' });
   isFull(null);
 });
+
+test('a narrow web-only edit is a leaf of its own files; anything wider, renamed, removed or not plain TS is not', () => {
+  const web = (name) => `packages/web/src/${name}`;
+  assert.deepEqual(pick(web('screens/Work.tsx'), web('screens/Work.test.tsx')).leaf, [web('screens/Work.tsx'), web('screens/Work.test.tsx')]);
+  assert.equal(pick(web('styles/tokens.css')).leaf, null);
+  assert.equal(pick(web('screens/Work.tsx'), 'packages/server/src/boot.ts').leaf, null);
+  assert.equal(pick('packages/engine/src/git/worktrees.ts').leaf, null);
+  assert.equal(pick({ status: 'R', oldPath: web('a.test.ts'), path: web('b.test.ts') }).leaf, null);
+  assert.equal(pick({ status: 'D', path: web('a.test.ts') }).leaf, null);
+  assert.equal(pick(...Array.from({ length: 21 }, (_, i) => web(`f${i}.ts`))).leaf, null);
+});

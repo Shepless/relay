@@ -1,7 +1,7 @@
 // node --test relay-v3/scripts/: `npm run check` skips the slow phase after a failed fast gate, and prints failures last.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkPhases, finalReport, gateLine, parseScope, runPhases } from './check-run.mjs';
+import { checkPhases, finalReport, gateLine, parseScope, runPhases, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
 const fakeRun = (failing, ran) => async ({ script }) => {
@@ -102,4 +102,77 @@ test('a failed scoped gate keeps every started gate\'s output and skips the pool
   assert.deepEqual(report.skipped, ['test', 'check:fitness']);
   const text = finalReport(report, '2.0');
   assert.ok(text.includes('output of typecheck') && text.includes('output of lint:paths') && !text.includes('output of knip'));
+});
+
+const WEB = (name) => `packages/web/src/${name}`;
+const leafScope = (leaf, guards = [WEB('styles/tokens.test.ts')]) => scope({ packages: ['web'], guards, leaf });
+
+test('a leaf web change runs changed-file lint, the web type check, knip, fitness and related tests together in one phase', () => {
+  const phases = checkPhases([leafScope([WEB('screens/Work.tsx'), WEB('screens/Work.test.tsx')])], 3, 2);
+  assert.equal(phases.length, 1);
+  const files = [WEB('screens/Work.tsx'), WEB('screens/Work.test.tsx'), WEB('styles/tokens.test.ts')];
+  assert.deepEqual(shape(phases[0]), [
+    ['lint:paths', 1, files], ['typecheck:refs', 1, ['packages/web']], ['knip', 1, []], ['typecheck:tests', 1, []],
+    ['check:fitness', 2, []], ['test:related', 3, ['--maxWorkers=3', '--minWorkers=1', ...files]],
+  ]);
+});
+
+test('a leaf of tests alone skips fitness, and one of sources alone skips test typing; changed tests and guards are always run', () => {
+  const only = (leaf) => checkPhases([leafScope(leaf)], 3, 2)[0].map((item) => item.script);
+  assert.deepEqual(only([WEB('a.test.ts')]), ['lint:paths', 'typecheck:refs', 'knip', 'typecheck:tests', 'test:related']);
+  assert.deepEqual(only([WEB('a.ts')]), ['lint:paths', 'typecheck:refs', 'knip', 'check:fitness', 'test:related']);
+  const related = checkPhases([leafScope([WEB('a.ts')])], 3, 2)[0].find((item) => item.script === 'test:related');
+  assert.ok(related.args.includes(WEB('styles/tokens.test.ts')));
+});
+
+test('--static drops the related tests of a leaf', () => {
+  assert.ok(!checkPhases([leafScope([WEB('a.ts')]), '--static'], 3, 2)[0].some((item) => item.script === 'test:related'));
+});
+
+test('a bad leaf list never narrows: it falls back to the package gates', () => {
+  const pkg = checkPhases([scope({ packages: ['web'], guards: [] })], 3, 2);
+  for (const leaf of [[], ['packages/web/src/a.css'], ['packages/engine/src/a.ts'], ['--config=evil.ts'], Array.from({ length: 21 }, (_, i) => WEB(`f${i}.ts`)), 'x']) {
+    assert.deepEqual(checkPhases([scope({ packages: ['web'], guards: [], leaf })], 3, 2), pkg, JSON.stringify(leaf));
+  }
+  assert.deepEqual(checkPhases([scope({ packages: ['web', 'server'], guards: [], leaf: [WEB('a.ts')] })], 3, 2)[1].map((item) => item.script), ['test', 'check:fitness']);
+});
+
+test('related tests that select no test file widen to the package, even when vitest exits 0', async () => {
+  const gate = checkPhases([leafScope([WEB('main.tsx')])], 3, 2)[0].find((item) => item.script === 'test:related');
+  const ran = [];
+  const run = async (item) => {
+    ran.push(item.script);
+    return item.script === 'test:related'
+      ? { script: item.script, ok: true, seconds: '1.0', output: 'No test files found, exiting with code 0\n' }
+      : { script: item.script, ok: true, seconds: '9.0', output: 'ran the package\n' };
+  };
+  const result = await widenOnEmpty(run)(gate);
+  assert.deepEqual(ran, ['test:related', 'test']);
+  assert.ok(result.detail.includes('widened') && result.output.includes('ran the package'));
+  assert.deepEqual(gate.widen.args, ['--maxWorkers=3', '--minWorkers=1', 'packages/web']);
+  const found = await widenOnEmpty(async (item) => ({ script: item.script, ok: true, seconds: '1', output: '4 passed' }))(gate);
+  assert.equal(found.output, '4 passed');
+});
+
+const NUL = (...paths) => paths.join('\0');
+const present = () => true;
+
+test('a changed-file list is turned into a scope: a leaf stays narrow, anything uncertain or absent is the full check', () => {
+  const read = (text) => () => text;
+  const out = withChangedScope(['--changed-list=/tmp/x'], read(NUL(WEB('a.ts'), WEB('a.test.ts'))), present);
+  assert.equal(out.length, 1);
+  assert.deepEqual(parseScope(out).leaf, [WEB('a.ts'), WEB('a.test.ts')]);
+  // a removed or renamed source, a shared file, an empty list, an unreadable list and no list at all
+  for (const [text, exists] of [[NUL(WEB('a.ts')), () => false], [NUL('package.json'), present], ['', present]]) {
+    assert.deepEqual(withChangedScope(['--changed-list=/tmp/x'], read(text), exists), [], text);
+  }
+  assert.deepEqual(withChangedScope(['--changed-list=/tmp/x'], () => { throw new Error('ENOENT'); }, present), []);
+  assert.deepEqual(withChangedScope([], read(NUL(WEB('a.ts'))), present), []);
+});
+
+test('a release verify (no changed list) runs the clean, unscoped full check, and a list never overrides --static', () => {
+  const argv = withChangedScope([], () => '', present);
+  assert.deepEqual(checkPhases(argv, 3, 2), checkPhases([], 3, 2));
+  assert.equal(checkPhases(argv, 3, 2)[1].length, 3);
+  assert.deepEqual(checkPhases(withChangedScope(['--static', '--changed-list=/x'], () => NUL(WEB('a.ts')), present), 3, 2)[0].map((i) => i.script).includes('test:related'), false);
 });

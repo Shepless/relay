@@ -1,6 +1,10 @@
 // The scheduling and reporting rules of `npm run check` (see check.mjs), kept free of processes so they are testable.
+import { checkScope, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
+const TEST_FILE = /\.test\.tsx?$/;
+// `vitest related` exits 0 when nothing relates to the files, which would be a green run that tested nothing.
+const NO_TESTS = /No test files found/;
 const GUARD = /^packages\/[a-z]+\/src\/[\w./-]+\.test\.tsx?$/;
 
 /**
@@ -11,18 +15,51 @@ export function parseScope(argv) {
   const raw = argv.find((arg) => arg.startsWith('--scope='));
   if (raw === undefined) return null;
   try {
-    const { full, packages, guards } = JSON.parse(raw.slice('--scope='.length));
+    const { full, packages, guards, leaf } = JSON.parse(raw.slice('--scope='.length));
     const valid = full !== true && Array.isArray(packages) && Array.isArray(guards)
       && packages.every((pkg) => SCOPE_PACKAGES.includes(pkg)) && guards.every((guard) => typeof guard === 'string' && GUARD.test(guard))
       && packages.length + guards.length > 0;
-    return valid ? { packages: SCOPE_PACKAGES.filter((pkg) => packages.includes(pkg)), guards } : null;
+    if (!valid) return null;
+    return { packages: SCOPE_PACKAGES.filter((pkg) => packages.includes(pkg)), guards, leaf: validLeaf(leaf, packages) };
   } catch {
     return null;
   }
 }
 
+/** The leaf file list when it is a small web-only one, else null: a bad leaf only widens the run to the package gates. */
+function validLeaf(leaf, packages) {
+  const ok = Array.isArray(leaf) && leaf.length > 0 && leaf.length <= MAX_LEAF_FILES && leaf.every((file) => typeof file === 'string' && LEAF_FILE.test(file));
+  return ok && packages.length === 1 && packages[0] === 'web' ? leaf : null;
+}
+
+/**
+ * The leaf gate: changed-file lint, the web project's type check and the tests related to the changed files (changed
+ * tests and guards included, as `vitest related` runs a test file itself), side by side in one phase. The related run
+ * widens to the whole package when nothing relates (see widenOnEmpty). Knip always runs. Fitness runs when production
+ * source changed, because its typed `sliceStatusOf` scan reads it; test-source typing only when a test changed.
+ */
+function leafPhases(scope, workers, nodeTestWidth, withTests) {
+  const files = [...new Set([...scope.leaf, ...scope.guards])];
+  const gates = [
+    { script: 'lint:paths', weight: 1, args: files },
+    { script: 'typecheck:refs', weight: 1, args: ['packages/web'] },
+    { script: 'knip', weight: 1, args: [] },
+  ];
+  if (scope.leaf.some((file) => TEST_FILE.test(file))) gates.push({ script: 'typecheck:tests', weight: 1, args: [] });
+  if (scope.leaf.some((file) => !TEST_FILE.test(file))) gates.push({ script: 'check:fitness', weight: nodeTestWidth, args: [] });
+  if (withTests) {
+    const pooled = [`--maxWorkers=${workers}`, '--minWorkers=1'];
+    gates.push({
+      script: 'test:related', weight: workers, args: [...pooled, ...files],
+      widen: { script: 'test', weight: workers, args: [...pooled, 'packages/web'] },
+    });
+  }
+  return [gates];
+}
+
 /** Scoped phases: the selected packages' lint, one pooled Vitest run over them, and the fitness gates. */
 function scopedPhases(scope, workers, nodeTestWidth, withTests) {
+  if (scope.leaf) return leafPhases(scope, workers, nodeTestWidth, withTests);
   const dirs = scope.packages.map((pkg) => `packages/${pkg}`);
   // lead-tools, crash-restart (engine) and the migrator CLI test (storage) run the built Node bundles, so those
   // packages build them (not the web app, which no test runs) in the first phase, before the Vitest run.
@@ -53,6 +90,36 @@ export function checkPhases(argv, workers, nodeTestWidth) {
     slow.unshift({ script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1'] });
   }
   return [fast, slow];
+}
+
+/** `run` that reruns a gate's `widen` gate when it selected no tests at all, so a leaf run is never green on nothing. */
+export function widenOnEmpty(run) {
+  return async (gate) => {
+    const result = await run(gate);
+    if (!gate.widen || !NO_TESTS.test(result.output)) return result;
+    const wide = await run(gate.widen);
+    return { ...wide, detail: `(no related tests, widened to the package) ${wide.detail ?? ''}` };
+  };
+}
+
+/**
+ * The argv with a `--scope=` for the changed-file list named by `--changed-list=<file>` (NUL-separated repository paths,
+ * as Relay writes them), or unchanged when there is none, it cannot be read, or it selects the full check. A path that
+ * no longer exists counts as deleted, so a rename or removal widens. `read(file)` returns the text; `exists(path)`.
+ */
+export function withChangedScope(argv, read, exists) {
+  const flag = argv.find((arg) => arg.startsWith('--changed-list='));
+  const rest = argv.filter((arg) => arg !== flag && !arg.startsWith('--scope='));
+  if (flag === undefined) return argv;
+  let text;
+  try {
+    text = read(flag.slice('--changed-list='.length));
+  } catch {
+    return rest;
+  }
+  const changes = text.split('\0').filter((path) => path !== '').map((path) => ({ path, status: exists(path) ? 'M' : 'D' }));
+  const scope = checkScope(changes);
+  return scope.full ? rest : [...rest, `--scope=${JSON.stringify(scope)}`];
 }
 
 /**

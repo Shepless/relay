@@ -6,11 +6,14 @@
 // as it has Vitest workers, and the `node --test` gates take as many as the test files they run at once. Each gate
 // prints one line when it ends; the whole output of every failed gate is printed last (see check-run.mjs).
 // With `--scope=<json>` (the check-scope selection) only the affected packages are checked: one pooled Vitest run over
-// them, and only the gates they can reach (see scopedPhases in check-run.mjs). Without it the full check runs.
+// them, and only the gates they can reach (see scopedPhases in check-run.mjs). `--changed-list=<file>` (Relay's
+// RELAY_CHANGED_FILES) computes that selection itself; a narrow web-only change then runs as one leaf phase (lint on the
+// changed files, the web type check and the related tests together). Without either the full check runs.
 // Exits 1 if any gate fails.
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { checkBudget, slotPool } from './check-budget.mjs';
-import { checkPhases, finalReport, gateLine, runPhases } from './check-run.mjs';
+import { checkPhases, finalReport, gateLine, runPhases, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
@@ -25,7 +28,8 @@ const env = {
   GOMAXPROCS: process.env.GOMAXPROCS || String(budget),
 };
 
-const phases = checkPhases(process.argv.slice(2), workers, nodeTestWidth);
+const argv = withChangedScope(process.argv.slice(2), (file) => readFileSync(file, 'utf8'), existsSync);
+const phases = checkPhases(argv, workers, nodeTestWidth);
 
 /** Runs one npm script with its output captured, and prints one line when it ends. */
 function gate({ script, args }) {
@@ -50,6 +54,6 @@ function gate({ script, args }) {
 
 console.log(`v3 check: CPU budget ${budget}, Vitest workers ${workers}, node --test files at once ${nodeTestWidth} (RELAY_CPU_BUDGET / VITEST_MAX_WORKERS to change)`);
 const started = performance.now();
-const report = await runPhases(phases, (item) => pool.run(item.weight, () => gate(item)));
+const report = await runPhases(phases, widenOnEmpty((item) => pool.run(item.weight, () => gate(item))));
 console.log(finalReport(report, ((performance.now() - started) / 1000).toFixed(1)));
 process.exitCode = report.results.every((result) => result.ok) ? 0 : 1;

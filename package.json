@@ -11,9 +11,12 @@
     "packages/*"
   ],
   "scripts": {
-    "typecheck": "tsc -b && tsc -p tsconfig.test.json",
+    "typecheck": "npm run --silent typecheck:refs && npm run --silent typecheck:tests",
+    "typecheck:refs": "tsc -b",
+    "typecheck:tests": "tsc -p tsconfig.test.json",
     "build": "node scripts/build.mjs",
     "test": "vitest run",
+    "test:related": "vitest related --run",
     "check:scripts": "node scripts/node-test.mjs \"scripts/*.test.mjs\"",
     "check:static": "node scripts/check.mjs --static",
     "check": "node scripts/check.mjs",
