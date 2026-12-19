@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { openWire, pageRoot, unmountPages } from '../transport/fake-wire';
 import { DEFAULT_WORKFLOW_TEMPLATES } from '@relay-v3/contract';
-import { act } from 'react';
+import { MasterDetail, Rail, RailItem } from '../components/relay/Templates';
+import { act, useState } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { TooltipProvider } from '../ui/tooltip';
@@ -59,7 +60,7 @@ const button = (text: string, scope: ParentNode = document) => {
 const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
 const press = (row: Element | undefined) => act(() => (row as HTMLElement | undefined)?.click());
 /** The desktop rail's rows. */
-const rows = () => Array.from(document.querySelectorAll<HTMLElement>('aside [role="button"]'));
+const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]'));
 /** The rows of the panel headed `title`. */
 const panelRows = (title: string) => {
   const panel = Array.from(document.querySelectorAll('section')).find((each) => each.querySelector('header')?.textContent?.startsWith(title));
@@ -92,6 +93,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete (window as Partial<Window>).matchMedia;
 });
+test('phone master list browses with arrows, pushes on activation and restores the selected option on back', async () => {
+  phone(true);
+  function Browser() {
+    const [chosen, choose] = useState('Event');
+    const rail = <Rail label="Triggers">{['Event', 'Cron'].map((name) => (
+      <RailItem key={name} selected={chosen === name} onClick={() => choose(name)}>{name}</RailItem>
+    ))}</Rail>;
+    return <MasterDetail rail={rail} railHeader={<input aria-label="Search" />} listBar={<output>{chosen}</output>}>{chosen}</MasterDetail>;
+  }
+  const root = pageRoot();
+  act(() => root.render(<Browser />));
+  const [first, second] = rows() as [HTMLElement, HTMLElement];
+  expect(document.querySelector('aside input')).toBeTruthy();
+  act(() => void first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+  expect(document.activeElement).toBe(second);
+  expect(document.querySelector('section')).toBeNull();
+  act(() => void second.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(second.closest('[hidden]')).toBeTruthy();
+  expect(document.querySelector('section output')?.textContent).toBe('Cron');
+  await press(button('Back to List'));
+  expect(document.querySelector('section')).toBeNull();
+  expect(document.activeElement).toBe(second);
+  expect(second.ariaSelected).toBe('true');
+});
+
 test('desktop lists each trigger in the rail beside the first one picked, and its Enable, Edit and Delete act on it; no hardcoded colours', async () => {
   const screen = render();
   expect(document.querySelector('[aria-label="Loading triggers"]')).not.toBeNull();
@@ -100,7 +126,7 @@ test('desktop lists each trigger in the rail beside the first one picked, and it
   const [event, cron] = rows() as [HTMLElement, HTMLElement];
   expect([event, cron].map((row) => row.querySelector('[aria-label="Unread"]') !== null)).toEqual([true, false]);
   expect(event.textContent).toContain('The baseline check fails');
-  expect(event.getAttribute('aria-current')).toBe('true');
+  expect(event.getAttribute('aria-selected')).toBe('true');
   expect(heading()).toBe('Research');
   click('Enable Weekly review', cron);
   expect(screen.calls('triggers.toggle')).toEqual([{ input: { triggerId: CRON_ID, enabled: false }, projectId: 'p1' }]);

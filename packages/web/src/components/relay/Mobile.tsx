@@ -3,7 +3,7 @@ import { navigate } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Icon } from './Icon';
 import { PageHeader } from './Shell';
-import { DrillBar } from './Templates';
+import { IconButton } from './Button';
 
 /** A touch list row used inside picker Sheets. */
 export function PickRow({ leading, children, trailing, selected, onClick }: { readonly leading?: ReactNode; readonly children: ReactNode; readonly trailing?: ReactNode; readonly selected?: boolean; readonly onClick?: () => void }) {
@@ -72,5 +72,25 @@ export function DrillPage({ title, backLabel, backTo, meta, actions, footer, ove
       {footer ? <MobileFooter>{footer}</MobileFooter> : null}
       {overlays}
     </>
+  );
+}
+
+interface DrillBarProps {
+  /** The parent list's name: "Agents". */
+  readonly backLabel: string;
+  readonly onBack?: () => void;
+  readonly autoFocus?: boolean;
+  /** Right side: an Unsaved indicator or a status badge. */
+  readonly meta?: ReactNode;
+}
+
+/** Mobile: sits under the top bar when a list item has been opened. */
+export function DrillBar({ backLabel, onBack, meta, autoFocus = false }: DrillBarProps) {
+  return (
+    <div className="flex h-11 shrink-0 items-center gap-1 pr-4 pl-1">
+      <IconButton icon="arrow-left" label={`Back to ${backLabel}`} size="touch" autoFocus={autoFocus} onClick={onBack} />
+      <span className="flex-1 text-sm font-medium">{backLabel}</span>
+      {meta}
+    </div>
   );
 }

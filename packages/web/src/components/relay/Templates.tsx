@@ -1,8 +1,9 @@
-import { useRef, type ComponentProps, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ComponentProps, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { IconButton } from './Button';
+import { DrillBar } from './Mobile';
 import { pressable } from './Panel';
 
 interface AppShellProps {
@@ -56,6 +57,25 @@ export function Page({ width = 'default', gap = 6, toolbar, children }: PageProp
   );
 }
 
+// A caller can wrap the rail in its own component. Only master lists get option semantics.
+const MasterList = createContext<{
+  header: ReactNode;
+  phone: boolean;
+  push: () => void;
+} | null>(null);
+
+function moveOption(event: KeyboardEvent<HTMLDivElement>, phone: boolean) {
+  const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+  const row = event.target;
+  if (!step || !(row instanceof HTMLElement) || row.role !== 'option') return;
+  event.preventDefault();
+  const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
+  const next = options[options.indexOf(row) + step];
+  next?.focus();
+  // On phones activation pushes a page, so arrows only browse.
+  if (!phone) next?.click();
+}
+
 interface RailProps {
   /** Overline label. */
   readonly label?: string;
@@ -75,22 +95,41 @@ interface RailProps {
 }
 
 /** Master lists retain their 280px column when Lead opts into the wider inspector. */
-export function Rail({ resize, label, count, action, header, width = 'list', side = 'left', topBarAligned, 'aria-label': ariaLabel, children }: RailProps) {
+export function Rail(props: RailProps) {
+  const { resize, label, width, side, 'aria-label': ariaLabel, children } = props;
+  const list = useContext(MasterList);
+  const phone = list?.phone;
+  const name = ariaLabel ?? label;
+  const listbox = list && {
+    role: 'listbox',
+    'aria-label': name,
+    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => moveOption(event, list.phone),
+  };
   return (
-    <aside aria-label={ariaLabel ?? label} style={resize && { width: resize.width }} className={cn(resize && 'relative', 'flex min-h-0 shrink-0 flex-col border-hairline', width === 'lead' ? 'w-rail-lead' : 'w-rail-list', side === 'left' ? 'border-r' : 'border-l')}>
-      <div className={cn('flex shrink-0 items-center gap-2', topBarAligned ? 'h-13 [&>[data-slot=toggle-group]]:h-full [&>[data-slot=toggle-group]]:rounded-none' : 'h-11 border-b border-border px-4')}>
-        {header ?? (
-          <>
-            <span className="relay-overline text-muted-foreground">{label}</span>
-            {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
-            <span className="flex-1" />
-            {action}
-          </>
-        )}
-      </div>
-      <div className="chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">{children}</div>
+    <aside aria-label={name} style={resize && { width: resize.width }} className={cn(resize && 'relative', 'flex min-h-0 shrink-0 flex-col border-hairline', phone ? 'w-full' : width === 'lead' ? 'w-rail-lead' : 'w-rail-list', !phone && (side === 'right' ? 'border-l' : 'border-r'))}>
+      <RailHead {...props} />
+      <div {...listbox} className={cn('chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2', list && 'overflow-x-hidden')}>{children}</div>
       {resize?.handle}
     </aside>
+  );
+}
+
+function RailHead({ label, count, action, header, topBarAligned }: RailProps) {
+  const list = useContext(MasterList);
+  if (list?.header != null) {
+    return <div className="flex min-h-11 shrink-0 flex-col justify-center gap-2 px-4 py-1 md:py-3">{list.header}</div>;
+  }
+  return (
+    <div className={cn('flex shrink-0 items-center gap-2', topBarAligned ? 'h-13 [&>[data-slot=toggle-group]]:h-full [&>[data-slot=toggle-group]]:rounded-none' : 'h-11 px-4', !list && !topBarAligned && 'border-b border-border')}>
+      {header ?? (
+        <>
+          <span className="relay-overline text-muted-foreground">{label}</span>
+          {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
+          <span className="flex-1" />
+          {action}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -106,8 +145,16 @@ interface RailItemProps {
 }
 
 export function RailItem({ selected, onClick, children }: RailItemProps) {
+  const list = useContext(MasterList);
+  const activate = () => {
+    onClick?.();
+    if (list?.phone) list.push();
+  };
+  const props = list
+    ? { ...pressable(onClick && activate), role: 'option', 'aria-selected': !!selected, tabIndex: selected === false ? -1 : 0 }
+    : { ...pressable(onClick), 'aria-current': selected || undefined };
   return (
-    <div {...pressable(onClick)} aria-current={selected || undefined} className={cn('flex min-w-0 items-start gap-2.5 rounded-md p-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', onClick && 'cursor-pointer', selected ? 'bg-selection' : 'hover:bg-secondary')}>
+    <div {...props} className={cn('flex min-w-0 items-start gap-2.5 rounded-md p-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', onClick && 'cursor-pointer', list?.phone && 'min-h-11 shrink-0', selected ? 'bg-sidebar-accent' : 'hover:bg-secondary')}>
       {children}
     </div>
   );
@@ -116,6 +163,9 @@ export function RailItem({ selected, onClick, children }: RailItemProps) {
 interface MasterDetailProps {
   /** A Rail. */
   readonly rail: ReactNode;
+  /** Replaces the default label row above the scrolling options. */
+  readonly railHeader?: ReactNode;
+  readonly listBar?: ReactNode;
   /** Code, title, status badge, then the item's ButtonGroup; optional description below. */
   readonly detailHeader?: ReactNode;
   /** Optional Toolbar or banner spanning both panes. */
@@ -123,17 +173,37 @@ interface MasterDetailProps {
   readonly children: ReactNode;
 }
 
-/** Below md: render the rail alone, or the detail under a DrillBar (or keep the detail and pick from a Sheet). */
-export function MasterDetail({ rail, detailHeader, toolbar, children }: MasterDetailProps) {
+export function MasterDetail({ rail, railHeader, detailHeader, listBar, toolbar, children }: MasterDetailProps) {
+  const phone = useMediaQuery(BELOW_MD);
+  const [opened, setOpened] = useState(false);
+  const source = useRef<HTMLDivElement>(null);
+  const pushed = phone && opened;
+  const returning = useRef(false);
+  useLayoutEffect(() => {
+    if (returning.current) source.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+    returning.current = false;
+  }, [pushed]);
+  function back() {
+    returning.current = true;
+    setOpened(false);
+  }
   return (
     <>
       {toolbar}
-      <div className="flex min-h-0 flex-1">
-        {rail}
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {detailHeader ? <div className="flex shrink-0 flex-col gap-2.5 border-b border-border px-6 py-4">{detailHeader}</div> : null}
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4">{children}</div>
-        </section>
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden wrap-anywhere">
+        <div ref={source} hidden={pushed} className={cn(!pushed && 'flex', phone && 'w-full')}>
+          <MasterList.Provider value={{ header: railHeader, phone, push: () => setOpened(true) }}>
+            {rail}
+          </MasterList.Provider>
+        </div>
+        {(!phone || pushed) && (
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {pushed && <DrillBar autoFocus backLabel="List" onBack={back} />}
+            {detailHeader != null && <div className="flex shrink-0 flex-col gap-2.5 px-4 py-3 md:px-6 md:py-4">{detailHeader}</div>}
+            {listBar != null && <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-1 text-sm text-muted-foreground tabular-nums md:px-6">{listBar}</div>}
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6">{children}</div>
+          </section>
+        )}
       </div>
     </>
   );
@@ -290,24 +360,5 @@ export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right
         {footer ? <footer className={cn('flex shrink-0 flex-wrap gap-2 border-t border-hairline px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}
       </SheetContent>
     </UiSheet>
-  );
-}
-
-interface DrillBarProps {
-  /** The parent list's name: "Agents". */
-  readonly backLabel: string;
-  readonly onBack?: () => void;
-  /** Right side: an Unsaved indicator or a status badge. */
-  readonly meta?: ReactNode;
-}
-
-/** Mobile: sits under the top bar when a list item has been opened. */
-export function DrillBar({ backLabel, onBack, meta }: DrillBarProps) {
-  return (
-    <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border pr-4 pl-1">
-      <IconButton icon="arrow-left" label={`Back to ${backLabel}`} size="touch" onClick={onBack} />
-      <span className="flex-1 text-sm font-medium">{backLabel}</span>
-      {meta}
-    </div>
   );
 }
