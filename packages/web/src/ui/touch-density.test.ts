@@ -99,6 +99,14 @@ test("the phone milestone's header menu is the small ghost icon: 32px drawn, 44p
   expect(read('components/PhoneRoadmap.tsx')).toContain('<MilestoneMenu milestone={milestone} onArchive={onArchive} touch />');
 });
 
+test('the phone milestone draws the branch action at 36px and gives both branch links 44px tap areas', () => {
+  const branch = read('components/MilestoneBranch.tsx');
+  expect(read('components/PhoneRoadmap.tsx')).toMatch(/<MilestoneBranch\b[^>]*\btouch\b/);
+  expect(branch).toContain("<Button size={touch ? 'md' : 'sm'}");
+  expect(branch).toMatch(/<a\b[^>]*className="[^"]*\btouch-target\b[^"]*">Preview<\/a>/);
+  expect(read('components/PrBadge.tsx')).toMatch(/<a\b[^>]*className="[^"]*\btouch-target\b/);
+});
+
 test('desktop sizes are unchanged', () => {
   const button = read('ui/button.tsx');
   for (const size of ["sm: 'h-7 px-2.5", "md: 'h-8 px-3", "'icon-sm': 'size-7 p-0", "'icon-md': 'size-8 p-0'"]) expect(button).toContain(size);

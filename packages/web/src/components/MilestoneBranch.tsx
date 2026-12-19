@@ -37,7 +37,7 @@ function landable(milestone: Milestone): boolean {
  * one exists and the action that lands the branch (merging it, or opening that request) unless that request is open.
  * Nothing for a milestone with no branch. A refused landing or an unreadable setting shows its reason inline.
  */
-export function MilestoneBranch({ projectId, milestone }: { readonly projectId: string; readonly milestone: Milestone }) {
+export function MilestoneBranch({ projectId, milestone, touch = false }: { readonly projectId: string; readonly milestone: Milestone; readonly touch?: boolean }) {
   const socket = useTransport();
   const hasBranch = milestone.branchName !== null && milestone.branchName !== undefined;
   const { landing, failure } = useLanding(projectId, hasBranch);
@@ -55,10 +55,10 @@ export function MilestoneBranch({ projectId, milestone }: { readonly projectId: 
   return (
     <Row gap={2} wrap>
       <code className="truncate rounded-sm bg-secondary px-1.5 py-0.5 text-xs">{milestone.branchName}</code>
-      <a href={projectHref(projectId, 'preview')} className="small text-primary hover:underline">Preview</a>
+      <a href={projectHref(projectId, 'preview')} className="touch-target inline-flex items-center small text-primary hover:underline">Preview</a>
       {prUrl !== null && <PrBadge url={prUrl} number={milestone.prNumber} state={milestone.prState} />}
       {landing !== null && landable(milestone) && (
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void land()}>
+        <Button size={touch ? 'md' : 'sm'} variant="outline" disabled={busy} onClick={() => void land()}>
           {landing.mode === 'direct' ? `Merge to ${landing.target}` : 'Open combined PR'}
         </Button>
       )}
