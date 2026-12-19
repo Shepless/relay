@@ -1,12 +1,12 @@
 // Visual QA: request validation (SSRF, traversal, capture cap), the capture loop over a fake BrowserDriver, guaranteed
 // teardown, the 1-slot mutex, and (when Chromium is installed) one real-browser smoke run.
-import { findChromiumBinary } from '@relay-v3/storage/cdp';
+import { CdpClient, findChromiumBinary, type CdpParams } from '@relay-v3/storage/cdp';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AUDIT_SCRIPT } from './audit-script';
-import { allowHostOf, cdpBrowserDriver, chromiumFlags } from './cdp';
+import { allowHostOf, cdpBrowserDriver, CdpPage, chromiumFlags } from './cdp';
 import { runVisualQa } from './runner';
 import { VIEWPORTS, type BrowserDriver, type BrowserPage, type PageSource } from './types';
 
@@ -62,6 +62,50 @@ test('static HTML closes the loopback proxy bypass; a URL bypasses only its own 
   }
   expect(allowHostOf(new URL('http://localhost/x'))).toBe('localhost:80');
   expect(allowHostOf(new URL('https://[::1]/x'))).toBe('[::1]:443');
+});
+
+/** Minimal WebSocket double for driving `CdpPage` deterministically without Chromium. */
+class FakeCdpSocket extends EventTarget {
+  readonly sent: { id: number; method: string; params: CdpParams; sessionId?: string }[] = [];
+  readonly #reply: (method: string, params: CdpParams) => CdpParams;
+  constructor(reply: (method: string, params: CdpParams) => CdpParams) {
+    super();
+    this.#reply = reply;
+  }
+  send(raw: string): void {
+    const command = JSON.parse(raw) as { id: number; method: string; params: CdpParams; sessionId?: string };
+    this.sent.push(command);
+    const result = this.#reply(command.method, command.params);
+    queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id: command.id, result }) })));
+  }
+  close(): void {
+    this.dispatchEvent(new Event('close'));
+  }
+}
+
+test('CdpPage sets deviceScaleFactor: 2 and caps full-page clip height so physical pixels stay within 16,384', async () => {
+  let contentHeight = 15_000;
+  const socket = new FakeCdpSocket((method) => {
+    if (method === 'Page.getLayoutMetrics') return { cssContentSize: { width: 1280, height: contentHeight } };
+    if (method === 'Page.captureScreenshot') return { data: PNG.toString('base64') };
+    return {};
+  });
+  const page = new CdpPage(new CdpClient(socket as unknown as WebSocket), 'S1', async () => undefined);
+
+  await page.setViewport(VIEWPORTS.desktop);
+  await page.setViewport(VIEWPORTS.mobile);
+  expect(await page.screenshot(true)).toEqual(PNG);
+  contentHeight = 2_000;
+  expect(await page.screenshot(true)).toEqual(PNG);
+
+  expect(socket.sent.filter((cmd) => cmd.method === 'Emulation.setDeviceMetricsOverride').map((cmd) => cmd.params)).toEqual([
+    { ...VIEWPORTS.desktop, deviceScaleFactor: 2 },
+    { ...VIEWPORTS.mobile, deviceScaleFactor: 2 },
+  ]);
+  expect(socket.sent.filter((cmd) => cmd.method === 'Page.captureScreenshot').map((cmd) => cmd.params)).toEqual([
+    { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: 1280, height: 8_192, scale: 1 } },
+    { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: 1280, height: 2_000, scale: 1 } },
+  ]);
 });
 
 test('the runner grants the browser a host only for URL targets, never for project HTML', async () => {

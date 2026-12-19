@@ -16,11 +16,11 @@ const MAX_ERROR_CHARS = 500;
 const MAX_REQUESTS = 500;
 /** Retina captures, so 1px hairlines and touch-density details stay legible. */
 const DEVICE_SCALE_FACTOR = 2;
-/** Chromium refuses screenshots taller than this. */
+/** Chromium refuses screenshots taller than this in physical pixels. */
 const MAX_CAPTURE_HEIGHT = 16_384;
 
 /** One tab of a launched Chromium; `close()` tears the browser and its profile down. */
-class CdpPage implements BrowserPage {
+export class CdpPage implements BrowserPage {
   readonly #client: CdpClient;
   readonly #sessionId: string;
   readonly #errors: PageErrorEntry[] = [];
@@ -112,7 +112,8 @@ class CdpPage implements BrowserPage {
     if (fullPage) {
       const size = field(await this.#send('Page.getLayoutMetrics'), 'cssContentSize');
       const width = Number(field(size, 'width'));
-      const height = Math.min(Number(field(size, 'height')), MAX_CAPTURE_HEIGHT);
+      // clip is in CSS pixels while Chromium's limit is in physical pixels (deviceScaleFactor * cssHeight)
+      const height = Math.min(Number(field(size, 'height')), Math.floor(MAX_CAPTURE_HEIGHT / DEVICE_SCALE_FACTOR));
       Object.assign(params, { captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } });
     }
     const data = field(await this.#send('Page.captureScreenshot', params), 'data');
