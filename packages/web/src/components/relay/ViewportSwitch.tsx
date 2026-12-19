@@ -12,7 +12,7 @@ const LABELS: Record<ViewportMode, string> = { desktop: 'Desktop', tablet: 'Tabl
 interface ViewportSwitchProps {
   readonly value: ViewportMode;
   readonly onValueChange: (mode: ViewportMode) => void;
-  readonly size?: 'sm' | 'md' | 'touch';
+  readonly size?: 'slim' | 'sm' | 'md' | 'touch';
 }
 
 /** The one Desktop | Tablet | Mobile control every framed page shares; each mode is an icon with its name for screen readers. */

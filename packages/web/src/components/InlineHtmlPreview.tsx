@@ -4,8 +4,9 @@ import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { CodeBlock } from './CodeBlock';
 import { Button } from './relay/Button';
-import { Icon, type IconName } from './relay/Icon';
+import { Icon } from './relay/Icon';
 import { Panel } from './relay/Panel';
+import { SegmentedControl } from './relay/SegmentedControl';
 import { VIEWPORT_WIDTHS, ViewportSwitch, type ViewportMode } from './relay/ViewportSwitch';
 
 type View = 'preview' | 'code';
@@ -65,9 +66,20 @@ export function InlineHtmlPreview({ html }: { readonly html: string }) {
 export function PreviewToolbar({ value, onChange }: { readonly value: PreviewOptions; readonly onChange: (value: PreviewOptions) => void }) {
   return (
     <>
-      <Segmented label="View" value={value.view} onChange={(view) => onChange({ ...value, view })} options={[['preview', 'eye', 'Preview'], ['code', 'code', 'Code']]} />
+      <SegmentedControl
+        size="slim"
+        aria-label="View"
+        value={value.view}
+        items={[
+          { value: 'preview', label: <><Icon name="eye" size={14} /><span className="max-sm:sr-only">Preview</span></> },
+          { value: 'code', label: <><Icon name="code" size={14} /><span className="max-sm:sr-only">Code</span></> },
+        ]}
+        onValueChange={(view) => {
+          if (view === 'preview' || view === 'code') onChange({ ...value, view });
+        }}
+      />
       {value.view === 'preview' && (
-        <ViewportSwitch value={value.device} onValueChange={(device) => onChange({ ...value, device })} />
+        <ViewportSwitch size="slim" value={value.device} onValueChange={(device) => onChange({ ...value, device })} />
       )}
     </>
   );
@@ -222,32 +234,6 @@ export function HtmlFrame({
         style={width === null ? undefined : { maxWidth: width }}
         className={cn('h-full w-full border-0', themed && 'bg-background', width !== null && 'border-x')}
       />
-    </div>
-  );
-}
-
-/** Radix's ToggleGroup draws a `group`; the toolbar is a radiogroup (one choice, always), so it keeps its own roles. */
-const SEGMENT =
-  'inline-flex h-6 items-center gap-1.5 rounded-sm px-2 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary aria-checked:bg-foreground/[0.13] aria-checked:text-foreground';
-
-function Segmented<T extends string>({
-  label,
-  value,
-  onChange,
-  options,
-}: {
-  readonly label: string;
-  readonly value: T;
-  readonly onChange: (value: T) => void;
-  readonly options: readonly (readonly [T, IconName, string])[];
-}) {
-  return (
-    <div role="radiogroup" aria-label={label} className="inline-flex gap-0.5 rounded-md bg-foreground/[0.06] p-0.5">
-      {options.map(([option, icon, text]) => (
-        <button key={option} type="button" role="radio" aria-checked={option === value} onClick={() => onChange(option)} className={SEGMENT}>
-          <Icon name={icon} size={14} /> {text}
-        </button>
-      ))}
     </div>
   );
 }
