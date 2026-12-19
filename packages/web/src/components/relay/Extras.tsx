@@ -77,7 +77,7 @@ export function Pills({ items, value, onValueChange, 'aria-label': ariaLabel }: 
             tabIndex={item.value === tabStop ? 0 : -1}
             onClick={() => onValueChange?.(item.value)}
             onKeyDown={(event) => move(event, index)}
-            className={cn('inline-flex h-8 pointer-coarse:h-11 shrink-0 items-center gap-1.5 rounded-md border px-3 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-primary', on ? 'border-transparent bg-foreground/[0.13] text-foreground' : 'border-raised-edge text-muted-foreground')}
+            className={cn('inline-flex h-8 pointer-coarse:h-11 shrink-0 items-center gap-1.5 rounded-md pointer-coarse:rounded-full border px-3 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-primary', on ? 'border-transparent bg-foreground/[0.13] text-foreground' : 'border-raised-edge text-muted-foreground')}
           >
             {item.leading}
             {item.label}
