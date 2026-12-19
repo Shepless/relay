@@ -171,6 +171,21 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 /** Sidecar job statuses that have already settled and need no cancel call on abort. */
 const TERMINAL_JOB_STATUS = new Set<ReleaseJobOutput['status']>(['succeeded', 'failed', 'cancelled']);
 
+/** Output kept on a failed job's message: the runner keeps and scrubs 8 KB; the last lines are what says why Docker failed. */
+const FAILURE_TAIL_CHARS = 2_000;
+
+/** The job's short reason followed by the last lines of its (already scrubbed) output, cut at a line start when it is cut at all. */
+function failureDetail(error: string | null, outputTail: string): string {
+  const trimmed = outputTail.trim();
+  let tail = trimmed.slice(-FAILURE_TAIL_CHARS);
+  if (tail.length < trimmed.length) {
+    const newline = tail.indexOf('\n');
+    if (newline !== -1) tail = tail.slice(newline + 1);
+  }
+  if (!error) return tail;
+  return tail ? `${error}\n${tail}` : error;
+}
+
 type StartJob = Extract<HostInput<'host.release.job'>, { op: 'start' }>;
 
 /**
@@ -185,7 +200,7 @@ async function runJob(jobs: ReleaseJobs, start: StartJob, signal: AbortSignal, h
     for (;;) {
       if (job.status === 'succeeded') return job;
       if (job.status === 'failed' || job.status === 'cancelled') {
-        throw new Error(`${subject} ${start.phase} ${job.status}: ${job.error ?? job.outputTail.trim().slice(-500)}`);
+        throw new Error(`${subject} ${start.phase} ${job.status}: ${failureDetail(job.error, job.outputTail)}`);
       }
       await pause(pollMs, signal);
       heartbeat();

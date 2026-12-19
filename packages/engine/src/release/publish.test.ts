@@ -10,14 +10,14 @@ import { registryPublisher, type PublishPhase, type ReleaseJobs } from './publis
 type Start = Extract<HostInput<'host.release.job'>, { op: 'start' }>;
 
 /** A sidecar whose every job ends at once (succeeded unless `fails` says the started job fails), keeping each started job. */
-function sidecar(fails: (job: Start) => boolean = () => false): { jobs: ReleaseJobs; started: Start[] } {
+function sidecar(fails: (job: Start) => boolean = () => false, outputTail = '', error: string | null = 'docker said no'): { jobs: ReleaseJobs; started: Start[] } {
   const started: Start[] = [];
   let current: Start | undefined;
   const jobs: ReleaseJobs = (input) => {
     if (input.op === 'start') started.push((current = input));
     return Promise.resolve({
       jobId: 'job', phase: current?.phase ?? 'build', status: current && fails(current) ? 'failed' : 'succeeded', image: 'relay',
-      digest: `sha256:${current?.imageId ?? 'primary'}`, outputTail: '', error: current && fails(current) ? 'docker said no' : null, durationMs: null,
+      digest: `sha256:${current?.imageId ?? 'primary'}`, outputTail, error: current && fails(current) ? error : null, durationMs: null,
     });
   };
   return { jobs, started };
@@ -38,6 +38,35 @@ test.each([
   } finally {
     repo.cleanup();
   }
+});
+
+const failureOf = async (outputTail: string, error: string | null): Promise<string> => {
+  const repo = tempRepo();
+  try {
+    const { jobs } = sidecar(() => true, outputTail, error);
+    const failure: unknown = await registryPublisher(jobs, { repoDir: repo.repo, mainBranch: 'main' }, { registry: 'ghcr.io', image: 'team/app' }, 1).publish({
+      idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal,
+    }).catch((caught: unknown) => caught);
+    return (failure as Error).message;
+  } finally {
+    repo.cleanup();
+  }
+};
+
+test('a failed job carries its short error and the last whole lines of its output, bounded', async () => {
+  const lines = Array.from({ length: 400 }, (_, index) => `#${index} step output`);
+  const message = await failureOf(`${lines.join('\n')}\nerror: failed to solve: exit code 1\n`, 'docker build failed (1)');
+  expect(message).toMatch(/build failed: docker build failed \(1\)\n#\d+ step output\n/);
+  expect(message.endsWith('error: failed to solve: exit code 1')).toBe(true);
+  expect(message).not.toContain('#0 step output');
+  expect(message.length).toBeLessThan(2_200);
+});
+
+test.each([
+  { name: 'an empty tail gives the error alone', tail: '', error: 'docker build failed (1)', expected: 'build failed: docker build failed (1)' },
+  { name: 'no error falls back to the tail', tail: 'boom\n', error: null, expected: 'build failed: boom' },
+])('a failed job with $name', async ({ tail, error, expected }) => {
+  expect((await failureOf(tail, error)).endsWith(expected)).toBe(true);
 });
 
 test('a registry build runs in a clean detached worktree of the pinned commit (even with runId omitted) that is removed after the build, even when the build fails', async () => {
