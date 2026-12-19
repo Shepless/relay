@@ -206,7 +206,7 @@ function TabBar({ section, tabs, counts, updateDot, actionsRef }: TabBarProps) {
     <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2 md:px-5">
       <TabsList aria-label={label} className={cn(bar.track, 'min-w-0 shrink scrollbar-none max-md:min-h-13')}>
         {tabs.map((tab) => (
-          <TabsTrigger key={tab} value={tab} className={bar.item}>
+          <TabsTrigger key={tab} value={tab} className={cn(bar.item, 'shrink-0')}>
             {TAB_LABEL[tab] ?? tab}
             {counts[tab] !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{counts[tab]}</span>}
             {updateDot && tab === 'updates' && <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" />}
