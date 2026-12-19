@@ -21,7 +21,12 @@ const touchSized = (file: string) =>
     return sizes.length ? [{ literal, px: sizes }] : [];
   });
 // An <input> cannot host the ::after: its 44px box is a transparent 4px border band around the 36px drawn field.
-const inputReach = ['pointer-coarse:h-11', 'pointer-coarse:-my-1', 'pointer-coarse:border-y-4', 'pointer-coarse:border-transparent', 'pointer-coarse:bg-clip-padding'];
+const inputReach = [
+  'pointer-coarse:h-11', 'pointer-coarse:-my-1', 'pointer-coarse:border-y-4', 'pointer-coarse:bg-clip-padding',
+  // The important modifier keeps the band transparent even under hover, focus and invalid border selectors.
+  'pointer-coarse:border-transparent!', 'pointer-coarse:focus-visible:ring-0',
+  'pointer-coarse:focus-visible:inset-ring-primary', 'pointer-coarse:aria-invalid:inset-ring-destructive',
+];
 const isInputReach = (literal: string) => inputReach.every((name) => literal.includes(name));
 const checked = files.filter((name) => ![...ROWS, ...TO_MIGRATE].includes(name));
 
@@ -50,9 +55,13 @@ test('the tap area is an invisible, centred 44x44 on touch screens, and Button a
   expect(read('ui/button.tsx')).toContain('touch-target');
   const segmented = read('ui/segmented.tsx');
   expect(segmented).toMatch(/segmentItem = '[^']*touch-target/);
-  // A scroll container would clip the items' ::after to the track's own height.
-  expect(segmented).toContain("segmentFits = 'pointer-coarse:overflow-visible'");
-  expect(read('components/relay/SegmentedControl.tsx')).toContain('cn(classes.track, segmentFits)');
+  expect(segmented).toMatch(/segmentTrack = '[^']*pointer-coarse:overflow-visible/);
+  for (const file of ['ui/tabs.tsx', 'ui/toggle-group.tsx']) {
+    expect(read(file), file).toContain('cn(segmentTrack, className)');
+  }
+  // The scrollport must accommodate the smallest tab's 44px target (20 + 2 × 12).
+  const scroller = read('ui/tabs.tsx').match(/<div className="([^"]+)">\s*<SelectionIndicator \/>\s*\{children\}/)?.[1];
+  expect(scroller?.split(' ')).toEqual(expect.arrayContaining(['contents', 'pointer-coarse:flex', 'overflow-x-auto', '-my-3', 'py-3']));
   // Track content box = item height: touch 32 - 2 * 2px = 28, slim sized by its items.
   expect(segmented).toContain("touch: 'flex h-8 w-full border-0 p-[2px]");
   expect(segmented).toContain("touch: 'h-7 flex-1");
@@ -62,8 +71,6 @@ test('the Input is drawn 36px on touch and hit 44px through its transparent bord
   expect(touchSized('ui/input.tsx').some(({ literal }) => isInputReach(literal))).toBe(true);
 });
 
-// Tailwind emits `pointer-coarse:` after `md:` and the state variants, so the coarse classes win; reordering the variants
-// in tokens.css would break that without failing these substring checks.
 test('field text stays at least 16px on touch', () => {
   expect(read('ui/input.tsx')).toMatch(/fieldClasses = '[^']*max-md:text-\[16px\][^']*pointer-coarse:text-\[16px\]/);
 });

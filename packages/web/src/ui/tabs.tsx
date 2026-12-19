@@ -11,7 +11,13 @@ export function Tabs({ className, ...props }: ComponentProps<typeof TabsPrimitiv
 export function TabsList({ children, className, ...props }: ComponentProps<typeof TabsPrimitive.List>) {
   return (
     <TabsPrimitive.List data-slot="tabs-list" className={cn(segmentTrack, className)} {...props}>
-      {props.asChild ? children : <><SelectionIndicator />{children}</>}
+      {props.asChild ? children : (
+        // The smallest tab is 20px tall. Give its scroller 12px above and below without growing the painted track.
+        <div className="contents pointer-coarse:flex relative flex-auto self-stretch gap-[inherit] overflow-x-auto overflow-y-hidden scrollbar-none -my-3 py-3">
+          <SelectionIndicator />
+          {children}
+        </div>
+      )}
     </TabsPrimitive.List>
   );
 }
