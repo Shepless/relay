@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
-import { AttachmentChips } from './RecordAttachments';
+import { AttachmentLine } from './RecordAttachments';
 type Sent = { readonly type: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
 /** What `/api/file` serves: one readable report. */
@@ -38,10 +38,10 @@ beforeEach(() => {
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); });
 const own = (path: string, note = ''): SliceAttachment => ({ path, kind: path.startsWith('designs/') ? 'design' : path.startsWith('qa/') ? 'screenshot' : 'report', note, source: 'slice' });
 const inheritedOf = (path: string, note = ''): SliceAttachment => ({ ...own(path, note), source: 'milestone' });
-const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const settle = () => act(async () => {});
 
 /** The chips on a fake wire: `answer`/`fail` settle the newest call of a name; `calls` lists what each was sent. */
-async function render(props: Partial<ComponentProps<typeof AttachmentChips>> = {}) {
+async function render(props: Partial<ComponentProps<typeof AttachmentLine>> = {}) {
   const sent: Sent[] = [];
   const onError = vi.fn();
   let events: { opened(): void; message(text: string): void } | undefined;
@@ -54,7 +54,7 @@ async function render(props: Partial<ComponentProps<typeof AttachmentChips>> = {
   act(() => root.render(
     <TransportProvider socket={socket}>
       <TooltipProvider>
-        <AttachmentChips projectId="p1" target={{ target: 'slice', sliceId: SLICE }} attachments={[]} variant="section" targetLabel="M60 · 06" milestoneLabel="M60" onError={onError} {...props} />
+        <AttachmentLine projectId="p1" target={{ target: 'slice', sliceId: SLICE }} attachments={[]} variant="slice" targetLabel="M60 · 06" milestoneLabel="M60" onError={onError} {...props} />
       </TooltipProvider>
     </TransportProvider>,
   ));
@@ -88,25 +88,68 @@ const openPicker = async () => {
 test('the section lists own records with detach, inherited ones marked with their milestone and read-only, and a vanished file as missing', async () => {
   const screen = await render({ attachments: [own('designs/drawer-chips.html', 'Concept 3C'), own('qa/slide-over-390.png'), inheritedOf('reports/m60-architect.md', '§2.5')] });
   await screen.answer('files.list', LISTING);
-  expect(rows()).toEqual(['Drawer chipsDesign · Concept 3C', 'Slide over 390No longer on disk · Screenshot', 'M60 architectM60Report · §2.5']);
+  expect(rows()).toEqual(['Drawer chips', 'Slide over 390', 'M60 architectM60']);
   expect(Array.from(document.querySelectorAll('[aria-label^="Detach"]'), (each) => each.getAttribute('aria-label'))).toEqual(['Detach Drawer chips', 'Detach Slide over 390']);
   await click('Detach Drawer chips');
   expect(screen.calls('roadmap.detach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'designs/drawer-chips.html' }]);
   expect(button('Detach Drawer chips').disabled).toBe(true);
   await screen.fail('roadmap.detach', 'the slice changed');
-  expect(screen.onError).toHaveBeenCalledWith("Couldn't detach Drawer chips: the slice changed");
+  expect(document.querySelector('[role=alert]')?.textContent).toBe("Couldn't detach Drawer chips: the slice changed");
   expect(button('Detach Drawer chips').disabled).toBe(false);
 });
-test('a record opens in the viewer, and one that cannot be read is reported', async () => {
+test('inherited viewer is read-only and missing files detach through a popover', async () => {
   const screen = await render({ attachments: [inheritedOf('reports/m60-architect.md'), own('qa/slide-over-390.png')] });
   await screen.answer('files.list', LISTING);
   await click('M60 architect');
   await settle();
   await settle();
   expect(document.querySelector('[role="dialog"] h1')?.textContent).toBe('Architect plan');
+  const viewer = document.querySelector('[role="dialog"]');
+  expect(viewer?.textContent).toContain('From M60');
+  expect(viewer?.querySelector('[aria-label^="Detach"]')).toBeNull();
+  await click('Close');
   await click('Slide over 390');
-  await settle();
-  expect(screen.onError).toHaveBeenCalledWith(expect.stringContaining('qa/slide-over-390.png'));
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('qa/slide-over-390.png');
+  await click('Detach');
+  expect(screen.calls('roadmap.detach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'qa/slide-over-390.png' }]);
+});
+test('a viewer detach names the file, closes and reports failure inline', async () => {
+  const screen = await render({ attachments: [own('reports/m60-architect.md', 'Read this')] });
+  expect(document.querySelector('[aria-label="Attached records"] [aria-busy=true]')).toBeTruthy();
+  await screen.answer('files.list', LISTING);
+  await click('M60 architect');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Read this');
+  expect(button('Detach').getAttribute('aria-label')).toBe('Detach M60 architect');
+  await click('Detach');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(button('M60 architect').disabled).toBe(true);
+  await screen.fail('roadmap.detach', 'denied');
+  expect(document.querySelector('[role=alert]')?.textContent).toContain('denied');
+});
+test('chat records open without attachment mutation controls', async () => {
+  const screen = await render({ variant: 'chat', attachments: [own('reports/m60-architect.md')] });
+  await screen.answer('files.list', LISTING);
+  await click('M60 architect');
+  expect(document.querySelector('[role="dialog"] h1')?.textContent).toBe('Architect plan');
+  expect(document.querySelector('[aria-label^="Detach"]')).toBeNull();
+  expect(Array.from(document.querySelectorAll('button')).some(item => item.textContent === 'Attach')).toBe(false);
+});
+test('measured overflow reserves more, expands and collapses', async () => {
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(345);
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, 0, this.hasAttribute('data-chip') ? 100 : 50, 24);
+  });
+  try {
+    const screen = await render({ attachments: LISTING.files.slice(0, 3).map(file => own(file.path)) });
+    await screen.answer('files.list', LISTING);
+    await click('+2 more');
+    expect(button('Show fewer').getAttribute('aria-expanded')).toBe('true');
+    await click('Show fewer');
+    expect(button('+2 more').getAttribute('aria-expanded')).toBe('false');
+  } finally {
+    rect.mockRestore();
+    width.mockRestore();
+  }
 });
 test('the picker filters by name, greys out attached records, and attaches the chosen one with its note', async () => {
   const screen = await render({ attachments: [own('designs/drawer-chips.html'), inheritedOf('reports/m60-architect.md')] });

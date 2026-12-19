@@ -1,24 +1,18 @@
 import { recordTitleOf, recordUrlOf, type RpcInput, type SliceAttachment } from '@relay-v3/contract';
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode, useMemo, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Skeleton } from './relay/Extras';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
-import { OpenedRecord, RECORD_KIND_STYLE } from './records';
+import { OpenedRecord, recordIcon } from './records';
 import { FileThumb } from './FileThumb';
 import type { ProjectFile } from './files-grouping';
 import { messageOf } from '../transport/error';
-import { Badge } from './relay/Badge';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button, IconButton } from './relay/Button';
 import { Input } from './relay/Form';
-import { Icon } from './relay/Icon';
-
-/**
- * The project files (Living Docs, designs, reports, Visual QA screenshots, uploads) a slice or milestone is built from: a rich list in a
- * slice's Overview (`section`), or calm compact chips in a milestone's header (`header`), each opening in the viewer,
- * each own one detachable, and an Attach picker over the project's records.
- */
+import { Icon, Spinner } from './relay/Icon';
 
 /** The slice or milestone records are attached to. */
 type AttachTarget = RpcInput<'roadmap.item'>;
@@ -28,18 +22,6 @@ type ShownAttachment = Pick<SliceAttachment, 'path' | 'kind' | 'note'> & { reado
 
 /** The picker's note is kept to one short line; the contract allows longer, which only Lead tends to write. */
 const NOTE_MAX = 120;
-
-interface AttachmentChipsProps {
-  readonly projectId: string;
-  readonly target: AttachTarget;
-  readonly attachments: readonly ShownAttachment[];
-  readonly variant: 'section' | 'header';
-  /** What the picker attaches to (`M60/06`). */
-  readonly targetLabel?: string | undefined;
-  /** The milestone inherited records come from (`M60`). */
-  readonly milestoneLabel?: string | undefined;
-  readonly onError: (message: string) => void;
-}
 
 /**
  * The project's files of every kind (`files.list`), read once `wanted` (there are attachments to check) or on the first `reload` (the picker
@@ -64,122 +46,167 @@ function useRecordList(projectId: string, wanted: boolean) {
 }
 type RecordList = ReturnType<typeof useRecordList>;
 
-export function AttachmentChips({ projectId, target, attachments, variant, targetLabel, milestoneLabel, onError }: AttachmentChipsProps) {
+type LineProps = {
+  readonly projectId: string;
+  readonly attachments: readonly ShownAttachment[];
+  readonly onError: (message: string) => void;
+} & ({ readonly variant: 'chat' } | {
+  readonly variant: 'slice' | 'milestone';
+  readonly target: AttachTarget;
+  readonly targetLabel?: string | undefined;
+  readonly milestoneLabel?: string | undefined;
+});
+
+interface Row extends ShownAttachment { readonly title: string; readonly missing: boolean }
+const inherited = (row: ShownAttachment): boolean => row.source === 'milestone';
+
+export function AttachmentLine(props: LineProps) {
+  const { projectId, attachments, onError, variant } = props;
   const socket = useTransport();
-  const heading = useId();
   const list = useRecordList(projectId, attachments.length > 0);
-  const [opened, setOpened] = useState<{ readonly path: string; readonly attempt: number } | null>(null);
+  const [opened, setOpened] = useState<string | null>(null);
   const [detaching, setDetaching] = useState<ReadonlySet<string>>(new Set());
-  // a record is missing only once a listing proves it: an unread or failed listing marks nothing
-  const kept = useMemo(() => (list.records === null ? null : new Set(list.records.map((record) => record.path))), [list.records]);
-  const rows = attachments.map((attachment) => ({ ...attachment, title: recordTitleOf(attachment.path), missing: kept !== null && !kept.has(attachment.path) }));
-  const open = (path: string) => setOpened((last) => ({ path, attempt: (last?.attempt ?? 0) + 1 }));
+  const [error, setError] = useState<string | null>(null);
   const close = useCallback(() => setOpened(null), []);
   const detach = (path: string) => {
+    if (props.variant === 'chat') return;
+    close();
+    setError(null);
     setDetaching((now) => new Set(now).add(path));
-    void socket.call('roadmap.detach', { ...target, path }, projectId)
-      .catch((error: unknown) => onError(`Couldn't detach ${recordTitleOf(path)}: ${messageOf(error)}`))
+    void socket.call('roadmap.detach', { ...props.target, path }, projectId)
+      .catch((reason: unknown) => setError(`Couldn't detach ${recordTitleOf(path)}: ${messageOf(reason)}`))
       .finally(() => setDetaching((now) => { const next = new Set(now); next.delete(path); return next; }));
   };
-  const picker = <AttachRecordPopover projectId={projectId} target={target} attachments={attachments} list={list} targetLabel={targetLabel} milestoneLabel={milestoneLabel} />;
-  const viewer = opened !== null && <OpenedRecord key={opened.attempt} record={{ path: opened.path, url: recordUrlOf(projectId, opened.path) }} onClose={close} onFail={onError} />;
-  if (variant === 'header') {
-    return (
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {rows.map((row) => <HeaderChip key={row.path} row={row} busy={detaching.has(row.path)} onOpen={open} onDetach={detach} />)}
-        {picker}
-        {viewer}
-      </div>
-    );
-  }
+  // Only a successful listing proves a file is missing.
+  const kept = useMemo(() => list.records && new Set(list.records.map((file) => file.path)), [list.records]);
+  const rows = attachments.map((item) => ({ ...item, title: recordTitleOf(item.path), missing: kept !== null && !kept.has(item.path) }));
+  const current = rows.find((row) => row.path === opened);
+  const controls = props.variant === 'chat' ? {} : { detach, milestone: props.milestoneLabel ?? 'milestone' };
+  const picker = props.variant !== 'chat' && <AttachRecordPopover {...props} list={list} targetLabel={props.targetLabel} milestoneLabel={props.milestoneLabel} />;
   return (
-    <section aria-labelledby={heading} className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <Icon name="paperclip" size={14} className="text-muted-foreground" />
-        <h4 id={heading} className="label flex-1">Designs &amp; specs</h4>
-        {picker}
-      </div>
-      {rows.length === 0 ? (
-        <p className="caption rounded-lg border border-dashed border-input p-3 text-muted-foreground">
-          {milestoneLabel === undefined ? 'No designs or specs yet.' : `No designs or specs yet. Attach one here, or on milestone ${milestoneLabel} to share it with every slice.`}
-        </p>
-      ) : (
-        <ul aria-label="Attached records" className="flex flex-col divide-y divide-border rounded-lg border border-border">
-          {rows.map((row) => <SectionRow key={row.path} row={row} milestoneLabel={milestoneLabel} busy={detaching.has(row.path)} onOpen={open} onDetach={detach} />)}
-        </ul>
-      )}
-      {viewer}
+    <section aria-label="Attached records" className={cn('min-w-0', variant === 'slice' ? '[--under:var(--card)]' : '[--under:var(--background)]')}>
+      <ChipRow loading={rows.length > 0 && kept === null && list.error === null} picker={picker}>
+        {rows.map((row) => <AttachmentChip key={row.path} row={row} busy={detaching.has(row.path)} open={setOpened} active={row === current} {...controls} />)}
+      </ChipRow>
+      {error && <p role="alert" className="caption wrap-anywhere text-destructive">{error}</p>}
+      {current && <OpenedRecord key={current.path} record={{ path: current.path, url: recordUrlOf(projectId, current.path) }}
+        note={current.note} actions={<RecordAction row={current} {...controls} />} onClose={close} onFail={onError} />}
     </section>
   );
 }
 
-interface Row extends ShownAttachment { readonly title: string; readonly missing: boolean }
-interface RowProps {
+type Controls = { readonly detach?: (path: string) => void; readonly milestone?: string };
+
+function RecordAction({ row, detach, milestone, onDismiss }: Controls & { readonly row: Row; readonly onDismiss?: () => void }) {
+  if (!detach) return null;
+  if (inherited(row)) return <span className="caption text-muted-foreground">From {milestone}</span>;
+  return <Button size="sm" variant="ghost" aria-label={`Detach ${row.title}`} className="hover:text-destructive" onClick={() => { onDismiss?.(); detach(row.path); }}>Detach</Button>;
+}
+
+interface ChipProps extends Controls {
   readonly row: Row;
   readonly busy: boolean;
-  readonly onOpen: (path: string) => void;
-  readonly onDetach: (path: string) => void;
+  readonly active: boolean;
+  readonly open: (path: string) => void;
 }
 
-const inherited = (row: ShownAttachment): boolean => row.source === 'milestone';
-const kindIcon = (row: Row) =>
-  row.missing ? (
-    <span role="img" aria-label="Missing" className="inline-flex text-warning">
-      <Icon name="triangle-alert" />
-    </span>
-  ) : (
-    RECORD_KIND_STYLE[row.kind].icon
-  );
+function ChipIcon({ row, busy }: Pick<ChipProps, 'row' | 'busy'>) {
+  return busy ? <Spinner size={14} /> : <Icon name={row.missing ? 'triangle-alert' : recordIcon(row.kind, row.path)} size={14} className={row.missing ? 'text-warning' : 'text-muted-foreground'} />;
+}
 
-/** A compact chip: the record's title and note open it; its `×` shows on hover or focus where there is a pointer to hover with. */
-function HeaderChip({ row, busy, onOpen, onDetach }: RowProps) {
+function AttachmentChip({ row, busy, active, open, ...controls }: ChipProps) {
+  const { detach, milestone } = controls;
+  const [missingOpen, setMissingOpen] = useState(false);
+  const trigger = (
+    <Button variant="ghost" disabled={busy} aria-label={row.missing ? `${row.title} (missing)` : row.title} onClick={() => { if (!row.missing) open(row.path); }}
+      className="relative h-8 min-w-0 shrink rounded-sm border-0 px-2.5 text-sm font-normal text-foreground after:absolute after:-inset-y-1.5 after:inset-x-0 hover:bg-transparent aria-expanded:bg-transparent pointer-coarse:h-8 md:h-6 md:px-2 md:text-xs md:after:hidden">
+      <ChipIcon row={row} busy={busy} />
+      <span className={cn('max-w-[11ch] truncate md:max-w-[18ch]', row.missing && 'text-muted-foreground')}>{row.title}</span>
+      {inherited(row) && milestone && <span className="caption text-muted-foreground">{milestone}</span>}
+    </Button>
+  );
   return (
-    <span data-attachment={row.path} className="caption group inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-sm border border-border bg-secondary">
-      <button type="button" title={row.note === '' ? row.path : `${row.path} · ${row.note}`} onClick={() => onOpen(row.path)}
-        className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 px-2 py-0.5 outline-none hover:bg-foreground/12 focus-visible:shadow-[inset_0_0_0_2px_var(--primary)]">
-        {kindIcon(row)}
-        <span className={cn('min-w-0 truncate', row.missing && 'text-muted-foreground')}>{row.title}</span>
-        {row.note !== '' && <span className="max-w-[12ch] truncate text-muted-foreground before:content-['·_']">{row.note}</span>}
-      </button>
-      {!inherited(row) && (
-        <button type="button" aria-label={`Detach ${row.title}`} disabled={busy} onClick={() => onDetach(row.path)}
-          className="inline-flex w-6 cursor-pointer items-center justify-center self-stretch border-l border-border text-muted-foreground outline-none hover:bg-destructive/12 hover:text-destructive focus-visible:shadow-[inset_0_0_0_2px_var(--primary)] disabled:opacity-50 pointer-fine:w-0 pointer-fine:border-l-0 pointer-fine:opacity-0 pointer-fine:group-focus-within:w-6 pointer-fine:group-focus-within:border-l pointer-fine:group-focus-within:opacity-100 pointer-fine:group-hover:w-6 pointer-fine:group-hover:border-l pointer-fine:group-hover:opacity-100">
-          <Icon name="x" size={12} />
-        </button>
+    <span data-attachment={row.path} aria-busy={busy} data-active={active || missingOpen}
+      className="group/chip relative inline-flex max-w-full items-center rounded-sm [--hi:color-mix(in_srgb,var(--foreground)_11%,var(--under))] bg-[color-mix(in_srgb,var(--foreground)_6%,var(--under))] hover:bg-(--hi) focus-within:bg-(--hi) aria-busy:opacity-50 data-[active=true]:bg-(--hi)">
+      <Popover open={missingOpen} onOpenChange={setMissingOpen}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {row.missing ? <PopoverTrigger asChild>{trigger}</PopoverTrigger> : trigger}
+          </TooltipTrigger>
+          <TooltipContent>{row.title}{row.note && <div>{row.note}</div>}<div className="text-muted-foreground">{row.path}</div></TooltipContent>
+        </Tooltip>
+        {row.missing && <PopoverContent aria-label="Missing file" className="max-w-[calc(100vw-2rem)] p-3">
+          <p className="text-warning">No longer on disk</p>
+          <p className="caption wrap-anywhere">{row.path}</p>
+          <RecordAction row={row} {...controls} onDismiss={() => setMissingOpen(false)} />
+        </PopoverContent>}
+      </Popover>
+      {detach && !inherited(row) && (
+        <IconButton icon="x" size="sm" label={`Detach ${row.title}`} disabled={busy} onClick={() => detach(row.path)}
+          className="pointer-events-none absolute right-0.5 hidden size-5 bg-(--hi) opacity-0 group-focus-within/chip:pointer-events-auto group-focus-within/chip:opacity-100 group-hover/chip:pointer-events-auto group-hover/chip:opacity-100 hover:bg-(--hi) hover:text-destructive pointer-fine:inline-flex" />
       )}
     </span>
   );
 }
 
-/** A full row: kind, title (opening it), where it comes from, its note, and detach (own ones only). */
-function SectionRow({ row, milestoneLabel = 'milestone', busy, onOpen, onDetach }: RowProps & { readonly milestoneLabel?: string | undefined }) {
+function ChipRow({ children, loading, picker }: {
+  readonly children: readonly ReactElement[]; readonly loading: boolean; readonly picker: ReactNode;
+}) {
+  const count = children.length;
+  const phone = useMediaQuery(BELOW_MD);
+  const line = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState(count);
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    const node = line.current;
+    if (!node || phone || loading || !count) return;
+    // Collapsed items stay measurable off the flex line, including after fonts or the drawer width change.
+    const chips = Array.from(node.querySelectorAll<HTMLElement>('[data-chip]'));
+    const measure = () => {
+      if (!node.clientWidth) return;
+      const gap = parseFloat(getComputedStyle(node).columnGap) || 0;
+      const width = (element: Element) => element.getBoundingClientRect().width + gap;
+      const fixed = Array.from(node.querySelectorAll('[data-fixed]')).reduce((sum, item) => sum + width(item), 0);
+      const available = node.clientWidth + gap - fixed;
+      const widths = chips.map(width);
+      let total = widths.reduce((sum, value) => sum + value, 0);
+      let visible = widths.length;
+      if (total > available) {
+        const more = width(node.querySelector('[data-more]')!);
+        const digit = node.querySelector('[data-digit]')!.getBoundingClientRect().width;
+        do {
+          total -= widths[--visible]!;
+        } while (visible && total + more + (String(count - visible).length - 1) * digit > available);
+      }
+      setFit(visible);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    for (const child of node.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [children, count, phone, loading]);
+  const limit = phone ? 2 : fit;
+  const overflow = count > limit;
   return (
-    <li data-attachment={row.path} className="flex min-w-0 items-center gap-2.5 px-2.5 py-2 hover:bg-secondary">
-      <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-secondary">{kindIcon(row)}</span>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <button type="button" onClick={() => onOpen(row.path)}
-            className={cn('small min-w-0 cursor-pointer truncate text-left underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-primary', row.missing && 'text-muted-foreground')}>
-            {row.title}
-          </button>
-          {inherited(row) && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Badge variant="outline" tabIndex={0}><Icon name="flag" size={12} />{milestoneLabel}</Badge>
-              </TooltipTrigger>
-              <TooltipContent>{`Attached to milestone ${milestoneLabel}. Detach it there.`}</TooltipContent>
-            </Tooltip>
-          )}
-        </span>
-        <span className="caption truncate text-muted-foreground">
-          {row.missing && <span className="text-warning">No longer on disk · </span>}
-          {[RECORD_KIND_STYLE[row.kind].label, ...(row.note === '' ? [] : [row.note])].join(' · ')}
-        </span>
-      </div>
-      {inherited(row) ? <span aria-hidden className="w-7 shrink-0" /> : (
-        <IconButton icon="x" size="sm" label={`Detach ${row.title}`} disabled={busy} onClick={() => onDetach(row.path)} className="hover:text-destructive" />
-      )}
-    </li>
+    <div ref={line} className="relative flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-3 md:gap-y-1.5">
+      {picker && count > 0 && <span data-fixed className="label inline-flex items-center gap-1 tabular-nums">
+        <Icon name="paperclip" size={14} className="md:hidden" /><span className="hidden md:inline">Attached</span>{count}
+      </span>}
+      {count === 0 && picker && <span className="caption text-muted-foreground">No attachments yet</span>}
+      {loading ? (
+        <span aria-busy="true" className="flex min-w-0 flex-1 gap-1.5"><Skeleton className="h-8 w-24 md:h-6" /><Skeleton className="h-8 w-16 md:h-6" /></span>
+      ) : children.map((child, index) => (
+        <span key={child.key} data-chip className={cn('inline-flex w-max max-w-full', !expanded && index >= limit && 'invisible absolute left-0 top-0')}>{child}</span>
+      ))}
+      {!loading && count > 0 && <>
+        <span data-more aria-hidden className="invisible absolute left-0 px-1.5 text-xs tabular-nums">+<span data-digit>1</span> more</span>
+        {overflow && <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+          className="border-0 px-1.5 text-xs font-normal">{expanded ? 'Show fewer' : `+${count - limit} more`}</Button>}
+      </>}
+      {picker && <span data-fixed className="inline-flex">{picker}</span>}
+    </div>
   );
 }
 
@@ -226,7 +253,7 @@ function AttachRecordPopover({ projectId, target, attachments, list, targetLabel
   return (
     <Popover open={open} onOpenChange={toggle}>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" icon="paperclip">Attach</Button>
+        <Button size="sm" variant="ghost" icon="plus">Attach</Button>
       </PopoverTrigger>
       <PopoverContent align="end" aria-label="Attach a project file" className="flex w-[min(340px,calc(100vw-2rem))] flex-col gap-2 p-0">
         <div className="flex items-center gap-2 border-b border-border px-3 py-2 font-medium">

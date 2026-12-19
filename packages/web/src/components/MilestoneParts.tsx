@@ -9,7 +9,7 @@ import { Progress } from './relay/Form';
 import { ActionMenu } from './relay/Menu';
 import { EmptyState, Panel, StatusRow } from './relay/Panel';
 import { SliceStatusDot } from './relay/Status';
-import { AttachmentChips } from './RecordAttachments';
+import { AttachmentLine } from './RecordAttachments';
 import { ago, statusOf, type Milestone, type Plan } from './WorkBoard';
 import { messageOf } from '../transport/error';
 
@@ -29,8 +29,8 @@ export function MilestoneAttachments({ projectId, milestone }: { readonly projec
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <AttachmentChips
-        variant="header" projectId={projectId} target={{ target: 'milestone', milestoneId: milestone.milestoneId }} attachments={milestone.attachments ?? []}
+      <AttachmentLine
+        variant="milestone" projectId={projectId} target={{ target: 'milestone', milestoneId: milestone.milestoneId }} attachments={milestone.attachments ?? []}
         targetLabel={name(milestone)} onError={setError}
       />
       {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}

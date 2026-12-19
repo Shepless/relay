@@ -435,14 +435,15 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
     const screen = await render(phone ? `#/p/p1/work?milestone=${M1}` : '#/p/p1/work');
     expect(document.querySelector('[data-attachment]')).toBeNull();
     await screen.show('plan', { milestones: [{ ...PLAN.milestones[0], attachments: [{ path: 'reports/architect.md', kind: 'report', note: '§2' }] }, PLAN.milestones[1]] });
+    await screen.answer('files.list', FILES);
     const chips = () => Array.from(document.querySelectorAll('[data-attachment]'), (each) => each.textContent);
-    expect(chips()).toEqual(['Architect§2']);
+    expect(chips()).toEqual(['Architect']);
     // the chips sit with the milestone: above its slices on a desktop, under them on a phone
     const chip = document.querySelector('[data-attachment]') as HTMLElement;
     const [before, after] = phone ? [card(READY), chip] : [chip, card(READY)];
     expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    await act(async () => button('Architect§2').click()); // the viewer reads the file as it opens
+    await act(async () => button('Architect').click()); // the viewer reads the file as it opens
     await settle();
     press(dialog() as Element, 'Escape');
     expect(dialog()).toBeNull();

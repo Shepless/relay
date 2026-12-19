@@ -6,7 +6,7 @@ import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
 import { ChatMarkdown } from './ChatMarkdown';
 import { diffTotals, type Diff } from './diff/diff-state';
-import { AttachmentChips } from './RecordAttachments';
+import { AttachmentLine } from './RecordAttachments';
 import { Chip, Skeleton } from './relay/Extras';
 import { Checkbox } from './relay/Form';
 import { EmptyState, Panel, PanelRow } from './relay/Panel';
@@ -93,7 +93,7 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
           <span className="wrap-anywhere">{inlineCode(item.text)}</span>
         </PanelRow>)}
       </Section>}
-      <AttachmentChips variant="section" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
+      <AttachmentLine variant="slice" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
         targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
       {deps.length > 0 && <Section title="Depends on"><PanelRow className="flex-wrap">
         {deps.map(dep => <Button key={dep.sliceId} size="sm" className="max-md:min-h-11" onClick={() => onOpenSlice(dep.sliceId)}>

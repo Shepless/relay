@@ -36,6 +36,8 @@ export function fileKindOf(contentType: string): FileKind {
 const TEXT_CAP = 2 * 1024 * 1024;
 
 interface FileViewerProps {
+  readonly actions?: ReactNode;
+  readonly note?: string | undefined;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /** The file's path from the project's root. */
@@ -48,10 +50,10 @@ interface FileViewerProps {
 }
 
 /** A project file, full screen: shown as what it is, with Copy path, Download and Open raw in the header. */
-export function FileViewerModal({ open, onOpenChange, path, url, meta, line }: FileViewerProps) {
+export function FileViewerModal({ open, onOpenChange, path, url, meta, line, actions, note }: FileViewerProps) {
   const name = path.split('/').at(-1) ?? path;
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title={name} description={path} actions={<FileActions path={path} url={url} raw={meta.kind !== 'html'} />}>
+    <Modal open={open} onOpenChange={onOpenChange} title={name} description={path} actions={<><FileActions path={path} note={note} url={url} raw={meta.kind !== 'html'} />{actions}</>}>
       <FileView url={url} name={name} meta={meta} line={line} />
     </Modal>
   );
@@ -60,7 +62,7 @@ export function FileViewerModal({ open, onOpenChange, path, url, meta, line }: F
 const downloadUrl = (url: string): string => `${url}?download=1`;
 
 /** `raw` offers Open raw; a web page has none, so it only ever runs inside the viewer's sandboxed frame. */
-function FileActions({ path, url, raw }: { readonly path: string; readonly url: string; readonly raw: boolean }) {
+function FileActions({ path, url, raw, note }: { readonly note: string | undefined; readonly path: string; readonly url: string; readonly raw: boolean }) {
   // The clipboard is missing outside a secure context (plain http on a host other than localhost): Copy then says it failed.
   const [copied, setCopied] = useState<boolean | 'failed'>(false);
   const copy = () => {
@@ -78,7 +80,7 @@ function FileActions({ path, url, raw }: { readonly path: string; readonly url: 
   return (
     <>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={path}>
-        {path}
+        {note && <span className="block truncate text-foreground">{note}</span>}{path}
       </span>
       <Button variant="ghost" size="sm" aria-label={said} onClick={copy} onBlur={() => setCopied(false)}>
         <Icon name={copied === true ? 'check' : 'copy'} size={14} /> <span className="hidden sm:inline">{said}</span>
