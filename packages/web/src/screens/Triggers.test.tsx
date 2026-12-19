@@ -59,7 +59,8 @@ const button = (text: string, scope: ParentNode = document) => {
 };
 const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
 const press = (row: Element | undefined) => act(() => (row as HTMLElement | undefined)?.click());
-/** The desktop rail's rows. */
+const keyDown = (key: string) => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+/** The master rail's options. */
 const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]'));
 /** The rows of the panel headed `title`. */
 const panelRows = (title: string) => {
@@ -93,29 +94,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete (window as Partial<Window>).matchMedia;
 });
-test('phone master list browses with arrows, pushes on activation and restores the selected option on back', async () => {
+test('an unselected phone master list has one tab stop, pushes on activation and restores the selected option on back', async () => {
   phone(true);
   function Browser() {
-    const [chosen, choose] = useState('Event');
+    const [chosen, choose] = useState<string | null>(null);
     const rail = <Rail label="Triggers">{['Event', 'Cron'].map((name) => (
       <RailItem key={name} selected={chosen === name} onClick={() => choose(name)}>{name}</RailItem>
     ))}</Rail>;
-    return <MasterDetail rail={rail} railHeader={<input aria-label="Search" />} listBar={<output>{chosen}</output>}>{chosen}</MasterDetail>;
+    const header = <div role="tablist"><button type="button" role="tab" aria-selected="true">All</button></div>;
+    return <MasterDetail rail={rail} railHeader={header} listBar={<output>{chosen}</output>}>{chosen}</MasterDetail>;
   }
   const root = pageRoot();
   act(() => root.render(<Browser />));
   const [first, second] = rows() as [HTMLElement, HTMLElement];
-  expect(document.querySelector('aside input')).toBeTruthy();
-  act(() => void first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
+  expect(document.querySelector('aside [role="tab"]')).toBeTruthy();
+  expect([first.tabIndex, second.tabIndex]).toEqual([0, -1]);
+  first.focus();
+  act(() => keyDown('ArrowDown'));
   expect(document.activeElement).toBe(second);
   expect(document.querySelector('section')).toBeNull();
-  act(() => void second.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await act(async () => keyDown('Enter'));
   expect(second.closest('[hidden]')).toBeTruthy();
   expect(document.querySelector('section output')?.textContent).toBe('Cron');
   await press(button('Back to List'));
   expect(document.querySelector('section')).toBeNull();
   expect(document.activeElement).toBe(second);
   expect(second.ariaSelected).toBe('true');
+  expect([first.tabIndex, second.tabIndex]).toEqual([-1, 0]);
 });
 
 test('desktop lists each trigger in the rail beside the first one picked, and its Enable, Edit and Delete act on it; no hardcoded colours', async () => {
@@ -130,7 +135,14 @@ test('desktop lists each trigger in the rail beside the first one picked, and it
   expect(heading()).toBe('Research');
   click('Enable Weekly review', cron);
   expect(screen.calls('triggers.toggle')).toEqual([{ input: { triggerId: CRON_ID, enabled: false }, projectId: 'p1' }]);
-  await press(cron);
+  event.focus();
+  act(() => keyDown('ArrowDown'));
+  expect(document.activeElement).toBe(cron);
+  act(() => keyDown('ArrowUp'));
+  expect(document.activeElement).toBe(event);
+  act(() => keyDown('ArrowDown'));
+  expect(heading()).toBe('Research');
+  await act(async () => keyDown(' '));
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${CRON_ID}`);
   expect(heading()).toBe('Weekly review');
   expect(document.body.textContent).toContain('2026-12-14 09:00 UTC');

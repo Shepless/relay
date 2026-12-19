@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ComponentProps, type ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -62,18 +62,38 @@ const MasterList = createContext<{
   header: ReactNode;
   phone: boolean;
   push: () => void;
+  listboxRef: RefObject<HTMLDivElement | null>;
 } | null>(null);
 
-function moveOption(event: KeyboardEvent<HTMLDivElement>, phone: boolean) {
+const OPTION = '[role="option"]';
+
+function entryOption(listbox: HTMLDivElement) {
+  return listbox.querySelector<HTMLElement>(`${OPTION}[aria-selected="true"]`) ?? listbox.querySelector<HTMLElement>(OPTION);
+}
+
+function watchTabStop(listbox: HTMLDivElement) {
+  const update = () => {
+    const next = entryOption(listbox);
+    const previous = listbox.querySelector<HTMLElement>(`${OPTION}[tabindex="0"]`);
+    if (previous === next) return;
+    if (previous) previous.tabIndex = -1;
+    if (next) next.tabIndex = 0;
+  };
+  update();
+  // Options can change inside caller-owned components without a Rail render.
+  const observer = new MutationObserver(update);
+  observer.observe(listbox, { childList: true, subtree: true, attributeFilter: ['aria-selected'] });
+  return () => observer.disconnect();
+}
+
+function moveOption(event: KeyboardEvent<HTMLDivElement>) {
   const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
   const row = event.target;
   if (!step || !(row instanceof HTMLElement) || row.role !== 'option') return;
   event.preventDefault();
-  const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
+  const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(OPTION));
   const next = options[options.indexOf(row) + step];
   next?.focus();
-  // On phones activation pushes a page, so arrows only browse.
-  if (!phone) next?.click();
 }
 
 interface RailProps {
@@ -97,18 +117,20 @@ interface RailProps {
 /** Master lists retain their 280px column when Lead opts into the wider inspector. */
 export function Rail(props: RailProps) {
   const { resize, label, width, side, 'aria-label': ariaLabel, children } = props;
-  const list = useContext(MasterList);
-  const phone = list?.phone;
+  const { phone, listboxRef } = useContext(MasterList) ?? {};
+  useLayoutEffect(() => {
+    if (listboxRef?.current) return watchTabStop(listboxRef.current);
+  }, [listboxRef]);
   const name = ariaLabel ?? label;
-  const listbox = list && {
+  const listbox = listboxRef && {
     role: 'listbox',
     'aria-label': name,
-    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => moveOption(event, list.phone),
+    onKeyDown: moveOption,
   };
   return (
     <aside aria-label={name} style={resize && { width: resize.width }} className={cn(resize && 'relative', 'flex min-h-0 shrink-0 flex-col border-hairline', phone ? 'w-full' : width === 'lead' ? 'w-rail-lead' : 'w-rail-list', !phone && (side === 'right' ? 'border-l' : 'border-r'))}>
       <RailHead {...props} />
-      <div {...listbox} className={cn('chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2', list && 'overflow-x-hidden')}>{children}</div>
+      <div ref={listboxRef} {...listbox} className={cn('chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2', listboxRef && 'overflow-x-hidden')}>{children}</div>
       {resize?.handle}
     </aside>
   );
@@ -151,7 +173,7 @@ export function RailItem({ selected, onClick, children }: RailItemProps) {
     if (list?.phone) list.push();
   };
   const props = list
-    ? { ...pressable(onClick && activate), role: 'option', 'aria-selected': !!selected, tabIndex: selected === false ? -1 : 0 }
+    ? { ...pressable(onClick && activate), role: 'option', 'aria-selected': !!selected, tabIndex: -1 }
     : { ...pressable(onClick), 'aria-current': selected || undefined };
   return (
     <div {...props} className={cn('flex min-w-0 items-start gap-2.5 rounded-md p-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', onClick && 'cursor-pointer', list?.phone && 'min-h-11 shrink-0', selected ? 'bg-sidebar-accent' : 'hover:bg-secondary')}>
@@ -176,11 +198,11 @@ interface MasterDetailProps {
 export function MasterDetail({ rail, railHeader, detailHeader, listBar, toolbar, children }: MasterDetailProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [opened, setOpened] = useState(false);
-  const source = useRef<HTMLDivElement>(null);
+  const listboxRef = useRef<HTMLDivElement>(null);
   const pushed = phone && opened;
   const returning = useRef(false);
   useLayoutEffect(() => {
-    if (returning.current) source.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+    if (returning.current && listboxRef.current) entryOption(listboxRef.current)?.focus();
     returning.current = false;
   }, [pushed]);
   function back() {
@@ -191,8 +213,8 @@ export function MasterDetail({ rail, railHeader, detailHeader, listBar, toolbar,
     <>
       {toolbar}
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden wrap-anywhere">
-        <div ref={source} hidden={pushed} className={cn(!pushed && 'flex', phone && 'w-full')}>
-          <MasterList.Provider value={{ header: railHeader, phone, push: () => setOpened(true) }}>
+        <div hidden={pushed} className={cn(!pushed && 'flex', phone && 'w-full')}>
+          <MasterList.Provider value={{ header: railHeader, phone, push: () => setOpened(true), listboxRef }}>
             {rail}
           </MasterList.Provider>
         </div>
