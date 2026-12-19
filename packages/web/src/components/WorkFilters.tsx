@@ -75,9 +75,49 @@ export function WorkScope({ filter, onChange, active, archived, phone, block }: 
   return <SegmentedControl aria-label="Milestones shown" block={block} size={phone ? 'touch' : 'sm'} items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
 }
 
-const ALL_STATUSES = [{ value: 'all', label: 'All' }, ...LANES.map((lane) => ({ value: lane.id, label: lane.label }))];
+interface FilterSource {
+  readonly index: PlanIndex;
+  readonly milestone?: Milestone;
+}
 
-interface ListProps extends FilterProps {
+function StatusShortcuts({ filter, onChange, index, milestone, disabled = false }: ListProps) {
+  const counts = new Map<LaneId, number>();
+  const withoutStatus = { ...filter, status: 'all' } as const;
+  const candidates = milestone ? matchingEntries(milestone, index, withoutStatus) : index.entries.values();
+  let total = 0;
+  for (const entry of candidates) {
+    if (!milestone && !matches(entry, withoutStatus)) continue;
+    const lane = laneOf(entry.status.kind);
+    counts.set(lane, (counts.get(lane) ?? 0) + 1);
+    total++;
+  }
+  const items = [
+    { value: 'all', label: 'All', count: total, disabled },
+    ...LANES.filter(({ id }) => counts.has(id)).map(({ id, label, tone }) => ({
+      value: id, label: <><StatusIcon tone={tone} animate={false} />{label}</>, count: counts.get(id) ?? 0, disabled,
+    })),
+  ];
+  return (
+    <div className="flex min-w-0 flex-auto basis-40 max-[901px]:basis-full">
+      <SegmentedControl pressedButtons size="sm" aria-label="Status" items={items} value={filter.status}
+        onValueChange={(status) => onChange({ ...filter, status: status as WorkFilter['status'] })} />
+    </div>
+  );
+}
+
+function FilterChips({ filter, onChange, phone }: ListProps) {
+  const status = LANES.find((lane) => lane.id === filter.status);
+  const query = phone ? '' : filter.query.trim();
+  return (
+    <>
+      {status && <Chip removeLabel={`Remove status filter ${status.label}`} onRemove={() => onChange({ ...filter, status: 'all' })}>{status.label}</Chip>}
+      {query && <Chip removeLabel={`Remove search filter ${query}`} onRemove={() => onChange({ ...filter, query: '' })}>“{query}”</Chip>}
+      {filter.type !== 'all' && <Chip removeLabel={`Remove type filter ${filter.type}`} onRemove={() => onChange({ ...filter, type: 'all' })}><SliceWorkType slug={filter.type} /></Chip>}
+    </>
+  );
+}
+
+interface ListProps extends FilterProps, FilterSource {
   readonly types: readonly string[];
   readonly shownCount: number;
   readonly disabled?: boolean;
@@ -103,18 +143,25 @@ export function SliceFilters(props: ListProps) {
   );
   return (
     <>
+      <StatusShortcuts {...props} />
       {search}
-      <Select disabled={disabled} variant="ghost" size="sm" aria-label="Status" label="Status" value={filter.status} options={ALL_STATUSES} onValueChange={(status) => onChange({ ...filter, status: status as WorkFilter['status'] })} />
       <Select disabled={disabled} variant="ghost" size="sm" aria-label="Work type" label="Type" value={filter.type}
         options={[{ value: 'all', label: 'All' }, ...types.map((slug) => ({ value: slug, label: <SliceWorkType slug={slug} /> }))]}
         onValueChange={(type) => onChange({ ...filter, type })} />
       {children}
-      {result}
+      {narrows(filter) && (
+        <div role="status" className="flex w-full min-w-0 flex-wrap items-center gap-2 text-xs tabular-nums">
+          <span>Showing {shownCount} of {props.milestone?.slices.length ?? props.index.entries.size} slices</span>
+          <FilterChips {...props} />
+          <Button variant="ghost" size="sm" onClick={() => onChange(cleared(filter))}>Clear all</Button>
+        </div>
+      )}
     </>
   );
 }
 
-function PhoneFilters({ filter, onChange, types, shownCount, disabled }: ListProps) {
+function PhoneFilters(props: ListProps) {
+  const { filter, onChange, types, shownCount, disabled } = props;
   const [open, setOpen] = useState(false);
   const status = LANES.find((lane) => lane.id === filter.status);
   const count = Number(status !== undefined) + Number(filter.type !== 'all');
@@ -125,8 +172,7 @@ function PhoneFilters({ filter, onChange, types, shownCount, disabled }: ListPro
         {count > 0 && <StatusDot tone="primary" className="pointer-events-none absolute top-2.5 right-2.5" />}
       </span>
       {count > 0 && <div className="flex w-full flex-wrap gap-2 pb-2">
-        {status && <Chip onRemove={() => onChange({ ...filter, status: 'all' })}>{status.label}</Chip>}
-        {filter.type !== 'all' && <Chip onRemove={() => onChange({ ...filter, type: 'all' })}><SliceWorkType slug={filter.type} /></Chip>}
+        <FilterChips {...props} />
       </div>}
       <Sheet open={open} onOpenChange={setOpen} kind="form" side="bottom" title="Filter slices"
         footer={<>

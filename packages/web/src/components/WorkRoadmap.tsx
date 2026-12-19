@@ -180,7 +180,7 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
   );
   return (
     <MasterDetail {...layout} detailHeader={header} listBar={
-      <SliceFilters phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter}>
+      <SliceFilters index={index} milestone={milestone} phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter}>
         <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
       </SliceFilters>
     }>

@@ -225,7 +225,7 @@ function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; read
         <div className="min-w-0 flex-1 basis-52">{modeControl(view, 'touch')}</div>
         {total}
       </div>
-      {view.kind !== 'all' && <div><Chip onRemove={() => view.onKind('all')}>{KIND_PLURAL[view.kind]}</Chip></div>}
+      {view.kind !== 'all' && <div><Chip removeLabel={`Remove ${KIND_PLURAL[view.kind]} filter`} onRemove={() => view.onKind('all')}>{KIND_PLURAL[view.kind]}</Chip></div>}
     </div>
   );
   return (

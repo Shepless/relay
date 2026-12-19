@@ -86,7 +86,7 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       footer={ready === 0 ? null : <BuildReady key={milestone.milestoneId} projectId={projectId} count={ready} milestoneId={milestone.milestoneId} touch />}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2">
-        <SliceFilters phone filter={filter} onChange={onFilter} types={types} shownCount={entries.length} />
+        <SliceFilters index={index} milestone={milestone} phone filter={filter} onChange={onFilter} types={types} shownCount={entries.length} />
       </div>
       <Row gap={2} wrap>
         {milestone.code !== null && <Text variant="caption" muted className="tabular-nums">{milestone.code}</Text>}

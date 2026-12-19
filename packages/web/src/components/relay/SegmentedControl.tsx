@@ -17,18 +17,20 @@ interface SegmentedControlProps {
   readonly onValueChange?: (value: string) => void;
   /** md 32 (default), sm 28 (inside a Toolbar), slim 28 with a 24px pill, touch 44 and full width. */
   readonly size?: 'slim' | 'sm' | 'md' | 'touch';
+  readonly pressedButtons?: boolean;
   readonly block?: boolean;
   readonly 'aria-label'?: string;
 }
 
 /** Switches between a few views of the same content. On Radix ToggleGroup, so arrow keys move between segments. */
-export function SegmentedControl({ items, value, onValueChange, size = 'md', block, 'aria-label': ariaLabel }: SegmentedControlProps) {
+export function SegmentedControl({ items, value, onValueChange, size = 'md', block, pressedButtons, 'aria-label': ariaLabel }: SegmentedControlProps) {
   const classes = segmentSize(size, block);
   return (
     // Radix reports '' when the lit segment is pressed again; one segment is always chosen, so that is not a change
-    <ToggleGroup type="single" value={value} aria-label={ariaLabel} onValueChange={(next) => next !== '' && onValueChange?.(next)} className={classes.track}>
+    <ToggleGroup type="single" {...(pressedButtons && { role: 'group' })} value={value} aria-label={ariaLabel} onValueChange={(next) => next !== '' && onValueChange?.(next)} className={classes.track}>
       {items.map((item) => (
-        <ToggleGroupItem key={item.value} value={item.value} disabled={item.disabled} className={classes.item}>
+        <ToggleGroupItem key={item.value} value={item.value} disabled={item.disabled} className={classes.item}
+          {...(pressedButtons && { role: 'button', 'aria-checked': undefined, 'aria-pressed': item.value === value })}>
           {item.label}
           {item.count != null ? <span className="text-xs tabular-nums text-muted-foreground">{item.count}</span> : null}
         </ToggleGroupItem>

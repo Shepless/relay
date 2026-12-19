@@ -4,23 +4,24 @@ import { RelayLogo } from '../../ui/relay-logo';
 import { Icon, type IconName } from './Icon';
 import { Monogram } from './Badge';
 
-interface ChipProps {
+type ChipProps = {
   readonly icon?: IconName;
-  /** Shows a remove control. */
-  readonly onRemove?: () => void;
   /** Monospace, for file paths. */
   readonly code?: boolean;
   readonly children: ReactNode;
-}
+} & (
+  | { readonly onRemove: () => void; readonly removeLabel: string }
+  | { readonly onRemove?: never; readonly removeLabel?: never }
+);
 
 /** A small attached object: a file, a path, a mention. */
-export function Chip({ icon, onRemove, code, children }: ChipProps) {
+export function Chip({ icon, onRemove, removeLabel, code, children }: ChipProps) {
   return (
     <span className={cn('inline-flex h-6 max-w-full shrink-0 items-center gap-1.5 rounded-sm bg-secondary px-2 text-xs text-foreground', code && 'font-mono')}>
       {icon ? <Icon name={icon} size={12} className="text-muted-foreground" /> : null}
       <span className="truncate">{children}</span>
       {onRemove ? (
-        <button type="button" aria-label="Remove" onClick={onRemove} className="-mr-1 grid size-4 place-items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+        <button type="button" aria-label={removeLabel} onClick={onRemove} className="-mr-1 grid size-4 place-items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
           <Icon name="x" size={12} />
         </button>
       ) : null}

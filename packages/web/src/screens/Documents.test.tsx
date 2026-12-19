@@ -186,7 +186,7 @@ test('phone kind sheet narrows search results and removing the chip preserves th
   clickIn('Reports');
   clickIn('Done');
   expect(layout()).toEqual([[null, 'Design spec']]);
-  click('Remove');
+  click('Remove Reports filter');
   expect(layout()).toEqual([[null, 'Design spec', 'Old design']]);
 });
 

@@ -114,7 +114,7 @@ function workControls(view: View, phone: boolean, data: ReturnType<typeof useWor
   const line = view === 'board' && (
     <div className="flex shrink-0 flex-wrap items-center gap-x-2 px-4 py-2 text-sm text-muted-foreground tabular-nums md:gap-y-2">
       {scope}
-      {current && <SliceFilters key={emptyBoard ? 'empty' : 'plan'} phone={phone} filter={filter} onChange={setFilter} types={types} disabled={emptyBoard} shownCount={shown.entries.size} />}
+      {current && <SliceFilters index={data.index} key={emptyBoard ? 'empty' : 'plan'} phone={phone} filter={filter} onChange={setFilter} types={types} disabled={emptyBoard} shownCount={shown.entries.size} />}
     </div>
   );
   return { scope, line };

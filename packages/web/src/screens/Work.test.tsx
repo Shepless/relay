@@ -110,9 +110,8 @@ test('work-states: the pending plan follows the selected tab and a failed read r
 test('an empty Board disables filters until the first milestone arrives, even before it has slices', async () => {
   const screen = await render('#/p/p1/work?tab=board', true);
   await screen.show('plan', { milestones: [] });
-  const filters = () => ['Search slices', 'Status', 'Work type'].map((label) => byLabel<HTMLInputElement | HTMLButtonElement>(label).disabled);
+  const filters = () => [byLabel<HTMLInputElement>('Search slices'), button('All0', byLabel('Status')), byLabel<HTMLButtonElement>('Work type')].map((control) => control.disabled);
   expect(document.querySelector('[data-empty-state="page"]')).not.toBeNull();
-  expect(document.body.textContent).toContain('0 slices');
   expect(filters()).toEqual([true, true, true]);
   await screen.show('plan', { milestones: [{ ...PLAN.milestones[0], slices: [] }] });
   expect(lane('Planned')).not.toBeNull();
@@ -297,28 +296,51 @@ test('Board switches to archived lanes on demand and returns to the live plan wi
   expect(screen.calls('roadmap.get')).toEqual([{ archived: 'only' }]);
 });
 
-test('work-direction-a: milestone search scopes the rail and slice filters carry over to the Board', async () => {
+const shortcuts = () => Array.from(byLabel('Status').querySelectorAll('button'), (item) => item.textContent);
+const summary = () => Array.from(document.querySelectorAll('[role="status"]')).find((line) => line.textContent?.startsWith('Showing'));
+
+test('status-counts: the selected milestone, type and search constrain counts independently of status', async () => {
   await render();
+  expect(byLabel('Status').getAttribute('role')).toBe('group');
   await type(byLabel<HTMLInputElement>('Search milestones'), 'M7');
   expect(rowTitles()).toEqual([LATER]);
+  expect(shortcuts()).toEqual(['All1', 'Planned1']);
   await type(byLabel<HTMLInputElement>('Search milestones'), '');
-  expect(document.body.textContent).toContain('10 slices');
+  expect(shortcuts()).toEqual(['All10', 'Needs you2', 'In progress2', 'Held2', 'Queued1', 'Planned2', 'Done1']);
+  await click(button('Planned2', byLabel('Status')));
+  expect(button('Planned2', byLabel('Status')).getAttribute('aria-pressed')).toBe('true');
+  expect(button('All10', byLabel('Status')).getAttribute('aria-pressed')).toBe('false');
+  press(byLabel('Work type'), 'Enter');
+  press(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === 'Feature') as Element, 'Enter');
+  expect(shortcuts()).toContain('All8');
+  expect(rowTitles()).toEqual([READY]);
   await type(byLabel<HTMLInputElement>('Search slices'), 'eng');
+  expect(shortcuts()).toEqual(['All1', 'In progress1']);
+  expect(summary()?.textContent).toContain('Showing 0 of 10 slices');
+  expect(summary()?.querySelectorAll('button')).toHaveLength(4);
+  await click(byLabel('Remove status filter Planned'));
   expect(rowTitles()).toEqual([RUNNING]);
-  expect(document.body.textContent).toContain('1 slice');
-  const choose = (name: string) => {
-    press(byLabel('Status'), 'Enter');
-    press(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === name) as Element, 'Enter');
-  };
-  choose('Done');
-  expect(rowTitles()).toEqual([]);
-  choose('All');
-  expect(rowTitles()).toEqual([RUNNING]);
+  await click(byLabel('Remove search filter eng'));
+  expect(summary()?.textContent).toContain('Showing 8 of 10 slices');
+  await click(byLabel('Remove type filter feature'));
+  expect(summary()).toBeUndefined();
+});
+
+test('active-line, chip-remove-label, board-ok: shared filters carry over and Clear all restores the board', async () => {
+  await render();
+  expect(summary()).toBeUndefined();
+  await click(button('In progress2', byLabel('Status')));
+  await type(byLabel<HTMLInputElement>('Search slices'), 'eng');
+  expect(summary()?.textContent).toContain('Showing 1 of 10 slices');
   await tab('Board');
+  expect(summary()?.textContent).toContain('Showing 1 of 11 slices');
   expect(slicesIn('In progress')).toEqual([RUNNING]);
-  await click(button('Clear filters', lane('Queued') as HTMLElement));
+  await click(byLabel('Remove search filter eng'));
+  expect(slicesIn('In progress')).toEqual([RUNNING, RETRY]);
+  expect(slicesIn('Queued')).toEqual([]);
+  await click(button('Clear all'));
   expect(slicesIn('Queued')).toEqual([QUEUED]);
-  expect(byLabel<HTMLInputElement>('Search slices').value).toBe('');
+  expect(summary()).toBeUndefined();
 });
 test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drills into its own page with Build ready as the footer, and the header Filter icon opens a form sheet', async () => {
   window.matchMedia = PHONE;
@@ -348,11 +370,11 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     expect(rowTitles()).toEqual([READY]);
     await click(button('Show 1 slice', dialog() as HTMLElement));
     expect(dialog()).toBeNull();
-    await click(byLabel('Remove'));
+    await click(byLabel('Remove status filter Planned'));
     expect(byLabel('Filter, 1 on')).not.toBeNull();
     expect(rowTitles()).toContain(MERGED);
     expect(rowTitles()).not.toContain(BLOCKED);
-    await click(byLabel('Remove'));
+    await click(byLabel('Remove type filter feature'));
     expect(byLabel('Filter')).not.toBeNull();
     expect(rowTitles()).toContain(BLOCKED);
 
