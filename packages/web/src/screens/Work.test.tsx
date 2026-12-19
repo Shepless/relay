@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { openWire, pageRoot, renderOnWire, unmountPages } from '../transport/fake-wire';
+import { TransportProvider } from '../transport/react';
+import { TooltipProvider } from '../ui/tooltip';
 import type { HoldCode, MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
@@ -114,8 +116,40 @@ test('an empty Board disables filters until the first milestone arrives, even be
   await screen.show('plan', { milestones: [{ ...PLAN.milestones[0], slices: [] }] });
   expect(lane('Planned')).not.toBeNull();
   expect(filters()).toEqual([false, false, false]);
-  await screen.failView('plan', 'Plan disconnected');
+});
+
+test('an empty Board closes the phone filter sheet and clears a search entered while loading', async () => {
+  vi.stubGlobal('matchMedia', PHONE);
+  const screen = await render('#/p/p1/work?tab=board', true);
+  await click(byLabel('Filter'));
+  await type(byLabel<HTMLInputElement>('Search slices'), 'unmatched');
+  await screen.show('plan', { milestones: [] });
+  expect(dialog()).toBeNull();
+  expect(byLabel<HTMLButtonElement>('Filter').disabled).toBe(true);
+  await screen.show('plan', PLAN);
+  expect(dialog()).toBeNull();
+  expect(card(GATE)).not.toBeNull();
+});
+
+test.each(['desktop Roadmap', 'phone Board'])('the %s keeps its selection across a plan error and resubscription', async (layout) => {
+  const phone = layout === 'phone Board';
+  if (phone) vi.stubGlobal('matchMedia', PHONE);
+  window.history.replaceState(null, '', phone ? '#/p/p1/work?tab=board' : '#/p/p1/work');
+  const { sent, events, socket } = openWire<{ view?: { name: string }; subId: string }>();
+  const root = pageRoot();
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Work projectId="p1" /></TooltipProvider></TransportProvider>));
+  const subId = sent.find((frame) => frame.view?.name === 'plan')!.subId;
+  const showPlan = () => act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name: 'plan', value: PLAN } })));
+  showPlan();
+  await click(phone ? seg('Queued') : railItem('Cutover'));
+  const selectedSlice = phone ? QUEUED : LATER;
+  act(() => events?.message(JSON.stringify({ type: 'sub.error', subId, error: { code: 'failed', message: 'Plan disconnected' } })));
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plan disconnected');
+  expect(card(selectedSlice).closest('[hidden]')).not.toBeNull();
+  act(() => socket.retryView(subId));
+  showPlan();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(card(selectedSlice).closest('[hidden]')).toBeNull();
 });
 
 test('Roadmap is the first and default tab, and main tests show as `main passing`, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
@@ -325,8 +359,6 @@ test('at 390px the Board has lane pills, a card that opens its slice, and a stic
     await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
     await click(button('Build ready · 1'));
     expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
-    await screen.show('plan', { milestones: [] });
-    expect(byLabel<HTMLButtonElement>('Filter').disabled).toBe(true);
   } finally {
     delete (window as Partial<Window>).matchMedia;
   }

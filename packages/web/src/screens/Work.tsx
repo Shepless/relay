@@ -83,10 +83,10 @@ export function Work({ projectId }: { readonly projectId: string }) {
   return <ProjectWork key={projectId} projectId={projectId} />;
 }
 
-function useWorkPlan(projectId: string) {
+function useWorkPlan(projectId: string, view: View) {
   const entry = useView({ name: 'plan', projectId });
   const plan = useLastReady(entry);
-  return entry.status === 'error' ? { plan: null, error: entry.message } : { plan, error: null };
+  return { plan, error: entry.status === 'error' ? entry.message : null, emptyBoard: view === 'board' && milestoneCount(plan) === 0 };
 }
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
@@ -102,19 +102,24 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
     if (sliceId === null && linkedSlice !== null) clearSlice();
   };
   const [filtering, setFiltering] = useState(false);
-  const { plan, error } = useWorkPlan(projectId);
+  const { plan, error, emptyBoard } = useWorkPlan(projectId, view);
   const index = useMemo(() => indexOf(plan), [plan]);
   const [filter, setFilter] = useState<WorkFilter>(NO_FILTER);
+  useEffect(() => {
+    if (emptyBoard) {
+      setFiltering(false);
+      setFilter(cleared);
+    }
+  }, [emptyBoard]);
   const archivedScope = view === 'roadmap' && filter.scope === 'archived';
   const archived = useArchivedPlan(projectId, archivedScope);
   const changes = useMilestoneArchive(projectId, archived.reload);
   const shown = useMemo(() => narrowed(index, filter), [index, filter]);
-  const ready = useMemo(() => [...index.entries.values()].filter(({ slice }) => isReady(slice, index.entries)).length, [index]);
+  const ready = useMemo(() => error === null ? [...index.entries.values()].filter(({ slice }) => isReady(slice, index.entries)).length : 0, [index, error]);
   const filters = { filter, onChange: setFilter, types: useMemo(() => typesOf(index), [index]), withScope: view === 'roadmap' };
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
-  const drilled = phone && view === 'roadmap' && filter.scope === 'active' ? milestoneOf(plan, linked) : undefined;
+  const drilled = phone && view === 'roadmap' && filter.scope === 'active' && error === null ? milestoneOf(plan, linked) : undefined;
   const archivedCount = milestoneCount(archived.plan);
-  const emptyBoard = view === 'board' && milestoneCount(plan) === 0;
   const toolbar = <WorkToolbar {...filters} disabled={emptyBoard} counts={{ active: milestoneCount(plan), archived: archivedCount }} result={resultOf(archivedScope, archivedCount, shown.entries.size)} />;
   const tabs = <Tabs variant={phone ? 'equal' : 'bar'} items={VIEWS} value={view} onValueChange={(next) => onView(next as View)} />;
   const content = plan === null ? null : view === 'board' ? (
@@ -141,15 +146,15 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
       backTo={projectHref(projectId, 'work')}
     />
   );
-  const layout = { projectId, view, tabs, ready, content, pending: <PlanPending view={view} phone={phone} error={error} /> };
+  const layout = { projectId, view, tabs, ready, content: <PlanBody view={view} phone={phone} error={error} toolbar={toolbar}>{content}</PlanBody> };
   return (
     <>
       {phone ? (
         <>
           <PhoneWork {...layout} top={drilled === undefined} filterButton={<FilterButton {...filters} disabled={emptyBoard} onClick={() => setFiltering(true)} />} />
-          <FilterSheet {...filters} open={filtering} onOpenChange={setFiltering} shownCount={shown.entries.size} />
+          <FilterSheet {...filters} open={filtering && !emptyBoard} onOpenChange={setFiltering} shownCount={shown.entries.size} />
         </>
-      ) : <DesktopWork {...layout} toolbar={toolbar} />}
+      ) : <DesktopWork {...layout} />}
       <ArchiveToast changes={changes} />
       <OpenedSlice projectId={projectId} sliceId={opened} index={index} onOpen={open} />
     </>
@@ -175,13 +180,11 @@ interface WorkLayout {
   readonly tabs: ReactNode;
   /** How many slices `Build ready` would start. */
   readonly ready: number;
-  /** The Roadmap or the Board; none before the plan arrives, when `pending` stands in. */
   readonly content: ReactNode;
-  readonly pending: ReactNode;
 }
 
 /** Work on a phone: the header and tabs over the view (a drilled milestone brings its own bar, so `top` is off), and the Board's sticky `Build ready`. */
-function PhoneWork({ projectId, view, tabs, ready, content, pending, top, filterButton }: WorkLayout & { readonly top: boolean; readonly filterButton: ReactNode }) {
+function PhoneWork({ projectId, view, tabs, ready, content, top, filterButton }: WorkLayout & { readonly top: boolean; readonly filterButton: ReactNode }) {
   return (
     <>
       {top && (
@@ -190,24 +193,39 @@ function PhoneWork({ projectId, view, tabs, ready, content, pending, top, filter
           {tabs}
         </>
       )}
-      {content ?? <MobileBody>{pending}</MobileBody>}
+      {content}
       {top && view === 'board' && ready > 0 && <MobileFooter><BuildReady projectId={projectId} count={ready} touch /></MobileFooter>}
     </>
   );
 }
 
 /** Work on a desktop: one header with the tabs, the tests on main and the Board's `Build ready`; the Board sits on a canvas under the toolbar. */
-function DesktopWork({ projectId, view, tabs, ready, content, pending, toolbar }: WorkLayout & { readonly toolbar: ReactNode }) {
+function DesktopWork({ projectId, view, tabs, ready, content }: WorkLayout) {
   const board = view === 'board';
   return (
     <>
       <PageHeader title="Work" tabs={tabs} meta={<MainTests projectId={projectId} />} actions={board ? <ButtonGroup><BuildReady projectId={projectId} count={ready} /></ButtonGroup> : null} />
-      {content === null ? pending : board ? <CanvasPage toolbar={toolbar}>{content}</CanvasPage> : content}
+      {content}
     </>
   );
 }
 
-/** The plan before it arrives: loading, or why it could not be read. */
+/** Keep lane and milestone selections mounted while a disconnected plan is hidden. */
+function PlanBody({ view, phone, error, toolbar, children }: ComponentProps<typeof PlanPending> & { readonly toolbar: ReactNode; readonly children: ReactNode }) {
+  const pending = children === null || error !== null ? <PlanPending view={view} phone={phone} error={error} /> : null;
+  return (
+    <>
+      {pending !== null && (phone ? <MobileBody>{pending}</MobileBody> : pending)}
+      {children !== null && (
+        <div hidden={pending !== null} className="contents">
+          {!phone && view === 'board' ? <CanvasPage toolbar={toolbar}>{children}</CanvasPage> : children}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The plan while loading or when a read fails. */
 function PlanPending({ error, view, phone }: { readonly error: string | null; readonly view: View; readonly phone: boolean }) {
   if (error !== null) return <EmptyState tone="error" icon="circle-alert" title="Couldn’t read the plan" description={error} />;
   const toolbar = <Toolbar><Skeleton className="h-7 w-60 rounded-full" /><Skeleton className="h-7 w-28 rounded-full" /><Skeleton className="h-7 w-24 rounded-full" /></Toolbar>;
