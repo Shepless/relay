@@ -3,8 +3,7 @@ import { isDone, isInFlight, sliceStatusOf, type SliceId } from '@relay-v3/contr
 import { openSettings } from '../layouts/nav';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
-import { BrandIcon } from './relay/BrandIcon';
-import { modelBrandOf } from './relay/brands';
+import { StepRunner } from './relay/StepRunner';
 import { Panel } from './relay/Panel';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
@@ -97,12 +96,9 @@ function SliceMetadata({ slice, status, children }: {
         {children}
         {timing}
       </div>
-      {status.kind === 'building' && slice.activeModel && (
-        <span className="ml-auto flex min-w-0 items-center gap-1">
-          <BrandIcon name={modelBrandOf(slice.activeModel, slice.activeRunner ?? '')} />
-          <span className="truncate" title={slice.activeModel}>{slice.activeModel}</span>
-          {slice.activeEffort && <span className="shrink-0"> · {stepLabel(slice.activeEffort)}</span>}
-        </span>
+      {status.kind === 'building' && (
+        <StepRunner className="ml-auto flex min-w-0 items-center gap-1" stepType={slice.steps.find(step => step.name === slice.currentStep)?.type}
+          model={slice.activeModel} runner={slice.activeRunner} effort={slice.activeEffort && stepLabel(slice.activeEffort)} />
       )}
     </div>
   );

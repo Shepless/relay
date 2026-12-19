@@ -14,8 +14,7 @@ import { Button } from './relay/Button';
 import { ItemCard } from './relay/ItemCard';
 import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, StatusDot, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
-import { BrandIcon } from './relay/BrandIcon';
-import { modelBrandOf } from './relay/brands';
+import { StepRunner } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
 import { duration, RailSliceTrack, retryableStep, StepGlyph } from './SliceStepTrack';
 
@@ -138,25 +137,24 @@ const readable = (name: string) => sentence(name.replace(/[_-]/g, ' '));
 interface MetadataProps {
   readonly workflow: ReactElement;
   readonly attention: Attention | undefined;
+  readonly stepType?: string | undefined;
   readonly activeModel: string | undefined;
   readonly activeRunner: string | undefined;
   readonly activeEffort?: string | undefined;
 }
 
-function WorkMetadata({ workflow, attention, activeModel, activeRunner, activeEffort }: MetadataProps) {
+function WorkMetadata({ workflow, attention, stepType, activeModel, activeRunner, activeEffort }: MetadataProps) {
   return (
     <div className={`flex min-w-0 items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground ${attention ? '' : 'flex-wrap'}`}>
       <span className="inline-flex max-w-full overflow-hidden text-foreground/80 *:text-inherit">
         {workflow}
       </span>
-      {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : activeModel && <span className="flex min-w-0 items-center gap-1">
-        <BrandIcon name={modelBrandOf(activeModel, activeRunner ?? '')} />
-        <span className="truncate" title={activeModel}>{activeModel}</span>
-        {activeEffort && <span className="shrink-0"> · {readable(activeEffort)}</span>}
-      </span>}
+      {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort && readable(activeEffort)} />}
     </div>
   );
 }
+
+const currentStepType = ({ currentStep, stepTypes }: WorkRailSlice) => (currentStep ? stepTypes?.[currentStep] : undefined);
 
 function sliceElapsedMs(now: number | undefined, start: number | undefined) {
   return now !== undefined && start !== undefined ? now - start : undefined;
@@ -171,7 +169,7 @@ export function SliceCard({ slice, status, cue, now, onOpenSlice, projectId }: S
     <WorkCard kind="slice" title={sliceTitle(slice)} cue={age} onClick={() => onOpenSlice(slice.sliceId)}
       attention={attention} retry={projectId ? <RetryButton projectId={projectId} sliceId={slice.sliceId} /> : undefined}
       indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}>
-      <WorkMetadata attention={attention} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort}
+      <WorkMetadata attention={attention} stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </WorkCard>
