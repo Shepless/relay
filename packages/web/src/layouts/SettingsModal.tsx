@@ -2,6 +2,7 @@ import { createContext, Suspense, useCallback, useContext, useEffect, useLayoutE
 import { createPortal } from 'react-dom';
 import { Icon } from '../components/relay/Icon';
 import { Modal, ModalClose, ModalDescription, ModalTitle } from '../ui/modal';
+import { segmentSize } from '../ui/segmented';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cn } from '../ui/cn';
@@ -187,6 +188,8 @@ function SettingsHeader({ section, bordered, statusRef }: SettingsHeaderProps) {
   );
 }
 
+const bar = segmentSize('sm');
+
 interface TabBarProps {
   readonly section: SettingsSection;
   readonly tabs: readonly string[];
@@ -200,17 +203,17 @@ interface TabBarProps {
 function TabBar({ section, tabs, counts, updateDot, actionsRef }: TabBarProps) {
   const label = SETTINGS_NAV.find((item) => item.id === section)?.label ?? section;
   return (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border pr-3 md:pr-5">
-      <TabsList aria-label={label} className="h-full min-w-0 flex-1 gap-4 overflow-x-auto pl-3 [scrollbar-width:none] md:gap-5 md:pl-5 [&::-webkit-scrollbar]:hidden">
+    <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2 md:px-5">
+      <TabsList aria-label={label} className={cn(bar.track, 'min-w-0 shrink scrollbar-none max-md:min-h-13')}>
         {tabs.map((tab) => (
-          <TabsTrigger key={tab} value={tab} className="text-sm md:text-[13px]">
+          <TabsTrigger key={tab} value={tab} className={bar.item}>
             {TAB_LABEL[tab] ?? tab}
             {counts[tab] !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{counts[tab]}</span>}
             {updateDot && tab === 'updates' && <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" />}
           </TabsTrigger>
         ))}
       </TabsList>
-      <div ref={actionsRef} className="flex shrink-0 items-center gap-1.5" />
+      <div ref={actionsRef} className="ml-auto flex shrink-0 items-center gap-1.5" />
     </div>
   );
 }
