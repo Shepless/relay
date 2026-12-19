@@ -1,14 +1,14 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { cn } from './cn';
 
-export const segmentTrack = 'relative isolate inline-flex w-fit max-w-full shrink-0 gap-0.5 rounded-full border border-edge bg-track pointer-coarse:min-h-13 overflow-x-auto p-[3px]';
-export const segmentItem = 'relative z-10 inline-flex cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 items-center justify-center gap-1.5 rounded-full px-2.5 font-medium whitespace-nowrap text-muted-foreground outline-none transition-[color] hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 [&:is([data-state=on],[data-state=active])]:bg-selected [&:is([data-state=on],[data-state=active])]:peer-[:not([hidden])]/pill:bg-transparent [&:is([data-state=on],[data-state=active])]:text-foreground';
+export const segmentTrack = 'relative isolate inline-flex w-fit max-w-full shrink-0 gap-0.5 rounded-full border border-edge bg-track overflow-x-auto p-[3px]';
+export const segmentItem = 'relative z-10 inline-flex touch-target cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 font-medium whitespace-nowrap text-muted-foreground outline-none transition-[color] hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 [&:is([data-state=on],[data-state=active])]:bg-selected [&:is([data-state=on],[data-state=active])]:peer-[:not([hidden])]/pill:bg-transparent [&:is([data-state=on],[data-state=active])]:text-foreground';
 
 const GROUP = {
-  slim: 'h-7 items-center border-0 p-[2px] inset-ring inset-ring-edge pointer-coarse:h-11 pointer-coarse:min-h-11 pointer-coarse:py-0',
-  sm: 'h-7', md: 'h-8', touch: 'flex h-13 w-full',
+  slim: 'h-7 items-center border-0 p-[2px] inset-ring inset-ring-edge pointer-coarse:h-9',
+  sm: 'h-7', md: 'h-8', touch: 'flex h-9 w-full',
 } as const;
-const ITEM = { slim: 'h-6 text-xs pointer-coarse:h-11', sm: 'text-xs', md: 'text-[13px]', touch: 'h-11 flex-1 text-sm' } as const;
+const ITEM = { slim: 'h-6 text-xs pointer-coarse:h-8', sm: 'text-xs', md: 'text-[13px]', touch: 'h-8 flex-1 text-sm' } as const;
 
 export function segmentSize(size: keyof typeof GROUP, block = false) {
   return {

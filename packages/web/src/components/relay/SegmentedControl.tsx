@@ -15,7 +15,7 @@ interface SegmentedControlProps {
   /** The one source of truth: the segment lit is always this. */
   readonly value: string;
   readonly onValueChange?: (value: string) => void;
-  /** md 32 (default), sm 28 (inside a Toolbar), slim 28 with a 24px pill, touch 44 and full width. */
+  /** md 32 (default), sm 28 (inside a Toolbar), slim 28 with a 24px pill, touch 36 and full width. */
   readonly size?: 'slim' | 'sm' | 'md' | 'touch';
   readonly pressedButtons?: boolean;
   readonly block?: boolean;

@@ -417,17 +417,19 @@
   }
 }
 
-/* Keep compact glyphs while expanding the clickable area on touch screens. */
+/* The tap area: on touch a control is drawn at native size (28-36px) and an invisible, centred 44x44 (or its own size, if larger) gives it reach. Replaced elements (input) cannot host ::after. */
 @utility touch-target {
-  position: relative;
+  :where(&) {
+    position: relative;
+  }
   @media (pointer: coarse) {
     &::after {
       content: '';
       position: absolute;
       inset: 50% auto auto 50%;
       translate: -50% -50%;
-      width: 44px;
-      height: 44px;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
     }
   }
 }
