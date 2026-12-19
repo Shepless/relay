@@ -11,6 +11,7 @@ import { Icon, type IconName } from './Icon';
 const FIELD_SIZE = { sm: 'h-7', md: 'h-[34px]', touch: 'h-11 px-3 md:text-[15px]' } as const;
 
 const TOOLBAR = 'rounded-full border-raised-edge bg-edge enabled:hover:not-focus-visible:border-raised-edge enabled:hover:bg-glass-edge aria-expanded:bg-glass-edge pointer-coarse:text-[16px]!';
+const FILTER_FIELD = 'border-0 focus-visible:ring-ring pointer-coarse:text-[16px]!';
 
 interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
   readonly icon?: IconName;
@@ -18,7 +19,7 @@ interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
   readonly invalid?: boolean;
   /** md 32, sm 28 (Toolbar), touch 44. */
   readonly size?: 'sm' | 'md' | 'touch';
-  readonly variant?: 'default' | 'toolbar';
+  readonly variant?: 'default' | 'toolbar' | 'quiet';
   /** Monospace: commands, branch names, roles. */
   readonly code?: boolean;
   /** Right-align numbers. */
@@ -27,7 +28,21 @@ interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
 
 /** A single-line text field on `ui/input`, with an optional leading icon. */
 export function Input({ icon, invalid, size = 'md', variant, code, align, className, ...rest }: InputProps) {
-  const field = <UiInput aria-invalid={invalid || undefined} className={cn(FIELD_SIZE[size], variant === 'toolbar' && TOOLBAR, code && 'font-mono', align === 'right' && 'text-right tabular-nums', icon && 'pl-8', !icon && className)} {...rest} />;
+  const field = (
+    <UiInput
+      aria-invalid={invalid || undefined}
+      className={cn(
+        FIELD_SIZE[size],
+        variant === 'toolbar' && TOOLBAR,
+        variant === 'quiet' && [FILTER_FIELD, 'bg-secondary aria-invalid:border'],
+        code && 'font-mono',
+        align === 'right' && 'text-right tabular-nums',
+        icon && 'pl-8',
+        !icon && className,
+      )}
+      {...rest}
+    />
+  );
   if (!icon) return field;
   return (
     <span className={cn('relative flex min-w-0', className)}>
@@ -48,7 +63,9 @@ interface SelectProps {
   readonly onValueChange?: (value: string) => void;
   readonly options?: readonly SelectOption[];
   readonly size?: 'sm' | 'md' | 'touch';
-  readonly variant?: 'default' | 'toolbar';
+  readonly variant?: 'default' | 'toolbar' | 'ghost';
+  /** Visible prefix and default accessible name for ghost filters. */
+  readonly label?: string;
   readonly disabled?: boolean;
   readonly className?: string;
   readonly 'aria-label'?: string;
@@ -61,21 +78,25 @@ const ONLY = '__only';
 const TRIGGER = { sm: { size: 'sm', className: '' }, md: { size: 'default', className: 'data-[size=default]:h-[34px]' }, touch: { size: 'default', className: 'data-[size=default]:h-11 px-3 text-[15px]' } } as const;
 
 /** Choose one of many. On Radix Select: type-ahead, arrow keys, Esc. */
-export function Select({ value, onValueChange, options, size = 'md', variant, disabled, className, 'aria-label': ariaLabel }: SelectProps) {
+export function Select({ value, onValueChange, options, size = 'md', variant, label, disabled, className, 'aria-label': ariaLabel }: SelectProps) {
+  const prefix = variant === 'ghost' ? label : undefined;
   const shown = options ?? [{ value: ONLY, label: value }];
   return (
     <UiSelect value={options ? String(value) : ONLY} onValueChange={onValueChange} disabled={disabled}>
       <SelectTrigger
         size={TRIGGER[size].size}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? prefix}
         className={cn(
           'min-w-0',
           TRIGGER[size].className,
+          variant === 'toolbar' && TOOLBAR,
+          variant === 'ghost' && [FILTER_FIELD, 'gap-1.5 bg-transparent px-2 enabled:hover:bg-secondary focus:bg-secondary aria-expanded:bg-secondary *:data-[slot=select-value]:font-medium'],
           // Radix copies the selected label into the trigger, including its menu text size.
-          variant === 'toolbar' && [TOOLBAR, 'pointer-coarse:[&_[data-slot=select-value]_span]:[font-size:inherit]'],
+          (variant === 'toolbar' || variant === 'ghost') && 'pointer-coarse:[&_[data-slot=select-value]_span]:[font-size:inherit]',
           className,
         )}
       >
+        {prefix && <span aria-hidden="true" className="text-muted-foreground">{prefix}</span>}
         <SelectValue />
       </SelectTrigger>
       <SelectContent position="popper" align="start">
