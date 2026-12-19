@@ -96,14 +96,15 @@ const railItem = (text: string) => Array.from(document.querySelectorAll<HTMLElem
 const rowTitles = () => Array.from(document.querySelectorAll('[data-slice]')).map((each) => each.getAttribute('data-slice'));
 const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 const PHONE = ((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
-test('the pending plan follows the selected tab and a failed read replaces the busy state with a page alert', async () => {
+test('work-states: the pending plan follows the selected tab and a failed read replaces the busy state with an inline alert', async () => {
   const screen = await render(undefined, true);
   expect(byLabel('Loading roadmap').getAttribute('aria-busy')).toBe('true');
+  expect(seg('Archived').matches(':disabled')).toBe(true);
   await tab('Board');
   expect(byLabel('Loading board').getAttribute('aria-busy')).toBe('true');
   await screen.failView('plan', 'Plan unavailable');
   expect(document.querySelector('[aria-busy="true"]')).toBeNull();
-  expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('Plan unavailable');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plan unavailable');
 });
 
 test('an empty Board disables filters until the first milestone arrives, even before it has slices', async () => {
@@ -118,11 +119,13 @@ test('an empty Board disables filters until the first milestone arrives, even be
   expect(filters()).toEqual([false, false, false]);
 });
 
-test('an empty Board closes the phone filter sheet and clears a search entered while loading', async () => {
+test('an empty Board closes the phone filter sheet and clears a search when the last milestone leaves', async () => {
   vi.stubGlobal('matchMedia', PHONE);
   const screen = await render('#/p/p1/work?tab=board', true);
-  await click(byLabel('Filter'));
+  await screen.show('plan', PLAN);
+  await click(byLabel('Search slices'));
   await type(byLabel<HTMLInputElement>('Search slices'), 'unmatched');
+  await click(byLabel('Filter'));
   await screen.show('plan', { milestones: [] });
   expect(dialog()).toBeNull();
   expect(byLabel<HTMLButtonElement>('Filter').disabled).toBe(true);
@@ -146,7 +149,7 @@ test.each(['desktop Roadmap', 'phone Board'])('the %s keeps its selection across
   act(() => events?.message(JSON.stringify({ type: 'sub.error', subId, error: { code: 'failed', message: 'Plan disconnected' } })));
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plan disconnected');
   expect(card(selectedSlice).closest('[hidden]')).not.toBeNull();
-  act(() => socket.retryView(subId));
+  await click(button('Try again'));
   showPlan();
   expect(document.querySelector('[role="alert"]')).toBeNull();
   expect(card(selectedSlice).closest('[hidden]')).toBeNull();
@@ -278,11 +281,28 @@ test('the Archived scope reads archived milestones on demand, each with Unarchiv
   expect(screen.calls('roadmap.archiveMilestone')).toEqual([{ milestoneId: M2, archived: false }]);
   await screen.answer('roadmap.archiveMilestone', { ok: true });
   expect(screen.calls('roadmap.get')).toHaveLength(2);
+  await screen.answer('roadmap.get', { milestones: [] });
+  expect(button('Attach').disabled).toBe(true);
+  expect(document.querySelector('[data-empty-state="page"]')).not.toBeNull();
   await click(seg('Active'));
 });
-test('search and status filters narrow the Roadmap rows and the Board, count their slices in the toolbar, and clear from an empty view', async () => {
+test('Board switches to archived lanes on demand and returns to the live plan without another archive read', async () => {
+  const screen = await render('#/p/p1/work?tab=board');
+  await click(seg('Archived'));
+  await screen.answer('roadmap.get', { milestones: [PLAN.milestones[1]] });
+  expect(slicesIn('Planned')).toEqual([LATER]);
+  expect(slicesIn('Queued')).toEqual([]);
+  await click(seg('Active'));
+  expect(slicesIn('Queued')).toEqual([QUEUED]);
+  expect(screen.calls('roadmap.get')).toEqual([{ archived: 'only' }]);
+});
+
+test('work-direction-a: milestone search scopes the rail and slice filters carry over to the Board', async () => {
   await render();
-  expect(document.body.textContent).toContain('11 slices');
+  await type(byLabel<HTMLInputElement>('Search milestones'), 'M7');
+  expect(rowTitles()).toEqual([LATER]);
+  await type(byLabel<HTMLInputElement>('Search milestones'), '');
+  expect(document.body.textContent).toContain('10 slices');
   await type(byLabel<HTMLInputElement>('Search slices'), 'eng');
   expect(rowTitles()).toEqual([RUNNING]);
   expect(document.body.textContent).toContain('1 slice');
@@ -292,7 +312,7 @@ test('search and status filters narrow the Roadmap rows and the Board, count the
   };
   choose('Done');
   expect(rowTitles()).toEqual([]);
-  choose('All statuses');
+  choose('All');
   expect(rowTitles()).toEqual([RUNNING]);
   await tab('Board');
   expect(slicesIn('In progress')).toEqual([RUNNING]);
@@ -300,7 +320,7 @@ test('search and status filters narrow the Roadmap rows and the Board, count the
   expect(slicesIn('Queued')).toEqual([QUEUED]);
   expect(byLabel<HTMLInputElement>('Search slices').value).toBe('');
 });
-test('at 390px the Roadmap lists its milestones, a milestone drills into its own page with Build ready as the footer, and the header Filter icon opens a form sheet', async () => {
+test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drills into its own page with Build ready as the footer, and the header Filter icon opens a form sheet', async () => {
   window.matchMedia = PHONE;
   try {
     const screen = await render();
@@ -317,22 +337,24 @@ test('at 390px the Roadmap lists its milestones, a milestone drills into its own
     await click(button('Build ready · 2'));
     expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready', milestoneId: M1 }]);
 
-    // the filter icon holds search, status and work type; it applies live and Show closes it
-    await click(byLabel('Filter'));
-    await type(dialog()?.querySelector('input') as HTMLInputElement, 'contract');
-    expect(byLabel('Filter, 1 active')).not.toBeNull();
+    await click(byLabel('Search slices'));
+    await type(byLabel<HTMLInputElement>('Search slices'), 'contract');
     expect(rowTitles()).toEqual([MERGED]);
+    await click(byLabel('Close search'));
+    await click(byLabel('Filter'));
+    await click(button('Planned', dialog() as HTMLElement));
+    await click(button('Feature', dialog() as HTMLElement));
+    expect(byLabel('Filter, 2 on')).not.toBeNull();
+    expect(rowTitles()).toEqual([READY]);
     await click(button('Show 1 slice', dialog() as HTMLElement));
     expect(dialog()).toBeNull();
-
-    // Archived hides the slice filters, and Clear returns to every slice
-    await click(byLabel('Filter, 1 active'));
-    await click(seg('Archived', dialog() as HTMLElement));
-    expect(dialog()?.querySelector('input')).toBeNull();
-    expect(button('Done', dialog() as HTMLElement)).not.toBeNull();
-    await click(button('Clear', dialog() as HTMLElement));
-    await click(button('Show 11 slices', dialog() as HTMLElement));
+    await click(byLabel('Remove'));
+    expect(byLabel('Filter, 1 on')).not.toBeNull();
+    expect(rowTitles()).toContain(MERGED);
+    expect(rowTitles()).not.toContain(BLOCKED);
+    await click(byLabel('Remove'));
     expect(byLabel('Filter')).not.toBeNull();
+    expect(rowTitles()).toContain(BLOCKED);
 
     // Back returns to the list
     await click(byLabel('Back to Roadmap'));

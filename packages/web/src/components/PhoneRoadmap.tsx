@@ -1,5 +1,4 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import type { ReactNode } from 'react';
 import { ArchivedMilestones, MilestoneAttachments, MilestoneMenu, MilestoneProgress, type ArchivedPlan } from './MilestoneParts';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
@@ -10,7 +9,7 @@ import { MILESTONE_STATUS_TONE } from './relay/Status';
 import { MilestoneBranch } from './MilestoneBranch';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { BuildReady, plannedIn } from './BuildReady';
-import { cleared, matches, type WorkFilter } from './WorkFilters';
+import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
 import type { Milestone, PlanIndex } from './WorkBoard';
 
 /**
@@ -37,12 +36,11 @@ interface PhoneRoadmapProps {
   readonly onOpen: (sliceId: SliceId) => void;
   /** The slice rows a link highlights, exactly these. */
   readonly highlighted: ReadonlySet<SliceId>;
-  /** The Filter button for the milestone page's own top bar. */
-  readonly filterButton: ReactNode;
+  readonly types: readonly string[];
 }
 
-export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, opened, onOpen, highlighted, filterButton }: PhoneRoadmapProps) {
-  if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} opened={opened} onOpen={onOpen} highlighted={highlighted} filterButton={filterButton} />;
+export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, opened, onOpen, highlighted, types }: PhoneRoadmapProps) {
+  if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} opened={opened} onOpen={onOpen} highlighted={highlighted} types={types} />;
   return (
     <MobileBody>
       {filter.scope === 'archived' ? <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} layout="stacked" />
@@ -71,15 +69,12 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
   );
 }
 
-type PageProps = Pick<PhoneRoadmapProps, 'projectId' | 'backTo' | 'index' | 'filter' | 'onFilter' | 'onArchive' | 'opened' | 'onOpen' | 'highlighted' | 'filterButton'> & { readonly milestone: Milestone };
+type PageProps = Pick<PhoneRoadmapProps, 'projectId' | 'backTo' | 'index' | 'filter' | 'onFilter' | 'onArchive' | 'opened' | 'onOpen' | 'highlighted' | 'types'> & { readonly milestone: Milestone };
 
 /** A milestone opened from the list: its progress, its slices that match the filters, its records; Back returns to the list. */
-function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, onArchive, opened, onOpen, highlighted, filterButton }: PageProps) {
+function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, onArchive, opened, onOpen, highlighted, types }: PageProps) {
   const status = MILESTONE_STATUS_TONE[milestone.status];
-  const entries = milestone.slices.flatMap((slice) => {
-    const entry = index.entries.get(slice.sliceId);
-    return entry !== undefined && matches(entry, filter) ? [entry] : [];
-  });
+  const entries = matchingEntries(milestone, index, filter);
   const ready = plannedIn(milestone, index);
   return (
     <DrillPage
@@ -87,9 +82,12 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       backLabel="Roadmap"
       backTo={backTo}
       meta={<WorkStatus {...status} />}
-      actions={<>{filterButton}<MilestoneMenu milestone={milestone} onArchive={onArchive} touch /></>}
+      actions={<MilestoneMenu milestone={milestone} onArchive={onArchive} touch />}
       footer={ready === 0 ? null : <BuildReady key={milestone.milestoneId} projectId={projectId} count={ready} milestoneId={milestone.milestoneId} touch />}
     >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+        <SliceFilters phone filter={filter} onChange={onFilter} types={types} shownCount={entries.length} />
+      </div>
       <Row gap={2} wrap>
         {milestone.code !== null && <Text variant="caption" muted className="tabular-nums">{milestone.code}</Text>}
         <MilestoneProgress milestone={milestone} />

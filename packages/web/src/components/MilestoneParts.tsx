@@ -4,6 +4,7 @@ import { useTransport } from '../transport/react';
 import { Modal } from '../ui/modal';
 import { Toast } from '../ui/toast';
 import { Button } from './relay/Button';
+import { Skeleton } from './relay/Extras';
 import { Progress } from './relay/Form';
 import { ActionMenu } from './relay/Menu';
 import { EmptyState, Panel, StatusRow } from './relay/Panel';
@@ -183,14 +184,23 @@ export function ArchiveToast({ changes }: { readonly changes: MilestoneArchive }
   );
 }
 
+export function PlanError({ message, retry }: { readonly message: string; readonly retry: () => void }) {
+  return (
+    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2 text-sm text-destructive wrap-anywhere">
+      {message}
+      <Button onClick={retry}>Try again</Button>
+    </div>
+  );
+}
+
 /** The archived milestones, newest archived first, each with its progress, when it was archived and Unarchive. */
 export function ArchivedMilestones({ archived, busy, onUnarchive, layout }: { readonly archived: ArchivedPlan; readonly busy: boolean; readonly onUnarchive: (milestone: Milestone) => void; readonly layout: 'inline' | 'stacked' }) {
   const { plan, error } = archived;
   return (
     <>
       {/* A failed re-read keeps the last list, so the error shows above it too. */}
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
-      {plan === null ? (error === null && <EmptyState size="inline" description="Loading archived milestones…" />)
+      {error !== null && <PlanError message={error} retry={archived.reload} />}
+      {plan === null ? (error === null && <Skeleton className="h-14 w-full" />)
         : plan.milestones.length === 0 ? <EmptyState size="page" icon="archive" title="No archived milestones" description="A milestone you archive from the Roadmap waits here until you unarchive it." />
         : (
           <div aria-label="Archived milestones" role="list">

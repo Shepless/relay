@@ -5,17 +5,18 @@ import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, Mil
 import { MilestoneBranch } from './MilestoneBranch';
 import { PhoneRoadmap } from './PhoneRoadmap';
 import { Button, ButtonGroup } from './relay/Button';
+import { Input } from './relay/Form';
 import { Row, Spacer, Text } from './relay/Layout';
 import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { MILESTONE_STATUS_TONE } from './relay/Status';
-import { MasterDetail, Page, Rail, RailItem } from './relay/Templates';
+import { MasterDetail, Rail, RailItem } from './relay/Templates';
 import { RoadmapGraph } from './RoadmapGraph';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { cleared, matches, type WorkFilter } from './WorkFilters';
-import { type Milestone, type Plan, type PlanIndex } from './WorkBoard';
+import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
+import { type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
 
 /**
  * The Roadmap: on a desktop a `MasterDetail` with the live milestones in its rail and the chosen one's slices as
@@ -27,7 +28,7 @@ import { type Milestone, type Plan, type PlanIndex } from './WorkBoard';
 const MODES = [{ value: 'list', label: 'List' }, { value: 'graph', label: 'Graph' }];
 
 /** The milestone shown before the owner picks one: the first active, else the first not shipped, else the first. */
-const firstShown = (plan: Plan): Milestone | undefined =>
+const firstShown = (plan: Pick<Plan, 'milestones'>): Milestone | undefined =>
   plan.milestones.find((each) => each.status === 'active') ?? plan.milestones.find((each) => each.status !== 'shipped') ?? plan.milestones[0];
 
 interface WorkRoadmapProps {
@@ -47,10 +48,8 @@ interface WorkRoadmapProps {
   readonly archived: ArchivedPlan;
   /** Archiving and unarchiving; owned by the screen so its Undo outlives a tab change. */
   readonly changes: MilestoneArchive;
-  /** Desktop: the screen's one `Toolbar`. */
-  readonly toolbar: ReactNode;
-  /** Phone: the header's Filter button, for the milestone page that has its own header. */
-  readonly filterButton: ReactNode;
+  readonly scope: ReactNode;
+  readonly types: readonly string[];
   /** Phone: the milestone the link or the owner drilled into, or none for the list. */
   readonly drilled: Milestone | undefined;
   readonly onDrill: (milestoneId: MilestoneId) => void;
@@ -80,42 +79,60 @@ function useScrollToHighlight(slices: ReadonlySet<SliceId>, milestones: Readonly
   return shell;
 }
 
+function selectedMilestone(plan: Plan, chosen: MilestoneId | null) {
+  return plan.milestones.find((each) => each.milestoneId === chosen) ?? firstShown(plan);
+}
+
+function searchMilestones(source: Plan | null, query: string) {
+  const needle = query.trim().toLowerCase();
+  return (source?.milestones ?? []).filter((item) => `${item.code ?? ''} ${item.title}`.toLowerCase().includes(needle));
+}
+
 export function WorkRoadmap(props: WorkRoadmapProps) {
   const { plan, index, onOpen, initialMilestoneId, highlightSliceIds, highlightMilestoneIds, filter, onFilter, archived, changes } = props;
   const [chosen, setChosen] = useChosen(initialMilestoneId);
   const shell = useScrollToHighlight(highlightSliceIds, highlightMilestoneIds);
   const phone = useMediaQuery(BELOW_MD);
-  const milestone = plan.milestones.find((each) => each.milestoneId === chosen) ?? firstShown(plan);
+  const [query, setQuery] = useState('');
+  const source = filter.scope === 'active' ? plan : archived.plan;
+  const milestones = searchMilestones(source, query);
+  const visible = { milestones };
+  const milestone = selectedMilestone(visible, chosen);
+  const railHeader = <>
+    {props.scope}
+    <Input type="search" icon="search" variant="quiet" size={phone ? 'touch' : 'sm'} aria-label="Search milestones" placeholder="Search milestones" value={query} onChange={(event) => setQuery(event.target.value)} />
+  </>;
+  const empty = milestones.length === 0 && source?.milestones.length ? <EmptyState size="panel" description="No milestones match" action={<Button onClick={() => setQuery('')}>Clear search</Button>} /> : null;
+  const archiveList = { ...archived, plan: archived.plan && visible };
   const body = phone ? (
-    <PhoneRoadmap
-      projectId={props.projectId} milestones={plan.milestones} milestone={props.drilled} onDrill={props.onDrill} backTo={props.backTo} index={index} filter={filter} onFilter={onFilter}
-      archived={archived} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} opened={props.opened ?? null} onOpen={onOpen} highlighted={highlightSliceIds} filterButton={props.filterButton}
-    />
-  ) : filter.scope === 'archived' ? (
-    <Page toolbar={props.toolbar}><ArchivedMilestones archived={archived} busy={changes.busy} onUnarchive={changes.unarchive} layout="inline" /></Page>
-  ) : milestone === undefined ? (
-    <Page toolbar={props.toolbar}><EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." /></Page>
+    <>
+      {!props.drilled && <div className="flex shrink-0 flex-col gap-2 px-4 py-2">{railHeader}</div>}
+      {empty && !props.drilled ? empty : <PhoneRoadmap
+        projectId={props.projectId} milestones={milestones} milestone={props.drilled} onDrill={props.onDrill} backTo={props.backTo} index={index} filter={filter} onFilter={onFilter}
+        archived={archiveList} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} opened={props.opened ?? null} onOpen={onOpen} highlighted={highlightSliceIds} types={props.types}
+      />}
+    </>
   ) : (
-    <DesktopRoadmap {...props} milestone={milestone} onChoose={setChosen} onArchive={changes.archive} />
+    <DesktopRoadmap {...props} plan={visible} railHeader={railHeader} empty={empty} milestone={milestone} onChoose={setChosen} onArchive={changes.archive} />
   );
   // `contents`: the wrapper only carries the scroll lookup, so the page's own flex column still lays out its children
   return <div ref={shell} className="contents">{body}</div>;
 }
 
-type DesktopProps = WorkRoadmapProps & { readonly milestone: Milestone; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
+type DesktopProps = WorkRoadmapProps & { readonly railHeader: ReactNode; readonly empty: ReactNode; readonly milestone: Milestone | undefined; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
 
 /** The rail of live milestones beside the chosen one's header (its progress, layout, Build ready and `⋯`) and rows or graph. */
-function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, toolbar, milestone, onChoose, onArchive }: DesktopProps) {
+function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, types, archived, changes, railHeader, empty, milestone, onChoose, onArchive }: DesktopProps) {
   const [mode, setMode] = useState<'list' | 'graph'>('list');
   const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
-  const status = MILESTONE_STATUS_TONE[milestone.status];
+
   const rail = (
     <Rail label="Milestones" count={plan.milestones.length}>
       {plan.milestones.map((each) => {
         const tone = MILESTONE_STATUS_TONE[each.status];
         const highlighted = highlightMilestoneIds.has(each.milestoneId);
         return (
-          <RailItem key={each.milestoneId} selected={each.milestoneId === milestone.milestoneId} onClick={() => onChoose(each.milestoneId)}>
+          <RailItem key={each.milestoneId} selected={each.milestoneId === milestone?.milestoneId} onClick={() => onChoose(each.milestoneId)}>
             <span data-highlighted={highlighted || undefined} className={cn('flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-1 tabular-nums', highlighted && HIGHLIGHT)}>
               <Row gap={2}>
                 {each.code !== null && <Text variant="caption" muted>{each.code}</Text>}
@@ -131,6 +148,15 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
       })}
     </Rail>
   );
+  const layout = { railHeader, rail };
+  if (filter.scope === 'archived') return (
+    <MasterDetail {...layout} listBar={<Button variant="ghost" size="sm" disabled>Attach</Button>}>
+      {empty ?? <ArchivedMilestones archived={milestone ? { ...archived, plan: { milestones: [milestone] } } : archived} busy={changes.busy} onUnarchive={changes.unarchive} layout="inline" />}
+    </MasterDetail>
+  );
+  if (!milestone) return <MasterDetail {...layout}>{empty ?? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />}</MasterDetail>;
+  const entries = matchingEntries(milestone, index, filter);
+  const status = MILESTONE_STATUS_TONE[milestone.status];
   const header = (
     <>
       <Row gap={2} wrap>
@@ -147,20 +173,24 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
       {milestone.purpose !== '' && <Text variant="small" muted as="p">{milestone.purpose}</Text>}
       <Row gap={3} wrap>
         <MilestoneProgress milestone={milestone} />
-        <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
         {highlighting && <Button size="sm" variant="ghost" onClick={onClearHighlight}>Clear highlight</Button>}
       </Row>
       <MilestoneBranch key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
     </>
   );
   return (
-    <MasterDetail toolbar={toolbar} rail={rail} detailHeader={header}>
-      {mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />}
+    <MasterDetail {...layout} detailHeader={header} listBar={
+      <SliceFilters phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter}>
+        <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
+      </SliceFilters>
+    }>
+      {mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows entries={entries} projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />}
     </MasterDetail>
   );
 }
 
 interface RowsProps {
+  readonly entries: readonly Entry[];
   readonly projectId: string;
   readonly milestone: Milestone;
   readonly index: PlanIndex;
@@ -172,12 +202,8 @@ interface RowsProps {
 }
 
 /** The milestone's slices that match the filters; when none does, why, with a way to clear them. */
-function SliceRows({ projectId, milestone, index, opened, onOpen, highlighted, filter, onFilter }: RowsProps) {
+function SliceRows({ entries, projectId, milestone, index, opened, onOpen, highlighted, filter, onFilter }: RowsProps) {
   if (milestone.slices.length === 0) return <EmptyState size="panel" icon="square-kanban" description="This milestone has no slices yet. Slices appear once the Lead has planned it." />;
-  const entries = milestone.slices.flatMap((slice) => {
-    const entry = index.entries.get(slice.sliceId);
-    return entry !== undefined && matches(entry, filter) ? [entry] : [];
-  });
   if (entries.length === 0) return <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />;
   return (
     <WorkRows>
