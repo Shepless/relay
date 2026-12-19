@@ -12,14 +12,14 @@ import {
 import { OpenedRecord } from '../components/records';
 import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
-import { Pills, Skeleton } from '../components/relay/Extras';
-import { Checkbox, Input, Textarea } from '../components/relay/Form';
+import { Chip, Skeleton } from '../components/relay/Extras';
+import { Checkbox, Input, Select, Textarea } from '../components/relay/Form';
 import { Icon } from '../components/relay/Icon';
 import { Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState, IconTile, Panel, PanelRow } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
-import { PageHeader, Toolbar } from '../components/relay/Shell';
+import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, MILESTONE_STATUS_TONE } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
 import { Page, Sheet } from '../components/relay/Templates';
@@ -112,13 +112,12 @@ interface View {
 }
 
 const SelectToggle = ({ view, size }: { readonly view: View; readonly size: 'sm' | 'touch' }) => (
-  <Button size={size} variant={view.selecting ? 'primary' : 'outline'} icon="square-check" aria-pressed={view.selecting} onClick={() => view.onSelecting(!view.selecting)}>Select</Button>
+  <Button size={size} variant={view.selecting ? 'primary' : 'ghost'} icon="square-check" aria-pressed={view.selecting} onClick={() => view.onSelecting(!view.selecting)}>Select</Button>
 );
 
-const kindPills = (view: View) => <Pills aria-label="Kind" items={KIND_FILTERS.map((each) => ({ ...each, count: view.counts[each.value] }))} value={view.kind} onValueChange={(next) => view.onKind(next as KindFilter)} />;
 const modeControl = (view: View, size: 'sm' | 'touch') => <SegmentedControl size={size} aria-label="Layout" items={MODES} value={view.mode} onValueChange={(next) => view.onMode(next as GroupMode)} />;
 const searchBox = (view: View, size: 'sm' | 'touch') => (
-  <Input icon="search" size={size} aria-label="Search files" type="search" placeholder="Search files, milestones, notes…" value={view.query} onChange={(event) => view.onQuery(event.currentTarget.value)} className={size === 'sm' ? 'w-64' : undefined} />
+  <Input variant="quiet" icon="search" size={size} aria-label="Search files" type="search" placeholder="Search files, milestones, notes…" value={view.query} onChange={(event) => view.onQuery(event.currentTarget.value)} className="flex-1 md:basis-40" />
 );
 
 function Files({ projectId }: { readonly projectId: string }) {
@@ -161,9 +160,9 @@ function Files({ projectId }: { readonly projectId: string }) {
     <>
       <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
-      <Page toolbar={phone ? undefined : <FilesToolbar view={view} />}>
+      <Page>
         <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-4 rounded-lg border border-transparent', drop.highlight)}>
-          {phone && <PhoneControls view={view} onFilters={() => setFiltering(true)} />}
+          <FileFilters phone={phone} view={view} onFilters={() => setFiltering(true)} />
           {notices.map((notice, index) => notice !== null && <Said key={index} alert={notice.failed}>{notice.text}</Said>)}
           {selecting && <BulkBar chosen={chosen} onClear={() => setPicked(new Set())} onAttach={() => setAsking({ what: 'attach', paths: chosen.map((file) => file.path) })} onDelete={() => setAsking({ what: 'delete', paths: chosen.map((file) => file.path) })} />}
           <FilesBody files={files} error={list.error} shown={shown} mode={mode} projectId={projectId} phone={phone} selecting={selecting} picked={picked} onRetry={reload}
@@ -213,27 +212,35 @@ const HeaderActions = ({ phone, canClean, onNewDoc, onUpload, onCleanUp }: Heade
   ? <><IconButton icon="plus" label="New doc" size="touch" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="touch" onClick={onUpload} /><IconButton icon="eraser" label="Clean up" size="touch" disabled={!canClean} onClick={onCleanUp} /></>
   : <><Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button><Button icon="upload" onClick={onUpload}>Upload</Button><Button icon="eraser" disabled={!canClean} onClick={onCleanUp}>Clean up…</Button></>);
 
-/** A desktop's filters, in the page's toolbar. */
-const FilesToolbar = ({ view }: { readonly view: View }) => (
-  <Toolbar>
-    {searchBox(view, 'sm')}
-    <div className="min-w-0 overflow-x-auto">{kindPills(view)}</div>
-    <span className="flex-1" />
-    {modeControl(view, 'sm')}
-    <SelectToggle view={view} size="sm" />
-  </Toolbar>
-);
-
-/** A phone's search and layout above the list; the rest of its filters open in a sheet. */
-const PhoneControls = ({ view, onFilters }: { readonly view: View; readonly onFilters: () => void }) => (
-  <div className="flex flex-col gap-2">
-    {searchBox(view, 'touch')}
-    <div className="flex items-center gap-2">
-      <div className="min-w-0 flex-1">{modeControl(view, 'touch')}</div>
-      <IconButton icon="sliders-horizontal" label="Filters" size="touch" variant="outline" onClick={onFilters} />
+function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; readonly view: View; readonly onFilters: () => void }) {
+  const count = view.counts[view.kind];
+  const total = <span className="caption shrink-0 tabular-nums text-muted-foreground">{count} {count === 1 ? 'file' : 'files'}</span>;
+  if (phone) return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        {searchBox(view, 'touch')}
+        <Button variant="ghost" size="touch" icon="sliders-horizontal" onClick={onFilters}>Filter</Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1 basis-52">{modeControl(view, 'touch')}</div>
+        {total}
+      </div>
+      {view.kind !== 'all' && <div><Chip onRemove={() => view.onKind('all')}>{KIND_PLURAL[view.kind]}</Chip></div>}
     </div>
-  </div>
-);
+  );
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {searchBox(view, 'sm')}
+      <Select variant="ghost" label="Kind" size="sm" value={view.kind} onValueChange={(next) => view.onKind(next as KindFilter)}
+        options={KIND_FILTERS.map(({ value, label }) => ({
+          value, label: <>{label}<span className="ml-2 tabular-nums text-muted-foreground in-[[data-slot=select-value]]:hidden">{view.counts[value]}</span></>,
+        }))} />
+      {modeControl(view, 'sm')}
+      <SelectToggle view={view} size="sm" />
+      {total}
+    </div>
+  );
+}
 
 interface FileDialogsProps {
   readonly projectId: string;
@@ -322,7 +329,8 @@ interface FilesBodyProps {
   readonly onDelete: (path: string) => void;
 }
 
-const LIST_STYLE = 'border-0 tabular-nums [&>div]:divide-y-0';
+const LIST_STYLE = 'rounded-none border-0 bg-transparent tabular-nums [&>header]:px-1';
+const ROW_STYLE = 'px-1 md:min-h-11 md:py-1';
 
 /** The file list, or why there is none: still being read, failed to read, none kept yet, or none matching. */
 function FilesBody({ files, error, shown, mode, onRetry, ...rows }: FilesBodyProps) {
@@ -511,7 +519,7 @@ function FileRow({ entry, unlinkedBadge, archived = false, projectId, phone, sel
   const { file } = entry;
   const { detail, cue } = rowFacts(file);
   return (
-    <PanelRow touch={phone} onClick={() => (selecting ? onToggle(file.path) : onOpen(file.path))}>
+    <PanelRow className={ROW_STYLE} touch={phone} onClick={() => (selecting ? onToggle(file.path) : onOpen(file.path))}>
       {selecting && <span {...stop}><Checkbox checked={picked.has(file.path)} onCheckedChange={() => onToggle(file.path)}><span className="sr-only">{`Select ${file.name}`}</span></Checkbox></span>}
       <FileThumb projectId={projectId} file={file} />
       <div className="flex min-w-0 flex-1 flex-col">
@@ -548,12 +556,19 @@ function BulkBar({ chosen, onClear, onAttach, onDelete }: BulkBarProps) {
   );
 }
 
-/** A phone's filters: the kind and Select, which a desktop's toolbar holds. */
+/** A phone's filters: the kind and Select, which the desktop filter line holds. */
 function FilterSheet({ open, onOpenChange, view }: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly view: View }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange} kind="form" title="Filter files" footer={<Button variant="primary" size="touch" block onClick={() => onOpenChange(false)}>Done</Button>}>
       <div className="flex flex-col gap-4 p-4">
-        {kindPills(view)}
+        <div role="group" aria-label="Kind" className="flex flex-col">
+          {KIND_FILTERS.map(({ value, label }) => (
+            <Button key={value} size="touch" variant="ghost" aria-pressed={view.kind === value} onClick={() => view.onKind(value)}>
+              {label}<span className="ml-auto tabular-nums text-muted-foreground">{view.counts[value]}</span>
+              {view.kind === value && <Icon name="check" size={16} />}
+            </Button>
+          ))}
+        </div>
         <SelectToggle view={view} size="touch" />
       </div>
     </Sheet>
@@ -601,7 +616,7 @@ function HouseRules({ projectId }: { readonly projectId: string }) {
     <>
       <DocumentsHeader projectId={projectId} tab="rules" />
       <Page width="narrow">
-        <Panel className={LIST_STYLE} title="House rules" count={sets.length} actions={<span className="caption font-normal text-muted-foreground">Always included in every prompt</span>}>
+        <Panel className="border-0 tabular-nums [&>div]:divide-y-0" title="House rules" count={sets.length} actions={<span className="caption font-normal text-muted-foreground">Always included in every prompt</span>}>
           {sets.map((set) => <RulesRow key={set.id} set={set} onEdit={() => setEditing(set.id)} />)}
         </Panel>
       </Page>

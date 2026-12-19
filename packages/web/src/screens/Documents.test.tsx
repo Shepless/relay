@@ -156,14 +156,19 @@ test('Work groups files by the work they belong to: docs, active milestones (onc
 });
 test('Type and Recent lay the same files out flat; Kind narrows with live counts and Search reads titles, summaries and milestones', async () => {
   await filesScreen();
-  const pill = (label: string) => Array.from(document.querySelectorAll('[role="radio"]')).find((each) => each.textContent?.startsWith(label));
+  const chooseKind = (label: string) => {
+    const enter = (element: Element) => act(() => { element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    enter(button('Kind'));
+    enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent?.startsWith(label)) as Element);
+  };
   click('Type');
   expect(layout().map((each) => each[0])).toEqual(['Docs', 'Reports', 'Designs', 'Screenshots', 'Uploads']);
   click('Recent');
   expect(layout()).toEqual([[null, 'shot.png', 'Design spec', 'arch.md', 'Smoke 12-12', 'notes.pdf', 'Old design']]);
-  act(() => (pill('Reports') as HTMLElement).click());
+  chooseKind('Reports');
   expect(layout()[0]?.slice(1)).toEqual(['Design spec', 'Smoke 12-12']);
-  act(() => (pill('All') as HTMLElement).click());
+  expect(document.body.textContent).toContain('2 files');
+  chooseKind('All');
   search('RUNTIME'); // a Living Doc's summary
   expect(layout()[0]?.slice(1)).toEqual(['arch.md']);
   search('milestone 71'); // the milestone a file is attached to
@@ -172,6 +177,19 @@ test('Type and Recent lay the same files out flat; Kind narrows with live counts
   expect(layout()[0]?.slice(1)).toEqual(['Smoke 12-12']);
   search('zzz');
 });
+test('phone kind sheet narrows search results and removing the chip preserves the search', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }));
+  await filesScreen();
+  click('Recent');
+  search('design');
+  click('Filter');
+  clickIn('Reports');
+  clickIn('Done');
+  expect(layout()).toEqual([[null, 'Design spec']]);
+  click('Remove');
+  expect(layout()).toEqual([[null, 'Design spec', 'Old design']]);
+});
+
 test('a file opens in the viewer, a design only inside the sandboxed frame', async () => {
   await filesScreen();
   act(() => row('Design spec').click());
