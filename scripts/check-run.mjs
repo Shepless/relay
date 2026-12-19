@@ -174,7 +174,7 @@ export function finalReport({ results, skipped }, seconds) {
  * (a core file's dependents re-check; a leaf edit is far cheaper); ESLint on contract+storage clean 4.0 s, warm 0.9 s.
  */
 /** Everything whose change must discard the per-worktree lint and test type-check caches (dist/cache). */
-export const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'eslint.config.mjs', 'tsconfig.base.json', 'tsconfig.test.json'];
+const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'eslint.config.mjs', 'tsconfig.base.json', 'tsconfig.test.json'];
 
 /**
  * A key over the toolchain: Node version plus the content of the lockfile and configs. ESLint's cache tracks its own
