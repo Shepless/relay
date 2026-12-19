@@ -93,10 +93,10 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
         <MilestoneProgress milestone={milestone} />
       </Row>
       <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} touch />
+      <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
       {milestone.slices.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." />
         : entries.length === 0 ? <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />
         : <WorkRows>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</WorkRows>}
-      <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
     </DrillPage>
   );
 }

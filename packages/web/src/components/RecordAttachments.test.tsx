@@ -189,3 +189,11 @@ test('the picker shows loading, then a failed listing with Retry, then the files
   await screen.answer('files.list', { files: [], retentionDays: null });
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('No project files yet.');
 });
+test('a read-only line (archived milestone) keeps the label and chips but offers no Attach or Detach', async () => {
+  const screen = await render({ variant: 'milestone', target: { target: 'milestone', milestoneId: SLICE }, readOnly: true, attachments: [own('designs/drawer-chips.html')] });
+  await screen.answer('files.list', LISTING);
+  expect(rows()).toEqual(['Drawer chips']);
+  expect(document.querySelector('section')?.textContent).toContain('Attached');
+  expect(document.querySelector('[aria-label^="Detach"]')).toBeNull();
+  expect(Array.from(document.querySelectorAll('button')).some((each) => each.textContent?.trim() === 'Attach')).toBe(false);
+});

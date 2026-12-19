@@ -150,7 +150,7 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
   );
   const layout = { railHeader, rail };
   if (filter.scope === 'archived') return (
-    <MasterDetail {...layout} listBar={<Button variant="ghost" size="sm" disabled>Attach</Button>}>
+    <MasterDetail {...layout} {...(milestone && { detailHeader: <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} readOnly /> })}>
       {empty ?? <ArchivedMilestones archived={milestone ? { ...archived, plan: { milestones: [milestone] } } : archived} busy={changes.busy} onUnarchive={changes.unarchive} layout="inline" />}
     </MasterDetail>
   );
@@ -176,13 +176,12 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
         {highlighting && <Button size="sm" variant="ghost" onClick={onClearHighlight}>Clear highlight</Button>}
       </Row>
       <MilestoneBranch key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
+      <MilestoneAttachments key={`attached-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} />
     </>
   );
   return (
     <MasterDetail {...layout} detailHeader={header} listBar={
-      <SliceFilters index={index} milestone={milestone} phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter}>
-        <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
-      </SliceFilters>
+      <SliceFilters index={index} milestone={milestone} phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter} />
     }>
       {mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows entries={entries} projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />}
     </MasterDetail>

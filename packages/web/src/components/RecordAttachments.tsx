@@ -55,6 +55,8 @@ type LineProps = {
   readonly target: AttachTarget;
   readonly targetLabel?: string | undefined;
   readonly milestoneLabel?: string | undefined;
+  /** Shows the records without Attach or Detach (an archived milestone). */
+  readonly readOnly?: boolean;
 });
 
 interface Row extends ShownAttachment { readonly title: string; readonly missing: boolean }
@@ -81,11 +83,11 @@ export function AttachmentLine(props: LineProps) {
   const kept = useMemo(() => list.records && new Set(list.records.map((file) => file.path)), [list.records]);
   const rows = attachments.map((item) => ({ ...item, title: recordTitleOf(item.path), missing: kept !== null && !kept.has(item.path) }));
   const current = rows.find((row) => row.path === opened);
-  const controls = props.variant === 'chat' ? {} : { detach, milestone: props.milestoneLabel ?? 'milestone' };
-  const picker = props.variant !== 'chat' && <AttachRecordPopover {...props} list={list} targetLabel={props.targetLabel} milestoneLabel={props.milestoneLabel} />;
+  const controls = props.variant === 'chat' || props.readOnly ? {} : { detach, milestone: props.milestoneLabel ?? 'milestone' };
+  const picker = props.variant !== 'chat' && !props.readOnly && <AttachRecordPopover {...props} list={list} targetLabel={props.targetLabel} milestoneLabel={props.milestoneLabel} />;
   return (
     <section aria-label="Attached records" className={cn('min-w-0', variant === 'slice' ? '[--under:var(--card)]' : '[--under:var(--background)]')}>
-      <ChipRow loading={rows.length > 0 && kept === null && list.error === null} picker={picker}>
+      <ChipRow labelled={variant !== 'chat'} loading={rows.length > 0 && kept === null && list.error === null} picker={picker}>
         {rows.map((row) => <AttachmentChip key={row.path} row={row} busy={detaching.has(row.path)} open={setOpened} active={row === current} {...controls} />)}
       </ChipRow>
       {error && <p role="alert" className="caption wrap-anywhere text-destructive">{error}</p>}
@@ -149,8 +151,8 @@ function AttachmentChip({ row, busy, active, open, ...controls }: ChipProps) {
   );
 }
 
-function ChipRow({ children, loading, picker }: {
-  readonly children: readonly ReactElement[]; readonly loading: boolean; readonly picker: ReactNode;
+function ChipRow({ children, loading, picker, labelled }: {
+  readonly labelled: boolean; readonly children: readonly ReactElement[]; readonly loading: boolean; readonly picker: ReactNode;
 }) {
   const count = children.length;
   const phone = useMediaQuery(BELOW_MD);
@@ -191,10 +193,10 @@ function ChipRow({ children, loading, picker }: {
   const overflow = count > limit;
   return (
     <div ref={line} className="relative flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-3 md:gap-y-1.5">
-      {picker && count > 0 && <span data-fixed className="label inline-flex items-center gap-1 tabular-nums">
+      {labelled && count > 0 && <span data-fixed className="label inline-flex items-center gap-1 tabular-nums">
         <Icon name="paperclip" size={14} className="md:hidden" /><span className="hidden md:inline">Attached</span>{count}
       </span>}
-      {count === 0 && picker && <span className="caption text-muted-foreground">No attachments yet</span>}
+      {count === 0 && labelled && <span className="caption text-muted-foreground">No attachments yet</span>}
       {loading ? (
         <span aria-busy="true" className="flex min-w-0 flex-1 gap-1.5"><Skeleton className="h-8 w-24 md:h-6" /><Skeleton className="h-8 w-16 md:h-6" /></span>
       ) : children.map((child, index) => (

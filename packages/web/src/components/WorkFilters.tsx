@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { Button, IconButton } from './relay/Button';
 import { Input, Select } from './relay/Form';
 import { PickRow } from './relay/Mobile';
@@ -129,11 +129,10 @@ interface ListProps extends FilterProps, FilterSource {
   readonly shownCount: number;
   readonly disabled?: boolean;
   readonly phone: boolean;
-  readonly children?: ReactNode;
 }
 
 export function SliceFilters(props: ListProps) {
-  const { filter, onChange, types, shownCount, disabled = false, phone, children } = props;
+  const { filter, onChange, types, shownCount, disabled = false, phone } = props;
   const [searching, setSearching] = useState(false);
   const result = <span className="md:ml-auto max-md:mr-auto text-xs text-muted-foreground tabular-nums">{shownCount} {shownCount === 1 ? 'slice' : 'slices'}</span>;
   const search = <Input disabled={disabled} type="search" icon="search" variant="quiet" size={phone ? 'touch' : 'sm'} autoFocus={phone} aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className={phone ? 'flex-1' : 'w-44'} />;
@@ -155,7 +154,6 @@ export function SliceFilters(props: ListProps) {
       <Select disabled={disabled} variant="ghost" size="sm" aria-label="Work type" label="Type" value={filter.type}
         options={[{ value: 'all', label: 'All' }, ...types.map((slug) => ({ value: slug, label: <SliceWorkType slug={slug} /> }))]}
         onValueChange={(type) => onChange({ ...filter, type })} />
-      {children}
       <ActiveFilters {...props} />
     </>
   );

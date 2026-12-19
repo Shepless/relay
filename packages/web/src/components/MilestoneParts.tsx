@@ -25,13 +25,13 @@ export const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-inset ring-
 const name = (milestone: Milestone) => (milestone.code === null ? milestone.title : `${milestone.code} · ${milestone.title}`);
 
 /** The records attached to a milestone as calm header chips (each reaches all its slices), with the reason a failed detach or open gives. */
-export function MilestoneAttachments({ projectId, milestone }: { readonly projectId: string; readonly milestone: Milestone }) {
+export function MilestoneAttachments({ projectId, milestone, readOnly = false }: { readonly projectId: string; readonly milestone: Milestone; readonly readOnly?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <AttachmentLine
         variant="milestone" projectId={projectId} target={{ target: 'milestone', milestoneId: milestone.milestoneId }} attachments={milestone.attachments ?? []}
-        targetLabel={name(milestone)} onError={setError}
+        targetLabel={name(milestone)} readOnly={readOnly} onError={setError}
       />
       {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
