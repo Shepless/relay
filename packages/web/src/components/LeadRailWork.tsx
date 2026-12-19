@@ -6,11 +6,12 @@ import { useMediaQuery } from '../ui/use-media-query';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
-import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailCard, RailGroup } from './lead-rail-parts';
+import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailGroup } from './lead-rail-parts';
 import { playbookStepMs, spent, TRACK_STATE } from './PlaybookRunCard';
 import type { RunningAgent } from './lead-chat-state';
 import { CardError, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
+import { ItemCard } from './relay/ItemCard';
 import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, StatusDot, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { BrandIcon } from './relay/BrandIcon';
@@ -95,16 +96,16 @@ function RetryButton({ projectId, sliceId }: { projectId: string; sliceId: Slice
   </>;
 }
 
-function WorkCard({ attention, retry, ...card }: ComponentProps<typeof RailCard> & {
+function WorkCard({ attention, retry, ...card }: ComponentProps<typeof ItemCard> & {
   attention: Attention | undefined;
   retry?: ReactElement | undefined;
 }) {
-  if (!attention) return <RailCard {...card} />;
+  if (!attention) return <ItemCard {...card} />;
   const failed = attention.action === 'retry';
   const review = attention.action === 'review';
   return (
     <div className={`rounded-xl ring-1 ring-inset ${failed ? 'ring-destructive/20' : 'ring-warning/20'}`}>
-      <RailCard {...card} indicator={<StatusDot tone={failed ? 'failed' : 'needs_user'} className="size-2 rotate-0 rounded-full ring-4 ring-current/10" />} />
+      <ItemCard {...card} indicator={<StatusDot tone={failed ? 'failed' : 'needs_user'} className="size-2 rotate-0 rounded-full ring-4 ring-current/10" />} />
       <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5">
         {failed && retry}
         <Button size="sm" className="rounded-full" variant={review ? 'primary' : 'ghost'} onClick={card.onClick}>
