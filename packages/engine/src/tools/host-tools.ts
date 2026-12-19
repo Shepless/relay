@@ -283,8 +283,8 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     workflow: {
       /** Saves a whole workflow, held to the efforts its subscriptions offer. */
       save: async (args) => {
-        const workflow = withNulls(args.workflow as Workflow);
-        const { quota } = places.snapshots();
+        const { quota, workflows } = places.snapshots();
+        const workflow = withNulls(args.workflow as Workflow, workflows?.workflows);
         const problems = effortProblems(workflow, quota?.subscriptions ?? []);
         if (problems.length > 0) throw new Error(problems.join('; '));
         return bridge.host('global.workflows.change', { op: 'save', workflow, ...scopeOf(args, projectId) });
@@ -350,13 +350,21 @@ export const scopeOf = (args: Args, projectId: string): { projectId?: string } =
 
 /**
  * `workflow` as the host takes it: a step's role, adapter or idle limit left out is none (null), and a model's effort
- * `default` (the runner's own) is stored as none, as the workflow editor stores it.
+ * `default` (the runner's own) is stored as none, as the workflow editor stores it. A step saved without a `brief`
+ * keeps the one already saved (so a round trip of `ai_tools` output, which leaves briefs out, never wipes playbooks);
+ * a blank `brief` clears it.
  */
-function withNulls(workflow: Workflow): Workflow {
+function withNulls(workflow: Workflow, saved: readonly Workflow[] | undefined): Workflow {
+  const savedSteps = saved?.find((each) => each.slug === workflow.slug)?.steps;
+  const withBrief = (each: WorkflowStep): WorkflowStep => {
+    const { brief, ...rest } = each;
+    const kept = brief === undefined ? savedSteps?.find((old) => old.step_name === each.step_name)?.brief : brief.trim() === '' ? undefined : brief;
+    return kept === undefined ? rest : { ...rest, brief: kept };
+  };
   const slot = ({ effort, ...rest }: WorkflowStep['models'][number]) => (effort === undefined || effort === 'default' ? rest : { ...rest, effort });
   const step = (each: Partial<WorkflowStep> & Omit<WorkflowStep, 'role' | 'adapter' | 'idle_timeout_ms'>): WorkflowStep =>
     ({ ...each, models: each.models.map(slot), role: each.role ?? null, adapter: each.adapter ?? null, idle_timeout_ms: each.idle_timeout_ms ?? null });
-  return { ...workflow, steps: workflow.steps.map(step) };
+  return { ...workflow, steps: workflow.steps.map((each) => step(withBrief(each))) };
 }
 
 /**

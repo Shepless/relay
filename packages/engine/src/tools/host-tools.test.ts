@@ -276,6 +276,19 @@ test('workflow save carries a model step\'s playbook brief and output to the hos
     .rejects.toThrow('workflow.steps[0].output: expected one of none, report, design, verdict, slices, code, got "essay"');
 });
 
+test('workflow save keeps a step\'s saved brief when brief is omitted, replaces it with a new one and clears it with a blank one', async () => {
+  const { call, snapshots } = lead();
+  snapshots.workflows = { workflows: [{ ...QUICK, steps: [{ ...STEP, brief: 'Saved playbook.' }] }] };
+  const savedBrief = async (step: Record<string, unknown>) => {
+    const { sent } = await call('workflow', { action: 'save', workflow: { ...QUICK, steps: [step] } });
+    return (sent[0] as unknown as { input: { workflow: { steps: { brief?: string }[] } } }).input.workflow.steps[0];
+  };
+  expect((await savedBrief(STEP))?.brief).toBe('Saved playbook.');
+  expect((await savedBrief({ ...STEP, brief: 'New playbook.' }))?.brief).toBe('New playbook.');
+  expect(await savedBrief({ ...STEP, brief: '' })).not.toHaveProperty('brief');
+  expect(await savedBrief({ ...STEP, step_name: 'other' })).not.toHaveProperty('brief');
+});
+
 test('integration mcp_add and mcp_edit name the owner\'s next step, and an edit of a local command server is refused', async () => {
   const { call } = lead();
   const added = await call('integration', { action: 'mcp_add', name: 'Docs', url: 'https://mcp.example.com/mcp', authMode: 'none' });

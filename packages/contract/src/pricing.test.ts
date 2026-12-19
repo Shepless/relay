@@ -18,6 +18,10 @@ test('every model id routes to its family first, then its tier; ids Relay does n
     ['gpt-5-nano', 'openai-gpt-5-nano'], ['gpt-5-mini', 'openai-gpt-5-mini'], ['gpt-4o-mini', 'openai-gpt-5-mini'], ['gpt-5-pro', 'openai-gpt-5-pro'],
     ['gpt-5.3-codex', 'openai-gpt-5.2-codex'], ['gpt-5.2', 'openai-gpt-5.2-codex'], ['gpt-5.1-codex:fast', 'openai-gpt-5-codex'], ['gpt-5', 'openai-gpt-5-codex'],
     ['codex', 'openai-gpt-5-codex'], ['o4-mini', 'openai-o4-mini'], ['o3-pro', 'openai-o3-pro'], ['o3', 'openai-o3'], ['o1', 'openai-o3'],
+    ['gemini-helium', 'gemini-helium'], ['gpt-6.3-astra', 'openai-gpt-6.3-astra'], ['gpt-6.2-sol', 'openai-gpt-6.2-sol'], ['gpt-6.1-terra', 'openai-gpt-6.1-terra'],
+    ['gpt-6-luna', 'openai-gpt-6-luna'], ['gpt-5.6-luna', 'openai-gpt-6-luna'],
+    // An unknown future tier is never priced as gpt-5-codex.
+    ['gpt-9', null], ['gpt-6', null],
     [null, null], ['', null], ['default', null], ['claude-opus-9', null], ['llama-4', null],
   ];
   for (const [modelId, pricingId] of cases) expect(resolveModelRates(modelId)?.id ?? null, String(modelId)).toBe(pricingId);
@@ -40,7 +44,15 @@ test('a cost estimate prices output and thought alike, switches to long-context 
   expect(cost('haiku', tokens(60_000, 100_000, 41_000))[0]).toBeCloseTo((60_000 * 0.5 + 100_000 * 2.5 + 41_000 * 0.05) / M, 9);
   expect(cost('gemini-3.1-pro', tokens(200_000, M))[0]).toBeCloseTo(0.4 + 12, 9);
   expect(cost('gemini-3.1-pro', tokens(200_001, M))[0]).toBeCloseTo((200_001 * 4) / M + 18, 9);
-  for (const unknown of [null, 'default', 'mystery-model']) {
+  expect(cost('gpt-6.3-astra', tokens(100_000, M, 100_000, 72_000))[0]).toBeCloseTo((100_000 * 8 + 100_000 * 0.4 + 72_000 * 8) / M + 40, 9);
+  expect(cost('gpt-6.3-astra', tokens(M, M, M, M))[0]).toBeCloseTo(16 + 80 + 0.8 + 16, 9); // prompt 3M > 272k: long-context rates
+  expect(cost('gpt-6.2-sol', tokens(272_000, M))[0]).toBeCloseTo(0.544 + 10, 9);
+  expect(cost('gpt-6.2-sol', tokens(272_001, M))[0]).toBeCloseTo((272_001 * 4) / M + 20, 9);
+  expect(cost('gpt-6.1-terra', tokens(200_000, M, 72_000))[0]).toBeCloseTo((200_000 * 1 + 72_000 * 0.05) / M + 5, 9);
+  expect(cost('gpt-6.1-terra', tokens(200_001, M, 72_000))[0]).toBeCloseTo((200_001 * 2 + 72_000 * 0.1) / M + 7.5, 9);
+  expect(cost('gpt-6-luna', tokens(M, M, M, M))[0]).toBeCloseTo(0.2 + 1 + 0.02 + 0.25, 9);
+  expect(cost('gemini-helium', tokens(M, M, M, M))[0]).toBeCloseTo(1.5 + 7.5 + 0.075 + 1.5, 9);
+  for (const unknown of [null, 'default', 'mystery-model', 'gpt-9']) {
     expect(estimateCost(unknown, tokens(M))).toEqual({ costUsd: 0, costSource: 'unknown', pricingId: null });
   }
   expect(COST_SOURCES).toContain(cost('opus', tokens(1))[1]);
