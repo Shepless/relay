@@ -103,7 +103,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
   const phone = useMediaQuery(BELOW_MD);
   const { opened, open } = useOpenedSlice(linkedSlice, clearSlice);
   const { plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types } = useWorkData(projectId);
-  const scope = <WorkScope filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} />;
+  const scope = <WorkScope filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} phone={false} />;
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
   const drilled = phone && filter.scope === 'active' && pending.error === null ? milestoneOf(plan, linked) : undefined;
   const content = plan === null ? null : (

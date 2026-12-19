@@ -56,17 +56,18 @@ interface FilterProps {
   readonly onChange: (filter: WorkFilter) => void;
 }
 
-/** Fills the desktop rail header; a phone switches scope in the Filter sheet instead (`PhoneWorkHeader`). */
-export function WorkScope({ filter, onChange, active, archived }: FilterProps & {
+/** Fills the desktop rail header; on a phone it is board A's 32px touch bar, full width inside the Filter sheet. */
+export function WorkScope({ filter, onChange, active, archived, phone }: FilterProps & {
   readonly active: number | undefined;
   readonly archived: number | undefined;
+  readonly phone: boolean;
 }) {
   const disabled = active === undefined;
   const items = [
     { value: 'active', label: 'Active', disabled, ...(active === undefined ? {} : { count: active }) },
     { value: 'archived', label: 'Archived', disabled, ...(archived === undefined ? {} : { count: archived }) },
   ];
-  return <SegmentedControl aria-label="Milestones shown" block size="sm" items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
+  return <SegmentedControl aria-label="Milestones shown" block size={phone ? 'touch' : 'sm'} items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
 }
 
 /**
@@ -82,12 +83,7 @@ export function PhoneWorkHeader({ filter, onChange, active, archived, query, onQ
   const [searching, setSearching] = useState(false);
   const [open, setOpen] = useState(false);
   const expanded = searching || query !== '';
-  const disabled = active === undefined;
   const on = filter.scope === 'archived';
-  const count = (value: number | undefined) => value === undefined ? null : <span className="text-xs text-muted-foreground tabular-nums">{value}</span>;
-  const pick = (scope: Scope, label: string, value: number | undefined) => (
-    <PickRow selected={filter.scope === scope} trailing={count(value)} onClick={() => !disabled && onChange({ ...filter, scope })}>{label}</PickRow>
-  );
   return (
     <>
       <PageHeader
@@ -109,8 +105,8 @@ export function PhoneWorkHeader({ filter, onChange, active, archived, query, onQ
         footer={<Button variant="primary" size="md" block onClick={() => setOpen(false)}>Done</Button>}
       >
         <div className="px-2"><RailLabel>Show</RailLabel></div>
-        {pick('active', 'Active', active)}
-        {pick('archived', 'Archived', archived)}
+        <div className="px-2"><WorkScope filter={filter} onChange={onChange} active={active} archived={archived} phone /></div>
+        <p className="px-2 text-xs text-muted-foreground">Archived milestones are shipped work you put away. Open one to unarchive it.</p>
       </Sheet>
     </>
   );

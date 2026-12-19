@@ -87,7 +87,7 @@ test("Relay's controls are drawn at board A's touch sizes", () => {
   expect(extras).toContain("REMOVE_TOUCH = 'touch-target z-10'");
   expect(extras).toMatch(/onClick=\{onRemove\} className=\{cn\(REMOVE_TOUCH,/);
   // Board A: segmented controls are the 32px touch bar on phones, full width only inside sheets.
-  expect(read('components/WorkFilters.tsx')).toContain("block={!phone} size={phone ? 'touch' : 'sm'}");
+  expect(read('components/WorkFilters.tsx')).toContain("block size={phone ? 'touch' : 'sm'}");
   const tabs = read('components/relay/Tabs.tsx');
   expect(tabs).toContain("touch: segmentSize('touch'),");
   expect(tabs).toContain("sheet: segmentSize('touch', true),");
