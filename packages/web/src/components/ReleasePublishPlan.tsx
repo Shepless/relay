@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
+import { unwatchedSourcesWarning } from './unwatched-sources-warning';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Switch } from './relay/Form';
@@ -81,7 +82,7 @@ export function useImageDecisions(projectId: string, release: Release, action: I
   return { busy, error, reprobing, decide };
 }
 
-function ImageWarning({ message, children }: { readonly message: string; readonly children: ReactNode }) {
+function ImageWarning({ message, children }: { readonly message: string; readonly children?: ReactNode }) {
   return (
     <div role="alert" className="flex min-w-0 items-start gap-2">
       <Icon name="triangle-alert" size={14} className="mt-0.5 text-warning" />
@@ -119,18 +120,23 @@ function PlannedImages({ actions, release, plan, pushed }: { readonly actions: I
       )}
       <ul aria-label="Images to publish" className="flex min-w-0 flex-col gap-1.5">
         {plan.items.map((item) => (
-          <li key={item.id} className="flex min-w-0 items-center gap-3">
-            <Switch
-              aria-label={item.locked ? `${item.label} (always published)` : `Publish ${item.label}`}
-              checked={item.included}
-              disabled={item.locked || !editable || busy}
-              onCheckedChange={(included) => decide({ decision: 'set_images', imageOverrides: { [item.id]: included } })}
-            />
-            <ImageLine label={item.label} image={item.image} tags={item.tags} muted={!item.included}>
-              <Badge variant="outline">{REASON_LABEL[item.reason]}</Badge>
-              {item.hasVerify && <Badge variant="outline">Verify</Badge>}
-              <PushedMark image={digests.get(item.id)} />
-            </ImageLine>
+          <li key={item.id} className="flex min-w-0 flex-col gap-1">
+            <div className="flex min-w-0 items-center gap-3">
+              <Switch
+                aria-label={item.locked ? `${item.label} (always published)` : `Publish ${item.label}`}
+                checked={item.included}
+                disabled={item.locked || !editable || busy}
+                onCheckedChange={(included) => decide({ decision: 'set_images', imageOverrides: { [item.id]: included } })}
+              />
+              <ImageLine label={item.label} image={item.image} tags={item.tags} muted={!item.included}>
+                <Badge variant="outline">{REASON_LABEL[item.reason]}</Badge>
+                {item.hasVerify && <Badge variant="outline">Verify</Badge>}
+                <PushedMark image={digests.get(item.id)} />
+              </ImageLine>
+            </div>
+            {item.unwatchedSources && item.unwatchedSources.length > 0 && (
+              <ImageWarning message={unwatchedSourcesWarning(item.label, item.unwatchedSources)} />
+            )}
           </li>
         ))}
       </ul>
