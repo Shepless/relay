@@ -1,16 +1,15 @@
 import type { TriggerId } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
-import { firesText, lastRunTone, TriggerOutputPane, UnreadDot } from '../components/TriggerOutputPane';
+import { firesText, lastRunTone, TriggerHeader, TriggerOutputPane, UnreadDot } from '../components/TriggerOutputPane';
 import { TriggerSheet, useThinkingWorkflows, type Trigger, type TriggerPrefill, type TriggerSave } from '../components/TriggerSheet';
 import { Button, IconButton } from '../components/relay/Button';
 import { Banner, Skeleton } from '../components/relay/Extras';
 import { Switch } from '../components/relay/Form';
-import { Icon } from '../components/relay/Icon';
 import { Row, Text } from '../components/relay/Layout';
 import { EmptyState, Panel, PanelRow, StatusRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, type StatusTone } from '../components/relay/Status';
-import { Page, Rail, RailItem } from '../components/relay/Templates';
+import { MasterDetail, Page, Rail, RailItem } from '../components/relay/Templates';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -136,13 +135,12 @@ function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: str
   const onNew = () => sheets.open({ editing: null, prefill: null });
   const listed = triggers !== null && triggers.length > 0;
   let body: ReactNode;
-  if (listed) body = <Browser projectId={projectId} triggers={triggers} shown={selection.shown} phone={phone} workflowTitle={workflowTitle} changes={changes} onChoose={selection.choose} onEdit={(trigger) => sheets.open({ editing: trigger, prefill: null })} />;
+  if (listed) body = <Browser onNew={onNew} projectId={projectId} triggers={triggers} shown={selection.shown} phone={phone} workflowTitle={workflowTitle} changes={changes} onChoose={selection.choose} onEdit={(trigger) => sheets.open({ editing: trigger, prefill: null })} />;
   else if (triggers !== null) body = <Welcome onNew={onNew} onStarter={sheets.startFrom} />;
   else body = view.status === 'error' ? <ReadFailure message={view.message} onRetry={onRetry} /> : <Loading phone={phone} />;
   return (
     <>
-      {/* an opened trigger on a phone has its own header (the DrillPage's) */}
-      {!(phone && selection.shown !== undefined) && <PageHeader title="Triggers" actions={listed ? <NewTrigger phone={phone} onNew={onNew} /> : undefined} />}
+      <PageHeader title="Triggers" />
       {changes.toggleError !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{changes.toggleError}</span></Banner>}
       {body}
       <SheetHost sheets={sheets} workflows={workflows} changes={changes} />
@@ -153,7 +151,7 @@ function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: str
 /** New trigger, once there is a list to add to (the welcome page has its own). */
 function NewTrigger({ phone, onNew }: { readonly phone: boolean; readonly onNew: () => void }) {
   if (phone) return <IconButton icon="plus" label="New trigger" size="touch" onClick={onNew} />;
-  return <Button icon="plus" onClick={onNew}>New trigger</Button>;
+  return <Button variant="ghost" size="sm" icon="plus" onClick={onNew}>New trigger</Button>;
 }
 
 /** The add/edit sheet while one is open, mounted per trigger so each opening starts from its saved values. */
@@ -175,6 +173,7 @@ function SheetHost({ sheets, workflows, changes }: { readonly sheets: ReturnType
 }
 
 interface BrowserProps {
+  readonly onNew: () => void;
   readonly projectId: string;
   readonly triggers: readonly Trigger[];
   readonly shown: Trigger | undefined;
@@ -186,22 +185,32 @@ interface BrowserProps {
 }
 
 /** The list rail beside the shown trigger on a desktop; on a phone, the list or the opened trigger. */
-function Browser({ projectId, triggers, shown, phone, workflowTitle, changes, onChoose, onEdit }: BrowserProps) {
+function Browser({ onNew, projectId, triggers, shown, phone, workflowTitle, changes, onChoose, onEdit }: BrowserProps) {
   const titleOf = (trigger: Trigger): string => trigger.name || workflowTitle(trigger.workflowSlug);
-  if (phone && shown === undefined) return <TriggerPanel triggers={triggers} titleOf={titleOf} changes={changes} onChoose={onChoose} />;
-  const rail = <TriggerRail triggers={triggers} selectedId={shown?.triggerId ?? null} titleOf={titleOf} changes={changes} onChoose={onChoose} />;
-  if (shown === undefined) return null;
-  return (
-    <TriggerOutputPane
-      key={shown.triggerId}
-      projectId={projectId}
-      trigger={shown}
-      title={titleOf(shown)}
-      workflowTitle={workflowTitle(shown.workflowSlug)}
+  const [starts, setStarts] = useState(0);
+  const [lastPick, setLastPick] = useState<TriggerId | null>(null);
+  const rail = (
+    <TriggerRail
+      triggers={triggers}
+      selectedId={shown?.triggerId ?? lastPick}
+      titleOf={titleOf}
+      changes={changes}
       phone={phone}
-      rail={rail}
-      onEdit={() => onEdit(shown)}
+      onNew={onNew}
+      onChoose={(id) => { setLastPick(id); onChoose(id); }}
     />
+  );
+  const detail = shown && { projectId, trigger: shown, title: titleOf(shown), phone };
+  return (
+    <MasterDetail
+      rail={rail}
+      phoneDetail={{ open: shown !== undefined, backLabel: 'Triggers', onBack: () => navigate(projectHref(projectId, 'triggers')) }}
+      detailHeader={detail && (
+        <TriggerHeader key={detail.trigger.triggerId} {...detail} onEdit={() => onEdit(detail.trigger)} onStarted={() => setStarts((count) => count + 1)} />
+      )}
+    >
+      {detail && <TriggerOutputPane key={detail.trigger.triggerId} {...detail} workflowTitle={workflowTitle(detail.trigger.workflowSlug)} starts={starts} />}
+    </MasterDetail>
   );
 }
 
@@ -257,6 +266,9 @@ function Welcome({ onNew, onStarter }: { readonly onNew: () => void; readonly on
 const toneOf = (trigger: Trigger): StatusTone => (trigger.enabled ? lastRunTone(trigger) : 'archived');
 
 interface TriggerListProps {
+  readonly selectedId: TriggerId | null;
+  readonly phone: boolean;
+  readonly onNew: () => void;
   readonly triggers: readonly Trigger[];
   readonly titleOf: (trigger: Trigger) => string;
   readonly changes: Pick<ReturnType<typeof useTriggerChanges>, 'toggling' | 'toggle'>;
@@ -276,41 +288,20 @@ function TriggerText({ trigger, title }: { readonly trigger: Trigger; readonly t
   );
 }
 
-/** A desktop's rail: each trigger's status dot, title, unread cue, what fires it, and its Enable switch. */
-function TriggerRail({ triggers, selectedId, titleOf, changes, onChoose }: TriggerListProps & { readonly selectedId: TriggerId | null }) {
+/** Trigger rail: each trigger's status dot, title, unread cue, what fires it, and its Enable switch. */
+function TriggerRail({ phone, onNew, triggers, selectedId, titleOf, changes, onChoose }: TriggerListProps) {
   return (
-    <Rail label="Triggers" count={triggers.length}>
+    <Rail label="Triggers" count={triggers.length} action={<NewTrigger phone={phone} onNew={onNew} />}>
       {triggers.map((trigger) => {
         const title = titleOf(trigger);
         return (
           <RailItem key={trigger.triggerId} selected={trigger.triggerId === selectedId} onClick={() => onChoose(trigger.triggerId)}>
             <StatusDot tone={toneOf(trigger)} className="mt-1.5" />
             <TriggerText trigger={trigger} title={title} />
-            <Switch aria-label={`Enable ${title}`} checked={trigger.enabled} disabled={changes.toggling === trigger.triggerId} onCheckedChange={(enabled) => changes.toggle(trigger, enabled)} />
+            <Switch touch={phone} aria-label={`Enable ${title}`} checked={trigger.enabled} disabled={changes.toggling === trigger.triggerId} onCheckedChange={(enabled) => changes.toggle(trigger, enabled)} />
           </RailItem>
         );
       })}
     </Rail>
-  );
-}
-
-/** A phone's list: one panel, each row with its Enable switch, opening the trigger. */
-function TriggerPanel({ triggers, titleOf, changes, onChoose }: TriggerListProps) {
-  return (
-    <Page>
-      <Panel className={LIST_STYLE}>
-        {triggers.map((trigger) => {
-          const title = titleOf(trigger);
-          return (
-            <PanelRow key={trigger.triggerId} touch onClick={() => onChoose(trigger.triggerId)}>
-              <StatusDot tone={toneOf(trigger)} />
-              <TriggerText trigger={trigger} title={title} />
-              <Switch touch aria-label={`Enable ${title}`} checked={trigger.enabled} disabled={changes.toggling === trigger.triggerId} onCheckedChange={(enabled) => changes.toggle(trigger, enabled)} />
-              <Icon name="chevron-right" className="text-muted-foreground" />
-            </PanelRow>
-          );
-        })}
-      </Panel>
-    </Page>
   );
 }

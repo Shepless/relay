@@ -67,8 +67,6 @@ const panelRows = (title: string) => {
   const panel = Array.from(document.querySelectorAll('section')).find((each) => each.querySelector('header')?.textContent?.startsWith(title));
   return Array.from(panel?.querySelectorAll<HTMLElement>('[role="button"]') ?? []);
 };
-/** Every pressable row on the page: on a phone, the list's rows. */
-const pressables = () => Array.from(document.querySelectorAll<HTMLElement>('[role="button"]'));
 const heading = () => document.querySelector('h2')?.textContent;
 const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');
 /** A sheet field's control, found by its label. */
@@ -272,13 +270,16 @@ test('a phone shows the list, drills into one trigger (marking it read only then
   expect(document.querySelector('[aria-label="Loading triggers"]')).not.toBeNull();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
-  expect(pressables()).toHaveLength(2);
+  expect(rows()).toHaveLength(2);
   expect(screen.calls('triggers.markRead')).toEqual([]);
-  await press(pressables()[0]);
+  click('Enable Weekly review', rows()[1]);
+  expect(screen.calls('triggers.runs')).toEqual([]);
+  await press(rows()[0]);
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
   expect(screen.calls('triggers.markRead')).toHaveLength(1);
-  expect(button('Run now')).toBeDefined(); // the sticky footer
+  expect(button('Run now')).toBeDefined();
   click('Back to Triggers');
   expect(window.location.hash).toBe('#/p/p1/triggers');
-  expect(pressables()).toHaveLength(2);
+  expect(document.activeElement).toBe(rows()[0]);
+  expect(heading()).toBeUndefined();
 });

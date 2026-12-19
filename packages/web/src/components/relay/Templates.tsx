@@ -183,6 +183,8 @@ export function RailItem({ selected, onClick, children }: RailItemProps) {
 }
 
 interface MasterDetailProps {
+  /** URL-backed pages own the push via their option links, including browser Back and Forward. */
+  readonly phoneDetail?: { readonly open: boolean; readonly backLabel: string; readonly onBack: () => void };
   /** A Rail. */
   readonly rail: ReactNode;
   /** Replaces the default label row above the scrolling options. */
@@ -195,32 +197,32 @@ interface MasterDetailProps {
   readonly children: ReactNode;
 }
 
-export function MasterDetail({ rail, railHeader, detailHeader, listBar, toolbar, children }: MasterDetailProps) {
+export function MasterDetail({ phoneDetail, rail, railHeader, detailHeader, listBar, toolbar, children }: MasterDetailProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [opened, setOpened] = useState(false);
   const listboxRef = useRef<HTMLDivElement>(null);
-  const pushed = phone && opened;
-  const returning = useRef(false);
+  const detail = phoneDetail ?? { open: opened, backLabel: 'List', onBack: () => setOpened(false) };
+  const pushed = phone && detail.open;
+  const wasPushed = useRef(false);
   useLayoutEffect(() => {
-    if (returning.current && listboxRef.current) entryOption(listboxRef.current)?.focus();
-    returning.current = false;
+    if (wasPushed.current && !pushed && listboxRef.current) entryOption(listboxRef.current)?.focus();
+    wasPushed.current = pushed;
   }, [pushed]);
-  function back() {
-    returning.current = true;
-    setOpened(false);
+  function push() {
+    if (!phoneDetail) setOpened(true);
   }
   return (
     <>
       {toolbar}
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden wrap-anywhere">
         <div hidden={pushed} className={cn(!pushed && 'flex', phone && 'w-full')}>
-          <MasterList.Provider value={{ header: railHeader, phone, push: () => setOpened(true), listboxRef }}>
+          <MasterList.Provider value={{ header: railHeader, phone, push, listboxRef }}>
             {rail}
           </MasterList.Provider>
         </div>
         {(!phone || pushed) && (
           <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {pushed && <DrillBar autoFocus backLabel="List" onBack={back} />}
+            {pushed && <DrillBar autoFocus backLabel={detail.backLabel} onBack={detail.onBack} />}
             {detailHeader != null && <div className="flex shrink-0 flex-col gap-2.5 px-4 py-3 md:px-6 md:py-4">{detailHeader}</div>}
             {listBar != null && <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-1 text-sm text-muted-foreground tabular-nums md:px-6">{listBar}</div>}
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6">{children}</div>
