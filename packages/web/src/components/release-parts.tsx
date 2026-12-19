@@ -51,17 +51,25 @@ export function ReleaseNotices({ release }: { readonly release: Release }) {
   return <>{noticesOf(release)}</>;
 }
 
+export interface ReleaseActionState {
+  readonly busy: boolean;
+  readonly error: string | null;
+}
+
+export async function runReleaseAction(call: () => Promise<unknown>, update: (state: ReleaseActionState) => void) {
+  update({ busy: true, error: null });
+  try {
+    await call();
+    update({ busy: false, error: null });
+  } catch (failure) {
+    update({ busy: false, error: messageOf(failure) });
+  }
+}
+
 /** Runs one release action at a time, so every button waits on it and a refusal shows under them. */
 export function useReleaseAction() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = async (call: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    await call().catch((failure: unknown) => setError(messageOf(failure)));
-    setBusy(false);
-  };
-  return { busy, error, run };
+  const [state, setState] = useState<ReleaseActionState>({ busy: false, error: null });
+  return { ...state, run: (call: () => Promise<unknown>) => runReleaseAction(call, setState) };
 }
 
 type TrackSteps = ComponentProps<typeof S1StepTrack>['steps'];
@@ -80,6 +88,7 @@ interface NoteFormProps {
   readonly prompt: string;
   /** The note may be left empty. */
   readonly optional?: boolean;
+  readonly draft?: { readonly value: string; readonly onChange: (note: string) => void };
   readonly busy: boolean;
   /** Its buttons are 44px tall: a phone's sticky footer. */
   readonly touch?: boolean;
@@ -88,8 +97,10 @@ interface NoteFormProps {
 }
 
 /** A note field that sends its note trimmed (a required one only once written), or is cancelled. */
-export function NoteForm({ confirm, prompt, optional = false, busy, touch = false, onSend, onCancel }: NoteFormProps) {
-  const [note, setNote] = useState('');
+export function NoteForm({ confirm, prompt, draft, optional = false, busy, touch = false, onSend, onCancel }: NoteFormProps) {
+  const [local, setLocal] = useState('');
+  const note = draft?.value ?? local;
+  const setNote = draft?.onChange ?? setLocal;
   const trimmed = note.trim();
   const size = touch ? 'touch' : 'sm';
   return (

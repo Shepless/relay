@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import { Textarea } from '../ui/textarea';
 import { Button } from './relay/Button';
-import { Callout } from './relay/Extras';
+import { Callout, Skeleton } from './relay/Extras';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Sheet } from './relay/Templates';
 import { Tabs } from './relay/Tabs';
@@ -14,7 +14,7 @@ import { ChatMarkdown } from './ChatMarkdown';
 import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
-import { hasPublishImages, ReleasePublishPlan } from './ReleasePublishPlan';
+import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
 import { milestoneLabel, slicesWord } from './release-train';
 import { ReleaseNotices, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
@@ -35,12 +35,15 @@ interface ReleaseSlideOverProps {
   readonly busy: boolean;
   readonly onAbort: () => void;
   readonly notes: ReturnType<typeof useReleaseNotes>;
+  readonly images: ReturnType<typeof useImageDecisions>;
+  readonly planError: string | null;
+  readonly focusCard: () => void;
   readonly footer: ReactNode;
   readonly onClose: () => void;
 }
 
 export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
-  const { projectId, release, slices, count, phone, onClose } = props;
+  const { projectId, release, count, phone, onClose } = props;
   const [tab, setTab] = useState('overview');
   const tabs = [
     { value: 'overview', label: 'Overview' },
@@ -50,6 +53,11 @@ export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
   ];
   return (
     <Sheet open kind="inspector" onOpenChange={(open) => !open && onClose()}
+      onCloseAutoFocus={(event) => {
+        if (document.activeElement !== document.body) return;
+        event.preventDefault();
+        props.focusCard();
+      }}
       className="tabular-nums wrap-anywhere max-md:h-[88dvh] [&>header>div]:items-start"
       breadcrumb={release.version === null ? 'Release' : `Release ${release.version}`}
       wrapTitle title={plainTitle(milestoneName(release))}
@@ -58,8 +66,9 @@ export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
       footer={release.state === 'released' ? null : <ReleaseFooter {...props} />}>
       <div className="flex min-w-0 flex-col gap-4 p-4 text-[13px] md:px-6">
         {tab === 'overview' && <Overview {...props} />}
-        {tab === 'slices' && (slices?.length ? <IncludedSlices slices={slices} /> : <p>No slices recorded.</p>)}
+        {tab === 'slices' && <ReleaseSlices {...props} />}
         {tab === 'notes' && <ReleaseNotesEditor {...props} />}
+        {props.images.error !== null && <p role="alert" className="small text-destructive">Image update failed · {props.images.error}</p>}
         {props.notes.error !== null && <p role="alert" className="small text-destructive">{props.notes.error}</p>}
         {tab === 'changes' && <ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} />}
       </div>
@@ -89,7 +98,7 @@ function ReleaseFooter({ release, phone, busy, onAbort, footer }: ReleaseSlideOv
   );
 }
 
-function Overview({ projectId, release, pulls, phone }: ReleaseSlideOverProps) {
+function Overview({ release, pulls, phone, images: actions }: ReleaseSlideOverProps) {
   const closed = (release.milestones ?? []).filter((milestone) => milestone.released).map(milestoneLabel);
   const track = release.steps.length > 0;
   const images = hasPublishImages(release);
@@ -101,7 +110,7 @@ function Overview({ projectId, release, pulls, phone }: ReleaseSlideOverProps) {
       {track && <DetailSection title="Steps"><div className="overflow-x-auto"><S1StepTrack steps={stepTrackOf(release.steps)} /></div></DetailSection>}
       {notices && <FlightNotices release={release} phone={phone} />}
       {closed.length > 0 && <p>{closed.join(' · ')}</p>}
-      {images && <ReleasePublishPlan projectId={projectId} release={release} />}
+      {images && <PublishImages release={release} actions={actions} />}
       <PullRequests pulls={pulls} />
     </>
   );
@@ -171,6 +180,20 @@ function DetailSection({ title, children }: { readonly title: string; readonly c
   );
 }
 
+function ReleaseSlices({ slices, planError, count }: ReleaseSlideOverProps) {
+  if (slices?.length) return <IncludedSlices slices={slices} />;
+  if (planError !== null) return <p role="alert" className="small text-destructive">{planError}</p>;
+  if (slices === null) {
+    return (
+      <div role="status" aria-label="Loading slices" aria-busy="true" className="flex flex-col gap-2">
+        <Skeleton className="h-4 w-2/3" />
+        <Skeleton className="h-4 w-1/2" />
+      </div>
+    );
+  }
+  return <p>{count ? 'Slice details unavailable.' : 'No slices recorded.'}</p>;
+}
+
 /** The milestone's slices by work type; on a phone the type drops, so the title keeps its room. */
 function IncludedSlices({ slices }: { readonly slices: readonly PlanSlice[] }) {
   const more = slices.length - INCLUDED_SHOWN;
@@ -198,7 +221,6 @@ const notesEditable = (release: Release): boolean =>
   (release.state === 'pending' || release.state === 'awaiting_gate' || release.state === 'held')
   && !pastPublishPoint(release);
 
-// Keep edits and pending saves on the card so closing the sheet cannot discard them.
 export function useReleaseNotes() {
   const [draft, setDraft] = useState<string | null>(null);
   return { ...useReleaseAction(), draft, setDraft };

@@ -41,18 +41,30 @@ export const hasPublishImages = (release: Release): boolean =>
     : (release.publishPlan?.items.length ?? 0) > 0 || (release.publishedImages?.length ?? 0) > 0 || release.imagesUnchecked === true;
 
 export function ReleasePublishPlan({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
+  const actions = useImageDecisions(projectId, release, useReleaseAction());
+  return (
+    <>
+      <PublishImages release={release} actions={actions} />
+      {actions.error !== null && <p role="alert" className="small text-destructive">{actions.error}</p>}
+    </>
+  );
+}
+
+type ImageActions = ReturnType<typeof useImageDecisions>;
+
+export function PublishImages({ release, actions }: { readonly release: Release; readonly actions: ImageActions }) {
   if (!hasPublishImages(release)) return null;
   const { publishedImages, publishPlan } = release;
   if (release.state === 'released') return publishedImages != null ? <ShippedImages title="Published images" images={publishedImages} /> : null;
-  if (publishPlan != null) return <PlannedImages projectId={projectId} release={release} plan={publishPlan} pushed={publishedImages ?? []} />;
-  if (release.imagesUnchecked === true) return <UncheckedImages projectId={projectId} release={release} />;
+  if (publishPlan != null) return <PlannedImages actions={actions} release={release} plan={publishPlan} pushed={publishedImages ?? []} />;
+  if (release.imagesUnchecked === true) return <UncheckedImages actions={actions} />;
   return publishedImages != null ? <ShippedImages title="Pushed so far" images={publishedImages} /> : null;
 }
 
 /** The owner's decisions about a release's images (`release.decide`), with whether one is in flight and why it failed. */
-function useImageDecisions(projectId: string, release: Release) {
+export function useImageDecisions(projectId: string, release: Release, action: ReturnType<typeof useReleaseAction>) {
   const socket = useTransport();
-  const { busy, error, run } = useReleaseAction();
+  const { busy, error, run } = action;
   const decide = (input: { readonly decision: 'set_images'; readonly imageOverrides: Readonly<Record<string, boolean>> } | { readonly decision: 'reprobe' }) =>
     void run(() => socket.call('release.decide', { releaseId: release.releaseId, ...input }, projectId));
   return { busy, error, decide };
@@ -69,21 +81,20 @@ function ImageWarning({ message, children }: { readonly message: string; readonl
 }
 
 /** A recipe saved or reset dropped the plan, and companion images may be among what the release pushes: they are asked about again before it can go. */
-function UncheckedImages({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
-  const { busy, error, decide } = useImageDecisions(projectId, release);
+function UncheckedImages({ actions }: { readonly actions: ImageActions }) {
+  const { busy, decide } = actions;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">Images to publish</h4>
       <ImageWarning message="The deployment changed, so the images this release pushes have not been checked. Reprobe it before releasing.">
         <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Reprobe</Button>
       </ImageWarning>
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
     </div>
   );
 }
 
-function PlannedImages({ projectId, release, plan, pushed }: { readonly projectId: string; readonly release: Release; readonly plan: Plan; readonly pushed: readonly PublishedImage[] }) {
-  const { busy, error, decide } = useImageDecisions(projectId, release);
+function PlannedImages({ actions, release, plan, pushed }: { readonly actions: ImageActions; readonly release: Release; readonly plan: Plan; readonly pushed: readonly PublishedImage[] }) {
+  const { busy, decide } = actions;
   const editable = editableAt(release);
   const failed = plan.items.filter((item) => item.probeStatus === 'error');
   const digests = new Map(pushed.flatMap((image) => (image.status === 'pushed' ? [[image.id, image] as const] : [])));
@@ -112,7 +123,6 @@ function PlannedImages({ projectId, release, plan, pushed }: { readonly projectI
           </li>
         ))}
       </ul>
-      {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
     </div>
   );
 }

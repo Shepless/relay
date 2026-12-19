@@ -2,7 +2,7 @@
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import type { MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { WorkReleases } from './WorkReleases';
 import { slicesWord } from './release-train';
 type Release = RpcOutput<'release.list'>['releases'][number];
@@ -15,7 +15,7 @@ const release = (over: Partial<Release> = {}): Release => ({
   ...over,
 });
 const SHIPPED = release({ releaseId: 'rel-5', milestoneId: M5, milestoneCode: 'M5', milestoneTitle: 'Settings', version: '3.5.0', state: 'released', commitId: null, releasedAt: Date.now() - 3_600_000 });
-afterEach(() => { unmountPages(); delete (window as { matchMedia?: unknown }).matchMedia; });
+afterEach(() => { unmountPages(); vi.useRealTimers(); delete (window as { matchMedia?: unknown }).matchMedia; });
 
 function render() {
   return renderOnWire(<WorkReleases projectId="p1" />);
@@ -40,9 +40,13 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   await screen.show('releases', { releases: [release()] });
   await click(button('Not yet'));
   change(document.querySelector('textarea') as HTMLElement, '  After the demo ');
+  await openCard();
+  expect(document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value).toBe('  After the demo ');
+  change(document.querySelector('[role="dialog"] textarea') as HTMLElement, '  After the demo today ');
+  await click(button('Close'));
   await click(button('Hold it back'));
   await screen.answer('release.decide', { ok: true });
-  await screen.show('releases', { releases: [release({ notYet: true, notYetNote: 'After the demo' })] });
+  await screen.show('releases', { releases: [release({ notYet: true, notYetNote: 'After the demo today' })] });
   await openMenu();
   await click(menuItem('Dismiss 3.6.0') as Element);
   expect(button('Release 3.6.0').disabled).toBe(true);
@@ -50,7 +54,7 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   expect([document.querySelector('[role="alert"]')?.textContent, button('Release 3.6.0').disabled]).toEqual(['already dismissed', false]);
   await click(button('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([
-    { milestoneId: M6, decision: 'notYet', note: 'After the demo' },
+    { milestoneId: M6, decision: 'notYet', note: 'After the demo today' },
     { milestoneId: M6, decision: 'dismiss' },
     { milestoneId: M6, decision: 'go' },
   ]);
@@ -140,6 +144,15 @@ test('the notes editor previews, saves an edit for a train release and keeps fai
   await click(drawerButton('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([{ releaseId: 'rel-6', decision: 'notYet' }, { releaseId: 'rel-6', decision: 'go' }]);
 });
+test('Slices distinguishes a pending or failed plan from a successful lookup', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [RUNNING({ sliceCount: 1 })] });
+  await openCard();
+  await tab('Slices');
+  expect(document.querySelector('[role="dialog"] [aria-busy="true"]')).not.toBeNull();
+  await screen.failView('plan', 'Plan unavailable');
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('Plan unavailable');
+});
 test('an unpinned milestone release counts and lists only completed slices still available to publish', async () => {
   const screen = render();
   const train = RUNNING({ milestoneId: null, milestoneCode: null, sliceCount: 3 });
@@ -162,13 +175,21 @@ test('an unpinned milestone release counts and lists only completed slices still
   expect(shipped?.textContent).toContain(slicesWord(0));
   expect(Array.from(document.querySelectorAll('ul[aria-label="Included slices"] li'), (row) => row.firstElementChild?.textContent)).toEqual(available);
 });
-test('Changes on a release reads its combined diff only on demand', async () => {
+test('Changes loads on demand, stays open through shipping and Esc focuses the moved card', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const screen = render();
-  await screen.show('releases', { releases: [release()] });
+  await screen.show('releases', { releases: [RUNNING(), SHIPPED] });
+  document.querySelector<HTMLElement>('[data-kind="release"]')?.focus();
   await openCard();
   expect(screen.calls('git.diff')).toEqual([]);
   await tab('Changes');
-  expect(screen.calls('git.diff')).toEqual([{ target: 'release', releaseId: 'rel-6' }]);
+  await screen.show('releases', { releases: [SHIPPED, RUNNING({ state: 'released' })] });
+  expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Changes');
+  expect(screen.calls('git.diff')).toEqual([{ target: 'release', releaseId: 'rel-7' }]);
+  act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  act(() => vi.runOnlyPendingTimers());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(document.querySelectorAll('[data-kind="release"]')[1]);
 });
 const planItem = (over: Partial<NonNullable<Release['publishPlan']>['items'][number]> = {}): NonNullable<Release['publishPlan']>['items'][number] => ({
   id: 'primary', label: 'App', image: 'acme/app', tags: ['3.6.0'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary',
@@ -184,9 +205,15 @@ test('the primary image is locked, companions can be toggled and failed probes r
   expect(switches.map((each) => each.disabled)).toEqual([true, false]);
   expect(document.body.textContent).toContain('could not be checked for Worker: registry timed out');
   await click(switches[1] as Element);
-  await screen.answer('release.decide', { ok: true });
+  await tab('Notes');
+  expect(drawerButton('Release 3.6.0').disabled).toBe(true);
+  await screen.fail('release.decide', 'Image selection refused');
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('Image selection refused');
+  await tab('Overview');
+  expect(document.body.textContent).toContain('Image selection refused');
   await click(button('Retry probe'));
   expect(screen.calls('release.decide')).toEqual([ { releaseId: 'rel-6', decision: 'set_images', imageOverrides: { worker: true } }, { releaseId: 'rel-6', decision: 'reprobe' }]);
+  await screen.answer('release.decide', { ok: true });
   await screen.show('releases', { releases: [release({ state: 'held', lastError: 'no plan', imagesUnchecked: true })] });
   await click(button('Reprobe'));
   expect(screen.calls('release.decide').at(-1)).toEqual({ releaseId: 'rel-6', decision: 'reprobe' });
