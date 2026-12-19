@@ -14,8 +14,10 @@ type ChipProps = {
   | { readonly onRemove?: never; readonly removeLabel?: never }
 );
 
-/** Drawn 32px on touch, 28px for a removable one (the active-filter line); `touch-target` gives both the 44x44 reach. */
+/** Drawn 32px on touch, 28px for a removable one (the active-filter line); `touch-target` gives both the 44x44 reach. A removable
+ * chip's reach belongs to its remove button: REMOVE_TOUCH stacks the button's own 44x44 above the chip's, or the chip's ::after takes the tap. */
 const CHIP_TOUCH = { plain: 'touch-target pointer-coarse:h-8', removable: 'touch-target pointer-coarse:h-7' } as const;
+const REMOVE_TOUCH = 'touch-target z-10';
 
 /** A small attached object: a file, a path, a mention. */
 export function Chip({ icon, onRemove, removeLabel, code, children }: ChipProps) {
@@ -24,7 +26,7 @@ export function Chip({ icon, onRemove, removeLabel, code, children }: ChipProps)
       {icon ? <Icon name={icon} size={12} className="text-muted-foreground" /> : null}
       <span className="truncate">{children}</span>
       {onRemove ? (
-        <button type="button" aria-label={removeLabel} onClick={onRemove} className="-mr-1 grid size-4 place-items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+        <button type="button" aria-label={removeLabel} onClick={onRemove} className={cn(REMOVE_TOUCH, '-mr-1 grid size-4 place-items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary')}>
           <Icon name="x" size={12} />
         </button>
       ) : null}

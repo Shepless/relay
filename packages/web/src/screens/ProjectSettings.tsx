@@ -26,7 +26,7 @@ type Tests = RpcOutput<'pipeline.tests'>;
 const ROOT_CWD = '.';
 type Backup = RpcOutput<'global.projects.backups'>['backups'][number];
 
-/** `short` is the phone label: the full engine label would overflow the equal-width tabs at 390px. */
+/** `short` is the phone label: the full engine label would overflow the touch tabs at 390px. */
 const TABS: readonly { readonly value: Tab; readonly label: string; readonly short: string }[] = [
   { value: 'general', label: 'General', short: 'General' },
   { value: 'pipeline', label: 'Pipeline', short: 'Pipeline' },
@@ -49,7 +49,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
   const tab = tabOf(asked);
   const choose = (next: string) => isTab(next) && navigate(projectHref(projectId, 'settings', { tab: next }));
   const scope = useProjectScope(projectId);
-  const tabs = <Tabs items={TABS.map(({ value, label, short }) => ({ value, label: phone ? short : label }))} value={tab} onValueChange={choose} variant={phone ? 'equal' : 'bar'} />;
+  const tabs = <Tabs items={TABS.map(({ value, label, short }) => ({ value, label: phone ? short : label }))} value={tab} onValueChange={choose} variant={phone ? 'touch' : 'bar'} />;
   return (
     <>
       <PageHeader title="Project settings" tabs={phone ? undefined : tabs} meta={phone ? 'Saved' : <><span className="truncate">{scope}</span><span aria-hidden className="shrink-0">·</span><span className="shrink-0">Saved</span></>} />

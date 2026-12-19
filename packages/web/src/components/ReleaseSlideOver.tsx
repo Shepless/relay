@@ -62,7 +62,7 @@ export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
       breadcrumb={release.version === null ? 'Release' : `Release ${release.version}`}
       wrapTitle title={plainTitle(milestoneName(release))}
       badges={<ReleaseMetadata release={release} count={count} />}
-      below={<Tabs variant={phone ? 'equal' : 'row'} items={tabs} value={tab} onValueChange={setTab} />}
+      below={<Tabs variant={phone ? 'sheet' : 'row'} items={tabs} value={tab} onValueChange={setTab} />}
       footer={release.state === 'released' ? null : <ReleaseFooter {...props} />}>
       <div className="flex min-w-0 flex-col gap-4 p-4 text-[13px] md:px-6">
         {tab === 'overview' && <Overview {...props} />}

@@ -14,14 +14,15 @@ interface TabsProps {
   /** The one source of truth: the tab shown is always this, so a change the server refuses never leaves a stale one lit. */
   readonly value: string;
   readonly onValueChange?: (value: string) => void;
-  /** Compact header, full-width slim drawer, or full-width touch targets. */
-  readonly variant?: 'bar' | 'row' | 'equal';
+  /** Compact header, full-width slim drawer, the touch bar sized to its content (page headers), or the touch bar at full width (sheets). */
+  readonly variant?: 'bar' | 'row' | 'touch' | 'sheet';
 }
 
 const variants = {
   bar: segmentSize('sm'),
   row: segmentSize('slim', true),
-  equal: segmentSize('touch'),
+  touch: segmentSize('touch'),
+  sheet: segmentSize('touch', true),
 };
 
 /** Moves between sibling sections of one screen. On Radix Tabs: arrow keys move, Home and End jump. */

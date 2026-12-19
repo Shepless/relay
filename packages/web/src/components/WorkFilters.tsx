@@ -55,17 +55,18 @@ interface FilterProps {
   readonly onChange: (filter: WorkFilter) => void;
 }
 
-export function WorkScope({ filter, onChange, active, archived, block }: FilterProps & {
+/** Fills the desktop rail header; on a phone it is board A's 32px touch bar, sized to its content. */
+export function WorkScope({ filter, onChange, active, archived, phone }: FilterProps & {
   readonly active: number | undefined;
   readonly archived: number | undefined;
-  readonly block: boolean;
+  readonly phone: boolean;
 }) {
   const disabled = active === undefined;
   const items = [
     { value: 'active', label: 'Active', disabled, ...(active === undefined ? {} : { count: active }) },
     { value: 'archived', label: 'Archived', disabled, ...(archived === undefined ? {} : { count: archived }) },
   ];
-  return <SegmentedControl aria-label="Milestones shown" block={block} size="sm" items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
+  return <SegmentedControl aria-label="Milestones shown" block={!phone} size={phone ? 'touch' : 'sm'} items={items} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />;
 }
 
 interface FilterSource {

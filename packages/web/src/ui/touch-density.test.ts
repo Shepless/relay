@@ -83,6 +83,14 @@ test("Relay's controls are drawn at board A's touch sizes", () => {
   expect(extras).toContain("plain: 'touch-target pointer-coarse:h-8'");
   expect(extras).toContain("removable: 'touch-target pointer-coarse:h-7'");
   expect(extras).toMatch(/touch-target inline-flex h-8 shrink-0/);
+  // The chip's ::after is painted over its children, so the remove button must stack its own reach above it.
+  expect(extras).toContain("REMOVE_TOUCH = 'touch-target z-10'");
+  expect(extras).toMatch(/onClick=\{onRemove\} className=\{cn\(REMOVE_TOUCH,/);
+  // Board A: segmented controls are the 32px touch bar on phones, full width only inside sheets.
+  expect(read('components/WorkFilters.tsx')).toContain("block={!phone} size={phone ? 'touch' : 'sm'}");
+  const tabs = read('components/relay/Tabs.tsx');
+  expect(tabs).toContain("touch: segmentSize('touch'),");
+  expect(tabs).toContain("sheet: segmentSize('touch', true),");
   expect(read('components/relay/Form.tsx')).toContain("GHOST_TOUCH = 'touch-target pointer-coarse:data-[size=default]:h-9");
 });
 

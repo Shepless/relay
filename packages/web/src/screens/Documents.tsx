@@ -65,7 +65,7 @@ function DocumentsHeader({ projectId, tab, actions }: DocumentsHeaderProps) {
   const phone = useMediaQuery(BELOW_MD);
   const tabs = (
     <Tabs
-      variant={phone ? 'equal' : 'bar'}
+      variant={phone ? 'touch' : 'bar'}
       items={TABS.map((each) => ({ value: each.value, label: phone ? each.short : each.label }))}
       value={tab}
       onValueChange={(next) => navigate(projectHref(projectId, 'documents', { tab: next }))}
