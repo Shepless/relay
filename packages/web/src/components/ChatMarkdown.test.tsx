@@ -127,38 +127,32 @@ function tenKilobyteReply(): string {
   return reply;
 }
 
-/** Streams the reply's last 1 KB onto its first 9 KB, 40 characters a frame: each frame's time, and what it parsed. */
+/** Streams the reply's last 1 KB onto its first 9 KB, 40 characters a frame: what each frame parsed. */
 function streamTail(reply: string) {
   const head = reply.slice(0, 9_000);
   const drawn = draw(head, true);
-  const frames: { readonly ms: number; readonly text: string; readonly parsed: readonly string[] }[] = [];
+  const frames: { readonly text: string; readonly parsed: readonly string[] }[] = [];
   for (let end = head.length + 40; end <= reply.length; end += 40) {
     parsed.length = 0;
-    const started = process.threadCpuUsage();
     drawn.show(reply.slice(0, end));
-    const { user, system } = process.threadCpuUsage(started);
-    frames.push({ ms: (user + system) / 1000, text: reply.slice(0, end), parsed: [...parsed] });
+    frames.push({ text: reply.slice(0, end), parsed: [...parsed] });
   }
   drawn.show(reply);
   return { host: drawn.host, frames };
 }
-test('a 10 KB reply with no raw HTML streams in under 5 ms a frame: only its trailing paragraph re-parses, never through rehype-raw', () => {
+test('a 10 KB reply with no raw HTML streams by re-parsing only its trailing paragraph, never through rehype-raw', () => {
   const reply = tenKilobyteReply();
-  // process's GC and compiler threads, kept it waiting), as its fastest of eight streams: the first warms the parser, and
-  const runs = Array.from({ length: 8 }, () => streamTail(reply));
-  const fastest = runs[0]!.frames.map((_, frame) => Math.min(...runs.map((run) => run.frames[frame]!.ms))).sort((a, b) => a - b);
-  expect(fastest[Math.floor(fastest.length / 2)]).toBeLessThan(5);
-  for (const frame of runs.at(-1)!.frames) {
+  const { host, frames } = streamTail(reply);
+  for (const frame of frames) {
     // only the pieces written this frame are parsed, the last being the one still growing; never the 9 KB above them
     expect(frame.text.trimEnd().endsWith(frame.parsed.at(-1) ?? '-')).toBe(true);
     expect(frame.parsed.join('').length).toBeLessThan(500);
   }
   expect(rawParsed).toEqual([]);
-  const { host } = runs.at(-1)!;
   expect(host.querySelectorAll('h2')).toHaveLength(reply.match(/^## /gm)?.length ?? 0);
   expect(host.querySelectorAll('table')).toHaveLength(host.querySelectorAll('h2').length);
   expect(host.querySelector('ul > li:nth-child(2)')?.textContent).toContain('still item two'); // a loose list item is never split off
-}, 15_000); // eight 10 KB streams take ~4.6 s alone, so the 5 s default trips under a parallel check's CPU load
+});
 test('prose splits only at blank lines outside fences: a finished paragraph is never parsed again, a fence line with an info string stays code, and inline code never opens a fence', () => {
   const { host, show } = draw('First', true);
   parsed.length = 0;

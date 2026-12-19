@@ -9,7 +9,7 @@ import { commandRunner, commandSpawner, TAIL_BYTES, type RunCommand } from './co
 import { fakeClock, relayHome, scratch, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
 import { listenApi } from './http';
 import { Previews } from './previews';
-import { expandVerifyCommand, MAX_JOBS, recipeDigest, releaseJobId, ReleaseJobs, sweepReleaseSources, tagsToRemove } from './release-jobs';
+import { expandVerifyCommand, recipeDigest, releaseJobId, ReleaseJobs, sweepReleaseSources, tagsToRemove } from './release-jobs';
 
 const REQUEST = {
   phase: 'build',
@@ -517,18 +517,30 @@ describe('registry credentials', () => {
 });
 
 describe('bounds', () => {
-  test(`keeps at most ${MAX_JOBS} finished jobs, dropping the least recently used`, async () => {
-    const { releases } = jobs(checkout(), docker().run, scriptedSpawn(() => ({ code: 0, output: '' })));
+  test('keeps at most the cap of jobs, dropping the least recently used and never a running one', async () => {
+    const cap = 3;
+    const dir = checkout();
+    const spawn = scriptedSpawn();
+    const releases = new ReleaseJobs({
+      run: withArchive(dir, docker().run, []), spawn: spawn.spawn, projectPath: () => dir, worktreesRoot: () => join(dir, '..', 'worktrees'), maxJobs: cap,
+    });
+    const running = (await releases.start('p-b', REQUEST)).job; // never finishes: protected from eviction
+    await spawned(spawn);
     const ids: string[] = [];
-    for (let i = 0; i < MAX_JOBS + 6; i++) {
+    for (let i = 0; i < 3; i++) {
       const { job } = await releases.start('p-a', { ...REQUEST, idempotencyKey: `k-${i}` });
       ids.push(job.id);
+      await spawned(spawn, i + 2);
+      spawn.processes[i + 1]?.exit(0);
       await ended(releases, 'p-a', job.id);
-      if (i === MAX_JOBS - 1) releases.get('p-a', ids[0] ?? ''); // job 0 read again before the cap is reached: it outlives 1..6
+      if (i === 1) releases.get('p-a', ids[0] ?? ''); // job 0 read again before the cap is exceeded: it outlives job 1
     }
+    expect(releases.get('p-b', running.id).state).toBe('running');
     expect(releases.get('p-a', ids[0] ?? '').state).toBe('succeeded');
-    for (const id of ids.slice(1, 7)) expect(() => releases.get('p-a', id)).toThrow(expect.objectContaining({ status: 404 }));
-    for (const id of ids.slice(7)) expect(releases.get('p-a', id).state).toBe('succeeded');
+    expect(() => releases.get('p-a', ids[1] ?? '')).toThrow(expect.objectContaining({ status: 404 }));
+    expect(releases.get('p-a', ids[2] ?? '').state).toBe('succeeded');
+    spawn.processes[0]?.exit(0);
+    await ended(releases, 'p-b', running.id);
   });
 
   test('a job keeps only the last 8 KB of its output', async () => {
@@ -840,7 +852,7 @@ describe('commandRunner', () => {
 
   test('a timed-out command and the grandchild that ignores SIGTERM are both killed through the process group', async () => {
     const grandchild = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)';
-    const leader = `const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "inherit" }); console.log("grandchild " + g.pid); setInterval(() => {}, 1000)`;
+    const leader = `const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "inherit" }); g.unref(); console.log("grandchild " + g.pid + " leader " + process.pid); setInterval(() => {}, 1000)`;
     const run = commandRunner({ PATH: process.env['PATH'] }, 50);
     const result = await run(process.execPath, ['-e', leader], 500);
     const pid = Number(/grandchild (\d+)/.exec(result.output)?.[1]);
@@ -865,7 +877,7 @@ describe('commandSpawner', () => {
       return false;
     }
   };
-  const leader = 'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], { stdio: "inherit" }); console.log("grandchild " + g.pid); setInterval(() => {}, 1000)';
+  const leader = 'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], { stdio: "inherit" }); g.unref(); console.log("grandchild " + g.pid + " leader " + process.pid); setInterval(() => {}, 1000)';
   const pidOf = (output: string): number => Number(/grandchild (\d+)/.exec(output)?.[1]);
 
   test.each(['timeout', 'cancel'] as const)('a %s signals the whole process group, so a grandchild that ignores SIGTERM dies too', async (how) => {
@@ -880,12 +892,12 @@ describe('commandSpawner', () => {
   });
 
   test('a cancel still signals the group when the leader has already exited but a grandchild holds the output open', async () => {
-    const orphaning = 'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], { stdio: "inherit" }); console.log("grandchild " + g.pid)';
+    const orphaning = 'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], { stdio: "inherit" }); g.unref(); console.log("grandchild " + g.pid + " leader " + process.pid)';
     const command = commandSpawner({ PATH: process.env['PATH'] }, 50)(process.execPath, ['-e', orphaning], { timeoutMs: 10_000 });
     let output = '';
     await vi.waitFor(() => expect(Number.isInteger(pidOf((output = command.tail())))).toBe(true));
     const pid = pidOf(output);
-    await new Promise((resolve) => setTimeout(resolve, 200)); // the leader exits at once; only the grandchild keeps `close` from firing
+    await vi.waitFor(() => expect(alive(Number(/leader (\d+)/.exec(command.tail())?.[1]))).toBe(false)); // the leader exits at once; only the grandchild keeps `close` from firing
     expect(alive(pid)).toBe(true);
     command.cancel();
     expect(await command.done).toMatchObject({ cancelled: true });

@@ -81,6 +81,8 @@ export interface ReleaseJobDeps {
   readonly projectPath: ProjectPath;
   readonly worktreesRoot: WorktreesRoot;
   readonly now?: () => number;
+  /** Finished jobs kept before the least recently used is dropped; tests lower it to avoid starting `MAX_JOBS` jobs. */
+  readonly maxJobs?: number;
 }
 
 /** One long command of a job: `label` names it in the job's failure. */
@@ -491,7 +493,7 @@ export class ReleaseJobs {
   /** Drops the least recently used finished jobs past `MAX_JOBS`; a running job is never dropped. */
   private evict(): void {
     for (const [id, job] of this.jobs) {
-      if (this.jobs.size <= MAX_JOBS) return;
+      if (this.jobs.size <= (this.deps.maxJobs ?? MAX_JOBS)) return;
       if (job.view.state !== 'running') this.jobs.delete(id);
     }
   }

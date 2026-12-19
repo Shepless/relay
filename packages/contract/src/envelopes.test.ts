@@ -99,7 +99,7 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
   const wrongValue: ViewPatch = { ...patch, view: { name: 'baseline', value: { lines: [] } } };
   // @ts-expect-error a stream chunk must be the one its name declares
   const wrongChunk: StreamDelta = { ...delta, stream: { name: 'checkLog', chunk: { events: [] } } };
-  expect([wrongValue, wrongChunk]).toHaveLength(2);
+  void [wrongValue, wrongChunk]; // referenced so the @ts-expect-error lines above are the assertions
 });
 
 /** A test lease's budget under load: two pinned cores, a memory cap, lowered CPU and I/O priority. */
@@ -202,7 +202,7 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
   const wrongOutput: EngineToServer = { type: 'rpc.answer', callId: 1, answer: { name: 'pipeline.baseline', output: { ok: true } } };
   // @ts-expect-error a preview answer's output must be its tool's output
   const wrongPreview: ServerToEngine = { type: 'preview.answer', callId: 1, answer: { tool: 'exec', output: { lines: [] } } };
-  expect([wrongInput, wrongOutput, wrongPreview]).toHaveLength(3);
+  void [wrongInput, wrongOutput, wrongPreview]; // referenced so the @ts-expect-error lines above are the assertions
 
   expectTypeOf<HasAny<ViewSub> | HasAny<ViewPatch> | HasAny<StreamDelta> | HasAny<ServerToEngine> | HasAny<EngineToServer> | HasAny<ServerToClient>>().toEqualTypeOf<false>();
 });

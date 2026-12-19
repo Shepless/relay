@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import {
   assertTransition, canTransition, isId, isLifecycleState, LIFECYCLE_STATES,
-  type DispatchId, type LifecycleState, type MilestoneId, type RunId, type SessionId, type SliceId,
+  type DispatchId, type MilestoneId, type RunId, type SessionId, type SliceId,
 } from './index';
 
 test('only the five lifecycle states are states; retired and v2 names are not', () => {
@@ -24,11 +24,6 @@ test('exactly the six listed moves pass the allowlist; every other pair is refus
   }
 });
 
-test('completed work never reopens: completed -> active is refused', () => {
-  const from: LifecycleState = 'completed';
-  expect(() => assertTransition(from, 'active')).toThrow('completed -> active is not allowed');
-});
-
 test('canonical IDs are lowercase UUIDs; v2 hex plan ids and other forms are refused', () => {
   expect(isId('slice', '3ee14b36-3683-4423-9eec-5da906c85dea')).toBe(true);
   expect(['3EE14B36-3683-4423-9EEC-5DA906C85DEA', 'a5b84980d27e', 'M29', ''].some((v) => isId('slice', v))).toBe(false);
@@ -44,5 +39,5 @@ test('ID kinds do not mix: one kind of ID is refused where another is due (check
   const milestone: MilestoneId = 'M29';
   // @ts-expect-error a SessionId is not a DispatchId
   const dispatch: DispatchId = run as SessionId;
-  expect([slice, milestone, dispatch]).toHaveLength(3);
+  void [slice, milestone, dispatch]; // referenced so the @ts-expect-error lines above are the assertions
 });

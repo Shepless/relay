@@ -45,7 +45,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
   const broken: RpcHandler<'global.workflows.list'> = async () => ({ workflows: [{ scope: 'global' }] });
   // @ts-expect-error an input field the procedure does not take
   const wrongInput: RpcHandler<'roadmap.tick'> = async (input) => ({ ok: input.index });
-  expect([listWorkflows, broken, wrongInput]).toHaveLength(3);
+  void [listWorkflows, broken, wrongInput]; // referenced so the @ts-expect-error lines above are the assertions
 });
 
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {

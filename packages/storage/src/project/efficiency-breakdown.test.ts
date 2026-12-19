@@ -203,18 +203,15 @@ const READERS: readonly { name: string; read: Reader; maxQueries: number; indexe
   { name: 'readModelCacheStats', read: (conn) => readModelCacheStats(conn, WINDOW), maxQueries: 1, indexes: ['step_dispatches_step_time'] },
 ];
 
-test.each(READERS)('$name reads the window through its indexes, with no table scan and within its query budget, on 10,000 rows', async ({ read, maxQueries, indexes }) => {
-  const db = bigProject();
-  const plan = plansOf(db, read).join('\n');
-  for (const index of indexes) expect(plan).toMatch(new RegExp(`INDEX ${index} \\(`));
-  expect(plan).not.toMatch(/\bSCAN\b|AUTOMATIC/);
-  const counted = await withinBudget(db, { maxQueries }, (budgeted) => read(plainConnection(budgeted)));
-  expect(counted).toEqual(read(plainConnection(db)));
-  db.close();
-});
-
-test('on 10,000 rows the spend of the window is the window\'s rows alone', () => {
-  const db = bigProject();
+test('on 10,000 rows every reader goes through its indexes, with no table scan and within its query budget, and the spend is the window\'s rows alone', async () => {
+  const db = bigProject(); // read-only for every check below, so one fixture serves them all
+  for (const { name, read, maxQueries, indexes } of READERS) {
+    const plan = plansOf(db, read).join('\n');
+    for (const index of indexes) expect(plan, name).toMatch(new RegExp(`INDEX ${index} \\(`));
+    expect(plan, name).not.toMatch(/\bSCAN\b|AUTOMATIC/);
+    const counted = await withinBudget(db, { maxQueries }, (budgeted) => read(plainConnection(budgeted)));
+    expect(counted, name).toEqual(read(plainConnection(db)));
+  }
   const spend = readSpendBreakdown(plainConnection(db), WINDOW);
   // 1000 chat turns (500 reported at $1, the rest priced as 1000 neon input tokens each) and 1000 dispatches at $1 each when costed.
   expect(spend.categories.find((row) => row.category === 'lead_chat')).toMatchObject({ turns: 1_000, reportedCostUsd: 500 });

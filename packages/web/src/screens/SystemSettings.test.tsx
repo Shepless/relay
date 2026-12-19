@@ -223,19 +223,12 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
   await act(async () => button('Subscribe').click());
   expect(pushBadge()).toBe('Blocked in browser');
 });
-test('an unregistered browser gets /sw.js registered, and a localhost VAPID subject shows the Apple push warning on opening, before any Subscribe', async () => {
+test('an unregistered browser gets /sw.js registered on opening, before any Subscribe', async () => {
   const push = stubPush('granted', { registered: false, subjectWarning: true });
   const screen = renderSettings('general', 'notifications');
   await screen.answer('global.settings.get', { settings: SETTINGS });
   await act(async () => undefined);
   expect(push.register).toHaveBeenCalledWith('/sw.js');
-  expect(pushBadge()).toBe('Not subscribed');
-});
-test('a host with a real VAPID subject shows no Apple push warning', async () => {
-  stubPush('granted');
-  const screen = renderSettings('general', 'notifications');
-  await screen.answer('global.settings.get', { settings: SETTINGS });
-  await act(async () => undefined);
   expect(pushBadge()).toBe('Not subscribed');
 });
 const STATUS = { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 };

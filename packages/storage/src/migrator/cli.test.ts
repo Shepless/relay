@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { parseMigratorArgs } from './cli-args';
 import type { MigrationReport } from './report';
 import { snapshot, writeV2Home } from './fixture';
 
@@ -26,11 +27,9 @@ const run = (...args: string[]) => spawnSync(process.execPath, [PROGRAM, ...args
 
 describe('relay-migrate-v2-to-v3', () => {
   it('exits 2 with its usage when not given exactly a v2 home and a v3 home', () => {
-    for (const args of [[], ['only-one'], ['a', 'b', 'c'], ['--setup-only', 'only-one'], ['--nope', 'a', 'b'], ['a', '--nope']]) {
-      const result = run(...args);
-      expect(result.status).toBe(2);
-      expect(result.stderr).toMatch(/^usage: relay-migrate-v2-to-v3 /);
-    }
+    const result = run('only-one');
+    expect(result.status).toBe(2);
+    expect(result.stderr).toMatch(/^usage: relay-migrate-v2-to-v3 /);
   });
 
   it('migrates a v2 home, printing the report as JSON and leaving the v2 home untouched', () => {
@@ -81,5 +80,16 @@ describe('relay-migrate-v2-to-v3', () => {
     const refused = run('--setup-only', v2, join(root, 'nowhere'));
     expect(refused.status).toBe(1);
     expect(refused.stderr).toMatch(/is not a v3 home/);
+  });
+});
+
+describe('parseMigratorArgs', () => {
+  it.each([[[]], [['only-one']], [['a', 'b', 'c']], [['--setup-only', 'only-one']], [['--nope', 'a', 'b']], [['a', '--nope']]])('refuses %j', (args) => {
+    expect(parseMigratorArgs(args)).toBeNull();
+  });
+
+  it('reads a v2 and a v3 home, with or without --setup-only', () => {
+    expect(parseMigratorArgs(['a', 'b'])).toEqual({ setupOnly: false, v2Home: 'a', v3Home: 'b' });
+    expect(parseMigratorArgs(['--setup-only', 'a', 'b'])).toEqual({ setupOnly: true, v2Home: 'a', v3Home: 'b' });
   });
 });

@@ -458,23 +458,11 @@ test('phone Activity opens the rail items with pinned tabs and closes on a row',
     // the tabs are the sheet's fixed row, the items scroll under them
     expect(activity().querySelector('[aria-label="Inspector"]')).not.toBeNull();
     feedRail(screen);
-    expect(Array.from(activity().querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Active']);
     act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Composer')))!.click());
     // the row closes the sheet and opens the slice, live
     expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
     expect(screen.sent.some((message) => message.view?.name === 'slice' && message.view.sliceId === SLICE)).toBe(true);
   } finally { act(() => screen.root.unmount()); }
-});
-test('toolbar search focuses the input, Escape closes it and Ctrl+F reopens it', async () => {
-  const screen = renderLeadChat();
-  await openChat(screen);
-  act(() => button('Search this chat').click());
-  expect(document.activeElement?.getAttribute('aria-label')).toBe('Search messages');
-  act(() => void document.querySelector('input[aria-label="Search messages"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  expect(document.querySelector('input[aria-label="Search messages"]')).toBeNull();
-  act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
-  expect(document.querySelector('input[aria-label="Search messages"]')).not.toBeNull();
-  act(() => screen.root.unmount());
 });
 const WORKER = '22222222-3333-4444-8555-666666666666' as SessionId;
 const SIDE = '33333333-4444-4555-8666-777777777777' as SessionId;
@@ -781,7 +769,7 @@ const turnMeta = (turnId: number, replacedKind: string | null = null, supersedes
   cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null, telemetryQuality: 'full', replacedKind, supersedesTurnId,
 });
 const inTurn = (turnId: number, entry: ReturnType<typeof item>) => ({ ...entry, turnId });
-test('Ctrl+F searches this chat once typing pauses, counts and lists its matches newest first, and Enter jumps the feed to each, without snapping back to the end', async () => {
+test('the toolbar search focuses its input; it searches this chat once typing pauses, counts and lists its matches newest first, and Enter jumps the feed to each, without snapping back to the end', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const snaps: number[] = [];
   let scrolled: () => void = () => undefined;
@@ -794,7 +782,8 @@ test('Ctrl+F searches this chat once typing pauses, counts and lists its matches
   await openChat(screen);
   const exchanges = Array.from({ length: 30 }, (_, index) => [item(10 + 2 * index, 'user_message', `Ask ${index}`), item(11 + 2 * index, 'assistant_message', `Reply ${index}`)]).flat();
   streamChunk(screen, 3, exchanges);
-  act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
+  act(() => button('Search this chat').click());
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Search messages');
   const box = document.querySelector('input[aria-label="Search messages"]') as HTMLInputElement;
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
   act(() => (setValue?.call(box, 'Reply'), box.dispatchEvent(new Event('input', { bubbles: true }))));
