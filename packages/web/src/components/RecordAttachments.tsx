@@ -184,7 +184,7 @@ function ChipRow({ children, loading, picker }: {
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(node);
-    for (const child of node.children) observer.observe(child);
+    for (const child of Array.from(node.children)) observer.observe(child);
     return () => observer.disconnect();
   }, [children, count, phone, loading]);
   const limit = phone ? 2 : fit;
