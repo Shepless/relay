@@ -84,9 +84,10 @@ export function WorkToolbar({ filter, onChange, types, withScope, counts, result
       {withScope && <SegmentedControl aria-label="Milestones shown" size="sm" items={scopes} value={filter.scope} onValueChange={(scope) => onChange({ ...filter, scope: scope as Scope })} />}
       {!archived && (
         <>
-          <Input type="search" icon="search" size="sm" aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className="w-60" />
-          <Select size="sm" aria-label="Status" value={filter.status} options={ALL_STATUSES} onValueChange={(status) => onChange({ ...filter, status: status as WorkFilter['status'] })} />
+          <Input type="search" icon="search" variant="toolbar" size="sm" aria-label="Search slices" placeholder="Search slices" value={filter.query} onChange={(event) => onChange({ ...filter, query: event.target.value })} className="w-60" />
+          <Select variant="toolbar" size="sm" aria-label="Status" value={filter.status} options={ALL_STATUSES} onValueChange={(status) => onChange({ ...filter, status: status as WorkFilter['status'] })} />
           <Select
+            variant="toolbar"
             size="sm"
             aria-label="Work type"
             value={filter.type}

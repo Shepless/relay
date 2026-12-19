@@ -10,12 +10,15 @@ import { Icon, type IconName } from './Icon';
 /** `ui/input.tsx` is 32 px tall and 16 px text below `md` (iOS Safari zooms the page on a smaller focused field), so `touch` only adds height and padding. */
 const FIELD_SIZE = { sm: 'h-7', md: 'h-[34px]', touch: 'h-11 px-3 md:text-[15px]' } as const;
 
+const TOOLBAR = 'rounded-full border-raised-edge bg-edge enabled:hover:not-focus-visible:border-raised-edge enabled:hover:bg-glass-edge aria-expanded:bg-glass-edge pointer-coarse:text-[16px]!';
+
 interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
   readonly icon?: IconName;
   /** Red outline. Pair with Field's error text. */
   readonly invalid?: boolean;
   /** md 32, sm 28 (Toolbar), touch 44. */
   readonly size?: 'sm' | 'md' | 'touch';
+  readonly variant?: 'default' | 'toolbar';
   /** Monospace: commands, branch names, roles. */
   readonly code?: boolean;
   /** Right-align numbers. */
@@ -23,8 +26,8 @@ interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
 }
 
 /** A single-line text field on `ui/input`, with an optional leading icon. */
-export function Input({ icon, invalid, size = 'md', code, align, className, ...rest }: InputProps) {
-  const field = <UiInput aria-invalid={invalid || undefined} className={cn(FIELD_SIZE[size], code && 'font-mono', align === 'right' && 'text-right tabular-nums', icon && 'pl-8', !icon && className)} {...rest} />;
+export function Input({ icon, invalid, size = 'md', variant, code, align, className, ...rest }: InputProps) {
+  const field = <UiInput aria-invalid={invalid || undefined} className={cn(FIELD_SIZE[size], variant === 'toolbar' && TOOLBAR, code && 'font-mono', align === 'right' && 'text-right tabular-nums', icon && 'pl-8', !icon && className)} {...rest} />;
   if (!icon) return field;
   return (
     <span className={cn('relative flex min-w-0', className)}>
@@ -45,6 +48,7 @@ interface SelectProps {
   readonly onValueChange?: (value: string) => void;
   readonly options?: readonly SelectOption[];
   readonly size?: 'sm' | 'md' | 'touch';
+  readonly variant?: 'default' | 'toolbar';
   readonly disabled?: boolean;
   readonly className?: string;
   readonly 'aria-label'?: string;
@@ -57,11 +61,11 @@ const ONLY = '__only';
 const TRIGGER = { sm: { size: 'sm', className: '' }, md: { size: 'default', className: 'data-[size=default]:h-[34px]' }, touch: { size: 'default', className: 'data-[size=default]:h-11 px-3 text-[15px]' } } as const;
 
 /** Choose one of many. On Radix Select: type-ahead, arrow keys, Esc. */
-export function Select({ value, onValueChange, options, size = 'md', disabled, className, 'aria-label': ariaLabel }: SelectProps) {
+export function Select({ value, onValueChange, options, size = 'md', variant, disabled, className, 'aria-label': ariaLabel }: SelectProps) {
   const shown = options ?? [{ value: ONLY, label: value }];
   return (
     <UiSelect value={options ? String(value) : ONLY} onValueChange={onValueChange} disabled={disabled}>
-      <SelectTrigger size={TRIGGER[size].size} aria-label={ariaLabel} className={cn('min-w-0', TRIGGER[size].className, className)}>
+      <SelectTrigger size={TRIGGER[size].size} aria-label={ariaLabel} className={cn('min-w-0', TRIGGER[size].className, variant === 'toolbar' && TOOLBAR, className)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent position="popper" align="start">
