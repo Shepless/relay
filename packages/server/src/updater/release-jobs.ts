@@ -490,7 +490,7 @@ export class ReleaseJobs {
     return job;
   }
 
-  /** Drops the least recently used finished jobs past `MAX_JOBS`; a running job is never dropped. */
+  /** Drops the least recently used finished jobs past the job cap (`maxJobs`, default `MAX_JOBS`); a running job is never dropped. */
   private evict(): void {
     for (const [id, job] of this.jobs) {
       if (this.jobs.size <= (this.deps.maxJobs ?? MAX_JOBS)) return;

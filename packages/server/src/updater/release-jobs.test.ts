@@ -852,7 +852,7 @@ describe('commandRunner', () => {
 
   test('a timed-out command and the grandchild that ignores SIGTERM are both killed through the process group', async () => {
     const grandchild = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)';
-    const leader = `const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "inherit" }); g.unref(); console.log("grandchild " + g.pid + " leader " + process.pid); setInterval(() => {}, 1000)`;
+    const leader = `const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "inherit" }); console.log("grandchild " + g.pid); setInterval(() => {}, 1000)`;
     const run = commandRunner({ PATH: process.env['PATH'] }, 50);
     const result = await run(process.execPath, ['-e', leader], 500);
     const pid = Number(/grandchild (\d+)/.exec(result.output)?.[1]);
@@ -877,7 +877,7 @@ describe('commandSpawner', () => {
       return false;
     }
   };
-  const leader = 'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], { stdio: "inherit" }); g.unref(); console.log("grandchild " + g.pid + " leader " + process.pid); setInterval(() => {}, 1000)';
+  const leader = 'const { spawn } = require("node:child_process"); const g = spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], { stdio: "inherit" }); console.log("grandchild " + g.pid); setInterval(() => {}, 1000)';
   const pidOf = (output: string): number => Number(/grandchild (\d+)/.exec(output)?.[1]);
 
   test.each(['timeout', 'cancel'] as const)('a %s signals the whole process group, so a grandchild that ignores SIGTERM dies too', async (how) => {

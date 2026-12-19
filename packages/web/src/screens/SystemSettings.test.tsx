@@ -224,7 +224,7 @@ test('this browser subscribes to push with the server key and unsubscribes; a di
   expect(pushBadge()).toBe('Blocked in browser');
 });
 test('an unregistered browser gets /sw.js registered on opening, before any Subscribe', async () => {
-  const push = stubPush('granted', { registered: false, subjectWarning: true });
+  const push = stubPush('granted', { registered: false });
   const screen = renderSettings('general', 'notifications');
   await screen.answer('global.settings.get', { settings: SETTINGS });
   await act(async () => undefined);
