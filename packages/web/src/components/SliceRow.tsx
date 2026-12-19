@@ -75,7 +75,7 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
       className={cn(
         'group/slice relative rounded-sm wrap-anywhere before:pointer-events-none before:absolute before:right-3 before:top-0 before:left-10 before:h-px before:bg-hairline first:before:hidden md:before:left-16',
         highlighted && HIGHLIGHT,
-        selected ? 'bg-selection' : 'hover:bg-secondary focus-within:bg-secondary',
+        selected ? 'bg-sidebar-accent' : 'hover:bg-secondary focus-within:bg-secondary',
       )}
     >
       <StatusRow
@@ -84,7 +84,8 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
         code={code}
         title={slice.title}
         workType={workTypeFromSlug(slice.workflowSlug)}
-        meta={metaOf(countsOf(entry), slice)}
+        meta={countsOf(entry)}
+        link={slice.prUrl ? <PrBadge url={slice.prUrl} number={slice.prNumber} state={slice.prState} /> : null}
         cue={cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />}
         badge={statusText(status, cue)}
         actions={quick === null ? null : (
@@ -95,11 +96,4 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
       {error !== null && <p role="alert" className="small px-4 pb-2 text-destructive">{error}</p>}
     </div>
   );
-}
-
-/** The counts, then the slice's pull request when it has one; nothing at all without either, so the row draws no separator. */
-function metaOf(counts: string | null, slice: Entry['slice']): ReactNode {
-  if (!slice.prUrl) return counts;
-  const badge = <PrBadge url={slice.prUrl} number={slice.prNumber} state={slice.prState} />;
-  return counts === null ? badge : <>{counts} · {badge}</>;
 }
