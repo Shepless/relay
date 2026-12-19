@@ -1,7 +1,7 @@
 // node --test relay-v3/scripts/: `npm run check` skips the slow phase after a failed fast gate, and prints failures last.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkPhases, finalReport, gateLine, parseScope, runPhases, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateLine, parseScope, runPhases, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
 const fakeRun = (failing, ran) => async ({ script }) => {
@@ -195,4 +195,30 @@ test('a release verify (no changed list) runs the clean, unscoped full check, an
   const unset = (file) => { if (file === '') throw new Error('ENOENT'); return NUL(WEB('a.ts')); };
   assert.deepEqual(checkPhases(withChangedScope(['--changed-list='], unset, present), 3, 2), full);
   assert.deepEqual(checkPhases(withChangedScope(['--static', '--changed-list=/x'], () => NUL(WEB('a.ts')), present), 3, 2)[0].map((i) => i.script).includes('test:related'), false);
+});
+
+test('the toolchain key changes with the lockfile, a config or the Node version, and the cache is then stale', () => {
+  const files = { 'package-lock.json': 'a', 'eslint.config.mjs': 'b' };
+  const read = (contents) => (file) => {
+    if (!(file in contents)) throw new Error('ENOENT');
+    return contents[file];
+  };
+  const base = toolchainKey('v22.20.0', read(files));
+  assert.equal(base, toolchainKey('v22.20.0', read(files)));
+  assert.equal(cacheIsStale(base, base), false);
+  for (const changed of [toolchainKey('v22.21.0', read(files)), toolchainKey('v22.20.0', read({ ...files, 'package-lock.json': 'c' })),
+    toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.json': '{}' }))]) {
+    assert.equal(cacheIsStale(base, changed), true);
+  }
+  assert.equal(cacheIsStale(null, base), true);
+});
+
+test('caches are per worktree under dist/, only the changed-file lint uses the ESLint cache, and the full lint does not', async () => {
+  const { readFileSync } = await import('node:fs');
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const testConfig = JSON.parse(readFileSync(new URL('../tsconfig.test.json', import.meta.url), 'utf8'));
+  assert.match(pkg.scripts['lint:paths'], /--cache .*--cache-location dist\/cache\//);
+  assert.doesNotMatch(pkg.scripts.lint, /cache/);
+  assert.equal(testConfig.compilerOptions.incremental, true);
+  assert.match(testConfig.compilerOptions.tsBuildInfoFile, /^\.\/dist\/cache\//);
 });

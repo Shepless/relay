@@ -1,4 +1,5 @@
 // The scheduling and reporting rules of `npm run check` (see check.mjs), kept free of processes so they are testable.
+import { createHash } from 'node:crypto';
 import { checkScope, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
@@ -167,3 +168,31 @@ export function finalReport({ results, skipped }, seconds) {
   lines.push(`\nv3 check ${failed.length === 0 ? 'passed' : 'FAILED'} in ${seconds}s`);
   return lines.join('\n');
 }
+
+/*
+ * Measured on this repo (dist/cache): `tsc -p tsconfig.test.json` clean 20.7 s, unchanged 3.5 s, one-file edit in contract 19.1 s
+ * (a core file's dependents re-check; a leaf edit is far cheaper); ESLint on contract+storage clean 4.0 s, warm 0.9 s.
+ */
+/** Everything whose change must discard the per-worktree lint and test type-check caches (dist/cache). */
+export const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'eslint.config.mjs', 'tsconfig.base.json', 'tsconfig.test.json'];
+
+/**
+ * A key over the toolchain: Node version plus the content of the lockfile and configs. ESLint's cache tracks its own
+ * version and config but not plugin versions, so a lockfile change must drop it; a missing file hashes as absent.
+ */
+export function toolchainKey(nodeVersion, read) {
+  const hash = createHash('sha256').update(nodeVersion);
+  for (const file of TOOLCHAIN_FILES) {
+    let text = '<absent>';
+    try {
+      text = read(file);
+    } catch {
+      // absent file: the key still differs from a run where it exists
+    }
+    hash.update(`\0${file}\0${text}`);
+  }
+  return hash.digest('hex');
+}
+
+/** True when the caches stored under `storedKey` must be removed before this run. */
+export const cacheIsStale = (storedKey, currentKey) => storedKey !== currentKey;

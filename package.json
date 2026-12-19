@@ -21,7 +21,7 @@
     "check:static": "node scripts/check.mjs --static",
     "check": "node scripts/check.mjs",
     "lint": "eslint .",
-    "lint:paths": "eslint",
+    "lint:paths": "eslint --cache --cache-strategy content --cache-location dist/cache/eslint",
     "knip": "knip",
     "check:fitness": "node scripts/node-test.mjs \"fitness/*.test.mjs\""
   },

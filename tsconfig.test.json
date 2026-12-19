@@ -4,6 +4,8 @@
     "composite": false,
     "emitDeclarationOnly": false,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./dist/cache/tsc-test.tsbuildinfo",
     "lib": ["es2023", "dom"],
     "types": ["node"],
     "jsx": "react-jsx"

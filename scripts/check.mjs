@@ -11,9 +11,9 @@
 // changed files, the web type check and the related tests together). Without either the full check runs.
 // Exits 1 if any gate fails.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { checkBudget, slotPool } from './check-budget.mjs';
-import { checkPhases, finalReport, gateLine, runPhases, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateLine, runPhases, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
@@ -27,6 +27,23 @@ const env = {
   RELAY_NODE_TEST_CONCURRENCY: String(nodeTestWidth),
   GOMAXPROCS: process.env.GOMAXPROCS || String(budget),
 };
+
+// Per-worktree caches (dist/cache: ESLint content cache, test type-check build info) die with the worktree's dist/ and
+// are dropped whenever the toolchain key changes, so a stale result cannot pass.
+const CACHE_DIR = 'dist/cache';
+const KEY_FILE = `${CACHE_DIR}/toolchain.key`;
+const key = toolchainKey(process.version, (file) => readFileSync(file, 'utf8'));
+let storedKey = null;
+try {
+  storedKey = readFileSync(KEY_FILE, 'utf8');
+} catch {
+  // first run in this worktree
+}
+if (cacheIsStale(storedKey, key)) {
+  rmSync(CACHE_DIR, { recursive: true, force: true });
+  mkdirSync(CACHE_DIR, { recursive: true });
+  writeFileSync(KEY_FILE, key);
+}
 
 const argv = withChangedScope(process.argv.slice(2), (file) => readFileSync(file, 'utf8'), existsSync);
 const phases = checkPhases(argv, workers, nodeTestWidth);
