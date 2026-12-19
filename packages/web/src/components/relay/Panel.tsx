@@ -142,7 +142,7 @@ interface StatusRowProps {
   /** Shown at the far right; on desktop reveal on hover or focus, on touch use a chevron. */
   readonly actions?: ReactNode;
   /** stacked: for touch. The title wraps and the code, work type, badge and cue sit on a second line. */
-  readonly layout?: 'inline' | 'stacked';
+  readonly layout?: 'inline' | 'stacked' | 'dense';
   readonly onClick?: () => void;
 }
 
@@ -197,7 +197,34 @@ function InlineStatusRow({ tone, icon, code, title, workType, meta, cue, badge, 
   );
 }
 
+/** Flat lists keep the status visible as space narrows. On phones the details move below the title. */
+function DenseStatusRow({ tone, icon, code, title, workType, meta, cue, badge, actions, onClick }: StatusRowProps) {
+  return (
+    <div
+      {...pressable(onClick)}
+      className={cn(
+        'grid min-h-13 min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-3 py-2.5 tabular-nums md:flex md:min-h-9 md:py-1',
+        ROW_FOCUS, onClick && 'cursor-pointer active:bg-foreground/12',
+      )}
+    >
+      <span className="flex w-5 shrink-0 justify-center"><RowLead tone={tone} icon={icon} /></span>
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        {code != null ? <span className={cn('min-w-5.5 shrink-0', CAPTION)}>{code}</span> : null}
+        <span className="label truncate max-md:text-[15px]">{title}</span>
+      </div>
+      <div className={cn('col-start-2 row-start-2 flex min-w-0 items-center gap-2 whitespace-nowrap md:max-w-[55%] md:gap-3.5', CAPTION)}>
+        {workType ? <span className="md:[@media(max-width:1100px)]:hidden"><WorkTypeLabel type={workType} /></span> : null}
+        {meta != null ? <span className="truncate md:[@media(max-width:1100px)]:hidden">{meta}</span> : null}
+        {cue != null ? <span className="truncate">{cue}</span> : null}
+        {badge != null ? <span className="max-md:order-first max-w-[65%] shrink-0 truncate only:max-w-full md:min-w-16 md:text-right">{badge}</span> : null}
+      </div>
+      {actions ?? (onClick ? <Icon name="chevron-right" className="col-start-3 row-span-2 row-start-1 text-muted-foreground md:hidden" /> : null)}
+    </div>
+  );
+}
+
 export function StatusRow({ layout = 'inline', ...row }: StatusRowProps) {
+  if (layout === 'dense') return <DenseStatusRow {...row} />;
   return layout === 'stacked' ? <StackedStatusRow {...row} /> : <InlineStatusRow {...row} />;
 }
 

@@ -19,7 +19,7 @@ import { type Milestone, type Plan, type PlanIndex } from './WorkBoard';
 
 /**
  * The Roadmap: on a desktop a `MasterDetail` with the live milestones in its rail and the chosen one's slices as
- * `StatusRow`s in one panel, or as a dependency graph, or the archived milestones with Unarchive; on a phone, the
+ * flat `StatusRow`s, or as a dependency graph, or the archived milestones with Unarchive; on a phone, the
  * milestone list that drills into a `DrillPage` (`PhoneRoadmap`). A row opens its slice; its hover action builds,
  * stops or retries it in place. The owner's filters narrow the rows.
  */

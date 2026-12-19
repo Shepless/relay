@@ -11,7 +11,7 @@ import { SLICE_STATUS_TONE, StatusDot, type StatusTone, workTypeFromSlug } from 
 import { CueText, cueOf, isReady, statusText, type Entry, type PlanIndex } from './WorkBoard';
 
 export function WorkRows({ children }: { readonly children: ReactNode }) {
-  return <div className="shrink-0 overflow-hidden rounded-lg bg-card tabular-nums">{children}</div>;
+  return <div className="min-w-0 shrink-0 tabular-nums not-has-[[data-slice]]:overflow-hidden not-has-[[data-slice]]:rounded-lg not-has-[[data-slice]]:bg-card">{children}</div>;
 }
 
 export function WorkStatus({ tone, word }: { readonly tone: StatusTone; readonly word: string }) {
@@ -73,20 +73,20 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
       data-highlighted={highlighted || undefined}
       aria-current={selected || undefined}
       className={cn(
-        'group/slice border-t border-hairline first:border-t-0 wrap-anywhere tabular-nums',
+        'group/slice relative rounded-sm wrap-anywhere before:pointer-events-none before:absolute before:right-3 before:top-0 before:left-10 before:h-px before:bg-hairline first:before:hidden md:before:left-16',
         highlighted && HIGHLIGHT,
         selected ? 'bg-selection' : 'hover:bg-secondary focus-within:bg-secondary',
       )}
     >
       <StatusRow
-        layout={layout}
+        layout="dense"
         tone={SLICE_STATUS_TONE[status.kind]}
         code={code}
         title={slice.title}
         workType={workTypeFromSlug(slice.workflowSlug)}
         meta={metaOf(countsOf(entry), slice)}
         cue={cue === null || cue.tone === 'step' ? null : <CueText cue={cue} />}
-        badge={<span className="text-xs text-muted-foreground">{statusText(status, cue)}</span>}
+        badge={statusText(status, cue)}
         actions={quick === null ? null : (
           <Button size="sm" variant={quick === 'Stop' ? 'outline' : 'primary'} disabled={busy} onClick={(event) => void run(event, quick)} className="transition-opacity group-focus-within/slice:opacity-100 group-hover/slice:opacity-100 [@media(hover:hover)]:opacity-0 motion-reduce:transition-none">{quick}</Button>
         )}
