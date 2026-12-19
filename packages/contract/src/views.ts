@@ -92,6 +92,8 @@ const workRailSlice = object({
   stepOutcomes: optional(record(oneOf(['succeeded', 'failed']))),
   /** Each workflow step's type by name (recovery steps the workflow lacks have none), so the track can tell where checks restart. */
   stepTypes: optional(record(name)),
+  /** When the slice's current run started (its last update before it has one): the fixed key the active list is ordered by. */
+  runStartedAt: optional(timestamp),
   ...activeDispatch, stepStartedAt: optional(timestamp),
   stepIndex: optional(count), stepTotal: optional(count),
 });

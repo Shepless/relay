@@ -59,8 +59,46 @@ test('the rail lists running and held slices, the queue in queue order and the 4
   expect(ids(rail.recent)).toEqual([slice(12), slice(11), slice(10), slice(9)]);
   expect(rail.active[1]).toEqual({
     sliceId: slice(2), milestoneId: M2, milestoneCode: null, milestoneTitle: 'Later', title: 'Slice 2', state: 'active',
-    hold: { code: 'waiting_owner', reason: 'held', since: 5 }, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 20,
+    hold: { code: 'waiting_owner', reason: 'held', since: 5 }, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 20, runStartedAt: 20,
   });
+});
+
+/** Active slices 1..n, each with a run started at `starts[n]` and a runtime row, so the rail orders them by that start. */
+function runningEngine(starts: Readonly<Record<number, number>>) {
+  const engine = engineWith(Object.keys(starts).map((n) => ({ n: Number(n), state: 'active', updatedAt: 1 })));
+  const { conn } = engine;
+  for (const [n, start] of Object.entries(starts)) {
+    conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at)
+      VALUES ('${RUN(Number(n))}', '${slice(Number(n))}', 'o', '{"steps":[]}', 'active', 'delivery', ${start}, ${start});
+      INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${slice(Number(n))}', '${RUN(Number(n))}', ${start})`);
+  }
+  return { engine, source: workRailSource(conn) };
+}
+
+test('active slices keep their order by run start through step changes, heartbeats and repairs', () => {
+  const { engine, source } = runningEngine({ 1: 30, 2: 10, 3: 20 });
+  expect(ids(source.load().active)).toEqual([slice(2), slice(3), slice(1)]);
+  engine.conn.db.exec(`UPDATE slices SET current_step = 'review', updated_at = 500 WHERE id = '${slice(2)}';
+    UPDATE slices SET current_step = 'repair', updated_at = 600 WHERE id = '${slice(3)}';
+    UPDATE pipeline_runtime SET updated_at = 700 WHERE slice_id = '${slice(1)}'`);
+  expect(ids(source.load().active)).toEqual([slice(2), slice(3), slice(1)]);
+});
+
+test('a slice that starts joins the end of the active list and one that finishes leaves the others in place', () => {
+  const { engine, source } = runningEngine({ 1: 10, 2: 20, 3: 30 });
+  engine.conn.db.exec(`UPDATE slices SET state = 'completed', updated_at = 900 WHERE id = '${slice(2)}'`);
+  expect(ids(source.load().active)).toEqual([slice(1), slice(3)]);
+  engine.conn.db.exec(`INSERT INTO slices (id, milestone_id, title, position, state, workflow_slug, created_at, updated_at)
+      VALUES ('${slice(4)}', '${M1}', 'Slice 4', 4, 'active', 'feature', 1, 1);
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at)
+      VALUES ('${RUN(4)}', '${slice(4)}', 'o', '{"steps":[]}', 'active', 'delivery', 40, 40);
+    INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${slice(4)}', '${RUN(4)}', 40)`);
+  expect(ids(source.load().active)).toEqual([slice(1), slice(3), slice(4)]);
+});
+
+test('runs starting together tie-break by slice id', () => {
+  const { source } = runningEngine({ 2: 10, 1: 10 });
+  expect(ids(source.load().active)).toEqual([slice(1), slice(2)]);
 });
 
 test('at 100x history the rail loads in 2 indexed statements under 5 ms, at most 50 queued and 4 finished', async () => {

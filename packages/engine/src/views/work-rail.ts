@@ -67,9 +67,10 @@ export const returnOrigin = (run: string) => `SELECT CASE e.kind
  * workflow snapshot, by primary keys. The unique dispatch key supplies the latest attempt per step of that run.
  * During retry backoff the dispatch has closed, but its start still anchors the current step's elapsed time.
  * A dual review's merged verdict can be on a different dispatch in that attempt's round.
+ * `runStartedAt` is the order's fixed key: the run's start, which no step change moves; a slice with no run yet keeps its last update.
  * The other arms carry NULLs. A change to one of that run's dispatches re-reads these.
  */
-const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.effort AS activeEffort,
+const LIVE_COLUMNS = `pr.run_id AS liveRunId, coalesce(lr.created_at, s.updated_at) AS runStartedAt, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.effort AS activeEffort,
     coalesce(d.created_at, CASE WHEN pr.next_retry_at IS NOT NULL THEN (
       SELECT created_at FROM step_dispatches WHERE run_id = pr.run_id AND step_name = s.current_step
       ORDER BY attempt DESC LIMIT 1
@@ -86,7 +87,7 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, d.runner_kind AS activeRunner, d.m
       SELECT step_name, outcome, max(0, ended_at - created_at) AS elapsedMs, verdict AS resolvedVerdict, attempt
       FROM step_dispatches WHERE id = (${carriedReplan('pr.run_id', 'pr.replan_dispatch_id')})
     )) AS attempts`;
-const NO_LIVE = 'NULL AS liveRunId, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS origin, NULL AS attempts';
+const NO_LIVE = 'NULL AS liveRunId, NULL AS runStartedAt, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS origin, NULL AS attempts';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -171,6 +172,7 @@ interface RailRow extends HoldColumns {
   readonly budgetCapReached: number | null;
   readonly updatedAt: number;
   readonly liveRunId: string | null;
+  readonly runStartedAt: number | null;
   readonly activeRunner: string | null;
   readonly sliceCode: string | null;
   readonly activeEffort: string | null;
@@ -186,10 +188,10 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, origin, attempts, ...shown } = row;
+  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, origin, attempts, ...shown } = row;
   return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
     ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
-    ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
+    ...(runStartedAt === null ? {} : { runStartedAt }), ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
     ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin) }, liveRunId];
 };
@@ -273,9 +275,9 @@ const sameSlice = (a: RailSlice, b: RailSlice): boolean =>
 // Ties break by id in code-point order, as SQLite's BINARY collation orders them.
 const byId = (a: RailSlice, b: RailSlice): number => (a.sliceId < b.sliceId ? -1 : a.sliceId > b.sliceId ? 1 : 0);
 type Order = (a: RailSlice, b: RailSlice) => number;
-/** Each arm's order: running and held least recently changed first, queued in queue order, finished newest first. */
+/** Each arm's order: running and held by when their run started (a step change never moves one), queued in queue order, finished newest first. */
 const ORDERS: readonly [Order, Order, Order] = [
-  (a, b) => a.updatedAt - b.updatedAt || byId(a, b),
+  (a, b) => (a.runStartedAt ?? a.updatedAt) - (b.runStartedAt ?? b.updatedAt) || byId(a, b),
   (a, b) => (a.queuedSeq ?? 0) - (b.queuedSeq ?? 0) || a.updatedAt - b.updatedAt || byId(a, b),
   (a, b) => b.updatedAt - a.updatedAt || byId(b, a),
 ];
