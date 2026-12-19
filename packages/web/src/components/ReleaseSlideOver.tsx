@@ -1,6 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
-import { useTransport } from '../transport/react';
 import { Textarea } from '../ui/textarea';
 import { Button } from './relay/Button';
 import { Callout, Skeleton } from './relay/Extras';
@@ -16,7 +15,7 @@ import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
 import { milestoneLabel, slicesWord } from './release-train';
-import { ReleaseNotices, ReleaseStatus, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, useReleaseAction, type Release } from './release-parts';
+import { ReleaseNotices, ReleaseStatus, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, type Release } from './release-parts';
 
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
 export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
@@ -70,7 +69,6 @@ export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
         {tab === 'slices' && <ReleaseSlices {...props} />}
         {tab === 'notes' && <ReleaseNotesEditor {...props} />}
         {props.images.error !== null && <p role="alert" className="small text-destructive">Image update failed · {props.images.error}</p>}
-        {props.notes.error !== null && <p role="alert" className="small text-destructive">{props.notes.error}</p>}
         {tab === 'changes' && <ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} />}
       </div>
     </Sheet>
@@ -221,15 +219,14 @@ const notesEditable = (release: Release): boolean =>
   (release.state === 'pending' || release.state === 'awaiting_gate' || release.state === 'held')
   && !pastPublishPoint(release);
 
-export function useReleaseNotes() {
+export function useReleaseNotes(save: (notes: string) => void, saving: boolean) {
   const [draft, setDraft] = useState<string | null>(null);
-  return { ...useReleaseAction(), draft, setDraft };
+  return { save, saving, draft, setDraft };
 }
 
-function ReleaseNotesEditor({ projectId, release, phone, notes }: ReleaseSlideOverProps) {
+function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseSlideOverProps) {
   const size = phone ? 'touch' : 'sm';
-  const socket = useTransport();
-  const { busy, run, draft, setDraft } = notes;
+  const { save, saving, draft, setDraft } = notes;
   const editable = notesEditable(release);
   const preview = !editable || draft === null;
   return (
@@ -250,7 +247,7 @@ function ReleaseNotesEditor({ projectId, release, phone, notes }: ReleaseSlideOv
           <>
             <Textarea aria-label="Release notes markdown" rows={10} className="font-mono" value={draft} onChange={(event) => setDraft(event.target.value)} />
             <div className="flex gap-1.5">
-              <Button size={size} variant="primary" loading={busy} disabled={draft === release.notes} onClick={() => void run(() => socket.call('release.editNotes', { releaseId: release.releaseId, notes: draft }, projectId))}>Save notes</Button>
+              <Button size={size} variant="primary" loading={saving} disabled={busy || draft === release.notes} onClick={() => save(draft)}>Save notes</Button>
               <Button size={size} variant="ghost" disabled={busy} onClick={() => setDraft(null)}>Discard</Button>
             </div>
           </>

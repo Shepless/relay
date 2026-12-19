@@ -256,7 +256,9 @@ function Group({ name, tone, count, children }: {
 }
 
 type GateDecision = 'go' | 'notYet' | 'dismiss' | 'abort';
-type GateAction = GateDecision | 'retry' | 'image';
+type GateAction = GateDecision | 'retry' | 'notes' | 'set_images' | 'reprobe';
+
+const isImageAction = (action: GateAction | null) => action === 'set_images' || action === 'reprobe';
 
 interface Gate extends ReleaseActionState {
   readonly action: GateAction | null;
@@ -281,19 +283,22 @@ const gateKey = (release: Release) => `${release.releaseId}:${release.state}:${r
 function useReleaseCalls({ projectId, release, gate }: ReleaseCardProps) {
   const socket = useTransport();
   const state = useStore(gate, (value) => value);
-  const run = (action: GateAction, call: () => Promise<unknown>) => runReleaseAction(call, (result) => {
-    const keepDraft = action === 'image' || (action === 'notYet' && (result.busy || result.error !== null));
-    gate.update((current) => ({ ...result, action, draft: keepDraft ? current.draft : null }));
-  });
+  const run = (action: GateAction, call: () => Promise<unknown>) => {
+    if (gate.get().busy) return;
+    void runReleaseAction(call, (result) => {
+      const keepDraft = isImageAction(action) || action === 'notes' || (action === 'notYet' && (result.busy || result.error !== null));
+      gate.update((current) => ({ ...result, action, draft: keepDraft ? current.draft : null }));
+    });
+  };
   const setDraft = (draft: string | null) => gate.update((current) => ({ ...current, draft }));
   const decide = (decision: GateDecision, note = '') =>
-    void run(decision, () => socket.call('release.decide', { ...(release.milestoneId === null ? { releaseId: release.releaseId } : { milestoneId: release.milestoneId }), decision, ...(note === '' ? {} : { note }) }, projectId));
+    run(decision, () => socket.call('release.decide', { ...(release.milestoneId === null ? { releaseId: release.releaseId } : { milestoneId: release.milestoneId }), decision, ...(note === '' ? {} : { note }) }, projectId));
   // Retrying a milestone's release also retries its held slices; a train (no milestone) retries the release alone.
-  const retry = () => void run('retry', () => (release.milestoneId === null
+  const retry = () => run('retry', () => (release.milestoneId === null
     ? socket.call('release.decide', { releaseId: release.releaseId, decision: 'retry' }, projectId)
     : socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId)));
-  const runImage = (call: () => Promise<unknown>) => run('image', call);
-  return { ...state, pending: state.busy ? state.action : null, image: state.action === 'image', setDraft, decide, retry, runImage };
+  const saveNotes = (notes: string) => run('notes', () => socket.call('release.editNotes', { releaseId: release.releaseId, notes }, projectId));
+  return { ...state, pending: state.busy ? state.action : null, image: isImageAction(state.action), setDraft, decide, retry, saveNotes, run };
 }
 
 type Calls = ReturnType<typeof useReleaseCalls>;
@@ -334,7 +339,7 @@ function Feedback({ calls, phone, drawer = false }: { readonly calls: Calls; rea
   return (
     <>
       {calls.draft !== null && (
-        <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={calls.busy} touch={phone}
+        <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={calls.busy} loading={calls.pending === 'notYet'} touch={phone}
           draft={{ value: calls.draft, onChange: calls.setDraft }} onCancel={() => calls.setDraft(null)}
           onSend={(note) => calls.decide('notYet', note)} />
       )}
@@ -346,9 +351,9 @@ function Feedback({ calls, phone, drawer = false }: { readonly calls: Calls; rea
 function ReleaseInspector(props: ReleaseCardProps & { pulls: Pulls; planError: string | null }) {
   const { release, phone, cards } = props;
   const calls = useReleaseCalls(props);
-  const notes = useReleaseNotes();
+  const notes = useReleaseNotes(calls.saveNotes, calls.pending === 'notes');
   const images = useImageDecisions(props.projectId, release, {
-    busy: calls.busy, error: calls.image ? calls.error : null, run: calls.runImage,
+    busy: calls.busy, error: calls.image ? calls.error : null, reprobing: calls.pending === 'reprobe', run: calls.run,
   });
   if (!props.open) return null;
   const focusCard = () => cards.current.get(release.releaseId)?.querySelector<HTMLElement>('[data-kind="release"]')?.focus();

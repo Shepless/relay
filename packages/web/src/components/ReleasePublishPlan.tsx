@@ -1,11 +1,11 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTransport } from '../transport/react';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Switch } from './relay/Form';
 import { Icon } from './relay/Icon';
 import { CopyButton } from './CodeBlock';
-import { useReleaseAction, type Release } from './release-parts';
+import { runReleaseAction, type Release, type ReleaseActionState } from './release-parts';
 
 /**
  * The images a release pushes, in the one place both the Releases screen and Lead Chat's release card show them: before
@@ -41,7 +41,11 @@ export const hasPublishImages = (release: Release): boolean =>
     : (release.publishPlan?.items.length ?? 0) > 0 || (release.publishedImages?.length ?? 0) > 0 || release.imagesUnchecked === true;
 
 export function ReleasePublishPlan({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
-  const actions = useImageDecisions(projectId, release, useReleaseAction());
+  const [state, setState] = useState<ReleaseActionState & { reprobing: boolean }>({ busy: false, error: null, reprobing: false });
+  const actions = useImageDecisions(projectId, release, {
+    ...state,
+    run: (decision, call) => runReleaseAction(call, (result) => setState({ ...result, reprobing: result.busy && decision === 'reprobe' })),
+  });
   return (
     <>
       <PublishImages release={release} actions={actions} />
@@ -61,13 +65,20 @@ export function PublishImages({ release, actions }: { readonly release: Release;
   return publishedImages != null ? <ShippedImages title="Pushed so far" images={publishedImages} /> : null;
 }
 
+type ImageDecision = { readonly decision: 'set_images'; readonly imageOverrides: Readonly<Record<string, boolean>> } | { readonly decision: 'reprobe' };
+
+interface ImageActionState extends ReleaseActionState {
+  readonly reprobing: boolean;
+  readonly run: (decision: ImageDecision['decision'], call: () => Promise<unknown>) => void;
+}
+
 /** The owner's decisions about a release's images (`release.decide`), with whether one is in flight and why it failed. */
-export function useImageDecisions(projectId: string, release: Release, action: ReturnType<typeof useReleaseAction>) {
+export function useImageDecisions(projectId: string, release: Release, action: ImageActionState) {
   const socket = useTransport();
-  const { busy, error, run } = action;
-  const decide = (input: { readonly decision: 'set_images'; readonly imageOverrides: Readonly<Record<string, boolean>> } | { readonly decision: 'reprobe' }) =>
-    void run(() => socket.call('release.decide', { releaseId: release.releaseId, ...input }, projectId));
-  return { busy, error, decide };
+  const { busy, error, reprobing, run } = action;
+  const decide = (input: ImageDecision) =>
+    run(input.decision, () => socket.call('release.decide', { releaseId: release.releaseId, ...input }, projectId));
+  return { busy, error, reprobing, decide };
 }
 
 function ImageWarning({ message, children }: { readonly message: string; readonly children: ReactNode }) {
@@ -87,7 +98,7 @@ function UncheckedImages({ actions }: { readonly actions: ImageActions }) {
     <div className="flex min-w-0 flex-col gap-2">
       <h4 className="small text-muted-foreground">Images to publish</h4>
       <ImageWarning message="The deployment changed, so the images this release pushes have not been checked. Reprobe it before releasing.">
-        <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Reprobe</Button>
+        <Button size="sm" icon="refresh-cw" loading={actions.reprobing} disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Reprobe</Button>
       </ImageWarning>
     </div>
   );
@@ -103,7 +114,7 @@ function PlannedImages({ actions, release, plan, pushed }: { readonly actions: I
       <h4 className="small text-muted-foreground">Images to publish</h4>
       {failed.length > 0 && (
         <ImageWarning message={`The registry could not be checked for ${failed.map((item) => item.label).join(', ')}${failed[0]?.probeError ? `: ${failed[0].probeError}` : ''}. Retry it before releasing.`}>
-          {editable && <Button size="sm" icon="refresh-cw" disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Retry probe</Button>}
+          {editable && <Button size="sm" icon="refresh-cw" loading={actions.reprobing} disabled={busy} onClick={() => decide({ decision: 'reprobe' })}>Retry probe</Button>}
         </ImageWarning>
       )}
       <ul aria-label="Images to publish" className="flex min-w-0 flex-col gap-1.5">
