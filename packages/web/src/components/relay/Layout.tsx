@@ -74,9 +74,11 @@ interface TextProps {
   readonly truncate?: boolean;
   readonly as?: 'span' | 'p' | 'div' | 'h1' | 'h2' | 'h3';
   readonly className?: string;
+  /** The full text where the visible text is clamped. */
+  readonly title?: string;
   readonly children: ReactNode;
 }
 
-export function Text({ variant = 'body', muted, truncate, as: Tag = 'span', className, children }: TextProps) {
-  return <Tag className={cn('m-0', TEXT[variant], muted && 'text-muted-foreground', truncate && 'min-w-0 truncate', className)}>{children}</Tag>;
+export function Text({ variant = 'body', muted, truncate, as: Tag = 'span', className, title, children }: TextProps) {
+  return <Tag title={title} className={cn('m-0', TEXT[variant], muted && 'text-muted-foreground', truncate && 'min-w-0 truncate', className)}>{children}</Tag>;
 }

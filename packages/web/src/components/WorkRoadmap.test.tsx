@@ -67,3 +67,19 @@ test.each([['desktop', false], ['390px phone', true]])('a milestone branch on a 
   await reply.fail('release.landMilestone', 'Slices are still unfinished');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Slices are still unfinished');
 });
+
+const text = (node: Element | null) => node?.textContent ?? '';
+
+test('the desktop header states title, purpose (clamped, full text on hover) then progress with the branch, and Clear highlight only while highlighting', async () => {
+  await show(milestone({ purpose: 'Calmer header', branchName: 'relay/milestone-m6' }), false);
+  const purpose = document.querySelector('p[title="Calmer header"]') as HTMLElement;
+  expect(purpose.className).toContain('line-clamp-2');
+  const lines = Array.from(document.querySelectorAll('h2, p[title], code')).map((each) => each.tagName);
+  expect(lines).toEqual(['H2', 'P', 'CODE']);
+  expect(text(document.body)).not.toContain('Clear highlight');
+});
+
+test('the phone page shows the purpose', async () => {
+  await show(milestone({ purpose: 'Calmer header' }), true);
+  expect(text(document.querySelector('p[title="Calmer header"]'))).toBe('Calmer header');
+});

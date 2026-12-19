@@ -181,12 +181,12 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
           <MilestoneMenu milestone={milestone} onArchive={onArchive} />
         </ButtonGroup>
       </Row>
-      {milestone.purpose !== '' && <Text variant="small" muted as="p">{milestone.purpose}</Text>}
+      {milestone.purpose !== '' && <Text variant="small" muted as="p" title={milestone.purpose} className="line-clamp-2">{milestone.purpose}</Text>}
       <Row gap={3} wrap>
         <MilestoneProgress milestone={milestone} />
+        <MilestoneBranch key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
         {highlighting && <Button size="sm" variant="ghost" onClick={onClearHighlight}>Clear highlight</Button>}
       </Row>
-      <MilestoneBranch key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
       <MilestoneAttachments key={`attached-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} />
     </>
   );

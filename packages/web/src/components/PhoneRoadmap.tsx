@@ -88,6 +88,7 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       <div className="flex min-w-0 flex-wrap items-center gap-x-2">
         <SliceFilters index={index} milestone={milestone} phone filter={filter} onChange={onFilter} types={types} shownCount={entries.length} />
       </div>
+      {milestone.purpose !== '' && <Text variant="small" muted as="p" title={milestone.purpose} className="line-clamp-2">{milestone.purpose}</Text>}
       <Row gap={2} wrap>
         {milestone.code !== null && <Text variant="caption" muted className="tabular-nums">{milestone.code}</Text>}
         <MilestoneProgress milestone={milestone} />
