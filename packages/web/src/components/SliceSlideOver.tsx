@@ -9,14 +9,14 @@ import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ActionMenu } from './relay/Menu';
 import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
-import { Callout, Chip, Skeleton } from './relay/Extras';
+import { Callout, Chip, Skeleton, TextLink } from './relay/Extras';
 import { Textarea } from './relay/Form';
-import type { IconName } from './relay/Icon';
+import { Icon, type IconName } from './relay/Icon';
 import { Panel, PanelRow } from './relay/Panel';
-import { SliceStatusDot, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { SliceStatusIcon, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
-import { PrBadge } from './PrBadge';
+import { httpUrl } from './preview/EmbedCanvas';
 import { NoteForm } from './release-parts';
 import { SliceChangesTab, useSliceDiff, type SliceDiff } from './diff/SliceChangesTab';
 import type { ReviewMode } from './diff/ReviewFooter';
@@ -131,7 +131,7 @@ function SliceBody({ projectId, sliceId, place: suppliedPlace, deps, queuePositi
     <>
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh] [&>footer]:justify-end [&>header>div]:items-start"
       wrapTitle title={title}
-      breadcrumb={<Identity place={place} shown={shown} pr={pr} />}
+      {...sliceHeader(place, shown, pr)}
       footer={phone ? note ?? controls : controls}
       below={<SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />}>
       <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6 [&>[data-slot=panel]]:rounded-none [&>[data-slot=panel]]:border-0 [&>[data-slot=panel]]:bg-transparent [&>[data-slot=panel]>header]:px-0">
@@ -146,18 +146,9 @@ function SliceBody({ projectId, sliceId, place: suppliedPlace, deps, queuePositi
   );
 }
 
-function Identity({ place, shown, pr }: { place: string | undefined; shown: Shown | null; pr: PlanSlice | undefined }) {
-  return (
-    <span className="flex flex-wrap items-center gap-2 pb-2 wrap-anywhere">
-      {place && <code>{crumbsOf(place).filter(Boolean).join('-')}</code>}
-      {shown && <SliceBadges {...shown} pr={pr} />}
-    </span>
-  );
-}
-
 function SliceNavigation({ failed, ready, tab, onTab }: { failed: string | null; ready: boolean; tab: SliceTab; onTab: (next: SliceTab) => void }) {
   return (
-    <div className="border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1 max-md:[&_button]:text-[11px]">
+    <div className="border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1">
       {failed !== null && <p role="alert" className="pb-2 text-xs text-destructive">{failed}</p>}
       {ready && <SegmentedControl block size="slim" aria-label="Slice details" value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems} />}
     </div>
@@ -227,14 +218,35 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch,
   );
 }
 
+function sliceHeader(place: string | undefined, shown: Shown | null, pr: PlanSlice | undefined) {
+  return {
+    breadcrumb: place && crumbsOf(place).filter(Boolean).join(' › '),
+    badges: shown && <SliceMetadata {...shown} pr={pr} />,
+  };
+}
+
 /** Its work type, its one status, then its pull request when it has one. */
-const SliceBadges = ({ detail, status, pr }: Shown & { readonly pr: PlanSlice | undefined }) => (
-  <>
-    <span className="rounded-full bg-secondary px-2 py-0.5"><WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} /></span>
-    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums"><SliceStatusDot status={status} />{status.label}</span>
-    {pr?.prUrl ? <PrBadge url={pr.prUrl} number={pr.prNumber} state={pr.prState} /> : null}
-  </>
-);
+function SliceMetadata({ detail, status, pr }: Shown & { readonly pr: PlanSlice | undefined }) {
+  const url = httpUrl(pr?.prUrl ?? null);
+  return (
+    <>
+      <WorkTypeLabel type={workTypeFromSlug(detail.workflowSlug)} />
+      <span aria-hidden="true" className="text-muted-foreground">·</span>
+      <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+        <SliceStatusIcon status={status} size={14} animate={false} />{status.label}
+      </span>
+      {url && <>
+        <span aria-hidden="true" className="text-muted-foreground">·</span>
+        <TextLink onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>
+          <Icon name="git-branch" size={14} />
+          <span className="sr-only">Pull request</span>
+          <span className="tabular-nums">{pr?.prNumber == null ? 'PR' : `#${pr.prNumber}`}</span>
+          {pr?.prState}
+        </TextLink>
+      </>}
+    </>
+  );
+}
 
 /** The plan once read; empty when it could not be, so the tabs stop waiting for it. */
 const planOf = (item: { readonly value: { readonly plan: string } | null; readonly error: string | null }): string | undefined => (item.error === null ? item.value?.plan : '');
@@ -332,6 +344,7 @@ function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) 
       ]} />}
       {acts.map((act) => (
         <Button key={act} variant={act === 'Build' || act === 'Retry' ? 'primary' : 'outline'} size={size}
+          block={touch && (act === 'Stop' || act === 'Put back')}
           className={act === 'Stop' || act === 'Unqueue' ? 'mr-auto rounded-full' : 'rounded-full'}
           {...(ACTION_ICON[act] && { icon: ACTION_ICON[act] })} disabled={actions.busy}
           onClick={act === 'Put back' ? onPutBack : () => void run[act]()}>{act}</Button>
