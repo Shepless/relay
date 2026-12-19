@@ -7,6 +7,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearResolutionRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
 import { RepoEventBus } from './events';
+import { SerialQueue } from './serial-queue';
 import { prepareWorktree, readBuildRecipe, type InstallOptions } from './worktree-setup';
 
 /**
@@ -68,6 +69,9 @@ export class Worktrees {
 
   /** Milestone worktrees being made, by milestone: parallel slices of one milestone share the one in flight rather than each clearing the other's half-made folder. */
   private readonly milestoneBuilds = new Map<string, Promise<Worktree>>();
+
+  /** Git races when worktrees are added or pruned in one repository at once, so those calls queue here, one at a time. */
+  private readonly worktreeGit = new SerialQueue();
 
   constructor(
     private readonly conn: SqlConnection,
@@ -131,7 +135,7 @@ export class Worktrees {
     try {
       await this.dropFolder(worktree);
       const exists = await gitTest(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
-      await runGit(repo, ['worktree', 'add', ...(exists ? [worktree.path, branch] : ['-b', branch, worktree.path, baseCommit])]);
+      await this.worktreeGit.run(() => runGit(repo, ['worktree', 'add', ...(exists ? [worktree.path, branch] : ['-b', branch, worktree.path, baseCommit])]));
     } catch (error) {
       await this.discardKeepingBranch(worktree);
       throw error;
@@ -180,7 +184,7 @@ export class Worktrees {
     }
     const target = worktree.branch ? ['-b', worktree.branch] : ['--detach'];
     try {
-      await runGit(this.project.repoDir, ['worktree', 'add', ...target, worktree.path, worktree.baseCommit]);
+      await this.worktreeGit.run(() => runGit(repo, ['worktree', 'add', ...target, worktree.path, worktree.baseCommit]));
       await prepare?.(worktree.path);
     } catch (error) {
       await this.remove(worktree);
@@ -257,7 +261,11 @@ export class Worktrees {
 
   private async dropFolder(worktree: Worktree): Promise<void> {
     await rm(worktree.path, { recursive: true, force: true });
-    await runGit(this.project.repoDir, ['worktree', 'prune']);
+    await this.prune();
+  }
+
+  private prune(): Promise<void> {
+    return this.worktreeGit.run(async () => void (await runGit(this.project.repoDir, ['worktree', 'prune'])));
   }
 
   /** Moves every live worktree of `kind` in state `from` to `to` at once, so no other caller can claim them; returns them. */
@@ -337,7 +345,7 @@ export class Worktrees {
         swept += 1;
       }
     }
-    if (swept > 0) await runGit(this.project.repoDir, ['worktree', 'prune']);
+    if (swept > 0) await this.prune();
   }
 
   private markRemoved(worktree: Worktree, final: 'removed' | 'merged'): void {

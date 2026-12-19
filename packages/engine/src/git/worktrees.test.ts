@@ -365,3 +365,29 @@ test('changedPaths reports both the old and the new path of a rename, so a diff-
   expect((await changedPaths(repo.repo, base, head)).sort()).toEqual(['game/a.ts', 'web/a.ts']);
   expect((await changedPaths(repo.repo, base)).sort()).toEqual(['game/a.ts', 'web/a.ts']);
 });
+
+// Git fails with "failed to read .git/worktrees/<id>/commondir" when worktrees are added to one repository at once.
+test('many worktrees added to one repository at once all succeed, over and over', async () => {
+  const { worktrees } = setup();
+  const head = sh(repo.repo, 'rev-parse', 'main');
+  for (let round = 0; round < 20; round += 1) {
+    const reserved = Array.from({ length: 8 }, () => worktrees.reserve({ kind: 'look', runId: null, branch: null }, head));
+    const added = await Promise.all(reserved.map((each) => worktrees.add(each, 'busy')));
+    expect(added.every((each) => existsSync(join(each.path, '.git')))).toBe(true);
+    await Promise.all(added.map((each) => worktrees.remove(each)));
+  }
+});
+
+test('an add that git refuses does not block the next add', async () => {
+  const { worktrees } = setup();
+  const head = sh(repo.repo, 'rev-parse', 'main');
+  const taken = worktrees.reserve({ kind: 'look', runId: null, branch: null }, head);
+  mkdirSync(taken.path, { recursive: true });
+  writeFileSync(join(taken.path, 'occupied.txt'), 'x');
+  const next = worktrees.reserve({ kind: 'look', runId: null, branch: null }, head);
+
+  const [refused, made] = await Promise.allSettled([worktrees.add(taken, 'busy'), worktrees.add(next, 'busy')]);
+
+  expect(refused.status).toBe('rejected');
+  expect(made.status).toBe('fulfilled');
+});
