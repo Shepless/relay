@@ -101,19 +101,25 @@ export function Card({ dashed, 'aria-label': ariaLabel, className, children }: C
   return <article aria-label={ariaLabel} className={cn('flex min-w-0 shrink-0 flex-col gap-3 rounded-lg p-4', dashed ? 'items-center justify-center border border-dashed border-input text-muted-foreground' : 'border border-edge bg-card', !dashed && NESTED_SURFACE, className)}>{children}</article>;
 }
 
-const TILE_SIZE = { sm: 'size-6', md: 'size-7', lg: 'size-10 text-foreground' } as const;
+const TILE_SIZE = { sm: 'size-6', md: 'size-7', lg: 'size-10' } as const;
 const TILE_ICON = { sm: 12, md: 14, lg: 18 } as const;
+
+const TILE_TONE = {
+  neutral: 'bg-secondary text-muted-foreground',
+  attention: 'bg-warning/12 text-warning',
+  error: 'bg-destructive/12 text-destructive',
+} as const;
 
 interface IconTileProps {
   readonly icon: IconName;
   /** attention: amber wash, for LeadRail items waiting on the owner. */
-  readonly tone?: 'neutral' | 'attention';
+  readonly tone?: keyof typeof TILE_TONE;
   readonly size?: keyof typeof TILE_SIZE;
 }
 
 export function IconTile({ icon, tone = 'neutral', size = 'md' }: IconTileProps) {
   return (
-    <span className={cn('grid shrink-0 place-items-center rounded-md', tone === 'attention' ? 'bg-warning/12 text-warning' : 'bg-secondary text-muted-foreground', TILE_SIZE[size])}>
+    <span className={cn('grid shrink-0 place-items-center rounded-md', TILE_TONE[tone], TILE_SIZE[size], size === 'lg' && tone !== 'error' && 'text-foreground')}>
       <Icon name={icon} size={TILE_ICON[size]} />
     </span>
   );
@@ -195,7 +201,13 @@ export function StatusRow({ layout = 'inline', ...row }: StatusRowProps) {
   return layout === 'stacked' ? <StackedStatusRow {...row} /> : <InlineStatusRow {...row} />;
 }
 
+const EMPTY_TONE = {
+  default: { role: undefined, tile: 'neutral', text: 'text-muted-foreground' },
+  error: { role: 'alert', tile: 'error', text: 'text-destructive wrap-anywhere' },
+} as const;
+
 interface EmptyStateProps {
+  readonly tone?: keyof typeof EMPTY_TONE;
   /** page: whole view, no frame. panel: dashed frame inside a populated page. inline: one muted line. */
   readonly size?: 'page' | 'panel' | 'inline';
   /** The screen's own nav icon. Not used for inline. */
@@ -205,24 +217,26 @@ interface EmptyStateProps {
   readonly description: string;
   /** At most one Button: the page's primary action. */
   readonly action?: ReactNode;
-  readonly role?: 'status';
+  readonly role?: 'status' | 'alert';
 }
 
-export function EmptyState({ size = 'page', icon, title, description, action, role }: EmptyStateProps) {
-  if (size === 'inline') return <div role={role} className="w-full rounded-lg border border-dashed border-input p-4 text-center text-xs text-muted-foreground">{description}</div>;
+export function EmptyState({ size = 'page', icon, title, description, action, tone = 'default', role }: EmptyStateProps) {
+  const { role: defaultRole, tile, text } = EMPTY_TONE[tone];
+  const announcement = role ?? defaultRole;
+  if (size === 'inline') return <div role={announcement} className={cn('w-full rounded-lg border border-dashed border-input p-4 text-center text-xs', text)}>{description}</div>;
   return (
     <div
-      role={role}
+      role={announcement}
       {...(size === 'page' ? { 'data-empty-state': 'page' } : {})}
-      className={cn('flex w-full flex-col items-center gap-1 text-center', size === 'panel' ? 'justify-center rounded-lg border border-dashed border-input p-4' : 'flex-1 justify-center px-6 py-8')}
+      className={cn('flex w-full flex-col items-center gap-1 text-center', size === 'panel' ? 'justify-center rounded-lg border border-dashed border-input p-4' : 'flex-1 justify-center px-6 py-8', tone === 'error' && text)}
     >
       {icon ? (
         <span className="mb-2">
-          <IconTile icon={icon} size="lg" />
+          <IconTile icon={icon} size="lg" tone={tile} />
         </span>
       ) : null}
       {title ? <span className="title">{title}</span> : null}
-      <span className="small max-w-90 text-muted-foreground">{description}</span>
+      <span className={cn('small max-w-90', tone === 'default' && text)}>{description}</span>
       {action ? <span className="mt-3">{action}</span> : null}
     </div>
   );
