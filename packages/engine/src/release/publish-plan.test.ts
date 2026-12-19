@@ -168,6 +168,17 @@ test('unwatched updater inputs survive release.list without changing the publish
   expect(parsed.releases[0]?.publishPlan?.items.map((item) => item.unwatchedSources)).toEqual([undefined, [readiness]]);
 });
 
+test.each([
+  { source: '.', folder: 'app/' },
+  { source: 'src/', folder: 'app/src/' },
+])('a folder watch on $folder covers COPY $source within the build context', async ({ source, folder }) => {
+  const { plan: computed } = await plan({
+    target: targetOf(companion('covered', { publishPolicy: 'on_change', context: 'app', watchPaths: ['Dockerfile', folder] })),
+    readHeadFile: () => Promise.resolve(`COPY ${source} /work/`),
+  });
+  expect(computed?.items[1]).not.toHaveProperty('unwatchedSources');
+});
+
 test('shared Dockerfiles are checked once against each context and only eligible, readable builds warn', async () => {
   const readHeadFile = vi.fn((path: string) => Promise.resolve(path === 'Dockerfile' ? 'COPY config /app/' : null));
   const watched = { publishPolicy: 'on_change', watchPaths: ['Dockerfile', 'app/**'] } as const;

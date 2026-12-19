@@ -8,7 +8,15 @@ test('COPY and ADD collect local operands once, relative to the context', () => 
     '  /VERSION /app/',
     'ADD --chmod=644 ["../logo file.png", "VERSION", "/assets/"]',
     'COPY . /work',
-  ].join('\n'))).toEqual(['src', 'VERSION', 'logo file.png', '.']);
+  ].join('\n'))).toEqual(['src/', 'VERSION', 'logo file.png', '.']);
+});
+
+test('quoted shifts in RUN arguments leave the following COPY visible', () => {
+  expect(dockerfileSources([
+    "RUN python -c 'print(1 << 3)'",
+    'RUN python -c "print(2 << 4)"',
+    'COPY readiness.py /app/',
+  ].join('\n'))).toEqual(['readiness.py']);
 });
 
 test('stage files, remote sources and inline file bodies do not come from the context', () => {

@@ -75,6 +75,18 @@ async function changedSince(inputs: PlanInputs, companions: readonly CompanionIm
 // Bound synchronous parsing of repository content. Oversized files are treated as unreadable.
 const MAX_DOCKERFILE_CHARS = 256 * 1024;
 
+function unwatchedSources(dockerfile: string, context: string, sources: readonly string[], watchPaths: readonly string[]): string[] {
+  const paths = new Set([dockerfile]);
+  const folderWatches = watchPaths.filter((pattern) => pattern.endsWith('/'));
+  for (const source of sources) {
+    const file = posix.join(context, source).replace(/\/$/, '');
+    // Only folder watches need the slash. Keep the canonical path for globs and warnings.
+    if ((source === '.' || source.endsWith('/')) && matchesWatchPath(`${file}/`, folderWatches)) continue;
+    paths.add(file);
+  }
+  return [...paths].filter((file) => !matchesWatchPath(file, watchPaths));
+}
+
 async function watchWarnings(companions: readonly CompanionImage[], read: PlanInputs['readHeadFile']): Promise<Map<string, string[]>> {
   const warnings = new Map<string, string[]>();
   if (!read) return warnings;
@@ -89,8 +101,7 @@ async function watchWarnings(companions: readonly CompanionImage[], read: PlanIn
     }
     const sources = await pending;
     if (!sources) return;
-    const paths = new Set([path, ...sources.map((source) => posix.join(context, source))]);
-    const missed = [...paths].filter((file) => !matchesWatchPath(file, watchPaths));
+    const missed = unwatchedSources(path, context, sources, watchPaths);
     if (missed.length) warnings.set(id, missed);
   }));
   return warnings;
