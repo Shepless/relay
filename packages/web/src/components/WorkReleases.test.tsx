@@ -30,7 +30,7 @@ const click = (element: Element) => act(() => (element as HTMLElement).click());
 /** Opens a `⋯` menu the way a keyboard does (Radix opens on pointer down or Enter, never on a bare click). */
 const openMenu = () => act(() => void button('More release actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
 const menuItem = (text: string) => Array.from(document.querySelectorAll('[role="menuitem"]')).find((each) => each.textContent?.startsWith(text));
-const openCard = () => click(document.querySelector('[data-kind="release"]') as Element);
+const openCard = () => click(document.querySelector('[data-release] [role="button"]') as Element);
 const tab = (name: string) => act(() => void buttons().find((each) => each.getAttribute('role') === 'tab' && each.textContent?.startsWith(name))?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
 const drawerButton = (name: string) => buttons().find((each) => each.closest('[role="dialog"]') && each.textContent?.trim() === name) as HTMLButtonElement;
 const sections = () => Array.from(document.querySelectorAll('section'));
@@ -45,7 +45,7 @@ test('the releases view leaves loading for an empty page and replaces stale data
   expect(button('Release 3.6.0').disabled).toBe(false);
   await screen.failView('releases', 'engine unavailable');
   expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('engine unavailable');
-  expect(document.querySelector('[data-kind="release"]')).toBeNull();
+  expect(document.querySelector('[data-release]')).toBeNull();
 });
 
 test('the gate goes, holds back with a note, or dismisses from the menu, and a failed release retries', async () => {
@@ -199,17 +199,19 @@ test('an unpinned milestone release counts and lists only completed slices still
     ],
   }] });
   await tab('Slices');
-  const [open, inFlight, shipped] = Array.from(document.querySelectorAll('[data-kind="release"]'));
+  const [open, inFlight, shipped] = Array.from(document.querySelectorAll('[data-release] [role="button"]'));
   expect(open?.textContent).toContain(slicesWord(available.length));
   expect(inFlight?.textContent).toContain(slicesWord(3));
   expect(shipped?.textContent).toContain(slicesWord(0));
+  expect(shipped?.textContent).not.toContain('Released');
+  expect(shipped?.getAttribute('data-kind')).toBeNull();
   expect(Array.from(document.querySelectorAll('ul[aria-label="Included slices"] li'), (row) => row.firstElementChild?.textContent)).toEqual(available);
 });
 test('Changes loads on demand, stays open through shipping and Esc focuses the moved card', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const screen = render();
   await screen.show('releases', { releases: [RUNNING(), SHIPPED] });
-  document.querySelector<HTMLElement>('[data-kind="release"]')?.focus();
+  document.querySelector<HTMLElement>('[data-release] [role="button"]')?.focus();
   await openCard();
   expect(screen.calls('git.diff')).toEqual([]);
   await tab('Changes');
@@ -219,7 +221,34 @@ test('Changes loads on demand, stays open through shipping and Esc focuses the m
   act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
   act(() => vi.runOnlyPendingTimers());
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.activeElement).toBe(document.querySelectorAll('[data-kind="release"]')[1]);
+  expect(document.activeElement).toBe(document.querySelectorAll('[data-release] [role="button"]')[1]);
+});
+test('active cards omit duplicate heading statuses, keep phase/held/failed cues and use rounded-md action buttons', async () => {
+  const screen = render();
+  await screen.show('releases', {
+    releases: [
+      release({ releaseId: 'rel-gate' }),
+      RUNNING({ releaseId: 'rel-push', publishPhase: 'push' }),
+      RUNNING({ releaseId: 'rel-bare', publishPhase: null }),
+      release({ releaseId: 'rel-notyet', notYet: true }),
+      release({ releaseId: 'rel-fail', state: 'held', lastError: 'push failed' }),
+      { ...SHIPPED, releaseId: 'rel-shipped', commitId: '0e5a111abcdef' },
+    ],
+  });
+  const card = (releaseId: string) => document.querySelector(`[data-release="${releaseId}"]`)?.textContent ?? '';
+  expect(card('rel-gate')).not.toContain('Awaiting you');
+  expect(card('rel-push')).toContain('Pushing image…');
+  expect(card('rel-bare')).not.toContain('Releasing');
+  expect(card('rel-notyet')).toContain('Held');
+  expect(card('rel-fail')).toContain('Failed');
+  expect(card('rel-shipped')).toContain('0e5a111');
+  expect(card('rel-shipped')).not.toContain('Released');
+  for (const label of ['Release 3.6.0', 'Not yet', 'Retry']) {
+    expect(button(label).className).not.toContain('rounded-full');
+  }
+  const shippedRow = document.querySelector<HTMLElement>('[data-release="rel-shipped"] [role="button"]');
+  click(shippedRow as Element);
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
 });
 const planItem = (over: Partial<NonNullable<Release['publishPlan']>['items'][number]> = {}): NonNullable<Release['publishPlan']>['items'][number] => ({
   id: 'primary', label: 'App', image: 'acme/app', tags: ['3.6.0'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary',

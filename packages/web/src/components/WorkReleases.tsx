@@ -12,11 +12,11 @@ import { ItemCard } from './relay/ItemCard';
 import { plainTitle } from './display-subject';
 import { Column } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
-import { EmptyState } from './relay/Panel';
+import { EmptyState, StatusRow } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { ago } from './work-index';
 import { TrainCard, slicesWord, type Train } from './release-train';
-import { NoteForm, milestoneName, pastPublishPoint, releaseStatusOf, runReleaseAction, type ReleaseActionState, type Release } from './release-parts';
+import { NoteForm, milestoneName, pastPublishPoint, publishPhaseText, releaseStatusOf, runReleaseAction, type ReleaseActionState, type Release } from './release-parts';
 import { useImageDecisions } from './ReleasePublishPlan';
 import { ReleaseSlideOver, useReleaseNotes, type PlanSlice, type Pulls } from './ReleaseSlideOver';
 
@@ -210,7 +210,7 @@ function ReleaseGroups({ projectId, train, latest, phone, footer, prepared, ship
       <ReleaseGroup name="Awaiting you" tone="needs_user" items={gates} />
       <ReleaseGroup name="In flight" tone="building" items={inFlight} />
       {blocked && trainCard}
-      <ReleaseGroup name="Shipped" tone="released" items={shipped} />
+      <ShippedGroup items={shipped} />
     </Column>
   );
 }
@@ -234,6 +234,58 @@ function ReleaseGroup({ name, tone, items }: { readonly name: string; readonly t
     <Group name={name} tone={tone} count={items.length}>
       {items.map((props) => <ReleaseCard key={props.release.releaseId} {...props} />)}
     </Group>
+  );
+}
+
+function ShippedGroup({ items }: { readonly items: readonly ReleaseCardProps[] }) {
+  if (!items.length) return null;
+  return (
+    <Group name="Shipped" tone="released" count={items.length}>
+      <div role="list" className="flex min-w-0 flex-col border-y border-hairline max-md:-mx-4">
+        {items.map((props) => <ShippedReleaseRow key={props.release.releaseId} {...props} />)}
+      </div>
+    </Group>
+  );
+}
+
+const registerCard = (cards: RefObject<Map<string, HTMLDivElement>>, releaseId: string) => (node: HTMLDivElement | null) => {
+  if (node) cards.current.set(releaseId, node);
+  else cards.current.delete(releaseId);
+};
+
+function shippedMeta(count: number | undefined, commitId: string | null, phone: boolean): ReactNode {
+  const slices = count === undefined ? null : slicesWord(count);
+  if (phone || commitId === null) return slices;
+  return (
+    <span className="inline-flex items-center gap-3.5">
+      {slices !== null && <span>{slices}</span>}
+      <code title={commitId}>{commitId.slice(0, 7)}</code>
+    </span>
+  );
+}
+
+function ShippedReleaseRow({ release, count, phone, open, onToggle, cards }: ReleaseCardProps) {
+  return (
+    <div
+      ref={registerCard(cards, release.releaseId)}
+      role="listitem"
+      data-release={release.releaseId}
+      aria-current={open || undefined}
+      className={cn(
+        'relative rounded-sm wrap-anywhere before:pointer-events-none before:absolute before:right-3 before:top-0 before:left-10 before:h-px before:bg-hairline first:before:hidden md:before:left-16',
+        open ? 'bg-sidebar-accent' : 'hover:bg-secondary focus-within:bg-secondary',
+      )}
+    >
+      <StatusRow
+        layout="dense"
+        tone="released"
+        code={release.version ?? undefined}
+        title={plainTitle(milestoneName(release))}
+        meta={shippedMeta(count, release.commitId, phone)}
+        cue={ago(release.releasedAt ?? release.updatedAt)}
+        onClick={onToggle}
+      />
+    </div>
   );
 }
 
@@ -325,11 +377,11 @@ function decisions(release: Release, size: 'sm' | 'md', stretch: boolean, calls:
   return (
     <ButtonGroup stretch={stretch} className={cn(drawer && 'w-full flex-row-reverse')}>
       {release.state === 'held'
-        ? <Button className="rounded-full" variant={drawer ? 'primary' : 'outline'} icon="refresh-cw" size={size} disabled={busy} loading={calls.pending === 'retry'} onClick={retry}>Retry</Button>
-        : <Button className="min-w-0 rounded-full max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} loading={calls.pending === 'go'} onClick={() => decide('go')}>
+        ? <Button variant={drawer ? 'primary' : 'outline'} icon="refresh-cw" size={size} disabled={busy} loading={calls.pending === 'retry'} onClick={retry}>Retry</Button>
+        : <Button className="min-w-0 max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} loading={calls.pending === 'go'} onClick={() => decide('go')}>
             <span className="truncate">{`Release ${release.version ?? 'it'}`}</span>
           </Button>}
-      {awaitsOwner(release) && <Button className={cn('rounded-full max-md:px-3', !drawer && 'max-md:flex-none!')} size={size} disabled={busy || calls.draft !== null} onClick={() => calls.setDraft('')}>Not yet</Button>}
+      {awaitsOwner(release) && <Button className={cn('max-md:px-3', !drawer && 'max-md:flex-none!')} size={size} disabled={busy || calls.draft !== null} onClick={() => calls.setDraft('')}>Not yet</Button>}
       {!pastPublishPoint(release) && <MoreActions calls={calls} size={size} drawer={drawer} version={release.version} />}
     </ButtonGroup>
   );
@@ -356,7 +408,7 @@ function ReleaseInspector(props: ReleaseCardProps & { pulls: Pulls; planError: s
     busy: calls.busy, error: calls.image ? calls.error : null, reprobing: calls.pending === 'reprobe', run: calls.run,
   });
   if (!props.open) return null;
-  const focusCard = () => cards.current.get(release.releaseId)?.querySelector<HTMLElement>('[data-kind="release"]')?.focus();
+  const focusCard = () => cards.current.get(release.releaseId)?.querySelector<HTMLElement>('[role="button"]')?.focus();
   return (
     <ReleaseSlideOver {...props} notes={notes} images={images} busy={calls.busy} aborting={calls.pending === 'abort'}
       onAbort={() => calls.decide('abort')} onClose={props.onToggle} focusCard={focusCard}
@@ -367,24 +419,35 @@ function ReleaseInspector(props: ReleaseCardProps & { pulls: Pulls; planError: s
   );
 }
 
+function releaseCue(release: Release): { readonly text: string; readonly failed: boolean } | null {
+  const phase = publishPhaseText(release);
+  if (phase !== null) return { text: phase, failed: false };
+  const status = releaseStatusOf(release);
+  if (status.tone === 'failed') return { text: status.word, failed: true };
+  if (status.tone === 'held') return { text: status.word, failed: false };
+  return null;
+}
+
 function ReleaseCard(props: ReleaseCardProps) {
   const { release, count, phone, open, onToggle, cards } = props;
   const calls = useReleaseCalls(props);
   const status = releaseStatusOf(release);
+  const cue = releaseCue(release);
   const title = [release.version, plainTitle(milestoneName(release))].filter(Boolean).join(' · ');
   return (
     <Column>
-      <div ref={(node) => {
-        if (node) cards.current.set(release.releaseId, node);
-        else cards.current.delete(release.releaseId);
-      }} className={cn('min-w-0 rounded-lg border bg-card hover:bg-secondary', awaitsOwner(release) ? 'border-warning/20' : 'border-border', open && 'bg-selection')}>
+      <div
+        ref={registerCard(cards, release.releaseId)}
+        data-release={release.releaseId}
+        className={cn('min-w-0 rounded-lg border bg-card hover:bg-secondary', awaitsOwner(release) ? 'border-warning/20' : 'border-border', open && 'bg-selection')}
+      >
         <ItemCard kind="release" expanded={open} indicator={<StatusIcon tone={status.tone} />} title={title}
           cue={ago(release.releasedAt ?? release.updatedAt)} onClick={onToggle}
           actions={decisions(release, 'sm', phone, calls, false)}>
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground max-md:text-[13px]">
             {count !== undefined && <span>{slicesWord(count)}</span>}
             {release.commitId !== null && <code title={release.commitId}>{release.commitId.slice(0, 7)}</code>}
-            <span>{status.word}</span>
+            {cue !== null && <span className={cn(cue.failed && 'text-destructive')}>{cue.text}</span>}
           </div>
         </ItemCard>
       </div>
