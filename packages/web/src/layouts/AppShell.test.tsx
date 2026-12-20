@@ -19,7 +19,7 @@ function setPhone(matches: boolean) {
   })) as unknown as typeof window.matchMedia;
 }
 
-function renderShell(children: ReactNode, extra: { updateTo?: string | null } = {}) {
+function renderShell(children: ReactNode, extra: { updateTo?: string | null; onReload?: (() => void) | null; offline?: boolean; version?: string | null } = {}) {
   const root = pageRoot();
   act(() => {
     root.render(
@@ -31,8 +31,10 @@ function renderShell(children: ReactNode, extra: { updateTo?: string | null } = 
           error: null,
         }}
         onOpenQuickSwitcher={() => undefined}
-        version="3.40.0"
+        version={extra.version === undefined ? '3.40.0' : extra.version}
         updateTo={extra.updateTo ?? null}
+        onReload={extra.onReload ?? null}
+        offline={extra.offline ?? false}
       >
         {children}
       </AppShell>,
@@ -159,4 +161,41 @@ test('mobile NavDrawer hides ⌘K on quick switcher and shows short labeled Sett
   clickButton(dockButtons[1]);
   expect(window.location.hash).toBe('#/p/p1/work?settings=subscriptions');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+test('sidebar footer renders a standalone single-line reload pill when online with onReload, and reverts to status · version otherwise', () => {
+  setPhone(false);
+  let reloads = 0;
+  const onReload = () => {
+    reloads += 1;
+  };
+
+  renderShell(<PageHeader title="Work" />, { onReload });
+  const footer = document.querySelector('footer') as HTMLElement;
+  const reloadBtn = footer.querySelector<HTMLButtonElement>('button[type="button"].rounded-full');
+  expect(reloadBtn).not.toBeNull();
+  expect(reloadBtn?.textContent).toBe('Reload for v3.40.0');
+  expect(reloadBtn?.className).toContain('whitespace-nowrap');
+  expect(reloadBtn?.querySelector('span')?.className).toContain('truncate');
+  expect(footer.textContent).not.toContain('Connected');
+  expect(footer.querySelector('[role="status"]')).toBeNull();
+  expect(footer.querySelector('.break-all')).toBeNull();
+  clickButton(reloadBtn ?? undefined);
+  expect(reloads).toBe(1);
+
+  unmountPages();
+  renderShell(<PageHeader title="Work" />, { onReload, offline: true });
+  const offlineFooter = document.querySelector('footer') as HTMLElement;
+  expect(offlineFooter.querySelector('button.rounded-full')).toBeNull();
+  expect(offlineFooter.textContent).toContain('Offline');
+  expect(offlineFooter.textContent).toContain('v3.40.0');
+  expect(offlineFooter.querySelector('.break-all')).toBeNull();
+
+  unmountPages();
+  renderShell(<PageHeader title="Work" />);
+  const onlineFooter = document.querySelector('footer') as HTMLElement;
+  expect(onlineFooter.querySelector('button.rounded-full')).toBeNull();
+  expect(onlineFooter.textContent).toContain('Connected');
+  expect(onlineFooter.textContent).toContain('v3.40.0');
+  expect(onlineFooter.querySelector('.break-all')).toBeNull();
 });

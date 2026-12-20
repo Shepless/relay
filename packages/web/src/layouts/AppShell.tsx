@@ -139,13 +139,24 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onReload, 
       <div data-settings-dock className={cn('mb-2', !touch && 'pointer-events-auto')}>
         <SettingsDock activeSection={activeSection} touch={touch} offline={offline} updateAvailable={updateTo !== null} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
       </div>
-      <div className="mx-auto flex min-h-7 w-fit max-w-full items-center gap-2 rounded-full bg-hairline px-3 text-xs text-muted-foreground tabular-nums">
-        <span aria-live="polite" className="flex items-center gap-1.5">
-          <span aria-hidden="true" className={cn('size-1.5 rounded-full', offline ? 'bg-muted-foreground' : 'bg-success')} />
-          {offline ? 'Offline' : 'Connected'}
-        </span>
-        {version !== null && <><span aria-hidden>·</span><VersionLine version={version} updateTo={updateTo} onReload={offline ? null : onReload} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} /></>}
-      </div>
+      {!offline && version !== null && onReload !== null ? (
+        <button
+          type="button"
+          onClick={onReload}
+          className="mx-auto flex h-7 w-fit max-w-full touch-target cursor-pointer items-center gap-1.5 rounded-full bg-primary/12 px-3 text-xs font-medium whitespace-nowrap text-primary ring-1 ring-inset ring-primary/25 transition-colors hover:bg-primary/18 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary tabular-nums"
+        >
+          <Icon name="rotate-cw" size={12} className="shrink-0" />
+          <span className="truncate">Reload for {shownVersion(version)}</span>
+        </button>
+      ) : (
+        <div className="mx-auto flex min-h-7 w-fit max-w-full items-center gap-2 rounded-full bg-hairline px-3 text-xs text-muted-foreground tabular-nums">
+          <span aria-live="polite" className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+            <span aria-hidden="true" className={cn('size-1.5 rounded-full', offline ? 'bg-muted-foreground' : 'bg-success')} />
+            {offline ? 'Offline' : 'Connected'}
+          </span>
+          {version !== null && <><span aria-hidden className="shrink-0">·</span><VersionLine version={version} updateTo={updateTo} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} /></>}
+        </div>
+      )}
     </footer>
   );
 }
@@ -238,8 +249,6 @@ function PhoneLeading({ menuDot, drawerOpen, onMenu }: PhoneLeadingProps) {
 interface VersionLineProps {
   readonly version: string;
   readonly updateTo: string | null;
-  /** The reload to offer in place of the version (never while offline, when the server cannot be reached to load from). */
-  readonly onReload: (() => void) | null;
   readonly offline: boolean;
   /** Server & Updates' Updates tab, over the page the owner is on. */
   readonly href: string;
@@ -247,27 +256,17 @@ interface VersionLineProps {
 }
 
 /**
- * The running version and, when there is one, the update to take (not while offline, when settings cannot open). A tab
- * behind the server offers its reload first, since only a reload shows the server's own state correctly.
+ * The running version and, when there is one, the update to take (not while offline, when settings cannot open).
  */
-function VersionLine({ version, updateTo, onReload, offline, href, onOpen }: VersionLineProps) {
-  const pill = 'break-all';
+function VersionLine({ version, updateTo, offline, href, onOpen }: VersionLineProps) {
+  const pill = 'truncate whitespace-nowrap';
   const label = shownVersion(version);
-  if (onReload !== null) {
-    return (
-      <button type="button" onClick={onReload}
-        className="inline-flex touch-target cursor-pointer items-center justify-center gap-1 rounded-md text-primary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
-        <Icon name="rotate-cw" size={12} />
-        <span className={pill}>Reload for {label}</span>
-      </button>
-    );
-  }
   if (updateTo === null) return <span className={pill}>{label}</span>;
   const action = `Update to ${shownVersion(updateTo)}`;
   if (offline) return <span className={pill} aria-disabled="true" title={action}>{label}</span>;
   return (
     <a href={href} aria-label={`${label}, ${action}`} title={action}
-      className="inline-flex touch-target items-center justify-center rounded-md hover:text-foreground"
+      className="inline-flex min-w-0 touch-target items-center justify-center rounded-md hover:text-foreground"
       onClick={(event) => {
         event.preventDefault();
         onOpen(href);
