@@ -11,7 +11,7 @@ import { TransportProvider } from '../../transport/react';
 import { RelaySocket } from '../../transport/ws';
 import { BELOW_MD } from '../../ui/use-media-query';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-// Radix's toggle group and Pills measure and focus what they sit in; jsdom has none of it.
+// Radix's toggle group and SegmentedControl measure and focus what they sit in; jsdom has none of it.
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 Element.prototype.scrollIntoView = () => undefined;
 Element.prototype.hasPointerCapture = () => false;

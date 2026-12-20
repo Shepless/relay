@@ -7,7 +7,6 @@ import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
 import { SettingsModal } from './layouts/SettingsModal';
-import { SlideOverProvider } from './layouts/slide-over';
 // Not lazy: it shows while the server is going away, when no chunk can be fetched.
 import { UpdateSplash } from './components/UpdateSplash';
 import { TransportProvider, useLastReady, useView } from './transport/react';
@@ -62,9 +61,7 @@ export function App({ socket, themePreference, reload = reloadPage, bundleVersio
   return (
     <TransportProvider socket={socket}>
       <TooltipProvider>
-        <SlideOverProvider>
-          <Workspace themePreference={themePreference} offline={connection !== 'open'} bundleVersion={bundleVersion} reload={reload} />
-        </SlideOverProvider>
+        <Workspace themePreference={themePreference} offline={connection !== 'open'} bundleVersion={bundleVersion} reload={reload} />
       </TooltipProvider>
     </TransportProvider>
   );

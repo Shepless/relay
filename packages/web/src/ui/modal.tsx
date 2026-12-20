@@ -96,21 +96,23 @@ export function Modal({ open, onOpenChange, children, size = 'full', onPointerDo
 interface ConfirmModalProps {
   readonly open: boolean;
   readonly title: string;
-  readonly message: string;
+  readonly message: ReactNode;
   readonly action: string;
+  /** Defaults to true (solid red); pass false for a non-destructive primary confirmation. */
+  readonly destructive?: boolean | undefined;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }
 
 /** Asks before a change that loses something (deleting, resetting, dropping unsaved edits); Cancel has the focus first. */
-export function ConfirmModal({ open, title, message, action, onConfirm, onCancel }: ConfirmModalProps) {
+export function ConfirmModal({ open, title, message, action, destructive = true, onConfirm, onCancel }: ConfirmModalProps) {
   return (
-    <Modal size="dialog" open={open} onOpenChange={(next) => !next && onCancel()} title={title} description={message}>
+    <Modal size="dialog" open={open} onOpenChange={(next) => !next && onCancel()} title={title} description={typeof message === 'string' ? message : title}>
       <div role="alertdialog" aria-label={title} className="flex flex-col gap-4 p-4">
-        <p className="text-sm">{message}</p>
+        {typeof message === 'string' ? <p className="text-sm">{message}</p> : <div className="text-sm">{message}</div>}
         <div className="flex justify-end gap-2">
           <Button autoFocus variant="outline" size="sm" onClick={onCancel}>Cancel</Button>
-          <Button variant="destructive" size="sm" onClick={onConfirm}>{action}</Button>
+          <Button variant={destructive ? 'destructive' : 'primary'} size="sm" onClick={onConfirm}>{action}</Button>
         </div>
       </div>
     </Modal>

@@ -5,7 +5,6 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
 import { AppShell } from '../layouts/AppShell';
 import { navigate, parseHash, projectHref } from '../layouts/nav';
-import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
@@ -62,15 +61,13 @@ function renderLeadChat(inShell = false) {
       root.render(
         <TransportProvider socket={socket}>
           <TooltipProvider>
-            <SlideOverProvider>
-              {inShell ? (
-                <AppShell location={parseHash('#/p/p-a/lead')} projectTitle="Alpha" sidebarHeader={<div>Context switcher</div>} version={null} updateTo={null}>
-                  <LeadChat projectId="p-a" />
-                </AppShell>
-              ) : (
+            {inShell ? (
+              <AppShell location={parseHash('#/p/p-a/lead')} projectTitle="Alpha" sidebarHeader={<div>Context switcher</div>} version={null} updateTo={null}>
                 <LeadChat projectId="p-a" />
-              )}
-            </SlideOverProvider>
+              </AppShell>
+            ) : (
+              <LeadChat projectId="p-a" />
+            )}
           </TooltipProvider>
         </TransportProvider>,
       ),

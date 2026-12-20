@@ -11,7 +11,7 @@ import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Stat
 import { RailSliceTrack, SliceStepTrack, SliceTrack, useNow } from './SliceStepTrack';
 import { stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
-import { useSlideOver } from '../layouts/slide-over';
+import { Sheet } from './relay/Templates';
 import { Button } from './relay/Button';
 import type { ChatCard } from './chat-text';
 import { CardActions, CardError, CardStatus, chatSurface, InlineCard, useCardAction } from './InlineCard';
@@ -27,20 +27,14 @@ interface SliceCardProps {
   readonly onOpen?: ((sliceId: SliceId) => void) | null | undefined;
 }
 
-/** Opens a slice's plan in the one contextual slide-over, read when it opens. */
-function useOpenSlice(loadPlan: (sliceId: SliceId) => Promise<string>) {
-  const slideOver = useSlideOver();
-  return (sliceId: SliceId, title: string) => slideOver.open({ title, description: sliceId, body: <SlicePlan sliceId={sliceId} loadPlan={loadPlan} /> });
-}
-
 function OpenSlice({ open }: { readonly open: () => void }) {
   return <Button variant="ghost" size="sm" className="self-start rounded-full" iconRight="arrow-right" onClick={open}>Open slice</Button>;
 }
 
 export function SliceCard({ projectId, card, loadPlan, onOpen = null }: SliceCardProps) {
-  const openPlan = useOpenSlice(loadPlan);
+  const [planOpen, setPlanOpen] = useState(false);
   const title = plainTitle(card.title);
-  const open = () => (onOpen === null ? openPlan(card.sliceId, title) : onOpen(card.sliceId));
+  const open = () => (onOpen === null ? setPlanOpen(true) : onOpen(card.sliceId));
   const fallback = (
     <InlineCard icon={<Icon name="square-kanban" />} tone="highlight" badge={<span className="font-semibold">Slice</span>}>
       <strong>{title}</strong>
@@ -48,7 +42,16 @@ export function SliceCard({ projectId, card, loadPlan, onOpen = null }: SliceCar
       <OpenSlice open={open} />
     </InlineCard>
   );
-  return projectId === undefined ? fallback : <SubscribedSlice projectId={projectId} card={card} open={open} fallback={fallback} />;
+  return (
+    <>
+      {projectId === undefined ? fallback : <SubscribedSlice projectId={projectId} card={card} open={open} fallback={fallback} />}
+      {onOpen === null && (
+        <Sheet open={planOpen} onOpenChange={setPlanOpen} kind="inspector" title={title} breadcrumb={card.sliceId}>
+          <div className="px-4 pb-4 md:px-6">{planOpen && <SlicePlan sliceId={card.sliceId} loadPlan={loadPlan} />}</div>
+        </Sheet>
+      )}
+    </>
+  );
 }
 
 function SubscribedSlice({ projectId, card, open, fallback }: Pick<SliceCardProps, 'card'> & { projectId: string; open: () => void; fallback: React.ReactElement }) {

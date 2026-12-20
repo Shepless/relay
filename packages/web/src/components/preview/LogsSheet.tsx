@@ -4,7 +4,7 @@ import type { ViewValue } from '../../transport/ws';
 import { stripAnsi } from '../ansi';
 import { CopyButton } from '../CodeBlock';
 import { Button, IconButton } from '../relay/Button';
-import { Pills } from '../relay/Extras';
+import { SegmentedControl } from '../relay/SegmentedControl';
 import { Sheet } from '../relay/Templates';
 import { usePreviewLog } from './usePreviewLog';
 
@@ -93,7 +93,7 @@ export function LogsSheet({ projectId, services, browser, count, branch, onClose
       badges={<span className="caption text-muted-foreground">{captionOf(frozen !== null, branch)}</span>}
       below={
         <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 pb-3 md:px-6">
-          <div className="min-w-0 flex-1 overflow-x-auto"><Pills aria-label="Filter by source" items={filters} value={active} onValueChange={pick} /></div>
+          <div className="min-w-0 flex-1 overflow-x-auto"><SegmentedControl aria-label="Filter by source" size="sm" items={filters} value={active} onValueChange={pick} /></div>
           <IconButton icon={frozen === null ? 'pause' : 'play'} label={frozen === null ? 'Pause stream' : 'Resume stream'} onClick={() => setFrozen(frozen === null ? live : null)} />
           <CopyButton label="Copy logs" text={copyText(rows)} />
         </div>

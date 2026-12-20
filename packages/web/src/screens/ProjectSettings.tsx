@@ -1,5 +1,5 @@
 import { formatCheckLabel, MAX_PROJECT_CHECKS, type RpcOutput } from '@relay-v3/contract';
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useState } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
@@ -16,8 +16,7 @@ import { useDraft, useRemote } from '../components/SettingsPanel';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
-import { Modal } from '../ui/modal';
-import { Button as SolidButton } from '../ui/button';
+import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 
@@ -276,13 +275,13 @@ function Backups({ projectId }: { readonly projectId: string }) {
         )}
         {backups.error !== null && <PanelRow><p role="alert" className="small text-destructive">{backups.error}</p></PanelRow>}
       </Panel>
-      <Ask
+      <ConfirmModal
         open={restoring !== null}
         title="Restore backup?"
-        go="Restore"
+        action="Restore"
         onCancel={() => setRestoring(null)}
-        onGo={() => restoring !== null && restore(restoring)}
-        body={<p>The project&apos;s records go back to {restoring === null ? '' : when(restoring.at)}. Changes since then are lost.</p>}
+        onConfirm={() => restoring !== null && restore(restoring)}
+        message={<p>The project&apos;s records go back to {restoring === null ? '' : when(restoring.at)}. Changes since then are lost.</p>}
       />
     </>
   );
@@ -322,18 +321,5 @@ function Engine({ projectId }: { readonly projectId: string }) {
       </Panel>
       <RemoveProjectDialog target={removing} onClose={() => setRemoving(null)} />
     </>
-  );
-}
-
-/** A destructive question: Cancel (focused first) or go ahead. */
-function Ask({ open, title, body, go, onCancel, onGo }: { readonly open: boolean; readonly title: string; readonly body: ReactNode; readonly go: string; readonly onCancel: () => void; readonly onGo: () => void }) {
-  return (
-    <Modal size="dialog" open={open} onOpenChange={(next) => !next && onCancel()} title={title} description={title}>
-      <div className="flex flex-col gap-3 px-4 py-3 text-sm">{body}</div>
-      <div className="flex justify-end gap-2 border-t px-4 py-3">
-        <Button size="sm" autoFocus onClick={onCancel}>Cancel</Button>
-        <SolidButton size="sm" variant="destructive" onClick={onGo}>{go}</SolidButton>
-      </div>
-    </Modal>
   );
 }

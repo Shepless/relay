@@ -313,6 +313,11 @@ test('no screen sets its own page padding, max width or card radius: Page, the t
   expect(offenders(/(?<![\w-])(?:max-w-|p-(?:5|8|10)(?![\w.-])|rounded-xl(?![\w-])|rounded-(?:t-)?\[14px\])/, screens)).toEqual([]);
 });
 
+test('no screen imports ui/button or DrillBar directly: components/relay/ owns them', () => {
+  const screens = (path: string) => path.startsWith('screens/');
+  expect(offenders(/ui\/button|\bDrillBar\b/, screens)).toEqual([]);
+});
+
 test('the retired per-status, per-work-type and monogram classes are used nowhere', () => {
   const retired = /(?:status-(?:planned|queued|building|retrying|review|needs_user|held|completed|released|failed|archived)|work-(?:feature|bugfix|docs|spike|revert|release|custom))(?![\w-])|monogram-[\w-]+/;
   expect(offenders(retired, () => true)).toEqual([]);

@@ -1,4 +1,4 @@
-import { Children, type KeyboardEvent, type ReactNode } from 'react';
+import { Children, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Icon, type IconName } from './Icon';
 
@@ -29,67 +29,6 @@ export function Chip({ icon, onRemove, removeLabel, code, children }: ChipProps)
         </button>
       ) : null}
     </span>
-  );
-}
-
-interface PillItem {
-  readonly value: string;
-  readonly label: ReactNode;
-  readonly count?: number;
-  /** A StatusDot or small icon before the label. */
-  readonly leading?: ReactNode;
-}
-
-interface PillsProps {
-  readonly items: readonly PillItem[];
-  /** The one source of truth: the pill lit is always this. */
-  readonly value: string;
-  readonly onValueChange?: (value: string) => void;
-  readonly 'aria-label'?: string;
-}
-
-/** Where an arrow, Home or End key moves the choice from `index` among `count` pills (wrapping), or null for any other key. */
-function pillTarget(key: string, index: number, count: number): number | null {
-  if (key === 'ArrowRight' || key === 'ArrowDown') return (index + 1) % count;
-  if (key === 'ArrowLeft' || key === 'ArrowUp') return (index - 1 + count) % count;
-  if (key === 'Home') return 0;
-  return key === 'End' ? count - 1 : null;
-}
-
-/** Touch only: a horizontally scrolling single-choice filter (board lanes, file kinds). On desktop use SegmentedControl. */
-export function Pills({ items, value, onValueChange, 'aria-label': ariaLabel }: PillsProps) {
-  // one pill is in the tab order: the chosen one, or the first while none is
-  const tabStop = items.some((item) => item.value === value) ? value : items[0]?.value;
-  const move = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const target = pillTarget(event.key, index, items.length);
-    const next = target === null ? undefined : items[target];
-    if (target === null || next === undefined) return;
-    event.preventDefault();
-    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[target]?.focus();
-    onValueChange?.(next.value);
-  };
-  return (
-    <div role="radiogroup" aria-label={ariaLabel} className="flex shrink-0 gap-2 overflow-x-auto">
-      {items.map((item, index) => {
-        const on = item.value === value;
-        return (
-          <button
-            key={item.value}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            tabIndex={item.value === tabStop ? 0 : -1}
-            onClick={() => onValueChange?.(item.value)}
-            onKeyDown={(event) => move(event, index)}
-            className={cn('touch-target inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md pointer-coarse:rounded-full border px-3 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-primary', on ? 'border-transparent bg-foreground/[0.13] text-foreground' : 'border-raised-edge text-muted-foreground')}
-          >
-            {item.leading}
-            {item.label}
-            {item.count != null ? <span className="text-xs tabular-nums text-muted-foreground">{item.count}</span> : null}
-          </button>
-        );
-      })}
-    </div>
   );
 }
 

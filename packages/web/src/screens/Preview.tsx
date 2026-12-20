@@ -20,7 +20,6 @@ import { StatusBadge, StatusDot, StatusIcon } from '../components/relay/Status';
 import { CanvasPage } from '../components/relay/Templates';
 import { ViewportSwitch, type ViewportMode } from '../components/relay/ViewportSwitch';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { Button as LinkButton } from '../ui/button';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
@@ -494,7 +493,7 @@ function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mo
       <ReloadButton {...tools} />
       {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'} onClick={tools.onAnnotate}>Annotate</Button> : null}
       {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="scan" aria-pressed={tools.fullscreen} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Fullscreen (preview not running)'} onClick={tools.onFullscreen}>Fullscreen</Button> : null}
-      <OpenLink url={openableUrl(status.url)} touch={false} />
+      <OpenLink url={openableUrl(status.url)} />
       <BrowserButton status={status} busy={busy} control={control} />
       <RouteText route={route} />
     </Toolbar>
@@ -528,7 +527,7 @@ function FullscreenBar({ mode, onMode, route, onExit, ...tools }: Tools & { read
       <ReloadButton {...tools} />
       <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} onClick={tools.onAnnotate}>Annotate</Button>
       <LogsButton phone={false} errors={tools.errors} onClick={tools.onLogs} />
-      <OpenLink url={openableUrl(tools.status.url)} touch={false} />
+      <OpenLink url={openableUrl(tools.status.url)} />
       <BrowserButton status={tools.status} busy={tools.busy} control={tools.control} />
       <RouteText route={route} />
       <Button size="sm" icon="x" className="ml-auto" onClick={onExit}>Exit fullscreen</Button>
@@ -563,11 +562,6 @@ function MoreActions({ status, busy, control, onConfigure }: Tools) {
 }
 
 /** The product in a new tab: a link while it has an address, else a disabled button. */
-function OpenLink({ url, touch }: { readonly url: string | null; readonly touch: boolean }) {
-  if (url === null) return <IconButton icon="external-link" label="Open in new tab" size="sm" disabled />;
-  return (
-    <LinkButton asChild size="icon-sm" variant="ghost">
-      <a href={url} target="_blank" rel="noreferrer" aria-label="Open in new tab" title="Open in new tab"><Icon name="external-link" size={touch ? 18 : 16} /></a>
-    </LinkButton>
-  );
+function OpenLink({ url }: { readonly url: string | null }) {
+  return <IconButton icon="external-link" label="Open in new tab" size="sm" href={url ?? undefined} disabled={url === null} />;
 }

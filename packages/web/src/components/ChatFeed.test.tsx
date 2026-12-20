@@ -3,7 +3,6 @@ import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
 import { act, createRef, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { SlideOverProvider } from '../layouts/slide-over';
 import type { RelaySocket } from '../transport/ws';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ChatFeed, type ChatActions } from './ChatFeed';
@@ -82,9 +81,7 @@ function render(
 ) {
   act(() =>
     root.render(
-      <SlideOverProvider>
-        <ChatFeed items={items} turns={new Map()} running={false} openNeeds={new Set(['send-key'])} actions={actions} {...extra} />
-      </SlideOverProvider>,
+      <ChatFeed items={items} turns={new Map()} running={false} openNeeds={new Set(['send-key'])} actions={actions} {...extra} />,
     ),
   );
   return root;
@@ -501,7 +498,7 @@ test("a new answer redraws only the exchange holding Lead's newest answer and th
   /** The release cards one render of the feed drew. */
   const feed = (items: readonly ChatItem[]) => {
     releases.length = 0;
-    act(() => root.render(<SlideOverProvider><ChatFeed items={items} turns={turns} running={false} openNeeds={openNeeds} actions={actions} /></SlideOverProvider>));
+    act(() => root.render(<ChatFeed items={items} turns={turns} running={false} openNeeds={openNeeds} actions={actions} />));
     return [...releases];
   };
   const ask = (id: number): ChatItem => ({ ...owner(id, `Ask ${id}`), turnId: id });

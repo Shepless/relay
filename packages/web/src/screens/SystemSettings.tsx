@@ -20,8 +20,7 @@ import { SETTINGS_TABS, useLocation } from '../layouts/nav';
 import { optimistic } from '../transport/rpc';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
-import { Button as SolidButton } from '../ui/button';
-import { Modal } from '../ui/modal';
+import { ConfirmModal } from '../ui/modal';
 import { Slider } from '../ui/slider';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
@@ -779,12 +778,14 @@ function UpdateConnectionRow({ settings: state }: { readonly settings: SettingsS
 function Confirm({ action, onCancel, onConfirm }: { readonly action: keyof typeof CONFIRM | null; readonly onCancel: () => void; readonly onConfirm: (action: keyof typeof CONFIRM) => void }) {
   const asked = action === null ? null : CONFIRM[action];
   return (
-    <Modal size="dialog" open={asked !== null} onOpenChange={(open) => !open && onCancel()} title={asked?.title ?? ''} description={asked?.body ?? ''}>
-      <p className="px-4 py-3 text-sm">{asked?.body}</p>
-      <div className="flex justify-end gap-2 border-t px-4 py-3">
-        <Button autoFocus onClick={onCancel}>Cancel</Button>
-        <SolidButton size="md" variant={asked?.destructive === true ? 'destructive' : 'primary'} onClick={() => action !== null && onConfirm(action)}>{asked?.go}</SolidButton>
-      </div>
-    </Modal>
+    <ConfirmModal
+      open={asked !== null}
+      title={asked?.title ?? ''}
+      message={asked?.body ?? ''}
+      action={asked?.go ?? ''}
+      destructive={asked?.destructive ?? true}
+      onCancel={onCancel}
+      onConfirm={() => action !== null && onConfirm(action)}
+    />
   );
 }

@@ -1,7 +1,7 @@
 import { cn } from '../../ui/cn';
 import { Badge } from '../relay/Badge';
 import { Button, IconButton } from '../relay/Button';
-import { Pills } from '../relay/Extras';
+import { SegmentedControl } from '../relay/SegmentedControl';
 import { Textarea } from '../relay/Form';
 import { Icon } from '../relay/Icon';
 import { BridgeDot, ToolSwitch } from './AnnotateOverlay';
@@ -28,7 +28,7 @@ function ContextPills({ session }: { readonly session: AnnotateSession }) {
 function PinFields({ pin, touch, onChange }: { readonly pin: Pin; readonly touch: boolean; readonly onChange: (patch: Partial<Pick<Pin, 'category' | 'note'>>) => void }) {
   return (
     <>
-      <Pills aria-label={`Category for annotation ${pin.n}`} items={CATEGORIES} value={pin.category} onValueChange={(value) => isCategory(value) && onChange({ category: value })} />
+      <SegmentedControl aria-label={`Category for annotation ${pin.n}`} size={touch ? 'touch' : 'sm'} items={CATEGORIES} value={pin.category} onValueChange={(value) => isCategory(value) && onChange({ category: value })} />
       <Textarea aria-label={`Note for annotation ${pin.n}`} placeholder="What's wrong here? (optional)" rows={touch ? 2 : 3} value={pin.note} onChange={(event) => onChange({ note: event.target.value })} />
     </>
   );
@@ -101,9 +101,10 @@ export function MobilePinSheet({ session }: { readonly session: AnnotateSession 
   return (
     <section role="dialog" aria-modal="false" aria-label="Pin details" className="absolute inset-x-0 bottom-0 z-20 flex flex-col gap-3 rounded-t-lg border-t border-border bg-card p-3 shadow-lg">
       <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <Pills
+        <div className="min-w-0 flex-1 overflow-x-auto">
+          <SegmentedControl
             aria-label="Pin"
+            size="touch"
             items={annotation.pins.map((each) => ({ value: String(each.n), label: `${each.n} · ${kindOf(each)} · ${whereOf(each)}` }))}
             value={String(pin.n)}
             onValueChange={(value) => annotation.select(Number(value))}

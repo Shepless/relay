@@ -34,12 +34,23 @@ interface IconButtonProps extends Omit<ButtonProps, 'icon' | 'iconRight' | 'chil
   readonly icon: IconName;
   /** Required: names the action for assistive tech, e.g. "Slice actions". */
   readonly label: string;
+  /** When non-empty (and not disabled), renders an external link opening in a new tab. */
+  readonly href?: string | undefined;
 }
 
-/** A button that shows only an icon. */
-export function IconButton({ icon, label, variant = 'ghost', size = 'md', type = 'button', ...rest }: IconButtonProps) {
+/** A button that shows only an icon, or an external icon link when `href` is non-empty. */
+export function IconButton({ icon, label, href, variant = 'ghost', size = 'md', type = 'button', disabled, className, ...rest }: IconButtonProps) {
+  if (href && !disabled) {
+    return (
+      <UiButton asChild variant={variant} size={`icon-${size}`} className={className}>
+        <a href={href} target="_blank" rel="noreferrer" aria-label={label} title={label}>
+          <Icon name={icon} size={16} />
+        </a>
+      </UiButton>
+    );
+  }
   return (
-    <UiButton type={type} variant={variant} size={`icon-${size}`} aria-label={label} title={label} {...rest}>
+    <UiButton type={type} variant={variant} size={`icon-${size}`} aria-label={label} title={label} disabled={disabled} className={className} {...rest}>
       <Icon name={icon} size={16} />
     </UiButton>
   );
