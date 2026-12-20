@@ -1,7 +1,7 @@
 // The web app's shell: the built files under the web folder, and `index.html` for any page the app routes itself, so
 // the app, `/api/*` and `/ws` are served from one origin. `/api/*` and `/preview/*` paths no route has stay JSON 404s.
-import { createReadStream } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import type { ReadStream } from 'node:fs';
+import { open, readFile, realpath, stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream';
@@ -101,7 +101,7 @@ async function serveShell(root: RealRoot, req: IncomingMessage, res: ServerRespo
   if (asked !== null) return sendFile(req, res, asked, REVALIDATE);
   const shell = await fileAt(root, ['index.html']);
   if (shell === null) throw new HttpError(404, 'The web app is not built');
-  sendFile(req, res, shell, REVALIDATE);
+  return sendFile(req, res, shell, REVALIDATE);
 }
 
 /** The built file the request names; a missing one is 404, never the shell (a stale page must not run HTML as script). */
@@ -159,24 +159,37 @@ async function fileAt(root: RealRoot, parts: readonly string[]): Promise<Found |
   }
 }
 
+/** Opens the file before headers are sent so EACCES/ENOENT yields a clean JSON 500 instead of resetting an open response. */
+async function openReadStream(path: string): Promise<ReadStream> {
+  const handle = await open(path, 'r');
+  try {
+    return handle.createReadStream({ autoClose: true });
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
 /**
  * A file checked with the server on each load (the shell above all), tagged by its size and modification time so an
  * unchanged one is answered `304` with no body.
  */
-function sendFile(req: IncomingMessage, res: ServerResponse, file: Found, cacheControl: string, extra: Readonly<Record<string, string>> = {}): void {
+async function sendFile(req: IncomingMessage, res: ServerResponse, file: Found, cacheControl: string, extra: Readonly<Record<string, string>> = {}): Promise<void> {
   const etag = `W/"${file.size.toString(16)}-${Math.trunc(file.mtimeMs).toString(16)}"`;
   const headers = { 'cache-control': cacheControl, etag, 'x-content-type-options': 'nosniff', ...extra };
   if (req.headers['if-none-match']?.split(',').some((tag) => tag.trim() === etag)) {
     res.writeHead(304, headers).end();
     return;
   }
-  res.writeHead(200, { 'content-type': typeOf(file), ...headers, 'content-length': String(file.size) });
+  const responseHeaders = { 'content-type': typeOf(file), ...headers, 'content-length': String(file.size) };
   if (req.method === 'HEAD' || file.size === 0) {
-    res.end();
+    res.writeHead(200, responseHeaders).end();
     return;
   }
+  const stream = await openReadStream(file.path);
+  res.writeHead(200, responseHeaders);
   // a dropped connection or a failed read destroys both ends, so the file is closed either way
-  pipeline(createReadStream(file.path), res, () => undefined);
+  pipeline(stream, res, () => undefined);
 }
 
 const typeOf = (file: Found): string => TYPES[extname(file.path).toLowerCase()] ?? 'application/octet-stream';
@@ -199,10 +212,14 @@ async function sendAsset(req: IncomingMessage, res: ServerResponse, file: Found,
     'x-content-type-options': 'nosniff',
   };
   if (file.size > MAX_CACHED_BYTES) {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, headers).end();
+      return;
+    }
+    const stream = await openReadStream(file.path);
     res.writeHead(200, headers);
-    if (req.method === 'HEAD') return void res.end();
     const compress = encoding === 'br' ? createBrotliCompress({ params: { [constants.BROTLI_PARAM_QUALITY]: 4 } }) : createGzip();
-    pipeline(createReadStream(file.path), compress, res, () => undefined);
+    pipeline(stream, compress, res, () => undefined);
     return;
   }
   const body = await compressed.get(file, encoding);

@@ -3,7 +3,7 @@
 // The tarball root holds dist/ and a zero-dependency package.json, so `relay update` and install.sh unpack it identically.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,11 +16,23 @@ export function releaseVersion(env = process.env, root = ROOT) {
   return fromEnv ? fromEnv.replace(/^v/, '') : JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 }
 
+/** Ensures built `dist/` stays readable across users even under `umask 077`: dirs and `relay-cli.mjs` are `0755`, other files `0644`. */
+export function normalizePermissions(dir, isRoot = true) {
+  chmodSync(dir, 0o755);
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) normalizePermissions(full, false);
+    else if (entry.isFile()) chmodSync(full, isRoot && entry.name === 'relay-cli.mjs' ? 0o755 : 0o644);
+  }
+}
+
 /** Packs `dist` into `out`; returns the tarball path and its SHA-256. */
 export function packRelease({ dist, out, version }) {
   const staging = mkdtempSync(join(tmpdir(), 'relay-pack-'));
   try {
-    cpSync(dist, join(staging, 'dist'), { recursive: true, filter: (src) => !src.endsWith('.map') });
+    const stagingDist = join(staging, 'dist');
+    cpSync(dist, stagingDist, { recursive: true, filter: (src) => !src.endsWith('.map') });
+    normalizePermissions(stagingDist);
     const manifest = {
       name: 'relay-v3',
       version,

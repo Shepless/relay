@@ -17,7 +17,7 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY . .
 # The image has no .git, so the release comes from this build arg (empty falls back to the package version).
 ARG RELAY_VERSION=""
-RUN RELAY_VERSION="${RELAY_VERSION}" node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc
+RUN RELAY_VERSION="${RELAY_VERSION}" node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc && chmod -R a+rX dist
 
 FROM node:22-bookworm-slim AS runtime
 
@@ -45,7 +45,7 @@ RUN usermod -l relay -d /home/relay -m node \
   && git config --system --add safe.directory '*'
 
 WORKDIR /app
-COPY --from=builder /build/dist ./dist
+COPY --chown=relay:relay --from=builder /build/dist ./dist
 # v2 hosts' compose files and the former relay-updater start these paths: each points at the v3 bundle, so the image drops in.
 RUN ln -s /app/dist/relay-server.mjs /app/dist/relay-server.js \
   && mkdir -p /app/scripts/server \

@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -18,7 +18,7 @@ const SMALL_JS = 'export const answer = 42;\n'.repeat(200);
 const HUGE_JS = 'export const answer = 42;\n'.repeat(100_000);
 
 /** A built web folder (shell, hashed assets, the manifest) with a secret beside it, served behind the router. */
-async function serveBuild(): Promise<string> {
+async function serveBuild(): Promise<{ base: string; web: string }> {
   const outside = scratch();
   const web = join(outside, 'web');
   mkdirSync(join(web, 'assets'), { recursive: true });
@@ -28,6 +28,8 @@ async function serveBuild(): Promise<string> {
   writeFileSync(join(web, 'assets', 'huge-9c0d.js'), HUGE_JS);
   writeFileSync(join(web, 'manifest.json'), '{}');
   writeFileSync(join(web, 'sw.js'), 'self.skipWaiting();');
+  writeFileSync(join(web, 'favicon.ico'), 'ico');
+  writeFileSync(join(web, 'favicon.svg'), '<svg/>');
   mkdirSync(join(web, 'icons'));
   writeFileSync(join(web, 'icons', 'icon-192.png'), 'png');
   writeFileSync(join(outside, 'secret'), 'do not serve');
@@ -35,11 +37,11 @@ async function serveBuild(): Promise<string> {
   const server = createServer(router(spaRoutes(web), spaFallback(web)));
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, web };
 }
 
 test('built files are served with their type and caching, and paths that leave the web folder are refused', async () => {
-  const base = await serveBuild();
+  const { base } = await serveBuild();
   const types = {
     '/assets/app-1a2b.js': 'text/javascript; charset=utf-8',
     '/assets/app-1a2b.css': 'text/css; charset=utf-8',
@@ -60,8 +62,14 @@ test('built files are served with their type and caching, and paths that leave t
     'no-cache',
     '/',
   ]);
-  const icon = await fetch(`${base}/icons/icon-192.png`);
-  expect([icon.status, icon.headers.get('content-type'), await icon.text()]).toEqual([200, 'image/png', 'png']);
+  for (const [path, type, body] of [
+    ['/favicon.ico', 'image/x-icon', 'ico'],
+    ['/favicon.svg', 'image/svg+xml', '<svg/>'],
+    ['/icons/icon-192.png', 'image/png', 'png'],
+  ] as const) {
+    const res = await fetch(`${base}${path}`);
+    expect([path, res.status, res.headers.get('content-type'), await res.text()]).toEqual([path, 200, type, body]);
+  }
   for (const path of ['/assets/app-1a2b.js', '/manifest.json']) {
     const head = await fetch(`${base}${path}`, { method: 'HEAD' });
     expect([path, head.status, head.headers.get('content-length'), await head.text()]).toEqual([path, 200, String(path === '/manifest.json' ? 2 : 'app-1a2b.js'.length), '']);
@@ -94,7 +102,7 @@ function raw(base: string, path: string, headers: Record<string, string> = {}): 
 }
 
 test('page routes get the shell uncached, while unknown /api and /preview paths and other methods stay JSON 404s', async () => {
-  const base = await serveBuild();
+  const { base } = await serveBuild();
   for (const page of ['/', '/workflows', '/projects/demo/lead']) {
     const res = await fetch(`${base}${page}`);
     expect([page, res.status, res.headers.get('content-type'), res.headers.get('cache-control')]).toEqual([page, 200, 'text/html; charset=utf-8', 'no-cache']);
@@ -110,7 +118,7 @@ test('page routes get the shell uncached, while unknown /api and /preview paths 
 });
 
 test('the shell is answered 304 while its ETag still matches', async () => {
-  const base = await serveBuild();
+  const { base } = await serveBuild();
   const first = await raw(base, '/workflows');
   const etag = first.headers['etag'] as string;
   expect([first.status, etag]).toEqual([200, expect.stringMatching(/^W\/".+"$/)]);
@@ -120,7 +128,7 @@ test('the shell is answered 304 while its ETag still matches', async () => {
 });
 
 test('text assets are sent brotli or gzip compressed as the browser accepts, and plain otherwise', async () => {
-  const base = await serveBuild();
+  const { base } = await serveBuild();
   const decode = { br: brotliDecompressSync, gzip: gunzipSync };
   for (const [path, text] of [['/assets/vendor-7a8b.js', SMALL_JS], ['/assets/huge-9c0d.js', HUGE_JS]] as const) {
     for (const [accept, encoding] of [['gzip, deflate, br', 'br'], ['gzip, br;q=0', 'gzip']] as const) {
@@ -135,4 +143,29 @@ test('text assets are sent brotli or gzip compressed as the browser accepts, and
   }
   // small files and already-compressed types are sent as they are
   expect((await raw(base, '/assets/app-1a2b.js', { 'accept-encoding': 'br' })).headers['content-encoding']).toBeUndefined();
+});
+
+test('unreadable static and streamed files answer JSON 500 before sending 200 headers', async () => {
+  if (process.getuid?.() === 0) return;
+  const { base, web } = await serveBuild();
+  const favicon = join(web, 'favicon.svg');
+  const huge = join(web, 'assets', 'huge-9c0d.js');
+  const first = await raw(base, '/favicon.svg');
+  expect((await raw(base, '/favicon.svg', { 'if-none-match': first.headers['etag'] as string })).status).toBe(304);
+
+  chmodSync(favicon, 0o000);
+  chmodSync(huge, 0o000);
+  try {
+    for (const [path, headers] of [
+      ['/favicon.svg', {}],
+      ['/assets/huge-9c0d.js', { 'accept-encoding': 'gzip' }],
+    ] as const) {
+      const res = await raw(base, path, headers);
+      expect([path, res.status, res.headers['content-type']]).toEqual([path, 500, 'application/json']);
+      expect(JSON.parse(res.body.toString('utf8'))).toMatchObject({ error: expect.stringContaining('EACCES') });
+    }
+  } finally {
+    chmodSync(favicon, 0o644);
+    chmodSync(huge, 0o644);
+  }
 });
