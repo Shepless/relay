@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
-import { navigate, useDrillDirection } from '../../layouts/nav';
+import { navigate, useDrillDirection, useDrillTargetKey } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Icon } from './Icon';
 import { PageHeader } from './Shell';
@@ -87,12 +87,13 @@ interface DrillPageProps {
 export function DrillPage({ title, backLabel, backTo, meta, actions, header, below, footer, overlays, flush, children }: DrillPageProps) {
   const slot = useHeaderSlot();
   const dir = useDrillDirection();
+  const drillKey = useDrillTargetKey();
   useMobileBack({ label: backLabel, onBack: () => navigate(backTo) });
   return (
     <>
       <PageHeader title={title} meta={meta} actions={actions} />
       {slot === null && <DrillBar backLabel={backLabel} onBack={() => navigate(backTo)} meta={meta} />}
-      <div data-dir={dir ?? undefined} className={cn('flex min-h-0 flex-1 flex-col', dir && 'motion-drill')}>
+      <div key={drillKey} data-dir={dir ?? undefined} className={cn('flex min-h-0 flex-1 flex-col', dir && 'motion-drill')}>
         {header != null ? <div className="shrink-0">{header}</div> : null}
         {below != null ? <div className="shrink-0">{below}</div> : null}
         <BodyPane flush={flush} dir={null}>{children}</BodyPane>

@@ -234,7 +234,7 @@ test('the update splash glow and heartbeat are compositor-only and held still un
 });
 
 test('drill, screen and tab motion tokens, keyframes and fill modes are compositor-only and zeroed under reduced motion', () => {
-  for (const [name, ms] of [['push', '150ms'], ['pop', '130ms'], ['screen', '120ms'], ['tab', '110ms']] as const) {
+  for (const [name, ms] of [['push', '260ms'], ['pop', '230ms'], ['screen', '180ms'], ['tab', '180ms']] as const) {
     expect(rootBlock).toContain(`--motion-${name}: ${ms};`);
   }
   const reducedRoot = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*:root\s*\{([^}]*)\}/)?.[1] ?? '';
@@ -243,11 +243,18 @@ test('drill, screen and tab motion tokens, keyframes and fill modes are composit
   }
   const micro = [...css.matchAll(/@keyframes ((?:drill|tab)-[a-z-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
   expect(micro.map(([, name]) => name)).toEqual(['drill-push-in', 'drill-pop-in', 'tab-slide-right', 'tab-slide-left']);
+  const expectedFrom: Readonly<Record<string, string>> = {
+    'drill-push-in': 'from { transform: translate3d(min(30%, 116px), 0, 0); opacity: 0.35; }',
+    'drill-pop-in': 'from { transform: translate3d(max(-22%, -86px), 0, 0); opacity: 0.35; }',
+    'tab-slide-right': 'from { transform: translate3d(22px, 0, 0); opacity: 0.35; }',
+    'tab-slide-left': 'from { transform: translate3d(-22px, 0, 0); opacity: 0.35; }',
+  };
   for (const [, name, body] of micro) {
     expect(body, name).not.toMatch(/filter|var\(/);
     const properties = [...body!.matchAll(/([a-z-]+):/g)].map(([, property]) => property);
     expect(new Set(properties), name).toEqual(new Set(['transform', 'opacity']));
     expect(body, name).toMatch(/transform:\s*translate3d\(/);
+    expect(body, name).toContain(expectedFrom[name!]!);
   }
   for (const selector of ['.motion-drill', '.motion-screen', '.motion-tab']) {
     const rule = css.match(new RegExp(String.raw`${selector.replace('.', '\\.')}\s*\{([^}]*)\}`))?.[1] ?? '';

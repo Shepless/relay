@@ -24,10 +24,10 @@
   --overlay-open: 160ms;
   --overlay-close: 140ms;
   /* Directional drill, screen fade, and tab slide durations (zeroed under prefers-reduced-motion). */
-  --motion-push: 150ms;
-  --motion-pop: 130ms;
-  --motion-screen: 120ms;
-  --motion-tab: 110ms;
+  --motion-push: 260ms;
+  --motion-pop: 230ms;
+  --motion-screen: 180ms;
+  --motion-tab: 180ms;
   /* Decelerate into place, accelerate away. */
   --ease-drawer-open: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-drawer-close: cubic-bezier(0.4, 0, 1, 1);
@@ -271,19 +271,19 @@
  * no `filter`, no `var()` in keyframes). `backwards` fill avoids leaving a lingering `transform` that traps fixed children.
  */
 @keyframes drill-push-in {
-  from { transform: translate3d(18px, 0, 0); opacity: 0; }
+  from { transform: translate3d(min(30%, 116px), 0, 0); opacity: 0.35; }
   to { transform: translate3d(0, 0, 0); opacity: 1; }
 }
 @keyframes drill-pop-in {
-  from { transform: translate3d(-14px, 0, 0); opacity: 0; }
+  from { transform: translate3d(max(-22%, -86px), 0, 0); opacity: 0.35; }
   to { transform: translate3d(0, 0, 0); opacity: 1; }
 }
 @keyframes tab-slide-right {
-  from { transform: translate3d(8px, 0, 0); opacity: 0; }
+  from { transform: translate3d(22px, 0, 0); opacity: 0.35; }
   to { transform: translate3d(0, 0, 0); opacity: 1; }
 }
 @keyframes tab-slide-left {
-  from { transform: translate3d(-8px, 0, 0); opacity: 0; }
+  from { transform: translate3d(-22px, 0, 0); opacity: 0.35; }
   to { transform: translate3d(0, 0, 0); opacity: 1; }
 }
 

@@ -214,17 +214,28 @@ export function navDepthOf(location: AppLocation): number {
 const screenKeyOf = (location: AppLocation): string =>
   location.kind === 'project' ? `${location.kind}:${location.projectId}:${location.screen}` : location.kind;
 
-let lastNav: { readonly hash: string; readonly key: string; readonly depth: number; readonly dir: DrillDirection } | null = null;
+const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger'] as const;
+
+const drillTargetOf = (location: AppLocation): string =>
+  location.kind === 'project'
+    ? DRILL_KEYS.map((key) => encodeURIComponent(location.params.get(key) ?? '')).join('|')
+    : '';
+
+let lastNav: { readonly hash: string; readonly key: string; readonly depth: number; readonly target: string; readonly dir: DrillDirection } | null = null;
 
 function syncDrillState(hash: string): DrillDirection {
   if (lastNav !== null && lastNav.hash === hash) return lastNav.dir;
   const location = parseHash(hash);
   const key = screenKeyOf(location);
   const depth = navDepthOf(location);
+  const target = drillTargetOf(location);
   const dir: DrillDirection = lastNav === null || lastNav.key !== key
     ? null
-    : depth > lastNav.depth ? 'push' : depth < lastNav.depth ? 'pop' : null;
-  lastNav = { hash, key, depth, dir };
+    : depth > lastNav.depth ? 'push'
+      : depth < lastNav.depth ? 'pop'
+        : depth > 0 && target !== lastNav.target ? 'push'
+          : null;
+  lastNav = { hash, key, depth, target, dir };
   return dir;
 }
 
@@ -297,12 +308,19 @@ export function useLocation(): AppLocation {
 }
 
 /**
- * Whether the latest navigation drilled deeper (`'push'`) or stepped back (`'pop'`) on the same screen.
+ * Whether the latest navigation drilled deeper (`'push'`), switched drill targets at the same depth (`'push'`),
+ * or stepped back (`'pop'`) on the same screen.
  * Shared across the active hash store so newly mounted drill panes and returning lists read the transition on frame 1.
  */
 export function useDrillDirection(): DrillDirection {
   const hash = useSyncExternalStore(subscribe, currentHash, () => '');
   return syncDrillState(hash);
+}
+
+/** Active drill target key (`milestone|slice|release|trigger`) for restarting directional drill animations on target changes. */
+export function useDrillTargetKey(): string {
+  const hash = useSyncExternalStore(subscribe, currentHash, () => '');
+  return useMemo(() => drillTargetOf(parseHash(hash)), [hash]);
 }
 
 /** The roadmap items a link opens the Work screen on. */

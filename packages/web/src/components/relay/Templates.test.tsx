@@ -275,6 +275,82 @@ test('URL-driven DrillPage and MobileBody apply single directional motion-drill 
   expect(poppedBody.className).toContain('motion-drill');
 });
 
+test('DrillPage and MasterDetailPane remount their motion-drill wrapper on milestone->slice and same-depth target switches, not on unrelated query params', () => {
+  setPhone(true);
+  function PhoneFlow() {
+    const location = useLocation();
+    const label = location.params.get('slice') ?? location.params.get('milestone') ?? 'root';
+    return (
+      <DrillPage title={label} backLabel="Roadmap" backTo="#/p/p1/work">
+        <p>{label}</p>
+      </DrillPage>
+    );
+  }
+  const phoneWrapper = () => {
+    const p = document.querySelector('p');
+    return p?.parentElement?.parentElement as HTMLElement;
+  };
+
+  const root = pageRoot();
+  act(() => root.render(<PhoneFlow />));
+  act(() => navigate('#/p/p1/work?milestone=m1'));
+  const m1 = phoneWrapper();
+  expect(m1.getAttribute('data-dir')).toBe('push');
+  expect(m1.className).toContain('motion-drill');
+
+  act(() => navigate('#/p/p1/work?milestone=m1&slice=s1'));
+  const s1 = phoneWrapper();
+  expect(s1).not.toBe(m1);
+  expect(s1.getAttribute('data-dir')).toBe('push');
+  expect(s1.className).toContain('motion-drill');
+
+  act(() => navigate('#/p/p1/work?milestone=m1&slice=s2'));
+  const s2 = phoneWrapper();
+  expect(s2).not.toBe(s1);
+  expect(s2.getAttribute('data-dir')).toBe('push');
+  expect(s2.className).toContain('motion-drill');
+
+  act(() => navigate('#/p/p1/work?milestone=m1&slice=s2&filter=open'));
+  const filtered = phoneWrapper();
+  expect(filtered).toBe(s2);
+  expect(filtered.getAttribute('data-dir')).toBeNull();
+  act(() => root.unmount());
+
+  setPhone(false);
+  window.history.replaceState(null, '', '#/p/p1/work?milestone=m1');
+  function DesktopFlow() {
+    const location = useLocation();
+    const slice = location.params.get('slice');
+    return (
+      <MasterDetail
+        rail={<Rail label="Milestones"><RailItem selected onClick={() => undefined}>M1</RailItem></Rail>}
+        detailHeader={<h2>M1</h2>}
+        drill={slice ? <p>{slice}</p> : undefined}
+      >
+        <p>Milestone body</p>
+      </MasterDetail>
+    );
+  }
+  const desktopRoot = pageRoot();
+  act(() => desktopRoot.render(<DesktopFlow />));
+  const section = () => document.querySelector('section') as HTMLElement;
+
+  act(() => navigate('#/p/p1/work?milestone=m1&slice=s1'));
+  const d1 = section();
+  expect(d1.getAttribute('data-dir')).toBe('push');
+  expect(d1.className).toContain('motion-drill');
+
+  act(() => navigate('#/p/p1/work?milestone=m1&slice=s2'));
+  const d2 = section();
+  expect(d2).not.toBe(d1);
+  expect(d2.getAttribute('data-dir')).toBe('push');
+  expect(d2.className).toContain('motion-drill');
+
+  act(() => navigate('#/p/p1/work?milestone=m1&slice=s2&filter=open'));
+  const dFiltered = section();
+  expect(dFiltered).toBe(d2);
+});
+
 test('TabViewport omits data-dir initially and sets right/left direction from order index changes', () => {
   const order = ['overview', 'plan', 'checks', 'changes', 'timeline'] as const;
   function Demo() {

@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useDrillDirection, useLocation, workHref, type AppLocation } from './nav';
+import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useDrillDirection, useDrillTargetKey, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -161,7 +161,7 @@ test('a Settings link followed by click is pushed like navigate, and closing twi
   act(() => root.unmount());
 });
 
-test('navDepthOf counts detail and slice depth per screen, and useDrillDirection reports push/pop only within the same screen after mount', () => {
+test('navDepthOf counts detail and slice depth per screen, and useDrillDirection/useDrillTargetKey push on deeper or same-depth target switches only', () => {
   expect([
     '#/home',
     '#/home?milestone=m1',
@@ -176,27 +176,37 @@ test('navDepthOf counts detail and slice depth per screen, and useDrillDirection
     '#/p/p1/work?milestone=m1&release=r1&slice=s1',
   ].map((hash) => navDepthOf(parseHash(hash)))).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2]);
 
-  const seen: Array<'push' | 'pop' | null> = [];
+  const seen: Array<{ readonly dir: 'push' | 'pop' | null; readonly key: string }> = [];
   const Probe = () => {
-    seen.push(useDrillDirection());
+    seen.push({ dir: useDrillDirection(), key: useDrillTargetKey() });
     return null;
   };
   window.history.replaceState(null, '', '#/p/p1/work');
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => root.render(createElement(Probe)));
-  expect(seen.at(-1)).toBeNull();
+  expect(seen.at(-1)).toEqual({ dir: null, key: '|||' });
 
   act(() => navigate('#/p/p1/work?milestone=m1'));
-  expect(seen.at(-1)).toBe('push');
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm1|||' });
   act(() => navigate('#/p/p1/work?milestone=m2'));
-  expect(seen.at(-1)).toBeNull();
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|||' });
+  act(() => navigate('#/p/p1/work?milestone=m2&filter=open'));
+  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2|||' });
   act(() => navigate('#/p/p1/work?milestone=m2&slice=s1'));
-  expect(seen.at(-1)).toBe('push');
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s1||' });
+  act(() => navigate('#/p/p1/work?milestone=m2&slice=s2'));
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s2||' });
+  act(() => navigate('#/p/p1/work?milestone=m2&slice=s2&filter=closed'));
+  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2|s2||' });
   act(() => navigate('#/p/p1/work?milestone=m2'));
-  expect(seen.at(-1)).toBe('pop');
-  act(() => navigate('#/p/p1/releases'));
-  expect(seen.at(-1)).toBeNull();
+  expect(seen.at(-1)).toEqual({ dir: 'pop', key: 'm2|||' });
+  act(() => navigate('#/p/p1/releases?release=r1'));
+  expect(seen.at(-1)).toEqual({ dir: null, key: '||r1|' });
+  act(() => navigate('#/p/p1/releases?release=r2'));
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '||r2|' });
   act(() => navigate('#/p/p1/work'));
-  expect(seen.at(-1)).toBeNull();
+  expect(seen.at(-1)).toEqual({ dir: null, key: '|||' });
+  act(() => navigate('#/home'));
+  expect(seen.at(-1)).toEqual({ dir: null, key: '' });
   act(() => root.unmount());
 });

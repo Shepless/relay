@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
-import { useDrillDirection } from '../../layouts/nav';
+import { useDrillDirection, useDrillTargetKey } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -291,11 +291,12 @@ interface MasterDetailPaneProps {
 }
 
 function MasterDetailPane({ drill, paneDir, pushed, showInlineDrillBar, detail, detailHeader, listBar, children }: MasterDetailPaneProps) {
+  const drillKey = useDrillTargetKey();
   const dirAttr = paneDir ?? undefined;
   const motion = cn('flex min-h-0 min-w-0 flex-1 flex-col', paneDir && 'motion-drill');
-  if (drill != null) return <section key="drill" data-dir={dirAttr} className={motion}>{drill}</section>;
+  if (drill != null) return <section key={`drill:${drillKey}`} data-dir={dirAttr} className={motion}>{drill}</section>;
   return (
-    <section key="parent" data-dir={dirAttr} className={motion}>
+    <section key={`parent:${drillKey}`} data-dir={dirAttr} className={motion}>
       {pushed && showInlineDrillBar && <DrillBar autoFocus backLabel={detail.backLabel} onBack={detail.onBack} />}
       {detailHeader != null && <div className="flex shrink-0 flex-col gap-2.5 px-4 py-3 md:px-6 md:py-4">{detailHeader}</div>}
       {listBar != null && <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-1 text-sm text-muted-foreground tabular-nums md:px-6">{listBar}</div>}
