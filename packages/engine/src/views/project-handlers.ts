@@ -515,10 +515,11 @@ const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId
     ${releaseData('$.publishPlan')} AS publishPlan, ${releaseData('$.publishedImages')} AS publishedImages,
     (r.state IN ('awaiting_gate', 'held') AND ${releaseData('$.publishPlan')} IS NULL
       AND CASE WHEN json_valid(r.target) THEN coalesce(json_array_length(r.target ->> '$.companions') > 0, 0) ELSE 1 END) AS imagesUnchecked,
-    ${releaseData('$.notesSource')} AS notesSource, ${releaseData('$.notesModel')} AS notesModel, (SELECT count(*) FROM slices AS p WHERE p.release_id = r.id) AS sliceCount, r.commit_id AS commitId, r.released_at AS releasedAt, r.updated_at AS updatedAt, u.id AS runId, u.pipeline_json AS workflow, (SELECT d.last_error FROM step_dispatches AS d
-    WHERE d.run_id = u.id AND d.ended_at IS NOT NULL AND d.outcome NOT IN ('succeeded', 'interrupted') ORDER BY d.ended_at DESC, d.rowid DESC LIMIT 1) AS lastError
+    ${releaseData('$.notesSource')} AS notesSource, ${releaseData('$.notesModel')} AS notesModel, (SELECT count(*) FROM slices AS p WHERE p.release_id = r.id) AS sliceCount, r.commit_id AS commitId, r.released_at AS releasedAt, r.updated_at AS updatedAt, u.id AS runId, u.pipeline_json AS workflow,
+    CASE WHEN r.state = 'held' THEN (SELECT d.last_error FROM step_dispatches AS d
+      WHERE d.run_id = u.id AND d.ended_at IS NOT NULL AND d.outcome NOT IN ('succeeded', 'interrupted') ORDER BY d.ended_at DESC, d.rowid DESC LIMIT 1) END AS lastError
   FROM releases AS r LEFT JOIN milestones AS m ON m.id = r.milestone_id
-  LEFT JOIN runs AS u ON u.release_id = r.id AND u.ended_at IS NULL`;
+  LEFT JOIN runs AS u ON u.id = (SELECT n.id FROM runs AS n WHERE n.release_id = r.id ORDER BY n.ended_at IS NULL DESC, n.created_at DESC, n.rowid DESC LIMIT 1)`;
 /** Open releases through `releases_open`, then the newest shipped ones through `releases_recent`. */
 export const RELEASES = {
   open: `${RELEASE_COLUMNS} WHERE r.released_at IS NULL ORDER BY r.updated_at DESC`,

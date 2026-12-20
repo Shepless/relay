@@ -241,6 +241,13 @@ test('migration 005 adds the settings columns and the release and run indexes, w
     expect(plan(sql), index).toContain(index);
     expect(plan(sql), index).not.toMatch(/^SCAN \w+$|TEMP B-TREE FOR ORDER BY/m);
   }
+  const fullPlan = (sql: string): string => (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+    .map((row) => row.detail).join('\n');
+  for (const [sql, index] of [[RELEASES.open, 'releases_open'], [RELEASES.shipped, 'releases_recent']] as const) {
+    const details = fullPlan(sql);
+    expect(details, index).toContain('runs_release');
+    expect(details, index).not.toMatch(/^SCAN (?:runs|step_dispatches|[ndu])(?: |$)/m);
+  }
   expect(plan('SELECT 1 FROM runs WHERE lead_session_id = ?')).toContain('runs_session');
   expect((conn.db.prepare("SELECT name FROM pragma_index_list('runs')").all() as { name: string }[]).map((row) => row.name)).not.toContain('runs_lead_session');
 });
@@ -606,16 +613,24 @@ test('baseline, slice and releases views push their changes live, releases.state
     INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, notes, commit_id, data_json, created_at, updated_at, released_at) VALUES
       ('rel-1', 'm1', 'v2-release:rel-1', 'Views', 'v2', 'awaiting_gate', 'Notes', NULL, '{"runs":[]}', 1, 3, NULL),
       ('rel-0', 'm0', 'v2-release:rel-0', 'Old', 'v2', 'released', '', NULL, '{"runs":[]}', 1, 2, 2),
+      ('rel-2', 'm0', 'v2-release:rel-2', 'Shipped', 'v2', 'released', '', 'b00b001', '{"runs":[]}', 1, 5, 5),
       ('r2', 'm2', 'm2:1', 'Ship', 'tag', 'awaiting_gate', '', 'c0ffee1', '{"notYet":true,"notYetNote":"After lunch"}', 1, 4, NULL),
       ('r3', 'm3', 'm3:1', 'Publish', 'tag', 'held', '', NULL, '{"publishPhase":"push"}', 1, 2, NULL);
-    INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at)
-      VALUES ('${RELEASE_RUN}', 'Release m2:1', '${JSON.stringify(workflow)}', 'active', 'r2', 3, 3),
-        ('${HELD_RUN}', 'Release m3:1', '${JSON.stringify(workflow)}', 'active', 'r3', 3, 3);
+    INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at, ended_at)
+      VALUES ('${RELEASE_RUN}', 'Release m2:1', '${JSON.stringify(workflow)}', 'active', 'r2', 3, 3, NULL),
+        ('${HELD_RUN}', 'Release m3:1', '${JSON.stringify(workflow)}', 'active', 'r3', 3, 3, NULL),
+        ('00000000-0000-4000-8000-0000000000b4', 'Release old', '${JSON.stringify(workflow)}', 'failed', 'rel-2', 2, 2, 2),
+        ('00000000-0000-4000-8000-0000000000b5', 'Release shipped', '${JSON.stringify(workflow)}', 'completed', 'rel-2', 4, 5, 5);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, last_error, created_at, updated_at, ended_at) VALUES
       ('n1', '${RELEASE_RUN}', 'release_notes', 'agent', 1, 'ended', 'succeeded', NULL, 3, 3, 3),
       ('p1', '${HELD_RUN}', 'release_publish', 'adapter', 1, 'ended', 'failed', 'push denied', 3, 3, 3),
       ('p2', '${HELD_RUN}', 'release_publish', 'adapter', 2, 'ended', 'failed', 'registry down', 4, 4, 4),
-      ('p0', '${HELD_RUN}', 'release_publish', 'adapter', 3, 'ended', 'timed_out', 'step timed out', 4, 4, 4);`);
+      ('p0', '${HELD_RUN}', 'release_publish', 'adapter', 3, 'ended', 'timed_out', 'step timed out', 4, 4, 4),
+      ('s0', '00000000-0000-4000-8000-0000000000b4', 'release_notes', 'agent', 1, 'ended', 'failed', 'earlier run failed', 2, 2, 2),
+      ('s1', '00000000-0000-4000-8000-0000000000b5', 'release_notes', 'agent', 1, 'ended', 'succeeded', NULL, 4, 4, 4),
+      ('s2', '00000000-0000-4000-8000-0000000000b5', 'release_gate', 'gate', 1, 'ended', 'succeeded', NULL, 4, 4, 4),
+      ('s3', '00000000-0000-4000-8000-0000000000b5', 'release_publish', 'adapter', 1, 'ended', 'failed', 'transient push error', 4, 4, 4),
+      ('s4', '00000000-0000-4000-8000-0000000000b5', 'release_publish', 'adapter', 2, 'ended', 'succeeded', NULL, 5, 5, 5);`);
   for (const view of [{ name: 'baseline' }, { name: 'slice', sliceId: SLICE }, { name: 'releases' }] as const) {
     await session.receive({ type: 'view.sub', subId: view.name, view: { ...view, projectId: 'p1' } });
   }
@@ -634,6 +649,11 @@ test('baseline, slice and releases views push their changes live, releases.state
       { name: 'release_notes', type: 'agent', status: 'pending' },
       { name: 'release_gate', type: 'gate', status: 'pending' },
       { name: 'release_publish', type: 'adapter', status: 'failed' },
+    ] },
+    { releaseId: 'rel-2', state: 'released', notYet: false, notYetNote: null, lastError: null, publishPhase: null, steps: [
+      { name: 'release_notes', type: 'agent', status: 'succeeded' },
+      { name: 'release_gate', type: 'gate', status: 'succeeded' },
+      { name: 'release_publish', type: 'adapter', status: 'succeeded' },
     ] },
     { releaseId: 'rel-0', state: 'released', notYet: false, notYetNote: null, lastError: null, publishPhase: null, steps: [] },
   ]);
