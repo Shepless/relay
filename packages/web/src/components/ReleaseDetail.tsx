@@ -7,7 +7,7 @@ import { Callout, Skeleton } from './relay/Extras';
 import { FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { SLICE_STATUS_TONE, workTypeFromSlug } from './relay/Status';
-import { Tabs } from './relay/Tabs';
+import { Tabs, TabViewport } from './relay/Tabs';
 import { DetailHeader } from './relay/Templates';
 import { plainTitle } from './display-subject';
 import { S1StepTrack } from './StepTrack';
@@ -99,6 +99,8 @@ function ReleaseImageError({ error, padded }: { readonly error: string | null; r
   return <p role="alert" className={cn('small text-destructive', padded && 'px-4 pt-3')}>Image update failed · {error}</p>;
 }
 
+const RELEASE_TAB_ORDER = ['overview', 'slices', 'changes'] as const;
+
 export function ReleaseDetailBody(props: ReleaseDetailBodyProps) {
   const { projectId, release, tab, images, embedded = false } = props;
   const [openSliceId, setOpenSliceId] = useState<SliceId | null>(null);
@@ -106,15 +108,19 @@ export function ReleaseDetailBody(props: ReleaseDetailBodyProps) {
   const slicesTab = tab === 'slices';
   return (
     <>
-      <div className={cn(
-        'flex min-w-0 flex-col tabular-nums',
-        slicesTab ? cn('gap-3', !embedded && 'py-2') : cn('gap-4 text-[13px] wrap-anywhere', !embedded && 'p-4'),
-      )}>
+      <TabViewport
+        order={RELEASE_TAB_ORDER}
+        value={tab}
+        className={cn(
+          'flex min-w-0 flex-col tabular-nums',
+          slicesTab ? cn('gap-3', !embedded && 'py-2') : cn('gap-4 text-[13px] wrap-anywhere', !embedded && 'p-4'),
+        )}
+      >
         {slicesTab ? <ReleaseSlices {...props} embedded={embedded} onOpenSlice={setOpenSliceId} /> : null}
         {tab === 'overview' && <Overview {...props} />}
         <ReleaseImageError error={images.error} padded={!embedded && slicesTab} />
         {tab === 'changes' && <ReleaseChangesTab projectId={projectId} releaseId={release.releaseId} />}
-      </div>
+      </TabViewport>
       <SliceSlideOver
         projectId={projectId}
         sliceId={openSliceId}

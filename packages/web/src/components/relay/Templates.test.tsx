@@ -6,7 +6,8 @@ import { navigate, useLocation, type AppLocation } from '../../layouts/nav';
 import { pageRoot, unmountPages } from '../../transport/fake-wire';
 import { DrillPage, MobileBody } from './Mobile';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './Panel';
-import { DetailHeader, MasterDetail, Rail, RailItem } from './Templates';
+import { TabViewport } from './Tabs';
+import { DetailHeader, MasterDetail, Rail, RailItem, Sheet } from './Templates';
 
 const WORK_LOC: AppLocation = { kind: 'project', projectId: 'p1', screen: 'work', params: new URLSearchParams(), settings: null };
 
@@ -272,4 +273,152 @@ test('URL-driven DrillPage and MobileBody apply single directional motion-drill 
   const poppedBody = Array.from(document.querySelectorAll('p')).find((el) => el.textContent === 'Milestone list')?.parentElement as HTMLElement;
   expect(poppedBody.getAttribute('data-dir')).toBe('pop');
   expect(poppedBody.className).toContain('motion-drill');
+});
+
+test('TabViewport omits data-dir initially and sets right/left direction from order index changes', () => {
+  const order = ['overview', 'plan', 'checks', 'changes', 'timeline'] as const;
+  function Demo() {
+    const [tab, setTab] = useState<string>('overview');
+    return (
+      <>
+        {order.map((name) => (
+          <button key={name} type="button" onClick={() => setTab(name)}>{name}</button>
+        ))}
+        <TabViewport order={order} value={tab} className="body-slot">
+          <span>{tab}</span>
+        </TabViewport>
+      </>
+    );
+  }
+
+  const root = pageRoot();
+  act(() => root.render(<Demo />));
+
+  const viewport = () => document.querySelector<HTMLElement>('[data-slot="tab-viewport"]')!;
+  const clickTab = (name: string) => {
+    act(() => Array.from(document.querySelectorAll('button')).find((el) => el.textContent === name)?.click());
+  };
+
+  expect(viewport().getAttribute('data-dir')).toBeNull();
+  expect(viewport().className).not.toContain('motion-tab');
+  expect(viewport().className).toContain('body-slot');
+
+  clickTab('checks');
+  expect(viewport().getAttribute('data-dir')).toBe('right');
+  expect(viewport().className).toContain('motion-tab');
+  expect(viewport().textContent).toBe('checks');
+
+  clickTab('plan');
+  expect(viewport().getAttribute('data-dir')).toBe('left');
+  expect(viewport().className).toContain('motion-tab');
+  expect(viewport().textContent).toBe('plan');
+});
+
+function dispatchPointer(target: Element, type: string, clientY: number, pointerId = 1) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.assign(event, { clientY, pointerId, button: 0, pointerType: 'touch' });
+  target.dispatchEvent(event);
+}
+
+test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back under threshold, and leaves Close button unaffected', () => {
+  vi.useFakeTimers();
+  try {
+    setPhone(true);
+    const onOpenChange = vi.fn();
+    const root = pageRoot();
+    act(() => {
+      root.render(
+        <Sheet open onOpenChange={onOpenChange} kind="picker" side="bottom" title="Filter">
+          <p>Filter body</p>
+        </Sheet>,
+      );
+    });
+
+    const content = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+    const header = () => content().querySelector<HTMLElement>('header')!;
+    const handle = () => content().querySelector<HTMLElement>('[data-slot="sheet-drag-handle"]')!;
+
+    expect(handle()).not.toBeNull();
+    expect(header().className).toContain('touch-none');
+
+    // Interactive Close button ignores drag logic and still triggers Radix close
+    const closeBtn = byLabel('Close', content())!;
+    act(() => {
+      dispatchPointer(closeBtn, 'pointerdown', 100);
+      dispatchPointer(closeBtn, 'pointermove', 160);
+    });
+    expect(content().style.transform).toBe('');
+    act(() => {
+      dispatchPointer(closeBtn, 'pointerup', 160);
+      closeBtn.click();
+    });
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    onOpenChange.mockClear();
+
+    // Short slow drag tracks translate3d (clamped at 0 upward), snaps back without closing, and clears styles
+    act(() => {
+      dispatchPointer(header(), 'pointerdown', 100);
+      dispatchPointer(header(), 'pointermove', 80);
+    });
+    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transition).toBe('none');
+
+    act(() => {
+      vi.advanceTimersByTime(400);
+      dispatchPointer(header(), 'pointermove', 148);
+    });
+    expect(content().style.transform).toBe('translate3d(0px, 48px, 0px)');
+
+    act(() => {
+      dispatchPointer(header(), 'pointerup', 148);
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
+
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(content().style.transform).toBe('');
+    expect(content().style.transition).toBe('');
+
+    // Drag past 84px dismisses and clears inline styles
+    act(() => {
+      dispatchPointer(handle(), 'pointerdown', 100);
+      vi.advanceTimersByTime(500);
+      dispatchPointer(handle(), 'pointermove', 190);
+      dispatchPointer(handle(), 'pointerup', 190);
+    });
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    expect(content().style.transform).toBe('');
+    expect(content().style.transition).toBe('');
+    onOpenChange.mockClear();
+
+    // Fast short flick (>= 24px and >= 0.55 px/ms) also dismisses
+    act(() => {
+      dispatchPointer(handle(), 'pointerdown', 100);
+      vi.advanceTimersByTime(20);
+      dispatchPointer(handle(), 'pointermove', 130);
+      dispatchPointer(handle(), 'pointerup', 130);
+    });
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    expect(content().style.transform).toBe('');
+
+    // Unmount mid-snap-back clears inline styles
+    act(() => {
+      dispatchPointer(header(), 'pointerdown', 100);
+      vi.advanceTimersByTime(400);
+      dispatchPointer(header(), 'pointermove', 140);
+      dispatchPointer(header(), 'pointerup', 140);
+    });
+    const el = content();
+    act(() => root.unmount());
+    expect(el.style.transform).toBe('');
+    expect(el.style.transition).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
 });

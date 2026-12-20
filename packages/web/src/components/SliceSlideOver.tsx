@@ -17,6 +17,7 @@ import { Panel, PanelRow } from './relay/Panel';
 import { SliceStatusIcon, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { DetailHeader, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
+import { TabViewport } from './relay/Tabs';
 import { httpUrl } from './preview/EmbedCanvas';
 import { NoteForm } from './release-parts';
 import { SliceChangesTab, useSliceDiff, type SliceDiff } from './diff/SliceChangesTab';
@@ -72,6 +73,7 @@ export function SliceSlideOver({ sliceId, ...body }: SliceSlideOverProps) {
 }
 
 const SLICE_BODY_CLASS = 'flex flex-col gap-4 text-[13px] [&>[data-slot=panel]]:rounded-none [&>[data-slot=panel]]:border-0 [&>[data-slot=panel]]:bg-transparent [&>[data-slot=panel]>header]:px-0';
+const SLICE_TAB_ORDER = sliceTabItems.map((item) => item.value);
 
 /** Desktop: the slice drilled inline into `MasterDetail`'s right pane, with `← <milestone>` in its header; keyed by slice so only this pane remounts. */
 export function SliceDetailPane(props: SliceDetailPaneProps) {
@@ -191,12 +193,12 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const header = sliceHeader(place, shown, pr);
   const navigation = <SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />;
   const body = (
-    <div className={SLICE_BODY_CLASS}>
+    <TabViewport order={SLICE_TAB_ORDER} value={tab} className={SLICE_BODY_CLASS}>
       {shown !== null ? (
         <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} notice={notice} branch={pr?.deliveryBranch} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
           place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
       ) : entry.status !== 'error' && <div aria-busy="true" aria-label="Loading slice"><Skeleton className="shimmer h-24" /></div>}
-    </div>
+    </TabViewport>
   );
   const transcriptOverlay = <AgentTranscriptSlideOver projectId={projectId} agent={liveTranscriptOf(opened, detail, code, title)} onClose={() => setOpened(null)} />;
   return { phone, place, title, ...header, note, controls, headerControls, navigation, body, transcriptOverlay };

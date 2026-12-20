@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { cn } from '../../ui/cn';
 import { segmentSize } from '../../ui/segmented';
 import { Tabs as UiTabs, TabsList, TabsTrigger } from '../../ui/tabs';
 
@@ -37,5 +38,41 @@ export function Tabs({ items, value, onValueChange, variant = 'bar' }: TabsProps
         ))}
       </TabsList>
     </UiTabs>
+  );
+}
+
+type TabDir = 'right' | 'left' | undefined;
+
+interface TabViewportState {
+  readonly value: string;
+  readonly index: number;
+  readonly dir: TabDir;
+}
+
+function directionBetween(prevIndex: number, nextIndex: number): TabDir {
+  if (prevIndex === -1 || nextIndex === -1 || nextIndex === prevIndex) return undefined;
+  return nextIndex > prevIndex ? 'right' : 'left';
+}
+
+interface TabViewportProps {
+  readonly order: readonly string[];
+  readonly value: string;
+  readonly className?: string;
+  readonly children: ReactNode;
+}
+
+/** Animates tab content directionally whenever `value` moves forward or backward in `order`. */
+export function TabViewport({ order, value, className, children }: TabViewportProps) {
+  const index = order.indexOf(value);
+  const [state, setState] = useState<TabViewportState>({ value, index, dir: undefined });
+  let dir = state.dir;
+  if (state.value !== value) {
+    dir = directionBetween(state.index, index);
+    setState({ value, index, dir });
+  }
+  return (
+    <div key={value} data-slot="tab-viewport" data-dir={dir} className={cn(dir && 'motion-tab', className)}>
+      {children}
+    </div>
   );
 }

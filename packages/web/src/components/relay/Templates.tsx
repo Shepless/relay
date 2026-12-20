@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
 import { useDrillDirection } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
@@ -430,11 +430,150 @@ interface SheetProps {
   readonly children: ReactNode;
 }
 
-type SheetHeadProps = Pick<SheetProps, 'title' | 'wrapTitle' | 'breadcrumb' | 'badges' | 'actions'> & { readonly bottom: boolean };
+const DISMISS_DISTANCE_PX = 84;
+const FLICK_MIN_DISTANCE_PX = 24;
+const FLICK_VELOCITY_PX_PER_MS = 0.55;
+const SNAP_BACK_CLEAR_MS = 220;
+const INTERACTIVE_DRAG_IGNORE = 'button, a, input, textarea, select, [role="button"]';
 
-function SheetHead({ bottom, title, wrapTitle, breadcrumb, badges, actions }: SheetHeadProps) {
+interface SheetDrag {
+  readonly pointerId: number;
+  readonly startY: number;
+  readonly startTime: number;
+}
+
+function isInteractiveDragTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(INTERACTIVE_DRAG_IGNORE) !== null;
+}
+
+function clearSheetMotion(el: HTMLDivElement | null) {
+  if (!el) return;
+  el.style.transform = '';
+  el.style.transition = '';
+}
+
+function capturePointer(target: HTMLElement, pointerId: number) {
+  try {
+    target.setPointerCapture?.(pointerId);
+  } catch {
+    // Synthetic pointers in tests or cancelled touches have no active pointer capture handle.
+  }
+}
+
+function releasePointer(target: HTMLElement, pointerId: number) {
+  try {
+    if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
+  } catch {
+    // Browser may already have released capture before pointerup/pointercancel.
+  }
+}
+
+function shouldDismissSheet(dy: number, elapsedMs: number): boolean {
+  return dy >= DISMISS_DISTANCE_PX || (dy >= FLICK_MIN_DISTANCE_PX && dy / Math.max(1, elapsedMs) >= FLICK_VELOCITY_PX_PER_MS);
+}
+
+function useBottomSheetSwipe(bottom: boolean, onOpenChange: ((open: boolean) => void) | undefined) {
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<SheetDrag | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  const clearReset = useCallback(() => {
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+  }, []);
+
+  // React nulls refs before useEffect cleanup on unmount, so clear inline styles as the node detaches.
+  const setContentRef = useCallback((el: HTMLDivElement | null) => {
+    if (el === null && contentRef.current !== null) clearSheetMotion(contentRef.current);
+    contentRef.current = el;
+  }, []);
+
+  useEffect(() => {
+    if (!bottom) {
+      dragRef.current = null;
+      clearReset();
+      clearSheetMotion(contentRef.current);
+    }
+    return () => {
+      dragRef.current = null;
+      clearReset();
+      clearSheetMotion(contentRef.current);
+    };
+  }, [bottom, clearReset]);
+
+  const snapBack = useCallback((el: HTMLDivElement) => {
+    clearReset();
+    el.style.transition = 'transform var(--overlay-open) var(--ease-drawer-open)';
+    el.style.transform = 'translate3d(0, 0, 0)';
+    const finish = () => {
+      clearReset();
+      clearSheetMotion(el);
+    };
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === el && event.propertyName === 'transform') finish();
+    };
+    const timer = window.setTimeout(finish, SNAP_BACK_CLEAR_MS);
+    el.addEventListener('transitionend', onEnd);
+    cleanupRef.current = () => {
+      window.clearTimeout(timer);
+      el.removeEventListener('transitionend', onEnd);
+    };
+  }, [clearReset]);
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!bottom || dragRef.current !== null || event.button > 0 || isInteractiveDragTarget(event.target)) return;
+    clearReset();
+    dragRef.current = { pointerId: event.pointerId, startY: event.clientY, startTime: performance.now() };
+    capturePointer(event.currentTarget, event.pointerId);
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    const el = contentRef.current;
+    if (!drag || drag.pointerId !== event.pointerId || !el) return;
+    const dy = Math.max(0, event.clientY - drag.startY);
+    el.style.transition = 'none';
+    el.style.transform = `translate3d(0, ${dy}px, 0)`;
+  };
+
+  const finishDrag = (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    releasePointer(event.currentTarget, event.pointerId);
+    const el = contentRef.current;
+    const dy = Math.max(0, (cancelled ? drag.startY : event.clientY) - drag.startY);
+    if (!cancelled && shouldDismissSheet(dy, performance.now() - drag.startTime)) {
+      clearReset();
+      clearSheetMotion(el);
+      onOpenChange?.(false);
+      return;
+    }
+    if (el && (el.style.transform !== '' || el.style.transition !== '')) snapBack(el);
+  };
+
+  const dragProps = bottom ? {
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, false),
+    onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, true),
+  } : {};
+
+  return { contentRef: setContentRef, dragProps };
+}
+
+type SheetHeadProps = Pick<SheetProps, 'title' | 'wrapTitle' | 'breadcrumb' | 'badges' | 'actions'> & {
+  readonly bottom: boolean;
+  readonly dragProps?: ComponentProps<'header'>;
+};
+
+function SheetHead({ bottom, dragProps, title, wrapTitle, breadcrumb, badges, actions }: SheetHeadProps) {
   return (
-    <header className={cn('flex shrink-0 flex-col gap-2', bottom ? 'px-4 pt-1 pb-2' : 'px-6 pt-4 pb-3.5')}>
+    <header
+      {...dragProps}
+      className={cn('flex shrink-0 flex-col gap-2', bottom ? 'touch-none select-none px-4 pt-2 pb-2' : 'px-6 pt-4 pb-3.5')}
+    >
+      {bottom ? <span aria-hidden="true" data-slot="sheet-drag-handle" className="mx-auto -mb-1 h-1 w-9 shrink-0 rounded-full bg-input" /> : null}
       <div className="flex min-h-11 items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-col">
           {breadcrumb ? <span className="text-xs tabular-nums text-muted-foreground">{breadcrumb}</span> : null}
@@ -482,9 +621,11 @@ export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right
   const focus = useSheetFocus(onCloseAutoFocus);
   const phone = useMediaQuery(BELOW_MD);
   const bottom = side === 'bottom' || phone;
+  const swipe = useBottomSheetSwipe(bottom, onOpenChange);
   return (
     <UiSheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        ref={swipe.contentRef}
         side={bottom ? 'bottom' : side}
         aria-describedby={undefined}
         onEscapeKeyDown={onEscapeKeyDown}
@@ -492,8 +633,7 @@ export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right
         // the footer carries the bottom inset itself, so the sheet adds none under it
         className={cn('gap-0 overflow-hidden', kind === 'inspector' && 'md:w-sheet-lg md:max-w-sheet-lg', bottom && footer && 'pb-0', className)}
       >
-        {bottom ? <span aria-hidden="true" className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-input" /> : null}
-        <SheetHead bottom={bottom} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
+        <SheetHead bottom={bottom} dragProps={swipe.dragProps} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
         {below}
         <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
         {footer ? <footer className={cn('flex shrink-0 flex-wrap gap-2 border-t border-hairline px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}
