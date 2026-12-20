@@ -1,13 +1,14 @@
-import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RegistryAgent, type RpcInput, type RpcOutput, type Subscription, type ToolBridge } from '@relay-v3/contract';
+import { isValidRunnerId, launchConfigProblems, type AcpCapabilities, type LaunchConfig, type RegistryAgent, type RpcInput, type RpcOutput, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { Badge } from './relay/Badge';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Button, IconButton } from './relay/Button';
+import { Skeleton } from './relay/Extras';
 import { Field, Input, Textarea } from './relay/Form';
 import { Column, Row, Text } from './relay/Layout';
+import { EmptyState, FlatList, FlatListRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Sheet } from './relay/Templates';
 
@@ -41,6 +42,17 @@ const ADD_TABS: readonly { readonly value: AddTab; readonly label: string }[] = 
 ];
 const CUSTOM_FORM = 'subscription-launch-form';
 
+const CAPABILITY_LABELS: Readonly<Record<keyof AcpCapabilities, string>> = {
+  loadSession: 'Load session',
+  resumeSession: 'Resume',
+  closeSession: 'Close session',
+  images: 'Images',
+  steer: 'Steer',
+  additionalDirectories: 'Extra folders',
+};
+
+const versionText = (version: string): string => (/^\d/.test(version) ? `v${version}` : version);
+
 /** Adds a tool from a built-in preset, the ACP Registry, or a command of the owner's own. Only the custom command has a form to submit, so only it has an Add button in the footer. */
 export function AddSubscriptionSheet({ taken, onClose }: { readonly taken: ReadonlySet<string>; readonly onClose: () => void }) {
   const [tab, setTab] = useState<AddTab>('presets');
@@ -52,12 +64,13 @@ export function AddSubscriptionSheet({ taken, onClose }: { readonly taken: Reado
       open
       kind="form"
       title="Add subscription"
+      breadcrumb="Subscriptions"
       onOpenChange={(open) => !open && onClose()}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button className="max-md:flex-1 md:first:ml-auto" onClick={onClose}>Cancel</Button>
           {custom && (
-            <Button variant="primary" type="submit" form={CUSTOM_FORM} disabled={change.pending || form.problems.length > 0}>
+            <Button variant="primary" type="submit" form={CUSTOM_FORM} className="max-md:flex-1" disabled={change.pending || form.problems.length > 0}>
               Add subscription
             </Button>
           )}
@@ -66,8 +79,8 @@ export function AddSubscriptionSheet({ taken, onClose }: { readonly taken: Reado
     >
       <Column gap={4} className="px-4 py-4 md:px-6">
         <Text variant="small" muted as="p">From a preset, the ACP Registry, or a command of your own.</Text>
-        <SegmentedControl aria-label="Add from" items={ADD_TABS} value={tab} onValueChange={(next) => setTab(next as AddTab)} />
-        {change.error !== null && <div role="alert"><Text variant="small" as="p" className="break-words text-destructive">{change.error}</Text></div>}
+        <SegmentedControl block aria-label="Add from" items={ADD_TABS} value={tab} onValueChange={(next) => setTab(next as AddTab)} />
+        {change.error !== null && <div role="alert"><Text variant="small" as="p" className="wrap-anywhere text-destructive">{change.error}</Text></div>}
         {custom ? <LaunchFields form={form} formId={CUSTOM_FORM} showId onSubmit={() => change.send({ op: 'add', providerKey: ACP, ...form.value })} /> : <CatalogList tab={tab} taken={taken} change={change} />}
       </Column>
     </Sheet>
@@ -136,53 +149,77 @@ function CatalogList({ tab, taken, change }: { readonly tab: 'presets' | 'regist
     const words = tab === 'registry' ? filter.trim().toLowerCase() : '';
     return words === '' ? all : all.filter((entry) => `${entry.title} ${entry.description}`.toLowerCase().includes(words));
   }, [catalog, tab, taken, filter]);
-  if (error !== null) return <CatalogError message={error} onRetry={refresh} />;
-  if (entries === null) return <Text variant="small" muted as="p">Reading what can be added…</Text>;
+  if (error !== null) {
+    return (
+      <EmptyState
+        tone="error"
+        size="panel"
+        icon="circle-alert"
+        title="Couldn't load catalog"
+        description={error}
+        action={<Button size="sm" icon="refresh-cw" onClick={refresh}>Try again</Button>}
+      />
+    );
+  }
+  if (entries === null) {
+    return (
+      <div role="status" aria-busy="true" aria-label="Reading what can be added">
+        <FlatList className="max-md:-mx-4" aria-label="Reading what can be added">
+          {[0, 1, 2].map((index) => (
+            <FlatListRow key={index} className="before:left-[3.25rem] hover:bg-transparent focus-within:bg-transparent md:before:left-12">
+              <div className="flex min-h-13 items-center gap-3 px-4 py-2 md:px-3">
+                <Skeleton className="size-[22px] rounded-sm" />
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <Skeleton className="h-3.5 w-1/3" />
+                  <Skeleton className="h-3 w-3/5" />
+                </div>
+                <Skeleton className="h-7 w-14 rounded-sm" />
+              </div>
+            </FlatListRow>
+          ))}
+        </FlatList>
+      </div>
+    );
+  }
   return (
     <Column gap={2}>
       {tab === 'registry' && (
-        <Row>
-          <Input className="flex-1" aria-label="Search the Registry" placeholder="Search" value={filter} onChange={(event) => setFilter(event.target.value)} />
+        <Row gap={2}>
+          <Input icon="search" className="min-w-0 flex-1" aria-label="Search the Registry" placeholder="Search" value={filter} onChange={(event) => setFilter(event.target.value)} />
           <IconButton icon="refresh-cw" label="Refresh the Registry" variant="outline" onClick={refresh} />
         </Row>
       )}
-      {entries.length === 0 && <Text variant="small" muted as="p">{tab === 'presets' ? 'No presets' : 'No agents found'}</Text>}
-      <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {entries.map((entry) => (
-          <CatalogRow key={entry.key} entry={entry} pending={change.pending} onAdd={change.send} />
-        ))}
-      </ul>
+      {entries.length === 0 ? (
+        <EmptyState size="inline" description={tab === 'presets' ? 'No presets' : 'No agents found'} />
+      ) : (
+        <FlatList className="max-md:-mx-4" aria-label={tab === 'presets' ? 'Presets' : 'ACP Registry agents'}>
+          {entries.map((entry) => (
+            <CatalogRow key={entry.key} entry={entry} pending={change.pending} onAdd={change.send} />
+          ))}
+        </FlatList>
+      )}
     </Column>
-  );
-}
-
-function CatalogError({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
-  return (
-    <div role="alert">
-      <Row wrap className="small text-destructive">
-        <span className="min-w-0 flex-1 break-words">{message}</span>
-        <Button size="sm" onClick={onRetry}>Try again</Button>
-      </Row>
-    </div>
   );
 }
 
 function CatalogRow({ entry, pending, onAdd }: { readonly entry: CatalogEntry; readonly pending: boolean; readonly onAdd: (change: Change) => void }) {
   const { change } = entry;
+  const meta = [entry.description, entry.tag].filter((part): part is string => part !== null && part !== '').join(' · ');
   return (
-    <li className="flex min-w-0 flex-col gap-1 rounded-md border border-border p-3">
-      <Row gap={2}>
-        <BrandIcon name={brandOfProvider(entry.provider)} />
-        <Text variant="label" truncate className="flex-1">{entry.title}</Text>
-        {entry.tag !== null && <Badge variant="outline">{entry.tag}</Badge>}
-      </Row>
-      {entry.description !== '' && <Text variant="small" muted className="break-words">{entry.description}</Text>}
-      {change === null ? (
-        <Text variant="small" muted>Relay cannot start this agent</Text>
-      ) : (
-        <Button size="sm" className="self-start" icon="plus" disabled={pending} aria-label={`Add ${entry.title}`} onClick={() => onAdd(change)}>Add</Button>
-      )}
-    </li>
+    <FlatListRow className="before:left-[3.25rem] md:before:left-12">
+      <div className="flex min-h-13 min-w-0 items-center gap-3 px-4 py-2 md:px-3">
+        <BrandIcon name={brandOfProvider(entry.provider)} size={14} tile />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <Text variant="label" truncate>{entry.title}</Text>
+          {meta !== '' && <Text variant="caption" muted className="min-w-0 wrap-anywhere tabular-nums md:truncate">{meta}</Text>}
+        </div>
+        {change === null ? (
+          <Text variant="caption" muted className="shrink-0 text-right">Relay cannot start this agent</Text>
+        ) : (
+          <Button size="sm" className="shrink-0" icon="plus" disabled={pending} aria-label={`Add ${entry.title}`} onClick={() => onAdd(change)}>Add</Button>
+        )}
+      </div>
+    </FlatListRow>
   );
 }
 
@@ -198,9 +235,38 @@ function ToolBridgeControl({ value, onChange }: { readonly value: ToolBridge; re
   return (
     <Column gap={2}>
       <Text variant="small" muted>Tool bridge</Text>
-      <SegmentedControl aria-label="Tool bridge" items={TOOL_BRIDGE_ITEMS} value={value} onValueChange={(next) => onChange(next as ToolBridge)} />
+      <SegmentedControl block aria-label="Tool bridge" items={TOOL_BRIDGE_ITEMS} value={value} onValueChange={(next) => onChange(next as ToolBridge)} />
       <Text variant="small" muted as="p">For tools or organisations that disable MCP: agents reach Relay through a relay-tool command instead.</Text>
     </Column>
+  );
+}
+
+function connectorSummary(version: Subscription['version']): string {
+  const current = version.current === null ? 'Version unknown' : versionText(version.current);
+  const available = version.updateKind !== 'own' && version.available !== null && version.available !== version.current
+    ? `${versionText(version.available)} available`
+    : null;
+  const trying = version.trying === null ? null : `trying ${versionText(version.trying)}…`;
+  return [current, available, trying].filter((part): part is string => part !== null).join(' · ');
+}
+
+function SubscriptionSummary({ subscription }: { readonly subscription: Subscription }) {
+  const capabilities = (Object.keys(CAPABILITY_LABELS) as (keyof AcpCapabilities)[])
+    .filter((key) => subscription.capabilities[key])
+    .map((key) => CAPABILITY_LABELS[key]);
+  const models = subscription.models.map((model) => model.label).filter((label) => label !== '');
+  const modelsText = models.length > 0
+    ? models.join(', ')
+    : subscription.auth.signedIn ? 'No models found yet' : 'No models until you sign in';
+  return (
+    <dl className="m-0 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-hairline pt-3 text-xs leading-[18px] tabular-nums">
+      <dt className="text-muted-foreground">Capabilities</dt>
+      <dd className="m-0 min-w-0 wrap-anywhere text-foreground">{capabilities.length > 0 ? capabilities.join(' · ') : 'None reported'}</dd>
+      <dt className="text-muted-foreground">Models</dt>
+      <dd className="m-0 min-w-0 wrap-anywhere text-foreground">{modelsText}</dd>
+      <dt className="text-muted-foreground">Connector</dt>
+      <dd className="m-0 min-w-0 wrap-anywhere text-foreground">{connectorSummary(subscription.version)}</dd>
+    </dl>
   );
 }
 
@@ -214,11 +280,12 @@ export function EditSubscriptionSheet({ subscription, onClose }: { readonly subs
       open
       kind="form"
       title={`Edit ${subscription.label}`}
+      breadcrumb={`Subscriptions · ${subscription.id}`}
       onOpenChange={(open) => !open && onClose()}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" form={EDIT_FORM} disabled={change.pending || form.problems.length > 0}>Save</Button>
+          <Button className="max-md:flex-1 md:first:ml-auto" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form={EDIT_FORM} className="max-md:flex-1" disabled={change.pending || form.problems.length > 0}>Save</Button>
         </>
       }
     >
@@ -227,9 +294,10 @@ export function EditSubscriptionSheet({ subscription, onClose }: { readonly subs
           <BrandIcon name={brandOfProvider(subscription.providerKey)} size={20} />
           <Text variant="small" muted truncate>{subscription.id} · its name and how its tool starts</Text>
         </Row>
-        {change.error !== null && <div role="alert"><Text variant="small" as="p" className="break-words text-destructive">{change.error}</Text></div>}
+        {change.error !== null && <div role="alert"><Text variant="small" as="p" className="wrap-anywhere text-destructive">{change.error}</Text></div>}
         <LaunchFields form={form} formId={EDIT_FORM} onSubmit={() => change.send({ op: 'edit', id: subscription.id, label: form.value.label, launch: form.value.launch, toolBridge })} />
         <ToolBridgeControl value={toolBridge} onChange={setToolBridge} />
+        <SubscriptionSummary subscription={subscription} />
       </Column>
     </Sheet>
   );

@@ -10,16 +10,17 @@ import {
   type SubscriptionSecretHint,
 } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { cn } from '../ui/cn';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Field, Input, Select } from './relay/Form';
 import { Icon, Spinner } from './relay/Icon';
-import { Column, Divider, Row, Text } from './relay/Layout';
+import { Column, Row, Text } from './relay/Layout';
+import { FlatList, FlatListRow, IconTile } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
-import { StatusBadge, type StatusTone } from './relay/Status';
+import { StatusIcon, type StatusTone } from './relay/Status';
 import { Sheet } from './relay/Templates';
 
 export type AuthSheetTab = 'interactive' | 'secret';
@@ -97,7 +98,14 @@ function isDeviceCodeDisabledError(providerKey: string, message: string | null):
 
 function FlowStatusBadge({ flow }: { readonly flow: SubscriptionAuthFlow | null }) {
   if (flow === null) return null;
-  if (flow.phase === 'waiting' && flow.interaction?.kind === 'command') return <Badge>Manual</Badge>;
+  if (flow.phase === 'waiting' && flow.interaction?.kind === 'command') {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs leading-4 text-muted-foreground">
+        <Icon name="terminal" size={14} />
+        <span>Manual</span>
+      </span>
+    );
+  }
   const map: Readonly<Record<SubscriptionAuthFlow['phase'], { readonly tone: StatusTone; readonly label: string }>> = {
     starting: { tone: 'building', label: 'Starting' },
     waiting: flow.interaction?.kind === 'device_code' ? { tone: 'building', label: 'Polling' } : { tone: 'needs_user', label: 'Waiting for code' },
@@ -107,7 +115,12 @@ function FlowStatusBadge({ flow }: { readonly flow: SubscriptionAuthFlow | null 
     cancelled: { tone: 'planned', label: 'Cancelled' },
   };
   const badge = map[flow.phase];
-  return <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>;
+  return (
+    <span data-tone={badge.tone} className={cn('inline-flex items-center gap-1 text-xs leading-4 whitespace-nowrap', flow.phase === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>
+      <StatusIcon tone={badge.tone} size={14} />
+      <span>{badge.label}</span>
+    </span>
+  );
 }
 
 /** Encapsulates `global.subscriptions.signIn` calls and live-view fallback flow state. */
@@ -216,6 +229,7 @@ export function SubscriptionAuthSheet({ subscription, initialTab, onClose }: Sub
       <Column gap={4} className="px-4 py-4 md:px-6">
         {hasInteractive && (
           <SegmentedControl
+            block
             aria-label="Authentication mode"
             items={MODE_ITEMS}
             value={tab}
@@ -276,19 +290,19 @@ function buildInteractionFooter(
     case 'browser_code':
       return (
         <>
-          <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>
-          <Button variant="primary" type="submit" form={CODE_FORM} loading={verifying} disabled={pending || verifying || !codeReady}>
+          <Button className="max-md:flex-1 md:first:ml-auto" disabled={pending} onClick={onCancelFlow}>Cancel</Button>
+          <Button variant="primary" type="submit" form={CODE_FORM} className="max-md:flex-1" loading={verifying} disabled={pending || verifying || !codeReady}>
             {verifying ? 'Verifying…' : 'Complete sign-in'}
           </Button>
         </>
       );
     case 'device_code':
-      return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
+      return <Button className="max-md:flex-1 md:ml-auto" disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
     case 'command':
       return (
         <>
-          <Button onClick={onClose}>Close</Button>
-          <Button variant="primary" disabled={pending} onClick={onProbe}>Refresh now</Button>
+          <Button className="max-md:flex-1 md:first:ml-auto" onClick={onClose}>Close</Button>
+          <Button variant="primary" className="max-md:flex-1" disabled={pending} onClick={onProbe}>Refresh now</Button>
         </>
       );
   }
@@ -299,17 +313,17 @@ function buildFooter(params: FooterParams): ReactNode {
   if (tab === 'secret') {
     return (
       <>
-        <Button onClick={onClose}>Close</Button>
-        <Button variant="primary" type="submit" form={SECRET_FORM} disabled={pending || !secretCanSave}>Save &amp; verify</Button>
+        <Button className="max-md:flex-1 md:first:ml-auto" onClick={onClose}>Close</Button>
+        <Button variant="primary" type="submit" form={SECRET_FORM} className="max-md:flex-1" disabled={pending || !secretCanSave}>Save &amp; verify</Button>
       </>
     );
   }
   const phase = flow?.phase;
-  if (phase === 'starting') return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
+  if (phase === 'starting') return <Button className="max-md:flex-1 md:ml-auto" disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
   if (interaction !== null) return buildInteractionFooter(interaction, phase === 'verifying', params);
-  if (phase === 'verifying') return <Button disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
-  if (phase === 'succeeded') return <Button variant="primary" onClick={onClose}>Done</Button>;
-  return <Button onClick={onClose}>Close</Button>;
+  if (phase === 'verifying') return <Button className="max-md:flex-1 md:ml-auto" disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
+  if (phase === 'succeeded') return <Button variant="primary" className="max-md:flex-1 md:ml-auto" onClick={onClose}>Done</Button>;
+  return <Button className="max-md:flex-1 md:ml-auto" onClick={onClose}>Close</Button>;
 }
 
 interface InteractiveBodyProps {
@@ -357,7 +371,7 @@ function ActiveInteractionStep({ providerKey, interaction, verifying, pending, c
 
 function FlowSpinnerBox({ verifying }: { readonly verifying: boolean }) {
   return (
-    <Row gap={3} className="rounded-md border border-border bg-background p-3">
+    <Row gap={3} className="rounded-md bg-card p-3">
       <Spinner className="text-info" />
       <Column gap={0} className="flex-1">
         <Text variant="label">
@@ -440,29 +454,37 @@ interface MethodPickerProps {
   readonly onSwitchToSecret: () => void;
 }
 
+function methodIcon(methodId: string): 'terminal' | 'globe' {
+  return /device|cli|command|code/i.test(methodId) ? 'terminal' : 'globe';
+}
+
 function MethodPicker({ subscription, methods, flow, pending, onStart, onSwitchToSecret }: MethodPickerProps) {
   return (
     <Column gap={3}>
       <TerminalFlowCallout subscription={subscription} flow={flow} onSwitchToSecret={onSwitchToSecret} />
       <Text variant="small" muted as="p">Choose how Relay authenticates with {subscription.label} on this host.</Text>
-      <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label={`${subscription.label} sign-in methods`}>
+      <FlatList className="max-md:-mx-4" aria-label={`${subscription.label} sign-in methods`}>
         {methods.map((method, index) => (
-          <li key={method.id}>
+          <FlatListRow key={method.id} className="before:left-[3.25rem] md:before:left-12">
             <button
               type="button"
               disabled={pending}
               onClick={() => onStart(method.id)}
-              className="flex w-full min-w-0 flex-col gap-1 rounded-md border border-border bg-background p-3 text-left transition-colors hover:bg-secondary focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50"
+              className="flex min-h-13 w-full min-w-0 cursor-pointer items-center gap-3 px-4 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 md:px-3"
             >
-              <Row gap={2} wrap>
-                <Text variant="label">{method.label}</Text>
-                {index === 0 && <Badge>Recommended</Badge>}
-              </Row>
-              <Text variant="small" muted className="break-words">{method.description}</Text>
+              <IconTile icon={methodIcon(method.id)} size="sm" />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
+                  <Text variant="label" truncate>{method.label}</Text>
+                  {index === 0 && <Text variant="caption" muted>Recommended</Text>}
+                </span>
+                <Text variant="caption" muted className="min-w-0 wrap-anywhere">{method.description}</Text>
+              </span>
+              <Icon name="chevron-right" size={14} className="shrink-0 text-muted-foreground" />
             </button>
-          </li>
+          </FlatListRow>
         ))}
-      </ul>
+      </FlatList>
     </Column>
   );
 }
@@ -484,13 +506,13 @@ function BrowserCodeStep({ providerKey, interaction, verifying, pending, code, o
   return (
     <Column gap={4}>
       {allowed ? (
-        <Column gap={2} className="rounded-md border border-border bg-background p-3">
+        <Column gap={2}>
           <Row justify="between" gap={2} wrap>
             <Text variant="label">1. Open the sign-in page</Text>
-            {host !== null && <Badge variant="outline">{host}</Badge>}
+            {host !== null && <Text variant="caption" muted>{host}</Text>}
           </Row>
-          <Text variant="small" muted className="break-words">{interaction.prompt}</Text>
-          <code className="code break-all text-muted-foreground">{interaction.url}</code>
+          <Text variant="small" muted className="wrap-anywhere">{interaction.prompt}</Text>
+          <code className="code block min-w-0 break-all rounded-md border border-edge bg-card px-3 py-2 text-muted-foreground">{interaction.url}</code>
           <Row gap={2} wrap>
             <Button variant="primary" size="sm" icon="external-link" onClick={() => window.open(interaction.url, '_blank', 'noopener,noreferrer')}>
               Open sign-in page
@@ -532,8 +554,8 @@ function BrowserCodeStep({ providerKey, interaction, verifying, pending, code, o
         </Field>
       </form>
       {verifying && (
-        <Row gap={2} className="rounded-md border border-border bg-background p-3">
-          <Spinner className="text-info" />
+        <Row gap={2} className="text-muted-foreground">
+          <Spinner size={14} className="text-info" />
           <Text variant="small" muted as="span"><span role="status">Verifying sign-in…</span></Text>
         </Row>
       )}
@@ -556,21 +578,21 @@ function DeviceCodeStep({ providerKey, interaction, verifying }: DeviceCodeStepP
     <Column gap={4}>
       <Column gap={2}>
         <Text variant="label">1. Copy this one-time code</Text>
-        <Row justify="between" gap={2} wrap className="rounded-md border border-border bg-background p-3">
-          <code className="select-all font-mono text-lg font-semibold tracking-wider text-foreground">{interaction.code}</code>
+        <Row justify="between" gap={2} wrap className="rounded-md border border-edge bg-card px-3 py-2">
+          <code className="select-all font-mono text-lg font-semibold tracking-wider text-foreground tabular-nums">{interaction.code}</code>
           <Button size="sm" icon={codeCopy.copied ? 'check' : 'copy'} onClick={() => codeCopy.copy(interaction.code)}>
             {codeCopy.copied ? 'Copied' : 'Copy code'}
           </Button>
         </Row>
       </Column>
       {allowed ? (
-        <Column gap={2} className="rounded-md border border-border bg-background p-3">
+        <Column gap={2}>
           <Row justify="between" gap={2} wrap>
             <Text variant="label">2. Open the verification page</Text>
-            {host !== null && <Badge variant="outline">{host}</Badge>}
+            {host !== null && <Text variant="caption" muted>{host}</Text>}
           </Row>
-          <Text variant="small" muted className="break-words">{interaction.prompt}</Text>
-          <code className="code break-all text-muted-foreground">{interaction.url}</code>
+          <Text variant="small" muted className="wrap-anywhere">{interaction.prompt}</Text>
+          <code className="code block min-w-0 break-all rounded-md border border-edge bg-card px-3 py-2 text-muted-foreground">{interaction.url}</code>
           <Row gap={2} wrap>
             <Button variant="primary" size="sm" icon="external-link" onClick={() => window.open(interaction.url, '_blank', 'noopener,noreferrer')}>
               Open verification page
@@ -590,8 +612,8 @@ function DeviceCodeStep({ providerKey, interaction, verifying }: DeviceCodeStepP
           />
         </div>
       )}
-      <Row gap={2} className="rounded-md border border-border bg-background p-3">
-        <Spinner className="text-info" />
+      <Row gap={2} className="text-muted-foreground">
+        <Spinner size={14} className="text-info" />
         <Text variant="small" muted as="span">
           <span role="status">{verifying ? 'Verifying sign-in…' : 'Waiting for approval in your browser…'}</span>
         </Text>
@@ -603,12 +625,12 @@ function DeviceCodeStep({ providerKey, interaction, verifying }: DeviceCodeStepP
 function CommandFallbackBox({ command, prompt }: { readonly command: string; readonly prompt: string }) {
   const cmdCopy = useCopy();
   return (
-    <Column gap={2} className="rounded-md border border-border bg-background p-3">
+    <Column gap={2}>
       <Text variant="label">Terminal command</Text>
-      <Text variant="small" muted className="break-words">{prompt}</Text>
-      <Row justify="between" gap={2} wrap>
+      <Text variant="small" muted className="wrap-anywhere">{prompt}</Text>
+      <Row justify="between" gap={2} wrap className="rounded-md border border-edge bg-card px-3 py-2">
         <code className="code min-w-0 flex-1 break-all text-foreground">{command}</code>
-        <Button size="sm" icon={cmdCopy.copied ? 'check' : 'copy'} onClick={() => cmdCopy.copy(command)}>
+        <Button size="sm" className="shrink-0" icon={cmdCopy.copied ? 'check' : 'copy'} onClick={() => cmdCopy.copy(command)}>
           {cmdCopy.copied ? 'Copied' : 'Copy'}
         </Button>
       </Row>
@@ -692,14 +714,13 @@ function ManualCommandSection({ subscription, pending, onProbe }: { readonly sub
   const command = subscription.auth.signInCommand;
   if (command === null || interactiveMethodsFor(subscription).length > 0) return null;
   return (
-    <>
-      <Divider />
+    <Column gap={3} className="border-t border-hairline pt-4">
       <CommandFallbackBox
         command={command}
         prompt="Or run this command in a terminal on the Relay host, then refresh again."
       />
       <Button size="sm" icon="refresh-cw" disabled={pending} onClick={onProbe} className="self-start">Refresh now</Button>
-    </>
+    </Column>
   );
 }
 
@@ -773,25 +794,26 @@ function SecretTabBody({ subscription, pending, statusNote, onCanSaveChange, onS
 
 function SavedSecretsList({ hints, pending, onClear }: { readonly hints: readonly SubscriptionSecretHint[]; readonly pending: boolean; readonly onClear: (envKey: string) => void }) {
   return (
-    <Column gap={2}>
-      <Text variant="label">Saved credentials</Text>
-      <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label="Saved credentials">
+    <Column gap={1}>
+      <Text variant="small" muted className="font-medium">Saved credentials</Text>
+      <FlatList className="max-md:-mx-4" aria-label="Saved credentials">
         {hints.map((item) => (
-          <li key={item.envKey} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background p-3">
-            <Column gap={1} className="min-w-0 flex-1">
-              <Row gap={2} wrap>
-                <Icon name="shield" size={14} className="text-muted-foreground" />
-                <code className="code break-all text-foreground">{item.envKey}</code>
-                <Badge variant="outline">{item.hint}</Badge>
-              </Row>
-              <Text variant="caption" muted>Saved {new Date(item.updatedAt).toLocaleDateString()} · Sealed in SecretBox</Text>
-            </Column>
-            <Button variant="danger" size="sm" disabled={pending} aria-label={`Clear ${item.envKey}`} onClick={() => onClear(item.envKey)}>
-              Clear
-            </Button>
-          </li>
+          <FlatListRow key={item.envKey} className="before:left-[2.625rem] hover:bg-transparent focus-within:bg-transparent md:before:left-[2.375rem]">
+            <div className="flex min-h-13 min-w-0 items-center gap-3 px-4 py-2 md:px-3">
+              <Icon name="shield" size={14} className="shrink-0 text-muted-foreground" />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <code className="block min-w-0 truncate font-mono text-xs font-medium text-foreground">{item.envKey}</code>
+                <Text variant="caption" muted className="min-w-0 wrap-anywhere tabular-nums md:truncate">
+                  {item.hint} · Saved {new Date(item.updatedAt).toLocaleDateString()} · Sealed in SecretBox
+                </Text>
+              </div>
+              <Button variant="ghost" size="sm" disabled={pending} aria-label={`Clear ${item.envKey}`} onClick={() => onClear(item.envKey)} className="shrink-0 text-destructive hover:bg-destructive/12 hover:text-destructive">
+                Clear
+              </Button>
+            </div>
+          </FlatListRow>
         ))}
-      </ul>
+      </FlatList>
     </Column>
   );
 }

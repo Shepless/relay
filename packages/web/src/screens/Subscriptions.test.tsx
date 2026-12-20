@@ -94,10 +94,12 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
     }),
   ]);
   const claude = card('Claude Code');
-  expect(Array.from(claude.querySelectorAll('[role="progressbar"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['0', '40']);
+  expect(Array.from(claude.querySelectorAll('[role="progressbar"]')).map((meter) => [meter.getAttribute('aria-valuenow'), meter.getAttribute('data-tone')])).toEqual([['0', 'primary'], ['40', 'primary']]);
   expect(() => buttonIn(claude, 'Carry on')).toThrow();
   const work = card('OpenCode Work');
-  expect(work.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('100');
+  const workMeter = work.querySelector('[role="progressbar"]');
+  expect(workMeter?.getAttribute('aria-valuenow')).toBe('100');
+  expect(workMeter?.getAttribute('data-tone')).toBe('destructive');
   click(work, 'Refresh');
   await screen.answer('global.subscriptions.probe', { models: [], subscriptions: [] });
   click(work, 'Carry on');
@@ -217,8 +219,16 @@ test('a tool is added from a preset, the ACP Registry or a command of the owner�
     { op: 'add', label: 'My Agent', providerKey: 'acp', launch: { command: 'my-agent', args: ['--acp', '--quiet'], env: { MY_MODE: 'fast' } } },
   ]);
   await screen.answer('global.subscriptions.change', { ok: true });
-  screen.show([subscription('work', 'OpenCode Work', { providerKey: 'agy' })]);
+  screen.show([subscription('work', 'OpenCode Work', {
+    providerKey: 'agy',
+    capabilities: { ...EMPTY_CAPABILITIES, images: true, loadSession: true },
+    models: [{ id: 'oc-large', label: 'OpenCode Large' }],
+    version: { ...DEFAULT_VERSION, current: '1.0.0', available: '1.1.0', updateKind: 'npm' },
+  })]);
   await pick('OpenCode Work actions', 'Edit');
+  expect(drawer().textContent).toContain('Load session · Images');
+  expect(drawer().textContent).toContain('OpenCode Large');
+  expect(drawer().textContent).toContain('v1.0.0 · v1.1.0 available');
   fill('Name', 'OpenCode Team');
   fill('Command', 'bad;command');
   expect(buttonIn(drawer(), 'Save').disabled).toBe(true); // a launch Relay would refuse is never sent
