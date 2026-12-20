@@ -108,7 +108,7 @@ test('desktop: unified click-or-drag surface picks via pickAt or draws a box, po
   bridge({ type: 'scroll', scrollY: 240.6 });
   bridge({ type: 'console', level: 'error', message: 'TypeError: amount' });
   bridge({ type: 'network', method: 'POST', url: '/api/pay', status: 500 });
-  click(control('Annotate'));
+  click(control('Feedback'));
   expect(document.querySelector('aside[aria-label="Annotations"]')).toBeNull();
   expect(el('[role="toolbar"][aria-label="Feedback"]').textContent).toContain('Click an element or drag a box');
   expect(el('[data-annotate-capture]').className).toContain('cursor-crosshair');
@@ -175,12 +175,12 @@ test('desktop: unified click-or-drag surface picks via pickAt or draws a box, po
   expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'hover', x: -1, y: -1, clear: true }, ORIGIN);
 });
 
-test('without a Dev Bridge clicks drop point pins immediately; Annotate is off unless running; Escape exits when no pin is open', async () => {
+test('without a Dev Bridge clicks drop point pins immediately; Feedback is off unless running; Escape exits when no pin is open', async () => {
   const screen = renderPreview(false);
   screen.show('stopped');
-  expect((control('Annotate') as HTMLButtonElement).disabled).toBe(true);
+  expect((control('Feedback') as HTMLButtonElement).disabled).toBe(true);
   screen.show('running');
-  click(control('Annotate'));
+  click(control('Feedback'));
   drag([10, 10], [12, 11]); // < 8px click without bridge drops a point pin immediately
   expect(document.querySelectorAll('button[aria-label^="Pin "]')).toHaveLength(1);
   drag([0, 0], [50, 40]);
@@ -196,12 +196,12 @@ test('without a Dev Bridge clicks drop point pins immediately; Annotate is off u
   await screen.fail('preview.annotate', 'Lead is busy');
   expect(el('[role="alert"]').textContent).toBe('Lead is busy');
   click(control('Exit feedback')); // a failed send does not follow the owner into the next session
-  click(control('Annotate'));
+  click(control('Feedback'));
   expect(document.querySelector('[role="alert"]')).toBeNull();
   drag([0, 0], [50, 40]);
   click(control('Send to Lead'));
   click(control('Exit feedback'));
-  click(control('Annotate'));
+  click(control('Feedback'));
   await screen.answer('preview.annotate'); // the answer for the session already left does not close this one
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   press(document.body, 'Escape');
@@ -210,7 +210,7 @@ test('without a Dev Bridge clicks drop point pins immediately; Annotate is off u
 test('phone: no FullScreenStage takeover; slim docked composer bar, pill switcher for 2+ pins, and floating Send pill', async () => {
   const screen = renderPreview(true);
   screen.show('running');
-  click(control('Annotate'));
+  click(control('Feedback'));
   expect(document.querySelector('[role="dialog"][aria-label="Annotate"]')).toBeNull();
   expect(document.querySelector('aside[aria-label="Annotations"]')).toBeNull();
   expect(el('[role="toolbar"][aria-label="Feedback"]').textContent).toContain('Tap an element or drag a box');
@@ -244,7 +244,7 @@ test('phone: no FullScreenStage takeover; slim docked composer bar, pill switche
   await screen.answer('preview.annotate');
   expect(document.querySelector('[data-annotate-surface]')).toBeNull();
 
-  click(control('Annotate'));
+  click(control('Feedback'));
   press(document.body, 'Escape');
   expect(document.querySelector('[data-annotate-surface]')).toBeNull();
 });
@@ -256,7 +256,7 @@ test('Dev Bridge scroll updates do not re-render PreviewScreen, propagate lazily
   bridge({ type: 'scroll', scrollY: 120.4 });
   bridge({ type: 'scroll', scrollY: 340.6 });
   expect(onRender).toHaveBeenCalledTimes(rendersBeforeScroll);
-  click(control('Annotate'));
+  click(control('Feedback'));
   drag([10, 20], [110, 80]);
   const rendersWhileAnnotating = onRender.mock.calls.length;
   bridge({ type: 'scroll', scrollY: 412.7 });
@@ -265,7 +265,7 @@ test('Dev Bridge scroll updates do not re-render PreviewScreen, propagate lazily
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', scrollY: 413 });
   await screen.answer('preview.annotate');
   screen.show('running', { startedAt: 2 });
-  click(control('Annotate'));
+  click(control('Feedback'));
   drag([10, 20], [110, 80]);
   click(control('Send to Lead'));
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', scrollY: 0 });
@@ -277,7 +277,7 @@ function sendConnected() {
   screen.show('running', { startedAt: 1 });
   bridge({ type: 'ready', route: '/' });
   const post = vi.spyOn((el('iframe') as HTMLIFrameElement).contentWindow as Window, 'postMessage').mockImplementation(() => undefined);
-  click(control('Annotate'));
+  click(control('Feedback'));
   drag([10, 20], [110, 80]);
   click(control('Send to Lead'));
   return { screen, request: () => post.mock.calls.at(-1)?.[0] as { type: string; id: string; pins: unknown[] } };
