@@ -1,7 +1,7 @@
 import {
   AppWindow, Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
   ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, ClipboardList, Clock, Code, Compass, Container,
-  Copy, Ellipsis, Eraser, ExternalLink, Eye, File, FileArchive, FileCode, FilePen, FileText, Film, Flag, FlaskConical, Gauge,
+  Copy, Ellipsis, Eraser, ExternalLink, Eye, File, FileArchive, FileCode, FilePen, FileText, Film, Flag, FlaskConical, Folder, Gauge,
   GitBranch, GitMerge, Globe, Hand, House, Image, KeyRound, Layers, Lightbulb, ListFilter, ListX, LoaderCircle, Mail, Menu,
   MessageSquare, MessagesSquare, Minus, Monitor, MonitorOff, MonitorPlay, Music, OctagonX, Package, PackageCheck, Palette,
   PanelRight, Paperclip, PenLine, Pin, Play, Plug, Plus, RefreshCw, Rocket, RotateCcw, RotateCw, Scan, ScrollText, Search, Server,
@@ -58,6 +58,7 @@ export const ICONS = {
   'first-aid': BriefcaseMedical,
   'flag': Flag,
   'flask-conical': FlaskConical,
+  'folder': Folder,
   'gauge': Gauge,
   'git-branch': GitBranch,
   'git-commit-horizontal': GitCommitHorizontal,

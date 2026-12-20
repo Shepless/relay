@@ -4,10 +4,12 @@ import { useTransport } from '../transport/react';
 import { Modal } from '../ui/modal';
 import { Button } from './relay/Button';
 import { Checkbox } from './relay/Form';
+import { Icon } from './relay/Icon';
 
 /** The project a removal is asked about. */
 export interface RemoveTarget {
   readonly projectId: string;
+  readonly title?: string | null | undefined;
   readonly path: string | null;
 }
 
@@ -24,6 +26,7 @@ function RemoveAsk({ target, onClose }: { readonly target: RemoveTarget; readonl
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const heading = target.title ? `Remove ${target.title}?` : 'Remove project?';
   const remove = () => {
     setBusy(true);
     setFailure(null);
@@ -33,15 +36,27 @@ function RemoveAsk({ target, onClose }: { readonly target: RemoveTarget; readonl
     });
   };
   return (
-    <Modal size="dialog" open onOpenChange={(open) => !open && !busy && onClose()} title="Remove project?" description="Remove this project from Relay">
-      <div className="flex flex-col gap-3 px-4 py-3 text-sm">
-        <p>Relay stops tracking this project and drops its records.</p>
+    <Modal size="dialog" open onOpenChange={(open) => !open && !busy && onClose()} title={heading} description="Remove this project from Relay">
+      <div role="alertdialog" aria-label={heading} className="flex flex-col gap-3 px-4 py-3 text-sm">
+        <p className="text-[13px] leading-5 text-muted-foreground">Relay stops tracking this project and drops its records.</p>
+        <p className="truncate rounded-sm bg-track px-2.5 py-1.5 font-mono text-xs text-muted-foreground" title={target.path ?? undefined}>
+          {target.path ?? 'Path not known'}
+        </p>
         <Checkbox checked={deleteFiles} onCheckedChange={setDeleteFiles} disabled={busy}>Delete project files</Checkbox>
-        <p className="caption truncate text-muted-foreground" title={target.path ?? undefined}>{target.path ?? 'Path not known'}</p>
-        {deleteFiles && <p className="text-destructive">Every file in this folder is deleted for good.</p>}
-        {failure !== null && <p role="alert" className="text-destructive">{failure}</p>}
+        {deleteFiles && (
+          <p className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs leading-[18px] text-destructive">
+            <Icon name="triangle-alert" size={14} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 wrap-anywhere">Every file in this folder is deleted for good, including uncommitted work.</span>
+          </p>
+        )}
+        {failure !== null && (
+          <p role="alert" className="flex items-start gap-2 text-xs leading-[18px] text-destructive">
+            <Icon name="circle-alert" size={14} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 wrap-anywhere">{failure}</span>
+          </p>
+        )}
       </div>
-      <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
+      <div className="flex gap-2 border-t border-hairline px-4 py-3 max-md:pb-5 max-md:[&>button]:flex-1 md:justify-end">
         <Button autoFocus disabled={busy} onClick={onClose}>Cancel</Button>
         <Button variant="danger" disabled={busy} onClick={remove}>{busy ? 'Removing…' : deleteFiles ? 'Remove and delete files' : 'Remove'}</Button>
       </div>

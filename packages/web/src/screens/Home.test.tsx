@@ -183,6 +183,7 @@ test('Remove project… asks first, keeps files unless ticked, and says a failur
   openMenu('More actions for Ledger');
   act(() => void Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent === 'Remove project…')?.click());
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]') as HTMLElement;
+  expect(dialog.querySelector('h2')?.textContent).toBe('Remove Ledger?');
   click('Remove');
   expect(wire.calls('global.projects.remove')).toEqual([{ projectId: 'p3', deleteFiles: false }]);
   await wire.fail('global.projects.remove', 'Folder is busy');

@@ -1,10 +1,10 @@
-import { Folder, GitBranch } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { Badge } from './relay/Badge';
+import { cn } from '../ui/cn';
 import { Button, IconButton } from './relay/Button';
 import { Checkbox, Input } from './relay/Form';
+import { Icon } from './relay/Icon';
 
 export const joinPath = (parent: string, name: string): string => `${parent.replace(/\/+$/, '')}/${name}`;
 
@@ -83,16 +83,21 @@ export function FolderPicker({ start, projectsDir, allowCreate, onPick, onCancel
   const failure = problem ?? shown?.problem ?? null;
   const visible = visibleFolders(shown, filter, showHidden);
   return (
-    <div className="flex flex-col gap-3 px-4 py-3 text-sm">
-      <div className="flex items-center gap-2">
-        <IconButton icon="arrow-up" label="Go up one folder" variant="outline" disabled={here === '/'} onClick={() => open(parentOf(here))} />
-        <Breadcrumbs path={here} onOpen={open} />
+    <div className="flex min-h-0 flex-col text-sm">
+      <div className="flex flex-col gap-3 px-4 py-3">
+        <div className="flex items-center gap-2">
+          <IconButton icon="arrow-up" label="Go up one folder" variant="outline" size="sm" disabled={here === '/'} onClick={() => open(parentOf(here))} />
+          <Breadcrumbs path={here} onOpen={open} />
+        </div>
+        <FilterBar projectsDir={projectsDir} homeDir={homeDir} filter={filter} onOpen={open} onFilter={setFilter} />
+        <FolderList folders={visible} onOpen={(name) => open(joinPath(here, name))} onSelect={(name) => onPick(joinPath(here, name))} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Checkbox checked={showHidden} onCheckedChange={setShowHidden}>Show hidden</Checkbox>
+          {allowCreate === true && <NewFolder parent={here} onProblem={setProblem} onCreated={open} />}
+        </div>
+        {failure !== null && <p role="alert" className="text-xs leading-[18px] text-destructive wrap-anywhere">{failure}</p>}
       </div>
-      <FilterBar projectsDir={projectsDir} homeDir={homeDir} filter={filter} showHidden={showHidden} onOpen={open} onFilter={setFilter} onShowHidden={setShowHidden} />
-      <FolderList folders={visible} onOpen={(name) => open(joinPath(here, name))} onSelect={(name) => onPick(joinPath(here, name))} />
-      {allowCreate === true && <NewFolder parent={here} onProblem={setProblem} onCreated={open} />}
-      {failure !== null && <p role="alert" className="text-destructive">{failure}</p>}
-      <div className="flex justify-end gap-2">
+      <div className="flex gap-2 border-t border-hairline px-4 py-3 max-md:pb-5 max-md:[&>button]:flex-1 md:justify-end">
         <Button onClick={onCancel}>Cancel</Button>
         <Button variant="primary" onClick={() => onPick(here)}>Use this folder</Button>
       </div>
@@ -104,20 +109,17 @@ interface FilterBarProps {
   readonly projectsDir: string | undefined;
   readonly homeDir: string | null;
   readonly filter: string;
-  readonly showHidden: boolean;
   readonly onOpen: (path: string) => void;
   readonly onFilter: (value: string) => void;
-  readonly onShowHidden: (checked: boolean) => void;
 }
 
-/** Quick-jump chips (`Projects` and `Home`), instant folder filter, and hidden-dotfolder toggle. */
-function FilterBar({ projectsDir, homeDir, filter, showHidden, onOpen, onFilter, onShowHidden }: FilterBarProps) {
+/** Quick-jump chips (`Projects` and `Home`) and instant folder filter; stacks cleanly at 390px. */
+function FilterBar({ projectsDir, homeDir, filter, onOpen, onFilter }: FilterBarProps) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {projectsDir !== undefined && <Button size="sm" onClick={() => onOpen(projectsDir)}>Projects</Button>}
-      {homeDir !== null && <Button size="sm" onClick={() => onOpen(homeDir)}>Home</Button>}
-      <Input aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(event) => onFilter(event.target.value)} className="min-w-32 flex-1" />
-      <Checkbox checked={showHidden} onCheckedChange={onShowHidden}>Show hidden</Checkbox>
+      {projectsDir !== undefined && <Button size="sm" variant="toolbar" onClick={() => onOpen(projectsDir)}>Projects</Button>}
+      {homeDir !== null && <Button size="sm" variant="toolbar" onClick={() => onOpen(homeDir)}>Home</Button>}
+      <Input icon="search" aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(event) => onFilter(event.target.value)} className="min-w-32 flex-1 max-md:basis-full" />
     </div>
   );
 }
@@ -125,9 +127,23 @@ function FilterBar({ projectsDir, homeDir, filter, showHidden, onOpen, onFilter,
 function Breadcrumbs({ path, onOpen }: { readonly path: string; readonly onOpen: (path: string) => void }) {
   return (
     <nav aria-label="Path" className="flex min-w-0 flex-wrap items-center gap-0.5 font-mono text-xs">
-      {crumbsOf(path).map((crumb, index, all) => (
-        <Button key={crumb.path} variant="ghost" size="sm" className="px-1.5 font-mono" aria-current={index === all.length - 1 ? 'page' : undefined} onClick={() => onOpen(crumb.path)}>{crumb.label}</Button>
-      ))}
+      {crumbsOf(path).map((crumb, index, all) => {
+        const current = index === all.length - 1;
+        return (
+          <span key={crumb.path} className="inline-flex min-w-0 items-center gap-0.5">
+            {index > 0 && <span aria-hidden className="text-muted-foreground/50">›</span>}
+            <Button
+              variant="ghost"
+              size="sm"
+              className={cn('px-1.5 font-mono max-md:px-1', current && 'bg-secondary text-foreground')}
+              aria-current={current ? 'page' : undefined}
+              onClick={() => onOpen(crumb.path)}
+            >
+              {crumb.label}
+            </Button>
+          </span>
+        );
+      })}
     </nav>
   );
 }
@@ -148,11 +164,11 @@ function NewFolder({ parent, onProblem, onCreated }: { readonly parent: string; 
       (error: unknown) => onProblem(`Could not create the folder: ${messageOf(error)}`),
     );
   };
-  if (!expanded) return <Button size="sm" className="self-start" icon="plus" onClick={() => setExpanded(true)}>New folder</Button>;
+  if (!expanded) return <Button size="sm" icon="plus" onClick={() => setExpanded(true)}>New folder</Button>;
   return (
-    <div className="flex gap-2">
-      <Input aria-label="New folder name" placeholder="New folder" value={name} onChange={(event) => setName(event.target.value)} />
-      <Button disabled={name.trim() === '' || name.includes('/')} onClick={create}>Create folder</Button>
+    <div className="flex w-full flex-col gap-2 sm:flex-row">
+      <Input aria-label="New folder name" placeholder="New folder" value={name} onChange={(event) => setName(event.target.value)} className="min-w-0 flex-1" />
+      <Button disabled={name.trim() === '' || name.includes('/')} className="shrink-0" onClick={create}>Create folder</Button>
     </div>
   );
 }
@@ -160,19 +176,19 @@ function NewFolder({ parent, onProblem, onCreated }: { readonly parent: string; 
 /** The folders of one listing, or that it is loading (`null`) or empty. */
 function FolderList({ folders, onOpen, onSelect }: { readonly folders: readonly FolderEntry[] | null; readonly onOpen: (name: string) => void; readonly onSelect: (name: string) => void }) {
   return (
-    <ul aria-label="Folders" aria-busy={folders === null} className="flex max-h-56 min-h-24 flex-col overflow-y-auto rounded-md border border-border p-1">
-      {folders === null && <li className="px-2 py-1.5 text-muted-foreground">Loading folders…</li>}
+    <ul aria-label="Folders" aria-busy={folders === null} className="flex max-h-56 min-h-24 flex-col divide-y divide-edge overflow-y-auto rounded-md border border-edge bg-composer p-1">
+      {folders === null && <li className="px-2 py-2 text-xs text-muted-foreground">Loading folders…</li>}
       {folders?.map((entry) => (
-        <li key={entry.name} className="flex items-center gap-1">
-          <Button variant="ghost" className="min-w-0 flex-1 justify-start font-normal" onClick={() => onOpen(entry.name)}>
-            {entry.isGitRepo ? <GitBranch /> : <Folder />}
+        <li key={entry.name} className="flex min-w-0 items-center gap-2 pr-1">
+          <Button variant="ghost" size="sm" className="min-w-0 flex-1 justify-start gap-2.5 rounded-sm px-2 font-normal text-foreground" onClick={() => onOpen(entry.name)}>
+            <Icon name={entry.isGitRepo ? 'git-branch' : 'folder'} size={14} className="text-muted-foreground" />
             <span className="truncate">{entry.name}</span>
           </Button>
-          {entry.isGitRepo && <Badge variant="outline">Git</Badge>}
-          {entry.isGitRepo && <Button size="sm" aria-label={`Select ${entry.name}`} onClick={() => onSelect(entry.name)}>Select</Button>}
+          {entry.isGitRepo && <span className="shrink-0 text-[11px] font-medium text-muted-foreground lowercase">Git</span>}
+          {entry.isGitRepo && <Button size="sm" variant="toolbar" aria-label={`Select ${entry.name}`} onClick={() => onSelect(entry.name)}>Select</Button>}
         </li>
       ))}
-      {folders !== null && folders.length === 0 && <li className="px-2 py-1.5 text-muted-foreground">No folders here</li>}
+      {folders !== null && folders.length === 0 && <li className="px-2 py-2 text-xs text-muted-foreground">No folders here</li>}
     </ul>
   );
 }

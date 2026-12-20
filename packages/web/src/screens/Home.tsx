@@ -134,7 +134,7 @@ function ProjectsSection({ projects, phone, error, onRetry, onRemove }: Projects
               key={project.projectId}
               project={project}
               phone={phone}
-              onRemove={() => onRemove({ projectId: project.projectId, path: project.path ?? null })}
+              onRemove={() => onRemove({ projectId: project.projectId, title: project.summary.title || null, path: project.path ?? null })}
             />
           ))}
         </FlatList>
