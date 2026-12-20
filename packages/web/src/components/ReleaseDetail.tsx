@@ -269,7 +269,6 @@ function IncludedSlices({ slices, onOpenSlice }: { readonly slices: readonly Pla
         return (
           <FlatListRow key={slice.sliceId} data-slice={slice.sliceId}>
             <StatusRow
-              layout="dense"
               tone={SLICE_STATUS_TONE[status.kind]}
               code={slice.code}
               title={plainTitle(slice.title)}

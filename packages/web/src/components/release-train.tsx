@@ -169,7 +169,6 @@ export function NextTrainBody({ train, blocked, embedded = false, codes, cut }: 
                 {slices.map((slice) => (
                   <FlatListRow key={slice.sliceId} data-slice={slice.sliceId}>
                     <StatusRow
-                      layout="dense"
                       tone="completed"
                       code={codes?.get(slice.sliceId)}
                       title={plainTitle(slice.title)}

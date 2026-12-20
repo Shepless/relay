@@ -6,7 +6,7 @@ import { Button, IconButton } from '../components/relay/Button';
 import { Banner, Skeleton } from '../components/relay/Extras';
 import { Switch } from '../components/relay/Form';
 import { Row, Text } from '../components/relay/Layout';
-import { EmptyState, Panel, PanelRow, StatusRow } from '../components/relay/Panel';
+import { EmptyState, FlatGroup, FlatList, FlatListRow, Panel, PanelRow, StatusRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, type StatusTone } from '../components/relay/Status';
 import { MasterDetail, Page, Rail, RailItem } from '../components/relay/Templates';
@@ -255,9 +255,15 @@ function Welcome({ onNew, onStarter }: { readonly onNew: () => void; readonly on
   return (
     <Page width="narrow">
       <EmptyState icon="zap" title="No triggers yet" description="A trigger starts a thinking workflow by itself, on an event or a schedule, and keeps what it found here." action={<Button variant="primary" icon="plus" onClick={onNew}>New trigger</Button>} />
-      <Panel className={LIST_STYLE} title="Start from an example">
-        {STARTERS.map((starter) => <StatusRow key={starter.title} icon="zap" title={starter.title} meta={starter.detail} onClick={() => onStarter(starter)} />)}
-      </Panel>
+      <FlatGroup label="Start from an example" count={STARTERS.length} className="max-md:-mx-4">
+        <FlatList aria-label="Start from an example">
+          {STARTERS.map((starter) => (
+            <FlatListRow key={starter.title}>
+              <StatusRow icon="zap" title={starter.title} meta={starter.detail} onClick={() => onStarter(starter)} />
+            </FlatListRow>
+          ))}
+        </FlatList>
+      </FlatGroup>
     </Page>
   );
 }

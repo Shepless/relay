@@ -13,7 +13,7 @@ import { Skeleton, Stat, StatGrid } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { Row, Spacer, Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
-import { EmptyState, Panel, PanelRow, StatusRow } from './relay/Panel';
+import { EmptyState, FlatGroup, FlatList, FlatListRow, Panel, PanelRow, StatusRow } from './relay/Panel';
 import { StatusDot, StatusBadge, type StatusTone } from './relay/Status';
 import { duration } from './SliceStepTrack';
 import { describeCron } from './trigger-schedule';
@@ -157,7 +157,7 @@ export function TriggerHeader({ projectId, trigger, title, onEdit, onStarted }: 
  * from, and the picked run's report inline, its kept files, and its steps (each opening its transcript), with Stop while
  * it runs. Seeing its output marks the trigger read. Mount it per trigger (`key`), so nothing of another trigger's lingers.
  */
-export function TriggerOutputPane({ projectId, trigger, title, workflowTitle, phone, starts }: TriggerOutputPaneProps) {
+export function TriggerOutputPane({ projectId, trigger, title, workflowTitle, starts }: TriggerOutputPaneProps) {
   const history = useTriggerRuns(projectId, trigger, starts);
   const read = useMarkRead(projectId, trigger);
   const [picked, setPicked] = useState<{ readonly lastRunId: RunId | null; readonly runId: RunId } | null>(null);
@@ -168,7 +168,7 @@ export function TriggerOutputPane({ projectId, trigger, title, workflowTitle, ph
       <Text muted>{trigger.objective}</Text>
       {read.error !== null && <Failure text={`Could not mark it read: ${read.error}`} onRetry={read.retry} />}
       <TriggerFacts trigger={trigger} workflowTitle={workflowTitle} />
-      <RunHistory projectId={projectId} title={title} history={history} selected={selected} phone={phone} onPick={(runId) => setPicked({ lastRunId: trigger.lastRunId, runId })} />
+      <RunHistory projectId={projectId} title={title} history={history} selected={selected} onPick={(runId) => setPicked({ lastRunId: trigger.lastRunId, runId })} />
     </>
   );
 }
@@ -226,12 +226,11 @@ interface RunHistoryProps {
   readonly title: string;
   readonly history: ReturnType<typeof useTriggerRuns>;
   readonly selected: TriggerRun | null;
-  readonly phone: boolean;
   readonly onPick: (runId: RunId) => void;
 }
 
 /** The newest runs as rows to pick from, then the picked run's output; or what stands in their place. */
-function RunHistory({ projectId, title, history, selected, phone, onPick }: RunHistoryProps) {
+function RunHistory({ projectId, title, history, selected, onPick }: RunHistoryProps) {
   const { runs, error, reload } = history;
   const failed = error !== null && <Failure text={`Could not read its runs: ${error}`} onRetry={reload} />;
   if (runs === null) return <>{failed || <div role="status" aria-label="Reading its runs" className="flex flex-col gap-2"><Skeleton className="h-12 w-full" /><Skeleton className="h-40 w-full" /></div>}</>;
@@ -239,12 +238,11 @@ function RunHistory({ projectId, title, history, selected, phone, onPick }: RunH
   return (
     <>
       {failed}
-      <section>
-        <header className="flex items-center gap-2 text-sm font-semibold">Run history <Text muted className="tabular-nums">{runs.length}</Text></header>
-        <div className="divide-y divide-hairline">
-          {runs.map((run) => <RunRow key={run.runId} run={run} selected={run.runId === selected?.runId} phone={phone} onPick={() => onPick(run.runId)} />)}
-        </div>
-      </section>
+      <FlatGroup label="Run history" count={runs.length} className="max-md:-mx-4">
+        <FlatList aria-label="Run history">
+          {runs.map((run) => <RunRow key={run.runId} run={run} selected={run.runId === selected?.runId} onPick={() => onPick(run.runId)} />)}
+        </FlatList>
+      </FlatGroup>
       {selected?.endedAt === null && <RunSync key={`sync-${selected.runId}`} projectId={projectId} runId={selected.runId} onChanged={reload} />}
       {selected !== null && <RunOutput key={selected.runId} projectId={projectId} title={title} run={selected} onChanged={reload} />}
     </>
@@ -257,18 +255,19 @@ function RunDuration({ run }: { readonly run: TriggerRun }) {
   return <span className="tabular-nums">{duration(run.durationMs ?? (run.endedAt ?? now) - run.createdAt)}</span>;
 }
 
-function RunRow({ run, selected, phone, onPick }: { readonly run: TriggerRun; readonly selected: boolean; readonly phone: boolean; readonly onPick: () => void }) {
+function RunRow({ run, selected, onPick }: { readonly run: TriggerRun; readonly selected: boolean; readonly onPick: () => void }) {
   const style = RUN_STYLE[run.state];
   return (
-    <StatusRow
-      layout={phone ? 'stacked' : 'inline'}
-      tone={style.tone}
-      title={<span className={cn(run.unread && 'font-semibold')}>{when(run.createdAt)}</span>}
-      meta={<><RunDuration run={run} /> · {costText(run.costUsd, run.costSource)}</>}
-      cue={run.unread ? <UnreadDot /> : undefined}
-      actions={<Icon name={selected ? 'chevron-down' : 'chevron-right'} className="text-muted-foreground" />}
-      onClick={onPick}
-    />
+    <FlatListRow selected={selected}>
+      <StatusRow
+        tone={style.tone}
+        title={<span className={cn(run.unread && 'font-semibold')}>{when(run.createdAt)}</span>}
+        meta={<><RunDuration run={run} /> · {costText(run.costUsd, run.costSource)}</>}
+        cue={run.unread ? <UnreadDot /> : undefined}
+        actions={<Icon name={selected ? 'chevron-down' : 'chevron-right'} className="text-muted-foreground" />}
+        onClick={onPick}
+      />
+    </FlatListRow>
   );
 }
 

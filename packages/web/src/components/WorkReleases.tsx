@@ -570,7 +570,6 @@ function TrainFlatGroup({ train, blocked, onSelect }: {
       <FlatList aria-label="Next train">
         <FlatListRow data-train="next">
           <StatusRow
-            layout="dense"
             icon={blocked ? 'clock' : 'rocket'}
             title={trainTitle(count, blocked)}
             meta={meta || undefined}
@@ -658,7 +657,6 @@ function ReleaseFlatGroup({ name, tone, items, plan, onSelect, shipped = false }
           return (
             <FlatListRow key={release.releaseId} data-release={release.releaseId}>
               <StatusRow
-                layout="dense"
                 tone={status.tone}
                 code={release.version ?? undefined}
                 title={plainTitle(milestoneName(release))}

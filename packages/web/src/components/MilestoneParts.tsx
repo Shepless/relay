@@ -202,7 +202,7 @@ export function PlanError({ message, retry }: { readonly message: string; readon
 }
 
 /** The archived milestones, newest archived first, each with its progress, when it was archived and Unarchive. */
-export function ArchivedMilestones({ archived, busy, onUnarchive, layout }: { readonly archived: ArchivedPlan; readonly busy: boolean; readonly onUnarchive: (milestone: Milestone) => void; readonly layout: 'inline' | 'stacked' }) {
+export function ArchivedMilestones({ archived, busy, onUnarchive }: { readonly archived: ArchivedPlan; readonly busy: boolean; readonly onUnarchive: (milestone: Milestone) => void }) {
   const { plan, error } = archived;
   return (
     <>
@@ -216,7 +216,6 @@ export function ArchivedMilestones({ archived, busy, onUnarchive, layout }: { re
               {plan.milestones.map((milestone) => (
                 <div key={milestone.milestoneId} role="listitem">
                   <StatusRow
-                    layout={layout}
                     tone="archived"
                     code={shownMilestoneCode(milestone)}
                     title={milestone.title}

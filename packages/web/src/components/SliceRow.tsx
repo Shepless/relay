@@ -74,7 +74,6 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
       className="group/slice"
     >
       <StatusRow
-        layout="dense"
         tone={SLICE_STATUS_TONE[status.kind]}
         code={code}
         title={slice.title}

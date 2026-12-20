@@ -62,10 +62,10 @@ const press = (row: Element | undefined) => act(() => (row as HTMLElement | unde
 const keyDown = (key: string) => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
 /** The master rail's options. */
 const rows = () => Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]'));
-/** The rows of the panel headed `title`. */
+/** The rows of the flat group labelled `title`. */
 const panelRows = (title: string) => {
-  const panel = Array.from(document.querySelectorAll('section')).find((each) => each.querySelector('header')?.textContent?.startsWith(title));
-  return Array.from(panel?.querySelectorAll<HTMLElement>('[role="button"]') ?? []);
+  const group = document.querySelector(`section[aria-label="${title}"]`);
+  return Array.from(group?.querySelectorAll<HTMLElement>('[role="button"]') ?? []);
 };
 const heading = () => document.querySelector('h2')?.textContent;
 const sheet = () => document.querySelector<HTMLElement>('[role="dialog"]');

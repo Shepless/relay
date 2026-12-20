@@ -143,8 +143,8 @@ interface StatusRowProps {
   readonly badge?: ReactNode;
   /** Shown at the far right; on desktop reveal on hover or focus, on touch use a chevron. */
   readonly actions?: ReactNode;
-  /** stacked: for touch. The title wraps and the code, work type, badge and cue sit on a second line. */
-  readonly layout?: 'inline' | 'stacked' | 'dense';
+  /** stacked: always 2 lines, for narrow inspector rails. Defaults to dense (1-line desktop, 2-line phone). */
+  readonly layout?: 'dense' | 'stacked';
   readonly onClick?: () => void;
 }
 
@@ -177,28 +177,6 @@ function StackedStatusRow({ tone, icon, code, title, workType, meta, cue, badge,
   );
 }
 
-function InlineStatusRow({ tone, icon, code, title, workType, meta, cue, badge, actions, onClick }: StatusRowProps) {
-  return (
-    <div {...pressable(onClick)} className={cn('flex min-h-12 min-w-0 items-center gap-3 px-4 py-2', ROW_FOCUS, onClick && 'cursor-pointer hover:bg-secondary active:bg-foreground/12')}>
-      <RowLead tone={tone} icon={icon} />
-      {code != null ? <span className={cn('shrink-0', CAPTION)}>{code}</span> : null}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="label truncate">{title}</span>
-        {workType || meta ? (
-          <span className="small flex items-center gap-1.5 text-muted-foreground">
-            {workType ? <WorkTypeLabel type={workType} /> : null}
-            {workType && meta ? <span>·</span> : null}
-            {meta ? <span className={cn('truncate', CAPTION)}>{meta}</span> : null}
-          </span>
-        ) : null}
-      </div>
-      {cue != null ? <span className={cn('shrink-0', CAPTION)}>{cue}</span> : null}
-      {badge}
-      {actions}
-    </div>
-  );
-}
-
 /** Flat lists keep the status visible as space narrows. On phones the details move below the title. */
 function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, badge, actions, onClick }: StatusRowProps) {
   return (
@@ -226,9 +204,8 @@ function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, ba
   );
 }
 
-export function StatusRow({ layout = 'inline', ...row }: StatusRowProps) {
-  if (layout === 'dense') return <DenseStatusRow {...row} />;
-  return layout === 'stacked' ? <StackedStatusRow {...row} /> : <InlineStatusRow {...row} />;
+export function StatusRow({ layout = 'dense', ...row }: StatusRowProps) {
+  return layout === 'stacked' ? <StackedStatusRow {...row} /> : <DenseStatusRow {...row} />;
 }
 
 interface FlatListProps {

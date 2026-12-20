@@ -42,10 +42,10 @@ test('FlatGroup, FlatList and FlatListRow render accessible roles, count, select
       <FlatGroup label="In flight" count={2} tone="building">
         <FlatList aria-label="Active slices">
           <FlatListRow selected data-slice="s1">
-            <StatusRow layout="dense" tone="building" code="01" title="Build FlatList" />
+            <StatusRow tone="building" code="01" title="Build FlatList" />
           </FlatListRow>
           <FlatListRow highlighted data-slice="s2">
-            <StatusRow layout="dense" tone="planned" code="02" title="Wire drill pane" />
+            <StatusRow tone="planned" code="02" title="Wire drill pane" />
           </FlatListRow>
         </FlatList>
       </FlatGroup>,

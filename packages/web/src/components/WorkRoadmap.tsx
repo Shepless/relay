@@ -133,7 +133,7 @@ type ArchivedProps = Pick<WorkRoadmapProps, 'projectId' | 'archived' | 'changes'
 function ArchivedDetail({ layout, projectId, milestone, empty, archived, changes }: ArchivedProps) {
   return (
     <MasterDetail {...layout} {...(milestone && { detailHeader: <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} readOnly /> })}>
-      {empty ?? <ArchivedMilestones archived={milestone ? { ...archived, plan: { milestones: [milestone] } } : archived} busy={changes.busy} onUnarchive={changes.unarchive} layout="inline" />}
+      {empty ?? <ArchivedMilestones archived={milestone ? { ...archived, plan: { milestones: [milestone] } } : archived} busy={changes.busy} onUnarchive={changes.unarchive} />}
     </MasterDetail>
   );
 }

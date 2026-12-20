@@ -1,7 +1,6 @@
 import { isId, sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
-import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Badge } from '../relay/Badge';
-import { Panel, StatusRow } from '../relay/Panel';
+import { FlatGroup, FlatList, FlatListRow, Panel, StatusRow } from '../relay/Panel';
 import { SLICE_STATUS_TONE, SliceStatusBadge, workTypeFromSlug } from '../relay/Status';
 import { Sheet } from '../relay/Templates';
 import { CostSourceBadge, costText } from './CostSourceBadge';
@@ -21,41 +20,43 @@ interface ReleaseDrilldownSheetProps {
   readonly onSelectSlice: (sliceId: SliceId) => void;
 }
 
-function SliceRow({ slice, stacked, onSelect }: { readonly slice: Slice; readonly stacked: boolean; readonly onSelect: (sliceId: SliceId) => void }) {
+function SliceRow({ slice, onSelect }: { readonly slice: Slice; readonly onSelect: (sliceId: SliceId) => void }) {
   const status = sliceStatusOf(slice);
   const id = isId('slice', slice.sliceId) ? slice.sliceId : null;
   return (
-    <StatusRow
-      layout={stacked ? 'stacked' : 'inline'}
-      tone={SLICE_STATUS_TONE[status.kind]}
-      title={slice.title}
-      workType={workTypeFromSlug(slice.workflowSlug ?? slice.sliceKind)}
-      badge={<SliceStatusBadge status={status} icon={false} />}
-      meta={(
-        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>{span(slice.deliveryMs)}</span>
-          <span className="inline-flex items-center gap-1.5">
-            <span>{costText(slice.costUsd, slice.costSource)}</span>
-            <CostSourceBadge source={slice.costSource} focusable={false} />
+    <FlatListRow data-slice={slice.sliceId}>
+      <StatusRow
+        tone={SLICE_STATUS_TONE[status.kind]}
+        title={slice.title}
+        workType={workTypeFromSlug(slice.workflowSlug ?? slice.sliceKind)}
+        badge={<SliceStatusBadge status={status} icon={false} />}
+        meta={(
+          <span className="inline-flex items-center gap-2">
+            <span>{span(slice.deliveryMs)}</span>
+            <span className="inline-flex items-center gap-1.5">
+              <span>{costText(slice.costUsd, slice.costSource)}</span>
+              <CostSourceBadge source={slice.costSource} focusable={false} />
+            </span>
+            <span>{`${slice.repairs} ${slice.repairs === 1 ? 'repair' : 'repairs'}`}</span>
+            {/* neutral wording, not a status; a null is a slice with no measure, never a miss */}
+            {slice.firstPass !== null && <Badge variant="outline">{slice.firstPass ? 'First pass' : 'Reworked'}</Badge>}
           </span>
-          <span>{`${slice.repairs} ${slice.repairs === 1 ? 'repair' : 'repairs'}`}</span>
-          {/* neutral wording, not a status; a null is a slice with no measure, never a miss */}
-          {slice.firstPass !== null && <Badge variant="outline">{slice.firstPass ? 'First pass' : 'Reworked'}</Badge>}
-        </span>
-      )}
-      {...(id === null ? {} : { onClick: () => onSelect(id) })}
-    />
+        )}
+        {...(id === null ? {} : { onClick: () => onSelect(id) })}
+      />
+    </FlatListRow>
   );
 }
 
 function SliceList({ release, onSelect }: { readonly release: Release; readonly onSelect: (sliceId: SliceId) => void }) {
-  const stacked = useMediaQuery(BELOW_MD);
   if (release.slices.length === 0) return <Panel><ReportNote>This release has no slices.</ReportNote></Panel>;
   return (
     <>
-      <Panel title="Slices" count={release.totalSlices}>
-        {release.slices.map((slice) => <SliceRow key={slice.sliceId} slice={slice} stacked={stacked} onSelect={onSelect} />)}
-      </Panel>
+      <FlatGroup label="Slices" count={release.totalSlices} className="max-md:-mx-4">
+        <FlatList aria-label="Slices">
+          {release.slices.map((slice) => <SliceRow key={slice.sliceId} slice={slice} onSelect={onSelect} />)}
+        </FlatList>
+      </FlatGroup>
       {release.truncated && <p className="small m-0 text-muted-foreground">{`Showing the first ${release.slices.length} of ${release.totalSlices} slices.`}</p>}
     </>
   );
