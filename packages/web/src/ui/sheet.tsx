@@ -71,6 +71,7 @@ interface SheetDrag {
   readonly startTime: number;
   readonly target: EventTarget | null;
   locked: boolean;
+  moved: boolean;
 }
 
 function matchesSelector(target: EventTarget | null, selector: string): boolean {
@@ -100,27 +101,31 @@ function clearOverlayMotion(overlay: HTMLElement | null) {
   if (!overlay) return;
   overlay.style.opacity = '';
   overlay.style.transition = '';
-  overlay.style.animation = '';
 }
 
 function clearSheetMotion(el: HTMLDivElement | null, overlay?: HTMLElement | null) {
   if (el) {
     el.style.transform = '';
     el.style.transition = '';
-    el.style.animation = '';
   }
   clearOverlayMotion(overlay ?? findSheetOverlay(el));
 }
 
 function releaseForDismiss(el: HTMLDivElement | null, overlay: HTMLElement | null) {
   // Keep dragged transform/opacity so the from-less close keyframes glide on from the release state.
-  if (el) {
-    el.style.transition = '';
-    el.style.animation = '';
-  }
-  if (overlay) {
-    overlay.style.transition = '';
-    overlay.style.animation = '';
+  if (el) el.style.transition = '';
+  if (overlay) overlay.style.transition = '';
+}
+
+/**
+ * Settles a still-running open slide/fade so the inline drag transform/opacity win at once (`backwards` fill leaves no
+ * effect once finished). Finishing rather than setting inline `animation: none` matters twice over: clearing `none`
+ * while open would replay the open keyframes after every snap-back, and leaving it set would make Radix Presence read
+ * `animationName: none` on a later close and unmount without the close slide.
+ */
+function settleOpenAnimations(el: HTMLElement, overlay: HTMLElement | null) {
+  for (const node of overlay ? [el, overlay] : [el]) {
+    for (const animation of node.getAnimations?.() ?? []) animation.finish();
   }
 }
 
@@ -133,12 +138,9 @@ function sheetDragOpacity(edge: SwipeEdge, el: HTMLElement, offset: number): str
 }
 
 function applyDragStyles(el: HTMLDivElement, overlay: HTMLElement | null, edge: SwipeEdge, offset: number) {
-  // Cancel any in-flight open animation so inline transform/opacity always win immediately in the CSS cascade.
-  el.style.animation = 'none';
   el.style.transition = 'none';
   el.style.transform = swipeTransform(edge, offset);
   if (overlay) {
-    overlay.style.animation = 'none';
     overlay.style.transition = 'none';
     overlay.style.opacity = sheetDragOpacity(edge, el, offset);
   }
@@ -203,8 +205,8 @@ function canStartDrag(edge: SwipeEdge, event: ReactPointerEvent<HTMLElement>, el
 }
 
 function hasPendingMotion(el: HTMLDivElement, overlay: HTMLElement | null): boolean {
-  const sheetDirty = el.style.transform !== '' || el.style.transition !== '' || el.style.animation !== '';
-  const overlayDirty = overlay !== null && (overlay.style.opacity !== '' || overlay.style.transition !== '' || overlay.style.animation !== '');
+  const sheetDirty = el.style.transform !== '' || el.style.transition !== '';
+  const overlayDirty = overlay !== null && (overlay.style.opacity !== '' || overlay.style.transition !== '');
   return sheetDirty || overlayDirty;
 }
 
@@ -267,6 +269,19 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     };
   }, [clearReset]);
 
+  const dismiss = (el: HTMLDivElement | null, overlay: HTMLElement | null) => {
+    clearReset();
+    releaseForDismiss(el, overlay);
+    onOpenChange?.(false);
+    if (!el) return;
+    // A controlled parent may refuse the close (e.g. a dirty-form guard); re-check before the next frame paints.
+    const frame = window.requestAnimationFrame(() => {
+      cleanupRef.current = null;
+      if (el.isConnected && el.dataset.state === 'open') snapBack(el);
+    });
+    cleanupRef.current = () => window.cancelAnimationFrame(frame);
+  };
+
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
     const el = contentRef.current;
     if (!edge || !el || dragRef.current !== null || event.button > 0) return;
@@ -276,7 +291,7 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     if (!start) return;
     clearReset();
     overlayRef.current = findSheetOverlay(el);
-    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), target: event.target, locked };
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), target: event.target, locked, moved: false };
     if (locked) capturePointer(event.currentTarget, event.pointerId);
   };
 
@@ -291,6 +306,10 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     }
     const overlay = overlayRef.current ?? findSheetOverlay(el);
     overlayRef.current = overlay;
+    if (!drag.moved) {
+      drag.moved = true;
+      settleOpenAnimations(el, overlay);
+    }
     applyDragStyles(el, overlay, edge, swipeOffset(edge, drag, event));
   };
 
@@ -304,9 +323,7 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     const overlay = overlayRef.current ?? findSheetOverlay(el);
     const distance = cancelled ? 0 : Math.abs(swipeOffset(edge, drag, event));
     if (!cancelled && shouldDismissSheet(distance, performance.now() - drag.startTime)) {
-      clearReset();
-      releaseForDismiss(el, overlay);
-      onOpenChange?.(false);
+      dismiss(el, overlay);
       return;
     }
     if (el && hasPendingMotion(el, overlay)) snapBack(el);
