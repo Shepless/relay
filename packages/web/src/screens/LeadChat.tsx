@@ -345,6 +345,11 @@ function useNeedJump(
   const [jump, setJump] = useState<{ readonly chat: SessionId; readonly feed: FeedJump } | null>(null);
   const [pending, setPending] = useState<{ readonly sessionId: SessionId; readonly target: ChatJumpTarget } | null>(null);
   if (jump !== null && jump.chat !== opened) setJump(null);
+  // The newest jump wins: a search jump replaces a need jump for good, so closing search never scrolls back to it.
+  if (search.jump !== null && (jump !== null || pending !== null)) {
+    setJump(null);
+    setPending(null);
+  }
   useEffect(() => {
     if (pending === null) return;
     if (opened !== pending.sessionId) {

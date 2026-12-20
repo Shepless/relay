@@ -462,6 +462,14 @@ test('phone Activity opens the rail items with pinned tabs and closes on a row',
     // the row closes the sheet and opens the slice, live
     expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
     expect(screen.sent.some((message) => message.view?.name === 'slice' && message.view.sliceId === SLICE)).toBe(true);
+    // a chat need with an open question closes the sheet too, and jumps the feed to the page around its card
+    act(() => button('Activity').click());
+    const needs = [{ id: 'n2', sessionId: CHAT, sliceId: null, title: 'Pick a color?', at: 0, itemId: 12, ordinal: 12 }];
+    screen.say({ type: 'view.patch', subId: screen.subOf('needs'), rev: 2, view: { name: 'needs', value: { needs } } });
+    act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Pick a color?')))!.click());
+    expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
+    expect(screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 12)?.call?.input)
+      .toEqual({ sessionId: CHAT, around: 12, limit: 100 });
   } finally { act(() => screen.root.unmount()); }
 });
 const WORKER = '22222222-3333-4444-8555-666666666666' as SessionId;
@@ -1237,7 +1245,8 @@ test('a live roadmap hold accepts or puts back the selected slice', async ({ onT
 test('clicking a Needs you chat row jumps to and highlights the open question card on the already-open chat, and switches to another chat before jumping to its release card', async ({ onTestFinished }) => {
   screenWidth(true);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) { this.scrollTop = top; };
+  let scrolls = 0;
+  (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) { scrolls += 1; this.scrollTop = top; };
   const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
     return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
   });
@@ -1280,6 +1289,23 @@ test('clicking a Needs you chat row jumps to and highlights the open question ca
   };
   await screen.answerCall(openAround, { items: [inTurn(2, item(11, 'user_message', 'Start')), asked], more: false, hasMoreBefore: true, hasMoreAfter: true });
   expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Pick a color?');
+
+  // A search jump replaces the need jump for good: closing search neither scrolls back to the card nor highlights it.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => void vi.useRealTimers());
+  act(() => button('Search this chat').click());
+  const box = document.querySelector('input[aria-label="Search messages"]') as HTMLInputElement;
+  act(() => (Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(box, 'Start'), box.dispatchEvent(new Event('input', { bubbles: true }))));
+  act(() => void vi.advanceTimersByTime(150));
+  await screen.answer('chat.search', { matches: [{ itemId: 11, ordinal: 11, turnId: 2, kind: 'user_message', at: 0, snippet: 'Start' }], total: 1 });
+  act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(document.querySelector('[data-highlighted]')).toBeNull();
+  const scrolledBefore = scrolls;
+  act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(document.querySelector('input[aria-label="Search messages"]')).toBeNull();
+  expect(document.querySelector('[data-highlighted]')).toBeNull();
+  expect(scrolls).toBe(scrolledBefore);
+  vi.useRealTimers();
 
   // Switching chats: waits until the target chat catches up before calling chat.transcript around its release card.
   act(() => needRow('Release M6?').click());
