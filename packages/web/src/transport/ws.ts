@@ -78,8 +78,8 @@ const NOT_WATCHING: Watching = { type: 'client.watching', projectId: null, sessi
 /** The WebSocket close code the server uses when it rotates the access token (or leaves network mode) under a remote browser. */
 const SIGNED_OUT_CLOSE = 4401;
 const LOST = 'The connection to Relay was lost';
-/** The wait before the nth reconnect attempt in a row: doubling from half a second, never over ten; an opened connection starts it again. */
-const retryWait = (attempt: number): number => Math.min(500 * 2 ** attempt, 10_000);
+/** The wait before the nth reconnect attempt in a row: quadrupling from 100 ms, never over ten; an opened connection starts it again. */
+const retryWait = (attempt: number): number => Math.min(100 * 4 ** attempt, 10_000);
 /** Streams that can pick up past what was shown (`after`); any other ends with the connection, for its subscriber to restart. */
 const RESUMABLE = new Set<StreamRef['name']>(['chat', 'pipeline']);
 
@@ -254,6 +254,14 @@ export class RelaySocket {
     if (this.watching.projectId === next.projectId && this.watching.sessionId === next.sessionId) return;
     this.watching = next;
     if (this.wire !== undefined) this.send(this.watching);
+  }
+
+  /** Reconnects at once when waiting after a drop (e.g. tab return or network back); otherwise does nothing. */
+  wake(): void {
+    if (this.connection.get() !== 'waiting') return;
+    this.cancelRetry?.();
+    this.cancelRetry = undefined;
+    this.connect();
   }
 
   /** Closes the connection for good: no reconnect; every call fails, every view shows why, every stream ends. */

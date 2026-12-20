@@ -12,6 +12,10 @@ import { browserWire, RelaySocket } from './transport/ws';
 
 // Frames come from Relay's own server: a production build checks only each frame's type; dev and tests check it in full.
 const socket = new RelaySocket(browserWire(), { checkInFull: !(import.meta as ImportMeta & { readonly env: { readonly PROD: boolean } }).env.PROD });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') socket.wake();
+});
+window.addEventListener('online', () => socket.wake());
 // index.html's head has already put this device's last theme on <html>; this validates it and follows the server's.
 const themePreference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket });
 themePreference.loadFromServer().catch((error: unknown) => console.error('relay: could not read the saved theme', error));

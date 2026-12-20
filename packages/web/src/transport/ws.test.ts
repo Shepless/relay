@@ -190,7 +190,7 @@ test('a lost connection forgets lingering views without resubscribing them, and 
   expect(closing.socket.connection.get()).toBe('closed');
   expect(closing.opens()).toBe(1);
   expect(closing.waits).toEqual([]);
-  expect(waits).toEqual([500]);
+  expect(waits).toEqual([100]);
 });
 
 test('once closed on purpose, nothing reconnects: a call fails, a view or stream ends at once, and nothing is sent', async () => {
@@ -233,7 +233,7 @@ test('closing from a listener while the connection drops or reopens books no rec
   reopened.wait();
   expect(reopened.sent).toHaveLength(before);
   reopened.lose();
-  expect(reopened.waits).toEqual([500]);
+  expect(reopened.waits).toEqual([100]);
   expect(reopened.socket.connection.get()).toBe('closed');
 });
 
@@ -279,13 +279,54 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   open();
   expect(socket.connection.get()).toBe('open');
   lose();
-  expect(waits).toEqual([500, 1000, 2000, 4000, 8000, 10_000, 10_000, 10_000, 10_000, 500]);
+  expect(waits).toEqual([100, 400, 1600, 6400, 10_000, 10_000, 10_000, 10_000, 10_000, 100]);
 
   // Closing while waiting cancels the booked attempt.
   socket.close();
   wait();
   expect(opens()).toBe(10);
   expect(chat.at(-1)).toMatch(/^end: /);
+});
+
+test('wake() reconnects at once when waiting and is a no-op when connecting, open, or closed', () => {
+  const { socket, sent, open, lose, wait, waits, opens } = connect();
+  const subId = socket.subscribeView({ name: 'projects' });
+
+  // While connecting: no-op.
+  const beforeConnecting = sent.length;
+  socket.wake();
+  expect(opens()).toBe(1);
+  expect(sent).toHaveLength(beforeConnecting);
+
+  // While open: no-op.
+  open();
+  const beforeOpen = sent.length;
+  socket.wake();
+  expect(opens()).toBe(1);
+  expect(sent).toHaveLength(beforeOpen);
+
+  // While waiting: cancels the retry timer and opens one connection immediately, resubscribing followed views.
+  lose();
+  expect(socket.connection.get()).toBe('waiting');
+  expect(waits).toEqual([100]);
+  const beforeWake = sent.length;
+  socket.wake();
+  expect(socket.connection.get()).toBe('connecting');
+  expect(opens()).toBe(2);
+  expect(sent.slice(beforeWake)).toEqual([{ type: 'view.sub', subId, view: { name: 'projects' } }]);
+
+  // A second wake while connecting and the cancelled timer never open another connection.
+  socket.wake();
+  wait();
+  expect(opens()).toBe(2);
+
+  // While closed: no-op.
+  socket.close();
+  const beforeClosed = sent.length;
+  socket.wake();
+  expect(socket.connection.get()).toBe('closed');
+  expect(opens()).toBe(2);
+  expect(sent).toHaveLength(beforeClosed);
 });
 
 /** Where a chat stream resumes (`after`) once its connection is lost having received `deltas` of items. */
