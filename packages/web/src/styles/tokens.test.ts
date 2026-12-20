@@ -293,6 +293,29 @@ test('below md the right sheet slides vertically from the bottom (left stays a h
   expect(css.indexOf("[data-side='right'] { animation-name: sheet-in-right")).toBeLessThan(css.indexOf('@media (max-width: 767.98px)'));
 });
 
+test('modal motion tokens, keyframes and mobile sheet overrides are compositor-only and zeroed under reduced motion', () => {
+  expect(rootBlock).toContain('--ease-modal-in: cubic-bezier(0.22, 1, 0.36, 1);');
+  expect(rootBlock).toContain('--ease-modal-out: cubic-bezier(0.32, 0, 0.67, 0);');
+  expect(css).toMatch(/@theme\s*\{[^}]*--shadow-window:/);
+  const reducedRoot = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*:root\s*\{([^}]*)\}/)?.[1] ?? '';
+  expect(reducedRoot).toContain('--overlay-open: 0ms;');
+  expect(reducedRoot).toContain('--overlay-close: 0ms;');
+  const modalFrames = [...css.matchAll(/@keyframes (modal-[a-z-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
+  expect(modalFrames.map(([, name]) => name)).toEqual(['modal-in', 'modal-out']);
+  for (const [, name, body] of modalFrames) {
+    expect(body, name).not.toMatch(/filter|var\(/);
+    const properties = [...body!.matchAll(/([a-z-]+):/g)].map(([, property]) => property);
+    expect(new Set(properties), name).toEqual(new Set(['transform', 'opacity']));
+    expect(body, name).toMatch(/transform:\s*translate3d\([^)]*\)\s*scale\(/);
+  }
+  expect(ruleBody('.motion-modal')).toMatch(/will-change:\s*transform,\s*opacity;[^}]*contain:\s*layout style;/);
+  expect(ruleBody(".motion-modal[data-state='open']")).toMatch(/animation-name:\s*modal-in;[^}]*animation-duration:\s*var\(--overlay-open\);[^}]*animation-timing-function:\s*var\(--ease-modal-in\);[^}]*animation-fill-mode:\s*backwards;/);
+  expect(ruleBody(".motion-modal[data-state='closed']")).toMatch(/animation-name:\s*modal-out;[^}]*animation-duration:\s*var\(--overlay-close\);[^}]*animation-timing-function:\s*var\(--ease-modal-out\);[^}]*animation-fill-mode:\s*forwards;/);
+  const mobile = css.slice(css.indexOf('@media (max-width: 767.98px)'));
+  expect(mobile).toMatch(/\.motion-modal\[data-state='open'\]\[data-size\^='settings'\]\s*\{[^}]*animation-name:\s*sheet-in-bottom;[^}]*animation-timing-function:\s*var\(--ease-drawer-open\);/);
+  expect(mobile).toMatch(/\.motion-modal\[data-state='closed'\]\[data-size\^='settings'\]\s*\{[^}]*animation-name:\s*sheet-out-bottom;[^}]*animation-timing-function:\s*var\(--ease-drawer-close\);/);
+});
+
 /** Every shipped source file (tests excluded: they may name a retired class to prove it is gone), as `path` relative to `src/`. */
 const SRC = resolve(__dirname, '..');
 const sources = readdirSync(SRC, { recursive: true, encoding: 'utf8' })

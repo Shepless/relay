@@ -1,25 +1,26 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { XIcon } from 'lucide-react';
 import type { ComponentProps, ReactNode } from 'react';
+import { Icon } from '../components/relay/Icon';
 import { Button } from './button';
 import { cn } from './cn';
-import { floatingSurface } from './popover';
+import { useSheetSwipe } from './sheet';
+import { BELOW_MD, useMediaQuery } from './use-media-query';
 
 /**
- * `full` fills the viewport (file, HTML and image previews); `dialog` is a centred card for forms and confirmations;
- * `settings` and `settings-wide` are System settings' card, centred on the available workspace from `md` up
- * (and full-viewport below it).
+ * `full` fills the viewport (file, HTML and image previews); `dialog` is a centred window card for forms and confirmations;
+ * `settings` and `settings-wide` are System settings' window card, centred on the available workspace from `md` up
+ * (and a 94dvh rounded-top draggable bottom sheet below it).
  */
 type ModalSize = 'full' | 'dialog' | 'settings' | 'settings-wide';
 
 const SETTINGS_CARD =
-  'inset-0 overflow-hidden md:inset-auto md:top-1/2 md:left-[calc((100%+var(--workspace-left))/2)] md:h-[calc(100%-3rem)] md:w-[calc(100%-var(--workspace-left)-3rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-lg md:border';
+  'inset-x-0 bottom-0 top-auto h-[94dvh] w-full overflow-hidden rounded-t-lg border border-b-0 border-raised-edge bg-background pb-[env(safe-area-inset-bottom)] shadow-window md:inset-y-6 md:right-6 md:left-[calc(var(--workspace-left)+1.5rem)] md:mx-auto md:h-auto md:w-auto md:rounded-lg md:border-b md:pb-0 md:transition-[max-width] md:duration-[var(--overlay-close)] md:ease-[var(--ease-drawer-open)]';
 
 const CONTENT: Readonly<Record<ModalSize, string>> = {
   full: 'inset-0 bg-background',
-  dialog: 'top-1/2 left-1/2 max-h-[85vh] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-lg border',
+  dialog: 'inset-4 m-auto h-fit max-h-[85dvh] w-[calc(100vw-2rem)] max-w-lg overflow-hidden rounded-lg border border-raised-edge bg-background shadow-window',
   settings: `${SETTINGS_CARD} md:max-w-[55rem]`,
-  'settings-wide': `${SETTINGS_CARD} md:max-w-[75rem]`,
+  'settings-wide': `${SETTINGS_CARD} md:max-w-[77.5rem]`,
 };
 
 export function ModalTitle(props: ComponentProps<typeof DialogPrimitive.Title>) {
@@ -50,12 +51,12 @@ type ModalProps = ModalHeading & {
 
 function StandardHeader({ title, description, actions }: { readonly title: string; readonly description: string; readonly actions: ReactNode }) {
   return (
-    <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5">
+    <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5">
       <ModalTitle className="text-sm font-semibold text-foreground">{title}</ModalTitle>
       <ModalDescription className="sr-only">{description}</ModalDescription>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{actions}</div>
       <ModalClose className="inline-flex size-7 cursor-pointer touch-target pointer-coarse:size-8 items-center justify-center rounded-sm text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
-        <XIcon className="size-4" />
+        <Icon name="x" size={16} />
         <span className="sr-only">Close</span>
       </ModalClose>
     </header>
@@ -63,25 +64,34 @@ function StandardHeader({ title, description, actions }: { readonly title: strin
 }
 
 /**
- * A modal: a compact header (title, a screen-reader description, the caller's controls and Close) over a body that
- * fills the rest. Esc or Close dismisses it; it fades in and out with the shared opacity-only `motion-fade`.
+ * A modal window: a compact header (title, a screen-reader description, the caller's controls and Close) over a body that
+ * fills the rest. Esc or Close dismisses it; `full` fades with `motion-fade`, while cards use `motion-modal` (and
+ * settings cards become a draggable 94dvh bottom sheet below `md`).
  */
 export function Modal({ open, onOpenChange, children, size = 'full', onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
+  const isSettings = size === 'settings' || size === 'settings-wide';
+  const phone = useMediaQuery(BELOW_MD);
+  const { contentRef, dragProps } = useSheetSwipe(isSettings && phone ? 'bottom' : null, onOpenChange);
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay
           data-slot="modal-overlay"
-          className={cn('motion-fade fixed inset-0 z-50 bg-black/50', (size === 'settings' || size === 'settings-wide') && 'left-[var(--workspace-left)]')}
+          className={cn(
+            'motion-fade fixed inset-0 z-50 bg-black/48 backdrop-blur-[3px]',
+            isSettings && 'left-[var(--workspace-left)]',
+          )}
         />
         <DialogPrimitive.Content
+          ref={contentRef}
+          {...dragProps}
           data-slot="modal"
           data-size={size}
           onPointerDownOutside={onPointerDownOutside}
           onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
-            'motion-fade fixed z-50 flex flex-col outline-none',
-            size !== 'full' && floatingSurface,
+            size === 'full' ? 'motion-fade' : 'motion-modal',
+            'fixed z-50 flex flex-col outline-none',
             CONTENT[size],
           )}
         >

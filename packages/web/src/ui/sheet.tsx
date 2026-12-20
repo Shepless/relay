@@ -91,7 +91,7 @@ function findSheetOverlay(el: HTMLElement | null): HTMLElement | null {
   if (!el) return null;
   let sibling = el.previousElementSibling;
   while (sibling) {
-    if (sibling instanceof HTMLElement && sibling.dataset.slot === 'sheet-overlay') return sibling;
+    if (sibling instanceof HTMLElement && (sibling.dataset.slot === 'sheet-overlay' || sibling.dataset.slot === 'modal-overlay')) return sibling;
     sibling = sibling.previousElementSibling;
   }
   return null;

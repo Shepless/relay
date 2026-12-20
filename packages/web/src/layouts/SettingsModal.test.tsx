@@ -192,3 +192,65 @@ test('closing returns focus to what opened the modal, else to the dock icon of t
   await settle();
   expect(document.activeElement).toBe(dockIcon('server'));
 });
+
+function mockPhoneMedia(matches: boolean) {
+  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+    matches: query === '(max-width: 767px)' ? matches : false,
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })));
+}
+
+test('desktop renders one inline tablist inside the header with motion-modal surface, and section switch cross-fades body without remounting the card', async () => {
+  mockPhoneMedia(false);
+  renderAt('#/p/p1/work?settings=general');
+  await settle();
+  const card = modal() as HTMLElement;
+  const overlay = find('[data-slot="modal-overlay"]');
+  expect(card.classList.contains('motion-modal')).toBe(true);
+  expect(card.className).not.toContain('-translate-');
+  expect(overlay.className).toContain('backdrop-blur');
+  expect(overlay.className).toContain('left-[var(--workspace-left)]');
+  const header = find('header', card);
+  const lists = card.querySelectorAll('[role="tablist"]');
+  expect(lists).toHaveLength(1);
+  expect(header.contains(lists[0]!)).toBe(true);
+  const panelId = tabs()[0]?.getAttribute('aria-controls');
+  expect(panelId && card.querySelector(`#${CSS.escape(panelId)}`)).toBeTruthy();
+  const body = find('.motion-screen', card);
+  act(() => { (tabs()[1] as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); });
+  expect(find('.motion-screen', card)).toBe(body);
+  await pressOn(dockIcon('workflows'));
+  expect(modal()).toBe(card);
+  expect(card.getAttribute('data-size')).toBe('settings-wide');
+  expect(find('.motion-screen', card)).not.toBe(body);
+  expect(card.querySelectorAll('[role="tablist"]')).toHaveLength(0);
+});
+
+test('phone keeps settings size, mounts one tablist outside sheet-head, and drags sheet-head down to dismiss while dimming modal-overlay', async () => {
+  mockPhoneMedia(true);
+  renderAt('#/p/p1/work?settings=general');
+  await settle();
+  const card = modal() as HTMLElement;
+  const overlay = find('[data-slot="modal-overlay"]');
+  const head = find('[data-slot="sheet-head"]', card);
+  const lists = card.querySelectorAll('[role="tablist"]');
+  expect(card.getAttribute('data-size')).toBe('settings');
+  expect(lists).toHaveLength(1);
+  expect(head.contains(lists[0]!)).toBe(false);
+  vi.spyOn(card, 'getBoundingClientRect').mockReturnValue({ width: 390, height: 800, top: 48, left: 0, right: 390, bottom: 848, x: 0, y: 48, toJSON: () => ({}) });
+  const dispatchPointer = (type: string, target: HTMLElement, clientY: number) =>
+    act(() => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientY })));
+  dispatchPointer('pointerdown', head, 100);
+  dispatchPointer('pointermove', card, 220);
+  expect(card.style.transform).toBe('translate3d(0px, 120px, 0px)');
+  expect(overlay.style.opacity).toBe('0.85');
+  dispatchPointer('pointerup', card, 220);
+  expect(window.location.hash).toBe('#/p/p1/work');
+  expect(modal()).toBeNull();
+});

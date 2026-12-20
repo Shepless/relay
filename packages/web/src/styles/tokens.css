@@ -34,6 +34,8 @@
   /* Decelerate into place, accelerate away. */
   --ease-drawer-open: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-drawer-close: cubic-bezier(0.4, 0, 1, 1);
+  --ease-modal-in: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-modal-out: cubic-bezier(0.32, 0, 0.67, 0);
 
   /* The default highlight (violet, from the logo; `data-accent` swaps it), kept clear of the five signals. Text on it is the page ground. */
   --primary: #9b85d0;
@@ -230,6 +232,31 @@
 @keyframes overlay-fade-out {
   to { opacity: 0; }
 }
+@keyframes modal-in {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.975); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes modal-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.985); }
+}
+
+.motion-modal {
+  will-change: transform, opacity;
+  contain: layout style;
+}
+.motion-modal[data-state='open'] {
+  animation-name: modal-in;
+  animation-duration: var(--overlay-open);
+  animation-timing-function: var(--ease-modal-in);
+  animation-fill-mode: backwards;
+}
+.motion-modal[data-state='closed'] {
+  animation-name: modal-out;
+  animation-duration: var(--overlay-close);
+  animation-timing-function: var(--ease-modal-out);
+  animation-fill-mode: forwards;
+}
 
 .motion-fade {
   will-change: opacity;
@@ -272,6 +299,14 @@
 @media (max-width: 767.98px) {
   .motion-sheet[data-state='open'][data-side='right'] { animation-name: sheet-in-bottom; }
   .motion-sheet[data-state='closed'][data-side='right'] { animation-name: sheet-out-bottom; }
+  .motion-modal[data-state='open'][data-size^='settings'] {
+    animation-name: sheet-in-bottom;
+    animation-timing-function: var(--ease-drawer-open);
+  }
+  .motion-modal[data-state='closed'][data-size^='settings'] {
+    animation-name: sheet-out-bottom;
+    animation-timing-function: var(--ease-drawer-close);
+  }
 }
 
 /*
@@ -536,6 +571,7 @@ body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
 @theme {
   --color-glass-edge: rgb(255 255 255 / 12%);
   --shadow-glass: 0 8px 24px rgb(0 0 0 / 32%), 0 2px 6px rgb(0 0 0 / 16%);
+  --shadow-window: 0 0 0 1px rgb(0 0 0 / 35%), 0 2px 6px rgb(0 0 0 / 22%), 0 18px 40px rgb(0 0 0 / 38%), 0 40px 96px rgb(0 0 0 / 42%);
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 14px;

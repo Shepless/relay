@@ -106,24 +106,29 @@ export function SettingsModal({ location, updateTo, render }: SettingsModalProps
   const screen = render(overlay);
   return (
     <ChromeContext.Provider value={slots}>
-      <Modal
-        open={open}
-        onOpenChange={(next) => !next && closeSettings(location)}
-        size={phone ? 'full' : section === 'workflows' ? 'settings-wide' : 'settings'}
-        onPointerDownOutside={keepDockClicks}
-        onCloseAutoFocus={returnFocus}
-        header={<SettingsHeader section={section} bordered={tabs.length === 0} statusRef={setHeaderContainer} />}
-      >
-        {activeTab === undefined ? (
-          <Body section={section} tabs={tabs} tab={undefined}>{screen}</Body>
-        ) : (
-          // One Tabs root over the bar and the panels, so each tab's `aria-controls` names a panel that exists.
-          <Tabs value={activeTab} onValueChange={(tab) => navigate(settingsOverlayHref(location, section, tab), { replace: true })}>
-            <TabBar section={section} tabs={tabs} counts={tabCounts} updateDot={section === 'server' && updateTo !== null} actionsRef={setTabActionsContainer} />
-            <Body section={section} tabs={tabs} tab={activeTab}>{screen}</Body>
-          </Tabs>
-        )}
-      </Modal>
+      {/* One Tabs root around the modal keeps the card mounted across tabbed/tabless switches while sharing context through the portal. */}
+      <Tabs value={activeTab ?? ''} onValueChange={(tab) => tab && navigate(settingsOverlayHref(location, section, tab), { replace: true })}>
+        <Modal
+          open={open}
+          onOpenChange={(next) => !next && closeSettings(location)}
+          size={section === 'workflows' ? 'settings-wide' : 'settings'}
+          onPointerDownOutside={keepDockClicks}
+          onCloseAutoFocus={returnFocus}
+          header={
+            <SettingsHeader
+              phone={phone}
+              section={section}
+              tabs={tabs}
+              counts={tabCounts}
+              updateDot={section === 'server' && updateTo !== null}
+              statusRef={setHeaderContainer}
+              actionsRef={setTabActionsContainer}
+            />
+          }
+        >
+          <Body section={section} tabs={tabs} tab={activeTab}>{screen}</Body>
+        </Modal>
+      </Tabs>
     </ChromeContext.Provider>
   );
 }
@@ -156,65 +161,110 @@ function useFocusReturn(open: boolean, section: SettingsSection | null): NonNull
   };
 }
 
+const desktopBar = segmentSize('sm');
+const touchBar = segmentSize('touch', true);
+
 interface SettingsHeaderProps {
-  readonly section: SettingsSection;
-  /** A section with no tab bar closes its header with the rule the bar would have. */
-  readonly bordered: boolean;
-  /** Takes the element the screen's header status portals into. */
-  readonly statusRef: (element: HTMLElement | null) => void;
-}
-
-/** The icon tile, the section's name and scope, the screen's own status and Close. */
-function SettingsHeader({ section, bordered, statusRef }: SettingsHeaderProps) {
-  const label = SETTINGS_NAV.find((item) => item.id === section)?.label ?? section;
-  return (
-    <header className={cn('flex shrink-0 items-center gap-3 pt-2 pr-1 pl-3 md:pt-3 md:pr-3 md:pl-5', bordered && 'border-b border-border pb-2 md:pb-3')}>
-      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-primary">
-        <Icon name={NAV_ICON[section]} size={18} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <ModalTitle className="title m-0 truncate text-foreground">{label}</ModalTitle>
-        <ModalDescription className="sr-only text-xs text-muted-foreground md:not-sr-only md:block">{section === 'workflows' ? 'Global defaults and project overrides' : 'Applies to all projects on this host'}</ModalDescription>
-      </div>
-      <div ref={statusRef} className="flex shrink-0 items-center gap-2" />
-      <ModalClose
-        aria-label="Close"
-        className="inline-flex size-9 touch-target shrink-0 items-center justify-center gap-1.5 rounded-md text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:h-8 md:w-auto md:pr-1.5 md:pl-2"
-      >
-        <kbd className="hidden rounded-sm border border-border px-1 text-[11px] leading-4 md:inline">Esc</kbd>
-        <Icon name="x" size={16} />
-      </ModalClose>
-    </header>
-  );
-}
-
-const bar = segmentSize('sm');
-
-interface TabBarProps {
+  readonly phone: boolean;
   readonly section: SettingsSection;
   readonly tabs: readonly string[];
   readonly counts: TabCounts;
   /** Marks the Updates tab while an update waits. */
   readonly updateDot: boolean;
+  /** Takes the element the screen's header status portals into. */
+  readonly statusRef: (element: HTMLElement | null) => void;
+  /** Takes the element the screen's tab actions portal into. */
   readonly actionsRef: (element: HTMLElement | null) => void;
 }
 
-/** The section's tabs, which scroll sideways rather than wrap, and the screen's actions at the trailing end. */
-function TabBar({ section, tabs, counts, updateDot, actionsRef }: TabBarProps) {
-  const label = SETTINGS_NAV.find((item) => item.id === section)?.label ?? section;
+const sectionLabel = (section: SettingsSection) => SETTINGS_NAV.find((item) => item.id === section)?.label ?? section;
+const sectionDescription = (section: SettingsSection) =>
+  (section === 'workflows' ? 'Global defaults and project overrides' : 'Applies to all projects on this host');
+
+function TabTriggers({ tabs, counts, updateDot, itemClassName }: { readonly tabs: readonly string[]; readonly counts: TabCounts; readonly updateDot: boolean; readonly itemClassName: string }) {
+  return tabs.map((tab) => (
+    <TabsTrigger key={tab} value={tab} className={cn(itemClassName, 'shrink-0')}>
+      {TAB_LABEL[tab] ?? tab}
+      {counts[tab] !== undefined && <span className="text-[11px] text-muted-foreground tabular-nums">{counts[tab]}</span>}
+      {updateDot && tab === 'updates' && <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" />}
+    </TabsTrigger>
+  ));
+}
+
+function DesktopClose() {
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2 md:px-5">
-      <TabsList aria-label={label} className={cn(bar.track, 'min-w-0 shrink scrollbar-none max-md:min-h-13')}>
-        {tabs.map((tab) => (
-          <TabsTrigger key={tab} value={tab} className={cn(bar.item, 'shrink-0')}>
-            {TAB_LABEL[tab] ?? tab}
-            {counts[tab] !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{counts[tab]}</span>}
-            {updateDot && tab === 'updates' && <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" />}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-      <div ref={actionsRef} className="ml-auto flex shrink-0 items-center gap-1.5" />
-    </div>
+    <ModalClose
+      aria-label="Close"
+      className="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-sm px-1.5 text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+    >
+      <kbd className="rounded-[4px] border border-border px-1 text-[11px] leading-4 font-medium">Esc</kbd>
+      <Icon name="x" size={16} />
+    </ModalClose>
+  );
+}
+
+function PhoneClose() {
+  return (
+    <ModalClose
+      aria-label="Close"
+      className="inline-flex size-9 touch-target shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+    >
+      <Icon name="x" size={20} />
+    </ModalClose>
+  );
+}
+
+/** Single 52px desktop header bar or 36×4 grabber + 44px header + 36px touch tab strip on phones; strictly one TabsList mounts. */
+function SettingsHeader(props: SettingsHeaderProps) {
+  return props.phone ? <PhoneHeader {...props} /> : <DesktopHeader {...props} />;
+}
+
+function DesktopHeader({ section, tabs, counts, updateDot, statusRef, actionsRef }: SettingsHeaderProps) {
+  const label = sectionLabel(section);
+  return (
+    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-hairline bg-sidebar pr-2.5 pl-4">
+      <div className="flex min-w-0 shrink-0 items-center gap-2">
+        <Icon name={NAV_ICON[section]} size={16} className="text-muted-foreground" />
+        <ModalTitle className="title m-0 truncate whitespace-nowrap text-foreground">{label}</ModalTitle>
+        <ModalDescription className="sr-only">{sectionDescription(section)}</ModalDescription>
+      </div>
+      {tabs.length > 0 && (
+        <TabsList aria-label={label} className={cn(desktopBar.track, 'ml-1.5 min-w-0 shrink scrollbar-none')}>
+          <TabTriggers tabs={tabs} counts={counts} updateDot={updateDot} itemClassName={desktopBar.item} />
+        </TabsList>
+      )}
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div ref={statusRef} className="flex shrink-0 items-center gap-2 empty:hidden" />
+        <div ref={actionsRef} className="flex shrink-0 items-center gap-1.5 empty:hidden" />
+      </div>
+      <span aria-hidden="true" className="h-4 w-px shrink-0 bg-hairline" />
+      <DesktopClose />
+    </header>
+  );
+}
+
+function PhoneHeader({ section, tabs, counts, updateDot, statusRef, actionsRef }: SettingsHeaderProps) {
+  const label = sectionLabel(section);
+  return (
+    <header className="flex shrink-0 flex-col border-b border-hairline bg-sidebar">
+      <div data-slot="sheet-head" className="flex shrink-0 touch-pan-y flex-col">
+        <span aria-hidden="true" className="mx-auto mt-1.5 mb-0.5 block h-1 w-9 shrink-0 rounded-full bg-selected" />
+        <div className="flex h-11 shrink-0 items-center gap-2 pr-1 pl-4">
+          <ModalTitle className="title m-0 min-w-0 flex-1 truncate text-foreground">{label}</ModalTitle>
+          <ModalDescription className="sr-only">{sectionDescription(section)}</ModalDescription>
+          <div ref={statusRef} className="flex shrink-0 items-center gap-1.5 empty:hidden" />
+          <div ref={actionsRef} className="flex shrink-0 items-center gap-1.5 empty:hidden" />
+          <PhoneClose />
+        </div>
+      </div>
+      {tabs.length > 0 && (
+        <div className="px-4 pb-2">
+          <TabsList aria-label={label} className={cn(touchBar.track, 'h-9 min-w-0 p-[3px] scrollbar-none')}>
+            <TabTriggers tabs={tabs} counts={counts} updateDot={updateDot} itemClassName={cn(touchBar.item, 'h-[30px]')} />
+          </TabsList>
+        </div>
+      )}
+    </header>
   );
 }
 
@@ -227,19 +277,21 @@ interface BodyProps {
 }
 
 /**
- * The screen's room: a scrolling panel under the tabs, or for a canvas section the whole body. A section's screen mounts afresh, so no chrome outlives it.
- * Every tab has its panel, so its trigger's `aria-controls` resolves. The shown tab's panel keeps one key whichever tab it is, so switching tabs never remounts
- * the screen; the others are hidden and empty.
+ * The screen's room: a scrolling panel under the tabs, or for a canvas section the whole body. Re-keying by section fades
+ * the body in with `motion-screen` without remounting the modal card. Every tab has its panel so `aria-controls` resolves;
+ * the shown tab keeps one key so switching tabs never remounts the screen.
  */
 function Body({ section, tabs, tab, children }: BodyProps) {
   const screen = <Suspense key={section} fallback={null}>{children}</Suspense>;
-  if (tab === undefined) return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{screen}</div>;
+  if (tab === undefined) {
+    return <div key={section} className="motion-screen flex min-h-0 flex-1 flex-col overflow-hidden">{screen}</div>;
+  }
   return (
-    <>
-      <TabsContent key="shown" value={tab} aria-label={TAB_LABEL[tab] ?? tab} className="chat-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3 md:p-5">
+    <div key={section} className="motion-screen flex min-h-0 flex-1 flex-col overflow-hidden">
+      <TabsContent key="shown" value={tab} aria-label={TAB_LABEL[tab] ?? tab} className="chat-scroll flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 md:px-6 md:pt-5 md:pb-6">
         {screen}
       </TabsContent>
       {tabs.filter((each) => each !== tab).map((each) => <TabsContent key={each} value={each} forceMount className="hidden" />)}
-    </>
+    </div>
   );
 }
