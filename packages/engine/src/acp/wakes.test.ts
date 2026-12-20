@@ -429,8 +429,10 @@ test('an owner steer never folds into a starting or streaming system wake turn, 
   const { engine, lead, queue, runner } = await wiredLead(live.spawn);
 
   // Starting (`!turn.prompted`): steering interrupts the wake before its prompt is sent, so the owner steer runs as its own turn and settles open questions.
-  engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-    VALUES (?, 'question:confirm', 1, 'question', ?, 1, 1)`).run(lead, JSON.stringify({ title: 'Proceed?', state: 'open' }));
+  const card = engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, ?, ?, 'question', ?, 1, 1)`);
+  card.run(lead, 'question:confirm', 1, JSON.stringify({ title: 'Proceed?', state: 'open' }));
+  card.run(lead, 'question:deploy', 2, JSON.stringify({ title: 'Deploy?', state: 'open', questionKind: 'approval' }));
   engine.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(lead);
   const wake1 = engine.conn.transaction(() => queue.append(lead, queue.store({ text: 'First wake.' }, false, 'system'), false, 'system')).turnId;
   const wake1Run = runner.sent(lead);
@@ -448,8 +450,9 @@ test('an owner steer never folds into a starting or streaming system wake turn, 
   // The steer is the whole turn (what follows the hand-over a new runner is given): the interrupted wake's mail is not folded into it.
   expect(live.prompts[0]?.split('\n\n---\n\n').at(-1)).toBe('Stop and do X instead');
   expect(live.calls).not.toContain('_session/steering');
-  // The owner's steer is no answer to the card: it stays open for them, and the chat keeps waiting on it as the steer's turn ends.
-  expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE item_key = 'question:confirm'").get()).toEqual({ state: 'open' });
+  // The owner's steer answers the conversational card in text, so it is skipped; the approval card stays open for its click, and the chat keeps waiting on it.
+  expect(engine.conn.prepare("SELECT item_key AS key, json_extract(payload_json, '$.state') AS state FROM items WHERE kind = 'question' ORDER BY ordinal").all())
+    .toEqual([{ key: 'question:confirm', state: 'skipped' }, { key: 'question:deploy', state: 'open' }]);
   expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'needs_user' });
 
   // Streaming on a steerable runner (`turn.prompted === true`): steering still cancels the wake instead of calling `_session/steering`.
