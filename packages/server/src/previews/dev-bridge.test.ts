@@ -796,3 +796,57 @@ test('inside Relay\'s Preview Browser the toggle is gone: Send calls the binding
   expect(live.panel()!.style['visibility']).toBe('');
   expect(textsOf(live.shadow)).toContain('Sent to Lead Chat.');
 });
+
+test('origin-verified hover, pickAt and wheel messages drive elementFromPoint highlighting, pick/pickMiss replies and window.scrollBy', async () => {
+  const page = tab();
+  const bridgeUi = el('div', { nodeType: 1, attrs: { 'data-relay-bridge-ui': '' } });
+  const bridgeChild = el('span', { nodeType: 1, parentElement: bridgeUi });
+  const button = { nodeType: 1, tagName: 'BUTTON', id: 'cta', textContent: ' Buy ', parentElement: null, previousElementSibling: null, getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 32, left: 10, top: 20 }) };
+  const canvas = el('canvas', { nodeType: 1 });
+  const iframe = el('iframe', { nodeType: 1 });
+  const hits: Record<string, unknown> = { '50,40': button, '1,1': null, '2,2': bridgeUi, '3,3': bridgeChild, '4,4': canvas, '5,5': iframe };
+  const scrolled: [number, number][] = [];
+  const bridge = await framedBridge({
+    page,
+    setup: (sandbox) => {
+      (sandbox['document'] as Record<string, unknown>)['elementFromPoint'] = (x: number, y: number) => hits[`${x},${y}`] ?? null;
+      sandbox['scrollBy'] = (dx: number, dy: number) => void scrolled.push([dx, dy]);
+    },
+  });
+  const postedCount = bridge.posted.length;
+  const hoverBox = () => page.children.find((child) => 'data-relay-bridge-ui' in child.attrs);
+
+  // another origin is ignored for all three coordinate commands
+  bridge.send('https://evil.example', { __relayDevBridge: 1, type: 'hover', x: 50, y: 40 });
+  bridge.send('https://evil.example', { __relayDevBridge: 1, type: 'pickAt', x: 50, y: 40 });
+  bridge.send('https://evil.example', { __relayDevBridge: 1, type: 'wheel', deltaX: 0, deltaY: 120 });
+  expect([hoverBox(), bridge.posted.length, scrolled]).toEqual([undefined, postedCount, []]);
+
+  // hover highlights pickable DOM elements and clears on x < 0, clear: true, or unpickable hits
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'hover', x: 50, y: 40 });
+  expect(hoverBox()?.style).toMatchObject({ left: '10px', top: '20px', width: '80px', height: '32px' });
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'hover', x: 4, y: 4 });
+  expect(hoverBox()).toBeUndefined();
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'hover', x: 50, y: 40 });
+  expect(hoverBox()).toBeDefined();
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'hover', x: -1, y: 40 });
+  expect(hoverBox()).toBeUndefined();
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'hover', x: 50, y: 40 });
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'hover', x: 50, y: 40, clear: true });
+  expect(hoverBox()).toBeUndefined();
+
+  // pickAt answers pick for normal DOM elements and pickMiss for null, bridge UI (or its children), canvas and iframe
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'pickAt', x: 50, y: 40 });
+  expect(bridge.posted.at(-1)).toEqual({
+    origin: 'https://relay.example.test',
+    message: { __relayDevBridge: 1, type: 'pick', selector: '#cta', text: 'Buy', rect: { x: 10, y: 20, width: 80, height: 32 }, route: '/p?x=1#h', viewport: { width: 800, height: 600 }, scrollY: 12 },
+  });
+  for (const [x, y] of [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5]] as const) {
+    bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'pickAt', x, y });
+    expect(bridge.posted.at(-1)?.message).toEqual({ __relayDevBridge: 1, type: 'pickMiss', x, y });
+  }
+
+  // wheel forwards deltas to window.scrollBy
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'wheel', deltaX: -5, deltaY: 180 });
+  expect(scrolled).toEqual([[-5, 180]]);
+});

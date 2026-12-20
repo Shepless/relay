@@ -4,7 +4,10 @@ import { IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { StatusDot } from '../relay/Status';
-import type { AnnotateSession, Pin, Tool } from './useAnnotation';
+import type { AnnotateSession, Pin } from './useAnnotation';
+
+/** Temporary local tool union until Slice 2 removes Pick | Box UI state. */
+export type Tool = 'pick' | 'box';
 
 /** A drag shorter than this on either side is a stray tap, not a box. */
 const MIN_BOX = 8;
@@ -83,6 +86,8 @@ function BridgeLine({ session }: { readonly session: AnnotateSession }) {
 
 interface OverlayProps {
   readonly session: AnnotateSession;
+  readonly tool: Tool;
+  readonly onTool: (tool: Tool) => void;
   /** Why the last send failed. */
   readonly error: string | null;
 }
@@ -91,9 +96,9 @@ interface OverlayProps {
  * The layer over the framed page: drag out a box (any page) or, with the Dev Bridge on, click an element; each becomes a
  * numbered pin. It fills the frame, so a pin's coordinates are the page's own viewport coordinates.
  */
-export function AnnotateOverlay({ session, error }: OverlayProps) {
+export function AnnotateOverlay({ session, tool: chosenTool, onTool, error }: OverlayProps) {
   const { annotation, connected, phone, setPicker, onExit } = session;
-  const tool = effectiveTool(annotation.tool, connected);
+  const tool = effectiveTool(chosenTool, connected);
   const [draft, setDraft] = useState<Draft | null>(null);
   // the picker listens inside the page only while it is the chosen tool and another pin fits, and is switched off when
   // the layer goes; a full set would otherwise leave it highlighting and swallowing clicks that place() drops
@@ -134,7 +139,7 @@ export function AnnotateOverlay({ session, error }: OverlayProps) {
       {live === null ? null : <div className="pointer-events-none absolute rounded-sm border-2 border-dashed border-primary bg-primary/10" style={{ left: live.x, top: live.y, width: live.width, height: live.height }} />}
       {phone ? null : (
         <div role="toolbar" aria-label="Annotate mode" className="pointer-events-auto absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-primary/45 bg-card py-1 pr-1 pl-2 shadow-lg">
-          <ToolSwitch tool={annotation.tool} connected={connected} onChange={annotation.setTool} size="sm" />
+          <ToolSwitch tool={chosenTool} connected={connected} onChange={onTool} size="sm" />
           <BridgeDot connected={connected} />
           <BridgeLine session={session} />
           <IconButton icon="x" label="Exit annotate" size="sm" onClick={onExit} />

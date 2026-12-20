@@ -4,8 +4,15 @@ import { Button, IconButton } from '../relay/Button';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { Textarea } from '../relay/Form';
 import { Icon } from '../relay/Icon';
-import { BridgeDot, ToolSwitch } from './AnnotateOverlay';
-import { CATEGORIES, type AnnotateSession, type Category, type Pin, type Sender } from './useAnnotation';
+import { BridgeDot, ToolSwitch, type Tool } from './AnnotateOverlay';
+import type { AnnotateSession, Category, Pin, Sender } from './useAnnotation';
+
+const CATEGORIES: readonly { readonly value: Category; readonly label: string }[] = [
+  { value: 'layout', label: 'Layout' },
+  { value: 'bug', label: 'Bug' },
+  { value: 'performance', label: 'Performance' },
+  { value: 'copy', label: 'Copy' },
+];
 
 const isCategory = (value: string): value is Category => CATEGORIES.some((each) => each.value === value);
 
@@ -74,14 +81,14 @@ export function AnnotateTray({ session, sender }: TrayProps) {
 }
 
 /** The phone's one 48px bar in the stage: cancel, Pick | Box, bridge dot, the pins and Send. */
-export function AnnotateBar({ session, sender }: TrayProps) {
+export function AnnotateBar({ session, sender, tool, onTool }: TrayProps & { readonly tool: Tool; readonly onTool: (tool: Tool) => void }) {
   const { annotation, connected, onExit } = session;
   const count = annotation.pins.length;
   const first = annotation.selected ?? 1;
   return (
     <>
       <IconButton icon="x" label="Cancel annotate" size="md" onClick={onExit} />
-      <ToolSwitch tool={annotation.tool} connected={connected} onChange={annotation.setTool} size="sm" />
+      <ToolSwitch tool={tool} connected={connected} onChange={onTool} size="sm" />
       <BridgeDot connected={connected} />
       <span className="min-w-0 flex-1" />
       <Button size="sm" aria-label={`Pins, ${count}`} disabled={count === 0} onClick={() => annotation.select(first)}>Pins<Badge variant="outline">{count}</Badge></Button>

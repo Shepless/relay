@@ -7,20 +7,14 @@ import type { BridgePick, CapturePin } from './useDevBridge';
 type WebAnnotation = Extract<RpcInput<'preview.annotate'>, { kind: 'web' }>;
 export type Pin = WebAnnotation['pins'][number];
 export type Category = Pin['category'];
-/** `pick` needs the Dev Bridge; `box` works on any page. */
-export type Tool = 'pick' | 'box';
-
-export const CATEGORIES: readonly { readonly value: Category; readonly label: string }[] = [
-  { value: 'layout', label: 'Layout' },
-  { value: 'bug', label: 'Bug' },
-  { value: 'performance', label: 'Performance' },
-  { value: 'copy', label: 'Copy' },
-];
 
 type Rect = Pin['rect'];
 
 /** Where a pin sits: a free box or a picked element. */
 type Placement = Pick<Pin, 'mode' | 'rect' | 'selector' | 'text'>;
+
+/** Side length (px) of the fallback box dropped when a click hits no pickable DOM element. */
+const POINT_SIZE = 28;
 
 /** One axis clipped at the viewport's leading edge: the overhang past 0 is cut off, so the far edge stays put. */
 const clip = (start: number, size: number): readonly [number, number] => {
@@ -35,17 +29,32 @@ const whole = (rect: Rect): Rect => {
   return { x, y, width, height };
 };
 
+function clampAxis(center: number, size: number, limit: number): readonly [number, number] {
+  const side = Math.min(size, Math.max(1, Math.round(limit)));
+  const max = Math.max(0, Math.round(limit) - side);
+  return [Math.max(0, Math.min(Math.round(center - side / 2), max)), side];
+}
+
+/** A clamped `28×28` fallback box centered at `(x, y)` inside `bounds`, or non-negative when `bounds` is empty/absent. */
+function pointRect(x: number, y: number, bounds: DOMRect | undefined): Rect {
+  if (bounds === undefined || bounds.width <= 0 || bounds.height <= 0) {
+    return { x: Math.max(0, Math.round(x - POINT_SIZE / 2)), y: Math.max(0, Math.round(y - POINT_SIZE / 2)), width: POINT_SIZE, height: POINT_SIZE };
+  }
+  const [px, width] = clampAxis(x, POINT_SIZE, bounds.width);
+  const [py, height] = clampAxis(y, POINT_SIZE, bounds.height);
+  return { x: px, y: py, width, height };
+}
+
 export interface Annotation {
   readonly pins: readonly Pin[];
   /** The pin whose details show (the phone's pin sheet, the tray's lit card); null for none. */
   readonly selected: number | null;
-  readonly tool: Tool;
   readonly full: boolean;
   /** The element the pins are drawn on, which is also the page's size at the time of sending. */
   readonly surface: RefObject<HTMLDivElement | null>;
-  readonly setTool: (tool: Tool) => void;
   readonly select: (n: number | null) => void;
   readonly place: (placement: Placement) => void;
+  readonly placePoint: (x: number, y: number) => void;
   readonly addPick: (pick: BridgePick) => void;
   readonly update: (n: number, patch: Partial<Pick<Pin, 'category' | 'note'>>) => void;
   readonly remove: (n: number) => void;
@@ -63,7 +72,6 @@ const NONE: Marks = { pins: [], selected: null };
 export function useAnnotation(): Annotation {
   // pins and the selection change together (a new pin is selected at once), so they are one state
   const [{ pins, selected }, setMarks] = useState<Marks>(NONE);
-  const [tool, setTool] = useState<Tool>('pick');
   const surface = useRef<HTMLDivElement>(null);
   // functional updates: several picks can land before the next render
   const place = useCallback((placement: Placement) => {
@@ -73,16 +81,24 @@ export function useAnnotation(): Annotation {
       return { pins: [...now.pins, { ...placement, rect: whole(placement.rect), n, category: 'bug', note: '' }], selected: n };
     });
   }, []);
+  const placePoint = useCallback(
+    (x: number, y: number) => place({ mode: 'box', rect: pointRect(x, y, surface.current?.getBoundingClientRect()), selector: null, text: null }),
+    [place],
+  );
+  const addPick = useCallback(
+    (pick: BridgePick) => place({ mode: 'element', rect: pick.rect, selector: pick.selector, text: pick.text }),
+    [place],
+  );
+  const select = useCallback((n: number | null) => setMarks((now) => ({ ...now, selected: n })), []);
   return {
     pins,
     selected,
-    tool,
     full: pins.length >= ANNOTATE_LIMITS.pins,
     surface,
-    setTool,
-    select: (n) => setMarks((now) => ({ ...now, selected: n })),
+    select,
     place,
-    addPick: (pick) => place({ mode: 'element', rect: pick.rect, selector: pick.selector, text: pick.text }),
+    placePoint,
+    addPick,
     update: (n, patch) => setMarks((now) => ({ ...now, pins: now.pins.map((pin) => (pin.n === n ? { ...pin, ...patch } : pin)) })),
     remove: (n) => setMarks((now) => ({ pins: now.pins.filter((pin) => pin.n !== n).map((pin, index) => ({ ...pin, n: index + 1 })), selected: null })),
     reset: () => setMarks(NONE),

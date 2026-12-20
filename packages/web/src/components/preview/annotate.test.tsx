@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { ADAPTER_CAPABILITIES, type PreviewConfig } from '@relay-v3/contract';
-import { act, Profiler } from 'react';
+import { act, Profiler, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { AppShell } from '../../layouts/AppShell';
@@ -10,6 +10,8 @@ import type { FrameScheduler } from '../../transport/raf-batcher';
 import { TransportProvider } from '../../transport/react';
 import { RelaySocket } from '../../transport/ws';
 import { BELOW_MD } from '../../ui/use-media-query';
+import { useAnnotation, type Annotation } from './useAnnotation';
+import { useDevBridge, type BridgePick } from './useDevBridge';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // Radix's toggle group and SegmentedControl measure and focus what they sit in; jsdom has none of it.
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -252,4 +254,99 @@ test('without a usable live capture (null answer, or none within 3s) the annotat
   await act(async () => void vi.advanceTimersByTime(3_000));
   expect(second.screen.calls('preview.annotate').at(-1)?.call?.input).not.toHaveProperty('screenshotDataUrl');
   vi.useRealTimers();
+});
+
+test('useDevBridge forwards hoverAt, pickAt and scrollBy, routes pickMiss, and falls back after 120ms or when unbridged', () => {
+  vi.useFakeTimers();
+  try {
+    const onPick = vi.fn<(pick: BridgePick) => void>();
+    const onPickMiss = vi.fn<(x: number, y: number) => void>();
+    let controls: ReturnType<typeof useDevBridge> | undefined;
+    let frameEl: HTMLIFrameElement | null = null;
+    function Probe({ url }: { readonly url: string | null }) {
+      const ref = useRef<HTMLIFrameElement>(null);
+      controls = useDevBridge(ref, url, { onRoute: () => undefined, onError: () => undefined, onPick, onPickMiss });
+      return <iframe ref={(node) => { ref.current = node; frameEl = node; }} title="Probe" />;
+    }
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<Probe url={`${ORIGIN}/`} />));
+    const post = vi.spyOn(frameEl!.contentWindow as Window, 'postMessage').mockImplementation(() => undefined);
+    const dispatch = (data: object, origin = ORIGIN, source: MessageEventSource | null = frameEl!.contentWindow) =>
+      act(() => void window.dispatchEvent(new MessageEvent('message', { data: { __relayDevBridge: 1, ...data }, origin, source })));
+
+    controls!.hoverAt(42, 84);
+    expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'hover', x: 42, y: 84 }, ORIGIN);
+    controls!.hoverAt(-1, -1, true);
+    expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'hover', x: -1, y: -1, clear: true }, ORIGIN);
+    controls!.scrollBy(12, 240);
+    expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'wheel', deltaX: 12, deltaY: 240 }, ORIGIN);
+
+    // pick cancels fallback timer
+    controls!.pickAt(10, 20);
+    expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'pickAt', x: 10, y: 20 }, ORIGIN);
+    dispatch({ type: 'pick', selector: '#ok', text: 'OK', rect: { x: 1, y: 2, width: 30, height: 20 } });
+    act(() => void vi.advanceTimersByTime(150));
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPickMiss).not.toHaveBeenCalled();
+
+    // pickMiss from wrong origin is ignored; valid pickMiss cancels fallback timer and reports once
+    controls!.pickAt(30, 40);
+    dispatch({ type: 'pickMiss', x: 30, y: 40 }, 'http://evil.test');
+    expect(onPickMiss).not.toHaveBeenCalled();
+    dispatch({ type: 'pickMiss', x: 30, y: 40 });
+    act(() => void vi.advanceTimersByTime(150));
+    expect(onPickMiss.mock.calls).toEqual([[30, 40]]);
+
+    // silent bridge falls back after 120ms
+    controls!.pickAt(55, 66);
+    act(() => void vi.advanceTimersByTime(119));
+    expect(onPickMiss).toHaveBeenCalledTimes(1);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(onPickMiss.mock.calls).toEqual([[30, 40], [55, 66]]);
+
+    // unmount clears a pending fallback timer
+    controls!.pickAt(70, 80);
+    act(() => root.unmount());
+    act(() => void vi.advanceTimersByTime(200));
+    expect(onPickMiss).toHaveBeenCalledTimes(2);
+
+    // unbridged (no url) falls back immediately
+    const unbridgedRoot = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => unbridgedRoot.render(<Probe url={null} />));
+    controls!.pickAt(9, 11);
+    expect(onPickMiss.mock.calls).toEqual([[30, 40], [55, 66], [9, 11]]);
+    act(() => unbridgedRoot.unmount());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('useAnnotation removes tool state and exposes unified place, clamped 28×28 placePoint, addPick and select with default bug category', () => {
+  let state: Annotation | undefined;
+  function Probe() {
+    state = useAnnotation();
+    return <div ref={state.surface} />;
+  }
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root.render(<Probe />));
+  expect('tool' in state!).toBe(false);
+  expect('setTool' in state!).toBe(false);
+
+  vi.spyOn(state!.surface.current!, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 200, height: 100 }));
+  act(() => state!.placePoint(100, 50));
+  act(() => state!.placePoint(2, 1));
+  act(() => state!.placePoint(199, 98));
+  act(() => state!.addPick({ selector: '#btn', text: 'Go', rect: { x: 10, y: 20, width: 40, height: 24 } }));
+  expect(state!.pins).toEqual([
+    { n: 1, mode: 'box', rect: { x: 86, y: 36, width: 28, height: 28 }, selector: null, text: null, category: 'bug', note: '' },
+    { n: 2, mode: 'box', rect: { x: 0, y: 0, width: 28, height: 28 }, selector: null, text: null, category: 'bug', note: '' },
+    { n: 3, mode: 'box', rect: { x: 172, y: 72, width: 28, height: 28 }, selector: null, text: null, category: 'bug', note: '' },
+    { n: 4, mode: 'element', rect: { x: 10, y: 20, width: 40, height: 24 }, selector: '#btn', text: 'Go', category: 'bug', note: '' },
+  ]);
+  expect(state!.selected).toBe(4);
+  act(() => state!.select(2));
+  expect(state!.selected).toBe(2);
+  act(() => state!.select(null));
+  expect(state!.selected).toBe(null);
+  act(() => root.unmount());
 });

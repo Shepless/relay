@@ -163,6 +163,25 @@ export const BRIDGE_SCRIPT = `(function () {
     }
     return parts.join(' > ');
   }
+  function clearBox() {
+    if (box) { box.remove(); box = null; }
+  }
+  function isBridgeUi(element) {
+    if (ownUi(element)) return true;
+    for (var node = element; node && node.nodeType === 1; node = node.parentElement) {
+      if (node.getAttribute && node.getAttribute('data-relay-bridge-ui') !== null) return true;
+    }
+    return false;
+  }
+  function isUnpickable(element) {
+    if (!element) return true;
+    if (isBridgeUi(element)) return true;
+    var name = element.tagName ? String(element.tagName).toUpperCase() : '';
+    return name === 'CANVAS' || name === 'IFRAME';
+  }
+  function elementAt(x, y) {
+    return typeof document.elementFromPoint === 'function' ? document.elementFromPoint(x, y) : null;
+  }
   function highlight(element) {
     if (!box) {
       box = document.createElement('div');
@@ -172,10 +191,19 @@ export const BRIDGE_SCRIPT = `(function () {
       document.documentElement.appendChild(box);
     }
     var rect = element.getBoundingClientRect();
-    box.style.left = rect.left + 'px';
-    box.style.top = rect.top + 'px';
+    box.style.left = (typeof rect.left === 'number' ? rect.left : rect.x) + 'px';
+    box.style.top = (typeof rect.top === 'number' ? rect.top : rect.y) + 'px';
     box.style.width = rect.width + 'px';
     box.style.height = rect.height + 'px';
+  }
+  function sendPick(element) {
+    var rect = element.getBoundingClientRect();
+    var x = typeof rect.x === 'number' ? rect.x : rect.left;
+    var y = typeof rect.y === 'number' ? rect.y : rect.top;
+    send({
+      type: 'pick', selector: selectorOf(element), text: clip((element.textContent || '').trim()),
+      rect: { x: x, y: y, width: rect.width, height: rect.height }, route: route(), viewport: viewport(), scrollY: window.scrollY
+    });
   }
   function onHover(event) { if (!ownUi(event.target)) highlight(event.target); }
   function onPick(event) {
@@ -184,17 +212,25 @@ export const BRIDGE_SCRIPT = `(function () {
     event.preventDefault();
     event.stopPropagation();
     if (standalone) return draftPin({ element: event.target });
-    var rect = event.target.getBoundingClientRect();
-    send({
-      type: 'pick', selector: selectorOf(event.target), text: clip((event.target.textContent || '').trim()),
-      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, route: route(), viewport: viewport(), scrollY: window.scrollY
-    });
+    sendPick(event.target);
+  }
+  function hoverAt(data) {
+    if (data.clear === true || typeof data.x !== 'number' || typeof data.y !== 'number' || !isFinite(data.x) || !isFinite(data.y) || data.x < 0 || data.y < 0) return clearBox();
+    var hovered = elementAt(data.x, data.y);
+    if (isUnpickable(hovered)) return clearBox();
+    highlight(hovered);
+  }
+  function pickAt(x, y) {
+    if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) return;
+    var element = elementAt(x, y);
+    if (isUnpickable(element)) return send({ type: 'pickMiss', x: x, y: y });
+    sendPick(element);
   }
   function setPicker(enabled) {
     var toggle = enabled ? 'addEventListener' : 'removeEventListener';
     document[toggle]('mouseover', onHover, true);
     document[toggle]('click', onPick, true);
-    if (!enabled && box) { box.remove(); box = null; }
+    if (!enabled) clearBox();
   }
 
   // Live capture: the visible page (open popovers, typed input, scroll) as an image, with the owner's callouts drawn on.
@@ -347,6 +383,11 @@ export const BRIDGE_SCRIPT = `(function () {
     var data = event.data;
     if (event.origin !== parentOrigin || event.source !== window.parent || !data || data.__relayDevBridge !== 1) return;
     if (data.type === 'picker') setPicker(data.enabled === true);
+    if (data.type === 'hover') hoverAt(data);
+    if (data.type === 'pickAt') pickAt(data.x, data.y);
+    if (data.type === 'wheel' && typeof data.deltaX === 'number' && typeof data.deltaY === 'number' && isFinite(data.deltaX) && isFinite(data.deltaY) && typeof window.scrollBy === 'function') {
+      window.scrollBy(data.deltaX, data.deltaY);
+    }
     if (data.type === 'capture' && typeof data.id === 'string') {
       capture(isPins(data.pins) ? data.pins : [], function (dataUrl) { send({ type: 'captured', id: data.id, dataUrl: dataUrl }); });
     }

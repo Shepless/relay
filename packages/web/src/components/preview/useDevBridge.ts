@@ -3,6 +3,9 @@ import { useCallback, useEffect, useRef, type RefObject } from 'react';
 /** How long a live capture may take before the owner's send goes on without it. */
 const CAPTURE_TIMEOUT_MS = 3_000;
 
+/** How long a coordinate pick waits for the Dev Bridge before falling back to a point pin. */
+const PICK_TIMEOUT_MS = 120;
+
 /** One callout as the framed page draws it: its number and box in the page's viewport. */
 export interface CapturePin {
   readonly n: number;
@@ -11,6 +14,10 @@ export interface CapturePin {
 
 interface PendingCapture {
   readonly resolve: (dataUrl: string | null) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingPick {
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
@@ -42,6 +49,8 @@ export interface DevBridgeHandlers {
   readonly onError: (text: string, source: FailureSource) => void;
   /** The owner clicked an element while the picker was on. */
   readonly onPick?: (pick: BridgePick) => void;
+  /** The framed page could not pick a DOM element at `(x, y)` (empty, bridge UI, canvas, iframe, unbridged, or timed out). */
+  readonly onPickMiss?: (x: number, y: number) => void;
   /** How far the page is scrolled, as a whole non-negative pixel count, so a screenshot lines up with viewport-relative pins. */
   readonly onScroll?: (scrollY: number) => void;
 }
@@ -79,16 +88,30 @@ function reportScroll(handlers: DevBridgeHandlers, message: Record<string, unkno
   if (scrollY !== null) handlers.onScroll?.(Math.max(0, Math.round(scrollY)));
 }
 
+function missOf(handlers: DevBridgeHandlers, message: Record<string, unknown>): void {
+  const x = num(message['x']);
+  const y = num(message['y']);
+  if (x !== null && y !== null) handlers.onPickMiss?.(x, y);
+}
+
+/** Whether `message` is a valid answer to a coordinate `pickAt` request. */
+function isPickReply(message: Record<string, unknown>): boolean {
+  if (message['type'] === 'pick') return pickOf(message) !== null;
+  return message['type'] === 'pickMiss' && num(message['x']) !== null && num(message['y']) !== null;
+}
+
 /** Hands one verified bridge message to the handler it is for. */
 function route(handlers: DevBridgeHandlers, message: Record<string, unknown>): void {
   reportScroll(handlers, message);
-  if ((message['type'] === 'ready' || message['type'] === 'route') && typeof message['route'] === 'string') return handlers.onRoute(message['route']);
-  if (message['type'] === 'pick') {
+  const type = message['type'];
+  if ((type === 'ready' || type === 'route') && typeof message['route'] === 'string') return handlers.onRoute(message['route']);
+  if (type === 'pick') {
     const pick = pickOf(message);
     return pick === null ? undefined : handlers.onPick?.(pick);
   }
+  if (type === 'pickMiss') return missOf(handlers, message);
   const failure = failureOf(message);
-  if (failure !== null) handlers.onError(failure, message['type'] === 'network' ? 'network' : 'console');
+  if (failure !== null) handlers.onError(failure, type === 'network' ? 'network' : 'console');
   return undefined;
 }
 
@@ -103,18 +126,61 @@ function answerCapture(pending: ReadonlyMap<string, PendingCapture>, message: Re
  * Listens to the opt-in Dev Bridge inside the preview frame. A message counts only from the frame's own `contentWindow`
  * at the preview's own origin and with the bridge's marker, so no other window or page can pose as the product.
  */
-export function useDevBridge(frame: RefObject<HTMLIFrameElement | null>, url: string | null, handlers: DevBridgeHandlers): { readonly setPicker: (enabled: boolean) => void; readonly capture: (pins: readonly CapturePin[]) => Promise<string | null> } {
+export function useDevBridge(
+  frame: RefObject<HTMLIFrameElement | null>,
+  url: string | null,
+  handlers: DevBridgeHandlers,
+): {
+  readonly setPicker: (enabled: boolean) => void;
+  readonly hoverAt: (x: number, y: number, clear?: boolean) => void;
+  readonly pickAt: (x: number, y: number) => void;
+  readonly scrollBy: (deltaX: number, deltaY: number) => void;
+  readonly capture: (pins: readonly CapturePin[]) => Promise<string | null>;
+} {
   const latest = useRef(handlers);
   latest.current = handlers;
   const pending = useRef(new Map<string, PendingCapture>());
+  const pendingPick = useRef<PendingPick | null>(null);
   const nextId = useRef(0);
   const expectedOrigin = originOf(url);
-  // posts only to the preview's own origin, so no other page the frame has navigated to hears the owner's picker
-  const setPicker = useCallback(
-    (enabled: boolean) => {
-      if (expectedOrigin !== null) frame.current?.contentWindow?.postMessage({ __relayDevBridge: 1, type: 'picker', enabled }, expectedOrigin);
+  const clearPendingPick = useCallback(() => {
+    if (pendingPick.current === null) return;
+    clearTimeout(pendingPick.current.timer);
+    pendingPick.current = null;
+  }, []);
+  // posts only to the preview's own origin, so no other page the frame has navigated to hears the owner's controls
+  const post = useCallback(
+    (message: Record<string, unknown>) => {
+      if (expectedOrigin !== null) frame.current?.contentWindow?.postMessage({ __relayDevBridge: 1, ...message }, expectedOrigin);
     },
     [frame, expectedOrigin],
+  );
+  const setPicker = useCallback((enabled: boolean) => post({ type: 'picker', enabled }), [post]);
+  const hoverAt = useCallback(
+    (x: number, y: number, clear = false) => post(clear ? { type: 'hover', x, y, clear: true } : { type: 'hover', x, y }),
+    [post],
+  );
+  const scrollBy = useCallback((deltaX: number, deltaY: number) => post({ type: 'wheel', deltaX, deltaY }), [post]);
+  // falls back to onPickMiss at once when unbridged/detached, or after 120ms with no pick/pickMiss answer
+  const pickAt = useCallback(
+    (x: number, y: number) => {
+      clearPendingPick();
+      const target = frame.current?.contentWindow;
+      if (expectedOrigin === null || !target) return latest.current.onPickMiss?.(x, y);
+      const timer = setTimeout(() => {
+        pendingPick.current = null;
+        latest.current.onPickMiss?.(x, y);
+      }, PICK_TIMEOUT_MS);
+      pendingPick.current = { timer };
+      try {
+        target.postMessage({ __relayDevBridge: 1, type: 'pickAt', x, y }, expectedOrigin);
+      } catch {
+        clearPendingPick();
+        latest.current.onPickMiss?.(x, y);
+      }
+      return undefined;
+    },
+    [frame, expectedOrigin, clearPendingPick],
   );
   // resolves null on a missing bridge, a null answer or the timeout, so the caller always carries on
   const capture = useCallback(
@@ -140,8 +206,11 @@ export function useDevBridge(frame: RefObject<HTMLIFrameElement | null>, url: st
   );
   useEffect(() => {
     const waiting = pending.current;
-    return () => [...waiting.values()].forEach((entry) => entry.resolve(null));
-  }, []);
+    return () => {
+      [...waiting.values()].forEach((entry) => entry.resolve(null));
+      clearPendingPick();
+    };
+  }, [clearPendingPick]);
   useEffect(() => {
     const expected = originOf(url);
     if (expected === null) return undefined;
@@ -151,10 +220,14 @@ export function useDevBridge(frame: RefObject<HTMLIFrameElement | null>, url: st
       if (typeof data !== 'object' || data === null || (data as Record<string, unknown>)['__relayDevBridge'] !== 1) return;
       const message = data as Record<string, unknown>;
       if (message['type'] === 'captured') return answerCapture(pending.current, message);
+      if (isPickReply(message)) clearPendingPick();
       route(latest.current, message);
     };
     window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [frame, url]);
-  return { setPicker, capture };
+    return () => {
+      window.removeEventListener('message', onMessage);
+      clearPendingPick();
+    };
+  }, [frame, url, clearPendingPick]);
+  return { setPicker, hoverAt, pickAt, scrollBy, capture };
 }
