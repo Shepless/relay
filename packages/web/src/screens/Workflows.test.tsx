@@ -63,8 +63,16 @@ function renderWorkflows(workflows: readonly object[], projectId: string | null 
   const showWorkflows = (next: readonly object[]) => show('workflows', { workflows: next.map(row) });
   /** The server's `projectWorkflows` view for the project: each row says where the workflow is defined. */
   const showProject = (next: readonly object[], projectId?: string) => show('projectWorkflows', { workflows: next }, projectId);
+  const failView = (name: string, message: string, projectId?: string) => {
+    const subId = sent.findLast((message) => message.view?.name === name && (projectId === undefined || message.view.projectId === projectId))?.subId;
+    act(() => events?.message(JSON.stringify({ type: 'sub.error', subId, error: { code: 'failed', message } })));
+  };
+  const failCall = async (name: string, message: string) => {
+    const call = sent.findLast((message) => message.call?.name === name);
+    await act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message } })));
+  };
   const views = (name: string) => sent.filter((message) => message.type === 'view.sub' && message.view?.name === name).map((message) => message.view);
-  return { calls, answer, showWorkflows, showProject, views };
+  return { calls, answer, failCall, showWorkflows, showProject, failView, views };
 }
 const all = (selector: string, scope: ParentNode = document) => Array.from(scope.querySelectorAll<HTMLElement>(selector));
 const byLabel = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`) ?? (() => { throw new Error(`no ${label}`); })();
@@ -152,6 +160,7 @@ function createWorkflow(title: string) {
 }
 test('with no workflow at all, the empty state still offers New, which opens the new draft on the canvas', () => {
   renderWorkflows([]);
+  expect(rail().contains(byLabel('Workflow scope'))).toBe(true);
   createWorkflow('Hotfix');
   expect(shown()).toBe('HotfixCustom');
 });
@@ -250,19 +259,23 @@ test("Lead's effort change on the workflow in view reaches the open canvas and d
 });
 test('This Project scope subscribes to projectWorkflows, keeps drafts per scope, and an override is reset to global in one click', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH], 'p1');
+  expect(rail().contains(byLabel('Workflow scope'))).toBe(true);
+  const chrome = document.querySelector<HTMLElement>('[data-slot="settings-chrome-fallback"]') as HTMLElement;
+  expect(chrome.contains(byText('Replace model'))).toBe(true);
   expect(screen.views('projectWorkflows')).toEqual([]);
   click(byLabel('Delete Test')); // a Global draft of Feature
   expect(unsaved('Feature')).not.toBeNull();
   chooseScope('Alpha');
   expect(screen.views('projectWorkflows')).toEqual([{ name: 'projectWorkflows', projectId: 'p1' }]);
   expect(all('[aria-label="Loading workflows"]')).toHaveLength(1); // never the Global rows meanwhile
+  expect(rail().contains(byLabel('Workflow scope'))).toBe(true); // Scope remains in the rail header while loading
   screen.showProject(PROJECT_ROWS);
   // Inherited: the Global draft is not here, and saving is said to override.
   expect([unsaved('Feature'), document.body.textContent?.includes('Inherited from global. Saving creates a project override.'), (byText('Save') as HTMLButtonElement).disabled]).toEqual([null, true, true]);
   expect(all('button').filter((each) => ['Reset', 'Delete'].includes(each.textContent?.trim() ?? ''))).toEqual([]);
   click(railItem('Research'));
   const banner = document.querySelector<HTMLElement>('section[aria-label="Project override"]') as HTMLElement;
-  expect(all('button').filter((each) => ['Reset', 'Delete'].includes(each.textContent?.trim() ?? ''))).toEqual([]); // its one reset is the banner's
+  expect(all('button').filter((each) => ['Reset', 'Delete'].includes(each.textContent?.trim() ?? ''))).toEqual([]); // its one reset is the strip's
   click(byText('Reset to global', banner));
   expect(screen.calls('global.workflows.change')).toEqual([{ op: 'reset', projectId: 'p1', slug: 'research' }]);
   await screen.answer('global.workflows.change', { ok: true });
@@ -328,23 +341,48 @@ test('Home offers all projects and preserves independent drafts of the same work
   expect(all('button[aria-label="Step Test"]')).toHaveLength(0);
   expect(byLabel('Step Build')).toBeDefined();
 });
-test('on a phone the rail is a workflow sheet and an add-step sheet, and the toolbar folds On failure and Replace model into one menu', () => {
+test('on a phone the rail is a workflow sheet with scope and an add-step sheet, and the toolbar shows scope, title and unsaved dot', () => {
   window.matchMedia = ((query: string) => ({ matches: query === BELOW_MD, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE], 'p1');
   expect(document.querySelector('aside')).toBeNull();
-  // Its own row, not the 44px Toolbar: the picker fills what the two 44px buttons leave, with no spacer beside it.
+  // Its own row: the picker pill shows scope and workflow title, and the unsaved dot once edited.
   const picker = byLabel('Workflow: Feature');
+  expect(picker.textContent).toContain('Global');
+  expect(picker.textContent).toContain('Feature');
+  expect(picker.querySelector('[aria-label="Unsaved changes"]')).toBeNull();
   click(picker);
+  expect(dialog()?.contains(byLabel('Workflow scope'))).toBe(true);
   expect(all('[role="dialog"] [role="group"][aria-label]').map((each) => each.getAttribute('aria-label'))).toEqual(['Delivery', 'Thinking', 'Release']);
   click(byText('Research', dialog() as HTMLElement));
   expect(byLabel('Workflow: Research')).not.toBeNull();
   click(byLabel('Add step'));
   click(byLabel('Add Test / Check'));
   expect(byLabel('Step Test')).not.toBeNull();
+  expect(byLabel('Workflow: Research').querySelector('[aria-label="Unsaved changes"]')).not.toBeNull();
   openMenu(byLabel('Workflow actions'));
   click(byText('Pause for owner'));
+  click(byLabel('Workflow: Research'));
   chooseScope('Alpha');
   expect(screen.views('projectWorkflows')).toEqual([{ name: 'projectWorkflows', projectId: 'p1' }]);
+});
+test('initial read failure shows a retryable error EmptyState with Scope still reachable, and a failed save surfaces a floating alert toast', async () => {
+  const screen = renderWorkflows([FEATURE], 'p1');
+  chooseScope('Alpha');
+  screen.failView('projectWorkflows', 'Engine timed out', 'p1');
+  expect(rail().contains(byLabel('Workflow scope'))).toBe(true);
+  expect(document.body.textContent).toContain('Couldn’t load workflows');
+  expect(document.body.textContent).toContain('Engine timed out');
+  const before = screen.views('projectWorkflows').length;
+  click(byText('Retry'));
+  expect(screen.views('projectWorkflows').length).toBe(before + 1);
+  // Switch back to Global and trigger a save error toast.
+  chooseScope('Global (all projects)');
+  screen.showWorkflows([FEATURE]);
+  click(byLabel('Delete Test'));
+  click(byText('Save'));
+  await screen.failCall('global.workflows.change', 'slug is locked');
+  const toast = document.querySelector<HTMLElement>('div[role="alert"]');
+  expect(toast?.textContent).toContain('slug is locked');
 });
 test('a step renamed in the drawer keeps the drawer open on it, and Move later is undone from inside the drawer', () => {
   renderWorkflows([FEATURE]);

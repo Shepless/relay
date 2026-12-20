@@ -4,7 +4,7 @@ import { cn } from '../../ui/cn';
 import { Icon, type IconName } from '../relay/Icon';
 import { PickRow } from '../relay/Mobile';
 import { IconTile } from '../relay/Panel';
-import { Rail, RailItem, RailLabel, Sheet } from '../relay/Templates';
+import { RailItem, RailLabel, Sheet } from '../relay/Templates';
 import { StatusDot, WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
 import type { Origin } from './WorkflowNotices';
 import { STEP_DRAG_TYPE } from './WorkflowCanvas';
@@ -104,7 +104,7 @@ interface StepCardProps {
   readonly onDragStart: () => void;
 }
 
-/** One step card: dragged onto the canvas, or clicked (Enter, Space) to add it; dimmed with its reason when it can't be added. */
+/** One flat 40px step row: dragged onto the canvas, or clicked (Enter, Space) to add it; dimmed with its reason when it can't be added. */
 function StepCard({ id, disabledReason, onAdd, onDragStart }: StepCardProps) {
   const card = CARDS[id];
   const disabled = disabledReason !== null;
@@ -122,15 +122,16 @@ function StepCard({ id, disabledReason, onAdd, onDragStart }: StepCardProps) {
       onDragStart={drag}
       onClick={() => onAdd(id)}
       className={cn(
-        'flex min-h-11 w-full min-w-0 items-center gap-2.5 rounded-lg border border-border bg-card px-2 py-1.5 text-left outline-none hover:border-input focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary',
-        disabled ? 'cursor-not-allowed opacity-50' : 'cursor-grab',
+        'group flex h-10 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-md px-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary',
+        disabled ? 'cursor-not-allowed opacity-50' : 'cursor-grab hover:bg-secondary',
       )}
     >
       <IconTile icon={card.icon} />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="label truncate">{PALETTE_TITLE[id]}</span>
-        <span className="caption truncate text-muted-foreground">{disabledReason ?? card.hint}</span>
+        <span className="truncate text-[13px] leading-[17px] font-medium text-foreground">{PALETTE_TITLE[id]}</span>
+        <span className="truncate text-[12px] leading-[15px] text-muted-foreground">{disabledReason ?? card.hint}</span>
       </span>
+      {!disabled && <Icon name="plus" size={14} className="hidden text-muted-foreground group-hover:inline-flex group-focus-visible:inline-flex" />}
     </button>
   );
 }
@@ -147,7 +148,7 @@ interface StepCardsProps {
 function StepCards({ workflow, onAdd, onDragStart, heading }: StepCardsProps) {
   const cards = stepPalette(workflow);
   return GROUPS.map((group) => (
-    <section key={group.id} aria-label={group.title} className="flex flex-col gap-1.5">
+    <section key={group.id} aria-label={group.title} className="flex flex-col gap-0.5">
       {heading(group.title)}
       {cards.filter((card) => CARDS[card.id].group === group.id).map((card) => (
         <StepCard key={card.id} id={card.id} disabledReason={card.disabledReason} onAdd={onAdd} onDragStart={onDragStart} />
@@ -158,50 +159,84 @@ function StepCards({ workflow, onAdd, onDragStart, heading }: StepCardsProps) {
 
 const footnote = (projectScoped: boolean): string => (projectScoped ? 'This project only: saving overrides the global workflow.' : 'Host-wide: every project runs these.');
 
+interface WorkflowRailShellProps {
+  /** Scope picker rendered in the 40px rail header. */
+  readonly scopeControl: ReactNode;
+  readonly footer?: ReactNode;
+  readonly children: ReactNode;
+}
+
+/** Shared desktop rail frame with a 40px header slot for the Scope picker (reused across loading, empty, error and editor states). */
+export function WorkflowRailShell({ scopeControl, footer, children }: WorkflowRailShellProps) {
+  return (
+    <aside aria-label="Workflows" className="flex min-h-0 w-rail-list shrink-0 flex-col border-r border-hairline">
+      <div className="flex h-10 shrink-0 items-center border-b border-hairline px-2">{scopeControl}</div>
+      <div className="chat-scroll flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">{children}</div>
+      {footer != null && <div className="caption shrink-0 border-t border-hairline px-4 pt-2 pb-3 text-muted-foreground">{footer}</div>}
+    </aside>
+  );
+}
+
 interface WorkflowRailProps extends WorkflowListProps {
+  readonly scopeControl: ReactNode;
   readonly onAdd: (id: PaletteId) => void;
   /** This Project scope: the footnote says overrides are this project's alone. */
   readonly projectScoped: boolean;
 }
 
-/** The desktop's palette: the workflows, then the step cards, in one rail. */
-export function WorkflowRail({ entries, current, onSwitch, onAdd, projectScoped }: WorkflowRailProps) {
+/** The desktop's palette: the Scope picker header, the workflows, then the flat step rows, in one rail. */
+export function WorkflowRail({ scopeControl, entries, current, onSwitch, onAdd, projectScoped }: WorkflowRailProps) {
   return (
-    <Rail label="Workflows" count={entries.length}>
+    <WorkflowRailShell scopeControl={scopeControl} footer={footnote(projectScoped)}>
       <RailWorkflows entries={entries} current={current} onSwitch={onSwitch} />
-      <div className="mt-3 flex flex-col gap-1 border-t border-border pt-1">
+      <div className="mt-2.5 flex flex-col gap-0.5 border-t border-hairline pt-0.5">
         <StepCards workflow={current.workflow} onAdd={onAdd} onDragStart={() => undefined} heading={(title) => <RailLabel>{title}</RailLabel>} />
       </div>
-      <p className="caption mt-auto px-2 pt-3 text-muted-foreground">{footnote(projectScoped)}</p>
-    </Rail>
+    </WorkflowRailShell>
   );
 }
 
-interface PickerSheetProps extends WorkflowListProps {
+interface PickerSheetProps {
+  readonly scopeControl: ReactNode;
+  readonly entries: readonly ListEntry[];
+  /** The entry shown on the canvas, if any. */
+  readonly current: ListEntry | undefined;
+  readonly onSwitch: (slug: string) => void;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/** The phone's list of workflows: a bottom sheet of touch rows grouped by kind or project origin. */
-export function WorkflowPickerSheet({ entries, current, onSwitch, open, onOpenChange }: PickerSheetProps) {
+/** The phone's scope + workflow picker: a bottom sheet with Scope pinned at the top above touch rows grouped by kind or project origin. */
+export function WorkflowPickerSheet({ scopeControl, entries, current, onSwitch, open, onOpenChange }: PickerSheetProps) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} kind="picker" side="bottom" title="Workflows">
-      {workflowGroups(entries).map(({ label, rows }) => (
-        <div key={label} role="group" aria-label={label} className="flex flex-col">
-          <div className="px-2"><RailLabel>{label}</RailLabel></div>
-          {rows.map((entry) => (
-            <PickRow
-              key={entry.workflow.slug}
-              selected={entry.workflow.slug === current.workflow.slug}
-              leading={<Icon name="workflow" size={18} className="text-muted-foreground" />}
-              trailing={<><Dots entry={entry} />{entry.origin === 'global' && entry.custom && <span className="caption text-muted-foreground">Custom</span>}</>}
-              onClick={() => (onSwitch(entry.workflow.slug), onOpenChange(false))}
-            >
-              {entry.workflow.title}
-            </PickRow>
-          ))}
-        </div>
-      ))}
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      kind="picker"
+      side="bottom"
+      title="Workflows"
+      below={<div className="shrink-0 border-b border-hairline px-4 pb-3">{scopeControl}</div>}
+    >
+      {entries.length === 0 ? (
+        <p className="caption px-4 py-6 text-center text-muted-foreground">No workflows in this scope.</p>
+      ) : (
+        workflowGroups(entries).map(({ label, rows }) => (
+          <div key={label} role="group" aria-label={label} className="flex flex-col">
+            <div className="px-2"><RailLabel>{label}</RailLabel></div>
+            {rows.map((entry) => (
+              <PickRow
+                key={entry.workflow.slug}
+                selected={current !== undefined && entry.workflow.slug === current.workflow.slug}
+                leading={<Icon name="workflow" size={18} className="text-muted-foreground" />}
+                trailing={<><Dots entry={entry} />{entry.origin === 'global' && entry.custom && <span className="caption text-muted-foreground">Custom</span>}</>}
+                onClick={() => (onSwitch(entry.workflow.slug), onOpenChange(false))}
+              >
+                {entry.workflow.title}
+              </PickRow>
+            ))}
+          </div>
+        ))
+      )}
     </Sheet>
   );
 }
