@@ -13,6 +13,7 @@ const ran: Record<string, 'succeeded' | 'failed'> = { build: 'succeeded', test: 
 type LoopBack = { readonly from: string; readonly to: string };
 type DetailProp = Parameters<typeof SliceStepTrack>[0]['detail'];
 type StepRow = DetailProp['steps'][number];
+type RailSlice = Parameters<typeof railEntries>[0];
 type TrackElement = { props: { entries: Parameters<typeof trackLayout>[0]; current: string | null; status: SliceStatus; loopBack?: LoopBack; durations?: boolean } };
 
 const states = (entries: Parameters<typeof trackLayout>[0], current: string | null, status = building, loopBack?: LoopBack) =>
@@ -24,7 +25,7 @@ const railOf = (
   stepOutcomes: Record<string, 'succeeded' | 'failed'>,
   loopBack?: LoopBack,
   stepDurationsMs: (number | null)[] = [],
-) => ({
+): RailSlice => ({
   currentStep,
   stepNames,
   stepOutcomes,
@@ -32,7 +33,7 @@ const railOf = (
   stepDurationsMs,
   ...(loopBack ? { loopBack } : {}),
   budgetCapReached: undefined,
-} as never);
+} as unknown as RailSlice);
 
 const stepRow = (name: string, status: string, durationMs: number | null = null): StepRow => ({
   name,
