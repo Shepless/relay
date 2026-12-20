@@ -155,29 +155,6 @@ export function StatGrid({ cols = 4, framed, children }: StatGridProps) {
   );
 }
 
-interface SectionProps {
-  readonly title: string;
-  readonly count?: number | string;
-  /** A muted note after the count. */
-  readonly hint?: string;
-  /** A Grid of Cards, or Panels. */
-  readonly children: ReactNode;
-}
-
-/** A headed group on a Page whose content is not rows (a card grid). For rows use Panel. */
-export function Section({ title, count, hint, children }: SectionProps) {
-  return (
-    <section className="flex shrink-0 flex-col gap-3">
-      <h2 className="heading m-0 flex items-center gap-2">
-        {title}
-        {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
-        {hint ? <span className="small text-muted-foreground">{hint}</span> : null}
-      </h2>
-      {children}
-    </section>
-  );
-}
-
 interface TextLinkProps {
   /** Shows a trailing arrow: this goes to another screen. */
   readonly arrow?: boolean;
