@@ -132,7 +132,7 @@ function Scorecard({ run }: { readonly run: AbTestRun }) {
   const completed = run.trials.filter(trial => trial.status === 'completed');
   const controls = completed.filter(trial => trial.control !== null).length;
   const challengers = completed.filter(trial => trial.challenger !== null).length;
-  const routes = new Set(completed.flatMap(({ control }) => control?.route ? [slotRoute(control.route)] : []));
+  const routes = new Set(run.trials.flatMap(({ control }) => control?.route ? [slotRoute(control.route)] : []));
   const comparable = state === 'completed' && controls > 0 && controls === summary.completedTrials
     && challengers === controls && completed.length === controls;
   const lead = comparable ? summary.challengerPassed - summary.controlPassed : 0;

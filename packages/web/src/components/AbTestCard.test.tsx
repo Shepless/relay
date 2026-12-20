@@ -66,7 +66,8 @@ test('only trials with a session open the challenger transcript', async () => {
 test('Stop stays disabled until the request fails', async () => {
   const { stop, apply, openTrial } = handlers();
   const render = mount();
-  await render([notice({ trials: [trial(SLICE_A, 'M37/05', 'running', { control: arm() })] })], { stop, apply, openTrial });
+  await render([notice({ trials: [trial(SLICE_A, 'M37/05', 'running', { control: arm({ route: { runner: 'claude', model: 'opus', effort: 'medium' } }) })] })], { stop, apply, openTrial });
+  expect(cells('Model')).toEqual(['claude/opus@medium', 'claude/sonnet@high']);
   expect(cells('Passed')).toEqual(['—', '—']);
   let fail: (reason: Error) => void = () => undefined;
   stop.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
