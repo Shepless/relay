@@ -141,11 +141,14 @@ export function trackLayout(
   current: string | null,
   status: SliceStatus,
   loopBack?: TrackLoopBack,
+  projected = loopBack !== undefined,
 ) {
   const shown = entries.filter(step => visible(step, status.kind === 'stopped' ? null : current));
   const at = shown.findIndex(step => step.name === current);
   const arrow = loopIndices(shown, loopBack);
   const steps = shown.map((entry, index) => {
+    // Raw attempts can still carry successes from before the run returned to an earlier step.
+    if (!projected && at >= 0 && index > at) return { entry, state: 'pending' as const };
     const mark = index === at && isInFlight(status) ? 'active' : MARK_OF[entry.status] ?? 'pending';
     const state: TrackState = index === arrow?.from ? 'looped' : TRACK_STATE[mark];
     return { entry, state };
@@ -153,10 +156,10 @@ export function trackLayout(
   return { steps, loopBack: arrow };
 }
 
-export function SliceTrack({ entries, current, status, loopBack, durations = false }: {
-  entries: readonly Entry[]; current: string | null; status: SliceStatus; loopBack?: TrackLoopBack | undefined; durations?: boolean;
+export function SliceTrack({ entries, current, status, loopBack, projected, durations = false }: {
+  entries: readonly Entry[]; current: string | null; status: SliceStatus; loopBack?: TrackLoopBack | undefined; projected?: boolean; durations?: boolean;
 }) {
-  const { steps, loopBack: arrow } = trackLayout(entries, current, status, loopBack);
+  const { steps, loopBack: arrow } = trackLayout(entries, current, status, loopBack, projected);
   const shown = steps.map(({ entry, state }) => (
     { ...trackStep(entry, state, status.kind === 'retrying', durations), inlineStatus: durations || current === null }));
   return <TooltipProvider><S1StepTrack steps={shown} loopBack={arrow} /></TooltipProvider>;
@@ -196,7 +199,7 @@ export function RailSliceTrack({ slice, status, elapsedMs }: {
   slice: RailSlice; status: SliceStatus; elapsedMs: number | undefined;
 }) {
   if (!slice.currentStep) return null;
-  return <SliceTrack entries={railEntries(slice, status, elapsedMs)} current={slice.currentStep} status={status} loopBack={slice.loopBack} />;
+  return <SliceTrack entries={railEntries(slice, status, elapsedMs)} current={slice.currentStep} status={status} loopBack={slice.loopBack} projected />;
 }
 
 function detailEntryStatus(
@@ -228,7 +231,8 @@ export function SliceStepTrack({ detail, status, now, durations = true }: SliceS
       ms,
     };
   });
-  return <SliceTrack entries={entries} current={detail.currentStep} status={status} loopBack={detail.loopBack} durations={durations} />;
+  return <SliceTrack entries={entries} current={detail.currentStep} status={status} loopBack={detail.loopBack}
+    projected={detail.stepOutcomes !== undefined} durations={durations} />;
 }
 
 const GLYPHS = new Map<string, IconName>([

@@ -1,6 +1,6 @@
-import { sliceStatusOf, type RpcOutput, type SliceStatus } from '@relay-v3/contract';
+import { sliceStatusOf } from '@relay-v3/contract';
 import { describe, expect, it } from 'vitest';
-import { railEntries, RailSliceTrack, SliceStepTrack, trackLayout } from './SliceStepTrack';
+import { railEntries, RailSliceTrack, SliceStepTrack, type SliceTrack, trackLayout } from './SliceStepTrack';
 
 const building = sliceStatusOf({ state: 'active', hold: null, nextRetryAt: null });
 const stopped = sliceStatusOf({ state: 'active', hold: { code: 'stopped', reason: 'stopped', since: 1 }, nextRetryAt: null });
@@ -14,7 +14,10 @@ type LoopBack = { readonly from: string; readonly to: string };
 type DetailProp = Parameters<typeof SliceStepTrack>[0]['detail'];
 type StepRow = DetailProp['steps'][number];
 type RailSlice = Parameters<typeof railEntries>[0];
-type TrackElement = { props: { entries: Parameters<typeof trackLayout>[0]; current: string | null; status: SliceStatus; loopBack?: LoopBack; durations?: boolean } };
+type TrackElement = { props: Parameters<typeof SliceTrack>[0] };
+
+const layoutOf = ({ entries, current, status, loopBack, projected }: TrackElement['props']) =>
+  trackLayout(entries, current, status, loopBack, projected);
 
 const states = (entries: Parameters<typeof trackLayout>[0], current: string | null, status = building, loopBack?: LoopBack) =>
   trackLayout(entries, current, status, loopBack).steps.map(({ entry, state }) => `${entry.name}:${state}`);
@@ -45,7 +48,7 @@ const stepRow = (name: string, status: string, durationMs: number | null = null)
 
 const renderDetail = (detail: DetailProp, status = building, now = 5000) => {
   const element = SliceStepTrack({ detail, status, now }) as unknown as TrackElement;
-  return { element, layout: trackLayout(element.props.entries, element.props.current, element.props.status, element.props.loopBack) };
+  return { element, layout: layoutOf(element.props) };
 };
 
 describe('trackLayout', () => {
@@ -67,23 +70,24 @@ describe('trackLayout', () => {
     expect(states(reviewing, 'review', building, loopBack)).toEqual(['build:done', 'test:done', 'review:active', 'repair:looped', 'merge:pending']);
   });
 
-  it('draws no return arrow without loopBack (roadmapScope fallback or stopped slice)', () => {
+  it('leaves stale roadmapScope attempts after the current step pending without an arrow', () => {
     const fallback = [
       { name: 'build', status: 'succeeded' },
       { name: 'test', status: 'running' },
-      { name: 'review', status: 'pending' },
+      { name: 'review', status: 'succeeded' },
       { name: 'repair', type: 'repair', status: 'succeeded' },
+      { name: 'merge', status: 'pending' },
     ];
     expect(trackLayout(fallback, 'test', building).loopBack).toBeUndefined();
-    expect(states(fallback, 'test', building)).toEqual(['build:done', 'test:active', 'review:pending', 'repair:done']);
+    expect(states(fallback, 'test', building)).toEqual(['build:done', 'test:active', 'review:pending', 'repair:pending', 'merge:pending']);
+  });
 
-    const stoppedEntries = [
-      { name: 'build', status: 'succeeded' },
-      { name: 'test', status: 'failed' },
-      { name: 'repair', type: 'repair', status: 'succeeded' },
-    ];
-    expect(trackLayout(stoppedEntries, 'test', stopped).loopBack).toBeUndefined();
-    expect(states(stoppedEntries, 'test', stopped)).toEqual(['build:done', 'test:failed', 'repair:done']);
+  it('keeps projected downstream outcomes on a stopped rail without an arrow', () => {
+    const slice = railOf('test', ['build', 'test', 'repair'], { build: 'succeeded', repair: 'succeeded' });
+    const { props } = RailSliceTrack({ slice, status: stopped, elapsedMs: undefined }) as unknown as TrackElement;
+    const layout = layoutOf(props);
+    expect(layout.loopBack).toBeUndefined();
+    expect(layout.steps.map(({ entry, state }) => `${entry.name}:${state}`)).toEqual(['build:done', 'test:failed', 'repair:done']);
   });
 
   it('ignores loopBack when either step is missing or not behind its target', () => {
@@ -182,7 +186,7 @@ describe('SliceStepTrack', () => {
     expect(element.props.entries.find(entry => entry.name === 'human_gate')?.ms).toBeUndefined();
   });
 
-  it('keeps in-scope rebase_repair review done and falls back cleanly without stepNames or loopBack', () => {
+  it('keeps in-scope rebase_repair review done', () => {
     const inScope: DetailProp = {
       currentStep: 'test',
       stepNames: ['build', 'test', 'review', 'repair', 'rebase_repair', 'merge'],
@@ -193,10 +197,23 @@ describe('SliceStepTrack', () => {
     };
     expect(renderDetail(inScope).layout.steps.map(({ entry, state }) => `${entry.name}:${state}`))
       .toEqual(['build:done', 'test:active', 'review:done', 'repair:done', 'rebase_repair:looped', 'merge:pending']);
+  });
 
-    const legacy: RpcOutput<'pipeline.slice'>['steps'] = [stepRow('build', 'succeeded', 3_000), stepRow('test', 'failed', 2_000)];
-    const { layout } = renderDetail({ currentStep: 'test', holdDetail: null, steps: legacy }, stopped);
+  it('only keeps downstream successes without an arrow when detail supplies outcomes', () => {
+    const legacy = {
+      currentStep: 'test',
+      holdDetail: null,
+      steps: [stepRow('build', 'succeeded'), stepRow('test', 'failed'), stepRow('repair', 'succeeded')],
+    };
+    const { layout } = renderDetail(legacy, stopped);
     expect(layout.loopBack).toBeUndefined();
-    expect(layout.steps.map(({ entry, state }) => `${entry.name}:${state}`)).toEqual(['build:done', 'test:failed']);
+    expect(layout.steps.map(({ entry, state }) => `${entry.name}:${state}`)).toEqual(['build:done', 'test:failed', 'repair:pending']);
+
+    const projected = renderDetail({
+      ...legacy,
+      stepNames: ['build', 'test', 'repair'],
+      stepOutcomes: { build: 'succeeded', repair: 'succeeded' },
+    }, stopped);
+    expect(projected.layout.steps.at(-1)?.state).toBe('done');
   });
 });
