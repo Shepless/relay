@@ -1,5 +1,5 @@
 import { recordKindOf, recordUrlOf, type RpcOutput, type RunId } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -54,16 +54,30 @@ export function UnreadDot() {
   return <StatusDot tone="primary" label="Unread" />;
 }
 
+/** Reset only the selected trigger's state, keeping the rail mounted. Each visit owns its RPC replies, even on A → B → A. */
+function useTriggerState<T extends string | boolean | number | readonly TriggerRun[] | null>(triggerId: Trigger['triggerId'], initial: T) {
+  const [{ owner, value }, setState] = useState({ owner: { triggerId }, value: initial });
+  if (owner.triggerId !== triggerId) setState({ owner: { triggerId }, value: initial });
+  const update = useCallback((next: SetStateAction<T>) => {
+    setState((current) => {
+      if (current.owner !== owner) return current;
+      const updated = typeof next === 'function' ? next(current.value) : next;
+      return updated === current.value ? current : { owner, value: updated };
+    });
+  }, [owner]);
+  return [value, update] as const;
+}
+
 /**
  * The trigger's newest runs, read on mount and again whenever its last run changes or ends (the `triggers` view says so),
  * or on `reload`. A failed read keeps the runs last shown beside its error; only the latest read's answer is kept.
  */
-export function useTriggerRuns(projectId: string, trigger: Trigger, starts: number) {
+export function useTriggerRuns(projectId: string, trigger: Trigger) {
   const socket = useTransport();
-  const [runs, setRuns] = useState<readonly TriggerRun[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(0);
   const { triggerId, lastRunId, lastRunStatus } = trigger;
+  const [runs, setRuns] = useTriggerState<readonly TriggerRun[] | null>(triggerId, null);
+  const [error, setError] = useTriggerState<string | null>(triggerId, null);
+  const [asked, setAsked] = useTriggerState<number>(triggerId, 0);
   useEffect(() => {
     let current = true;
     setError(null);
@@ -74,8 +88,8 @@ export function useTriggerRuns(projectId: string, trigger: Trigger, starts: numb
     return () => {
       current = false;
     };
-  }, [socket, projectId, triggerId, lastRunId, lastRunStatus, asked, starts]);
-  const reload = useCallback(() => setAsked((count) => count + 1), []);
+  }, [socket, projectId, triggerId, lastRunId, lastRunStatus, asked, setRuns, setError]);
+  const reload = useCallback(() => setAsked((count) => count + 1), [setAsked]);
   return { runs, error, reload };
 }
 
@@ -85,17 +99,18 @@ export function useTriggerRuns(projectId: string, trigger: Trigger, starts: numb
  */
 export function useMarkRead(projectId: string, trigger: Trigger) {
   const socket = useTransport();
-  const marked = useRef<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const { triggerId, unread } = trigger;
+  const marked = useRef<string | null>(null);
+  const [error, setError] = useTriggerState<string | null>(triggerId, null);
   const key = `${triggerId}:${trigger.lastRunId ?? ''}`;
   const mark = useCallback(() => {
     marked.current = key;
     setError(null);
     socket.call('triggers.markRead', { triggerId }, projectId).catch((failure: unknown) => setError(messageOf(failure)));
-  }, [socket, projectId, triggerId, key]);
+  }, [socket, projectId, triggerId, key, setError]);
   useEffect(() => {
-    if (unread && marked.current !== key) mark();
+    if (!unread) marked.current = null;
+    else if (marked.current !== key) mark();
   }, [unread, key, mark]);
   return { error, retry: mark };
 }
@@ -103,9 +118,10 @@ export function useMarkRead(projectId: string, trigger: Trigger) {
 /** Run now and Delete (through `ConfirmModal`): what is busy, and why the last call failed. */
 export function useTriggerActions(projectId: string, trigger: Trigger, ran: () => void) {
   const socket = useTransport();
-  const [busy, setBusy] = useState<'run' | 'remove' | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { triggerId } = trigger;
+  const [busy, setBusy] = useTriggerState<'run' | 'remove' | null>(triggerId, null);
+  const [confirming, setConfirming] = useTriggerState<boolean>(triggerId, false);
+  const [error, setError] = useTriggerState<string | null>(triggerId, null);
   const call = (what: 'run' | 'remove', send: () => Promise<unknown>, failed: string, done: () => void) => {
     if (busy !== null) return;
     setBusy(what);
@@ -121,7 +137,6 @@ export function useTriggerActions(projectId: string, trigger: Trigger, ran: () =
       },
     );
   };
-  const { triggerId } = trigger;
   return {
     busy, confirming, error,
     runNow: () => call('run', () => socket.call('triggers.test', { triggerId }, projectId), 'Not started', ran),
@@ -433,28 +448,14 @@ function RunDetailSkeleton() {
   );
 }
 
-function RunNotFound({ triggerTitle, phone, onBack }: { readonly triggerTitle: string; readonly phone: boolean; readonly onBack: () => void }) {
+function RunFallback({ history }: { readonly history: TriggerHistoryState }) {
+  if (history.runs !== null) {
+    return <EmptyState icon="circle-alert" title="This run isn't among the latest runs" description="Go back to see this trigger's recent runs." />;
+  }
+  if (history.error === null) return <RunDetailSkeleton />;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {!phone && (
-        <header className="flex shrink-0 flex-col px-6 pt-4">
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="arrow-left"
-            aria-label={`Back to ${triggerTitle}`}
-            onClick={onBack}
-            className="-ml-2 w-fit max-w-full justify-start text-muted-foreground hover:text-foreground"
-          >
-            <span className="truncate">{triggerTitle}</span>
-          </Button>
-        </header>
-      )}
-      <EmptyState
-        icon="circle-alert"
-        title="This run is no longer here"
-        description="It was removed with an older trigger version. Go back to see this trigger's runs."
-      />
+    <div className="px-4 py-4 md:px-6">
+      <Callout tone="destructive" icon="circle-alert" title={`Could not read its runs: ${history.error}`} actions={<Button size="sm" onClick={history.reload}>Retry</Button>} />
     </div>
   );
 }
@@ -530,20 +531,16 @@ function RunSavedFiles({ files, recordUrl, recordError, onOpen }: {
 }) {
   if (files.length === 0) return null;
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <div className="flex items-center gap-2">
-        <span className="relay-overline text-muted-foreground">Saved</span>
-        <span className="text-xs font-medium tabular-nums text-muted-foreground">{files.length}</span>
-      </div>
-      <ul aria-label="Saved artifacts" className="divide-y divide-hairline overflow-hidden rounded-lg border border-edge bg-card">
+    <FlatGroup label="Saved" count={files.length}>
+      <FlatList aria-label="Saved artifacts">
         {files.map((artifact) => (
-          <li key={artifact.path} className="min-w-0">
+          <FlatListRow key={artifact.path} className="px-1 md:px-0">
             <RecordRow artifact={artifact} recordUrl={recordUrl} openRecord={onOpen} />
-          </li>
+          </FlatListRow>
         ))}
-      </ul>
+      </FlatList>
       {recordError !== null && <Callout tone="destructive" icon="circle-alert" title={recordError} />}
-    </div>
+    </FlatGroup>
   );
 }
 
@@ -568,7 +565,7 @@ function withRunShell(renderShell: RenderRunShell | undefined, parts: RunShellPa
 function RunStepsList({ steps, onOpen }: { readonly steps: readonly RunStep[]; readonly onOpen: (step: RunStep) => void }) {
   if (steps.length === 0) return null;
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-1.5 px-4 md:px-0">
       <div className="flex items-center gap-2">
         <span className="relay-overline text-muted-foreground">Steps</span>
         <span className="text-xs font-medium tabular-nums text-muted-foreground">{steps.length}</span>
@@ -616,17 +613,19 @@ function RunDetailContent({ projectId, triggerTitle, run, phone, reload, onBack,
     </Button>
   ) : null;
   const body = (
-    <article aria-label="Run output" className="flex min-w-0 flex-1 flex-col gap-5 overflow-x-hidden overflow-y-auto px-4 pt-1 pb-6 md:px-6">
+    <article aria-label="Run output" className="flex min-w-0 flex-1 flex-col gap-5 overflow-x-hidden overflow-y-auto pt-1 pb-6 md:px-6">
       {run.endedAt === null && <RunSync key={`sync-${run.runId}`} projectId={projectId} runId={run.runId} onChanged={reload} />}
-      {stopAsk.error !== null && <Callout tone="destructive" icon="circle-alert" title={stopAsk.error} />}
-      <RunTrack steps={run.steps} ticking={running} />
-      {run.state === 'awaiting_gate' && (
-        <Callout tone="attention" icon="triangle-alert" title="Approve to continue" badges={<StatusBadge tone="needs_user" icon={false}>Needs you</StatusBadge>} stacked={phone}>
-          <GateControl runId={run.runId} steps={run.steps} resolveGate={resolveGate} />
-        </Callout>
-      )}
-      {run.error !== null && <Callout tone="destructive" icon="octagon-x" title="Run failed" description={<span role="alert" className="wrap-anywhere text-destructive">{run.error}</span>} />}
-      <RunReport run={run} />
+      <div className="flex min-w-0 flex-col gap-5 px-4 md:px-0">
+        {stopAsk.error !== null && <Callout tone="destructive" icon="circle-alert" title={stopAsk.error} />}
+        <RunTrack steps={run.steps} ticking={running} />
+        {run.state === 'awaiting_gate' && (
+          <Callout tone="attention" icon="triangle-alert" title="Approve to continue" badges={<StatusBadge tone="needs_user" icon={false}>Needs you</StatusBadge>} stacked={phone}>
+            <GateControl runId={run.runId} steps={run.steps} resolveGate={resolveGate} />
+          </Callout>
+        )}
+        {run.error !== null && <Callout tone="destructive" icon="octagon-x" title="Run failed" description={<span role="alert" className="wrap-anywhere text-destructive">{run.error}</span>} />}
+        <RunReport run={run} />
+      </div>
       <RunSavedFiles files={savedArtifactsOf(run)} recordUrl={recordUrl} recordError={recordError} onOpen={(path) => { setRecordError(null); setOpenedRecord(path); }} />
       <RunStepsList steps={run.steps} onOpen={setOpenedStep} />
       {openedRecord !== null && <OpenedRecord record={{ path: openedRecord, url: recordUrl(openedRecord) }} onClose={() => setOpenedRecord(null)} onFail={setRecordError} />}
@@ -653,16 +652,9 @@ interface TriggerRunDetailProps {
  */
 export function TriggerRunDetail({ projectId, triggerTitle, runId, history, phone, onBack, renderShell }: TriggerRunDetailProps) {
   const run = history.runs?.find((each) => each.runId === runId);
-  if (history.runs === null) {
-    const body = history.error !== null ? (
-      <div className="px-4 py-4 md:px-6">
-        <Callout tone="destructive" icon="circle-alert" title={`Could not read its runs: ${history.error}`} actions={<Button size="sm" onClick={history.reload}>Retry</Button>} />
-      </div>
-    ) : <RunDetailSkeleton />;
-    return withRunShell(renderShell, { header: null, footer: null, body });
-  }
   if (run === undefined) {
-    return withRunShell(renderShell, { header: null, footer: null, body: <RunNotFound triggerTitle={triggerTitle} phone={phone} onBack={onBack} /> });
+    const header = phone ? null : <DetailHeader back={{ label: triggerTitle, onBack }} title="Run output" />;
+    return withRunShell(renderShell, { header, footer: null, body: <RunFallback history={history} /> });
   }
   return <RunDetailContent projectId={projectId} triggerTitle={triggerTitle} run={run} phone={phone} reload={history.reload} onBack={onBack} renderShell={renderShell} />;
 }

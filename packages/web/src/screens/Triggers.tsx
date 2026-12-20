@@ -230,17 +230,16 @@ interface BrowserProps {
 function Browser(props: BrowserProps) {
   const { shown } = props.selection;
   if (shown === undefined) return <MobileTriggerList {...props} />;
-  return <SelectedTriggerBrowser key={shown.triggerId} {...props} trigger={shown} />;
+  return <SelectedTriggerBrowser {...props} trigger={shown} />;
 }
 
 function SelectedTriggerBrowser({ onNew, projectId, triggers, selection, phone, workflowTitle, changes, onEdit, trigger }: BrowserProps & { readonly trigger: Trigger }) {
   const titleOf = (each: Trigger): string => each.name || workflowTitle(each.workflowSlug);
   const title = titleOf(trigger);
   const wfTitle = workflowTitle(trigger.workflowSlug);
-  const [starts, setStarts] = useState(0);
-  const history = useTriggerRuns(projectId, trigger, starts);
+  const history = useTriggerRuns(projectId, trigger);
   const read = useMarkRead(projectId, trigger);
-  const actions = useTriggerActions(projectId, trigger, () => setStarts((count) => count + 1));
+  const actions = useTriggerActions(projectId, trigger, history.reload);
   const live = isTriggerLive(trigger, history.runs);
   const onOpenRun = (runId: RunId) => selection.openRun(trigger.triggerId, runId);
   const onCloseRun = () => selection.closeRun(trigger.triggerId);
@@ -297,10 +296,10 @@ function SelectedTriggerBrowser({ onNew, projectId, triggers, selection, phone, 
     <>
       <MasterDetail
         rail={rail}
-        detailHeader={<TriggerDetailHeader trigger={trigger} title={title} workflowTitle={wfTitle} actions={actions} live={live} embedded onEdit={edit} />}
+        detailHeader={<TriggerDetailHeader key={trigger.triggerId} trigger={trigger} title={title} workflowTitle={wfTitle} actions={actions} live={live} embedded onEdit={edit} />}
         drill={drill}
       >
-        <TriggerOutputPane trigger={trigger} actions={actions} read={read} history={history} onOpenRun={onOpenRun} />
+        <TriggerOutputPane key={trigger.triggerId} trigger={trigger} actions={actions} read={read} history={history} onOpenRun={onOpenRun} />
       </MasterDetail>
       <TriggerDeleteModal title={title} actions={actions} />
     </>

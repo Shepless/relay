@@ -25,6 +25,7 @@ function render() {
     subs: (name: string) => sent.filter((message) => message.type === 'view.sub' && message.view?.name === name).length,
     calls: (name: string) => named(name).map((message) => ({ input: message.call?.input, projectId: message.projectId })),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
+    fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
     show: (name: string, value: object) => say({ type: 'view.patch', subId: subOf(name), rev: (rev += 1), view: { name, value } }),
     end: (name: string) => say({ type: 'sub.error', subId: subOf(name), error: { code: 'failed', message: 'The project engine stopped' } }),
   };
@@ -137,6 +138,7 @@ test('desktop lists triggers beside the selected DetailHeader, disables Run now 
   expect(event.textContent).toContain('The baseline check fails');
   expect(event.getAttribute('aria-selected')).toBe('true');
   expect(heading()).toBe('Research');
+  await screen.answer('triggers.runs', { runs: [RUNNING] });
   expect(button('Run now').disabled).toBe(true);
   click('Enable Weekly review', cron);
   expect(screen.calls('triggers.toggle')).toEqual([{ input: { triggerId: CRON_ID, enabled: false }, projectId: 'p1' }]);
@@ -148,8 +150,11 @@ test('desktop lists triggers beside the selected DetailHeader, disables Run now 
   act(() => keyDown('ArrowDown'));
   expect(heading()).toBe('Research');
   await act(async () => keyDown(' '));
+  expect(document.activeElement).toBe(cron);
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${CRON_ID}`);
   expect(heading()).toBe('Weekly review');
+  await screen.fail('triggers.markRead', 'Previous trigger could not be marked read');
+  expect(document.body.textContent).not.toContain('Previous trigger could not be marked read');
   expect(document.body.textContent).toContain('2026-12-14 09:00 UTC');
   expect(button('Run now').disabled).toBe(false);
   click('Run now');
@@ -190,7 +195,7 @@ test('desktop drills a run inline via MasterDetail while keeping the rail docked
   expect(button('Back to Research')).toBeDefined();
   expect(output().querySelectorAll('ol[aria-label="Steps"] li').length).toBeGreaterThanOrEqual(2);
   expect(output().textContent).toContain('The culprit is a91c3e2.');
-  expect(output().querySelectorAll('ul[aria-label="Saved artifacts"] li')).toHaveLength(2);
+  expect(output().querySelectorAll('[role="list"][aria-label="Saved artifacts"] [role="listitem"] button')).toHaveLength(2);
   click('Stop');
   expect(screen.calls('pipeline.stop')).toEqual([{ input: { target: 'run', runId: RUN }, projectId: 'p1' }]);
   click('Open research transcript', output());
@@ -209,13 +214,18 @@ test('desktop drills a run inline via MasterDetail while keeping the rail docked
   expect(screen.calls('triggers.runs')).toHaveLength(1);
 });
 
-test('a stale ?run= deep link renders a not-found EmptyState with Back link', async () => {
+test('desktop run links keep Back available while loading, on read failure and after retry outside recent history', async () => {
   window.location.hash = `#/p/p1/triggers?trigger=${EVENT_ID}&run=missing-run`;
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [EVENT], unreadCount: 0 });
+  expect(button('Back to Research').disabled).toBe(false);
+  await screen.fail('triggers.runs', 'Read failed');
+  expect(button('Back to Research').disabled).toBe(false);
+  click('Retry');
+  expect(screen.calls('triggers.runs')).toHaveLength(2);
   await screen.answer('triggers.runs', { runs: [COMPLETED] });
-  expect(document.body.textContent).toContain('This run is no longer here');
+  expect(document.querySelector('[data-empty-state]')).not.toBeNull();
   click('Back to Research');
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
   expect(flatRows('Run history')).toHaveLength(1);
