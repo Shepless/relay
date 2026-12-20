@@ -141,7 +141,7 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
               <div
                 key={bucket}
                 aria-disabled={empty || undefined}
-                className="flex min-h-11 min-w-0 items-center justify-between gap-3 py-2 pointer-coarse:min-h-13"
+                className="touch-row flex min-h-10 min-w-0 items-center justify-between gap-3 py-2"
               >
                 <div className="min-w-0 flex-1">
                   <Checkbox checked={picked.has(bucket)} disabled={running.busy || empty} onCheckedChange={(on) => toggle(bucket, on)}>
