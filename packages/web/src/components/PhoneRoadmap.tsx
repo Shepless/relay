@@ -1,10 +1,9 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { ArchivedMilestones, MilestoneAttachments, MilestoneMenu, MilestoneProgress, shownMilestoneCode, type ArchivedPlan } from './MilestoneParts';
 import { Button } from './relay/Button';
-import { Icon } from './relay/Icon';
-import { Column, Row, Text } from './relay/Layout';
+import { Text } from './relay/Layout';
 import { DrillPage, MobileBody, MobileFooter } from './relay/Mobile';
-import { EmptyState, PanelRow } from './relay/Panel';
+import { EmptyState, FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { MILESTONE_STATUS_TONE } from './relay/Status';
 import { MilestoneBranch } from './MilestoneBranch';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
@@ -44,12 +43,12 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
   const ready = filter.scope === 'active' && milestones.length > 0 ? readyIn(index) : 0;
   return (
     <>
-      <MobileBody>
+      <MobileBody flush>
         {filter.scope === 'archived' ? (
-          <>
-            <Text variant="small" muted as="p" className="px-4 py-2">Showing archived milestones</Text>
+          <div className="flex min-w-0 flex-col gap-3 p-4">
+            <Text variant="small" muted as="p">Showing archived milestones</Text>
             <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} layout="stacked" />
-          </>
+          </div>
         ) : milestones.length === 0 ? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
           : <MilestoneRows milestones={milestones} onDrill={onDrill} />}
       </MobileBody>
@@ -60,25 +59,25 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
 
 function MilestoneRows({ milestones, onDrill }: { readonly milestones: readonly Milestone[]; readonly onDrill: (milestoneId: MilestoneId) => void }) {
   return (
-    <div className="flex min-w-0 shrink-0 flex-col divide-y divide-border tabular-nums">
+    <FlatList aria-label="Milestones">
       {milestones.map((each) => {
         const tone = MILESTONE_STATUS_TONE[each.status];
         const code = shownMilestoneCode(each);
         return (
-          <PanelRow key={each.milestoneId} touch top onClick={() => onDrill(each.milestoneId)}>
-            <Column gap={1} className="flex-1 gap-1.5!">
-              <Row gap={2}>
-                {code !== null && <Text variant="caption" muted>{code}</Text>}
-                <WorkStatus {...tone} />
-              </Row>
-              <Text variant="label" className="line-clamp-2 text-[15px] wrap-anywhere">{each.title}</Text>
-              <MilestoneProgress milestone={each} thin />
-            </Column>
-            <Icon name="chevron-right" className="mt-0.5 text-muted-foreground" />
-          </PanelRow>
+          <FlatListRow key={each.milestoneId}>
+            <StatusRow
+              layout="dense"
+              tone={tone.tone}
+              code={code}
+              title={each.title}
+              badge={tone.word}
+              meta={<span className="inline-flex items-center gap-2 [&_[role=progressbar]]:h-[3px] [&_[role=progressbar]]:w-20 [&_[role=progressbar]]:shrink-0"><MilestoneProgress milestone={each} thin /></span>}
+              onClick={() => onDrill(each.milestoneId)}
+            />
+          </FlatListRow>
         );
       })}
-    </div>
+    </FlatList>
   );
 }
 
@@ -95,26 +94,27 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
   const ready = plannedIn(milestone, index);
   return (
     <DrillPage
-      title={milestone.title}
+      title={code ?? 'Milestone'}
       backLabel="Roadmap"
       backTo={backTo}
       meta={<WorkStatus {...status} />}
       actions={<MilestoneMenu milestone={milestone} onArchive={onArchive} touch />}
       footer={ready === 0 ? null : <BuildReady key={milestone.milestoneId} projectId={projectId} count={ready} milestoneId={milestone.milestoneId} />}
+      flush
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2">
-        <SliceFilters index={index} milestone={milestone} phone filter={filter} onChange={onFilter} types={types} shownCount={entries.length} />
-      </div>
-      {milestone.purpose !== '' && <Text variant="small" muted as="p" title={milestone.purpose} className="line-clamp-2">{milestone.purpose}</Text>}
-      <Row gap={2} wrap>
-        {code !== null && <Text variant="caption" muted className="tabular-nums">{code}</Text>}
+      <div className="flex min-w-0 flex-col gap-3 px-4 pt-3">
+        <h2 className="title m-0 wrap-anywhere">{milestone.title}</h2>
+        {milestone.purpose !== '' && <Text variant="small" muted as="p" title={milestone.purpose} className="line-clamp-2">{milestone.purpose}</Text>}
         <MilestoneProgress milestone={milestone} />
-      </Row>
-      <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} touch />
-      <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
-      {milestone.slices.length === 0 ? <EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." />
-        : entries.length === 0 ? <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />
-        : <WorkRows>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</WorkRows>}
+        <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} touch />
+        <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+          <SliceFilters index={index} milestone={milestone} phone filter={filter} onChange={onFilter} types={types} shownCount={entries.length} />
+        </div>
+      </div>
+      {milestone.slices.length === 0 ? <div className="px-4 pb-4"><EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." /></div>
+        : entries.length === 0 ? <div className="px-4 pb-4"><EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} /></div>
+        : <WorkRows label={`${code ?? milestone.title} slices`}>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</WorkRows>}
     </DrillPage>
   );
 }

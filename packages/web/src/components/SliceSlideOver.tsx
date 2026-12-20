@@ -12,9 +12,10 @@ import { plainTitle } from './display-subject';
 import { Callout, Chip, Skeleton, TextLink } from './relay/Extras';
 import { Textarea } from './relay/Form';
 import { Icon, type IconName } from './relay/Icon';
+import { DrillPage } from './relay/Mobile';
 import { Panel, PanelRow } from './relay/Panel';
 import { SliceStatusIcon, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
-import { Sheet } from './relay/Templates';
+import { DetailHeader, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { httpUrl } from './preview/EmbedCanvas';
 import { NoteForm } from './release-parts';
@@ -32,10 +33,9 @@ type HoldDetail = NonNullable<Detail['holdDetail']>;
 /** Every hold with a reason card: all but the gate, which has its own. */
 type CardCode = Exclude<Extract<SliceStatus, { readonly code: string }>['code'], 'waiting_owner'>;
 
-interface SliceSlideOverProps {
+export interface SliceDetailProps {
   readonly projectId: string;
-  /** The slice shown, or null when the slide-over is closed. */
-  readonly sliceId: SliceId | null;
+  readonly sliceId: SliceId;
   /** Where the slice sits on the roadmap (`M6 · 07k`), shown as the breadcrumb over its title. */
   readonly place?: string | undefined;
   /** The slices it waits on, each opened from its pill. */
@@ -47,11 +47,64 @@ interface SliceSlideOverProps {
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
+interface SliceSlideOverProps extends Omit<SliceDetailProps, 'sliceId'> {
+  /** The slice shown, or null when the slide-over is closed. */
+  readonly sliceId: SliceId | null;
+}
+
+interface SliceDetailPaneProps extends SliceDetailProps {
+  /** Parent label for the back control (`M143 · Native Look & Feel` on desktop, short milestone code on mobile). */
+  readonly backLabel: string;
+  /** Where Back navigates on mobile `DrillPage`. */
+  readonly backTo: string;
+}
+
 export function SliceSlideOver({ sliceId, ...body }: SliceSlideOverProps) {
   // System settings take the screen: this sheet's scrim would otherwise cover the Settings Dock and its modal focus trap would
   // keep the dock from being used. The page keeps the slice, so the sheet returns when settings close.
   const settingsOpen = useLocation().settings !== null;
   return sliceId === null || settingsOpen ? null : <SliceBody key={sliceId} sliceId={sliceId} {...body} />;
+}
+
+const SLICE_BODY_CLASS = 'flex flex-col gap-4 text-[13px] [&>[data-slot=panel]]:rounded-none [&>[data-slot=panel]]:border-0 [&>[data-slot=panel]]:bg-transparent [&>[data-slot=panel]>header]:px-0';
+
+/** Inline slice detail pane: desktop `DetailHeader` (with `back`) or mobile full-screen `DrillPage` (no dialog sheet). */
+export function SliceDetailPane({ sliceId, backLabel, backTo, ...rest }: SliceDetailPaneProps) {
+  return <SliceDetailPaneBody key={sliceId} sliceId={sliceId} backLabel={backLabel} backTo={backTo} {...rest} />;
+}
+
+function SliceDetailPaneBody({ backLabel, backTo, ...props }: SliceDetailPaneProps) {
+  const detail = useSliceDetail(props);
+  if (detail.phone) {
+    return (
+      <DrillPage
+        title={detail.place ?? 'Slice'}
+        backLabel={backLabel}
+        backTo={backTo}
+        header={<DetailHeader title={detail.title} badges={detail.badges} />}
+        below={detail.navigation}
+        footer={detail.note ?? detail.controls}
+        overlays={detail.transcriptOverlay}
+        flush
+      >
+        <div className="px-4 py-4">{detail.body}</div>
+      </DrillPage>
+    );
+  }
+  return (
+    <>
+      <DetailHeader
+        back={{ label: backLabel, onBack: props.onClose }}
+        breadcrumb={detail.breadcrumb}
+        title={detail.title}
+        badges={detail.badges}
+        actions={detail.headerControls}
+      />
+      {detail.navigation}
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">{detail.body}</div>
+      {detail.transcriptOverlay}
+    </>
+  );
 }
 
 /** One read made when the component mounts; its answer, or why it failed. */
@@ -104,7 +157,8 @@ const sliceTitle = (item: { readonly title: string } | null) => plainTitle(item?
 
 const canPutBack = (shown: Shown | null) => shown !== null && allowed(shown.status).includes('Put back');
 
-function SliceBody({ projectId, sliceId, place: suppliedPlace, deps, queuePosition, onClose, onOpenSlice }: Omit<SliceSlideOverProps, 'sliceId'> & { readonly sliceId: SliceId }) {
+/** Shared slice detail state and sub-views used by `SliceSlideOver`, `SliceDetailPane`, and `MasterDetail` inline drill. */
+export function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queuePosition, onClose, onOpenSlice }: SliceDetailProps) {
   const socket = useTransport();
   const phone = useMediaQuery(BELOW_MD);
   const [tab, setTab] = useState<SliceTab>('overview');
@@ -125,23 +179,38 @@ function SliceBody({ projectId, sliceId, place: suppliedPlace, deps, queuePositi
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
   ) : null;
   const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
+  const headerControls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={false} inHeader onPutBack={() => setPutting(true)} />;
   const title = sliceTitle(item.value);
   const notice = holdOf({ tab, shown, projectId, actions, phone, changes });
+  const header = sliceHeader(place, shown, pr);
+  const navigation = <SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />;
+  const body = (
+    <div className={SLICE_BODY_CLASS}>
+      {shown !== null ? (
+        <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} notice={notice} branch={pr?.deliveryBranch} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
+          place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
+      ) : entry.status !== 'error' && <div aria-busy="true" aria-label="Loading slice"><Skeleton className="shimmer h-24" /></div>}
+    </div>
+  );
+  const transcriptOverlay = <AgentTranscriptSlideOver projectId={projectId} agent={liveTranscriptOf(opened, detail, code, title)} onClose={() => setOpened(null)} />;
+  return { phone, place, title, ...header, note, controls, headerControls, navigation, body, transcriptOverlay };
+}
+
+function SliceBody(props: SliceDetailProps) {
+  const detail = useSliceDetail(props);
   return (
     <>
-    <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh] [&>footer]:justify-end [&>header>div]:items-start"
-      wrapTitle title={title}
-      {...sliceHeader(place, shown, pr)}
-      footer={phone ? note ?? controls : controls}
-      below={<SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />}>
-      <div className="flex flex-col gap-4 px-4 py-4 text-[13px] md:px-6 [&>[data-slot=panel]]:rounded-none [&>[data-slot=panel]]:border-0 [&>[data-slot=panel]]:bg-transparent [&>[data-slot=panel]>header]:px-0">
-        {shown !== null ? (
-          <SliceContent projectId={projectId} sliceId={sliceId} changes={changes} shown={shown} tab={tab} notice={notice} branch={pr?.deliveryBranch} phone={phone} note={note} plan={planOf(item)} runs={runs.runs} deps={deps}
-            place={place} actions={actions} onOpenSlice={onOpenSlice} onOpenTranscript={setOpened} />
-        ) : entry.status !== 'error' && <div aria-busy="true" aria-label="Loading slice"><Skeleton className="shimmer h-24" /></div>}
-      </div>
-    </Sheet>
-    <AgentTranscriptSlideOver projectId={projectId} agent={liveTranscriptOf(opened, detail, code, title)} onClose={() => setOpened(null)} />
+      <Sheet open onOpenChange={(open) => !open && props.onClose()} kind="inspector" className="max-md:h-[92vh] [&>footer]:justify-end [&>header>div]:items-start"
+        wrapTitle title={detail.title}
+        breadcrumb={detail.breadcrumb}
+        badges={detail.badges}
+        footer={detail.phone ? detail.note ?? detail.controls : detail.controls}
+        below={detail.navigation}>
+        <div className="px-4 py-4 md:px-6">
+          {detail.body}
+        </div>
+      </Sheet>
+      {detail.transcriptOverlay}
     </>
   );
 }
@@ -322,13 +391,15 @@ const ACTION_ICON: Partial<Record<Act, IconName>> = { Build: 'wrench', Retry: 'r
 interface SliceActionsProps {
   readonly status: SliceStatus;
   readonly actions: Actions;
-  /** The sticky phone footer: 44px buttons sharing its width. */
+  /** The sticky phone footer: 36px drawn buttons sharing its width. */
   readonly touch: boolean;
+  /** Desktop inline `DetailHeader`: compact `sm` actions aligned to the right without `mr-auto`. */
+  readonly inHeader?: boolean;
   readonly onPutBack: () => void;
 }
 
-/** The slice's actions as buttons in the sticky footer: the sheet shows them in one place, never both. */
-function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) {
+/** The slice's actions as buttons in the sticky footer or desktop `DetailHeader`: shown in one place, never both. */
+function SliceActions({ status, actions, touch, inHeader = false, onPutBack }: SliceActionsProps) {
   const [confirming, setConfirming] = useState(false);
   const acts = allowed(status);
   // only a slice that never ran can be deleted; anything with a run keeps its history
@@ -338,13 +409,13 @@ function SliceActions({ status, actions, touch, onPutBack }: SliceActionsProps) 
   };
   return (
     <>
-      {deletable && <ActionMenu label="Slice actions" size="md" items={[
+      {deletable && <ActionMenu label="Slice actions" size={inHeader ? 'sm' : 'md'} {...(touch ? { className: 'flex-none!' } : {})} items={[
         { id: 'delete', label: 'Delete slice', icon: 'trash-2', destructive: true, disabled: actions.busy, onSelect: () => setConfirming(true) },
       ]} />}
       {acts.map((act) => (
-        <Button key={act} variant={act === 'Build' || act === 'Retry' ? 'primary' : 'outline'} size="md"
+        <Button key={act} variant={act === 'Build' || act === 'Retry' ? 'primary' : 'outline'} size={inHeader ? 'sm' : 'md'}
           block={touch && (act === 'Stop' || act === 'Put back')}
-          className={act === 'Stop' || act === 'Unqueue' ? 'mr-auto rounded-full' : 'rounded-full'}
+          className={!inHeader && (act === 'Stop' || act === 'Unqueue') ? 'mr-auto rounded-full' : 'rounded-full'}
           {...(ACTION_ICON[act] && { icon: ACTION_ICON[act] })} disabled={actions.busy}
           onClick={act === 'Put back' ? onPutBack : () => void run[act]()}>{act}</Button>
       ))}

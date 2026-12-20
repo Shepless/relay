@@ -1,17 +1,15 @@
 import { isDone, type SliceId } from '@relay-v3/contract';
 import { useState, type MouseEvent, type ReactNode } from 'react';
-import { cn } from '../ui/cn';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { HIGHLIGHT } from './MilestoneParts';
 import { PrBadge } from './PrBadge';
 import { Button } from './relay/Button';
-import { StatusRow } from './relay/Panel';
+import { FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { SLICE_STATUS_TONE, StatusDot, type StatusTone, workTypeFromSlug } from './relay/Status';
 import { CueText, cueOf, isReady, statusText, type Entry, type PlanIndex } from './work-index';
 
-export function WorkRows({ children }: { readonly children: ReactNode }) {
-  return <div className="min-w-0 shrink-0 tabular-nums not-has-[[data-slice]]:overflow-hidden not-has-[[data-slice]]:rounded-lg not-has-[[data-slice]]:bg-card">{children}</div>;
+export function WorkRows({ label, children }: { readonly label?: string | undefined; readonly children: ReactNode }) {
+  return <FlatList aria-label={label}>{children}</FlatList>;
 }
 
 export function WorkStatus({ tone, word }: { readonly tone: StatusTone; readonly word: string }) {
@@ -69,15 +67,11 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
     setBusy(false);
   };
   return (
-    <div
+    <FlatListRow
       data-slice={slice.sliceId}
-      data-highlighted={highlighted || undefined}
-      aria-current={selected || undefined}
-      className={cn(
-        'group/slice relative rounded-sm wrap-anywhere before:pointer-events-none before:absolute before:right-3 before:top-0 before:left-10 before:h-px before:bg-hairline first:before:hidden md:before:left-16',
-        highlighted && HIGHLIGHT,
-        selected ? 'bg-sidebar-accent' : 'hover:bg-secondary focus-within:bg-secondary',
-      )}
+      selected={selected}
+      highlighted={highlighted}
+      className="group/slice"
     >
       <StatusRow
         layout="dense"
@@ -95,6 +89,6 @@ export function SliceRow({ projectId, entry, index, layout, opened, highlighted,
         onClick={() => onOpen(slice.sliceId)}
       />
       {error !== null && <p role="alert" className="small px-4 pb-2 text-destructive">{error}</p>}
-    </div>
+    </FlatListRow>
   );
 }

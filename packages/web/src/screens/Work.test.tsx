@@ -80,7 +80,7 @@ const card = (sliceId: SliceId) => document.querySelector<HTMLElement>(`[data-sl
 /** The pressable row or card inside a slice's wrapper. */
 const pressable = (sliceId: SliceId) => card(sliceId).querySelector<HTMLElement>('[role="button"]') as HTMLElement;
 const dialog = () => document.querySelector('[role="dialog"]');
-const openSliceHeader = () => dialog()?.querySelector('header')?.textContent;
+const detailHeader = () => document.querySelector('[data-slot="detail-header"]');
 const press = (element: Element, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
 /** Types into a React-controlled input as the browser does: the native value, then `input`. */
 const type = (input: HTMLInputElement, value: string) => act(() => {
@@ -162,8 +162,16 @@ test('the Roadmap rail picks a milestone whose slices are rows with their badge,
   expect(dialog()).toBeNull();
   await click(pressable(BLOCKED));
   await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
-  expect(openSliceHeader()).toContain('M6 › 03');
-  await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement); // the inspector's Close is an icon button
+  expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}&slice=${BLOCKED}`);
+  expect(dialog()).toBeNull();
+  expect(railItem('Work screen').getAttribute('aria-selected')).toBe('true');
+  expect(detailHeader()?.textContent).toContain('M6 › 03');
+  expect(byLabel('Slice details').textContent).toContain('Overview');
+  expect(byLabel('Slice details').textContent).toContain('Timeline');
+  await click(byLabel('Back to M6 · Work screen'));
+  expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
+  expect(detailHeader()).toBeNull();
+  expect(railItem('Work screen').getAttribute('aria-selected')).toBe('true');
   await click(button('Build ready · 2'));
   expect(screen.calls('pipeline.build').at(-1)).toEqual({ target: 'ready', milestoneId: M1 });
   await click(railItem('Cutover'));
@@ -172,7 +180,12 @@ test('the Roadmap rail picks a milestone whose slices are rows with their badge,
   expect(document.querySelector('[aria-label="Cutover dependency graph"]')).not.toBeNull();
   await click(seg('List'));
   act(() => pressable(LATER).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  expect(dialog()).not.toBeNull();
+  expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M2}&slice=${LATER}`);
+  expect(dialog()).toBeNull();
+  expect(detailHeader()?.textContent).toContain('M7 › 01');
+  await click(railItem('Work screen'));
+  expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M2}`);
+  expect(detailHeader()).toBeNull();
 });
 test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly its slices and milestones, and Clear highlight drops them', async () => {
   const scrolled: Element[] = [];
@@ -314,11 +327,29 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
 
     await click(milestoneRow('Work screen'));
     expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
+    expect(document.querySelector('h1')?.textContent).toBe('M6');
+    expect(Array.from(document.querySelectorAll('h2')).map((each) => each.textContent)).toEqual(['Work screen']);
+    expect(document.querySelector('[data-slot="flat-list"]')?.parentElement?.className).not.toMatch(/(?:^|\s)p-4(?:\s|$)/);
     expect(rowTitles()).toEqual([MERGED, READY, BLOCKED, RUNNING, QUEUED, GATE, DECIDE, STOPPED, QUOTA, RETRY]);
     // stacked rows open the slice and take no in-place action
     expect(card(READY).querySelector('button')).toBeNull();
     await click(button('Build ready · 2'));
     expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready', milestoneId: M1 }]);
+
+    // tapping a slice pushes a full-screen DrillPage with short place in TopBar and gate Approve inline (no dialog sheet)
+    await click(pressable(GATE));
+    expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}&slice=${GATE}`);
+    expect(dialog()).toBeNull();
+    expect(document.querySelector('h1')?.textContent).toBe('M6 · 06');
+    expect(document.querySelectorAll('[data-slot="detail-header"] h2')).toHaveLength(1);
+    await screen.answer('roadmap.item', { title: 'Gate card', plan: '' });
+    await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'active', ...hold('waiting_owner') });
+    expect(detailHeader()?.textContent).toBe('Gate cardFeature·At gate');
+    await click(button('Approve'));
+    expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
+    await click(byLabel('Back to M6'));
+    expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
+    expect(rowTitles()).toHaveLength(10);
 
     await click(byLabel('Search slices'));
     await type(byLabel<HTMLInputElement>('Search slices'), 'contract');
@@ -411,20 +442,24 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
     delete (window as Partial<Window>).matchMedia;
   }
 });
-test('a ?slice= deep link opens that slice and closing it clears only ?slice', async () => {
-  const screen = await render(`#/p/p1/work?slice=${BLOCKED}`);
-  await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
-  expect(openSliceHeader()).toContain('M6 › 03');
-  await click(dialog()?.querySelector('button[aria-label="Close"]') as HTMLElement);
+test('a ?slice= deep link opens that slice inline, auto-selects its milestone, and closing it clears only ?slice', async () => {
+  const screen = await render(`#/p/p1/work?slice=${LATER}`);
+  await screen.show('slice', { ...DETAIL, sliceId: LATER, state: 'planned' });
   expect(dialog()).toBeNull();
+  expect(railItem('Cutover').getAttribute('aria-selected')).toBe('true');
+  expect(detailHeader()?.textContent).toContain('M7 › 01');
+  await click(byLabel('Back to M7 · Cutover'));
+  expect(detailHeader()).toBeNull();
+  expect(railItem('Cutover').getAttribute('aria-selected')).toBe('true');
   expect(window.location.hash).toBe('#/p/p1/work');
 });
-test('a ?slice= that is no slice id opens nothing', async () => { await render('#/p/p1/work?slice=not-a-slice'); expect(dialog()).toBeNull(); });
+test('a ?slice= that is no slice id opens nothing', async () => { await render('#/p/p1/work?slice=not-a-slice'); expect(dialog()).toBeNull(); expect(detailHeader()).toBeNull(); });
 test('Roadmap approval targets the selected gate', async () => {
   const screen = await render();
   await click(pressable(GATE));
   await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'active', ...hold('waiting_owner') });
-  await click(button('Approve', dialog() as HTMLElement));
+  expect(dialog()).toBeNull();
+  await click(button('Approve'));
   expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
 });
 
@@ -486,7 +521,8 @@ test('at 390px the milestone list places Build ready in the footer outside the s
     const screen = await render();
     const row = Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes('Work screen'))!;
     const buildAll = button('Build ready · 3');
-    const body = row.parentElement?.parentElement;
+    const body = row.closest('[data-slot="flat-list"]')?.parentElement;
+    expect(body?.className).not.toMatch(/(?:^|\s)p-4(?:\s|$)/);
     expect(body?.contains(buildAll)).toBe(false);
     expect(body?.nextElementSibling?.contains(buildAll)).toBe(true);
     await click(buildAll);

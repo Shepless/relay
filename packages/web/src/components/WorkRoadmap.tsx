@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { BuildReady, plannedIn } from './BuildReady';
 import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, shownMilestoneCode, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
 import { MilestoneBranch } from './MilestoneBranch';
@@ -10,9 +10,11 @@ import { Row, Spacer, Text } from './relay/Layout';
 import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { MILESTONE_STATUS_TONE } from './relay/Status';
-import { MasterDetail, Rail, RailItem } from './relay/Templates';
+import { DetailHeader, MasterDetail, Rail, RailItem } from './relay/Templates';
 import { RoadmapGraph } from './RoadmapGraph';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
+import { useSliceDetail } from './SliceSlideOver';
+import type { SliceDep } from './SliceTabs';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
@@ -37,6 +39,8 @@ interface WorkRoadmapProps {
   readonly opened?: SliceId | null;
   readonly index: PlanIndex;
   readonly onOpen: (sliceId: SliceId) => void;
+  /** Desktop: clears the inline drilled slice (on Back or when switching milestones in the rail). */
+  readonly onCloseSlice?: () => void;
   /** The milestone a link opens on; a later link chooses again, the owner's own pick stands until then. */
   readonly initialMilestoneId: MilestoneId | null;
   /** The slice rows and rail milestones a link highlights, exactly these. */
@@ -135,12 +139,22 @@ function ArchivedDetail({ layout, projectId, milestone, empty, archived, changes
   );
 }
 
-type DesktopProps =WorkRoadmapProps & { readonly railHeader: ReactNode; readonly empty: ReactNode; readonly milestone: Milestone | undefined; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
+type DesktopProps = WorkRoadmapProps & { readonly railHeader: ReactNode; readonly empty: ReactNode; readonly milestone: Milestone | undefined; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
 
-/** The rail of live milestones beside the chosen one's header (its progress, layout, Build ready and `⋯`) and rows or graph. */
-function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, types, archived, changes, railHeader, empty, milestone, onChoose, onArchive }: DesktopProps) {
+const milestoneLabel = (milestone: Milestone) => {
+  const code = shownMilestoneCode(milestone);
+  return code === null ? milestone.title : `${code} · ${milestone.title}`;
+};
+
+/** The rail of live milestones beside the chosen one's header (its progress, layout, Build ready and `⋯`) and rows or graph, or the inline drilled slice. */
+function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onCloseSlice, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, types, archived, changes, railHeader, empty, milestone, onChoose, onArchive }: DesktopProps) {
   const [mode, setMode] = useState<'list' | 'graph'>('list');
   const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
+  const closeSlice = onCloseSlice ?? (() => undefined);
+  const choose = (milestoneId: MilestoneId) => {
+    onChoose(milestoneId);
+    if (opened !== null) closeSlice();
+  };
 
   const rail = (
     <Rail label="Milestones" count={plan.milestones.length}>
@@ -149,7 +163,7 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
         const code = shownMilestoneCode(each);
         const highlighted = highlightMilestoneIds.has(each.milestoneId);
         return (
-          <RailItem key={each.milestoneId} selected={each.milestoneId === milestone?.milestoneId} onClick={() => onChoose(each.milestoneId)}>
+          <RailItem key={each.milestoneId} selected={each.milestoneId === milestone?.milestoneId} onClick={() => choose(each.milestoneId)}>
             <span data-highlighted={highlighted || undefined} className={cn('flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-1 tabular-nums', highlighted && HIGHLIGHT)}>
               <Row gap={2}>
                 {code !== null && <Text variant="caption" muted>{code}</Text>}
@@ -193,12 +207,76 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
       <MilestoneAttachments key={`attached-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} />
     </>
   );
+  const listBar = <SliceFilters index={index} milestone={milestone} phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter} />;
+  const content = mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows entries={entries} projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />;
+  if (opened !== null) {
+    return (
+      <DrilledMasterDetail
+        key={opened}
+        layout={layout}
+        detailHeader={header}
+        listBar={listBar}
+        projectId={projectId}
+        sliceId={opened}
+        index={index}
+        backLabel={milestoneLabel(milestone)}
+        onCloseSlice={closeSlice}
+        onOpenSlice={onOpen}
+      >
+        {content}
+      </DrilledMasterDetail>
+    );
+  }
+  return <MasterDetail {...layout} detailHeader={header} listBar={listBar}>{content}</MasterDetail>;
+}
+
+interface DrilledMasterDetailProps {
+  readonly layout: { readonly railHeader: ReactNode; readonly rail: ReactNode };
+  readonly detailHeader: ReactNode;
+  readonly listBar: ReactNode;
+  readonly projectId: string;
+  readonly sliceId: SliceId;
+  readonly index: PlanIndex;
+  readonly backLabel: string;
+  readonly onCloseSlice: () => void;
+  readonly onOpenSlice: (sliceId: SliceId) => void;
+  readonly children: ReactNode;
+}
+
+/** Keeps `MasterDetail`'s rail mounted while drilling the right pane inline into the selected slice. */
+function DrilledMasterDetail({ layout, detailHeader, listBar, projectId, sliceId, index, backLabel, onCloseSlice, onOpenSlice, children }: DrilledMasterDetailProps) {
+  const entry = index.entries.get(sliceId);
+  const deps = useMemo<readonly SliceDep[]>(() => (entry?.slice.deps ?? []).flatMap((dep) => {
+    const found = index.entries.get(dep);
+    return found === undefined ? [] : [{ sliceId: dep, place: found.place, status: found.status }];
+  }), [entry, index]);
+  const detail = useSliceDetail({
+    projectId,
+    sliceId,
+    place: entry?.place,
+    deps,
+    queuePosition: index.queue.get(sliceId),
+    onClose: onCloseSlice,
+    onOpenSlice,
+  });
   return (
-    <MasterDetail {...layout} detailHeader={header} listBar={
-      <SliceFilters index={index} milestone={milestone} phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter} />
-    }>
-      {mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows entries={entries} projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />}
-    </MasterDetail>
+    <>
+      <MasterDetail
+        {...layout}
+        detailHeader={detailHeader}
+        listBar={listBar}
+        drill={{
+          backLabel,
+          onBack: onCloseSlice,
+          header: <DetailHeader breadcrumb={detail.breadcrumb} title={detail.title} badges={detail.badges} actions={detail.headerControls} />,
+          below: detail.navigation,
+          children: detail.body,
+        }}
+      >
+        {children}
+      </MasterDetail>
+      {detail.transcriptOverlay}
+    </>
   );
 }
 
@@ -219,7 +297,7 @@ function SliceRows({ entries, projectId, milestone, index, opened, onOpen, highl
   if (milestone.slices.length === 0) return <EmptyState size="panel" icon="square-kanban" description="This milestone has no slices yet. Slices appear once the Lead has planned it." />;
   if (entries.length === 0) return <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />;
   return (
-    <WorkRows>
+    <WorkRows label={`${milestoneLabel(milestone)} slices`}>
       {entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="inline" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}
     </WorkRows>
   );
