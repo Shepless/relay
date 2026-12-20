@@ -246,7 +246,7 @@ test('climbing up navDepthOf from a direct deep link replaces in place so Back n
   expect(window.history.length).toBe(startLen);
 });
 
-test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirection/useDrillTargetKey push on deeper or same-depth target switches only', () => {
+test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirection/useDrillTargetKey push on deeper or same-depth target switches only', async () => {
   expect([
     '#/home',
     '#/home?milestone=m1',
@@ -317,8 +317,9 @@ test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirec
   });
   act(() => navigate('#/home'));
   expect(seen.at(-1)).toEqual({ dir: null, key: '' });
-  return act(() => settled).then(() => {
-    expect(window.location.hash).toBe('#/home');
-    act(() => root.unmount());
-  });
+  // React's act() thenable returns undefined from then(), so it must be awaited
+  // (not chained) or the test finishes before jsdom teardown.
+  await act(() => settled);
+  expect(window.location.hash).toBe('#/home');
+  act(() => root.unmount());
 });
