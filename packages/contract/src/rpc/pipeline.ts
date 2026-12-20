@@ -1,5 +1,5 @@
 import { ABTEST_APPLY_TARGETS, ABTEST_STEPS, abTestCandidate, abTestCard, abTestStart } from '../abtest';
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string } from '../schema';
 import {
   count,
   dispatchId,
@@ -192,6 +192,10 @@ export const PIPELINE_PROCEDURES = {
       currentStep: nullable(name),
       /** The latest run's full ordered workflow steps (repair only once dispatched), so steps not yet reached show as upcoming; absent while the slice waits to be built. */
       stepNames: optional(array(name)),
+      /** Finished outcomes of the latest attempts on the track. Steps with no such outcome are pending or current. */
+      stepOutcomes: optional(record(oneOf(['succeeded', 'failed']))),
+      /** The active return arrow from the recovery/gate/replan origin back to where checks restarted. */
+      loopBack: optional(object({ from: name, to: name })),
       /** Each step of the latest run as its latest attempt stands; `durationMs` once that attempt ended; `dispatchId`: that attempt. */
       steps: array(object({ name, type: name, status: name, durationMs: optional(nullable(count)), dispatchId: optional(dispatchId), ...stepFields })),
       /** Every dispatch still running in the latest run, each with its worker session: dual-review lanes of one step share a name, so `steps` shows only one of them. Absent when none runs. */

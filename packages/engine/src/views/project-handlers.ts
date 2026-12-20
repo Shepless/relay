@@ -9,7 +9,8 @@ import { assertSavedRecord } from '../tools/records';
 import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { searchRoadmap } from './roadmap-search';
-import { carriedReplan, returnOrigin, ruledTrackStatus, stepNamesOf, trackVerdict } from './work-rail';
+import { carriedReplan, recoveryScopeWarnedSql, returnOrigin, trackVerdict } from './work-rail';
+import { projectTrack, ruledTrackStatus } from './track';
 
 type Target = RpcInput<'roadmap.item'>;
 /** Where a check run's output is kept; without it a failed check shows the failure its step recorded. */
@@ -151,9 +152,10 @@ export const resultOf = (outcome: string | null): Result => (outcome === PASSED 
 
 /** The slice's latest run, through `runs_slice`. */
 const LATEST_RUN = `SELECT r.id, r.pipeline_json AS pipeline,
-    CASE WHEN r.ended_at IS NULL THEN (${returnOrigin('r.id')}) END AS origin
+    CASE WHEN r.ended_at IS NULL THEN (${returnOrigin('r.id')}) END AS origin,
+    CASE WHEN r.ended_at IS NULL THEN (${recoveryScopeWarnedSql('r.id')}) ELSE 0 END AS scopeWarned
   FROM runs AS r WHERE r.slice_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT 1`;
-type LatestRun = { id: string; pipeline: string; origin: string | null };
+type LatestRun = { id: string; pipeline: string; origin: string | null; scopeWarned: number };
 /** A dispatch's standing: running until it ends, then how it ended. */
 const statusSql = (alias = ''): string => {
   const column = (name: string): string => `${alias}${name}`;
@@ -244,24 +246,41 @@ const REVIEW_OUTCOME: Record<string, Revision['outcome']> = {
   approve: 'approved', approve_with_fixes: 'approved_with_fixes', changes_needed: 'changes', needs_decision: 'needs_decision',
 };
 
-/** The latest run's steps and its workflow's full ordered step names; a slice put back to planned (or queued again) waits to be built
+/** The latest run's steps and its projected track (order, surviving outcomes, and return arrow); a slice put back to planned (or queued again) waits to be built
  * afresh, so its stopped run's steps are not its track. */
-function latestTrack(conn: Pick<SqlConnection, 'prepare'>, row: SliceRow, run: LatestRun | undefined) {
-  if (run === undefined || row.state === 'planned' || row.state === 'queued') return { steps: [], stepNames: [] };
-  const steps: SliceDetail['steps'][number][] = (conn.prepare(STEPS).all(run.id, row.replanDispatchId) as (StepRow & { verdict: ReviewVerdict | null })[])
-    .map(({ verdict, ...step }) => stepOf({ ...step, status: ruledTrackStatus(step.status, verdict) }));
-  const reached = new Set(steps.map(step => step.name));
-  const names = stepNamesOf(run.pipeline, name => reached.has(name), row.currentStep);
-  const { origin } = run;
-  const at = row.currentStep === null ? -1 : names.indexOf(row.currentStep);
-  if (origin === null || at < 0) return { steps, stepNames: names };
-  const downstream = new Set(names.slice(at + 1));
-  if (downstream.has(origin) && !reached.has(origin)) {
-    steps.push({ name: origin, type: 'gate', status: 'succeeded' });
-  }
-  const projected = steps.map(step => downstream.has(step.name) && step.name !== origin && step.status === 'succeeded'
-    ? { ...step, status: 'pending' } : step);
-  return { steps: projected, stepNames: names };
+function latestTrack(
+  conn: Pick<SqlConnection, 'prepare'>,
+  row: SliceRow,
+  run: LatestRun | undefined,
+): Pick<SliceDetail, 'steps' | 'stepNames' | 'stepOutcomes' | 'loopBack'> {
+  if (run === undefined || row.state === 'planned' || row.state === 'queued') return { steps: [] };
+  const rows = conn.prepare(STEPS).all(run.id, row.replanDispatchId) as (StepRow & { verdict: ReviewVerdict | null })[];
+  const steps: SliceDetail['steps'][number][] = rows.map(({ verdict, ...step }) => stepOf({ ...step, status: ruledTrackStatus(step.status, verdict) }));
+  const attempts = Object.fromEntries(rows.map((step) => [step.name, {
+    outcome: step.endedAt === null ? null : step.status,
+    verdict: step.verdict,
+    elapsedMs: step.durationMs,
+  }]));
+  const track = projectTrack({
+    pipeline: run.pipeline,
+    attempts,
+    currentStep: row.currentStep,
+    origin: run.origin,
+    scopeWarned: run.scopeWarned === 1,
+    stopped: holdOf(row)?.code === 'stopped',
+  });
+  if (track.stepNames.length === 0) return { steps };
+  const projected = steps.map((step) => (
+    step.endedAt !== null && !Object.hasOwn(track.stepOutcomes, step.name) && step.status === 'succeeded'
+      ? { ...step, status: 'pending' }
+      : step
+  ));
+  return {
+    steps: projected,
+    stepNames: track.stepNames,
+    stepOutcomes: track.stepOutcomes,
+    ...(track.loopBack === undefined ? {} : { loopBack: track.loopBack }),
+  };
 }
 
 /** Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions, its ticked tasks and
@@ -278,10 +297,14 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
   const checks = sliceChecks(conn, sliceId);
   const attachments = readEffectiveAttachments(conn, sliceId);
   const lanes = latest === null ? [] : (conn.prepare(LANES).all(latest) as { dispatchId: DispatchId; sessionId: SessionId | null }[]);
-  const { steps, stepNames } = latestTrack(conn, row, run);
+  const { steps, stepNames, stepOutcomes, loopBack } = latestTrack(conn, row, run);
   return {
     sliceId: row.sliceId, state: row.state, hold: holdOf(row), holdDetail: parsed(row.holdDetail), nextRetryAt: row.nextRetryAt,
-    workflowSlug: row.workflowSlug, currentStep: row.currentStep, ...(stepNames.length === 0 ? {} : { stepNames }), steps,
+    workflowSlug: row.workflowSlug, currentStep: row.currentStep,
+    ...(stepNames === undefined ? {} : { stepNames }),
+    ...(stepOutcomes === undefined ? {} : { stepOutcomes }),
+    ...(loopBack === undefined ? {} : { loopBack }),
+    steps,
     ...(lanes.length === 0 ? {} : { lanes }),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),
     tasksDone: tasks.map((task) => task.position), ...(attachments.length === 0 ? {} : { attachments }),

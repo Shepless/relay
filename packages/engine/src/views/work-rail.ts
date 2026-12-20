@@ -4,13 +4,13 @@
 // statement reads the Playbook runs (every open one and the 4 last finished, from their chat cards), and runs again only
 // when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A dispatch of an
 // active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
-import { enabledSteps, RESERVED_STEP_NAMES, stepOutputOf, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
+import { enabledSteps, stepOutputOf, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
-import { approves } from '../pipeline/dual-review';
 import { parkedStepName, stepStatusOf } from '../pipeline/playbook-steps';
-import { REPLAN } from '../pipeline/policy';
+import { REBASE_REPAIR, REPLAN } from '../pipeline/policy';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
+import { projectTrack } from './track';
 
 type WorkRail = Extract<ViewPatch['view'], { name: 'workRail' }>['value'];
 type RailSlice = WorkRail['active'][number];
@@ -62,6 +62,11 @@ export const returnOrigin = (run: string) => `SELECT CASE e.kind
     )))
   ORDER BY e.id DESC LIMIT 1`;
 
+/** Whether a rebase repair of `run` since its latest review strayed out of scope (`repair_scope_warning`). */
+export const recoveryScopeWarnedSql = (run: string) => `EXISTS (SELECT 1 FROM step_dispatches AS sr JOIN pipeline_events AS se ON se.dispatch_id = sr.id
+    WHERE sr.run_id = ${run} AND sr.step_name = '${REBASE_REPAIR}' AND se.kind = 'repair_scope_warning'
+      AND sr.rowid > (SELECT coalesce(max(sv.rowid), 0) FROM step_dispatches AS sv WHERE sv.run_id = ${run} AND sv.step_type = 'review'))`;
+
 /**
  * An active slice's run, its running dispatch (the run's newest unended one, by `step_dispatches_active`) and its run's
  * workflow snapshot, by primary keys. The unique dispatch key supplies the latest attempt per step of that run.
@@ -77,6 +82,7 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, coalesce(lr.created_at, s.updated_
     ) END) AS stepStartedAt,
     lr.pipeline_json AS pipeline,
     (${returnOrigin('pr.run_id')}) AS origin,
+    (${recoveryScopeWarnedSql('pr.run_id')}) AS scopeWarned,
     (SELECT json_group_object(step, json_array(outcome, resolvedVerdict, elapsedMs)) FROM (
       SELECT a.step_name AS step, CASE WHEN a.ended_at IS NOT NULL THEN coalesce(a.outcome, a.state) END AS outcome,
         CASE WHEN a.ended_at IS NOT NULL THEN max(0, a.ended_at - a.created_at) END AS elapsedMs,
@@ -87,7 +93,7 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, coalesce(lr.created_at, s.updated_
       SELECT step_name, outcome, max(0, ended_at - created_at) AS elapsedMs, verdict AS resolvedVerdict, attempt
       FROM step_dispatches WHERE id = (${carriedReplan('pr.run_id', 'pr.replan_dispatch_id')})
     )) AS attempts`;
-const NO_LIVE = 'NULL AS liveRunId, NULL AS runStartedAt, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS origin, NULL AS attempts';
+const NO_LIVE = 'NULL AS liveRunId, NULL AS runStartedAt, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS origin, 0 AS scopeWarned, NULL AS attempts';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -180,6 +186,7 @@ interface RailRow extends HoldColumns {
   readonly stepStartedAt: number | null;
   readonly pipeline: string | null;
   readonly origin: string | null;
+  readonly scopeWarned: number;
   readonly attempts: string | null;
 }
 
@@ -188,78 +195,27 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, origin, attempts, ...shown } = row;
-  return [arm, { ...shown, hold: holdOf({ ...shown, unifiedCode, holdMessage, holdSince }),
+  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, origin, scopeWarned, attempts, ...shown } = row;
+  const hold = holdOf({ ...shown, unifiedCode, holdMessage, holdSince });
+  return [arm, { ...shown, hold,
     ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
     ...(runStartedAt === null ? {} : { runStartedAt }), ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
     ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
-    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin) }, liveRunId];
+    ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin, scopeWarned === 1, hold?.code === 'stopped') }, liveRunId];
 };
 
-/** The enabled steps of a run's workflow snapshot; none when it holds no step list (a legacy or minimal snapshot). */
-function workflowStepsOf(pipeline: string | null) {
-  const workflow = pipeline === null ? null : JSON.parse(pipeline) as Partial<Workflow> | null;
-  return workflow && Array.isArray(workflow.steps) ? enabledSteps({ steps: workflow.steps }) : [];
-}
-
-/** Keep dispatched repairs in workflow order even after the runner returns to an earlier step. */
-function trackSteps(pipeline: string | null, includeRepair: (name: string) => boolean, currentStep: string | null) {
-  return workflowStepsOf(pipeline).filter(step => step.step_type !== 'repair' || step.step_name === currentStep || includeRepair(step.step_name));
-}
-
-function trackNames(steps: ReturnType<typeof trackSteps>, currentStep: string | null, includeRecovery: (name: string) => boolean): string[] {
-  const names = steps.map(step => step.step_name);
-  for (const name of RESERVED_STEP_NAMES) {
-    if ((name !== currentStep && !includeRecovery(name)) || names.includes(name)) continue;
-    // Replan restarts verification. Once that pass reaches Merge the recovery is behind it.
-    const merge = name === REPLAN && name !== currentStep ? steps.findIndex(step => step.step_type === 'merge') : -1;
-    names.splice(merge < 0 ? names.length : merge, 0, name);
-  }
-  return names;
-}
-
-/** A run's full ordered step names (the slice's detail track): none when its snapshot holds no steps. */
-export function stepNamesOf(pipeline: string | null, reached: (name: string) => boolean, currentStep: string | null): string[] {
-  return trackNames(trackSteps(pipeline, reached, currentStep), currentStep, reached);
-}
-
-export function ruledTrackStatus(outcome: string, verdict: ReviewVerdict | null): string {
-  return outcome === 'succeeded' && verdict !== null && !approves(verdict) ? 'failed' : outcome;
-}
-
-/** How a finished attempt ended, for the track; none while it runs or was interrupted. */
-function attemptOutcome([outcome, verdict]: [string | null, ReviewVerdict | null, number | null]): 'succeeded' | 'failed' | null {
-  if (outcome === null || outcome === 'interrupted') return null;
-  return ruledTrackStatus(outcome, verdict) === 'succeeded' ? 'succeeded' : 'failed';
-}
-
-/** Only successful recovery attempts survive a return to an earlier step. */
-function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null, origin: string | null): Partial<RailSlice> {
-  const attempts = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
-  const reached = (name: string) => Object.hasOwn(attempts, name);
-  const succeeded = (name: string) => reached(name) && attempts[name] != null && attemptOutcome(attempts[name]) === 'succeeded';
-  const steps = trackSteps(pipeline, succeeded, currentStep);
-  const names = trackNames(steps, currentStep, succeeded);
-  // Gates advance without a dispatch. Only reaching a later normal step proves approval, since recovery can bypass a gate.
-  const types = new Map(steps.map(step => [step.step_name, step.step_type]));
-  const progress = names.findLastIndex(name => types.has(name) && types.get(name) !== 'repair'
-    && (name === currentStep || reached(name)));
-  const at = currentStep === null ? -1 : names.indexOf(currentStep);
-  if (names.length === 0) return {};
-  const keepDownstream = (name: string) => (origin === null || name === origin)
-    && (types.get(name) === 'repair' || !types.has(name)) && succeeded(name);
-  const stepOutcomes = Object.fromEntries(names.flatMap((name, index) => {
-    const gate = types.get(name) === 'gate';
-    const downstream = at >= 0 && index > at;
-    if (gate && (downstream ? name === origin : index < progress)) return [[name, 'succeeded'] as const];
-    // Steps after the current one are still to come: an earlier pass's outcome there is stale.
-    if (downstream && !keepDownstream(name)) return [];
-    const attempt = reached(name) ? attempts[name] : undefined;
-    const outcome = attempt && attemptOutcome(attempt);
-    return outcome ? [[name, outcome] as const] : [];
-  }));
-  const stepDurationsMs = names.map(name => Object.hasOwn(stepOutcomes, name) ? attempts[name]?.[2] ?? null : null);
-  return { stepNames: names, stepOutcomes, stepDurationsMs, stepTypes: Object.fromEntries(types), ...(at < 0 ? {} : { stepIndex: at + 1, stepTotal: names.length }) };
+function trackOf(pipeline: string | null, attemptsJson: string | null, currentStep: string | null, origin: string | null, scopeWarned: boolean, stopped: boolean): Partial<RailSlice> {
+  const raw = attemptsJson === null ? {} : JSON.parse(attemptsJson) as Record<string, [string | null, ReviewVerdict | null, number | null]>;
+  const attempts = Object.fromEntries(Object.entries(raw).map(([step, [outcome, verdict, elapsedMs]]) => [step, { outcome, verdict, elapsedMs }]));
+  const { stepNames, stepOutcomes, stepDurationsMs, stepTypes, stepIndex, stepTotal, loopBack } = projectTrack({
+    pipeline, attempts, currentStep, origin, scopeWarned, stopped,
+  });
+  if (stepNames.length === 0) return {};
+  return {
+    stepNames, stepOutcomes, stepDurationsMs, stepTypes,
+    ...(stepIndex === undefined ? {} : { stepIndex, stepTotal }),
+    ...(loopBack === undefined ? {} : { loopBack }),
+  };
 }
 
 /** Whether two field values show the same: equal, or flat objects (a hold) with equal fields. */

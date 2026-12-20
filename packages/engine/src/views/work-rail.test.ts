@@ -453,7 +453,8 @@ async function expectTracks(engine: ReturnType<typeof testEngine>, currentStep: 
   const detail = await projectHandlers(conn, () => 10)['pipeline.slice']({ sliceId: slice(1), limit: 1 });
   expect(rail).toMatchObject({ currentStep, stepOutcomes: { [origin]: 'succeeded' } });
   expect(detail.stepNames).toEqual(rail?.stepNames);
-  expect(detail.steps).toContainEqual(expect.objectContaining({ name: origin, status: 'succeeded' }));
+  expect(detail.stepOutcomes).toEqual(rail?.stepOutcomes);
+  expect(detail.loopBack).toEqual(rail?.loopBack);
   return { rail, detail };
 }
 
@@ -524,10 +525,8 @@ test.each([false, true])('a revised gate yields to the latest return with Repair
   for (const step of [enabled ? 'repair' : 'build', 'test', 'review']) {
     const repaired = enabled && step !== 'repair';
     const { rail, detail } = await expectTracks(engine, step, repaired ? 'repair' : 'human_gate');
-    if (repaired) {
-      expect(rail?.stepOutcomes?.human_gate).toBeUndefined();
-      expect(detail.steps.some(entry => entry.name === 'human_gate')).toBe(false);
-    }
+    expect(detail.steps.some(entry => entry.name === 'human_gate')).toBe(false);
+    if (repaired) expect(rail?.stepOutcomes?.human_gate).toBeUndefined();
     expect(rail?.stepOutcomes?.merge).toBeUndefined();
     await runner.advance(id);
   }
@@ -552,6 +551,44 @@ test("stamping a running slice step's route pushes its runner and model live, th
   const pushed = rails(engine.sent);
   expect(pushed).toHaveLength(2);
   expect(pushed[1]?.active[0]).toMatchObject({ activeRunner: 'codex', activeModel: 'live-model', stepStartedAt: 3, stepIndex: 1, stepTotal: 2 });
+});
+
+test('workRail and pipeline.slice share merge-recovery ordering, scope warnings, and stopped loopBack omission', async () => {
+  const engine = engineWith([{ n: 1, state: 'active', updatedAt: 1 }]);
+  const { conn } = engine;
+  const id = slice(1);
+  conn.prepare('INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)')
+    .run(RUN(1), id, 'o', JSON.stringify(DEFAULT_WORKFLOW_TEMPLATES.feature), 'active', 'delivery');
+  conn.prepare('INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, 1)').run(id, RUN(1));
+  conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, verdict, created_at, updated_at, ended_at) VALUES
+    ('b1', '${RUN(1)}', 'build', 'agent', 1, 'ended', 'succeeded', NULL, 1, 2, 2),
+    ('t1', '${RUN(1)}', 'test', 'command', 1, 'ended', 'succeeded', NULL, 2, 3, 3),
+    ('v1', '${RUN(1)}', 'review', 'review', 1, 'ended', 'succeeded', 'approve', 3, 4, 4),
+    ('r1', '${RUN(1)}', 'repair', 'repair', 1, 'ended', 'succeeded', NULL, 4, 5, 5),
+    ('m1', '${RUN(1)}', 'merge', 'merge', 1, 'ended', 'failed', NULL, 5, 6, 6),
+    ('rb1', '${RUN(1)}', 'rebase_repair', 'repair', 1, 'ended', 'succeeded', NULL, 6, 9, 9),
+    ('t2', '${RUN(1)}', 'test', 'command', 2, 'running', NULL, NULL, 9, 9, NULL)`);
+  conn.prepare("INSERT INTO pipeline_events (slice_id, run_id, dispatch_id, kind, at) VALUES (?, ?, 'rb1', 'dispatch', 9)").run(id, RUN(1));
+  conn.prepare("UPDATE slices SET current_step = 'test' WHERE id = ?").run(id);
+
+  // In-scope rebase_repair keeps review succeeded and loops back from rebase_repair to test.
+  const inScope = await expectTracks(engine, 'test', 'rebase_repair');
+  expect(inScope.rail?.stepNames).toEqual(['build', 'test', 'review', 'repair', 'rebase_repair', 'merge']);
+  expect(inScope.rail?.stepOutcomes).toEqual({ build: 'succeeded', review: 'succeeded', repair: 'succeeded', rebase_repair: 'succeeded' });
+  expect(inScope.rail?.loopBack).toEqual({ from: 'rebase_repair', to: 'test' });
+
+  // Scope warning on rebase_repair drops review's surviving outcome identically in both views.
+  conn.prepare("INSERT INTO pipeline_events (slice_id, run_id, dispatch_id, kind, data_json, at) VALUES (?, ?, 'rb1', 'repair_scope_warning', '{\"files\":[\"other.ts\"]}', 10)").run(id, RUN(1));
+  const warned = await expectTracks(engine, 'test', 'rebase_repair');
+  expect(warned.rail?.stepOutcomes).toEqual({ build: 'succeeded', repair: 'succeeded', rebase_repair: 'succeeded' });
+  expect(warned.detail.steps.find(step => step.name === 'review')?.status).toBe('pending');
+  expect(warned.rail?.loopBack).toEqual({ from: 'rebase_repair', to: 'test' });
+
+  // Stopping the slice omits loopBack in both views.
+  conn.prepare("UPDATE slices SET hold_code = 'stopped', hold_message = 'Stopped', hold_since = 11 WHERE id = ?").run(id);
+  const stopped = await expectTracks(engine, 'test', 'rebase_repair');
+  expect(stopped.rail?.loopBack).toBeUndefined();
+  expect(stopped.detail.loopBack).toBeUndefined();
 });
 
 test('a run snapshot with no step list leaves the slice without step progress', () => {

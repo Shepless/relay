@@ -12,6 +12,7 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import type { Changes } from './hub';
 import { plainConnection } from '../pipeline/fixture';
 import { projectHandlers, RELEASES, RUNS, releasesSource, sliceSource } from './project-handlers';
+import { workRailSource } from './work-rail';
 import { leasedBy, type LeaseClient } from './session';
 import { settingsHandlers } from './settings-handlers';
 
@@ -214,7 +215,8 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
   const workflow = { steps: ['build', 'test', 'repair', 'merge'].map((step) => ({ step_name: step, step_type: step === 'repair' ? 'repair' : 'agent', enabled: true })) };
   engine.conn.db.prepare('UPDATE runs SET pipeline_json = ? WHERE id = ?').run(JSON.stringify(workflow), HELD_RUN);
   expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).stepNames).toEqual(['build', 'test', 'merge']);
-  engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at)
+  engine.conn.db.exec(`UPDATE slices SET current_step = 'repair' WHERE id = '${SLICE}';
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at)
       VALUES ('d4', '${HELD_RUN}', 'repair', 'repair', 1, 'running', 31, 31);`);
   expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).stepNames).toEqual(['build', 'test', 'repair', 'merge']);
   for (const state of ['planned', 'queued']) {
@@ -728,6 +730,33 @@ test('the releases view tags a partial milestone on a released train as not rele
     .toEqual([['m1', 1, 2, true], ['m2', 1, 3, false]]);
   conn.db.exec("UPDATE slices SET state = 'released', release_id = 't1' WHERE id = 'b'");
   expect(releasesSource(conn).load().releases[0]?.milestones?.map(({ released }) => released)).toEqual([true, false]);
+});
+
+test('pipeline.slice surfaces stepOutcomes and loopBack matching workRail without synthetic gate rows', async () => {
+  const engine = engineOf();
+  const workflow = {
+    steps: [
+      { step_name: 'build', step_type: 'agent', enabled: true },
+      { step_name: 'test', step_type: 'command', enabled: true },
+      { step_name: 'review', step_type: 'review', enabled: true },
+      { step_name: 'human_gate', step_type: 'gate', enabled: true },
+      { step_name: 'merge', step_type: 'merge', enabled: true },
+    ],
+  };
+  engine.conn.db.exec(`${SEED}
+    UPDATE runs SET pipeline_json = '${JSON.stringify(workflow)}' WHERE id = '${RUN}';
+    INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${SLICE}', '${RUN}', 1) ON CONFLICT(slice_id) DO UPDATE SET run_id = '${RUN}';
+    UPDATE slices SET current_step = 'test', hold_code = NULL, hold_message = NULL, hold_since = NULL, hold_detail_json = NULL WHERE id = '${SLICE}';
+    INSERT INTO pipeline_events (slice_id, run_id, kind, data_json, at)
+      VALUES ('${SLICE}', '${RUN}', 'gate_changes_requested', '{"from":"human_gate"}', 26);`);
+  const detail = await rpc(engine, 'pipeline.slice', { sliceId: SLICE });
+  const rail = workRailSource(engine.conn).load().active[0];
+  expect(detail.stepNames).toEqual(['build', 'test', 'review', 'human_gate', 'merge']);
+  expect(detail.stepOutcomes).toEqual({ build: 'succeeded', human_gate: 'succeeded' });
+  expect(detail.loopBack).toEqual({ from: 'human_gate', to: 'test' });
+  expect(detail.steps.some((step) => step.name === 'human_gate')).toBe(false);
+  expect({ stepNames: rail?.stepNames, stepOutcomes: rail?.stepOutcomes, loopBack: rail?.loopBack })
+    .toEqual({ stepNames: detail.stepNames, stepOutcomes: detail.stepOutcomes, loopBack: detail.loopBack });
 });
 
 test('pipeline.slice surfaces a review\'s explicit lookClosely, else hunks derived from its placed findings ([must] first), in the same queries', () => {
