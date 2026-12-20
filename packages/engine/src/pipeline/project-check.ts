@@ -192,9 +192,12 @@ async function runOne(
   return { result, last: result.classification === 'timed_out' && deadline !== undefined && now() >= deadline };
 }
 
-/** The changed-file list's path as the environment of a check that names it. */
+/**
+ * The changed-file list's path as the environment of a check that names it. Every other check has the variable unset, so
+ * one inherited from the engine's own environment (e.g. an outer check) never passes as this slice's list.
+ */
 const listEnv = ({ command }: ProjectCheck, listFile: string | undefined): Pick<CommandOptions, 'env'> =>
-  listFile && command.includes(CHANGED_FILES_ENV) ? { env: { [CHANGED_FILES_ENV]: listFile } } : {};
+  ({ env: { [CHANGED_FILES_ENV]: listFile && command.includes(CHANGED_FILES_ENV) ? listFile : undefined } });
 
 /** The limits a run is given, each only when set (the runner's options take no explicit `undefined`). */
 const limitsOf = (timeoutMs: number | undefined, idleTimeoutMs: number | undefined, onOutput: ((chunk: string) => void) | undefined): Partial<Pick<CommandOptions, 'timeoutMs' | 'idleTimeoutMs' | 'onOutput'>> => ({
