@@ -433,13 +433,12 @@ interface SheetProps {
 
 type SheetHeadProps = Pick<SheetProps, 'title' | 'wrapTitle' | 'breadcrumb' | 'badges' | 'actions'> & {
   readonly bottom: boolean;
-  readonly dragProps?: ComponentProps<'header'>;
 };
 
-function SheetHead({ bottom, dragProps, title, wrapTitle, breadcrumb, badges, actions }: SheetHeadProps) {
+function SheetHead({ bottom, title, wrapTitle, breadcrumb, badges, actions }: SheetHeadProps) {
   return (
     <header
-      {...dragProps}
+      data-slot="sheet-head"
       className={cn('flex shrink-0 flex-col gap-2', bottom ? 'touch-none select-none px-4 pt-2 pb-2' : 'px-6 pt-4 pb-3.5')}
     >
       {bottom ? <span aria-hidden="true" data-slot="sheet-drag-handle" className="mx-auto -mb-1 h-1 w-9 shrink-0 rounded-full bg-input" /> : null}
@@ -495,6 +494,7 @@ export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right
     <UiSheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         ref={swipe.contentRef}
+        {...swipe.dragProps}
         side={bottom ? 'bottom' : side}
         aria-describedby={undefined}
         onEscapeKeyDown={onEscapeKeyDown}
@@ -502,7 +502,7 @@ export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right
         // the footer carries the bottom inset itself, so the sheet adds none under it
         className={cn('gap-0 overflow-hidden', kind === 'inspector' && 'md:w-sheet-lg md:max-w-sheet-lg', bottom && footer && 'pb-0', className)}
       >
-        <SheetHead bottom={bottom} dragProps={swipe.dragProps} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
+        <SheetHead bottom={bottom} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
         {below}
         <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
         {footer ? <footer className={cn('flex shrink-0 flex-wrap gap-2 border-t border-hairline px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}

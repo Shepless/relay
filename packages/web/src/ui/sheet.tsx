@@ -60,24 +60,88 @@ const FLICK_MIN_DISTANCE_PX = 24;
 const FLICK_VELOCITY_PX_PER_MS = 0.55;
 const AXIS_LOCK_PX = 6;
 const SNAP_BACK_CLEAR_MS = 280;
-const INTERACTIVE_DRAG_IGNORE = 'button, a, input, textarea, select, [role="button"]';
+const FALLBACK_SHEET_EXTENT_PX = 320;
+const HEADER_DRAG_IGNORE = 'button, a, input, textarea, select, [role="button"]';
+const TEXT_FIELD_IGNORE = 'input, textarea, select, [contenteditable="true"], [contenteditable=""]';
 
 interface SheetDrag {
   readonly pointerId: number;
   readonly startX: number;
   readonly startY: number;
   readonly startTime: number;
+  readonly target: EventTarget | null;
   locked: boolean;
 }
 
-function isInteractiveDragTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(INTERACTIVE_DRAG_IGNORE) !== null;
+function matchesSelector(target: EventTarget | null, selector: string): boolean {
+  return target instanceof Element && target.closest(selector) !== null;
 }
 
-function clearSheetMotion(el: HTMLDivElement | null) {
-  if (!el) return;
-  el.style.transform = '';
-  el.style.transition = '';
+function hasScrolledAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let node = target instanceof Element ? target : null;
+  while (node && node !== boundary) {
+    if (node.scrollTop > 0) return true;
+    node = node.parentElement;
+  }
+  return boundary.scrollTop > 0;
+}
+
+function findSheetOverlay(el: HTMLElement | null): HTMLElement | null {
+  if (!el) return null;
+  let sibling = el.previousElementSibling;
+  while (sibling) {
+    if (sibling instanceof HTMLElement && sibling.dataset.slot === 'sheet-overlay') return sibling;
+    sibling = sibling.previousElementSibling;
+  }
+  return null;
+}
+
+function clearOverlayMotion(overlay: HTMLElement | null) {
+  if (!overlay) return;
+  overlay.style.opacity = '';
+  overlay.style.transition = '';
+  overlay.style.animation = '';
+}
+
+function clearSheetMotion(el: HTMLDivElement | null, overlay?: HTMLElement | null) {
+  if (el) {
+    el.style.transform = '';
+    el.style.transition = '';
+    el.style.animation = '';
+  }
+  clearOverlayMotion(overlay ?? findSheetOverlay(el));
+}
+
+function releaseForDismiss(el: HTMLDivElement | null, overlay: HTMLElement | null) {
+  // Keep dragged transform/opacity so the from-less close keyframes glide on from the release state.
+  if (el) {
+    el.style.transition = '';
+    el.style.animation = '';
+  }
+  if (overlay) {
+    overlay.style.transition = '';
+    overlay.style.animation = '';
+  }
+}
+
+function sheetDragOpacity(edge: SwipeEdge, el: HTMLElement, offset: number): string {
+  const rect = el.getBoundingClientRect();
+  const extent = edge === 'left' ? rect.width : rect.height;
+  const range = extent > 0 ? extent : FALLBACK_SHEET_EXTENT_PX;
+  const progress = Math.min(1, Math.max(0, Math.abs(offset) / range));
+  return String(Number((1 - progress).toFixed(3)));
+}
+
+function applyDragStyles(el: HTMLDivElement, overlay: HTMLElement | null, edge: SwipeEdge, offset: number) {
+  // Cancel any in-flight open animation so inline transform/opacity always win immediately in the CSS cascade.
+  el.style.animation = 'none';
+  el.style.transition = 'none';
+  el.style.transform = swipeTransform(edge, offset);
+  if (overlay) {
+    overlay.style.animation = 'none';
+    overlay.style.transition = 'none';
+    overlay.style.opacity = sheetDragOpacity(edge, el, offset);
+  }
 }
 
 function capturePointer(target: HTMLElement, pointerId: number) {
@@ -118,8 +182,35 @@ function tryLockHorizontal(drag: SheetDrag, event: ReactPointerEvent<HTMLElement
   return 'locked';
 }
 
+function tryLockVerticalDown(drag: SheetDrag, event: ReactPointerEvent<HTMLElement>, el: HTMLElement): 'locked' | 'pending' | 'abort' {
+  const absX = Math.abs(event.clientX - drag.startX);
+  const dy = event.clientY - drag.startY;
+  const absY = Math.abs(dy);
+  if (absX < AXIS_LOCK_PX && absY < AXIS_LOCK_PX) return 'pending';
+  if (dy <= 0 || absX >= absY || hasScrolledAncestor(drag.target, el) || hasScrolledAncestor(event.target, el)) return 'abort';
+  drag.locked = true;
+  capturePointer(event.currentTarget, event.pointerId);
+  return 'locked';
+}
+
+function canStartDrag(edge: SwipeEdge, event: ReactPointerEvent<HTMLElement>, el: HTMLElement): { readonly start: boolean; readonly locked: boolean } {
+  if (edge === 'bottom' && matchesSelector(event.target, '[data-slot="sheet-head"]')) {
+    return { start: !matchesSelector(event.target, HEADER_DRAG_IGNORE), locked: true };
+  }
+  if (matchesSelector(event.target, TEXT_FIELD_IGNORE)) return { start: false, locked: false };
+  if (edge === 'bottom' && hasScrolledAncestor(event.target, el)) return { start: false, locked: false };
+  return { start: true, locked: false };
+}
+
+function hasPendingMotion(el: HTMLDivElement, overlay: HTMLElement | null): boolean {
+  const sheetDirty = el.style.transform !== '' || el.style.transition !== '' || el.style.animation !== '';
+  const overlayDirty = overlay !== null && (overlay.style.opacity !== '' || overlay.style.transition !== '' || overlay.style.animation !== '');
+  return sheetDirty || overlayDirty;
+}
+
 export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: boolean) => void) | undefined) {
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<SheetDrag | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
 
@@ -130,30 +221,40 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
 
   // React nulls refs before useEffect cleanup on unmount, so clear inline styles as the node detaches.
   const setContentRef = useCallback((el: HTMLDivElement | null) => {
-    if (el === null && contentRef.current !== null) clearSheetMotion(contentRef.current);
+    if (el === null && contentRef.current !== null) {
+      clearSheetMotion(contentRef.current, overlayRef.current);
+      overlayRef.current = null;
+    }
     contentRef.current = el;
+    if (el !== null) overlayRef.current = findSheetOverlay(el);
   }, []);
 
   useEffect(() => {
     if (!edge) {
       dragRef.current = null;
       clearReset();
-      clearSheetMotion(contentRef.current);
+      clearSheetMotion(contentRef.current, overlayRef.current);
     }
     return () => {
       dragRef.current = null;
       clearReset();
-      clearSheetMotion(contentRef.current);
+      clearSheetMotion(contentRef.current, overlayRef.current);
     };
   }, [edge, clearReset]);
 
   const snapBack = useCallback((el: HTMLDivElement) => {
     clearReset();
+    const overlay = overlayRef.current ?? findSheetOverlay(el);
+    overlayRef.current = overlay;
     el.style.transition = 'transform var(--overlay-open) var(--ease-drawer-open)';
     el.style.transform = 'translate3d(0, 0, 0)';
+    if (overlay && (overlay.style.opacity !== '' || overlay.style.transition !== '')) {
+      overlay.style.transition = 'opacity var(--overlay-open) var(--ease-drawer-open)';
+      overlay.style.opacity = '1';
+    }
     const finish = () => {
       clearReset();
-      clearSheetMotion(el);
+      clearSheetMotion(el, overlay);
     };
     const onEnd = (event: TransitionEvent) => {
       if (event.target === el && event.propertyName === 'transform') finish();
@@ -167,13 +268,15 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
   }, [clearReset]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!edge || dragRef.current !== null || event.button > 0) return;
-    // The bottom handle captures at once, so its buttons must be skipped. The left drawer is mostly buttons and only
-    // captures once a drag locks horizontally past AXIS_LOCK_PX; a still tap never locks and keeps its click.
-    const locked = edge === 'bottom';
-    if (locked && isInteractiveDragTarget(event.target)) return;
+    const el = contentRef.current;
+    if (!edge || !el || dragRef.current !== null || event.button > 0) return;
+    // The bottom sheet head captures at once (skipping buttons/inputs). Non-header content and the left drawer only
+    // capture once a drag locks past AXIS_LOCK_PX; a still tap never locks and keeps its click.
+    const { start, locked } = canStartDrag(edge, event, el);
+    if (!start) return;
     clearReset();
-    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), locked };
+    overlayRef.current = findSheetOverlay(el);
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), target: event.target, locked };
     if (locked) capturePointer(event.currentTarget, event.pointerId);
   };
 
@@ -182,12 +285,13 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     const el = contentRef.current;
     if (!edge || !drag || drag.pointerId !== event.pointerId || !el) return;
     if (!drag.locked) {
-      const lock = tryLockHorizontal(drag, event);
+      const lock = edge === 'left' ? tryLockHorizontal(drag, event) : tryLockVerticalDown(drag, event, el);
       if (lock === 'abort') dragRef.current = null;
       if (lock !== 'locked') return;
     }
-    el.style.transition = 'none';
-    el.style.transform = swipeTransform(edge, swipeOffset(edge, drag, event));
+    const overlay = overlayRef.current ?? findSheetOverlay(el);
+    overlayRef.current = overlay;
+    applyDragStyles(el, overlay, edge, swipeOffset(edge, drag, event));
   };
 
   const finishDrag = (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
@@ -197,14 +301,15 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     if (!drag.locked) return;
     releasePointer(event.currentTarget, event.pointerId);
     const el = contentRef.current;
+    const overlay = overlayRef.current ?? findSheetOverlay(el);
     const distance = cancelled ? 0 : Math.abs(swipeOffset(edge, drag, event));
     if (!cancelled && shouldDismissSheet(distance, performance.now() - drag.startTime)) {
-      // Keep the dragged offset: the from-less `sheet-out-*` keyframes play on from it, and setContentRef clears it on unmount.
       clearReset();
+      releaseForDismiss(el, overlay);
       onOpenChange?.(false);
       return;
     }
-    if (el && (el.style.transform !== '' || el.style.transition !== '')) snapBack(el);
+    if (el && hasPendingMotion(el, overlay)) snapBack(el);
   };
 
   const dragProps = edge ? {

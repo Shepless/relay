@@ -412,8 +412,13 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     });
 
     const content = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+    const overlay = () => document.querySelector<HTMLElement>('[data-slot="sheet-overlay"]')!;
     const header = () => content().querySelector<HTMLElement>('header')!;
     const handle = () => content().querySelector<HTMLElement>('[data-slot="sheet-drag-handle"]')!;
+
+    vi.spyOn(content(), 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 400, width: 390, height: 400, toJSON: () => ({}),
+    });
 
     expect(handle()).not.toBeNull();
     expect(header().className).toContain('touch-none');
@@ -425,6 +430,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
       dispatchPointer(closeBtn, 'pointermove', 160);
     });
     expect(content().style.transform).toBe('');
+    expect(overlay().style.opacity).toBe('');
     act(() => {
       dispatchPointer(closeBtn, 'pointerup', 160);
       closeBtn.click();
@@ -433,19 +439,23 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
     onOpenChange.mockClear();
 
-    // Short slow drag tracks translate3d (clamped at 0 upward), snaps back without closing, and clears styles
+    // Short slow drag tracks translate3d (clamped at 0 upward), kills open animation, dims scrim, snaps back, and clears styles
     act(() => {
       dispatchPointer(header(), 'pointerdown', 100);
       dispatchPointer(header(), 'pointermove', 80);
     });
     expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
     expect(content().style.transition).toBe('none');
+    expect(content().style.animation).toBe('none');
+    expect(overlay().style.animation).toBe('none');
+    expect(overlay().style.opacity).toBe('1');
 
     act(() => {
       vi.advanceTimersByTime(400);
       dispatchPointer(header(), 'pointermove', 148);
     });
     expect(content().style.transform).toBe('translate3d(0px, 48px, 0px)');
+    expect(overlay().style.opacity).toBe('0.88');
 
     act(() => {
       dispatchPointer(header(), 'pointerup', 148);
@@ -453,6 +463,8 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
     expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
+    expect(overlay().style.opacity).toBe('1');
+    expect(overlay().style.transition).toBe('opacity var(--overlay-open) var(--ease-drawer-open)');
 
     act(() => {
       vi.advanceTimersByTime(220);
@@ -463,17 +475,30 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     });
     expect(content().style.transform).toBe('');
     expect(content().style.transition).toBe('');
+    expect(content().style.animation).toBe('');
+    expect(overlay().style.opacity).toBe('');
+    expect(overlay().style.transition).toBe('');
+    expect(overlay().style.animation).toBe('');
 
-    // Drag past 84px dismisses and keeps its offset so the close animation slides on from it
+    // Drag past 84px dismisses, clears animation so close keyframes play, and keeps dragged offset/opacity
     act(() => {
       dispatchPointer(handle(), 'pointerdown', 100);
       vi.advanceTimersByTime(500);
-      dispatchPointer(handle(), 'pointermove', 190);
-      dispatchPointer(handle(), 'pointerup', 190);
+      dispatchPointer(handle(), 'pointermove', 200);
+    });
+    expect(content().style.animation).toBe('none');
+    expect(overlay().style.animation).toBe('none');
+    expect(overlay().style.opacity).toBe('0.75');
+    act(() => {
+      dispatchPointer(handle(), 'pointerup', 200);
     });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.transform).toBe('translate3d(0px, 90px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0px, 100px, 0px)');
+    expect(content().style.animation).toBe('');
+    expect(overlay().style.animation).toBe('');
+    expect(overlay().style.transition).toBe('');
+    expect(overlay().style.opacity).toBe('0.75');
     onOpenChange.mockClear();
 
     // Fast short flick (>= 24px and >= 0.55 px/ms) also dismisses
@@ -486,8 +511,9 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
     expect(content().style.transform).toBe('translate3d(0px, 30px, 0px)');
+    expect(content().style.animation).toBe('');
 
-    // Unmount mid-snap-back clears inline styles
+    // Unmount mid-snap-back clears inline styles on both sheet and overlay
     act(() => {
       dispatchPointer(header(), 'pointerdown', 100);
       vi.advanceTimersByTime(400);
@@ -495,9 +521,131 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
       dispatchPointer(header(), 'pointerup', 140);
     });
     const el = content();
+    const scrim = overlay();
     act(() => root.unmount());
     expect(el.style.transform).toBe('');
     expect(el.style.transition).toBe('');
+    expect(el.style.animation).toBe('');
+    expect(scrim.style.opacity).toBe('');
+    expect(scrim.style.transition).toBe('');
+    expect(scrim.style.animation).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('mobile bottom Sheet pulls to dismiss from non-header content only at scrollTop <= 0 and ignores text fields, upward/horizontal scrolls, and taps', () => {
+  vi.useFakeTimers();
+  try {
+    setPhone(true);
+    const onOpenChange = vi.fn();
+    const onPick = vi.fn();
+    const root = pageRoot();
+    act(() => {
+      root.render(
+        <Sheet open onOpenChange={onOpenChange} kind="form" side="bottom" title="Filter">
+          <input type="text" aria-label="Search" />
+          <textarea aria-label="Notes" />
+          <select aria-label="Scope"><option>All</option></select>
+          <div data-testid="nested-scroll">
+            <button type="button" onClick={onPick}>Pick row</button>
+          </div>
+        </Sheet>,
+      );
+    });
+
+    const content = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+    const overlay = () => document.querySelector<HTMLElement>('[data-slot="sheet-overlay"]')!;
+    const bodyScroller = () => content().querySelector<HTMLElement>('.overflow-y-auto')!;
+    const nestedScroller = () => content().querySelector<HTMLElement>('[data-testid="nested-scroll"]')!;
+    const pickBtn = () => Array.from(content().querySelectorAll('button')).find((b) => b.textContent === 'Pick row')!;
+
+    vi.spyOn(content(), 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 400, width: 390, height: 400, toJSON: () => ({}),
+    });
+
+    // Still tap on a body button never locks and keeps its click
+    act(() => {
+      dispatchPointer(pickBtn(), 'pointerdown', 200);
+      dispatchPointer(pickBtn(), 'pointermove', 203);
+      dispatchPointer(pickBtn(), 'pointerup', 203);
+      pickBtn().click();
+    });
+    expect(content().style.transform).toBe('');
+    expect(onPick).toHaveBeenCalledTimes(1);
+    onPick.mockClear();
+
+    // Upward and horizontal drags at scrollTop 0 abort without moving the sheet
+    for (const [endY, endX] of [[180, 0], [202, 24]] as const) {
+      act(() => {
+        dispatchPointer(nestedScroller(), 'pointerdown', 200, 1, 0);
+        dispatchPointer(nestedScroller(), 'pointermove', endY, 1, endX);
+        dispatchPointer(nestedScroller(), 'pointermove', 280, 1, endX);
+        dispatchPointer(nestedScroller(), 'pointerup', 280, 1, endX);
+      });
+      expect(content().style.transform).toBe('');
+      expect(onOpenChange).not.toHaveBeenCalled();
+    }
+
+    // Text fields never trigger pull-to-dismiss
+    for (const label of ['Search', 'Notes', 'Scope']) {
+      const field = content().querySelector(`[aria-label="${label}"]`)!;
+      act(() => {
+        dispatchPointer(field, 'pointerdown', 200);
+        dispatchPointer(field, 'pointermove', 320);
+        dispatchPointer(field, 'pointerup', 320);
+      });
+      expect(content().style.transform).toBe('');
+      expect(onOpenChange).not.toHaveBeenCalled();
+    }
+
+    // Scrolled body or nested scroller blocks pull-to-dismiss
+    bodyScroller().scrollTop = 24;
+    act(() => {
+      dispatchPointer(nestedScroller(), 'pointerdown', 200);
+      dispatchPointer(nestedScroller(), 'pointermove', 320);
+      dispatchPointer(nestedScroller(), 'pointerup', 320);
+    });
+    expect(content().style.transform).toBe('');
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    bodyScroller().scrollTop = 0;
+    nestedScroller().scrollTop = 12;
+    act(() => {
+      dispatchPointer(pickBtn(), 'pointerdown', 200);
+      dispatchPointer(pickBtn(), 'pointermove', 320);
+      dispatchPointer(pickBtn(), 'pointerup', 320);
+    });
+    expect(content().style.transform).toBe('');
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // At scrollTop 0, downward pull past AXIS_LOCK_PX tracks 1:1, dims scrim, and dismisses past threshold
+    nestedScroller().scrollTop = 0;
+    act(() => {
+      dispatchPointer(pickBtn(), 'pointerdown', 200);
+      dispatchPointer(pickBtn(), 'pointermove', 204);
+    });
+    expect(content().style.transform).toBe('');
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+      dispatchPointer(pickBtn(), 'pointermove', 300);
+    });
+    expect(content().style.transform).toBe('translate3d(0px, 100px, 0px)');
+    expect(content().style.animation).toBe('none');
+    expect(overlay().style.animation).toBe('none');
+    expect(overlay().style.opacity).toBe('0.75');
+
+    act(() => {
+      dispatchPointer(pickBtn(), 'pointerup', 300);
+    });
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(0px, 100px, 0px)');
+    expect(content().style.animation).toBe('');
+    expect(overlay().style.animation).toBe('');
+    expect(overlay().style.opacity).toBe('0.75');
   } finally {
     vi.useRealTimers();
   }
@@ -524,7 +672,12 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
     });
 
     const content = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+    const overlay = () => document.querySelector<HTMLElement>('[data-slot="sheet-overlay"]')!;
     const nav = () => content().querySelector<HTMLElement>('nav')!;
+
+    vi.spyOn(content(), 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 0, top: 0, left: 0, right: 320, bottom: 844, width: 320, height: 844, toJSON: () => ({}),
+    });
 
     // A still tap on a nav row (under the 6px axis lock) never starts a drag and keeps its click
     const navBtn = Array.from(nav().querySelectorAll('button')).find((b) => b.textContent?.includes('Work'))!;
@@ -557,12 +710,16 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
     });
     expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
     expect(content().style.transition).toBe('none');
+    expect(content().style.animation).toBe('none');
+    expect(overlay().style.animation).toBe('none');
+    expect(overlay().style.opacity).toBe('1');
 
     act(() => {
       vi.advanceTimersByTime(400);
       dispatchPointer(nav(), 'pointermove', 120, 1, 102);
     });
     expect(content().style.transform).toBe('translate3d(-48px, 0px, 0px)');
+    expect(overlay().style.opacity).toBe('0.85');
 
     act(() => {
       dispatchPointer(nav(), 'pointerup', 120, 1, 102);
@@ -570,27 +727,37 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
     expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
+    expect(overlay().style.opacity).toBe('1');
+    expect(overlay().style.transition).toBe('opacity var(--overlay-open) var(--ease-drawer-open)');
 
     act(() => {
       vi.advanceTimersByTime(280);
     });
     expect(content().style.transform).toBe('');
     expect(content().style.transition).toBe('');
+    expect(content().style.animation).toBe('');
+    expect(overlay().style.opacity).toBe('');
+    expect(overlay().style.transition).toBe('');
+    expect(overlay().style.animation).toBe('');
 
     // Swiping left from a nav row, the drawer's main touch surface, dismisses without selecting it and keeps the offset
     act(() => {
       dispatchPointer(navBtn, 'pointerdown', 120, 1, 200);
       vi.advanceTimersByTime(500);
-      dispatchPointer(navBtn, 'pointermove', 120, 1, 100);
+      dispatchPointer(navBtn, 'pointermove', 120, 1, 104);
     });
-    expect(content().style.transform).toBe('translate3d(-100px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(-96px, 0px, 0px)');
+    expect(overlay().style.opacity).toBe('0.7');
     act(() => {
-      dispatchPointer(navBtn, 'pointerup', 120, 1, 100);
+      dispatchPointer(navBtn, 'pointerup', 120, 1, 104);
     });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
     expect(onSelect).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(-100px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(-96px, 0px, 0px)');
+    expect(content().style.animation).toBe('');
+    expect(overlay().style.animation).toBe('');
+    expect(overlay().style.opacity).toBe('0.7');
     onOpenChange.mockClear();
 
     // Fast short left flick (>= 24px and >= 0.55 px/ms) dismisses
@@ -612,9 +779,14 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
       dispatchPointer(nav(), 'pointerup', 120, 1, 160);
     });
     const el = content();
+    const scrim = overlay();
     act(() => root.unmount());
     expect(el.style.transform).toBe('');
     expect(el.style.transition).toBe('');
+    expect(el.style.animation).toBe('');
+    expect(scrim.style.opacity).toBe('');
+    expect(scrim.style.transition).toBe('');
+    expect(scrim.style.animation).toBe('');
   } finally {
     vi.useRealTimers();
   }

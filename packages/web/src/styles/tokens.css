@@ -199,7 +199,8 @@
  * Sheet, overlay and modal motion runs on the compositor alone: `transform` (translate3d) for drawers and `opacity`
  * for overlays and modals. No `filter`, and no `var()` inside a keyframe, so the browser never repaints a frame.
  * Timing is set on the rule (not the keyframe), from the tokens above; reduced motion zeroes those tokens.
- * `sheet-out-*` omit `from` so a swipe dismiss slides on from the dragged inline offset instead of jumping back to 0.
+ * Open uses `backwards` fill so inline drag transforms/opacity win once open; close uses `forwards` fill and omits
+ * `from` on `sheet-out-*` / `overlay-fade-out` so a swipe dismiss glides on from the dragged release state.
  */
 @keyframes sheet-in-right {
   from { transform: translate3d(100%, 0, 0); }
@@ -227,37 +228,38 @@
   to { opacity: 1; }
 }
 @keyframes overlay-fade-out {
-  from { opacity: 1; }
   to { opacity: 0; }
 }
 
 .motion-fade {
   will-change: opacity;
-  animation-fill-mode: both;
 }
 .motion-fade[data-state='open'] {
   animation-name: overlay-fade-in;
   animation-duration: var(--overlay-open);
   animation-timing-function: var(--ease-drawer-open);
+  animation-fill-mode: backwards;
 }
 .motion-fade[data-state='closed'] {
   animation-name: overlay-fade-out;
   animation-duration: var(--overlay-close);
   animation-timing-function: var(--ease-drawer-close);
+  animation-fill-mode: forwards;
 }
 
 .motion-sheet {
   will-change: transform;
   contain: layout style;
-  animation-fill-mode: both;
 }
 .motion-sheet[data-state='open'] {
   animation-duration: var(--overlay-open);
   animation-timing-function: var(--ease-drawer-open);
+  animation-fill-mode: backwards;
 }
 .motion-sheet[data-state='closed'] {
   animation-duration: var(--overlay-close);
   animation-timing-function: var(--ease-drawer-close);
+  animation-fill-mode: forwards;
 }
 .motion-sheet[data-state='open'][data-side='right'] { animation-name: sheet-in-right; }
 .motion-sheet[data-state='closed'][data-side='right'] { animation-name: sheet-out-right; }
