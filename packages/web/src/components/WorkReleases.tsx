@@ -1,5 +1,6 @@
-import { sliceStatusOf, type RpcOutput } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { sliceStatusOf } from '@relay-v3/contract';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Store, useStore } from '../transport/store';
 import { messageOf } from '../transport/error';
@@ -8,18 +9,18 @@ import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button, ButtonGroup } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
-import { ItemCard } from './relay/ItemCard';
 import { plainTitle } from './display-subject';
-import { Column } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
-import { EmptyState, StatusRow } from './relay/Panel';
+import { DrillPage, MobileBody } from './relay/Mobile';
+import { EmptyState, FlatGroup, FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
+import { MasterDetail, Rail, RailItem, RailLabel } from './relay/Templates';
 import { ago } from './work-index';
 import { shownMilestoneCode } from './MilestoneParts';
-import { TrainCard, slicesWord, type Train } from './release-train';
+import { NextTrainBody, NextTrainCutButton, NextTrainHeader, milestoneLabel, slicesWord, useTrainCut, type Train } from './release-train';
 import { NoteForm, milestoneName, pastPublishPoint, publishPhaseText, releaseStatusOf, runReleaseAction, type ReleaseActionState, type Release } from './release-parts';
 import { useImageDecisions } from './ReleasePublishPlan';
-import { ReleaseSlideOver, useReleaseNotes, type PlanSlice, type Pulls } from './ReleaseSlideOver';
+import { ReleaseDetailBody, ReleaseDetailHeader, ReleaseDetailTabs, type PlanSlice, type Pulls } from './ReleaseDetail';
 
 const NO_PULLS: Pulls = { open: [], error: null };
 
@@ -86,7 +87,6 @@ function releaseContents(release: Release, plan: PlanSlices | null) {
 interface ReleasesProps {
   readonly projectId: string;
   readonly header?: (branch: string | null) => ReactNode;
-  readonly footer?: HTMLElement | null;
 }
 
 /** Keyed on the project, so nothing read for one project (its releases, its pull requests) shows under another. */
@@ -100,326 +100,475 @@ const awaitsOwner = (release: Release): boolean => release.state === 'awaiting_g
 /** The next train, only once it carries a slice. */
 const trainOf = (train: Train | undefined): Train | null => (train !== undefined && train.slices.length > 0 ? train : null);
 
-function CardSkeleton({ title, meta, actions = false }: { title: string; meta: string; actions?: boolean }) {
+function RowSkeleton({ title, meta }: { readonly title: string; readonly meta: string }) {
   return (
-    <div className="flex flex-col gap-2 rounded-lg border bg-card p-3">
-      <div className="flex items-center gap-2">
-        <Skeleton className="size-4 rounded-full" />
+    <div className="flex min-h-11 items-center gap-3 px-4 py-2 md:min-h-9 md:px-3">
+      <Skeleton className="size-4 shrink-0 rounded-full" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <Skeleton className={cn('h-3.5', title)} />
-        {actions && <Skeleton className="ml-auto h-3 w-7" />}
+        <Skeleton className={cn('h-2.5', meta)} />
       </div>
-      <Skeleton className={cn('ml-6 h-3', meta)} />
-      {actions && (
-        <div className="flex gap-2 md:ml-6">
-          <Skeleton className="h-8 w-30 rounded-full md:h-7" />
-          <Skeleton className="h-8 w-18 rounded-full md:h-7" />
-        </div>
-      )}
     </div>
   );
 }
 
 function ReleasesPending() {
   return (
-    <div role="status" aria-label="Loading releases" aria-busy="true" className="flex flex-col gap-2">
-      <Skeleton className="mx-1 my-2 h-3.5 w-28" />
-      <CardSkeleton title="w-[62%]" meta="w-[46%]" actions />
-      <Skeleton className="mx-1 mt-5 mb-2 h-3.5 w-20" />
-      <CardSkeleton title="w-[54%]" meta="w-[38%]" />
-      <CardSkeleton title="w-[48%]" meta="w-[30%]" />
+    <div role="status" aria-label="Loading releases" aria-busy="true" className="flex min-h-0 flex-1 flex-col overflow-y-auto md:px-6 md:py-2">
+      <FlatGroup label="Awaiting you">
+        <FlatList>
+          <FlatListRow><RowSkeleton title="w-[62%]" meta="w-[38%]" /></FlatListRow>
+        </FlatList>
+      </FlatGroup>
+      <FlatGroup label="Shipped">
+        <FlatList>
+          <FlatListRow><RowSkeleton title="w-[54%]" meta="w-[30%]" /></FlatListRow>
+          <FlatListRow><RowSkeleton title="w-[48%]" meta="w-[26%]" /></FlatListRow>
+        </FlatList>
+      </FlatGroup>
     </div>
   );
 }
 
-/** The groups of the Releases screen, to go inside its `Page`. */
-function ProjectReleases({ projectId, header, footer }: ReleasesProps) {
-  const entry = useView({ name: 'releases', projectId });
-  const value = useLastReady(entry);
+type Selection =
+  | { readonly kind: 'release'; readonly release: Release }
+  | { readonly kind: 'next'; readonly train: Train };
+
+function resolveSelection(
+  requested: string | null,
+  gates: readonly Release[],
+  inFlight: readonly Release[],
+  train: Train | null,
+  shipped: readonly Release[],
+  phone: boolean,
+): Selection | null {
+  if (requested === 'next' && train !== null) return { kind: 'next', train };
+  if (requested !== null && requested !== 'next') {
+    const found = [...gates, ...inFlight, ...shipped].find((release) => release.releaseId === requested);
+    if (found !== undefined) return { kind: 'release', release: found };
+  }
+  if (phone) return null;
+  const first = gates[0] ?? inFlight[0];
+  if (first !== undefined) return { kind: 'release', release: first };
+  if (train !== null) return { kind: 'next', train };
+  return shipped[0] !== undefined ? { kind: 'release', release: shipped[0] } : null;
+}
+
+function ReleasesStateNotice({ error, header, branch }: {
+  readonly error: string | null;
+  readonly header?: ((branch: string | null) => ReactNode) | undefined;
+  readonly branch: string | null;
+}) {
   return (
     <>
-      {header?.(value?.train?.targetBranch ?? null)}
-      <ReleaseList projectId={projectId} value={value} footer={footer ?? null}
-        error={entry.status === 'error' ? entry.message : null} />
+      {header?.(branch)}
+      {error !== null ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <EmptyState tone="error" icon="circle-alert" title="Releases could not be read" description={error} />
+        </div>
+      ) : (
+        <ReleasesPending />
+      )}
     </>
   );
 }
 
-function ReleaseList({ projectId, value, footer, error }: {
-  readonly projectId: string;
-  readonly value: RpcOutput<'release.list'> | null;
-  readonly footer: HTMLElement | null;
-  readonly error: string | null;
-}) {
+function partitionReleases(releases: readonly Release[], rawTrain: Train | undefined) {
+  const prepared = releases.filter((release) => release.state !== 'released');
+  const shipped = releases.filter((release) => release.state === 'released');
+  const gates = prepared.filter(awaitsOwner);
+  const inFlight = prepared.filter((release) => !awaitsOwner(release));
+  const train = trainOf(rawTrain);
+  const empty = prepared.length === 0 && shipped.length === 0 && train === null;
+  return { prepared, shipped, gates, inFlight, train, empty };
+}
+
+/** The Releases screen: desktop MasterDetail or mobile flat list + URL-backed DrillPage push pages. */
+function ProjectReleases({ projectId, header }: ReleasesProps) {
+  const entry = useView({ name: 'releases', projectId });
+  const value = useLastReady(entry);
   const pulls = useOpenPullRequests(projectId);
   const plan = usePlanSlices(projectId);
   const phone = useMediaQuery(BELOW_MD);
-  const gates = useReleaseGates(value?.releases);
-  const cards = useRef(new Map<string, HTMLDivElement>());
-  const [openId, setOpenId] = useState<string | null>(null);
-  if (error !== null) return <EmptyState tone="error" icon="circle-alert" title="Releases could not be read" description={error} />;
-  if (value === null) return <ReleasesPending />;
-  const prepared = value.releases.filter((release) => release.state !== 'released');
-  const shipped = value.releases.filter((release) => release.state === 'released');
-  const train = trainOf(value.train);
-  if (prepared.length === 0 && shipped.length === 0 && train === null) {
-    return <EmptyState size="page" icon="rocket" title="Nothing unreleased" description="Completed slices collect here once they land. Cut a release whenever the train is worth shipping; milestones don't have to finish first." />;
+  const requested = useLocation().params.get('release');
+  const gatesStore = useReleaseGates(value?.releases);
+  const error = entry.status === 'error' ? entry.message : null;
+  const branch = value?.train?.targetBranch ?? null;
+
+  if (error !== null || value === null) return <ReleasesStateNotice error={error} header={header} branch={branch} />;
+  return (
+    <LoadedReleases
+      projectId={projectId}
+      header={header}
+      branch={branch}
+      releases={value.releases}
+      rawTrain={value.train}
+      requested={requested}
+      phone={phone}
+      plan={plan.index}
+      planError={plan.error}
+      pulls={pulls}
+      gatesStore={gatesStore}
+    />
+  );
+}
+
+function LoadedReleases({ projectId, header, branch, releases, rawTrain, requested, phone, plan, planError, pulls, gatesStore }: {
+  readonly projectId: string;
+  readonly header?: ((branch: string | null) => ReactNode) | undefined;
+  readonly branch: string | null;
+  readonly releases: readonly Release[];
+  readonly rawTrain: Train | undefined;
+  readonly requested: string | null;
+  readonly phone: boolean;
+  readonly plan: PlanSlices | null;
+  readonly planError: string | null;
+  readonly pulls: Pulls;
+  readonly gatesStore: ReadonlyMap<string, Store<Gate>>;
+}) {
+  const { prepared, shipped, gates, inFlight, train, empty } = partitionReleases(releases, rawTrain);
+  if (empty) {
+    return (
+      <>
+        {header?.(branch)}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <EmptyState size="page" icon="rocket" title="Nothing unreleased" description="Completed slices collect here once they land. Cut a release whenever the train is worth shipping; milestones don't have to finish first." />
+        </div>
+      </>
+    );
   }
-  const disclosure = (release: Release): ReleaseCardProps => ({
-    release, phone, cards,
-    ...releaseContents(release, plan.index),
-    projectId, gate: gates.get(gateKey(release))!,
-    open: openId === release.releaseId,
-    onToggle: () => setOpenId((current) => (current === release.releaseId ? null : release.releaseId)),
-  });
-  const active = prepared.map(disclosure);
-  const history = shipped.map(disclosure);
-  // Keep drafts for editable releases on close. Shipped history only needs the open inspector.
-  const inspectors = [...active, ...history.filter((item) => item.open)];
+  const selection = resolveSelection(requested, gates, inFlight, train, shipped, phone);
+  const view: ReleasesViewProps = {
+    projectId, gates, inFlight, shipped, train, blocked: prepared.length > 0, latest: shipped[0]?.version ?? null,
+    phone, backTo: projectHref(projectId, 'releases'), plan, planError, pulls,
+    firstActiveId: prepared[0]?.releaseId ?? null, gatesStore, selection,
+    onChoose: (target) => navigate(projectHref(projectId, 'releases', { release: target }), { replace: !phone }),
+  };
   return (
     <>
-      <ReleaseGroups projectId={projectId} train={train} latest={shipped[0]?.version ?? null}
-        phone={phone} footer={footer} prepared={active} shipped={history} />
-      {inspectors.map((item) => (
-        <ReleaseInspector key={item.release.releaseId} {...item}
-          planError={plan.error} pulls={item === active[0] ? pulls : NO_PULLS} />
-      ))}
+      {(!phone || selection === null) && header?.(branch)}
+      {phone ? <MobileReleases {...view} /> : <DesktopReleases {...view} />}
     </>
   );
 }
 
-interface ReleaseGroupsProps {
-  readonly footer: HTMLElement | null;
+interface ReleasesViewProps {
   readonly projectId: string;
+  readonly gates: readonly Release[];
+  readonly inFlight: readonly Release[];
+  readonly shipped: readonly Release[];
   readonly train: Train | null;
-  /** The newest shipped version, the base the train's version picker bumps from. */
+  readonly blocked: boolean;
   readonly latest: string | null;
   readonly phone: boolean;
-  readonly prepared: readonly ReleaseCardProps[];
-  readonly shipped: readonly ReleaseCardProps[];
+  readonly backTo: string;
+  readonly plan: PlanSlices | null;
+  readonly planError: string | null;
+  readonly pulls: Pulls;
+  readonly firstActiveId: string | null;
+  readonly gatesStore: ReadonlyMap<string, Store<Gate>>;
+  readonly selection: Selection | null;
+  readonly onChoose: (target: string) => void;
 }
 
-/** Gates first, then releases in flight, the next train (on top while nothing is prepared), then shipped history. */
-function ReleaseGroups({ projectId, train, latest, phone, footer, prepared, shipped }: ReleaseGroupsProps) {
-  const gates = prepared.filter((props) => awaitsOwner(props.release));
-  const inFlight = prepared.filter((props) => !awaitsOwner(props.release));
-  const blocked = prepared.length > 0;
-  const trainCard = train === null ? null : (
-    <Group name="Next train" count={train.slices.length}>
-      <TrainCard projectId={projectId} train={train} latest={latest} blocked={blocked} phone={phone} footer={footer} />
-    </Group>
-  );
+function DesktopRail({ gates, inFlight, shipped, train, blocked, plan, selectedId, onChoose }: {
+  readonly gates: readonly Release[];
+  readonly inFlight: readonly Release[];
+  readonly shipped: readonly Release[];
+  readonly train: Train | null;
+  readonly blocked: boolean;
+  readonly plan: PlanSlices | null;
+  readonly selectedId: string | null;
+  readonly onChoose: (target: string) => void;
+}) {
+  const totalCount = gates.length + inFlight.length + shipped.length + (train === null ? 0 : 1);
   return (
-    <Column gap={3} className="tabular-nums [overflow-wrap:anywhere]">
-      {!blocked && trainCard}
-      <ReleaseGroup name="Awaiting you" tone="needs_user" items={gates} />
-      <ReleaseGroup name="In flight" tone="building" items={inFlight} />
-      {blocked && trainCard}
-      <ShippedGroup items={shipped} />
-    </Column>
+    <Rail label="Releases" count={totalCount}>
+      {!blocked && train !== null && <TrainRailGroup train={train} blocked={false} selected={selectedId === 'next'} onSelect={() => onChoose('next')} />}
+      <ReleaseRailGroup name="Awaiting you" tone="needs_user" items={gates} plan={plan} selectedId={selectedId} onSelect={onChoose} />
+      <ReleaseRailGroup name="In flight" tone="building" items={inFlight} plan={plan} selectedId={selectedId} onSelect={onChoose} />
+      {blocked && train !== null && <TrainRailGroup train={train} blocked selected={selectedId === 'next'} onSelect={() => onChoose('next')} />}
+      <ReleaseRailGroup name="Shipped" tone="released" items={shipped} plan={plan} selectedId={selectedId} onSelect={onChoose} shipped />
+    </Rail>
   );
 }
 
-interface ReleaseCardProps {
-  readonly cards: RefObject<Map<string, HTMLDivElement>>;
+function DesktopReleases(props: ReleasesViewProps) {
+  const { projectId, gates, inFlight, shipped, train, blocked, latest, selection, plan, planError, pulls, firstActiveId, gatesStore, onChoose } = props;
+  const selectedId = selection === null ? null : selection.kind === 'next' ? 'next' : selection.release.releaseId;
+  const trainCut = useTrainCut(projectId, latest);
+  const rail = <DesktopRail gates={gates} inFlight={inFlight} shipped={shipped} train={train} blocked={blocked} plan={plan} selectedId={selectedId} onChoose={onChoose} />;
+  if (selection?.kind === 'next') {
+    return (
+      <MasterDetail rail={rail} detailHeader={<NextTrainHeader train={selection.train} blocked={blocked} embedded cut={trainCut} />}>
+        <NextTrainBody train={selection.train} blocked={blocked} embedded cut={trainCut} />
+      </MasterDetail>
+    );
+  }
+  if (selection?.kind === 'release') {
+    const release = selection.release;
+    const contents = releaseContents(release, plan);
+    return (
+      <DesktopReleaseDetail
+        key={release.releaseId}
+        projectId={projectId}
+        rail={rail}
+        release={release}
+        slices={contents.slices}
+        count={contents.count}
+        pulls={release.releaseId === firstActiveId ? pulls : NO_PULLS}
+        planError={planError}
+        gate={gatesStore.get(gateKey(release))!}
+        onPin={() => navigate(projectHref(projectId, 'releases', { release: release.releaseId }), { replace: true })}
+      />
+    );
+  }
+  return <MasterDetail rail={rail}>{null}</MasterDetail>;
+}
+
+function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, planError, gate, onPin }: {
   readonly projectId: string;
-  readonly gate: Store<Gate>;
+  readonly rail: ReactNode;
   readonly release: Release;
-  readonly count: number | undefined;
   readonly slices: readonly PlanSlice[] | null;
-  readonly open: boolean;
-  /** Touch layout: stacked rows, 44px buttons. */
-  readonly phone: boolean;
-  readonly onToggle: () => void;
-}
-
-function ReleaseGroup({ name, tone, items }: { readonly name: string; readonly tone: StatusTone; readonly items: readonly ReleaseCardProps[] }) {
-  if (!items.length) return null;
+  readonly count: number | undefined;
+  readonly pulls: Pulls;
+  readonly planError: string | null;
+  readonly gate: Store<Gate>;
+  readonly onPin: () => void;
+}) {
+  const [tab, setTab] = useState('overview');
+  const calls = useReleaseCalls(projectId, release, gate);
+  const images = useImageDecisions(projectId, release, {
+    busy: calls.busy, error: calls.image ? calls.error : null, reprobing: calls.pending === 'reprobe', run: calls.run,
+  });
+  const notes = { save: calls.saveNotes, saving: calls.pending === 'notes', draft: calls.notesDraft, setDraft: calls.setNotesDraft };
+  const handleTabChange = (next: string) => {
+    onPin();
+    setTab(next);
+  };
+  const preparing = release.state === 'pending' || release.state === 'running';
+  const actions = release.state === 'released' ? null : (
+    <>
+      {preparing && (
+        <Button variant="danger" size="sm" loading={calls.pending === 'abort'} disabled={calls.busy || pastPublishPoint(release)} onClick={() => calls.decide('abort')}>
+          Abort release
+        </Button>
+      )}
+      {decisions(release, 'sm', false, calls, true)}
+    </>
+  );
   return (
-    <Group name={name} tone={tone} count={items.length}>
-      {items.map((props) => <ReleaseCard key={props.release.releaseId} {...props} />)}
-    </Group>
+    <MasterDetail
+      rail={rail}
+      detailHeader={
+        <>
+          <ReleaseDetailHeader release={release} count={count} actions={actions} embedded />
+          <Feedback calls={calls} />
+          <ReleaseDetailTabs tab={tab} count={count} phone={false} embedded onTabChange={handleTabChange} />
+        </>
+      }
+    >
+      <ReleaseDetailBody
+        projectId={projectId}
+        release={release}
+        tab={tab}
+        slices={slices}
+        count={count}
+        pulls={pulls}
+        phone={false}
+        busy={calls.busy}
+        notes={notes}
+        images={images}
+        planError={planError}
+        embedded
+      />
+    </MasterDetail>
   );
 }
 
-function ShippedGroup({ items }: { readonly items: readonly ReleaseCardProps[] }) {
-  if (!items.length) return null;
+function MobileReleases(props: ReleasesViewProps) {
+  const { projectId, gates, inFlight, shipped, train, blocked, latest, selection, backTo, plan, planError, pulls, firstActiveId, gatesStore, onChoose } = props;
+  const trainCut = useTrainCut(projectId, latest);
+  if (selection?.kind === 'next') {
+    return (
+      <DrillPage
+        flush
+        title="Next train"
+        backLabel="Releases"
+        backTo={backTo}
+        meta={<span className="text-xs tabular-nums text-muted-foreground">{slicesWord(selection.train.slices.length)}</span>}
+        header={<NextTrainHeader train={selection.train} blocked={blocked} cut={trainCut} />}
+        footer={<NextTrainCutButton blocked={blocked} cut={trainCut} size="md" />}
+      >
+        <NextTrainBody train={selection.train} blocked={blocked} cut={trainCut} />
+      </DrillPage>
+    );
+  }
+  if (selection?.kind === 'release') {
+    const release = selection.release;
+    const contents = releaseContents(release, plan);
+    return (
+      <MobileReleaseDetail
+        key={release.releaseId}
+        projectId={projectId}
+        backTo={backTo}
+        release={release}
+        slices={contents.slices}
+        count={contents.count}
+        pulls={release.releaseId === firstActiveId ? pulls : NO_PULLS}
+        planError={planError}
+        gate={gatesStore.get(gateKey(release))!}
+      />
+    );
+  }
   return (
-    <Group name="Shipped" tone="released" count={items.length}>
-      <div role="list" className="flex min-w-0 flex-col border-y border-hairline max-md:-mx-4">
-        {items.map((props) => <ShippedReleaseRow key={props.release.releaseId} {...props} />)}
+    <MobileBody flush>
+      <div className="flex min-w-0 flex-col pb-4 tabular-nums">
+        {!blocked && train !== null && <TrainFlatGroup train={train} blocked={false} onSelect={() => onChoose('next')} />}
+        <ReleaseFlatGroup name="Awaiting you" tone="needs_user" items={gates} plan={plan} onSelect={onChoose} />
+        <ReleaseFlatGroup name="In flight" tone="building" items={inFlight} plan={plan} onSelect={onChoose} />
+        {blocked && train !== null && <TrainFlatGroup train={train} blocked onSelect={() => onChoose('next')} />}
+        <ReleaseFlatGroup name="Shipped" tone="released" items={shipped} plan={plan} onSelect={onChoose} shipped />
       </div>
-    </Group>
+    </MobileBody>
   );
 }
 
-const registerCard = (cards: RefObject<Map<string, HTMLDivElement>>, releaseId: string) => (node: HTMLDivElement | null) => {
-  if (node) cards.current.set(releaseId, node);
-  else cards.current.delete(releaseId);
-};
-
-function shippedMeta(count: number | undefined, commitId: string | null, phone: boolean): ReactNode {
-  const slices = count === undefined ? null : slicesWord(count);
-  if (phone || commitId === null) return slices;
+function MobileReleaseFooter({ release, calls }: { readonly release: Release; readonly calls: Calls }) {
+  const preparing = release.state === 'pending' || release.state === 'running';
+  if (release.state === 'released') return null;
+  if (!preparing && !(calls.draft === null && hasDecisions(release))) return null;
   return (
-    <span className="inline-flex items-center gap-3.5">
-      {slices !== null && <span>{slices}</span>}
-      <code title={commitId}>{commitId.slice(0, 7)}</code>
+    <div className="flex w-full flex-wrap items-center gap-2">
+      {preparing && (
+        <Button variant="danger" className="flex-1" size="md" loading={calls.pending === 'abort'} disabled={calls.busy || pastPublishPoint(release)} onClick={() => calls.decide('abort')}>
+          Abort release
+        </Button>
+      )}
+      {calls.draft === null && decisions(release, 'md', true, calls, true)}
+    </div>
+  );
+}
+
+function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls, planError, gate }: {
+  readonly projectId: string;
+  readonly backTo: string;
+  readonly release: Release;
+  readonly slices: readonly PlanSlice[] | null;
+  readonly count: number | undefined;
+  readonly pulls: Pulls;
+  readonly planError: string | null;
+  readonly gate: Store<Gate>;
+}) {
+  const [tab, setTab] = useState('overview');
+  const calls = useReleaseCalls(projectId, release, gate);
+  const images = useImageDecisions(projectId, release, {
+    busy: calls.busy, error: calls.image ? calls.error : null, reprobing: calls.pending === 'reprobe', run: calls.run,
+  });
+  const notes = { save: calls.saveNotes, saving: calls.pending === 'notes', draft: calls.notesDraft, setDraft: calls.setNotesDraft };
+  const showFeedback = calls.draft !== null || (calls.error !== null && !calls.image);
+  return (
+    <DrillPage
+      flush
+      title={release.version === null ? 'Release' : `Release ${release.version}`}
+      backLabel="Releases"
+      backTo={backTo}
+      header={
+        <>
+          <ReleaseDetailHeader release={release} count={count} />
+          {showFeedback && <div className="px-4 pb-3"><Feedback calls={calls} /></div>}
+        </>
+      }
+      below={<ReleaseDetailTabs tab={tab} count={count} phone onTabChange={setTab} />}
+      footer={<MobileReleaseFooter release={release} calls={calls} />}
+    >
+      <ReleaseDetailBody
+        projectId={projectId}
+        release={release}
+        tab={tab}
+        slices={slices}
+        count={count}
+        pulls={pulls}
+        phone
+        busy={calls.busy}
+        notes={notes}
+        images={images}
+        planError={planError}
+      />
+    </DrillPage>
+  );
+}
+
+function GroupHeading({ name, tone, icon, count }: {
+  readonly name: string;
+  readonly tone?: StatusTone;
+  readonly icon?: 'clock' | 'rocket';
+  readonly count: number;
+}) {
+  return (
+    <span className="flex items-center gap-2">
+      {tone ? <StatusIcon tone={tone} size={14} animate={false} /> : <Icon name={icon ?? 'clock'} size={14} className="text-muted-foreground" />}
+      <span>{name}</span>
+      <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span>
     </span>
   );
 }
 
-function ShippedReleaseRow({ release, count, phone, open, onToggle, cards }: ReleaseCardProps) {
-  return (
-    <div
-      ref={registerCard(cards, release.releaseId)}
-      role="listitem"
-      data-release={release.releaseId}
-      aria-current={open || undefined}
-      className={cn(
-        'relative rounded-sm wrap-anywhere before:pointer-events-none before:absolute before:right-3 before:top-0 before:left-10 before:h-px before:bg-hairline first:before:hidden md:before:left-16',
-        open ? 'bg-sidebar-accent' : 'hover:bg-secondary focus-within:bg-secondary',
-      )}
-    >
-      <StatusRow
-        layout="dense"
-        tone="released"
-        code={release.version ?? undefined}
-        title={plainTitle(milestoneName(release))}
-        meta={shippedMeta(count, release.commitId, phone)}
-        cue={ago(release.releasedAt ?? release.updatedAt)}
-        onClick={onToggle}
-      />
-    </div>
-  );
-}
-
-function Group({ name, tone, count, children }: {
-  readonly name: string;
-  readonly tone?: StatusTone;
-  readonly count: number;
-  readonly children: ReactNode;
+function TrainRailGroup({ train, blocked, selected, onSelect }: {
+  readonly train: Train;
+  readonly blocked: boolean;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
 }) {
-  return (
-    <section aria-label={name} className="flex min-w-0 flex-col gap-2">
-      <h2 className="flex h-8 items-center gap-2 px-1 text-[13px] font-semibold">
-        {tone ? <StatusIcon tone={tone} size={14} animate={false} /> : <Icon name="clock" size={14} className="text-muted-foreground" />}
-        {name}
-        <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span>
-      </h2>
-      {children}
-    </section>
-  );
-}
-
-type GateDecision = 'go' | 'notYet' | 'dismiss' | 'abort';
-type GateAction = GateDecision | 'retry' | 'notes' | 'set_images' | 'reprobe';
-
-const isImageAction = (action: GateAction | null) => action === 'set_images' || action === 'reprobe';
-
-interface Gate extends ReleaseActionState {
-  readonly action: GateAction | null;
-  readonly draft: string | null;
-}
-
-/** Card and footer subscribe to the same gate. Editing a reason only updates that release.
- * A state transition retires the old gate, including any reply still in flight. */
-function useReleaseGates(releases: readonly Release[] | undefined) {
-  const [previous, setPrevious] = useState(new Map<string, Store<Gate>>());
-  const gates = new Map<string, Store<Gate>>();
-  for (const release of releases ?? []) {
-    const key = gateKey(release);
-    gates.set(key, previous.get(key) ?? new Store<Gate>({ action: null, busy: false, error: null, draft: null }));
-  }
-  if (gates.size !== previous.size || [...gates.keys()].some((key) => !previous.has(key))) setPrevious(gates);
-  return gates;
-}
-
-const gateKey = (release: Release) => `${release.releaseId}:${release.state}:${release.notYet}`;
-
-function useReleaseCalls({ projectId, release, gate }: ReleaseCardProps) {
-  const socket = useTransport();
-  const state = useStore(gate, (value) => value);
-  const run = (action: GateAction, call: () => Promise<unknown>) => {
-    if (gate.get().busy) return;
-    void runReleaseAction(call, (result) => {
-      const keepDraft = isImageAction(action) || action === 'notes' || (action === 'notYet' && (result.busy || result.error !== null));
-      gate.update((current) => ({ ...result, action, draft: keepDraft ? current.draft : null }));
-    });
-  };
-  const setDraft = (draft: string | null) => gate.update((current) => ({ ...current, draft }));
-  const decide = (decision: GateDecision, note = '') =>
-    run(decision, () => socket.call('release.decide', { ...(release.milestoneId === null ? { releaseId: release.releaseId } : { milestoneId: release.milestoneId }), decision, ...(note === '' ? {} : { note }) }, projectId));
-  // Retrying a milestone's release also retries its held slices; a train (no milestone) retries the release alone.
-  const retry = () => run('retry', () => (release.milestoneId === null
-    ? socket.call('release.decide', { releaseId: release.releaseId, decision: 'retry' }, projectId)
-    : socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId)));
-  const saveNotes = (notes: string) => run('notes', () => socket.call('release.editNotes', { releaseId: release.releaseId, notes }, projectId));
-  return { ...state, pending: state.busy ? state.action : null, image: isImageAction(state.action), setDraft, decide, retry, saveNotes, run };
-}
-
-type Calls = ReturnType<typeof useReleaseCalls>;
-
-const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
-
-const hasDecisions = (release: Release) => release.state === 'awaiting_gate' || release.state === 'held';
-
-function MoreActions({ calls, size, drawer, version }: {
-  calls: Calls; size: 'sm' | 'md'; drawer: boolean; version: string | null;
-}) {
-  const props = { size, className: cn('flex-none!', drawer && 'mr-auto') };
-  const label = 'More release actions';
-  if (calls.busy) {
-    return <Button {...props} className={cn(props.className, 'aspect-square px-0')} disabled aria-label={label} icon="ellipsis" loading={calls.pending === 'dismiss'} />;
-  }
-  return <ActionMenu {...props} label={label}
-    items={[{ id: 'dismiss', label: version === null ? 'Dismiss' : `Dismiss ${version}`, onSelect: () => calls.decide('dismiss') }]} />;
-}
-
-function decisions(release: Release, size: 'sm' | 'md', stretch: boolean, calls: Calls, drawer: boolean) {
-  if (!hasDecisions(release)) return null;
-  const { busy, decide, retry } = calls;
-  return (
-    <ButtonGroup stretch={stretch} className={cn(drawer && 'w-full flex-row-reverse')}>
-      {release.state === 'held'
-        ? <Button variant={drawer ? 'primary' : 'outline'} icon="refresh-cw" size={size} disabled={busy} loading={calls.pending === 'retry'} onClick={retry}>Retry</Button>
-        : <Button className="min-w-0 max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} loading={calls.pending === 'go'} onClick={() => decide('go')}>
-            <span className="truncate">{`Release ${release.version ?? 'it'}`}</span>
-          </Button>}
-      {awaitsOwner(release) && <Button className={cn('max-md:px-3', !drawer && 'max-md:flex-none!')} size={size} disabled={busy || calls.draft !== null} onClick={() => calls.setDraft('')}>Not yet</Button>}
-      {!pastPublishPoint(release) && <MoreActions calls={calls} size={size} drawer={drawer} version={release.version} />}
-    </ButtonGroup>
-  );
-}
-
-function Feedback({ calls, drawer = false }: { readonly calls: Calls; readonly drawer?: boolean }) {
+  const count = train.slices.length;
+  const title = blocked ? `Ready · ${count} more ${count === 1 ? 'slice' : 'slices'}` : 'Ready to release';
   return (
     <>
-      {calls.draft !== null && (
-        <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={calls.busy} loading={calls.pending === 'notYet'}
-          draft={{ value: calls.draft, onChange: calls.setDraft }} onCancel={() => calls.setDraft(null)}
-          onSend={(note) => calls.decide('notYet', note)} />
-      )}
-      {calls.error !== null && !(drawer && calls.image) && <Failure message={calls.error} />}
+      <RailLabel><GroupHeading name="Next train" icon={blocked ? 'clock' : 'rocket'} count={count} /></RailLabel>
+      <RailItem selected={selected} onClick={onSelect}>
+        <span data-train="next" className="flex min-w-0 flex-1 items-start gap-2.5 tabular-nums">
+          <Icon name={blocked ? 'clock' : 'rocket'} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="label truncate">{title}</span>
+            <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+              {!blocked && <span>{slicesWord(count)}</span>}
+              {train.milestones.map((milestone) => (
+                <span key={milestone.milestoneId}>{`${milestoneLabel(milestone)} · ${milestone.readyCount}`}</span>
+              ))}
+            </span>
+          </span>
+        </span>
+      </RailItem>
     </>
   );
 }
 
-function ReleaseInspector(props: ReleaseCardProps & { pulls: Pulls; planError: string | null }) {
-  const { release, phone, cards } = props;
-  const calls = useReleaseCalls(props);
-  const notes = useReleaseNotes(calls.saveNotes, calls.pending === 'notes');
-  const images = useImageDecisions(props.projectId, release, {
-    busy: calls.busy, error: calls.image ? calls.error : null, reprobing: calls.pending === 'reprobe', run: calls.run,
-  });
-  if (!props.open) return null;
-  const focusCard = () => cards.current.get(release.releaseId)?.querySelector<HTMLElement>('[role="button"]')?.focus();
+function TrainFlatGroup({ train, blocked, onSelect }: {
+  readonly train: Train;
+  readonly blocked: boolean;
+  readonly onSelect: () => void;
+}) {
+  const count = train.slices.length;
+  const title = blocked ? `Ready to release · ${count} more ${count === 1 ? 'slice' : 'slices'}` : 'Ready to release';
+  const meta = blocked
+    ? 'Landed after the open release was cut'
+    : train.milestones.map((milestone) => `${milestoneLabel(milestone)} · ${milestone.readyCount}`).join(' · ');
   return (
-    <ReleaseSlideOver {...props} notes={notes} images={images} busy={calls.busy} aborting={calls.pending === 'abort'}
-      onAbort={() => calls.decide('abort')} onClose={props.onToggle} focusCard={focusCard}
-      footer={<>
-        {calls.draft === null && decisions(release, 'md', phone, calls, true)}
-        <Feedback calls={calls} drawer />
-      </>} />
+    <FlatGroup label="Next train" icon={blocked ? 'clock' : 'rocket'} count={count}>
+      <FlatList aria-label="Next train">
+        <FlatListRow data-train="next">
+          <StatusRow
+            layout="dense"
+            icon={blocked ? 'clock' : 'rocket'}
+            title={title}
+            meta={meta || undefined}
+            cue={!blocked ? slicesWord(count) : undefined}
+            onClick={onSelect}
+          />
+        </FlatListRow>
+      </FlatList>
+    </FlatGroup>
   );
 }
 
@@ -432,30 +581,181 @@ function releaseCue(release: Release): { readonly text: string; readonly failed:
   return null;
 }
 
-function ReleaseCard(props: ReleaseCardProps) {
-  const { release, count, phone, open, onToggle, cards } = props;
-  const calls = useReleaseCalls(props);
-  const status = releaseStatusOf(release);
-  const cue = releaseCue(release);
-  const title = [release.version, plainTitle(milestoneName(release))].filter(Boolean).join(' · ');
+function ReleaseRailGroup({ name, tone, items, plan, selectedId, onSelect, shipped = false }: {
+  readonly name: string;
+  readonly tone: StatusTone;
+  readonly items: readonly Release[];
+  readonly plan: PlanSlices | null;
+  readonly selectedId: string | null;
+  readonly onSelect: (releaseId: string) => void;
+  readonly shipped?: boolean;
+}) {
+  if (!items.length) return null;
   return (
-    <Column>
-      <div
-        ref={registerCard(cards, release.releaseId)}
-        data-release={release.releaseId}
-        className={cn('min-w-0 rounded-lg border bg-card hover:bg-secondary', awaitsOwner(release) ? 'border-warning/20' : 'border-border', open && 'bg-selection')}
-      >
-        <ItemCard kind="release" expanded={open} indicator={<StatusIcon tone={status.tone} />} title={title}
-          cue={ago(release.releasedAt ?? release.updatedAt)} onClick={onToggle}
-          actions={decisions(release, 'sm', phone, calls, false)}>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground max-md:text-[13px]">
-            {count !== undefined && <span>{slicesWord(count)}</span>}
-            {release.commitId !== null && <code title={release.commitId}>{release.commitId.slice(0, 7)}</code>}
-            {cue !== null && <span className={cn(cue.failed && 'text-destructive')}>{cue.text}</span>}
-          </div>
-        </ItemCard>
-      </div>
-      {!open && <Feedback calls={calls} />}
-    </Column>
+    <>
+      <RailLabel><GroupHeading name={name} tone={tone} count={items.length} /></RailLabel>
+      {items.map((release) => {
+        const { count } = releaseContents(release, plan);
+        const status = shipped ? { tone: 'released' as const } : releaseStatusOf(release);
+        const cue = shipped ? null : releaseCue(release);
+        return (
+          <RailItem key={release.releaseId} selected={selectedId === release.releaseId} onClick={() => onSelect(release.releaseId)}>
+            <span data-release={release.releaseId} className="flex min-w-0 flex-1 items-start gap-2.5 tabular-nums">
+              <StatusIcon tone={status.tone} size={16} className="mt-0.5 shrink-0" />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  {release.version !== null && <span className="shrink-0 text-xs text-muted-foreground">{release.version}</span>}
+                  <span className="label min-w-0 flex-1 truncate">{plainTitle(milestoneName(release))}</span>
+                </span>
+                <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                  {count !== undefined && <span>{slicesWord(count)}</span>}
+                  {shipped && release.commitId !== null && <code title={release.commitId} className="font-mono">{release.commitId.slice(0, 7)}</code>}
+                  {cue !== null && <span className={cn(cue.failed && 'text-destructive')}>{cue.text}</span>}
+                  <span>{ago(release.releasedAt ?? release.updatedAt)}</span>
+                </span>
+              </span>
+            </span>
+          </RailItem>
+        );
+      })}
+    </>
+  );
+}
+
+function ReleaseFlatGroup({ name, tone, items, plan, onSelect, shipped = false }: {
+  readonly name: string;
+  readonly tone: StatusTone;
+  readonly items: readonly Release[];
+  readonly plan: PlanSlices | null;
+  readonly onSelect: (releaseId: string) => void;
+  readonly shipped?: boolean;
+}) {
+  if (!items.length) return null;
+  return (
+    <FlatGroup label={name} tone={tone} count={items.length}>
+      <FlatList aria-label={name}>
+        {items.map((release) => {
+          const { count } = releaseContents(release, plan);
+          const status = shipped ? { tone: 'released' as const } : releaseStatusOf(release);
+          const cue = shipped ? null : releaseCue(release);
+          const meta = (
+            <span className="inline-flex items-center gap-2">
+              {count !== undefined && <span>{slicesWord(count)}</span>}
+              {cue !== null && <span className={cn(cue.failed && 'text-destructive')}>{cue.text}</span>}
+            </span>
+          );
+          return (
+            <FlatListRow key={release.releaseId} data-release={release.releaseId}>
+              <StatusRow
+                layout="dense"
+                tone={status.tone}
+                code={release.version ?? undefined}
+                title={plainTitle(milestoneName(release))}
+                meta={meta}
+                cue={ago(release.releasedAt ?? release.updatedAt)}
+                onClick={() => onSelect(release.releaseId)}
+              />
+            </FlatListRow>
+          );
+        })}
+      </FlatList>
+    </FlatGroup>
+  );
+}
+
+type GateDecision = 'go' | 'notYet' | 'dismiss' | 'abort';
+type GateAction = GateDecision | 'retry' | 'notes' | 'set_images' | 'reprobe';
+
+const isImageAction = (action: GateAction | null) => action === 'set_images' || action === 'reprobe';
+
+interface Gate extends ReleaseActionState {
+  readonly action: GateAction | null;
+  readonly draft: string | null;
+  readonly notesDraft: string | null;
+}
+
+/** State transitions retire the old gate (and any reply still in flight) while keeping drafts across tab/release switches. */
+function useReleaseGates(releases: readonly Release[] | undefined) {
+  const [previous, setPrevious] = useState(new Map<string, Store<Gate>>());
+  const gates = new Map<string, Store<Gate>>();
+  for (const release of releases ?? []) {
+    const key = gateKey(release);
+    gates.set(key, previous.get(key) ?? new Store<Gate>({ action: null, busy: false, error: null, draft: null, notesDraft: null }));
+  }
+  if (gates.size !== previous.size || [...gates.keys()].some((key) => !previous.has(key))) setPrevious(gates);
+  return gates;
+}
+
+const gateKey = (release: Release) => `${release.releaseId}:${release.state}:${release.notYet}`;
+
+function useReleaseCalls(projectId: string, release: Release, gate: Store<Gate>) {
+  const socket = useTransport();
+  const state = useStore(gate, (value) => value);
+  const run = (action: GateAction, call: () => Promise<unknown>) => {
+    if (gate.get().busy) return;
+    void runReleaseAction(call, (result) => {
+      const keepDraft = isImageAction(action) || action === 'notes' || (action === 'notYet' && (result.busy || result.error !== null));
+      gate.update((current) => ({ ...result, action, draft: keepDraft ? current.draft : null, notesDraft: current.notesDraft }));
+    });
+  };
+  const setDraft = (draft: string | null) => gate.update((current) => ({ ...current, draft }));
+  const setNotesDraft = (notesDraft: string | null) => gate.update((current) => ({ ...current, notesDraft }));
+  const decide = (decision: GateDecision, note = '') =>
+    run(decision, () => socket.call('release.decide', { ...(release.milestoneId === null ? { releaseId: release.releaseId } : { milestoneId: release.milestoneId }), decision, ...(note === '' ? {} : { note }) }, projectId));
+  // Retrying a milestone's release also retries its held slices; a train (no milestone) retries the release alone.
+  const retry = () => run('retry', () => (release.milestoneId === null
+    ? socket.call('release.decide', { releaseId: release.releaseId, decision: 'retry' }, projectId)
+    : socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId)));
+  const saveNotes = (notes: string) => run('notes', () => socket.call('release.editNotes', { releaseId: release.releaseId, notes }, projectId));
+  return { ...state, pending: state.busy ? state.action : null, image: isImageAction(state.action), setDraft, setNotesDraft, decide, retry, saveNotes, run };
+}
+
+type Calls = ReturnType<typeof useReleaseCalls>;
+
+const Failure = ({ message }: { readonly message: string }) => <p role="alert" className="small text-destructive">{message}</p>;
+
+const hasDecisions = (release: Release) => release.state === 'awaiting_gate' || release.state === 'held';
+
+function MoreActions({ calls, size, drawer, version }: {
+  readonly calls: Calls;
+  readonly size: 'sm' | 'md';
+  readonly drawer: boolean;
+  readonly version: string | null;
+}) {
+  const props = { size, className: cn('flex-none!', drawer && 'md:ml-0 max-md:mr-auto') };
+  const label = 'More release actions';
+  if (calls.busy) {
+    return <Button {...props} className={cn(props.className, 'aspect-square px-0')} disabled aria-label={label} icon="ellipsis" loading={calls.pending === 'dismiss'} />;
+  }
+  return <ActionMenu {...props} label={label}
+    items={[{ id: 'dismiss', label: version === null ? 'Dismiss' : `Dismiss ${version}`, onSelect: () => calls.decide('dismiss') }]} />;
+}
+
+function decisions(release: Release, size: 'sm' | 'md', stretch: boolean, calls: Calls, drawer: boolean) {
+  if (!hasDecisions(release)) return null;
+  const { busy, decide, retry } = calls;
+  return (
+    <ButtonGroup stretch={stretch} className={cn(drawer && 'w-full flex-row-reverse md:w-auto')}>
+      {release.state === 'held'
+        ? <Button variant="primary" icon="refresh-cw" size={size} disabled={busy} loading={calls.pending === 'retry'} onClick={retry}>Retry</Button>
+        : <Button className="min-w-0 max-md:px-2" variant="primary" icon="rocket" size={size} disabled={busy} loading={calls.pending === 'go'} onClick={() => decide('go')}>
+            <span className="truncate">{`Release ${release.version ?? 'it'}`}</span>
+          </Button>}
+      {awaitsOwner(release) && <Button className="max-md:px-3" size={size} disabled={busy || calls.draft !== null} onClick={() => calls.setDraft('')}>Not yet</Button>}
+      {!pastPublishPoint(release) && <MoreActions calls={calls} size={size} drawer={drawer} version={release.version} />}
+    </ButtonGroup>
+  );
+}
+
+function Feedback({ calls }: { readonly calls: Calls }) {
+  return (
+    <>
+      {calls.draft !== null && (
+        <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={calls.busy} loading={calls.pending === 'notYet'}
+          draft={{ value: calls.draft, onChange: calls.setDraft }} onCancel={() => calls.setDraft(null)}
+          onSend={(note) => calls.decide('notYet', note)} />
+      )}
+      {calls.error !== null && !calls.image && <Failure message={calls.error} />}
+    </>
   );
 }

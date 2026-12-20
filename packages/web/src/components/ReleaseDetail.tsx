@@ -1,15 +1,16 @@
 import { sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
+import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { Button } from './relay/Button';
 import { Callout, Skeleton } from './relay/Extras';
-import { StatusRow } from './relay/Panel';
+import { FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
-import { Sheet } from './relay/Templates';
+import { SLICE_STATUS_TONE, workTypeFromSlug } from './relay/Status';
 import { Tabs } from './relay/Tabs';
+import { DetailHeader } from './relay/Templates';
 import { plainTitle } from './display-subject';
 import { S1StepTrack } from './StepTrack';
-import { SLICE_STATUS_TONE, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ReleaseChangesTab } from './diff/SliceChangesTab';
 import { CopyButton } from './CodeBlock';
@@ -27,55 +28,89 @@ export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices']
 };
 export type Pulls = { readonly open: readonly PullRequest[]; readonly error: string | null };
 
-interface ReleaseSlideOverProps {
-  readonly projectId: string;
-  readonly release: Release;
-  readonly slices: readonly PlanSlice[] | null;
-  readonly count: number | undefined;
-  readonly pulls: Pulls;
-  readonly phone: boolean;
-  readonly busy: boolean;
-  readonly aborting: boolean;
-  readonly onAbort: () => void;
-  readonly notes: ReturnType<typeof useReleaseNotes>;
-  readonly images: ReturnType<typeof useImageDecisions>;
-  readonly planError: string | null;
-  readonly focusCard: () => void;
-  readonly footer: ReactNode;
-  readonly onClose: () => void;
+interface ReleaseNotesController {
+  readonly save: (notes: string) => void;
+  readonly saving: boolean;
+  readonly draft: string | null;
+  readonly setDraft: (draft: string | null) => void;
 }
 
-export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
-  const { projectId, release, count, phone, onClose } = props;
-  const [tab, setTab] = useState('overview');
-  const [openSliceId, setOpenSliceId] = useState<SliceId | null>(null);
-  const openSlice = openSliceId === null ? undefined : props.slices?.find((slice) => slice.sliceId === openSliceId);
-  const tabs = [
+interface ReleaseDetailHeaderProps {
+  readonly release: Release;
+  readonly count: number | undefined;
+  readonly actions?: ReactNode;
+  readonly embedded?: boolean;
+}
+
+export function ReleaseDetailHeader({ release, count, actions, embedded = false }: ReleaseDetailHeaderProps) {
+  return (
+    <DetailHeader
+      breadcrumb={release.version === null ? 'Release' : `Release ${release.version}`}
+      title={plainTitle(milestoneName(release))}
+      actions={actions}
+      badges={<ReleaseMetadata release={release} count={count} />}
+      className={embedded ? 'px-0 pt-0 pb-0 md:px-0 md:pt-0' : undefined}
+    />
+  );
+}
+
+interface ReleaseDetailTabsProps {
+  readonly tab: string;
+  readonly count: number | undefined;
+  readonly phone: boolean;
+  readonly embedded?: boolean;
+  readonly onTabChange: (tab: string) => void;
+}
+
+export function ReleaseDetailTabs({ tab, count, phone, embedded = false, onTabChange }: ReleaseDetailTabsProps) {
+  const items = [
     { value: 'overview', label: 'Overview' },
     { value: 'slices', label: 'Slices', count: phone ? undefined : count },
     { value: 'changes', label: 'Changes' },
   ];
   return (
+    <div className={cn('border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1', embedded && '-mx-4 -mb-3 md:-mx-6 md:-mb-4')}>
+      <Tabs variant="row" items={items} value={tab} onValueChange={onTabChange} />
+    </div>
+  );
+}
+
+interface ReleaseDetailBodyProps {
+  readonly projectId: string;
+  readonly release: Release;
+  readonly tab: string;
+  readonly slices: readonly PlanSlice[] | null;
+  readonly count: number | undefined;
+  readonly pulls: Pulls;
+  readonly phone: boolean;
+  readonly busy: boolean;
+  readonly notes: ReleaseNotesController;
+  readonly images: ReturnType<typeof useImageDecisions>;
+  readonly planError: string | null;
+  readonly embedded?: boolean;
+}
+
+function ReleaseImageError({ error, padded }: { readonly error: string | null; readonly padded: boolean }) {
+  if (error === null) return null;
+  return <p role="alert" className={cn('small text-destructive', padded && 'px-4 pt-3')}>Image update failed · {error}</p>;
+}
+
+export function ReleaseDetailBody(props: ReleaseDetailBodyProps) {
+  const { projectId, release, tab, images, embedded = false } = props;
+  const [openSliceId, setOpenSliceId] = useState<SliceId | null>(null);
+  const openSlice = openSliceId === null ? undefined : props.slices?.find((slice) => slice.sliceId === openSliceId);
+  const slicesTab = tab === 'slices';
+  return (
     <>
-      <Sheet open kind="inspector" onOpenChange={(open) => !open && onClose()}
-        onCloseAutoFocus={(event) => {
-          if (document.activeElement !== document.body) return;
-          event.preventDefault();
-          props.focusCard();
-        }}
-        className="tabular-nums wrap-anywhere max-md:h-[90dvh] [&>header>div]:items-start"
-        breadcrumb={release.version === null ? 'Release' : `Release ${release.version}`}
-        wrapTitle title={plainTitle(milestoneName(release))}
-        badges={<ReleaseMetadata release={release} count={count} />}
-        below={<div className="border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1"><Tabs variant="row" items={tabs} value={tab} onValueChange={setTab} /></div>}
-        footer={release.state === 'released' ? null : <ReleaseFooter {...props} />}>
-        <div className="flex min-w-0 flex-col gap-4 p-4 text-[13px] md:px-6">
-          {tab === 'overview' && <Overview {...props} />}
-          {tab === 'slices' && <ReleaseSlices {...props} onOpenSlice={setOpenSliceId} />}
-          {props.images.error !== null && <p role="alert" className="small text-destructive">Image update failed · {props.images.error}</p>}
-          {tab === 'changes' && <ReleaseChangesTab projectId={projectId} releaseId={release.releaseId} />}
-        </div>
-      </Sheet>
+      <div className={cn(
+        'flex min-w-0 flex-col tabular-nums',
+        slicesTab ? cn('gap-3', !embedded && 'py-2') : cn('gap-4 text-[13px] wrap-anywhere', !embedded && 'p-4'),
+      )}>
+        {slicesTab ? <ReleaseSlices {...props} embedded={embedded} onOpenSlice={setOpenSliceId} /> : null}
+        {tab === 'overview' && <Overview {...props} />}
+        <ReleaseImageError error={images.error} padded={!embedded && slicesTab} />
+        {tab === 'changes' && <ReleaseChangesTab projectId={projectId} releaseId={release.releaseId} />}
+      </div>
       <SliceSlideOver
         projectId={projectId}
         sliceId={openSliceId}
@@ -87,23 +122,13 @@ export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
   );
 }
 
-function ReleaseMetadata({ release, count }: Pick<ReleaseSlideOverProps, 'release' | 'count'>) {
+function ReleaseMetadata({ release, count }: Pick<ReleaseDetailHeaderProps, 'release' | 'count'>) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-muted-foreground">
+    <>
       <ReleaseStatus {...releaseStatusOf(release)} />
       {count !== undefined && <span>{slicesWord(count)}</span>}
       {release.commitId !== null && <CommitLine commitId={release.commitId} />}
       <span>{ago(release.releasedAt ?? release.updatedAt)}</span>
-    </div>
-  );
-}
-
-function ReleaseFooter({ release, busy, aborting, onAbort, footer }: ReleaseSlideOverProps) {
-  const preparing = release.state === 'pending' || release.state === 'running';
-  return (
-    <>
-      {preparing && <Button variant="danger" className="ml-auto max-md:w-full" size="md" loading={aborting} disabled={busy || pastPublishPoint(release)} onClick={onAbort}>Abort release</Button>}
-      {footer}
     </>
   );
 }
@@ -129,7 +154,7 @@ function ContributingMilestones({ milestones }: { readonly milestones: NonNullab
   );
 }
 
-function Overview(props: ReleaseSlideOverProps) {
+function Overview(props: ReleaseDetailBodyProps) {
   const { release, pulls, phone, images: actions } = props;
   const track = release.steps.length > 0;
   const images = hasPublishImages(release);
@@ -210,33 +235,29 @@ function DetailSection({ title, children }: { readonly title: string; readonly c
   );
 }
 
-function ReleaseSlices({ slices, planError, count, onOpenSlice }: ReleaseSlideOverProps & { readonly onOpenSlice: (sliceId: SliceId) => void }) {
+function ReleaseSlices({ slices, planError, count, embedded, onOpenSlice }: ReleaseDetailBodyProps & { readonly onOpenSlice: (sliceId: SliceId) => void }) {
   if (slices?.length) return <IncludedSlices slices={slices} onOpenSlice={onOpenSlice} />;
-  if (planError !== null) return <p role="alert" className="small text-destructive">{planError}</p>;
+  const pad = !embedded && 'px-4 py-2';
+  if (planError !== null) return <p role="alert" className={cn('small text-destructive', pad)}>{planError}</p>;
   if (slices === null) {
     return (
-      <div role="status" aria-label="Loading slices" aria-busy="true" className="flex flex-col gap-2">
+      <div role="status" aria-label="Loading slices" aria-busy="true" className={cn('flex flex-col gap-2', pad)}>
         <Skeleton className="h-4 w-2/3" />
         <Skeleton className="h-4 w-1/2" />
       </div>
     );
   }
-  return <p>{count ? 'Slice details unavailable.' : 'No slices recorded.'}</p>;
+  return <p className={cn('text-[13px] text-muted-foreground', pad)}>{count ? 'Slice details unavailable.' : 'No slices recorded.'}</p>;
 }
 
 /** Every slice included in the release as dense hairline rows that open the slice drawer. */
 function IncludedSlices({ slices, onOpenSlice }: { readonly slices: readonly PlanSlice[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
   return (
-    <div role="list" aria-label="Included slices" className="-mx-4 flex min-w-0 flex-col border-y border-hairline md:-mx-6">
+    <FlatList aria-label="Included slices">
       {slices.map((slice) => {
         const status = sliceStatusOf(slice);
         return (
-          <div
-            key={slice.sliceId}
-            role="listitem"
-            data-slice={slice.sliceId}
-            className="relative wrap-anywhere before:pointer-events-none before:absolute before:right-3 before:top-0 before:left-10 before:h-px before:bg-hairline first:before:hidden hover:bg-secondary focus-within:bg-secondary"
-          >
+          <FlatListRow key={slice.sliceId} data-slice={slice.sliceId}>
             <StatusRow
               layout="dense"
               tone={SLICE_STATUS_TONE[status.kind]}
@@ -245,10 +266,10 @@ function IncludedSlices({ slices, onOpenSlice }: { readonly slices: readonly Pla
               workType={workTypeFromSlug(slice.workflowSlug)}
               onClick={() => onOpenSlice(slice.sliceId)}
             />
-          </div>
+          </FlatListRow>
         );
       })}
-    </div>
+    </FlatList>
   );
 }
 
@@ -263,12 +284,7 @@ const notesEditable = (release: Release): boolean =>
   (release.state === 'pending' || release.state === 'awaiting_gate' || release.state === 'held')
   && !pastPublishPoint(release);
 
-export function useReleaseNotes(save: (notes: string) => void, saving: boolean) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return { save, saving, draft, setDraft };
-}
-
-function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseSlideOverProps) {
+function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseDetailBodyProps) {
   const segmentSize = phone ? 'touch' : 'sm';
   const { save, saving, draft, setDraft } = notes;
   const editable = notesEditable(release);

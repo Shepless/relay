@@ -3,7 +3,7 @@ import { cn } from '../../ui/cn';
 import { pressable } from './Panel';
 
 interface ItemCardProps {
-  readonly kind: 'slice' | 'playbook' | 'release';
+  readonly kind: 'slice' | 'playbook';
   readonly indicator: ReactNode;
   readonly title: string;
   /** Keeps the title on one line, cut with an ellipsis; the full title stays in the tooltip. */
@@ -18,12 +18,11 @@ interface ItemCardProps {
 export function ItemCard({ kind, indicator, title, singleLine, cue, onClick, expanded, actions, children }: ItemCardProps) {
   const summary = (
     <div {...pressable(onClick)} data-kind={kind} aria-expanded={expanded}
-      className={cn('flex min-w-0 cursor-pointer flex-col p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary',
-        kind === 'release' ? 'gap-3 tabular-nums md:gap-2' : 'gap-4')}>
+      className="flex min-w-0 cursor-pointer flex-col gap-4 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
       <div className="flex items-center gap-1.5">
         {indicator}
         <p title={singleLine ? title : undefined}
-          className={cn('text-[13px] leading-snug font-semibold', singleLine ? 'min-w-0 truncate' : 'line-clamp-2 wrap-anywhere', kind === 'release' && 'max-md:text-[15px]')}>{title}</p>
+          className={cn('text-[13px] leading-snug font-semibold', singleLine ? 'min-w-0 truncate' : 'line-clamp-2 wrap-anywhere')}>{title}</p>
         <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">{cue}</span>
       </div>
       {children}
