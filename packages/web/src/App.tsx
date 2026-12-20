@@ -3,15 +3,18 @@ import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from
 import { BUNDLE_VERSION, bundleIsBehind } from './build-version';
 import { FirstRunWizard } from './components/FirstRunWizard';
 import { QuickSwitcher } from './components/QuickSwitcher';
+import { Button } from './components/relay/Button';
+import { Skeleton } from './components/relay/Extras';
+import { EmptyState } from './components/relay/Panel';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
 import { SettingsModal } from './layouts/SettingsModal';
 // Not lazy: it shows while the server is going away, when no chunk can be fetched.
 import { UpdateSplash } from './components/UpdateSplash';
-import { TransportProvider, useLastReady, useView } from './transport/react';
+import { TransportProvider, useLastReady, useTransport, useView, type TypedViewEntry } from './transport/react';
 import { useStore } from './transport/store';
-import type { RelaySocket, ViewValue } from './transport/ws';
+import type { RelaySocket, ViewRef, ViewValue } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 
 // Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
@@ -103,12 +106,62 @@ function projectTitleOf(projects: { readonly projects: readonly { readonly proje
   return project === undefined ? null : project.summary.title || project.projectId;
 }
 
+/** Retries a failed view: wakes a waiting socket immediately, or resubscribes over the live wire. */
+function retryView(socket: RelaySocket, ref: ViewRef): void {
+  if (socket.connection.get() === 'waiting') {
+    socket.wake();
+    return;
+  }
+  const id = socket.subscribeView(ref);
+  socket.retryView(id);
+  socket.unsubscribeView(id);
+}
+
+/** Loading shimmer shared by the initial host wait and lazy page chunks. */
+function PageSkeleton() {
+  return (
+    <div role="status" aria-busy="true" aria-label="Loading" className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 bg-background p-4">
+      <Skeleton className="h-6 w-40" />
+      <div className="flex flex-col gap-2">
+        <Skeleton className="h-4 w-3/4" />
+        <Skeleton className="h-4 w-1/2" />
+      </div>
+      <Skeleton className="h-24 w-full" />
+      <Skeleton className="h-24 w-full" />
+    </div>
+  );
+}
+
+/** Shown before the first host answer arrives: a shimmer skeleton while loading, or an error state with Retry on failure. */
+function HostPending({ entry, onRetry }: { readonly entry: TypedViewEntry<'host'>; readonly onRetry: () => void }) {
+  if (entry.status === 'error') {
+    return (
+      <main className="flex min-h-dvh min-w-0 flex-col bg-background">
+        <EmptyState
+          tone="error"
+          icon="circle-alert"
+          title="Couldn't reach Relay"
+          description={entry.message}
+          action={<Button variant="primary" size="sm" icon="rotate-cw" onClick={onRetry}>Retry</Button>}
+        />
+      </main>
+    );
+  }
+  return (
+    <div className="flex min-h-dvh min-w-0 bg-background">
+      <PageSkeleton />
+    </div>
+  );
+}
+
 /** The shell and its page, both read from the location hash alone. */
 function Workspace({ themePreference, offline, bundleVersion, reload }: { readonly themePreference: ThemePreference; readonly offline: boolean; readonly bundleVersion: string | null; readonly reload: () => void }) {
+  const socket = useTransport();
   const location = useLocation();
   const projectsView = useView(PROJECTS_VIEW);
   const projects = useLastReady(projectsView);
-  const host = useLastReady(useView(HOST_VIEW));
+  const hostView = useView(HOST_VIEW);
+  const host = useLastReady(hostView);
   const projectIds = projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
   const target = redirectOf(location, projectIds);
   useEffect(() => {
@@ -120,7 +173,7 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
   const [unreadScreens, markUnread] = useUnreadScreens();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Nothing of the app paints before the host answers: on a fresh install the first thing seen is the wizard, never Home.
-  if (host === null) return <div className="min-h-dvh bg-background" />;
+  if (host === null) return <HostPending entry={hostView} onRetry={() => retryView(socket, HOST_VIEW)} />;
   const updateTo = host.updateAvailable;
   const version = host.version;
   return (
@@ -269,7 +322,7 @@ function Page({ location, projectId, themePreference }: PageProps) {
       : null;
   return (
     <div key={screenKey} className={animate ? 'motion-screen flex min-h-0 min-w-0 flex-1 flex-col' : 'flex min-h-0 min-w-0 flex-1 flex-col'}>
-      <Suspense fallback={null}>{content}</Suspense>
+      <Suspense fallback={<PageSkeleton />}>{content}</Suspense>
     </div>
   );
 }

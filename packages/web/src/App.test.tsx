@@ -44,10 +44,14 @@ function renderApp(hash: string, { host = true, bundleVersion }: { readonly host
     events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } }));
   };
   const patch = (name: string, value: object) => act(async () => send(name, value));
+  const subError = (name: string, message: string) => {
+    const subId = sent.findLast((each) => each.type === 'view.sub' && each.view?.name === name)?.subId;
+    act(() => events?.message(JSON.stringify({ type: 'sub.error', subId, error: { code: 'failed', message } })));
+  };
   if (host) act(() => send('host', EXISTING_HOST));
   const projects = (...ids: string[]) =>
     patch('projects', { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } })) });
-  return { root, events, sent, patch, projects, reload, socket };
+  return { root, events, sent, patch, subError, projects, reload, socket };
 }
 
 /** Lets lazy pages load. */
@@ -253,5 +257,69 @@ test('switching top-level screens applies motion-screen after first mount, while
   await settle();
   const home = Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Home page')!;
   expect(home.parentElement?.className).toContain('motion-screen');
+  act(() => app.root.unmount());
+});
+
+const retryButton = () => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === 'Retry');
+const hostSubs = (sent: readonly Sent[]) => sent.filter((message) => message.type === 'view.sub' && message.view?.name === 'host').length;
+
+test('when the first host read is loading, a skeleton renders and neither Home nor the first-run wizard paints', async () => {
+  const app = renderApp('#/home', { host: false });
+  await app.projects('p1');
+  await settle();
+  expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(document.querySelector('header')).toBeNull();
+  expect(document.querySelector('[aria-label="First-run setup"]')).toBeNull();
+  expect(Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Home page')).toBeUndefined();
+  act(() => app.root.unmount());
+});
+
+test('when the first host read fails, an error state with Retry renders and Retry resubscribes or reconnects', async () => {
+  const app = renderApp('#/home', { host: false });
+  app.subError('host', 'Server refused the read');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Server refused the read');
+  expect(document.querySelector('header')).toBeNull();
+  expect(document.querySelector('[aria-label="First-run setup"]')).toBeNull();
+
+  const beforeSub = hostSubs(app.sent);
+  act(() => retryButton()?.click());
+  expect(hostSubs(app.sent)).toBe(beforeSub + 1);
+  expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+
+  // If the connection drops before the first host patch arrives, Retry wakes the socket immediately.
+  act(() => app.events?.closed());
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  const beforeWake = hostSubs(app.sent);
+  act(() => retryButton()?.click());
+  expect(hostSubs(app.sent)).toBe(beforeWake + 1);
+  expect(app.socket.connection.get()).toBe('connecting');
+  expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
+
+  await app.patch('host', EXISTING_HOST);
+  await settle();
+  expect(document.querySelector('header')).not.toBeNull();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  act(() => app.root.unmount());
+});
+
+test('after one successful host read, a later error or loading status keeps showing the last value', async () => {
+  const app = renderApp('#/home');
+  await settle();
+  expect(document.querySelector('header')).not.toBeNull();
+
+  app.subError('host', 'Temporary error');
+  expect(document.querySelector('header')).not.toBeNull();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(document.querySelector('[role="status"][aria-busy="true"]')).toBeNull();
+
+  // Drop and reconnect: host view enters error, then loading until its next patch arrives.
+  act(() => app.events?.closed());
+  expect(document.querySelector('header')).not.toBeNull();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  act(() => app.socket.wake());
+  expect(document.querySelector('header')).not.toBeNull();
+  expect(document.querySelector('[role="status"][aria-busy="true"]')).toBeNull();
   act(() => app.root.unmount());
 });
