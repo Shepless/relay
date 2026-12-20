@@ -1,28 +1,31 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { Textarea } from '../ui/textarea';
 import { Button } from './relay/Button';
 import { Callout, Skeleton } from './relay/Extras';
+import { StatusRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Sheet } from './relay/Templates';
 import { Tabs } from './relay/Tabs';
 import { plainTitle } from './display-subject';
 import { S1StepTrack } from './StepTrack';
-import { WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { SLICE_STATUS_TONE, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
 import { CopyButton } from './CodeBlock';
+import { shownMilestoneCode } from './MilestoneParts';
+import { SliceSlideOver } from './SliceSlideOver';
 import { ago } from './work-index';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
-import { milestoneLabel, slicesWord } from './release-train';
+import { slicesWord } from './release-train';
 import { ReleaseNotices, ReleaseStatus, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, type Release } from './release-parts';
 
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
-export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
+export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number] & {
+  /** Roadmap code for the slice, e.g. `M143 · 46` or `46`. */
+  readonly code: string;
+};
 export type Pulls = { readonly open: readonly PullRequest[]; readonly error: string | null };
-
-/** How many included slices the details list before folding the rest into `+ N more`. */
-const INCLUDED_SHOWN = 8;
 
 interface ReleaseSlideOverProps {
   readonly projectId: string;
@@ -45,33 +48,42 @@ interface ReleaseSlideOverProps {
 export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
   const { projectId, release, count, phone, onClose } = props;
   const [tab, setTab] = useState('overview');
+  const [openSliceId, setOpenSliceId] = useState<SliceId | null>(null);
+  const openSlice = openSliceId === null ? undefined : props.slices?.find((slice) => slice.sliceId === openSliceId);
   const tabs = [
     { value: 'overview', label: 'Overview' },
     { value: 'slices', label: 'Slices', count: phone ? undefined : count },
-    { value: 'notes', label: 'Notes' },
     { value: 'changes', label: 'Changes' },
   ];
   return (
-    <Sheet open kind="inspector" onOpenChange={(open) => !open && onClose()}
-      onCloseAutoFocus={(event) => {
-        if (document.activeElement !== document.body) return;
-        event.preventDefault();
-        props.focusCard();
-      }}
-      className="tabular-nums wrap-anywhere max-md:h-[90dvh] [&>header>div]:items-start"
-      breadcrumb={release.version === null ? 'Release' : `Release ${release.version}`}
-      wrapTitle title={plainTitle(milestoneName(release))}
-      badges={<ReleaseMetadata release={release} count={count} />}
-      below={<div className="border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1"><Tabs variant="row" items={tabs} value={tab} onValueChange={setTab} /></div>}
-      footer={release.state === 'released' ? null : <ReleaseFooter {...props} />}>
-      <div className="flex min-w-0 flex-col gap-4 p-4 text-[13px] md:px-6">
-        {tab === 'overview' && <Overview {...props} />}
-        {tab === 'slices' && <ReleaseSlices {...props} />}
-        {tab === 'notes' && <ReleaseNotesEditor {...props} />}
-        {props.images.error !== null && <p role="alert" className="small text-destructive">Image update failed · {props.images.error}</p>}
-        {tab === 'changes' && <ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} />}
-      </div>
-    </Sheet>
+    <>
+      <Sheet open kind="inspector" onOpenChange={(open) => !open && onClose()}
+        onCloseAutoFocus={(event) => {
+          if (document.activeElement !== document.body) return;
+          event.preventDefault();
+          props.focusCard();
+        }}
+        className="tabular-nums wrap-anywhere max-md:h-[90dvh] [&>header>div]:items-start"
+        breadcrumb={release.version === null ? 'Release' : `Release ${release.version}`}
+        wrapTitle title={plainTitle(milestoneName(release))}
+        badges={<ReleaseMetadata release={release} count={count} />}
+        below={<div className="border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1"><Tabs variant="row" items={tabs} value={tab} onValueChange={setTab} /></div>}
+        footer={release.state === 'released' ? null : <ReleaseFooter {...props} />}>
+        <div className="flex min-w-0 flex-col gap-4 p-4 text-[13px] md:px-6">
+          {tab === 'overview' && <Overview {...props} />}
+          {tab === 'slices' && <ReleaseSlices {...props} onOpenSlice={setOpenSliceId} />}
+          {props.images.error !== null && <p role="alert" className="small text-destructive">Image update failed · {props.images.error}</p>}
+          {tab === 'changes' && <ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} />}
+        </div>
+      </Sheet>
+      <SliceSlideOver
+        projectId={projectId}
+        sliceId={openSliceId}
+        place={openSlice?.code}
+        onClose={() => setOpenSliceId(null)}
+        onOpenSlice={setOpenSliceId}
+      />
+    </>
   );
 }
 
@@ -96,18 +108,38 @@ function ReleaseFooter({ release, busy, aborting, onAbort, footer }: ReleaseSlid
   );
 }
 
-function Overview({ release, pulls, phone, images: actions }: ReleaseSlideOverProps) {
-  const closed = (release.milestones ?? []).filter((milestone) => milestone.released).map(milestoneLabel);
+function ContributingMilestones({ milestones }: { readonly milestones: NonNullable<Release['milestones']> }) {
+  if (milestones.length === 0) return null;
+  return (
+    <DetailSection title={milestones.length === 1 ? 'Milestone' : 'Milestones'}>
+      <ul aria-label="Contributing milestones" className="flex flex-col gap-1 text-[13px]">
+        {milestones.map((milestone) => {
+          const code = shownMilestoneCode(milestone);
+          const heading = code === null ? milestone.title : `${code} · ${milestone.title}`;
+          const suffix = ` · ${slicesWord(milestone.sliceCount)}${milestone.released ? ' · milestone complete' : ''}`;
+          return (
+            <li key={milestone.milestoneId} className="min-w-0">
+              <span className="text-foreground">{heading}</span>
+              <span className="text-muted-foreground">{suffix}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </DetailSection>
+  );
+}
+
+function Overview(props: ReleaseSlideOverProps) {
+  const { release, pulls, phone, images: actions } = props;
   const track = release.steps.length > 0;
   const images = hasPublishImages(release);
   const notices = release.state !== 'released' && (hasReleaseNotice(release) || isVerifying(release));
-  const empty = ![track, images, notices, closed.length, pulls.error, pulls.open.length].some(Boolean);
   return (
     <>
-      {empty && <p className="text-muted-foreground">No details recorded.</p>}
       {track && <DetailSection title="Steps"><S1StepTrack steps={stepTrackOf(release.steps)} /></DetailSection>}
       {notices && <FlightNotices release={release} phone={phone} />}
-      {closed.length > 0 && <p>{closed.join(' · ')}</p>}
+      <ReleaseNotesEditor {...props} />
+      <ContributingMilestones milestones={release.milestones ?? []} />
       {images && <PublishImages release={release} actions={actions} />}
       <PullRequests pulls={pulls} />
     </>
@@ -162,9 +194,9 @@ function PullRequests({ pulls }: { readonly pulls: Pulls }) {
 /** The commit the release was cut from, shortened, with a copy of the whole SHA. */
 function CommitLine({ commitId }: { readonly commitId: string }) {
   return (
-    <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+    <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
       <code title={commitId} className="font-mono text-foreground">{commitId.slice(0, 7)}</code>
-      <CopyButton text={commitId} label="Copy commit SHA" />
+      <CopyButton text={commitId} label="Copy commit SHA" iconOnly />
     </div>
   );
 }
@@ -178,8 +210,8 @@ function DetailSection({ title, children }: { readonly title: string; readonly c
   );
 }
 
-function ReleaseSlices({ slices, planError, count }: ReleaseSlideOverProps) {
-  if (slices?.length) return <IncludedSlices slices={slices} />;
+function ReleaseSlices({ slices, planError, count, onOpenSlice }: ReleaseSlideOverProps & { readonly onOpenSlice: (sliceId: SliceId) => void }) {
+  if (slices?.length) return <IncludedSlices slices={slices} onOpenSlice={onOpenSlice} />;
   if (planError !== null) return <p role="alert" className="small text-destructive">{planError}</p>;
   if (slices === null) {
     return (
@@ -192,19 +224,31 @@ function ReleaseSlices({ slices, planError, count }: ReleaseSlideOverProps) {
   return <p>{count ? 'Slice details unavailable.' : 'No slices recorded.'}</p>;
 }
 
-/** The milestone's slices by work type; on a phone the type drops, so the title keeps its room. */
-function IncludedSlices({ slices }: { readonly slices: readonly PlanSlice[] }) {
-  const more = slices.length - INCLUDED_SHOWN;
+/** Every slice included in the release as dense hairline rows that open the slice drawer. */
+function IncludedSlices({ slices, onOpenSlice }: { readonly slices: readonly PlanSlice[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
   return (
-    <ul aria-label="Included slices" className="flex flex-col gap-1.5">
-      {slices.slice(0, INCLUDED_SHOWN).map((slice) => (
-        <li key={slice.sliceId} className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate">{plainTitle(slice.title)}</span>
-          <span className="max-sm:hidden"><WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} /></span>
-        </li>
-      ))}
-      {more > 0 && <li className="text-xs text-muted-foreground">{`+ ${more} more`}</li>}
-    </ul>
+    <div role="list" aria-label="Included slices" className="-mx-4 flex min-w-0 flex-col border-y border-hairline md:-mx-6">
+      {slices.map((slice) => {
+        const status = sliceStatusOf(slice);
+        return (
+          <div
+            key={slice.sliceId}
+            role="listitem"
+            data-slice={slice.sliceId}
+            className="relative wrap-anywhere before:pointer-events-none before:absolute before:right-3 before:top-0 before:left-10 before:h-px before:bg-hairline first:before:hidden hover:bg-secondary focus-within:bg-secondary"
+          >
+            <StatusRow
+              layout="dense"
+              tone={SLICE_STATUS_TONE[status.kind]}
+              code={slice.code}
+              title={plainTitle(slice.title)}
+              workType={workTypeFromSlug(slice.workflowSlug)}
+              onClick={() => onOpenSlice(slice.sliceId)}
+            />
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -230,7 +274,7 @@ function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseSlideOverPro
   const editable = notesEditable(release);
   const preview = !editable || draft === null;
   return (
-    <div className="flex min-w-0 flex-col gap-2">
+    <section aria-label="Release notes" className="flex min-w-0 flex-col gap-3 rounded-lg border border-hairline bg-card p-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="label">Release notes <small className="text-muted-foreground">{`· ${sourceNote(release)}${editable ? ' · editable until you publish' : ''}`}</small></span>
         <span className="flex-1" />
@@ -252,6 +296,6 @@ function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseSlideOverPro
             </div>
           </>
         )}
-    </div>
+    </section>
   );
 }

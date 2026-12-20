@@ -1,7 +1,7 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { FOLD_LINES, Fold, hasAnsi, stripAnsi, TerminalOutput } from './ansi';
-import { Button } from './relay/Button';
+import { Button, IconButton } from './relay/Button';
 
 /**
  * One token class per match, in order: comments, strings, numbers, keywords. Deliberately small: it colours what most
@@ -75,7 +75,7 @@ function DiffLines({ lines }: { readonly lines: readonly string[] }) {
  * Copies `text` to the clipboard and says so. The clipboard is missing outside a secure context (plain http on a host
  * other than localhost): Copy then says it failed. Shared by code blocks and quotes, so copying is written once.
  */
-export function CopyButton({ text, label }: { readonly text: string; readonly label: string }) {
+export function CopyButton({ text, label, iconOnly }: { readonly text: string; readonly label: string; readonly iconOnly?: boolean }) {
   const [copied, setCopied] = useState<boolean | 'failed'>(false);
   const copy = () => {
     const clipboard = navigator.clipboard as Clipboard | undefined;
@@ -89,8 +89,18 @@ export function CopyButton({ text, label }: { readonly text: string; readonly la
     );
   };
   const said = copied === 'failed' ? 'Copy failed' : copied ? 'Copied' : 'Copy';
+  const ariaLabel = copied === false ? label : said;
+  const icon = copied === true ? 'check' : 'copy';
+  if (iconOnly) {
+    return (
+      <>
+        <IconButton variant="ghost" size="sm" icon={icon} label={ariaLabel} onClick={copy} onBlur={() => setCopied(false)} />
+        <span aria-live="polite" className="sr-only">{copied === false ? '' : said}</span>
+      </>
+    );
+  }
   return (
-    <Button variant="ghost" size="sm" icon={copied === true ? 'check' : 'copy'} aria-label={copied === false ? label : said} onClick={copy} onBlur={() => setCopied(false)}>
+    <Button variant="ghost" size="sm" icon={icon} aria-label={ariaLabel} onClick={copy} onBlur={() => setCopied(false)}>
       <span aria-live="polite">{said}</span>
     </Button>
   );

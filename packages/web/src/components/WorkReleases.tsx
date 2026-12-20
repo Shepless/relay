@@ -15,6 +15,7 @@ import { ActionMenu } from './relay/Menu';
 import { EmptyState, StatusRow } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { ago } from './work-index';
+import { shownMilestoneCode } from './MilestoneParts';
 import { TrainCard, slicesWord, type Train } from './release-train';
 import { NoteForm, milestoneName, pastPublishPoint, publishPhaseText, releaseStatusOf, runReleaseAction, type ReleaseActionState, type Release } from './release-parts';
 import { useImageDecisions } from './ReleasePublishPlan';
@@ -50,16 +51,19 @@ function usePlanSlices(projectId: string) {
     const byRelease = new Map<string, PlanSlice[]>();
     const availableByMilestone = new Map<string, PlanSlice[]>();
     for (const milestone of plan.milestones) {
+      const milestoneCode = shownMilestoneCode(milestone);
       const available: PlanSlice[] = [];
-      for (const slice of milestone.slices) {
+      milestone.slices.forEach((slice, at) => {
+        const rank = String(at + 1).padStart(2, '0');
+        const enriched: PlanSlice = { ...slice, code: milestoneCode === null ? rank : `${milestoneCode} · ${rank}` };
         if (slice.releaseId === null) {
-          if (sliceStatusOf(slice).kind === 'merged') available.push(slice);
-          continue;
+          if (sliceStatusOf(slice).kind === 'merged') available.push(enriched);
+          return;
         }
         const pinned = byRelease.get(slice.releaseId);
-        if (pinned === undefined) byRelease.set(slice.releaseId, [slice]);
-        else pinned.push(slice);
-      }
+        if (pinned === undefined) byRelease.set(slice.releaseId, [enriched]);
+        else pinned.push(enriched);
+      });
       availableByMilestone.set(milestone.milestoneId, available);
     }
     return { byRelease, availableByMilestone };

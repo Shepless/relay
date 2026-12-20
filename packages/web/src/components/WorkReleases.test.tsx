@@ -129,7 +129,7 @@ test('once a release is open the next train is a strip with Cut release disabled
   const screen = render();
   await screen.show('releases', { train: TRAIN, releases: [RUNNING({ publishPhase: null })] });
   await openCard();
-  await tab('Notes');
+  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => each.textContent?.trim())).toEqual(['Overview', 'Slices', 'Changes']);
   expect(buttons().some((each) => each.textContent?.trim() === 'Edit')).toBe(false); // notes stay locked while running
   expect(button('Cut release').disabled).toBe(true);
   expect(button('Abort release').disabled).toBe(false); // still verifying: nothing pushed yet
@@ -139,29 +139,37 @@ test('once a release is open the next train is a strip with Cut release disabled
   await screen.answer('release.decide', { ok: true });
   await screen.show('releases', { train: { ...TRAIN, slices: [], milestones: [] }, releases: [SHIPPED] });
 });
-test('the notes editor previews, saves an edit for a train release and keeps failures visible across tabs', async () => {
+test('Overview hosts the notes editor, contributing milestones and icon-only SHA copy, keeping failures visible across tabs', async () => {
   const screen = render();
-  await screen.show('releases', { releases: [release({ milestoneId: null, notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
-  await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Updated externally', notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
+  const milestones = [
+    { milestoneId: M6, code: 'M6', title: 'Work screen', sliceCount: 2, released: true },
+    { milestoneId: M7, code: 'M7', title: 'Next', sliceCount: 1, released: false },
+  ];
+  await screen.show('releases', { releases: [release({ milestoneId: null, milestones, notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
+  await screen.show('releases', { releases: [release({ milestoneId: null, milestones, notes: '## Updated externally', notesSource: 'agent', notesModel: 'claude-sonnet-5-5' })] });
   await openCard();
-  await tab('Notes');
+  expect(Array.from(document.querySelectorAll('[role="tab"]'), (each) => each.textContent?.trim())).toEqual(['Overview', 'Slices', 'Changes']);
+  expect(button('Copy commit SHA').textContent?.trim()).toBe('');
+  expect(Array.from(document.querySelectorAll('ul[aria-label="Contributing milestones"] li'), (row) => row.textContent)).toEqual([
+    'M6 · Work screen · 2 slices · milestone complete',
+    'M7 · Next · 1 slice',
+  ]);
   await click(button('Edit'));
   expect((document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLTextAreaElement).value).toBe('## Updated externally');
   expect(button('Save notes').disabled).toBe(true); // nothing changed yet
   change(document.querySelector('textarea[aria-label="Release notes markdown"]') as HTMLElement, '## Mine');
   await click(button('Close'));
   await openCard();
-  await tab('Notes');
   await click(button('Save notes'));
   expect(screen.calls('release.editNotes')).toEqual([{ releaseId: 'rel-6', notes: '## Mine' }]);
   expect(button('Save notes').getAttribute('aria-busy')).toBe('true');
-  await tab('Overview');
+  await tab('Slices');
   const releaseButtons = buttons().filter((each) => each.textContent?.trim() === 'Release 3.6.0');
   expect(releaseButtons.map((each) => each.disabled)).toEqual([true, true]);
   await screen.fail('release.editNotes', 'release already published');
   expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('release already published');
   expect(drawerButton('Release 3.6.0').disabled).toBe(false);
-  await tab('Notes');
+  await tab('Overview');
   expect(button('Save notes').disabled).toBe(false);
   await click(drawerButton('Not yet'));
   await click(button('Hold it back'));
@@ -170,7 +178,7 @@ test('the notes editor previews, saves an edit for a train release and keeps fai
   expect(button('Save notes').hasAttribute('aria-busy')).toBe(false);
   await screen.answer('release.decide', { ok: true });
   expect(button('Save notes').disabled).toBe(false);
-  await screen.show('releases', { releases: [release({ milestoneId: null, notes: '## Mine', notesSource: 'owner' })] });
+  await screen.show('releases', { releases: [release({ milestoneId: null, milestones, notes: '## Mine', notesSource: 'owner' })] });
   await click(drawerButton('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([{ releaseId: 'rel-6', decision: 'notYet' }, { releaseId: 'rel-6', decision: 'go' }]);
 });
@@ -205,7 +213,38 @@ test('an unpinned milestone release counts and lists only completed slices still
   expect(shipped?.textContent).toContain(slicesWord(0));
   expect(shipped?.textContent).not.toContain('Released');
   expect(shipped?.getAttribute('data-kind')).toBeNull();
-  expect(Array.from(document.querySelectorAll('ul[aria-label="Included slices"] li'), (row) => row.firstElementChild?.textContent)).toEqual(available);
+  expect(Array.from(document.querySelectorAll('[role="list"][aria-label="Included slices"] [role="listitem"]'), (row) => row.textContent)).toEqual([
+    'M6 · 01BoardFeature',
+    'M6 · 02RoadmapFeature',
+  ]);
+});
+test('Slices renders every slice beyond 8 with its roadmap code and opens SliceSlideOver on click', async () => {
+  const screen = render();
+  const base = { state: 'released', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'bugfix', releaseId: 'rel-6', deps: [] };
+  const m6Slices = Array.from({ length: 8 }, (_, i) => ({ ...base, sliceId: id(10 + i) as SliceId, title: `Slice ${i + 1}`, workflowSlug: i === 0 ? 'feature' : 'bugfix' }));
+  const sideSlices = [
+    { ...base, sliceId: id(20) as SliceId, title: 'Side fix one' },
+    { ...base, sliceId: id(21) as SliceId, title: 'Side fix two' },
+  ];
+  await screen.show('releases', { releases: [release({ sliceCount: 10 })] });
+  await screen.show('plan', {
+    milestones: [
+      { milestoneId: M6, code: 'M6', title: 'Work screen', purpose: '', status: 'active', slices: m6Slices },
+      { milestoneId: M7, code: 'side-requests', title: 'Side requests', purpose: '', status: 'active', slices: sideSlices },
+    ],
+  });
+  await openCard();
+  await tab('Slices');
+  const rows = Array.from(document.querySelectorAll('[role="list"][aria-label="Included slices"] [role="listitem"]'));
+  expect(rows).toHaveLength(10);
+  expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('more');
+  expect(rows[0]?.textContent).toBe('M6 · 01Slice 1Feature');
+  expect(rows[7]?.textContent).toBe('M6 · 08Slice 8Bug fix');
+  expect(rows[8]?.textContent).toBe('01Side fix oneBug fix');
+  expect(rows[9]?.textContent).toBe('02Side fix twoBug fix');
+  await click(rows[0]?.querySelector('[role="button"]') as Element);
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+  expect(screen.calls('roadmap.item')).toEqual([{ target: 'slice', sliceId: id(10) }]);
 });
 test('Changes loads on demand, stays open through shipping and Esc focuses the moved card', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -266,7 +305,7 @@ test('the primary image is locked, companions can be toggled and failed probes r
   await click(switches[1] as Element);
   expect(button('Retry probe').disabled).toBe(true);
   expect(button('Retry probe').hasAttribute('aria-busy')).toBe(false);
-  await tab('Notes');
+  await tab('Slices');
   expect(drawerButton('Release 3.6.0').disabled).toBe(true);
   await screen.fail('release.decide', 'Image selection refused');
   expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('Image selection refused');
