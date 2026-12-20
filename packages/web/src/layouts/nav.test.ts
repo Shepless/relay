@@ -144,21 +144,106 @@ test('navigate pushes a Back entry, replace swaps the current one, and both noti
 
 const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const nextPopstate = () => new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+
 test('a Settings link followed by click is pushed like navigate, and closing twice before Back lands steps back only once', async () => {
   window.history.replaceState(null, '', '#/home');
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => root.render(createElement('a', { href: '#/home?settings=subscriptions', onClick: followLink }, 'Open Subscriptions')));
   const length = window.history.length;
   act(() => document.querySelector('a')?.click());
-  expect(window.history.state).toEqual({ relaySettingsPushed: true });
+  expect(window.history.state).toEqual({ relayTrail: 1, relaySettingsPushed: true });
   expect(window.history.length).toBe(length + 1);
   const open = parseHash(window.location.hash);
   closeSettings(open);
   closeSettings(open);
   for (let task = 0; task < 3; task += 1) await nextTask();
   expect(window.location.hash).toBe('#/home');
-  expect(window.history.state).toBeNull();
+  expect(window.history.state).toEqual({ relayTrail: 0 });
   act(() => root.unmount());
+});
+
+test('revisiting an earlier trail entry unwinds browser history synchronously on frame 0 so Back follows hierarchy and Forward stays intact until branching', async () => {
+  const seen: Array<{ readonly hash: string; readonly dir: 'push' | 'pop' | null; readonly key: string }> = [];
+  const Probe = () => {
+    const loc = useLocation();
+    const hash = loc.kind === 'project' ? projectHref(loc.projectId, loc.screen, Object.fromEntries(loc.params)) : homeHref(Object.fromEntries(loc.params));
+    seen.push({ hash, dir: useDrillDirection(), key: useDrillTargetKey() });
+    return null;
+  };
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  try {
+    // 1) 3-level drill: work -> m1 -> m1&s1 -> m1 (sync 'pop' on frame 0) -> Back lands on work -> Forward returns to m1 -> branch
+    window.history.replaceState(null, '', '#/p/p1/work');
+    act(() => root.render(createElement(Probe)));
+    act(() => navigate('#/p/p1/work?milestone=m1'));
+    const afterM1 = window.history.length;
+    act(() => navigate('#/p/p1/work?milestone=m1&slice=s1'));
+    expect(window.history.length).toBe(afterM1 + 1);
+
+    const unwound = nextPopstate();
+    act(() => navigate('#/p/p1/work?milestone=m1'));
+    expect(seen.at(-1)).toEqual({ hash: '#/p/p1/work?milestone=m1', dir: 'pop', key: 'm1||||' });
+    await act(() => unwound);
+    expect(window.location.hash).toBe('#/p/p1/work?milestone=m1');
+
+    const backToWork = nextPopstate();
+    window.history.back();
+    await act(() => backToWork);
+    expect(window.location.hash).toBe('#/p/p1/work');
+
+    const fwdToM1 = nextPopstate();
+    window.history.forward();
+    await act(() => fwdToM1);
+    expect(window.location.hash).toBe('#/p/p1/work?milestone=m1');
+
+    // Branch from work drops forward entry m1
+    const backAgain = nextPopstate();
+    window.history.back();
+    await act(() => backAgain);
+    act(() => navigate('#/p/p1/releases'));
+    expect(window.location.hash).toBe('#/p/p1/releases');
+    const backFromBranch = nextPopstate();
+    window.history.back();
+    await act(() => backFromBranch);
+    expect(window.location.hash).toBe('#/p/p1/work');
+
+    // 2) Cross-screen cycle: home -> lead -> work -> lead -> Back lands on home (never work)
+    window.history.replaceState(null, '', '#/home');
+    act(() => navigate('#/p/p1/lead'));
+    act(() => navigate('#/p/p1/work'));
+    const crossUnwind = nextPopstate();
+    act(() => navigate('#/p/p1/lead'));
+    expect(seen.at(-1)?.hash).toBe('#/p/p1/lead');
+    await act(() => crossUnwind);
+    expect(window.location.hash).toBe('#/p/p1/lead');
+    const backToHome = nextPopstate();
+    window.history.back();
+    await act(() => backToHome);
+    expect(window.location.hash).toBe('#/home');
+
+    // 3) { replace: true } replaces in place even when target is earlier in the trail
+    window.history.replaceState(null, '', '#/home');
+    act(() => navigate('#/p/p1/lead'));
+    act(() => navigate('#/p/p1/work'));
+    const beforeReplace = window.history.length;
+    act(() => navigate('#/p/p1/lead', { replace: true }));
+    expect(window.location.hash).toBe('#/p/p1/lead');
+    expect(window.history.length).toBe(beforeReplace);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+test('climbing up navDepthOf from a direct deep link replaces in place so Back never returns to the closed child', () => {
+  window.history.replaceState(null, '', '#/p/p1/work?milestone=m1&slice=s1');
+  const startLen = window.history.length;
+  navigate('#/p/p1/work?milestone=m1');
+  expect(window.location.hash).toBe('#/p/p1/work?milestone=m1');
+  expect(window.history.length).toBe(startLen);
+  navigate('#/p/p1/work');
+  expect(window.location.hash).toBe('#/p/p1/work');
+  expect(window.history.length).toBe(startLen);
 });
 
 test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirection/useDrillTargetKey push on deeper or same-depth target switches only', () => {
@@ -222,7 +307,18 @@ test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirec
   expect(seen.at(-1)).toEqual({ dir: 'pop', key: '||||' });
   act(() => navigate('#/p/p1/work'));
   expect(seen.at(-1)).toEqual({ dir: null, key: '||||' });
+  const settled = new Promise<void>((resolve) => {
+    const check = () => {
+      if (window.location.hash !== '#/home') return;
+      window.removeEventListener('popstate', check);
+      resolve();
+    };
+    window.addEventListener('popstate', check);
+  });
   act(() => navigate('#/home'));
   expect(seen.at(-1)).toEqual({ dir: null, key: '' });
-  act(() => root.unmount());
+  return act(() => settled).then(() => {
+    expect(window.location.hash).toBe('#/home');
+    act(() => root.unmount());
+  });
 });

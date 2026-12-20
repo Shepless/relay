@@ -162,7 +162,7 @@ export const settingsOverlayHref = (location: AppLocation, section: SettingsSect
  * new Back entry; while Settings is already open it replaces, so Back still closes in one step.
  */
 export function openSettings(section: SettingsSection, tab: string | null = null, options?: { readonly replace?: boolean }): void {
-  const location = parseHash(window.location.hash);
+  const location = parseHash(currentHash());
   navigate(settingsOverlayHref(location, section, tab), options ?? { replace: location.settings !== null });
 }
 
@@ -239,36 +239,200 @@ function syncDrillState(hash: string): DrillDirection {
   return dir;
 }
 
+const SETTINGS_PUSHED = 'relaySettingsPushed';
+const TRAIL_INDEX = 'relayTrail';
+
+interface PendingHistoryOp {
+  readonly kind: 'push' | 'replace';
+  readonly href: string;
+  readonly idx: number;
+  readonly opensSettings: boolean;
+}
+
+interface PendingUnwind {
+  targetIdx: number;
+  ops: PendingHistoryOp[];
+}
+
+let trail: string[] = [];
+let trailCursor = -1;
+let pendingHref: string | null = null;
+let pendingUnwind: PendingUnwind | null = null;
+let windowListenersAttached = false;
+
+const stateObj = (state: unknown): Record<string, unknown> | null =>
+  state !== null && typeof state === 'object' ? (state as Record<string, unknown>) : null;
+
+const trailIndexOf = (state: unknown): number | null => {
+  const value = stateObj(state)?.[TRAIL_INDEX];
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+};
+
+const canonicalHref = (href: string): string => {
+  const location = parseHash(href);
+  return 'canonical' in location && location.canonical !== undefined ? location.canonical : href;
+};
+
+const notify = (): void => {
+  for (const listener of listeners) listener();
+};
+
+const applyHistoryOp = (op: PendingHistoryOp): void => {
+  if (op.kind === 'replace') {
+    window.history.replaceState({ ...stateObj(window.history.state), [TRAIL_INDEX]: op.idx }, '', op.href);
+    return;
+  }
+  const nextState: Record<string, unknown> = { [TRAIL_INDEX]: op.idx };
+  if (op.opensSettings) nextState[SETTINGS_PUSHED] = true;
+  window.history.pushState(nextState, '', op.href);
+};
+
+const syncTrailFromBrowser = (): void => {
+  const idx = trailIndexOf(window.history.state);
+  const currentCanon = canonicalHref(window.location.hash);
+  if (idx !== null && idx < trail.length && trail[idx] === currentCanon) {
+    trailCursor = idx;
+  } else {
+    trail = [];
+    trailCursor = -1;
+  }
+};
+
+function handlePopState(): void {
+  const idx = trailIndexOf(window.history.state);
+  if (pendingUnwind !== null) {
+    if (idx !== null && idx > pendingUnwind.targetIdx) {
+      window.history.go(pendingUnwind.targetIdx - idx);
+      return;
+    }
+    if (idx !== null && idx !== pendingUnwind.targetIdx) return;
+    const ops = idx === pendingUnwind.targetIdx ? pendingUnwind.ops : [];
+    pendingUnwind = null;
+    pendingHref = null;
+    if (ops.length > 0) {
+      for (const op of ops) applyHistoryOp(op);
+    } else {
+      syncTrailFromBrowser();
+    }
+    notify();
+    return;
+  }
+  pendingHref = null;
+  syncTrailFromBrowser();
+  notify();
+}
+
+function handleHashChange(): void {
+  if (pendingUnwind !== null) return;
+  pendingHref = null;
+  syncTrailFromBrowser();
+  notify();
+}
+
+function attachWindowListeners(): void {
+  if (windowListenersAttached || typeof window === 'undefined') return;
+  windowListenersAttached = true;
+  window.addEventListener('popstate', handlePopState);
+  window.addEventListener('hashchange', handleHashChange);
+}
+
+function ensureTrail(currentCanon: string): void {
+  if (pendingUnwind !== null) return;
+  const idx = trailIndexOf(window.history.state);
+  if (idx !== null && idx < trail.length && trail[idx] === currentCanon) {
+    trailCursor = idx;
+    return;
+  }
+  trail = [currentCanon];
+  trailCursor = 0;
+  window.history.replaceState({ ...stateObj(window.history.state), [TRAIL_INDEX]: 0 }, '', window.location.href);
+}
+
+const isClimbingUp = (current: AppLocation, next: AppLocation): boolean =>
+  current.kind === 'project' && next.kind === 'project'
+  && screenKeyOf(current) === screenKeyOf(next)
+  && navDepthOf(next) < navDepthOf(current);
+
+function recordHistoryOp(op: PendingHistoryOp): void {
+  if (pendingUnwind !== null) {
+    pendingUnwind.ops.push(op);
+    pendingHref = op.href;
+    return;
+  }
+  applyHistoryOp(op);
+}
+
+function unwindTo(rewindIdx: number, nextCanon: string): void {
+  trail = trail.slice(0, rewindIdx + 1);
+  trailCursor = rewindIdx;
+  pendingHref = nextCanon;
+  if (pendingUnwind !== null) {
+    if (rewindIdx >= pendingUnwind.targetIdx) {
+      const keepCount = pendingUnwind.ops.findLastIndex((op) => op.idx <= rewindIdx);
+      pendingUnwind.ops = pendingUnwind.ops.slice(0, keepCount + 1);
+    } else {
+      // Wait for the in-flight popstate to report its actual index before issuing the next relative go(delta).
+      pendingUnwind.targetIdx = rewindIdx;
+      pendingUnwind.ops = [];
+    }
+    notify();
+    return;
+  }
+  const delta = rewindIdx - (trailIndexOf(window.history.state) ?? trailCursor);
+  pendingUnwind = { targetIdx: rewindIdx, ops: [] };
+  notify();
+  window.history.go(delta);
+}
+
 function subscribe(listener: () => void): () => void {
+  attachWindowListeners();
   listeners.add(listener);
-  window.addEventListener('hashchange', listener);
-  window.addEventListener('popstate', listener);
   return () => {
     listeners.delete(listener);
-    window.removeEventListener('hashchange', listener);
-    window.removeEventListener('popstate', listener);
     if (listeners.size === 0) lastNav = null;
   };
 }
 
 /**
  * Goes to `href`: a new Back entry by default, or with `replace` in place of the current one (redirects, aliases,
- * clearing transient parameters). Going where the owner already is does nothing.
+ * clearing transient parameters). Revisiting an earlier trail entry unwinds browser history back to it so Back never
+ * loops; climbing up a drill hierarchy from a direct deep link replaces in place so Back never returns to the closed child.
  */
 export function navigate(href: string, options: { readonly replace?: boolean } = {}): void {
-  if (href === window.location.hash) return;
-  if (options.replace === true) {
-    window.history.replaceState(window.history.state, '', href);
-  } else {
-    const opensSettings = parseHash(window.location.hash).settings === null && parseHash(href).settings !== null;
-    window.location.hash = href;
-    // Remembered on the entry itself, so closing can step Back over it instead of stacking a copy of the page beneath.
-    if (opensSettings) window.history.replaceState({ ...(window.history.state as object | null), [SETTINGS_PUSHED]: true }, '', href);
-  }
-  for (const listener of listeners) listener();
-}
+  const current = currentHash();
+  if (href === current) return;
+  attachWindowListeners();
+  const currentCanon = canonicalHref(current);
+  const nextCanon = canonicalHref(href);
+  ensureTrail(currentCanon);
 
-const SETTINGS_PUSHED = 'relaySettingsPushed';
+  const currentLoc = parseHash(current);
+  const nextLoc = parseHash(href);
+  if (options.replace === true) {
+    trail[trailCursor] = nextCanon;
+    recordHistoryOp({ kind: 'replace', href, idx: trailCursor, opensSettings: false });
+    notify();
+    return;
+  }
+  const rewindIdx = trailCursor > 0 ? trail.lastIndexOf(nextCanon, trailCursor - 1) : -1;
+  if (rewindIdx >= 0) {
+    unwindTo(rewindIdx, nextCanon);
+    return;
+  }
+  if (isClimbingUp(currentLoc, nextLoc)) {
+    trail[trailCursor] = nextCanon;
+    recordHistoryOp({ kind: 'replace', href, idx: trailCursor, opensSettings: false });
+    notify();
+    return;
+  }
+  const opensSettings = currentLoc.settings === null && nextLoc.settings !== null;
+  trail = trail.slice(0, trailCursor + 1);
+  trail.push(nextCanon);
+  trailCursor = trail.length - 1;
+  // Remembered on the entry itself, so closing can step Back over it instead of stacking a copy of the page beneath.
+  recordHistoryOp({ kind: 'push', href, idx: trailCursor, opensSettings });
+  notify();
+}
 
 /**
  * Closes the open settings: Back when the owner's own navigation pushed them over the page (so Back never lands on a duplicate
@@ -299,7 +463,7 @@ export function followLink(event: MouseEvent<HTMLAnchorElement>): void {
   navigate(event.currentTarget.getAttribute('href') ?? '');
 }
 
-const currentHash = () => window.location.hash;
+const currentHash = (): string => pendingHref ?? window.location.hash;
 
 /** Where the location hash points now, following Back, Forward, links and `navigate`. */
 export function useLocation(): AppLocation {

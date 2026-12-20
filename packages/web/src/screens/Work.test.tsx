@@ -174,7 +174,7 @@ test('the Roadmap rail picks a milestone whose slices are rows with their badge,
   expect(byLabel('Slice details').textContent).toContain('Timeline');
   await click(byLabel('Back to M6 · Work screen'));
   expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
-  expect(window.history.length).toBe(entries + 2);
+  expect(window.history.length).toBe(entries + 1);
   expect(document.querySelector('aside[aria-label="Milestones"]')).toBe(rail);
   expect(detailHeader()).toBeNull();
   expect(railItem('Work screen').getAttribute('aria-selected')).toBe('true');
@@ -353,9 +353,11 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     expect(detailHeader()?.textContent).toBe('Gate cardFeature·At gate');
     await click(button('Approve'));
     expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
+    const popToM1 = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
     await click(byLabel('Back to M6'));
-    expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
     expect(rowTitles()).toHaveLength(10);
+    await act(() => popToM1);
+    expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
 
     await click(byLabel('Search slices'));
     await type(byLabel<HTMLInputElement>('Search slices'), 'contract');
@@ -379,9 +381,11 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     expect(rowTitles()).toContain(BLOCKED);
 
     // Back returns to the list
+    const popToWork = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
     await click(byLabel('Back to Roadmap'));
-    expect(window.location.hash).toBe('#/p/p1/work');
     expect(rowTitles()).toEqual([]);
+    await act(() => popToWork);
+    expect(window.location.hash).toBe('#/p/p1/work');
 
     // a Lead Chat link highlighting a completed slice opens its milestone page with that row lit
     go(workHref({ sliceIds: [MERGED], milestoneIds: [M1] }, 'p1'));

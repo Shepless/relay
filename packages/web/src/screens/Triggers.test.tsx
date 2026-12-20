@@ -341,12 +341,16 @@ test('mobile renders FlatList -> Trigger DrillPage -> Run DrillPage -> Back -> B
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}&run=${RUN}`);
   expect(button('Back to Research')).toBeDefined();
   expect(button('Stop')).toBeDefined();
-  // Pop Level 3 -> Level 2
+  // Pop Level 3 -> Level 2 (unwinds history via popstate)
+  const popToTrigger = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
   click('Back to Research');
-  expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
   expect(flatRows('Run history')).toHaveLength(2);
-  // Pop Level 2 -> Level 1
+  await act(() => popToTrigger);
+  expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
+  // Pop Level 2 -> Level 1 (unwinds history via popstate)
+  const popToList = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
   click('Back to Triggers');
+  await act(() => popToList);
   expect(window.location.hash).toBe('#/p/p1/triggers');
   expect(document.activeElement).toBe(flatRows('Triggers')[0]);
   expect(document.querySelector('[data-slot="detail-header"]')).toBeNull();
