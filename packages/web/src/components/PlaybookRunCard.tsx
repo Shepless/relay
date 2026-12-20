@@ -10,6 +10,7 @@ import { CardStatus, CardActions, InlineCard } from './InlineCard';
 import { plainTitle, remainingMarkdown } from './display-subject';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
+import { formatEffortName, ModelBadge } from './relay/StepRunner';
 import type { StatusTone } from './relay/Status';
 import { RecordRow } from './TurnArtifactsCard';
 
@@ -131,8 +132,7 @@ function SingleStepRun({ run, step, actions, recordUrl, openRecord, now }: Playb
 /** `model · effort · elapsed`, whichever the step has. */
 function StepRoute({ step: { model, effort }, elapsed }: { readonly step: PlaybookStep; readonly elapsed: string | null }) {
   return <>
-    {model}
-    {effort && <>{model && ' · '}<span className="capitalize">{effort}</span></>}
+    {model ? <ModelBadge model={model} effort={effort} size={14} className="inline-flex min-w-0 items-center gap-1" /> : effort && <span>{formatEffortName(effort)}</span>}
     {elapsed && <>{(model || effort) && ' · '}<span className="tabular-nums">{elapsed}</span></>}
   </>;
 }
@@ -175,11 +175,11 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
 
 function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string }) {
   const { model, effort } = run.steps.find((step) => step.status === 'running') ?? {};
+  if (!model) return <span className="truncate">{run.workflowSlug}{attachments}</span>;
   return (
-    <span className="truncate">
-      {model ?? run.workflowSlug}
-      {model && effort && <> · <span className="capitalize">{effort}</span></>}
-      {attachments}
+    <span className="inline-flex min-w-0 items-center gap-1">
+      <ModelBadge model={model} effort={effort} size={14} className="inline-flex min-w-0 items-center gap-1" />
+      {attachments && <span className="shrink-0">{attachments}</span>}
     </span>
   );
 }

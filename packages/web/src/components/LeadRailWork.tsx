@@ -149,7 +149,7 @@ function WorkMetadata({ workflow, attention, stepType, activeModel, activeRunner
       <span className="inline-flex max-w-full overflow-hidden text-foreground/80 *:text-inherit">
         {workflow}
       </span>
-      {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort && readable(activeEffort)} />}
+      {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} />}
     </div>
   );
 }
@@ -200,7 +200,7 @@ export function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPl
     <WorkCard attention={attention} kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - since)}
       indicator={showSteps ? null : <StepNode state="active" label="Running" />}
       onClick={() => onOpenPlaybook(run.runId)}>
-      <WorkMetadata attention={attention} activeModel={active?.model} activeRunner={active?.runner} workflow={
+      <WorkMetadata attention={attention} stepType={active?.type} activeModel={active?.model} activeRunner={active?.runner} workflow={
         <span className="inline-flex min-w-0 items-center gap-1 font-medium">
           <StepGlyph name={run.workflowSlug} />
           <span className="truncate">{plainTitle(run.title)}</span>

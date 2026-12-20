@@ -27,6 +27,11 @@ const notice = (state: string, steps: readonly object[], error: string | null = 
 });
 const settle = () => act(async () => { await Promise.resolve(); });
 const card = () => document.querySelector<HTMLElement>('[data-slot="card"]');
+const expectBadge = (root: Element | null | undefined, brand: string, raw: string, label: string, effort: string) => {
+  expect(root?.querySelector(`[data-provider-logo="${brand}"]`)).not.toBeNull();
+  expect(root?.querySelector(`[title="${raw}"]`)?.textContent).toBe(label);
+  expect(root?.textContent).toContain(` · ${effort}`);
+};
 const buttons = () => Array.from(card()?.querySelectorAll<HTMLButtonElement>('button') ?? []);
 const button = (text: string) => buttons().find((each) => each.textContent?.includes(text) || each.getAttribute('aria-label')?.includes(text));
 function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null) => Promise<void> {
@@ -45,6 +50,7 @@ test('a running playbook shows its routed model, effort and elapsed time, opens 
   await render([notice('running', running)], { stop, resolveGate: vi.fn(), openStep });
   const routed = [step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5, model: 'gpt-5.4', effort: 'high' }), step('draft', 'pending')];
   await render([notice('running', routed)], { stop, resolveGate: vi.fn(), openStep });
+  expectBadge(document.querySelector('[data-slot="card"] summary'), 'codex', 'gpt-5.4', 'GPT-5.4', 'High');
   expect(text('[aria-current="step"]')).toBe('Investigate');
   await act(async () => card()?.querySelector('summary')?.click());
   expect(button('draft')).toBeUndefined();
@@ -133,4 +139,9 @@ test('a gate with a step before it offers to revise that step: it needs a note, 
   await render([notice('awaiting_gate', [step('approve', 'waiting', { type: 'gate' })])], actions);
   expect(button('Revise')).toBeUndefined();
   expect(button('Approve')).toBeDefined();
+});
+test('a single-step running playbook formats its model and effort via ModelBadge with raw slug tooltip', async () => {
+  const render = mount();
+  await render([notice('running', [step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5, model: 'gemini-helium', effort: 'xhigh' })])]);
+  expectBadge(card(), 'agy', 'gemini-helium', 'Gemini Helium', 'XHigh');
 });

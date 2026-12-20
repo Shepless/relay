@@ -127,3 +127,24 @@ test('rail slice, playbook-less agent cards keep one-line titles with the full t
   const agent = section('Active')?.querySelector<HTMLElement>('span.truncate[title="Fix the parser"]');
   expect(agent?.textContent).toBe('Fix the parser');
 });
+
+test('active slice card renders formatted model, effort, brand icon and raw slug tooltip', () => {
+  renderRail({
+    ...BUSY,
+    work: {
+      ...WORK,
+      active: [railSlice(5, 'Model badge', { currentStep: 'build', activeModel: 'gemini-helium', activeRunner: 'agy', activeEffort: 'xhigh' })],
+      playbooks: [{
+        runId: '11111111-2222-4333-8444-555555555555', workflowSlug: 'investigate', title: 'Investigate', objective: 'Why?',
+        state: 'running', error: null, createdAt: 0, updatedAt: 0,
+        steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: null, artifacts: [], startedAt: 0, endedAt: null, runner: 'claude', model: 'opus' }],
+      }],
+    },
+  });
+  const active = rows('Active');
+  expect(active[0]?.querySelector('[data-provider-logo="agy"]')).not.toBeNull();
+  expect(active[0]?.querySelector('[title="gemini-helium"]')?.textContent).toBe('Gemini Helium');
+  expect(active[0]?.textContent).toContain(' · XHigh');
+  expect(active[1]?.querySelector('[data-provider-logo="claude"]')).not.toBeNull();
+  expect(active[1]?.querySelector('[title="opus"]')?.textContent).toBe('Opus');
+});
