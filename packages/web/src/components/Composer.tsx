@@ -19,8 +19,8 @@ interface ComposerProps {
   /** Lead is replying: Enter queues what is typed, Steer interrupts the reply with it, and with nothing typed Stop takes Queue's place. */
   readonly running: boolean;
   /**
-   * Sends the message, as a steer or not, with the roadmap items it still `@`-names; the box, its files and mentions are
-   * cleared only once it resolves, and kept if it fails.
+   * Sends the message, as a steer or not, with the roadmap items it still `@`-names; the box, its files, diff chips and
+   * mentions are cleared at once and restored if it fails, without overwriting text typed meanwhile.
    */
   readonly onSend: (text: string, attachments: readonly string[], steer: boolean, mentions: readonly Mention[]) => Promise<unknown>;
   readonly onStop: () => void;
@@ -96,6 +96,11 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   const attachments = useAttachments(upload);
   const recall = useRecall(history, text, setText);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  // diff chips cleared optimistically while their send is in flight, kept hidden until it resolves or restores them
+  const [hiddenChipIds, setHiddenChipIds] = useState<ReadonlySet<string>>(EMPTY_IDS);
+  const latestChips = useRef(diffChips.chips);
+  latestChips.current = diffChips.chips;
   // why the command typed cannot run, until the text changes
   const [commandError, setCommandError] = useState<string | null>(null);
   const caret = useCaret(text);
@@ -108,6 +113,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   });
   // Edit puts its message in the box (as typed, so it is kept as the draft too)
   const change = (next: string, at = next.length) => {
+    typed.current = next;
     setText(next);
     setCommandError(null);
     caret.move(at);
@@ -140,43 +146,83 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   }, [rewound]);
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
-  const hasChips = diffChips.chips.length > 0;
-  const hasMessage = isMessage(text, attachments.paths, diffChips.chips);
+  const visibleChips = hiddenChipIds.size === 0 ? diffChips.chips : diffChips.chips.filter((chip) => !hiddenChipIds.has(chip.id));
+  const hasChips = visibleChips.length > 0;
+  const hasMessage = isMessage(text, attachments.paths, visibleChips);
   const canSend = hasMessage && !attachments.uploading && !sending;
+  const clearDraft = () => {
+    typed.current = '';
+    setText('');
+    setCommandError(null);
+    caret.move(0);
+    recall.reset();
+    mentions.clear();
+  };
+  const restoreDraft = (unsentText: string, unsentMentions: readonly Mention[]) => {
+    const restored = restoreText(unsentText, typed.current);
+    if (restored !== typed.current) {
+      typed.current = restored;
+      setText(restored);
+      onDraft(restored);
+    }
+    mentions.merge(unsentMentions);
+  };
+  const finishSend = () => {
+    sendingRef.current = false;
+    setSending(false);
+  };
+  const submitSlash = (command: SlashCommandInput, snapshotText: string, snapshotMentions: readonly Mention[]) => {
+    clearDraft();
+    slash?.run(command, mentionsIn(snapshotText.trim(), snapshotMentions)).then(
+      () => {
+        finishSend();
+        if (typed.current === '') onDraft('');
+      },
+      () => {
+        finishSend();
+        restoreDraft(snapshotText, snapshotMentions);
+      },
+    );
+  };
+  const submitMessage = (steer: boolean, message: string, snapshotText: string, snapshotMentions: readonly Mention[]) => {
+    const snapshotPaths = attachments.paths;
+    const snapshotChips = visibleChips;
+    const chipIds = snapshotChips.map((chip) => chip.id);
+    const takenFiles = attachments.take();
+    if (chipIds.length > 0) setHiddenChipIds((now) => addIds(now, chipIds));
+    clearDraft();
+    const outgoing = snapshotChips.length > 0 ? [message, formatDrafts(snapshotChips)].filter((part) => part !== '').join('\n\n') : message;
+    onSend(outgoing, snapshotPaths, steer, mentionsIn(message, snapshotMentions)).then(
+      () => {
+        finishSend();
+        attachments.dispose(takenFiles);
+        if (chipIds.length > 0) {
+          setHiddenChipIds((now) => removeIds(now, chipIds));
+          clearSentChips(diffChips, chipIds, latestChips.current);
+        }
+      },
+      () => {
+        finishSend();
+        attachments.restore(takenFiles);
+        if (chipIds.length > 0) setHiddenChipIds((now) => removeIds(now, chipIds));
+        restoreDraft(snapshotText, snapshotMentions);
+      },
+    );
+  };
   const submit = (steer: boolean) => {
-    if (!canSend) return;
-    const message = text.trim();
+    if (!canSend || sendingRef.current) return;
+    const snapshotText = text;
+    const message = snapshotText.trim();
     const command = slash === undefined || hasChips ? null : readSlash(message, running);
     if (command !== null && !command.ok) {
       setCommandError(command.error);
       return;
     }
-    recall.reset();
+    const snapshotMentions = mentions.picked;
+    sendingRef.current = true;
     setSending(true);
-    if (command !== null) {
-      // a mention whose label was deleted or edited away is not sent
-      slash?.run(command.command, mentionsIn(message, mentions.picked)).then(
-        () => {
-          setSending(false);
-          mentions.clear();
-          if (typed.current.trim() === message) change('');
-        },
-        () => setSending(false), // the screen says why; the command stays in the box for another try
-      );
-      return;
-    }
-    // a mention whose label was deleted or edited away is not sent
-    const outgoing = hasChips ? [message, formatDrafts(diffChips.chips)].filter((part) => part !== '').join('\n\n') : message;
-    onSend(outgoing, attachments.paths, steer, mentionsIn(message, mentions.picked)).then(
-      () => {
-        setSending(false);
-        setText((now) => (now.trim() === message ? '' : now));
-        diffChips.onClear();
-        attachments.clear();
-        mentions.clear();
-      },
-      () => setSending(false), // the screen says why; what was typed and attached stays for another try
-    );
+    if (command !== null) submitSlash(command.command, snapshotText, snapshotMentions);
+    else submitMessage(steer, message, snapshotText, snapshotMentions);
   };
   return (
     <div {...drop.handlers} className="mx-auto flex w-full max-w-[41rem] min-w-0 flex-col gap-1.5">
@@ -199,7 +245,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
           />
         )}
         <AttachmentChips attachments={attachments} className="w-full px-2 pt-3" />
-        <DiffChipRow diff={diffChips} />
+        <DiffChipRow diff={{ ...diffChips, chips: visibleChips }} />
         <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
         <MentionPicker source={mentionSource} picker={mentions.picker} ids={mentions.ids} onPick={(mention) => mentions.pick(mention, change)} onDismiss={mentions.dismiss}>
           <div className="relative min-w-0 basis-full">
@@ -241,6 +287,38 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
 /** Files or diff comments alone are a message too, so Stop gives way to Queue once one is attached. */
 function isMessage(text: string, files: readonly string[], chips: readonly Draft[]): boolean {
   return text.trim() !== '' || files.length > 0 || chips.length > 0;
+}
+
+const EMPTY_IDS: ReadonlySet<string> = new Set();
+type SlashCommandInput = Parameters<SlashSource['run']>[0];
+
+function addIds(set: ReadonlySet<string>, ids: readonly string[]): ReadonlySet<string> {
+  const next = new Set(set);
+  for (const id of ids) next.add(id);
+  return next;
+}
+
+function removeIds(set: ReadonlySet<string>, ids: readonly string[]): ReadonlySet<string> {
+  const next = new Set(set);
+  for (const id of ids) next.delete(id);
+  return next;
+}
+
+function clearSentChips(diffChips: DiffChips, chipIds: readonly string[], current: readonly Draft[]): void {
+  const sent = new Set(chipIds);
+  if (current.every((chip) => sent.has(chip.id))) diffChips.onClear();
+  else for (const id of chipIds) diffChips.onRemove(id);
+}
+
+/** Puts an unsent draft back ahead of anything typed while the send was in flight without adding stray blank lines. */
+function restoreText(unsent: string, current: string): string {
+  if (current.trim() === '') return unsent;
+  if (unsent.trim() === '') return current;
+  return `${unsent}\n${current}`;
+}
+
+function mentionKey(mention: Mention): string {
+  return `${mention.kind}:${mention.kind === 'milestone' ? mention.milestoneId : mention.sliceId}`;
 }
 
 /** The handed-over diff comments as removable `file:L84–85` chips, the comment on hover. */
@@ -366,6 +444,13 @@ function useMentions(text: string, source: MentionSource | undefined, caret: Car
     dismiss,
     pick,
     restore: setPicked,
+    merge: (saved: readonly Mention[]) => {
+      if (saved.length === 0) return;
+      setPicked((now) => {
+        const seen = new Set(now.map(mentionKey));
+        return [...saved.filter((mention) => !seen.has(mentionKey(mention))), ...now];
+      });
+    },
     clear: () => setPicked([]),
     onKey: (event: KeyboardEvent, change: (text: string, caret: number) => void) => picker.onKey(event, (mention) => pick(mention, change), dismiss),
     /** The box as a combobox while the picker is open, naming the row reached. */

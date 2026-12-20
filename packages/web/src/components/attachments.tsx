@@ -32,7 +32,11 @@ export function useAttachments(upload: Upload) {
   const [files, setFiles] = useState<readonly Attachment[]>([]);
   const current = useRef(files);
   current.current = files;
-  useEffect(() => () => revoke(current.current), []);
+  const detached = useRef(new Set<Attachment>());
+  useEffect(() => () => {
+    revoke(current.current);
+    revoke([...detached.current]);
+  }, []);
   const nextKey = useRef(1);
   const change = (key: number, update: Partial<Attachment>) => setFiles((all) => all.map((file) => (file.key === key ? { ...file, ...update } : file)));
   const add = (picked: Iterable<File>) => {
@@ -60,7 +64,33 @@ export function useAttachments(upload: Upload) {
     },
     clear: () => {
       revoke(current.current);
+      current.current = [];
       setFiles([]);
+    },
+    /** Removes the current files without revoking their previews yet, so a failed optimistic send can restore them. */
+    take: (): readonly Attachment[] => {
+      const taken = current.current;
+      if (taken.length === 0) return taken;
+      for (const file of taken) detached.current.add(file);
+      current.current = [];
+      setFiles([]);
+      return taken;
+    },
+    /** Restores previously taken files before any added afterward, keeping their previews alive until removed or sent. */
+    restore: (saved: readonly Attachment[]) => {
+      if (saved.length === 0) return;
+      for (const file of saved) detached.current.delete(file);
+      setFiles((all) => {
+        const next = [...saved, ...all];
+        current.current = next;
+        return next;
+      });
+    },
+    /** Revokes previews for files taken by an optimistic send that succeeded. */
+    dispose: (saved: readonly Attachment[]) => {
+      if (saved.length === 0) return;
+      for (const file of saved) detached.current.delete(file);
+      revoke(saved);
     },
   };
 }

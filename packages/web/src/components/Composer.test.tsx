@@ -292,3 +292,131 @@ test('Shift+Enter keeps the multiline draft and Enter sends it', async () => {
   await act(async () => { press(box, 'Enter'); });
   expect(onSend).toHaveBeenCalledWith('first\nsecond', [], false, []);
 });
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function stubObjectUrls(url: string) {
+  const createDesc = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+  const revokeDesc = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+  const createUrl = vi.fn(() => url);
+  const revokeUrl = vi.fn();
+  Object.defineProperty(URL, 'createObjectURL', { value: createUrl, configurable: true, writable: true });
+  Object.defineProperty(URL, 'revokeObjectURL', { value: revokeUrl, configurable: true, writable: true });
+  return {
+    createUrl,
+    revokeUrl,
+    restore() {
+      if (createDesc === undefined) delete (URL as Partial<typeof URL>).createObjectURL;
+      else Object.defineProperty(URL, 'createObjectURL', createDesc);
+      if (revokeDesc === undefined) delete (URL as Partial<typeof URL>).revokeObjectURL;
+      else Object.defineProperty(URL, 'revokeObjectURL', revokeDesc);
+    },
+  };
+}
+
+test('Send clears text, attachments, and diff chips immediately, avoids double-submit, preserves mid-flight text, and disposes previews on resolve', async () => {
+  const urls = stubObjectUrls('blob:preview-1');
+  try {
+    const flight = deferred();
+    const onSend = vi.fn(() => flight.promise);
+    const onClear = vi.fn();
+    const onRemove = vi.fn();
+    const chips = [{ id: 'c1', path: 'src/a.ts', side: 'new', from: 1, to: 1, text: 'Check this' }] as const;
+    const host = render(<Composer {...BARE} onSend={onSend} diffChips={{ chips, onRemove, onClear }} />);
+    const box = host.querySelector('textarea')!;
+    const sendButton = () => host.querySelector('[aria-label="Send"]') as HTMLButtonElement;
+    drag(box, 'drop', [new File(['img'], 'shot.png', { type: 'image/png' })]);
+    await act(async () => {});
+    type(box, 'First message');
+    act(() => {
+      sendButton().click();
+      sendButton().click(); // synchronous double-tap before re-render
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(box.value).toBe('');
+    expect(host.querySelector('[aria-label="Remove shot.png"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Diff comments"]')).toBeNull();
+    expect(urls.revokeUrl).not.toHaveBeenCalled();
+    expect(onClear).not.toHaveBeenCalled();
+    expect(sendButton().disabled).toBe(true);
+    type(box, 'Follow up');
+    press(box, 'Enter'); // still in flight
+    expect(onSend).toHaveBeenCalledTimes(1);
+    await act(async () => { flight.resolve(); });
+    expect(box.value).toBe('Follow up');
+    expect(urls.revokeUrl).toHaveBeenCalledWith('blob:preview-1');
+    expect(onClear).toHaveBeenCalledOnce();
+    expect(onRemove).not.toHaveBeenCalled();
+  } finally {
+    urls.restore();
+  }
+});
+
+test('a rejected Send restores unsent text, mentions, attachments, and diff chips without overwriting text typed mid-flight', async () => {
+  const M36 = '11111111-0000-4000-8000-000000000036' as MilestoneId;
+  const slice = { kind: 'slice', sliceId: '00000000-0000-4000-8000-000000000001' as SliceId, milestoneId: M36, code: 'M36/01', title: 'Slash commands' } as const;
+  const urls = stubObjectUrls('blob:preview-2');
+  try {
+    const flight = deferred();
+    const onSend = vi.fn().mockReturnValueOnce(flight.promise).mockResolvedValueOnce(undefined);
+    const onClear = vi.fn();
+    const onDraft = vi.fn();
+    const chips = [{ id: 'c2', path: 'src/b.ts', side: 'new', from: 4, to: 4, text: 'Note' }] as const;
+    const host = render(
+      <Composer
+        {...BARE}
+        onSend={onSend}
+        onDraft={onDraft}
+        diffChips={{ chips, onRemove: vi.fn(), onClear }}
+        editing={{ text: 'Look at @M36/01', attachments: [], mentions: [slice] }}
+      />,
+    );
+    const box = host.querySelector('textarea')!;
+    drag(box, 'drop', [new File(['img'], 'fail.png', { type: 'image/png' })]);
+    await act(async () => {});
+    act(() => (host.querySelector('[aria-label="Send"]') as HTMLButtonElement).click());
+    expect(box.value).toBe('');
+    expect(host.querySelector('[aria-label="Remove fail.png"]')).toBeNull();
+    expect(host.querySelector('[aria-label="Diff comments"]')).toBeNull();
+    type(box, 'Next thought');
+    await act(async () => { flight.reject(new Error('offline')); });
+    expect(box.value).toBe('Look at @M36/01\nNext thought');
+    expect(host.querySelector('[aria-label="Remove fail.png"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="Diff comments"]')).not.toBeNull();
+    expect(urls.revokeUrl).not.toHaveBeenCalled();
+    expect(onClear).not.toHaveBeenCalled();
+    expect(onDraft).toHaveBeenLastCalledWith('Look at @M36/01\nNext thought');
+    await act(async () => (host.querySelector('[aria-label="Send"]') as HTMLButtonElement).click());
+    expect(onSend).toHaveBeenNthCalledWith(
+      2,
+      'Look at @M36/01\nNext thought\n\nReview comments on the diff:\n\nsrc/b.ts\n- L4: Note',
+      ['uploads/fail.png'],
+      false,
+      [slice],
+    );
+    expect(onClear).toHaveBeenCalledOnce();
+  } finally {
+    urls.restore();
+  }
+});
+
+test('a slash command clears immediately on submit and restores without overwriting text typed mid-flight if it rejects', async () => {
+  const flight = deferred();
+  const run = vi.fn(() => flight.promise);
+  const onDraft = vi.fn();
+  const host = render(<Composer {...BARE} onSend={async () => undefined} onDraft={onDraft} slash={{ playbooks: [], run }} />);
+  const box = host.querySelector('textarea')!;
+  type(box, '/status');
+  press(box, 'Enter');
+  expect(run).toHaveBeenCalledWith({ name: 'status' }, []);
+  expect(box.value).toBe('');
+  type(box, 'Typed while running');
+  await act(async () => { flight.reject(new Error('boom')); });
+  expect(box.value).toBe('/status\nTyped while running');
+  expect(onDraft).toHaveBeenLastCalledWith('/status\nTyped while running');
+});
