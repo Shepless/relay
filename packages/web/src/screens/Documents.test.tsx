@@ -239,7 +239,16 @@ test('New doc opens a blank editor, and a Living Doc row opens its doc in the ed
   expect(screen.calls('files.readDoc')).toEqual([{ path: 'docs/arch.md' }]);
   await screen.answer('files.readDoc', { path: 'docs/arch.md', title: 'Architecture', summary: 'Locked runtime roles', alwaysInclude: true, body: '# Roles', bytes: 7, mtimeMs: NOW });
   expect((dialog().querySelector('input[aria-label="Title"]') as HTMLInputElement).value).toBe('Architecture');
+  expect(dialog().textContent).toContain('tokens');
   expect(document.querySelector('iframe')).toBeNull();
+  type('input[aria-label="Title"]', 'Architecture draft');
+  expect(dialog().querySelector('[data-slot="badge"]')).toBeNull();
+  expect(dialog().textContent).toContain('Unsaved changes');
+  clickIn('Cancel');
+  const confirm = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).at(-1) as HTMLElement;
+  expect(confirm.querySelector('[role="alertdialog"]')).not.toBeNull();
+  act(() => buttonIn(confirm, 'Discard').click());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 test('Clean up… opens the clean-up sheet, and a finished clean-up reads the files again', async () => {
   const screen = await filesScreen();
@@ -247,6 +256,9 @@ test('Clean up… opens the clean-up sheet, and a finished clean-up reads the fi
   expect(screen.calls('files.cleanup')).toEqual([{ op: 'preview' }]);
   const buckets = { unlinkedScreenshots: { count: 2, bytes: 2048 }, unlinkedUploads14d: { count: 0, bytes: 0 }, unlinkedReportsDesigns: { count: 0, bytes: 0 }, archivedMilestoneFiles: { count: 0, bytes: 0 } };
   await screen.answer('files.cleanup', { buckets, retentionDays: null });
+  const checkboxes = Array.from(dialog().querySelectorAll<HTMLButtonElement>('[role="checkbox"]'));
+  expect(checkboxes.map((box) => box.disabled)).toEqual([false, true, true, true]);
+  expect(dialog().textContent).toContain('Living Docs and files attached to active milestones or slices are never included.');
   const listed = screen.calls('files.list').length;
   clickIn('Delete selected');
   await screen.answer('files.cleanup', { buckets, retentionDays: null, deleted: 2, freedBytes: 2048 });

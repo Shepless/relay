@@ -3,17 +3,15 @@ import { useState } from 'react';
 import { useMediaQuery, BELOW_MD } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { Modal } from '../ui/modal';
+import { ConfirmModal } from '../ui/modal';
 import { ChatMarkdown } from './ChatMarkdown';
 import { AttachFilesDialog, DeleteFilesDialog } from './FileAttachDialog';
 import type { ProjectFile } from './files-grouping';
-import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
-import { Skeleton } from './relay/Extras';
+import { Chip, Skeleton } from './relay/Extras';
 import { Field, Input, Switch, Textarea } from './relay/Form';
-import { Icon } from './relay/Icon';
 import { Text } from './relay/Layout';
-import { Panel, SettingRow } from './relay/Panel';
+import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Sheet } from './relay/Templates';
 import { useRemote } from './SettingsPanel';
@@ -70,10 +68,14 @@ function ExistingDoc({ projectId, file, onClose, onChanged }: DocEditorSheetProp
         {doc.error === null
           ? <div role="status" aria-label="Reading the doc" className="flex flex-col gap-2"><Skeleton className="h-8" /><Skeleton className="h-8" /><Skeleton className="h-40" /></div>
           : (
-            <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/12 p-2 text-destructive">
-              <span className="small min-w-0 break-words">{doc.error}</span>
-              <Button size="sm" variant="outline" onClick={() => void doc.run(read, 'Could not read')}>Retry</Button>
-            </div>
+            <EmptyState
+              size="panel"
+              tone="error"
+              icon="circle-alert"
+              title="Couldn't load doc"
+              description={doc.error}
+              action={<Button size="sm" icon="rotate-cw" onClick={() => void doc.run(read, 'Could not read')}>Retry</Button>}
+            />
           )}
       </div>
     </Sheet>
@@ -106,7 +108,7 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
 
   const footer = (
     <>
-      {file !== null && <Button size="md" variant="danger" icon="trash-2" disabled={saving.busy} onClick={() => setAsking('delete')}>Delete doc</Button>}
+      {file !== null && <Button size="md" variant="danger" icon="trash-2" aria-label="Delete doc" disabled={saving.busy} onClick={() => setAsking('delete')}>Delete</Button>}
       <span className="flex-1" />
       <Button size="md" disabled={saving.busy} onClick={requestClose}>Cancel</Button>
       <Button size="md" variant="primary" disabled={!dirty || draft.title.trim() === ''} loading={saving.busy} onClick={save}>{saving.busy ? 'Saving…' : 'Save'}</Button>
@@ -116,17 +118,23 @@ function DocForm({ projectId, file, initial, onClose, onChanged }: DocFormProps)
     <>
       <Sheet open onOpenChange={(open) => !open && requestClose()} kind="inspector" className={DOC_CHROME} footer={footer}
         title={file === null ? 'New doc' : <Text variant="code" truncate>{file.name}</Text>}
-        badges={dirty ? <Badge variant="outline">Unsaved changes</Badge> : undefined}>
+        badges={dirty ? <span className="caption text-muted-foreground">Unsaved changes</span> : undefined}>
         <div className="flex flex-col gap-4 p-4 md:px-6">
           <Field label="Title"><Input aria-label="Title" size="md" value={draft.title} onChange={(event) => change({ title: event.currentTarget.value })} /></Field>
           <Field label="Summary" hint="One line, shown in the prompt index so agents know when to read this doc.">
             <Input aria-label="Summary" size="md" value={draft.summary} onChange={(event) => change({ summary: event.currentTarget.value })} />
           </Field>
-          <Panel>
-            <SettingRow label="Always include in every prompt"
-              description={draft.alwaysInclude ? `Carried by every step (about ${tokensOf(draft)} tokens each).` : `Off: listed in the index and read on demand (saves about ${tokensOf(draft)} tokens per step).`}
-              control={<Switch touch={phone} aria-label="Always include in every prompt" checked={draft.alwaysInclude} onCheckedChange={(alwaysInclude) => change({ alwaysInclude })} />} />
-          </Panel>
+          <div className="flex min-w-0 items-center gap-4 border-y border-hairline py-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="label">Always include in every prompt</span>
+              <span className="small tabular-nums text-muted-foreground">
+                {draft.alwaysInclude
+                  ? <>Carried by every step · <span className="text-primary">~{tokensOf(draft)} tokens</span> each.</>
+                  : <>Off: read on demand · saves <span className="text-primary">~{tokensOf(draft)} tokens</span> per step.</>}
+              </span>
+            </div>
+            <Switch touch={phone} aria-label="Always include in every prompt" checked={draft.alwaysInclude} onCheckedChange={(alwaysInclude) => change({ alwaysInclude })} />
+          </div>
           <Attached projectId={projectId} file={file} onChanged={onChanged} onAttach={() => setAsking('attach')} />
           <BodyField body={draft.body} onChange={(body) => change({ body })} />
           {saving.error !== null && <p role="alert" className="small m-0 break-words text-destructive">{saving.error}</p>}
@@ -166,23 +174,22 @@ interface DocDialogsProps extends Pick<DocFormProps, 'projectId' | 'file' | 'onC
 
 /** The question the editor is asking, over the sheet: whether to discard edits, delete the doc, or what to attach it to. */
 function DocDialogs({ asking, projectId, file, onClose, onChanged, onDone }: DocDialogsProps) {
-  if (asking === 'discard') return <DiscardDialog onKeep={onDone} onDiscard={onClose} />;
+  if (asking === 'discard') {
+    return (
+      <ConfirmModal
+        open
+        title="Discard changes?"
+        message="Your edits to this doc will be lost."
+        action="Discard"
+        onCancel={onDone}
+        onConfirm={onClose}
+      />
+    );
+  }
   if (file === null) return null;
   if (asking === 'delete') return <DeleteFilesDialog projectId={projectId} files={[file]} onClose={onDone} onDeleted={() => { onChanged(); onClose(); }} />;
   if (asking === 'attach') return <AttachFilesDialog projectId={projectId} paths={[file.path]} onClose={onDone} onAttached={onChanged} />;
   return null;
-}
-
-function DiscardDialog({ onKeep, onDiscard }: { readonly onKeep: () => void; readonly onDiscard: () => void }) {
-  return (
-    <Modal size="dialog" open onOpenChange={(open) => !open && onKeep()} title="Discard changes?" description="The doc has changes that are not saved">
-      <p className="m-0 px-4 py-3 text-sm">Your edits to this doc will be lost.</p>
-      <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
-        <Button autoFocus onClick={onKeep}>Keep editing</Button>
-        <Button variant="danger" onClick={onDiscard}>Discard</Button>
-      </div>
-    </Modal>
-  );
 }
 
 interface AttachedProps {
@@ -214,19 +221,16 @@ function Attached({ projectId, file, onChanged, onAttach }: AttachedProps) {
       {file === null ? <Text variant="small" muted>Save the doc to attach it to a milestone or slice.</Text> : (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {file.attachments.map((each) => (
-            <span key={`${each.target}:${each.id}`} className="caption inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-sm border border-hairline bg-secondary">
-              <span className="inline-flex min-w-0 items-center gap-1.5 px-2 py-0.5">
-                <Icon name={each.target === 'milestone' ? 'flag' : 'layers'} size={12} className="shrink-0 text-muted-foreground" />
-                {each.code !== null && <span className="shrink-0 text-muted-foreground">{each.code}</span>}
-                <span className="min-w-0 truncate">{each.title}</span>
-              </span>
-              <button type="button" aria-label={`Detach ${each.code ?? each.title}`} disabled={detaching.has(each.id)} onClick={() => detach(file.path, each)}
-                className="inline-flex w-6 cursor-pointer items-center justify-center self-stretch border-l border-hairline text-muted-foreground outline-none hover:bg-destructive/12 hover:text-destructive focus-visible:shadow-[inset_0_0_0_2px_var(--primary)] disabled:opacity-50">
-                <Icon name="x" size={12} />
-              </button>
-            </span>
+            <Chip
+              key={`${each.target}:${each.id}`}
+              icon={each.target === 'milestone' ? 'flag' : 'layers'}
+              removeLabel={`Detach ${each.code ?? each.title}`}
+              onRemove={() => { if (!detaching.has(each.id)) detach(file.path, each); }}
+            >
+              {each.code !== null ? <><span className="mr-1.5 tabular-nums text-muted-foreground">{each.code}</span>{each.title}</> : each.title}
+            </Chip>
           ))}
-          <Button size="sm" icon="paperclip" onClick={onAttach}>Attach to milestone/slice</Button>
+          <Button size="sm" variant="ghost" icon="paperclip" onClick={onAttach}>Attach to…</Button>
         </div>
       )}
       {error !== null && <p role="alert" className="small m-0 break-words text-destructive">{error}</p>}

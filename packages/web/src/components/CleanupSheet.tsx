@@ -7,9 +7,10 @@ import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { formatBytes } from './files-grouping';
 import { Button } from './relay/Button';
-import { Callout, Skeleton } from './relay/Extras';
+import { Skeleton } from './relay/Extras';
 import { Checkbox, Select } from './relay/Form';
-import { Panel, PanelRow, SettingRow } from './relay/Panel';
+import { Icon } from './relay/Icon';
+import { EmptyState } from './relay/Panel';
 import { Sheet } from './relay/Templates';
 import { useRemote } from './SettingsPanel';
 
@@ -85,10 +86,14 @@ export function CleanupSheet({ projectId, onClose, onCleaned }: CleanupSheetProp
         {preview.error === null
           ? <div role="status" aria-label="Counting files" className="flex flex-col gap-2"><Skeleton className="h-10" /><Skeleton className="h-10" /><Skeleton className="h-10" /></div>
           : (
-            <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-destructive/35 bg-destructive/12 p-2 text-destructive">
-              <span className="small min-w-0 break-words">{preview.error}</span>
-              <Button size="sm" variant="outline" onClick={() => void preview.run(read, 'Could not read')}>Retry</Button>
-            </div>
+            <EmptyState
+              size="panel"
+              tone="error"
+              icon="circle-alert"
+              title="Couldn't preview cleanup"
+              description={preview.error}
+              action={<Button size="sm" icon="rotate-cw" onClick={() => void preview.run(read, 'Could not read')}>Retry</Button>}
+            />
           )}
       </div>
     </Sheet>
@@ -126,25 +131,44 @@ function CleanupForm({ projectId, preview, onClose, onCleaned }: CleanupSheetPro
   );
   return (
     <Sheet open onOpenChange={(open) => !open && !running.busy && onClose()} kind="form" title="Clean up files" footer={footer}>
-      <div className="flex flex-col gap-4 p-4">
+      <div className="flex flex-col gap-4 p-4 md:px-6">
         <span className="small text-muted-foreground">Choose what to delete. Counts and sizes update as files change.</span>
-        <Panel>
-          {CLEANUP_BUCKETS.map((bucket) => (
-            <PanelRow key={bucket} touch={phone}>
-              <Checkbox checked={picked.has(bucket)} disabled={running.busy} onCheckedChange={(on) => toggle(bucket, on)}>
-                <span className="flex min-w-0 flex-col">
-                  <span className="label">{BUCKET_LABELS[bucket]}</span>
-                  <span className="caption text-muted-foreground">{filesOf(preview.buckets[bucket].count)} · {formatBytes(preview.buckets[bucket].bytes)}</span>
+        <div className="flex flex-col divide-y divide-hairline">
+          {CLEANUP_BUCKETS.map((bucket) => {
+            const { count, bytes: bucketBytes } = preview.buckets[bucket];
+            const empty = count === 0;
+            return (
+              <div
+                key={bucket}
+                aria-disabled={empty || undefined}
+                className="flex min-h-11 min-w-0 items-center justify-between gap-3 py-2 pointer-coarse:min-h-13"
+              >
+                <div className="min-w-0 flex-1">
+                  <Checkbox checked={picked.has(bucket)} disabled={running.busy || empty} onCheckedChange={(on) => toggle(bucket, on)}>
+                    <span className="label truncate">{BUCKET_LABELS[bucket]}</span>
+                  </Checkbox>
+                </div>
+                <span className={cn('caption shrink-0 whitespace-nowrap tabular-nums text-muted-foreground', (empty || running.busy) && 'opacity-50')}>
+                  {filesOf(count)} · {formatBytes(bucketBytes)}
                 </span>
-              </Checkbox>
-            </PanelRow>
-          ))}
-        </Panel>
-        <Callout tone="neutral" icon="shield" title="Protected" description="Living Docs and files attached to active milestones or slices are never included." />
-        <Panel>
-          <SettingRow label="Auto-clean unlinked screenshots & uploads after" description="Runs nightly. Same protections apply."
-            control={<RetentionSelect projectId={projectId} days={retention} onSaved={setRetention} />} />
-        </Panel>
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex items-start gap-2.5 rounded-md bg-secondary px-3 py-2.5 text-xs leading-[18px] text-muted-foreground">
+          <Icon name="shield" size={14} className="mt-0.5 shrink-0" />
+          <p className="m-0 min-w-0">
+            <strong className="font-semibold text-foreground">Protected.</strong>{' '}
+            Living Docs and files attached to active milestones or slices are never included.
+          </p>
+        </div>
+        <div className="flex min-w-0 flex-col gap-2 border-t border-hairline pt-3 md:flex-row md:items-center md:gap-4">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="label">Auto-clean after</span>
+            <span className="small text-muted-foreground">Unlinked screenshots &amp; uploads, nightly.</span>
+          </div>
+          <RetentionSelect projectId={projectId} days={retention} onSaved={setRetention} />
+        </div>
         {running.error !== null && <p role="alert" className="small m-0 break-words text-destructive">{running.error}</p>}
       </div>
     </Sheet>

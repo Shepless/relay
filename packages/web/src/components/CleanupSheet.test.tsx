@@ -62,6 +62,7 @@ test('it counts each bucket, starts with the throwaway ones chosen, totals the c
   expect(sheet().querySelector('[role="status"]')).not.toBeNull();
   await screen.answer('files.cleanup', PREVIEW);
   expect(ticked()).toEqual([true, true, false, false]);
+  expect(sheet().textContent).toContain('Living Docs and files attached to active milestones or slices are never included.');
   expect(deleteLabel()).toBe('Delete selected · 61 files · 5.9 MB');
   act(() => boxes()[3]?.click());
   expect(deleteLabel()).toBe('Delete selected · 69 files · 7.1 MB');
@@ -71,11 +72,14 @@ test('it counts each bucket, starts with the throwaway ones chosen, totals the c
 test('a bucket with nothing in it starts unchosen; a failed read says why and Retry reads again', async () => {
   const screen = renderSheet();
   await screen.fail('files.cleanup', 'engine asleep');
+  expect(sheet().querySelector('[role="alert"]')?.textContent).toContain("Couldn't preview cleanup");
   expect(sheet().querySelector('[role="alert"]')?.textContent).toContain('Could not read: engine asleep');
   click('Retry');
   expect(screen.calls('files.cleanup')).toEqual([{ op: 'preview' }, { op: 'preview' }]);
   await screen.answer('files.cleanup', { ...PREVIEW, buckets: { ...PREVIEW.buckets, unlinkedScreenshots: { count: 0, bytes: 0 } } });
   expect(ticked()).toEqual([false, true, false, false]);
+  expect((boxes()[0] as HTMLButtonElement).disabled).toBe(true);
+  expect((boxes()[1] as HTMLButtonElement).disabled).toBe(false);
   expect(sheet().textContent).toContain('0 files · 0 B');
 });
 test('Delete runs only the chosen buckets, then reloads the files and closes; a refusal says why and keeps the sheet', async () => {
