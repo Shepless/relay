@@ -161,7 +161,7 @@ test('a Settings link followed by click is pushed like navigate, and closing twi
   act(() => root.unmount());
 });
 
-test('navDepthOf counts detail and slice depth per screen, and useDrillDirection/useDrillTargetKey push on deeper or same-depth target switches only', () => {
+test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirection/useDrillTargetKey push on deeper or same-depth target switches only', () => {
   expect([
     '#/home',
     '#/home?milestone=m1',
@@ -170,11 +170,15 @@ test('navDepthOf counts detail and slice depth per screen, and useDrillDirection
     '#/p/p1/work?milestone=&slice=',
     '#/p/p1/work?milestone=m1',
     '#/p/p1/releases?release=r1',
+    '#/p/p1/triggers',
     '#/p/p1/triggers?trigger=t1',
+    '#/p/p1/triggers?trigger=&run=',
+    '#/p/p1/triggers?run=r1',
+    '#/p/p1/triggers?trigger=t1&run=r1',
     '#/p/p1/work?slice=s1',
     '#/p/p1/work?milestone=m1&slice=s1',
     '#/p/p1/work?milestone=m1&release=r1&slice=s1',
-  ].map((hash) => navDepthOf(parseHash(hash)))).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2]);
+  ].map((hash) => navDepthOf(parseHash(hash)))).toEqual([0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 2, 1, 2, 2]);
 
   const seen: Array<{ readonly dir: 'push' | 'pop' | null; readonly key: string }> = [];
   const Probe = () => {
@@ -184,28 +188,40 @@ test('navDepthOf counts detail and slice depth per screen, and useDrillDirection
   window.history.replaceState(null, '', '#/p/p1/work');
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => root.render(createElement(Probe)));
-  expect(seen.at(-1)).toEqual({ dir: null, key: '|||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: '||||' });
 
   act(() => navigate('#/p/p1/work?milestone=m1'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm1|||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm1||||' });
   act(() => navigate('#/p/p1/work?milestone=m2'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2||||' });
   act(() => navigate('#/p/p1/work?milestone=m2&filter=open'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2|||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2||||' });
   act(() => navigate('#/p/p1/work?milestone=m2&slice=s1'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s1||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s1|||' });
   act(() => navigate('#/p/p1/work?milestone=m2&slice=s2'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s2||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s2|||' });
   act(() => navigate('#/p/p1/work?milestone=m2&slice=s2&filter=closed'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2|s2||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2|s2|||' });
   act(() => navigate('#/p/p1/work?milestone=m2'));
-  expect(seen.at(-1)).toEqual({ dir: 'pop', key: 'm2|||' });
+  expect(seen.at(-1)).toEqual({ dir: 'pop', key: 'm2||||' });
   act(() => navigate('#/p/p1/releases?release=r1'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: '||r1|' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: '||r1||' });
   act(() => navigate('#/p/p1/releases?release=r2'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: '||r2|' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '||r2||' });
+  act(() => navigate('#/p/p1/triggers'));
+  expect(seen.at(-1)).toEqual({ dir: null, key: '||||' });
+  act(() => navigate('#/p/p1/triggers?trigger=t1'));
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1|' });
+  act(() => navigate('#/p/p1/triggers?trigger=t1&run=r1'));
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1|r1' });
+  act(() => navigate('#/p/p1/triggers?trigger=t1&run=r2'));
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1|r2' });
+  act(() => navigate('#/p/p1/triggers?trigger=t1'));
+  expect(seen.at(-1)).toEqual({ dir: 'pop', key: '|||t1|' });
+  act(() => navigate('#/p/p1/triggers'));
+  expect(seen.at(-1)).toEqual({ dir: 'pop', key: '||||' });
   act(() => navigate('#/p/p1/work'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: '|||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: '||||' });
   act(() => navigate('#/home'));
   expect(seen.at(-1)).toEqual({ dir: null, key: '' });
   act(() => root.unmount());

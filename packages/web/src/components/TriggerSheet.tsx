@@ -2,11 +2,12 @@ import { isValidCron, parseCron, TRIGGER_EVENT_KINDS, type RpcInput, type RpcOut
 import { useMemo, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { ToggleGroup, ToggleGroupItem } from '../ui/toggle-group';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Button } from './relay/Button';
 import { Field, Input, Select, Textarea } from './relay/Form';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Sheet } from './relay/Templates';
-import { CADENCES, cronToVisual, describeCron, nextCronRuns, visualToCron, WEEKDAYS, type VisualSchedule } from './trigger-schedule';
+import { CADENCES, cronToVisual, describeCron, nextCronRuns, utcText, visualToCron, WEEKDAYS, type VisualSchedule } from './trigger-schedule';
 
 export type Trigger = RpcOutput<'triggers.list'>['triggers'][number];
 export type TriggerSave = RpcInput<'triggers.save'>;
@@ -26,9 +27,6 @@ const DEFAULT_CRON = '0 9 * * *';
 const COOLDOWNS: readonly { readonly value: string; readonly label: string }[] = [
   { value: '0', label: 'None' }, { value: '900000', label: '15 min' }, { value: '3600000', label: '1 hour' }, { value: '21600000', label: '6 hours' }, { value: '86400000', label: '1 day' },
 ];
-
-/** `2026-12-11 09:00 UTC`: a cron's next run is always read in UTC, as the schedule is. */
-const utcText = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 interface Workflows {
   readonly slug: string;
@@ -130,6 +128,7 @@ function SchedulePreview({ cron, custom }: { readonly cron: string | null; reado
 
 /** The Visual Schedule Builder: a cadence, its days and UTC time, or (Custom) the raw cron; both ways stay in step. */
 function CronField({ schedule, onChange }: { readonly schedule: VisualSchedule; readonly onChange: (schedule: VisualSchedule) => void }) {
+  const phone = useMediaQuery(BELOW_MD);
   const { cadence } = schedule;
   const cron = visualToCron(schedule);
   const change = (more: Partial<VisualSchedule>) => onChange({ ...schedule, ...more });
@@ -142,10 +141,13 @@ function CronField({ schedule, onChange }: { readonly schedule: VisualSchedule; 
   };
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <SegmentedControl aria-label="Repeats" items={CADENCES} value={cadence} onValueChange={setCadence} />
+      {/* Pad the scrollport so the segments' 44px touch reach is not clipped while the bar stays compact. */}
+      <div className="-my-1.5 overflow-x-auto py-1.5 scrollbar-none [&>div]:w-max [&>div]:max-w-none">
+        <SegmentedControl aria-label="Repeats" size={phone ? 'touch' : 'sm'} items={CADENCES} value={cadence} onValueChange={setCadence} />
+      </div>
       {cadence === 'weekly' && (
         <ToggleGroup type="multiple" aria-label="Days" className="flex w-full" value={schedule.days.map(String)} onValueChange={(days) => change({ days: days.map(Number) })}>
-          {WEEKDAYS.map((day) => <ToggleGroupItem key={day.value} value={String(day.value)} className="h-7 min-w-0 flex-1 px-1 text-xs">{day.label}</ToggleGroupItem>)}
+          {WEEKDAYS.map((day) => <ToggleGroupItem key={day.value} value={String(day.value)} className="h-7 min-w-0 flex-1 px-1 text-xs touch-target pointer-coarse:h-8">{day.label}</ToggleGroupItem>)}
         </ToggleGroup>
       )}
       {cadence === 'custom' ? (

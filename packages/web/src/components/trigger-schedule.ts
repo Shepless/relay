@@ -100,6 +100,9 @@ export function describeCron(cron: string): string {
   }
 }
 
+/** `2026-12-11 09:00 UTC`: a cron's run time is always read in UTC, as the schedule is. */
+export const utcText = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+
 /** The next `count` UTC firings strictly after `afterMs`; none while the cron does not parse. */
 export function nextCronRuns(cron: string, afterMs: number, count: number): number[] {
   const parsed = parseCron(cron);

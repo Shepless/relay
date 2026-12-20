@@ -207,14 +207,14 @@ export function navDepthOf(location: AppLocation): number {
   if (location.kind !== 'project') return 0;
   let depth = 0;
   if (hasParam(location.params, 'milestone') || hasParam(location.params, 'release') || hasParam(location.params, 'trigger')) depth += 1;
-  if (hasParam(location.params, 'slice')) depth += 1;
+  if (hasParam(location.params, 'slice') || hasParam(location.params, 'run')) depth += 1;
   return depth;
 }
 
 const screenKeyOf = (location: AppLocation): string =>
   location.kind === 'project' ? `${location.kind}:${location.projectId}:${location.screen}` : location.kind;
 
-const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger'] as const;
+const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger', 'run'] as const;
 
 const drillTargetOf = (location: AppLocation): string =>
   location.kind === 'project'
@@ -317,7 +317,7 @@ export function useDrillDirection(): DrillDirection {
   return syncDrillState(hash);
 }
 
-/** Active drill target key (`milestone|slice|release|trigger`) for restarting directional drill animations on target changes. */
+/** Active drill target key (`milestone|slice|release|trigger|run`) for restarting directional drill animations on target changes. */
 export function useDrillTargetKey(): string {
   const hash = useSyncExternalStore(subscribe, currentHash, () => '');
   return useMemo(() => drillTargetOf(parseHash(hash)), [hash]);

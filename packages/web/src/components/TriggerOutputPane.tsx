@@ -16,7 +16,7 @@ import { ActionMenu } from './relay/Menu';
 import { EmptyState, FlatGroup, FlatList, FlatListRow, Panel, PanelRow, StatusRow } from './relay/Panel';
 import { StatusDot, StatusBadge, type StatusTone } from './relay/Status';
 import { duration } from './SliceStepTrack';
-import { describeCron } from './trigger-schedule';
+import { describeCron, utcText } from './trigger-schedule';
 import { EVENT_LABEL, type Trigger } from './TriggerSheet';
 import { ago } from './work-index';
 import { messageOf } from '../transport/error';
@@ -27,7 +27,6 @@ type RunStep = TriggerRun['steps'][number];
 /** How many of a trigger's runs the history shows: the newest, enough to compare without paging. */
 const RUNS_SHOWN = 10;
 
-const utcText = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const cooldownText = (ms: number): string => (ms === 0 ? 'No cooldown' : `Cooldown ${duration(ms)}`);
 const renderNoCard = () => null;
