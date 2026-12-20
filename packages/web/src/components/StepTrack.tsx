@@ -35,7 +35,7 @@ export function StepNode({ state, label }: Pick<Step, 'state'> & { readonly labe
   );
 }
 
-function StepContent({ label, state, duration, tooltip, inlineStatus, onClick }: Step) {
+function StepContent({ label, state, duration, tooltip, inlineStatus, onClick, alignClass }: Step & { readonly alignClass: string }) {
   const status = state === 'needs_user' ? 'needs your input' : state;
   const content = <>
     <StepNode state={state} />
@@ -46,7 +46,7 @@ function StepContent({ label, state, duration, tooltip, inlineStatus, onClick }:
     {duration && <span className="font-normal text-muted-foreground">{duration}</span>}
   </>;
   if (!tooltip && !onClick) return content;
-  const layout = 'flex w-full min-w-0 flex-col [align-items:inherit] justify-start gap-[5px] rounded-sm focus-visible:outline-2 focus-visible:outline-primary';
+  const layout = cn('flex w-full min-w-0 flex-col justify-start gap-[5px] rounded-sm focus-visible:outline-2 focus-visible:outline-primary', alignClass);
   const trigger = onClick
     ? <Button type="button" variant="ghost" onClick={onClick} aria-label={tooltip ?? `${label}, ${status}`}
         className={cn(layout, 'h-auto touch-target p-0 text-[10.5px] leading-[14px] whitespace-normal pointer-coarse:h-auto')}>{content}</Button>
@@ -102,9 +102,40 @@ function ReturnArrow({ from, to }: LoopBack) {
 /** Whether the line between a step and the next is drawn as passed. */
 const passed = (steps: readonly Step[], index: number) => steps[index]?.state === 'done' && steps[index + 1]?.state !== 'pending';
 
+type StepAlign = 'start' | 'center' | 'end';
+
+const ALIGN_CLASS: Record<StepAlign, string> = {
+  start: 'items-start text-left',
+  center: 'items-center text-center',
+  end: 'items-end text-right',
+};
+
 /**
- * Equal-width cells, so nodes are evenly spaced however long a label is; the label wraps and centres under its node. Each
- * cell draws its own half of the line to either neighbour, so every node is joined to the next.
+ * Edge-to-edge cell layout: outer cells anchor the 16px nodes flush at 0 and W (`basis-2 flex-1`),
+ * interior cells centre their nodes (`basis-0 flex-2`), so every circle centre divides `W - 16px`
+ * into `total - 1` equal intervals with a 4px connector gap.
+ */
+export function stepCellPosition(index: number, total: number) {
+  const isFirst = index === 0;
+  const isLast = total > 1 && index === total - 1;
+  const align: StepAlign = isFirst ? 'start' : isLast ? 'end' : 'center';
+  const triggerAlignClass = ALIGN_CLASS[align];
+  const cellClass = align === 'center'
+    ? `basis-0 flex-2 min-w-16 ${triggerAlignClass}`
+    : `basis-2 flex-1 min-w-10 ${triggerAlignClass}`;
+  const leftConnector = index > 0
+    ? (isLast ? 'left-0 right-5' : 'left-0 right-[calc(50%+12px)]')
+    : undefined;
+  const rightConnector = index < total - 1
+    ? (isFirst ? 'left-5 right-0' : 'left-[calc(50%+12px)] right-0')
+    : undefined;
+  return { align, cellClass, triggerAlignClass, leftConnector, rightConnector };
+}
+
+/**
+ * Edge-to-edge track filling 100% of its parent width so the first and last nodes anchor flush to
+ * the track edges and all nodes sit at equal centre-to-centre intervals. Each cell draws its own
+ * half of the line to either neighbour, so every node is joined to the next.
  */
 export function S1StepTrack({ steps, loopBack }: { readonly steps: readonly Step[]; readonly loopBack?: LoopBack | undefined }) {
   if (!steps.length) return null;
@@ -112,18 +143,21 @@ export function S1StepTrack({ steps, loopBack }: { readonly steps: readonly Step
     <span aria-hidden="true" className={cn('absolute top-[7px] h-[1.5px] rounded-full', side, joined ? 'bg-success/60' : 'bg-muted-foreground/40')} />
   );
   return (
-    <ol aria-label="Steps" className={cn('relative flex min-w-0 scrollbar-none overflow-x-auto overflow-y-hidden py-1 tabular-nums', loopBack && 'pb-5')}>
-      {steps.map(({ state, ...step }, index) => (
-        <li key={index} aria-current={state === 'active' || state === 'needs_user' ? 'step' : undefined}
-          className="contents">
-          <div className="relative flex min-w-12 flex-1 basis-0 flex-col items-center gap-[5px] text-center text-[10.5px] leading-[14px]">
-            {index > 0 && half(passed(steps, index - 1), 'left-0 right-[calc(50%+12px)]')}
-            {index < steps.length - 1 && half(passed(steps, index), 'right-0 left-[calc(50%+12px)]')}
-            <StepContent state={state} {...step} />
-          </div>
-          {index === loopBack?.from && <ReturnArrow {...loopBack} />}
-        </li>
-      ))}
+    <ol aria-label="Steps" className={cn('relative flex w-full min-w-0 scrollbar-none overflow-x-auto overflow-y-hidden py-1 tabular-nums', loopBack && 'pb-5')}>
+      {steps.map(({ state, ...step }, index) => {
+        const cell = stepCellPosition(index, steps.length);
+        return (
+          <li key={index} aria-current={state === 'active' || state === 'needs_user' ? 'step' : undefined}
+            className="contents">
+            <div className={cn('relative flex flex-col gap-[5px] text-[10.5px] leading-[14px]', cell.cellClass)}>
+              {cell.leftConnector && half(passed(steps, index - 1), cell.leftConnector)}
+              {cell.rightConnector && half(passed(steps, index), cell.rightConnector)}
+              <StepContent state={state} alignClass={cell.triggerAlignClass} {...step} />
+            </div>
+            {index === loopBack?.from && <ReturnArrow {...loopBack} />}
+          </li>
+        );
+      })}
     </ol>
   );
 }
