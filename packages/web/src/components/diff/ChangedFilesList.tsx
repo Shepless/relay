@@ -59,6 +59,7 @@ function Change({ file, onOpen, review, focus }: {
             <span className="truncate font-medium">{file.path.slice(split)}</span>
             {split > 0 && <span className="truncate text-xs font-normal text-muted-foreground">{file.path.slice(0, split)}</span>}
           </span>
+          <SliceCodes file={file} />
           <DiffStat {...file} />
         </Button>
         {onOpen && <IconButton icon="external-link" label={`Open full diff for ${file.path}`} onClick={() => onOpen(file.path)}
@@ -66,6 +67,20 @@ function Change({ file, onOpen, review, focus }: {
       </div>
       {expanded && <SourceDiff id={id} file={file} review={review} />}
     </section>
+  );
+}
+
+// Only release diffs tag files with the slices that changed them; a slice's own diff sends none.
+function SliceCodes({ file }: { file: DiffFileData }) {
+  if (file.slices.length === 0) return null;
+  return (
+    <span aria-label={`Slices that changed ${file.path}`} className="inline-flex shrink-0 items-center gap-1">
+      {file.slices.map((slice) => (
+        <span key={slice.sliceId} title={slice.title} className="rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-[11px] font-normal text-muted-foreground">
+          {slice.code}
+        </span>
+      ))}
+    </span>
   );
 }
 

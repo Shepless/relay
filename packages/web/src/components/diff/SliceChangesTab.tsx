@@ -1,12 +1,12 @@
 import type { SliceAttachment, SliceId } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { ChangedFilesList } from './ChangedFilesList';
-import { SourceDiffSheet, useLoadFullFile } from './SourceDiffSheet';
+import { SourceDiffSheet, useLoadFullFile, type DiffRef } from './SourceDiffSheet';
 import { extend, formatDrafts, useDrafts, useFullFiles, type Composer, type Diff, type DiffFileData, type Drafts, type Side } from './diff-state';
 import type { ThreadControls } from './LineThread';
 import { enqueueLeadDiffHandoff } from './lead-handoff';
@@ -21,25 +21,30 @@ export interface SliceDiff {
   readonly retry: () => void;
 }
 
-function useTargetDiff(projectId: string, sliceId: SliceId | null, releaseId: string | undefined, moved: string | null): SliceDiff {
+/** The diffs a Changes tab reviews: a slice's or a release's. */
+type ChangesRef = Extract<DiffRef, { target: 'slice' | 'release' }>;
+
+/** Reads `ref`'s diff: a release's at once (it never moves), a slice's once `moved` arrives and again whenever it changes. */
+function useTargetDiff(projectId: string, ref: ChangesRef, moved: string | null): SliceDiff {
   const socket = useTransport();
   const [state, setState] = useState<{ diff: Diff | null; error: string | null }>({ diff: null, error: null });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (releaseId === undefined && moved === null) return undefined;
+    if (ref.target === 'slice' && moved === null) return undefined;
     let live = true;
-    const req = releaseId !== undefined ? { target: 'release' as const, releaseId } : { target: 'slice' as const, sliceId: sliceId! };
-    socket.call('git.diff', req, projectId)
+    socket.call('git.diff', ref, projectId)
       .then((diff) => live && setState({ diff, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: messageOf(error) })));
     return () => void (live = false);
-  }, [socket, projectId, sliceId, releaseId, moved, attempt]);
+  }, [socket, projectId, ref, moved, attempt]);
   const retry = useCallback(() => { setState({ diff: null, error: null }); setAttempt((n) => n + 1); }, []);
   return { ...state, retry };
 }
 
+const useSliceRef = (sliceId: SliceId): ChangesRef => useMemo(() => ({ target: 'slice', sliceId }), [sliceId]);
+
 /** The slice's diff, read once the slice view arrives (`moved`) and again whenever it moves; a failed re-read keeps the diff already shown. */
 export const useSliceDiff = (projectId: string, sliceId: SliceId, moved: string | null): SliceDiff =>
-  useTargetDiff(projectId, sliceId, undefined, moved);
+  useTargetDiff(projectId, useSliceRef(sliceId), moved);
 
 interface SliceChangesTabProps {
   readonly projectId: string;
@@ -56,22 +61,21 @@ interface SliceChangesTabProps {
   readonly onReview: (approve: boolean, note: string) => Promise<boolean>;
 }
 
-type ChangesViewProps = Omit<SliceChangesTabProps, 'sliceId'> & {
-  readonly sliceId: SliceId | null;
-  readonly releaseId?: string;
-};
+type ChangesViewProps = Omit<SliceChangesTabProps, 'sliceId'> & { readonly diffRef: ChangesRef };
 
 const NO_REVIEW = async () => false;
 
-/** A release's combined diff, fetched lazily when mounted inside the Changes tab. */
+/** A release's combined diff, fetched when mounted inside the Changes tab. */
 export function ReleaseChangesTab({ projectId, releaseId }: { readonly projectId: string; readonly releaseId: string }) {
-  const changes = useTargetDiff(projectId, null, releaseId, null);
-  return <ChangesView projectId={projectId} sliceId={null} releaseId={releaseId} changes={changes}
+  const diffRef = useMemo<ChangesRef>(() => ({ target: 'release', releaseId }), [releaseId]);
+  const changes = useTargetDiff(projectId, diffRef, null);
+  return <ChangesView projectId={projectId} diffRef={diffRef} changes={changes}
     review="lead" busy={false} looks={NO_LOOKS} attachments={undefined} onReview={NO_REVIEW} />;
 }
 
-export function SliceChangesTab(props: SliceChangesTabProps) {
-  return <ChangesView {...props} />;
+export function SliceChangesTab({ sliceId, ...props }: SliceChangesTabProps) {
+  const diffRef = useSliceRef(sliceId);
+  return <ChangesView {...props} diffRef={diffRef} />;
 }
 
 function ChangesView({ changes, ...rest }: ChangesViewProps) {
@@ -81,7 +85,7 @@ function ChangesView({ changes, ...rest }: ChangesViewProps) {
     );
   }
   if (changes.diff.files.length === 0) {
-    return rest.releaseId !== undefined
+    return rest.diffRef.target === 'release'
       ? <EmptyState size="panel" title="No changes" description="This release has no file changes to show." />
       : <EmptyState size="panel" title="No changes yet" description="The builder hasn't committed on this slice's branch. Changes show here after its first commit." />;
   }
@@ -106,15 +110,16 @@ function saveComposer(composer: Composer | null, store: Pick<Drafts, 'add' | 'ed
   return true;
 }
 
-function Changes({ projectId, sliceId, releaseId, diff, review, busy, looks, attachments, onReview }: Omit<ChangesViewProps, 'changes'> & { readonly diff: Diff }) {
+function Changes({ projectId, diffRef, diff, review, busy, looks, attachments, onReview }: Omit<ChangesViewProps, 'changes'> & { readonly diff: Diff }) {
   const socket = useTransport();
-  const store = useDrafts(releaseId !== undefined ? `release:${releaseId}` : (sliceId ?? ''));
+  // slice drafts keep their bare-id key so drafts already saved for a slice still load
+  const store = useDrafts(diffRef.target === 'release' ? `release:${diffRef.releaseId}` : diffRef.sliceId);
   const { drafts, clear } = store;
   const [composer, setComposer] = useState<Composer | null>(null);
   const [looking, setLooking] = useState(true);
   const [focus, setFocus] = useState<Focus | null>(null);
   const [selected, select] = useState<string>();
-  const loadFullFile = useLoadFullFile(projectId, sliceId, releaseId);
+  const loadFullFile = useLoadFullFile(projectId, diffRef);
   const onCancel = useCallback(() => setComposer(null), []);
   // once a hold the owner was answering ends (answered, or stopped), what was written for it is stale
   const answering = review !== null && review !== 'lead';
@@ -128,11 +133,10 @@ function Changes({ projectId, sliceId, releaseId, diff, review, busy, looks, att
   }, [answering, clear]);
   const full = useFullFiles(diff);
   const load = useCallback(async (path: string): Promise<DiffFileData> => {
-    const ref = releaseId !== undefined ? { target: 'release' as const, releaseId } : { target: 'slice' as const, sliceId: sliceId! };
-    const file = (await socket.call('git.diff', { ...ref, path }, projectId)).files[0];
+    const file = (await socket.call('git.diff', { ...diffRef, path }, projectId)).files[0];
     if (file === undefined) throw new Error('The file is no longer in the diff.');
     return file;
-  }, [socket, sliceId, releaseId, projectId]);
+  }, [socket, diffRef, projectId]);
   const send = async (approve: boolean, note: string) => {
     if (await onReview(approve, note)) clear();
   };

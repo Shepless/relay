@@ -257,10 +257,11 @@ test('release mode loads the release diff, opens SourceDiffSheet, comments on li
       </TooltipProvider>
     </TransportProvider>,
   ));
-  const releaseDiff: Diff = { ...diffOf([file({ hunks: [HUNK] })]), source: 'release' };
+  const releaseDiff: Diff = { ...diffOf([file({ hunks: [HUNK], slices: [{ sliceId: SLICE, code: 'M85/02', title: 'Ship it' }] })]), source: 'release' };
   expect(calls()).toHaveLength(2);
   await answer(releaseDiff);
   expect(document.querySelector('[role="checkbox"]')).toBeNull();
+  expect(document.querySelector('[aria-label="Slices that changed src/a.ts"]')?.textContent).toBe('M85/02');
   click('modified src/a.ts');
   click('Open full diff for src/a.ts');
   expect(calls().at(-1)).toEqual({ target: 'release', releaseId: 'rel-1', path: 'src/a.ts', fullFile: true });

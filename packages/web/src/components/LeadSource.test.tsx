@@ -8,7 +8,7 @@ import { LeadSource } from './LeadSource';
 import { useLoadFullFile } from './diff/SourceDiffSheet';
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); });
 function Source(input: Omit<ComponentProps<typeof LeadSource>, 'loadFullFile'>) {
-  const loadFullFile = useLoadFullFile(input.projectId, input.sliceId);
+  const loadFullFile = useLoadFullFile(input.projectId, input.sliceId === null ? { target: 'working' } : { target: 'slice', sliceId: input.sliceId });
   return <LeadSource {...input} loadFullFile={loadFullFile} />;
 }
 const file: DiffFileData = {

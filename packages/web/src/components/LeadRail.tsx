@@ -16,7 +16,7 @@ import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import type { Diff } from './diff/diff-state';
 import { LeadSource } from './LeadSource';
-import { useLoadFullFile } from './diff/SourceDiffSheet';
+import { useLoadFullFile, type DiffRef } from './diff/SourceDiffSheet';
 import { plainTitle } from './display-subject';
 import { useCardAction } from './InlineCard';
 import { duration } from './SliceStepTrack';
@@ -323,7 +323,8 @@ function SourceSubscription({ cached, remember, onLive, ...props }: SourceSubscr
   useEffect(() => {
     if (worktrees) onLive(buildIds(worktrees));
   }, [worktrees, onLive]);
-  const loadFullFile = useLoadFullFile(projectId, sliceId);
+  const ref = useMemo<DiffRef>(() => (sliceId === null ? { target: 'working' } : { target: 'slice', sliceId }), [sliceId]);
+  const loadFullFile = useLoadFullFile(projectId, ref);
   const fallback = sliceId === null ? cached : undefined;
   const source = entry.status === 'loading' ? fallback ?? 'loading' : ready ?? 'error';
   return <LeadSource {...props} sliceId={sliceId} cachedWorktree={cached?.worktree} loadFullFile={loadFullFile} source={source} />;
