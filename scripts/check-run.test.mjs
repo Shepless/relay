@@ -1,7 +1,7 @@
 // node --test relay-v3/scripts/: `npm run check` skips the slow phase after a failed fast gate, and prints failures last.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, parseScope, runPhases, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, parseScope, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const phases = [[{ script: 'build' }, { script: 'lint' }], [{ script: 'test' }, { script: 'check:scripts' }]];
 const fakeRun = (failing, ran) => async ({ script }) => {
@@ -176,25 +176,46 @@ const present = () => true;
 
 test('a changed-file list is turned into a scope: a leaf stays narrow, anything uncertain or absent is the full check', () => {
   const read = (text) => () => text;
-  const out = withChangedScope(['--changed-list=/tmp/x'], read(NUL(WEB('a.ts'), WEB('a.test.ts'))), present);
+  const { argv: out } = withChangedScope(['--changed-list=/tmp/x'], read(NUL(WEB('a.ts'), WEB('a.test.ts'))), present);
   assert.equal(out.length, 1);
   assert.deepEqual(parseScope(out).leaf, [WEB('a.ts'), WEB('a.test.ts')]);
   // a removed or renamed source, a shared file, an empty list, an unreadable list and no list at all
   for (const [text, exists] of [[NUL(WEB('a.ts')), () => false], [NUL('package.json'), present], ['', present]]) {
-    assert.deepEqual(withChangedScope(['--changed-list=/tmp/x'], read(text), exists), [], text);
+    assert.deepEqual(withChangedScope(['--changed-list=/tmp/x'], read(text), exists).argv, [], text);
   }
-  assert.deepEqual(withChangedScope(['--changed-list=/tmp/x'], () => { throw new Error('ENOENT'); }, present), []);
-  assert.deepEqual(withChangedScope([], read(NUL(WEB('a.ts'))), present), []);
+  assert.deepEqual(withChangedScope(['--changed-list=/tmp/x'], () => { throw new Error('ENOENT'); }, present).argv, []);
+  assert.deepEqual(withChangedScope([], read(NUL(WEB('a.ts'))), present).argv, []);
+});
+
+test('the scope mode names what ran and why, and its line is printed from the mode alone', () => {
+  const mode = (argv, text, exists = present) => withChangedScope(argv, () => text, exists).mode;
+  const unreadable = () => { throw new Error('ENOENT'); };
+  const list = '--changed-list=/tmp/x';
+  assert.deepEqual(withChangedScope([], unreadable, present).mode, { kind: 'full', reason: 'no changed list' });
+  // a release verify passes the flag with no file
+  assert.deepEqual(withChangedScope(['--changed-list='], unreadable, present).mode, { kind: 'full', reason: 'no changed list' });
+  assert.deepEqual(withChangedScope([list], unreadable, present).mode, { kind: 'full', reason: 'changed list unreadable' });
+  assert.deepEqual(mode([list], NUL(WEB('a.ts'), WEB('a.test.ts'))), { kind: 'leaf', files: [WEB('a.ts'), WEB('a.test.ts')] });
+  assert.deepEqual(mode([list], NUL('packages/engine/src/pipeline/runner.test.ts', 'packages/server/src/http.test.ts')), { kind: 'packages', packages: ['engine', 'server'] });
+  assert.deepEqual(mode([list], NUL('package.json')), { kind: 'full', reason: 'selection is full' });
+  assert.deepEqual(mode([list], NUL(WEB('a.ts')), () => false), { kind: 'full', reason: 'selection is full' });
+  // an explicit --scope= is reported as parsed; a malformed one never narrows
+  const explicit = `--scope=${JSON.stringify({ packages: ['web'], guards: [] })}`;
+  assert.deepEqual(withChangedScope([explicit], unreadable, present).mode, { kind: 'packages', packages: ['web'] });
+  assert.deepEqual(withChangedScope(['--scope={'], unreadable, present).mode, { kind: 'full', reason: 'no changed list' });
+  assert.equal(scopeLine({ kind: 'leaf', files: ['a', 'b'] }), 'scope: leaf (2 files)');
+  assert.equal(scopeLine({ kind: 'packages', packages: ['engine', 'server'] }), 'scope: packages (engine, server)');
+  assert.equal(scopeLine({ kind: 'full', reason: 'selection is full' }), 'scope: full (selection is full)');
 });
 
 test('a release verify (no changed list) runs the clean, unscoped full check, and a list never overrides --static', () => {
   const full = checkPhases([], 3, 2);
   assert.equal(full[1].length, 3);
-  assert.deepEqual(checkPhases(withChangedScope([], () => '', present), 3, 2), full);
+  assert.deepEqual(checkPhases(withChangedScope([], () => '', present).argv, 3, 2), full);
   // The same project command with RELAY_CHANGED_FILES unset, as a release verify runs it: `--changed-list=` and no file.
   const unset = (file) => { if (file === '') throw new Error('ENOENT'); return NUL(WEB('a.ts')); };
-  assert.deepEqual(checkPhases(withChangedScope(['--changed-list='], unset, present), 3, 2), full);
-  assert.deepEqual(checkPhases(withChangedScope(['--static', '--changed-list=/x'], () => NUL(WEB('a.ts')), present), 3, 2)[0].map((i) => i.script).includes('test:related'), false);
+  assert.deepEqual(checkPhases(withChangedScope(['--changed-list='], unset, present).argv, 3, 2), full);
+  assert.deepEqual(checkPhases(withChangedScope(['--static', '--changed-list=/x'], () => NUL(WEB('a.ts')), present).argv, 3, 2)[0].map((i) => i.script).includes('test:related'), false);
 });
 
 test('the toolchain key changes with the lockfile, a config or the Node version, and the cache is then stale', () => {

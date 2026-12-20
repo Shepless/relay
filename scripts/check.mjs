@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkBudget, slotPool } from './check-budget.mjs';
-import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, runPhases, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
+import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
 const { budget, workers } = checkBudget();
 // Half the budget each, so both can run side by side without going over it.
@@ -61,7 +61,7 @@ const sourceFiles = () => readdirSync('packages').flatMap((pkg) => {
 renewCache(join(CACHE_DIR, 'toolchain.key'), toolchainKey(process.version, read), [CACHE_DIR]);
 renewCache(join(CACHE_DIR, 'eslint-graph.key'), importGraphKey(sourceFiles(), read), [join(CACHE_DIR, 'eslint')]);
 
-const argv = withChangedScope(process.argv.slice(2), read, existsSync);
+const { argv, mode } = withChangedScope(process.argv.slice(2), read, existsSync);
 const phases = checkPhases(argv, workers, nodeTestWidth);
 
 /** Runs one npm script with its output captured, and prints one line when it ends. */
@@ -86,6 +86,7 @@ function gate({ script, args }) {
 }
 
 console.log(`v3 check: CPU budget ${budget}, Vitest workers ${workers}, node --test files at once ${nodeTestWidth} (RELAY_CPU_BUDGET / VITEST_MAX_WORKERS to change)`);
+console.log(scopeLine(mode));
 const started = performance.now();
 const report = await runPhases(phases, widenOnEmpty((item) => pool.run(item.weight, () => gate(item))));
 console.log(finalReport(report, ((performance.now() - started) / 1000).toFixed(1)));

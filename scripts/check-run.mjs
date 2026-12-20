@@ -114,24 +114,45 @@ export function widenOnEmpty(run) {
   };
 }
 
+/** What the `--scope=` in `argv` selects, as a mode: `leaf`, `packages`, or `full` for `fullReason` when none narrows. */
+function scopeMode(argv, fullReason) {
+  const scope = parseScope(argv);
+  if (scope === null) return { kind: 'full', reason: fullReason };
+  return scope.leaf ? { kind: 'leaf', files: scope.leaf } : { kind: 'packages', packages: scope.packages };
+}
+
 /**
- * The argv with a `--scope=` for the changed-file list named by `--changed-list=<file>` (NUL-separated repository paths,
- * as Relay writes them), or unchanged when there is none, it cannot be read, or it selects the full check. A path that
- * no longer exists counts as deleted, so a rename or removal widens. `read(file)` returns the text; `exists(path)`.
+ * The effective argv and the scope mode it runs (`{ kind: 'leaf', files }`, `{ kind: 'packages', packages }` or
+ * `{ kind: 'full', reason }`), for the changed-file list named by `--changed-list=<file>` (NUL-separated repository
+ * paths, as Relay writes them). The argv gets a `--scope=` for it, or stays without one when there is no list, it
+ * cannot be read, or it selects the full check. A path that no longer exists counts as deleted, so a rename or removal
+ * widens. Without a list an explicit `--scope=` is reported as it is. `read(file)` returns the text; `exists(path)`.
  */
 export function withChangedScope(argv, read, exists) {
   const flag = argv.find((arg) => arg.startsWith('--changed-list='));
   const rest = argv.filter((arg) => arg !== flag && !arg.startsWith('--scope='));
-  if (flag === undefined) return argv;
+  if (flag === undefined) return { argv, mode: scopeMode(argv, 'no changed list') };
+  const listFile = flag.slice('--changed-list='.length);
+  // An empty value is a release verify, where RELAY_CHANGED_FILES is unset: no list at all, not a broken one.
+  if (listFile === '') return { argv: rest, mode: { kind: 'full', reason: 'no changed list' } };
   let text;
   try {
-    text = read(flag.slice('--changed-list='.length));
+    text = read(listFile);
   } catch {
-    return rest;
+    return { argv: rest, mode: { kind: 'full', reason: 'changed list unreadable' } };
   }
   const changes = text.split('\0').filter((path) => path !== '').map((path) => ({ path, status: exists(path) ? 'M' : 'D' }));
   const scope = checkScope(changes);
-  return scope.full ? rest : [...rest, `--scope=${JSON.stringify(scope)}`];
+  if (scope.full) return { argv: rest, mode: { kind: 'full', reason: 'selection is full' } };
+  const narrowed = [...rest, `--scope=${JSON.stringify(scope)}`];
+  return { argv: narrowed, mode: scopeMode(narrowed, 'selection is full') };
+}
+
+/** The one `scope: ...` line `npm run check` prints, so a silent fallback to the full suite shows in the log. */
+export function scopeLine({ kind, reason, packages, files }) {
+  if (kind === 'leaf') return `scope: leaf (${files.length} files)`;
+  if (kind === 'packages') return `scope: packages (${packages.join(', ')})`;
+  return `scope: full (${reason})`;
 }
 
 /**
