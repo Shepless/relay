@@ -59,6 +59,8 @@ interface OauthMeta {
   readonly clientRegistration: 'dynamic' | 'manual' | null;
   readonly redirectUri: string | null;
   readonly scope: string | null;
+  /** When the owner last signed in interactively; unlike `obtainedAt`, a background token rotation leaves it alone. */
+  readonly grantedAt: number | null;
   readonly obtainedAt: number | null;
   readonly expiresAt: number | null;
   readonly lastError: string | null;
@@ -276,15 +278,15 @@ export class McpServersStore {
       this.conn
         .prepare(
           `INSERT INTO mcp_oauth (server_id, auth_status, issuer, authorization_endpoint, token_endpoint, registration_endpoint, resource,
-            client_id, client_registration, redirect_uri, scope, obtained_at, expires_at, last_error, updated_at)
-          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            client_id, client_registration, redirect_uri, scope, granted_at, obtained_at, expires_at, last_error, updated_at)
+          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
           ON CONFLICT (server_id) DO UPDATE SET auth_status = ?2, issuer = ?3, authorization_endpoint = ?4, token_endpoint = ?5,
             registration_endpoint = ?6, resource = ?7, client_id = ?8, client_registration = ?9, redirect_uri = ?10, scope = ?11,
-            obtained_at = ?12, expires_at = ?13, last_error = ?14, updated_at = ?15`,
+            granted_at = ?12, obtained_at = ?13, expires_at = ?14, last_error = ?15, updated_at = ?16`,
         )
         .run(
           id, meta.status, meta.issuer, meta.authorizationEndpoint, meta.tokenEndpoint, meta.registrationEndpoint, meta.resource, meta.clientId,
-          meta.clientRegistration, meta.redirectUri, meta.scope, meta.obtainedAt, meta.expiresAt, meta.lastError, at,
+          meta.clientRegistration, meta.redirectUri, meta.scope, meta.grantedAt, meta.obtainedAt, meta.expiresAt, meta.lastError, at,
         );
       for (const token of tokens) this.writeEntry(id, { kind: 'oauth', key: token.key, sealed: true, secret: token.secret }, at);
       let dropped = false;
@@ -302,7 +304,7 @@ export class McpServersStore {
       .prepare(
         `SELECT auth_status AS status, issuer, authorization_endpoint AS authorizationEndpoint, token_endpoint AS tokenEndpoint,
           registration_endpoint AS registrationEndpoint, resource, client_id AS clientId, client_registration AS clientRegistration,
-          redirect_uri AS redirectUri, scope, obtained_at AS obtainedAt, expires_at AS expiresAt, last_error AS lastError
+          redirect_uri AS redirectUri, scope, granted_at AS grantedAt, obtained_at AS obtainedAt, expires_at AS expiresAt, last_error AS lastError
         FROM mcp_oauth WHERE server_id = ?`,
       )
       .get(id) as unknown as OauthMeta | undefined;

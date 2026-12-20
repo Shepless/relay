@@ -114,6 +114,7 @@ export class McpOAuth {
           clientRegistration: entry.registration,
           redirectUri: entry.redirectUri,
           scope: endpoints.scope,
+          grantedAt: now,
           obtainedAt: now,
           expiresAt: expiryOf(now, tokens.expiresInSeconds),
           lastError: null,

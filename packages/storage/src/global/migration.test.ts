@@ -49,6 +49,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 28, name: 'quota_window_units' },
     { version: 29, name: 'subscription_tool_bridge' },
     { version: 30, name: 'codex_acp_package' },
+    { version: 31, name: 'mcp_oauth_granted_at' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -578,7 +579,7 @@ test('migration 030 repoints Codex adapter subscriptions (pinned or not), clears
   insert.run('pinned', 'Pinned', '["-y","@zed-industries/codex-acp@0.16.0","--flag"]', '@zed-industries/codex-acp');
   insert.run('other', 'Other', '["-y","@agentclientprotocol/claude-agent-acp"]', '@agentclientprotocol/claude-agent-acp');
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 30))).toBe(1);
   expect(db.prepare(`SELECT id, launch_args_json AS args, version_package_name AS pkg, version_available AS available,
     version_trying AS trying, version_note_json AS note FROM subscriptions ORDER BY id`).all()).toEqual([
     { id: 'other', args: '["-y","@agentclientprotocol/claude-agent-acp"]', pkg: '@agentclientprotocol/claude-agent-acp', available: '0.17.0', trying: '0.17.0', note: '{"note":"x"}' },
@@ -586,5 +587,22 @@ test('migration 030 repoints Codex adapter subscriptions (pinned or not), clears
     { id: 'plain', args: '["-y","@agentclientprotocol/codex-acp"]', pkg: '@agentclientprotocol/codex-acp', available: null, trying: null, note: null },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('migration 031 backfills granted_at from obtained_at on existing OAuth rows and leaves later rows null until saved', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 30));
+  for (const id of ['a', 'b']) {
+    db.prepare("INSERT INTO mcp_servers (id, name, slug, transport, url, auth_mode, created_at, updated_at) VALUES (?, ?, ?, 'http', 'https://mcp.example', 'oauth', 1, 1)").run(id, id, id);
+  }
+  const insert = db.prepare("INSERT INTO mcp_oauth (server_id, auth_status, obtained_at, updated_at) VALUES (?, 'connected', ?, 1)");
+  insert.run('a', 1234);
+  insert.run('b', null);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(db.prepare('SELECT server_id AS id, granted_at AS grantedAt FROM mcp_oauth ORDER BY server_id').all()).toEqual([
+    { id: 'a', grantedAt: 1234 },
+    { id: 'b', grantedAt: null },
+  ]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

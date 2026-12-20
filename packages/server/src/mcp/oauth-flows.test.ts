@@ -140,7 +140,7 @@ describe('start and finish', () => {
     addServer('s1');
     store.mcpServers.saveOauth(
       's1',
-      { status: 'connected', issuer: null, authorizationEndpoint: AS.authorization_endpoint, tokenEndpoint: AS.token_endpoint, registrationEndpoint: null, resource: MCP, clientId: 'mine', clientRegistration: 'manual', redirectUri: CALLBACK, scope: null, obtainedAt: 1, expiresAt: 2, lastError: null },
+      { status: 'connected', issuer: null, authorizationEndpoint: AS.authorization_endpoint, tokenEndpoint: AS.token_endpoint, registrationEndpoint: null, resource: MCP, clientId: 'mine', clientRegistration: 'manual', redirectUri: CALLBACK, scope: null, grantedAt: 1, obtainedAt: 1, expiresAt: 2, lastError: null },
       [
         { key: 'client_secret', secret: box.seal('s1:oauth:client_secret', 'cs-1') },
         { key: 'refresh_token', secret: box.seal('s1:oauth:refresh_token', 'rt-old') },
@@ -171,7 +171,7 @@ describe('start and finish', () => {
     expect(state.registrations).toBe(2);
 
     addServer('s2');
-    store.mcpServers.saveOauth('s2', { status: 'auth_required', issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: 'mine', clientRegistration: 'manual', redirectUri: null, scope: null, obtainedAt: null, expiresAt: null, lastError: null }, []);
+    store.mcpServers.saveOauth('s2', { status: 'auth_required', issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: 'mine', clientRegistration: 'manual', redirectUri: null, scope: null, grantedAt: null, obtainedAt: null, expiresAt: null, lastError: null }, []);
     const url = new URL((await oauth.start('s2', ORIGIN)).authorizationUrl);
     expect(url.searchParams.get('client_id')).toBe('mine');
     expect(state.registrations).toBe(2);

@@ -29,6 +29,7 @@ import tokenUsageLedger from './027_token_usage_ledger';
 import quotaWindowUnits from './028_quota_window_units';
 import subscriptionToolBridge from './029_subscription_tool_bridge';
 import codexAcpPackage from './030_codex_acp_package';
+import mcpOauthGrantedAt from './031_mcp_oauth_granted_at';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -62,4 +63,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 28, name: 'quota_window_units', sql: quotaWindowUnits },
   { version: 29, name: 'subscription_tool_bridge', sql: subscriptionToolBridge },
   { version: 30, name: 'codex_acp_package', sql: codexAcpPackage },
+  { version: 31, name: 'mcp_oauth_granted_at', sql: mcpOauthGrantedAt },
 ];

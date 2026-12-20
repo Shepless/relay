@@ -8,7 +8,7 @@ const stdio = { id: 's2', name: 'Local', slug: 'local', transport: 'stdio', url:
 const OK = { status: 'connected', toolCount: 3, toolNames: ['a', 'b', 'c'], httpKind: 'sse', error: null } as const;
 const META = {
   status: 'connected', issuer: 'https://auth', authorizationEndpoint: 'https://auth/a', tokenEndpoint: 'https://auth/t', registrationEndpoint: null, resource: null,
-  clientId: 'cid', clientRegistration: 'dynamic', redirectUri: 'https://relay/cb', scope: 'read', obtainedAt: 5, expiresAt: 99, lastError: null,
+  clientId: 'cid', clientRegistration: 'dynamic', redirectUri: 'https://relay/cb', scope: 'read', grantedAt: 3, obtainedAt: 5, expiresAt: 99, lastError: null,
 } as const;
 
 function seeded() {
@@ -74,6 +74,11 @@ test('saveOauth stores state and tokens together or not at all; clearOauth forge
     entries: [],
   });
   expect(mcp.secretRows('s1').map((row) => [row.kind, row.key, row.sealed])).toEqual([['oauth', 'access_token', true], ['oauth', 'client_secret', true]]);
+  expect(mcp.oauthMeta('s1')).toEqual(META);
+  // A rotation writes the meta it read back: the grant time stays while `obtainedAt` moves.
+  mcp.saveOauth('s1', { ...mcp.oauthMeta('s1')!, obtainedAt: 50 }, []);
+  expect(mcp.oauthMeta('s1')).toMatchObject({ grantedAt: 3, obtainedAt: 50 });
+  mcp.saveOauth('s1', META, []);
 
   // A failing second statement (no such server) leaves no partial row.
   expect(() => mcp.saveOauth('ghost', META, [])).toThrow(/FOREIGN KEY/);

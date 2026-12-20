@@ -65,7 +65,7 @@ describe('resolveForProject', () => {
     const { add, resolve, asked, setToken, store } = setup();
     add('o', { authMode: 'oauth' });
     add('p', {}, [{ kind: 'header', key: 'X-Key', value: 'k' }]);
-    store.mcpServers.saveOauth('o', { status: 'connected', issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: null, clientRegistration: 'dynamic', redirectUri: null, scope: null, obtainedAt: 0, expiresAt: 60 * MIN, lastError: null }, []);
+    store.mcpServers.saveOauth('o', { status: 'connected', issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: null, clientRegistration: 'dynamic', redirectUri: null, scope: null, grantedAt: 0, obtainedAt: 0, expiresAt: 60 * MIN, lastError: null }, []);
     const [o, p] = await resolve(['o', 'p']);
     expect(o).toMatchObject({ id: 'o', headers: [{ name: 'Authorization', value: 'Bearer tok' }] });
     expect(p!.id).toBe('p');
