@@ -869,7 +869,7 @@ function hasEnabledReview(pipelineJson: string | null): boolean {
 
 /**
  * A delivery build or repair's end. A repair's uncommitted changes are checked against the slice's scope first
- * (`checkRepairScope`): a repair that blocks (timeout/flaky test edits, or unimplicated test edits when the workflow
+ * (`checkRepairScope`): a repair that blocks (timeout/flaky test edits, or any unrelated edit when the workflow
  * has no enabled `review` step) has its edits reverted and fails as `scope_violation`; any other out-of-scope edit is
  * committed with a `scopeWarning` so the reviewer audits it.
  */
@@ -877,7 +877,7 @@ async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext
   if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
   const ruling = checkRepairScope({
     changed: await uncommittedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
-    hasReview: hasEnabledReview(source.pipelineJson),
+    auditor: hasEnabledReview(source.pipelineJson) ? 'review' : 'none',
     ...repairScopeFailure(deps, context.runId, ownerFeedback(deps.conn, context.runId)),
   });
   if (ruling.kind === 'block') {

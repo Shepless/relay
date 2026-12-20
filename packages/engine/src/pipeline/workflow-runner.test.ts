@@ -460,6 +460,40 @@ describe('live delivery steps', () => {
       const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
       expect(landed).toContain('built.txt');
       expect(landed).not.toContain('other.test.ts');
+      expect(conn.prepare("SELECT 1 FROM pipeline_events WHERE kind = 'repair_scope_warning'").all()).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('an unreviewed workflow reverts unrelated source edits as scope_violation with no repair_scope_warning event', async () => {
+    const { conn, root, repo, worktrees, cleanup } = deliveryProject();
+    try {
+      conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run("grep -q '^ok$' built.ts");
+      const clock = testClock();
+      const flow = workflow('revert');
+      let repairs = 0;
+      const onPrompt = (cwd: string, prompt: string): void => {
+        if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.ts'), 'broken\n');
+        if (!prompt.includes('Repair this slice')) return;
+        repairs += 1;
+        if (repairs === 1) {
+          writeFileSync(join(cwd, 'unrelated.ts'), 'export const drifted = true;\n');
+          writeFileSync(join(cwd, 'built.ts'), 'ok\n');
+        } else {
+          writeFileSync(join(cwd, 'built.ts'), 'ok\n');
+        }
+      };
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
+        .toEqual([{ outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null }]);
+      expect(conn.prepare("SELECT 1 FROM pipeline_events WHERE kind = 'repair_scope_warning'").all()).toEqual([]);
+      const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
+      expect(landed).toContain('built.ts');
+      expect(landed).not.toContain('unrelated.ts');
     } finally {
       cleanup();
     }

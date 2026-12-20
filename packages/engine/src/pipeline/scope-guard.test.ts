@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { checkRepairScope, pathsIn, type ScopeInput } from './scope-guard';
 
 const scope = (patch: Partial<ScopeInput>): ScopeInput => ({
-  changed: [], buildFiles: ['src/app.ts', 'src/app.test.ts'], planPaths: ['docs/'], failurePaths: [], failureKind: 'tests_failed', failureText: 'Step test failed', ...patch,
+  changed: [], buildFiles: ['src/app.ts', 'src/app.test.ts'], planPaths: ['docs/'], failurePaths: [], failureKind: 'tests_failed', failureText: 'Step test failed', auditor: 'none', ...patch,
 });
 
 test('a repair within the build, the plan or the failure is in scope, including subfolder suffixes and named directories', () => {
@@ -16,27 +16,29 @@ test('a repair within the build, the plan or the failure is in scope, including 
   // explicit relative directory paths named in plans or findings authorize files inside them (without polluting implementation pairing)
   const dirPaths = pathsIn('Update `packages/web/src/components/` and ./packages/engine/src/pipeline/.');
   expect(checkRepairScope(scope({ changed: ['packages/web/src/components/Button.tsx'], planPaths: dirPaths }))).toEqual({ kind: 'ok' });
-  expect(checkRepairScope(scope({ changed: ['packages/web/src/components-extra/Button.tsx'], planPaths: dirPaths }))).toEqual({ kind: 'warn', unrelated: ['packages/web/src/components-extra/Button.tsx'] });
+  expect(checkRepairScope(scope({ changed: ['packages/web/src/components-extra/Button.tsx'], planPaths: dirPaths, auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: ['packages/web/src/components-extra/Button.tsx'] });
 });
 
-test('editing unrelated test files on a timeout or flaky failure blocks the repair even with a review step', () => {
-  expect(checkRepairScope(scope({ changed: ['src/app.ts', 'src/slow.test.ts'], failureText: 'Test timed out in 5000ms', hasReview: true })))
+test('editing unrelated test files on a timeout or flaky failure blocks the repair under both auditors', () => {
+  expect(checkRepairScope(scope({ changed: ['src/app.ts', 'src/slow.test.ts'], failureText: 'Test timed out in 5000ms', auditor: 'review' })))
     .toEqual({ kind: 'block', unrelated: ['src/slow.test.ts'], reason: expect.stringContaining('timeout or flaky') });
-  expect(checkRepairScope(scope({ changed: ['tests/test_api.py'], failureKind: 'timed_out', failureText: '', hasReview: true })))
+  expect(checkRepairScope(scope({ changed: ['tests/test_api.py'], failureKind: 'timed_out', failureText: '', auditor: 'review' })))
     .toMatchObject({ kind: 'block', reason: expect.stringContaining('timeout or flaky') });
-  expect(checkRepairScope(scope({ changed: ['src/x.spec.tsx'], failureText: 'a flaky assertion', hasReview: false }))).toMatchObject({ kind: 'block' });
+  expect(checkRepairScope(scope({ changed: ['src/x.spec.tsx'], failureText: 'a flaky assertion', auditor: 'none' })))
+    .toMatchObject({ kind: 'block', reason: expect.stringContaining('timeout or flaky') });
 });
 
-test('unimplicated test edits block without a review step and warn for the reviewer when hasReview is true', () => {
-  expect(checkRepairScope(scope({ changed: ['pkg/other_test.go'] })))
-    .toEqual({ kind: 'block', unrelated: ['pkg/other_test.go'], reason: expect.stringContaining('does not implicate') });
-  expect(checkRepairScope(scope({ changed: ['src/__tests__/util.ts'], hasReview: false }))).toMatchObject({ kind: 'block' });
-  expect(checkRepairScope(scope({ changed: ['pkg/other_test.go'], hasReview: true }))).toEqual({ kind: 'warn', unrelated: ['pkg/other_test.go'] });
-  expect(checkRepairScope(scope({ changed: ['src/__tests__/util.ts'], hasReview: true }))).toEqual({ kind: 'warn', unrelated: ['src/__tests__/util.ts'] });
+test('unrelated test edits block when auditor is none and warn when auditor is review', () => {
+  expect(checkRepairScope(scope({ changed: ['pkg/other_test.go'], auditor: 'none' })))
+    .toEqual({ kind: 'block', unrelated: ['pkg/other_test.go'], reason: expect.stringContaining('pkg/other_test.go') });
+  expect(checkRepairScope(scope({ changed: ['src/__tests__/util.ts'], failureKind: null, failureText: 'no review', auditor: 'none' })))
+    .toEqual({ kind: 'block', unrelated: ['src/__tests__/util.ts'], reason: expect.stringContaining('src/__tests__/util.ts') });
+  expect(checkRepairScope(scope({ changed: ['pkg/other_test.go'], auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: ['pkg/other_test.go'] });
+  expect(checkRepairScope(scope({ changed: ['src/__tests__/util.ts'], auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: ['src/__tests__/util.ts'] });
 });
 
 test('a test beside an in-scope implementation file is related: a review repair may update it', () => {
-  const review = scope({ failureKind: null, failureText: 'the reviewer gave changes_needed', failurePaths: ['src/util.ts'] });
+  const review = scope({ failureKind: null, failureText: 'the reviewer gave changes_needed', failurePaths: ['src/util.ts'], auditor: 'review' });
   expect(checkRepairScope({ ...review, changed: ['src/util.ts', 'src/util.test.ts', 'src/__tests__/util.ts'] })).toEqual({ kind: 'ok' });
   expect(checkRepairScope({ ...review, changed: ['pkg/user_test.go'], planPaths: ['pkg/user.go'] })).toEqual({ kind: 'ok' });
   // a trace's absolute prefix still pairs them, and a root file never pairs with another folder's test
@@ -44,18 +46,15 @@ test('a test beside an in-scope implementation file is related: a review repair 
   expect(checkRepairScope({ ...review, changed: ['lib/util.test.ts'] })).toMatchObject({ kind: 'warn' });
 });
 
-test('unknown test files after a review only warn, but block on a failed check', () => {
-  const unknown = ['lib/other.test.ts'];
-  expect(checkRepairScope(scope({ changed: unknown, failureKind: null, failureText: 'the reviewer gave changes_needed' }))).toEqual({ kind: 'warn', unrelated: unknown });
-  expect(checkRepairScope(scope({ changed: unknown, failureKind: 'tests_failed' }))).toMatchObject({ kind: 'block' });
-  expect(checkRepairScope(scope({ changed: unknown, failureKind: null, failureText: 'flaky on CI' }))).toMatchObject({ kind: 'block' });
-});
-
-test('unrelated source files always warn without a file-count revert cliff', () => {
+test('unrelated source files block when auditor is none and warn under review without a file-count cliff', () => {
   const files = (n: number) => Array.from({ length: n }, (_, i) => `lib/f${i}.ts`);
-  expect(checkRepairScope(scope({ changed: ['src/app.ts', ...files(1)] }))).toEqual({ kind: 'warn', unrelated: ['lib/f0.ts'] });
-  expect(checkRepairScope(scope({ changed: files(5) }))).toEqual({ kind: 'warn', unrelated: files(5) });
-  expect(checkRepairScope(scope({ changed: files(12), hasReview: false }))).toEqual({ kind: 'warn', unrelated: [...files(12)].sort() });
+  expect(checkRepairScope(scope({ changed: ['src/app.ts', ...files(1)], auditor: 'none' })))
+    .toEqual({ kind: 'block', unrelated: ['lib/f0.ts'], reason: expect.stringContaining('lib/f0.ts') });
+  expect(checkRepairScope(scope({ changed: ['lib/a.ts', 'lib/b.ts'], failureKind: null, auditor: 'none' })))
+    .toEqual({ kind: 'block', unrelated: ['lib/a.ts', 'lib/b.ts'], reason: expect.stringContaining('lib/a.ts, lib/b.ts') });
+  expect(checkRepairScope(scope({ changed: ['src/app.ts', ...files(1)], auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: ['lib/f0.ts'] });
+  expect(checkRepairScope(scope({ changed: files(5), auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: files(5) });
+  expect(checkRepairScope(scope({ changed: files(12), auditor: 'review' }))).toEqual({ kind: 'warn', unrelated: [...files(12)].sort() });
 });
 
 test('pathsIn reads the file and explicit relative directory paths a plan, a trace or a finding names', () => {

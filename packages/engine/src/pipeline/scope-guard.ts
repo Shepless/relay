@@ -17,8 +17,8 @@ export interface ScopeInput {
   readonly failureKind: StepFailureKind | null;
   /** The failure's own words: a timeout or a flaky test is read from them too. */
   readonly failureText: string;
-  /** Whether the run's workflow has an enabled `review` step to audit out-of-scope edits (defaults to false). */
-  readonly hasReview?: boolean;
+  /** Whether the run's workflow has an enabled `review` step to audit out-of-scope edits. */
+  readonly auditor: 'review' | 'none';
 }
 
 /** The guard's ruling: in scope; kept and spotlighted for review (`warn`); or reverted (`block`), with why. */
@@ -51,9 +51,6 @@ function relates(path: string, related: readonly string[]): boolean {
   });
 }
 
-/** The failures of the project check itself: editing tests there can hide the fault, unlike a reviewer's findings. */
-const CHECK_FAILURES: ReadonlySet<StepFailureKind | null> = new Set(['tests_failed', 'did_not_run', 'timed_out']);
-
 const withoutExtension = (name: string): string => name.replace(/\.[^.]+$/, '');
 /** A file's name without its extension and test marker (`a.test`, `test_a`, `a_test`, `aTest`): the implementation it pairs with. */
 const stemOf = (path: string): string => withoutExtension(path.slice(path.lastIndexOf('/') + 1)).replace(/\.(test|spec)$|^test_|_test$|Tests?$/, '');
@@ -72,9 +69,9 @@ function pairedWithImplementation(path: string, implementations: readonly string
 /**
  * Rules on a repair's changed paths. A path is related when the build changed it, the plan names it, or the failure
  * does; so is a test file beside a related implementation file (a review's repair updates the tests of what it fixes).
- * A repair blocks when it edits an unrelated test file on a timeout/flaky failure, or on a failed check when no enabled
- * `review` step will audit it (`hasReview` false/omitted). Any other unrelated edit — including 5+ source files and
- * non-timeout test edits on reviewed workflows — is kept with a warning so the reviewer audits it.
+ * A repair blocks when it edits an unrelated test file on a timeout/flaky failure, or on any unrelated source or test
+ * edit when `auditor === 'none'` (no enabled `review` step). When `auditor === 'review'`, any other unrelated edit —
+ * including 5+ source files and non-timeout test edits — is kept with a warning so the reviewer audits it.
  */
 export function checkRepairScope(input: ScopeInput): ScopeVerdict {
   const related = [...input.buildFiles, ...input.planPaths, ...input.failurePaths];
@@ -87,8 +84,8 @@ export function checkRepairScope(input: ScopeInput): ScopeVerdict {
   if (tests.length > 0 && flaky) {
     return { kind: 'block', unrelated, reason: `The repair edited unrelated test files on a timeout or flaky failure: ${tests.join(', ')}` };
   }
-  if (tests.length > 0 && CHECK_FAILURES.has(input.failureKind) && !input.hasReview) {
-    return { kind: 'block', unrelated, reason: `The repair edited test files the failure does not implicate: ${tests.join(', ')}` };
+  if (input.auditor === 'none') {
+    return { kind: 'block', unrelated, reason: `The repair edited unrelated files with no review step to audit them: ${unrelated.join(', ')}` };
   }
   return { kind: 'warn', unrelated };
 }
