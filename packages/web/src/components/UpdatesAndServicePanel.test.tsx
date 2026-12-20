@@ -34,3 +34,20 @@ test('a Homebrew install never updates itself: it shows brew upgrade relay, copi
   await act(async () => undefined);
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Copy failed: No clipboard outside a secure context');
 });
+test('renders calm Up to date and Start at login status cues without update callout, and shows progress while updating', () => {
+  const cases = [
+    [service('native-systemd', { enabled: true, installed: true }), 'Enabled'],
+    [service('native-systemd', { enabled: false, installed: true }), 'Not enabled'],
+    [service('native-direct', { enabled: false, installed: false, unitName: null }), 'Not installed'],
+  ] as const;
+  for (const [svc, expected] of cases) {
+    unmountPages();
+    show({ version: '3.70.0', updateAvailable: null, installMode: svc.mode, service: svc });
+    expect(document.body.textContent).toContain('Up to date');
+    expect(document.body.textContent).not.toContain('is available');
+    expect(document.body.textContent).toContain(expected);
+  }
+  unmountPages();
+  show({ version: '3.70.0', updateAvailable: '3.71.0', installMode: 'native-systemd', service: service('native-systemd'), updateInfo: { checkedAt: 1_700_000_000_000, releaseNotesUrl: null, updating: true, stage: 'verifying' } });
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('Updating to v3.71.0 · verifying');
+});
