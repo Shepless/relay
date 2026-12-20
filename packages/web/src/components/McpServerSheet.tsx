@@ -2,6 +2,8 @@ import { mcpNameProblem, mcpSlugOf, mcpUrlProblem, type McpRoleScope, type McpSe
 import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { cn } from '../ui/cn';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { entriesOf, entryRowsOf, EntryRows, type EntryRow } from './McpEntryRows';
 import { SignIn } from './McpSignIn';
 import { Button, IconButton } from './relay/Button';
@@ -158,6 +160,7 @@ function useSave(server: McpServer | null, draft: Draft, onClose: () => void) {
 /** Add / Edit one external MCP server: connection, auth, sealed secrets, default role scope and a live Test connection. */
 export function McpServerSheet({ server, preset, onBack, onClose }: SheetProps) {
   const socket = useTransport();
+  const phone = useMediaQuery(BELOW_MD);
   const [draft, setDraft] = useState(() => draftOf(server, preset));
   const { id, saving, error, save } = useSave(server, draft, onClose);
   const [test, setTest] = useState<TestState>({ phase: 'idle' });
@@ -203,12 +206,12 @@ export function McpServerSheet({ server, preset, onBack, onClose }: SheetProps) 
         <NameField name={draft.name} problem={nameProblem} onChange={(name) => set({ name })} />
         <Column gap={2}>
           <Text variant="small" muted>Transport</Text>
-          <TransportPicker value={draft.transport} locked={id !== null} onChange={(transport) => set({ transport })} />
+          <TransportPicker value={draft.transport} locked={id !== null} phone={phone} onChange={(transport) => set({ transport })} />
         </Column>
         {draft.transport === 'http'
-          ? <HttpFields draft={draft} problem={urlProblem} server={server} authHint={shownPreset?.authHint} set={set} />
+          ? <HttpFields draft={draft} problem={urlProblem} server={server} phone={phone} authHint={shownPreset?.authHint} set={set} />
           : <StdioFields draft={draft} problem={urlProblem} set={set} />}
-        <ScopeCards value={draft.scope} onChange={(scope) => set({ scope })} />
+        <ScopePicker value={draft.scope} onChange={(scope) => set({ scope })} />
         <TestPanel state={test} onSwitchToOAuth={httpWithoutOAuth ? switchToOAuth : null} />
       </Column>
     </Sheet>
@@ -244,8 +247,8 @@ function SheetFooter({ testing, saving, canTest, canSave, signInOnSave, onCancel
   return (
     <>
       <Button block onClick={onCancel}>Cancel</Button>
-      <Button block icon="refresh-cw" loading={testing} disabled={!canTest || saving} onClick={onTest}>Test connection</Button>
-      <Button block variant="primary" loading={saving} disabled={!canSave || saving} onClick={onSave}>{signInOnSave ? 'Save & sign in' : 'Save'}</Button>
+      <Button block icon="refresh-cw" loading={testing} disabled={!canTest || saving} onClick={onTest} className="whitespace-nowrap">Test connection</Button>
+      <Button block variant="primary" loading={saving} disabled={!canSave || saving} onClick={onSave} className="whitespace-nowrap">{signInOnSave ? 'Save & sign in' : 'Save'}</Button>
     </>
   );
 }
@@ -259,10 +262,10 @@ function NameField({ name, problem, onChange }: { readonly name: string; readonl
   );
 }
 
-function TransportPicker({ value, locked, onChange }: { readonly value: Transport; readonly locked: boolean; readonly onChange: (value: Transport) => void }) {
+function TransportPicker({ value, locked, phone, onChange }: { readonly value: Transport; readonly locked: boolean; readonly phone: boolean; readonly onChange: (value: Transport) => void }) {
   return (
     <>
-      <SegmentedControl aria-label="Transport" items={TRANSPORTS.map((item) => ({ ...item, disabled: locked && item.value !== value }))} value={value} onValueChange={(next) => onChange(next as Transport)} />
+      <SegmentedControl block size={phone ? 'touch' : 'md'} aria-label="Transport" items={TRANSPORTS.map((item) => ({ ...item, disabled: locked && item.value !== value }))} value={value} onValueChange={(next) => onChange(next as Transport)} />
       {locked && <Text variant="small" muted as="p">The transport is fixed once a server is saved.</Text>}
     </>
   );
@@ -274,7 +277,7 @@ interface FieldsProps {
   readonly set: (change: Partial<Draft>) => void;
 }
 
-function HttpFields({ draft, problem, server, authHint, set }: FieldsProps & { readonly server: McpServer | null; readonly authHint: string | undefined }) {
+function HttpFields({ draft, problem, server, phone, authHint, set }: FieldsProps & { readonly server: McpServer | null; readonly phone: boolean; readonly authHint: string | undefined }) {
   const shown = draft.url.trim() !== '' && problem !== null;
   return (
     <>
@@ -283,7 +286,7 @@ function HttpFields({ draft, problem, server, authHint, set }: FieldsProps & { r
       </Field>
       <Column gap={2}>
         <Text variant="small" muted>Authentication</Text>
-        <SegmentedControl aria-label="Authentication" items={AUTH_MODES} value={draft.authMode} onValueChange={(next) => set({ authMode: next as AuthMode })} />
+        <SegmentedControl block size={phone ? 'touch' : 'md'} aria-label="Authentication" items={AUTH_MODES} value={draft.authMode} onValueChange={(next) => set({ authMode: next as AuthMode })} />
       </Column>
       {draft.authMode === 'headers' && (
         <>
@@ -337,24 +340,45 @@ function StdioFields({ draft, problem, set }: FieldsProps) {
   );
 }
 
-function ScopeCards({ value, onChange }: { readonly value: McpRoleScope; readonly onChange: (value: McpRoleScope) => void }) {
+function ScopePicker({ value, onChange }: { readonly value: McpRoleScope; readonly onChange: (value: McpRoleScope) => void }) {
   return (
     <Column gap={2}>
       <Text variant="small" muted>Default role scope</Text>
-      <div role="radiogroup" aria-label="Default role scope" className="flex flex-col gap-2">
-        {SCOPES.map((scope) => (
-          <button
-            key={scope.value}
-            type="button"
-            role="radio"
-            aria-checked={value === scope.value}
-            onClick={() => onChange(scope.value)}
-            className={`flex flex-col gap-0.5 rounded-lg border px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-primary ${value === scope.value ? 'border-primary bg-secondary' : 'border-border bg-card'}`}
-          >
-            <span className="label">{scope.title}{scope.recommended && <span className="small ml-2 text-muted-foreground">Recommended</span>}</span>
-            <span className="small text-muted-foreground">{scope.note}</span>
-          </button>
-        ))}
+      <div role="radiogroup" aria-label="Default role scope" className="-mx-4 flex min-w-0 flex-col md:-mx-3">
+        {SCOPES.map((scope) => {
+          const checked = value === scope.value;
+          return (
+            <button
+              key={scope.value}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              onClick={() => onChange(scope.value)}
+              className={cn(
+                'relative touch-row flex w-full min-w-0 items-start gap-3 px-4 py-2.5 text-left outline-none hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:rounded-md md:px-3',
+                'before:pointer-events-none before:absolute before:top-0 before:right-0 before:left-11 before:h-px before:bg-hairline first:before:hidden md:before:right-3 md:before:left-10',
+                'hover:before:opacity-0 focus-within:before:opacity-0',
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border-[1.5px]',
+                  checked ? 'border-primary' : 'border-input',
+                )}
+              >
+                {checked && <span className="size-2 rounded-full bg-primary" />}
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  <span className="label">{scope.title}</span>
+                  {scope.recommended && <span className="small text-muted-foreground">Recommended</span>}
+                </span>
+                <span className="small wrap-anywhere text-muted-foreground">{scope.note}</span>
+              </span>
+            </button>
+          );
+        })}
       </div>
       <Text variant="small" muted as="p">Each project can narrow or widen this when it switches the server on.</Text>
     </Column>

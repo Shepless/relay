@@ -1,13 +1,11 @@
 import { INTEGRATION_CATALOG, type IntegrationConnection, type RpcInput } from '@relay-v3/contract';
-import { Eye, EyeOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { Button as IconToggle } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { BrandIcon } from './relay/BrandIcon';
-import { Button } from './relay/Button';
+import { Button, IconButton } from './relay/Button';
 import { Field, Input, Select } from './relay/Form';
 import { Icon, Spinner } from './relay/Icon';
 import { Column, Row, Text } from './relay/Layout';
@@ -203,7 +201,7 @@ function Footer({ draft: { config, label, token }, adding, testing, saving, onTe
   const addressed = config.registry !== '' && config.username !== '';
   const filled = addressed && label !== '' && (!adding || token !== '');
   return (
-    <Row gap={2} wrap className="border-t border-border px-4 py-3">
+    <Row gap={2} wrap className="border-t border-hairline px-4 py-3">
       <Button disabled={testing || !addressed} onClick={onTest}>{testing ? 'Testing…' : 'Test connection'}</Button>
       <span className="flex-1" />
       <Button variant="ghost" onClick={onCancel}>Cancel</Button>
@@ -241,9 +239,15 @@ function TokenField({ token, saved, cleared, autoFocus, onChange, onClear }: Tok
             placeholder={kept !== null ? 'Leave blank to keep existing token' : undefined}
             onChange={(event) => onChange(event.target.value)}
           />
-          <IconToggle type="button" size="icon-md" variant="ghost" className="absolute top-0 right-0" aria-label={shown ? 'Hide token' : 'Show token'} aria-pressed={shown} onClick={() => setShown((now) => !now)}>
-            {shown ? <EyeOff /> : <Eye />}
-          </IconToggle>
+          <IconButton
+            icon={shown ? 'eye-off' : 'eye'}
+            label={shown ? 'Hide token' : 'Show token'}
+            aria-pressed={shown}
+            size="md"
+            variant="ghost"
+            className="absolute top-1/2 right-0.5 -translate-y-1/2"
+            onClick={() => setShown((now) => !now)}
+          />
         </span>
       </Field>
       {saved !== null && (

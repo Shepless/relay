@@ -3,22 +3,22 @@ import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { IntegrationModal } from '../components/IntegrationModal';
 import { IntegrationRemoveDialog, McpRemoveDialog } from '../components/IntegrationRemoveDialog';
 import { AddConnectionSheet } from '../components/AddConnectionSheet';
-import { McpCard } from '../components/McpCard';
+import { CONNECTION_TILE_DIVIDER, ConnectionStatus, McpCard } from '../components/McpCard';
 import { McpServerSheet } from '../components/McpServerSheet';
-import { Badge } from '../components/relay/Badge';
 import { BrandIcon } from '../components/relay/BrandIcon';
-import { Icon } from '../components/relay/Icon';
 import { Button, IconButton } from '../components/relay/Button';
-import { Banner, Callout, Chip, Skeleton } from '../components/relay/Extras';
-import { Column, Divider, Grid, Row, Text } from '../components/relay/Layout';
+import { Banner, Skeleton } from '../components/relay/Extras';
+import { Icon } from '../components/relay/Icon';
+import { Column, Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
-import { Card, EmptyState, IconTile } from '../components/relay/Panel';
-import { StatusBadge, type StatusTone } from '../components/relay/Status';
+import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
+import type { StatusTone } from '../components/relay/Status';
 import { ago } from '../components/work-index';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
 import { useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
+import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 type Definition = (typeof INTEGRATION_CATALOG)[number];
@@ -70,7 +70,7 @@ function IntegrationsScreen({ tab, onRetry }: { readonly tab: ConnectionsTab; re
       : <RegistriesTab connections={listing.connections} onAdd={add} onEdit={(connection, focusToken) => setEditing({ connection, focusToken })} onRemove={setRemoving} />;
   } else if (view.status === 'error') {
     body = <ReadFailure message={view.message} onRetry={onRetry} />;
-  } else body = <Loading />;
+  } else body = <Loading tab={tab} />;
   return (
     <>
       <SettingsModalChrome
@@ -126,23 +126,37 @@ function EditOverlays({ editing, removing, removingServer, editingServer, onClos
 
 function ReadFailure({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
   return (
-    <div role="alert">
-      <Callout
-        tone="destructive"
-        icon="circle-alert"
-        title="Couldn’t load connections"
-        description={message}
-        actions={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
-      />
-    </div>
+    <EmptyState
+      size="page"
+      tone="error"
+      icon="circle-alert"
+      title="Couldn’t load connections"
+      description={message}
+      action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
+    />
   );
 }
 
-function Loading() {
+function Loading({ tab }: { readonly tab: ConnectionsTab }) {
+  const label = tab === 'tools' ? 'MCP servers' : 'Container registries';
   return (
-    <div aria-busy="true" className="flex flex-col gap-3">
-      <Text variant="small" muted as="p"><span role="status">Loading connections…</span></Text>
-      <Grid cols={2}>{[0, 1].map((index) => <Skeleton key={index} className="h-20 w-full" />)}</Grid>
+    <div role="status" aria-busy="true" aria-label="Loading connections">
+      <FlatGroup label={label} className="max-md:-mx-4">
+        <FlatList aria-label="Loading connections">
+          {[['w-2/5', 'w-3/5'], ['w-1/3', 'w-1/2']].map(([titleW, subW], index) => (
+            <FlatListRow key={index} className={cn(CONNECTION_TILE_DIVIDER, 'hover:bg-transparent focus-within:bg-transparent')}>
+              <div className="grid grid-cols-[2.25rem_minmax(0,1fr)_auto] items-start gap-3 px-4 py-3 md:px-3">
+                <Skeleton className="size-9 rounded-md" />
+                <div className="flex min-w-0 flex-col gap-1.5 pt-0.5">
+                  <Skeleton className={cn('h-3.5', titleW)} />
+                  <Skeleton className={cn('h-3', subW)} />
+                </div>
+                <Skeleton className="h-7 w-16 rounded-sm" />
+              </div>
+            </FlatListRow>
+          ))}
+        </FlatList>
+      </FlatGroup>
     </div>
   );
 }
@@ -154,7 +168,7 @@ interface RegistriesTabProps {
   readonly onAdd: () => void;
 }
 
-/** The saved container registries. */
+/** The saved container registries as pure flat hairline rows directly on `--background`. */
 function RegistriesTab({ connections, onAdd, onEdit, onRemove }: RegistriesTabProps) {
   const socket = useTransport();
   const [testing, setTesting] = useState<ReadonlySet<string>>(new Set());
@@ -171,24 +185,38 @@ function RegistriesTab({ connections, onAdd, onEdit, onRemove }: RegistriesTabPr
         return next;
       }));
   }, [socket]);
+  if (connections.length === 0) {
+    return (
+      <>
+        {testError !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{testError}</span></Banner>}
+        <EmptyState
+          size="page"
+          icon="package"
+          title="No registries yet"
+          description="Connect Docker Hub, GHCR or a private registry for releases. Each project then picks where to push."
+          action={<Button variant="primary" icon="plus" onClick={onAdd}>Add connection</Button>}
+        />
+      </>
+    );
+  }
   return (
     <>
       {testError !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{testError}</span></Banner>}
-      {connections.length === 0 ? (
-        <EmptyState
-          size="panel"
-          icon="package"
-          title="No registries yet"
-          description="Connect a container registry like Docker Hub or GHCR for releases. Each project then picks which registry to push to."
-          action={<Button variant="primary" icon="plus" onClick={onAdd}>Add connection</Button>}
-        />
-      ) : (
-        <Grid cols={2}>
+      <FlatGroup label="Container registries" count={connections.length} className="max-md:-mx-4">
+        <FlatList aria-label="Container registries">
           {connections.map((connection) => (
-            <ConnectionCard key={connection.id} connection={connection} testing={testing.has(connection.id)} onTest={() => test(connection.id)} onEdit={(focusToken) => onEdit(connection, focusToken)} onRemove={() => onRemove(connection)} />
+            <FlatListRow key={connection.id} className={CONNECTION_TILE_DIVIDER}>
+              <ConnectionRow
+                connection={connection}
+                testing={testing.has(connection.id)}
+                onTest={() => test(connection.id)}
+                onEdit={(focusToken) => onEdit(connection, focusToken)}
+                onRemove={() => onRemove(connection)}
+              />
+            </FlatListRow>
           ))}
-        </Grid>
-      )}
+        </FlatList>
+      </FlatGroup>
     </>
   );
 }
@@ -200,28 +228,43 @@ interface ToolsTabProps {
   readonly onRemove: (server: McpServer) => void;
 }
 
-/** The agent tool (MCP) servers. */
+/** The agent tool (MCP) servers as pure flat hairline rows directly on `--background`. */
 function ToolsTab({ servers, onAdd, onEdit, onRemove }: ToolsTabProps) {
   if (servers.length === 0) {
     return (
       <EmptyState
-        size="panel"
-        icon="plug"
+        size="page"
+        icon="wrench"
         title="No agent tools yet"
         description="Add an MCP server here, then turn it on per project under Pipeline › Agent tools."
         action={<Button variant="primary" icon="plus" onClick={onAdd}>Add connection</Button>}
       />
     );
   }
-  return <Grid cols={2}>{servers.map((server) => <McpCard key={server.id} server={server} onEdit={() => onEdit(server)} onRemove={() => onRemove(server)} />)}</Grid>;
+  return (
+    <FlatGroup label="MCP servers" count={servers.length} className="max-md:-mx-4">
+      <FlatList aria-label="MCP servers">
+        {servers.map((server) => (
+          <FlatListRow key={server.id} className={CONNECTION_TILE_DIVIDER}>
+            <McpCard server={server} onEdit={() => onEdit(server)} onRemove={() => onRemove(server)} />
+          </FlatListRow>
+        ))}
+      </FlatList>
+    </FlatGroup>
+  );
 }
 
-/** An integration's real brand mark in a tile; a connection whose integration this build does not know gets the plug. */
+/** An integration's real brand mark in a 36px tile; an unknown integration gets the plug icon at the same size. */
 function Mark({ definition }: { readonly definition: Definition | undefined }) {
-  return definition === undefined ? <IconTile icon="plug" size="lg" /> : <BrandIcon name={definition.logo} size={20} tile />;
+  if (definition !== undefined) return <BrandIcon name={definition.logo} size={20} tile />;
+  return (
+    <span className="grid size-9 shrink-0 place-items-center rounded-md bg-secondary text-muted-foreground shadow-[inset_0_0_0_1px_var(--border)]">
+      <Icon name="plug" size={18} />
+    </span>
+  );
 }
 
-interface ConnectionCardProps {
+interface ConnectionRowProps {
   readonly connection: IntegrationConnection;
   readonly testing: boolean;
   readonly onTest: () => void;
@@ -229,60 +272,76 @@ interface ConnectionCardProps {
   readonly onRemove: () => void;
 }
 
-/** One saved connection: who it signs in as, its state, what it last said, one action, and Edit and Remove in the menu. */
-function ConnectionCard({ connection, testing, onTest, onEdit, onRemove }: ConnectionCardProps) {
+/** One saved registry row: brand tile, calm status glyph + word + tested age, mono host/user & token hint, one action, and Edit/Remove menu. */
+function ConnectionRow({ connection, testing, onTest, onEdit, onRemove }: ConnectionRowProps) {
   const definition = integrationByKey(connection.integrationKey);
   const status = STATUS[connection.status];
   const { registry, username } = connection.config;
+  const tested = connection.lastTestedAt === null ? null : ago(connection.lastTestedAt);
+  const statusSuffix = connection.status === 'connected'
+    ? (tested === null ? 'Not tested yet' : `Tested ${tested}`)
+    : connection.status === 'untested' && tested !== null
+      ? `Tested ${tested}`
+      : null;
   return (
-    <Card aria-label={`${connection.label}, container registry`}>
-      <Row gap={3}>
-        <Mark definition={definition} />
-        <Column gap={0} className="flex-1">
+    <article
+      aria-label={`${connection.label}, container registry`}
+      className="grid min-w-0 grid-cols-[2.25rem_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 px-4 py-3 md:px-3"
+    >
+      <Mark definition={definition} />
+      <Column gap={0} className="min-w-0 gap-0.5">
+        <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <Text variant="label" truncate as="h3">{connection.label}</Text>
-          <Text variant="small" muted truncate>{definition?.name ?? connection.integrationKey} · {registry} · {username}</Text>
-        </Column>
-        <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+          <ConnectionStatus tone={status.tone} label={status.label} suffix={statusSuffix} />
+        </div>
+        <Text variant="small" muted truncate className="font-mono">{registry} · {username}</Text>
+        <ConnectionNote connection={connection} tested={tested} />
+        {connection.secretHint !== null && (
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground">
+            <Icon name="shield" size={14} className="shrink-0" />
+            <span className="truncate">{connection.secretHint}</span>
+          </span>
+        )}
+      </Column>
+      <div className="contents md:flex md:shrink-0 md:items-center md:gap-1">
+        <div className="col-span-2 col-start-2 flex flex-wrap items-center gap-1.5 md:col-auto md:flex-nowrap">
+          {connection.status === 'needs_secret' ? (
+            <Button variant="primary" size="sm" icon="key-round" onClick={() => onEdit(true)}>Add token</Button>
+          ) : (
+            <Button size="sm" icon="refresh-cw" loading={testing} disabled={testing} onClick={onTest}>{testing ? 'Testing…' : 'Test'}</Button>
+          )}
+        </div>
         <ActionMenu
           label={`${connection.label} actions`}
           variant="ghost"
           size="sm"
+          className="col-start-3 row-start-1 justify-self-end"
           items={[
             { id: 'edit', label: 'Edit', icon: 'pen-line', onSelect: () => onEdit(false) },
             'separator',
             { id: 'remove', label: 'Remove…', icon: 'trash-2', destructive: true, onSelect: onRemove },
           ]}
         />
-      </Row>
-      <Row gap={2} wrap>
-        <Badge><Icon name="package" size={12} />Container registry</Badge>
-        {connection.secretHint !== null && <Chip icon="key-round" code>{`Token · ${connection.secretHint}`}</Chip>}
-      </Row>
-      <Divider />
-      <Row gap={2} wrap>
-        <Detail connection={connection} />
-        {connection.status === 'needs_secret' ? (
-          <Button size="sm" onClick={() => onEdit(true)}>Add token</Button>
-        ) : (
-          <Button size="sm" icon="refresh-cw" loading={testing} disabled={testing} onClick={onTest}>{testing ? 'Testing…' : 'Test'}</Button>
-        )}
-      </Row>
-    </Card>
+      </div>
+    </article>
   );
 }
 
-/** The card's one line: the failure, the token still to enter, or the masked token and when it was tested. */
-function Detail({ connection }: { readonly connection: IntegrationConnection }) {
-  const tested = connection.lastTestedAt === null ? null : ago(connection.lastTestedAt);
+/** Shown only when there is an error or a missing token to explain; healthy rows carry tested age in the status line. */
+function ConnectionNote({ connection, tested }: { readonly connection: IntegrationConnection; readonly tested: string | null }) {
   if (connection.status === 'error') {
-    return <Text variant="small" as="p" className="min-w-0 flex-1 break-words text-destructive">{[connection.lastError ?? 'The last test failed', tested].filter(Boolean).join(' · ')}</Text>;
+    return (
+      <Text variant="small" as="p" className="wrap-anywhere text-destructive">
+        {[connection.lastError ?? 'The last test failed', tested].filter(Boolean).join(' · ')}
+      </Text>
+    );
   }
   if (connection.status === 'needs_secret') {
-    return <Text variant="small" muted as="p" className="min-w-0 flex-1">{connection.lastError ?? 'Enter the access token here yourself so it never reaches the chat.'}</Text>;
+    return (
+      <Text variant="small" muted as="p">
+        {connection.lastError ?? 'Enter the access token here yourself so it never reaches the chat.'}
+      </Text>
+    );
   }
-  return (
-    <Text variant="small" muted as="p" className="min-w-0 flex-1">
-      {tested === null ? 'Not tested yet' : `Tested ${tested}`}
-    </Text>
-  );
+  return null;
 }

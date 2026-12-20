@@ -80,11 +80,33 @@ const pick = async (menu: string, item: string) => {
   await act(async () => found.click());
 };
 afterEach(() => { vi.unstubAllGlobals(); unmountPages(); window.history.replaceState(null, '', '#'); });
-test('a failed read says so in an alert with a Retry', async () => {
+test('loading shows FlatList shimmer rows, and a failed read shows a retryable EmptyState alert', async () => {
   const screen = renderIntegrations();
+  expect(find('[aria-busy="true"] [data-slot="flat-list"]')).toBeDefined();
+  expect(document.body.textContent).not.toContain('Loading connections…');
   screen.drop();
-  expect(find('[role="alert"]').textContent).toContain('Couldn’t load connections');
-  expect(button('Retry')).toBeDefined();
+  const alert = find('[role="alert"][data-empty-state="page"]');
+  expect(alert.textContent).toContain('Couldn’t load connections');
+  expect(button('Retry', alert)).toBeDefined();
+});
+test('Registries and Agent tools render pure FlatGroup + FlatList hairline rows with calm status, credential hints and large-toolset warning', async () => {
+  const screen = renderIntegrations();
+  await screen.show([connection('hub', 'Docker Hub · shepless')]);
+  const hub = card('Docker Hub · shepless');
+  expect(hub.closest('[data-slot="flat-list"]')).not.toBeNull();
+  expect(hub.textContent).toContain('Connected · Tested');
+  expect(hub.textContent).toContain('••••a1b2');
+  expect(hub.textContent).not.toContain('Container registry');
+  unmountPages();
+  const tools = renderIntegrations('tools');
+  await tools.show([], [server('big', { toolCount: 40 })]);
+  const big = mcpCard('big');
+  expect(big.closest('[data-slot="flat-list"]')).not.toBeNull();
+  expect(big.textContent).toContain('Connected');
+  expect(big.textContent).toContain('40 tools');
+  expect(big.textContent).toContain('Authorization · ••••9f2a');
+  expect(big.textContent).toContain('Large toolset');
+  expect(big.textContent).not.toContain('Agent tools');
 });
 test('MCP Test is reported on its card only, and Sign in opens a tab in the click and points it at the authorization URL', async () => {
   const tab = { location: { href: '' }, close: vi.fn(), closed: false, opener: window as unknown };

@@ -51,6 +51,7 @@ test('a preset opens the pre-filled form and the back arrow returns to the catal
 });
 test('Custom MCP server opens a blank form; Docker registry calls back', () => {
   const sheet = render([]);
+  expect(dialog().querySelectorAll('[data-slot="flat-list"]').length).toBe(3);
   click('Custom MCP server');
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
