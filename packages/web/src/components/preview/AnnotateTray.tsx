@@ -2,6 +2,7 @@ import type { KeyboardEvent } from 'react';
 import { cn } from '../../ui/cn';
 import { Kbd } from '../relay/Badge';
 import { Button, IconButton } from '../relay/Button';
+import { Input } from '../relay/Form';
 import { StatusDot } from '../relay/Status';
 import type { AnnotateSession, Sender } from './useAnnotation';
 
@@ -107,15 +108,15 @@ export function MobileFeedbackDock({ session }: { readonly session: AnnotateSess
         <span className="mx-1 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground tabular-nums">
           {pin.n}
         </span>
-        <input
+        <Input
           autoFocus
-          type="text"
+          variant="ghost"
           aria-label={`Feedback for pin ${pin.n}`}
           placeholder="Add feedback…"
           value={pin.note}
           onChange={(event) => annotation.update(pin.n, { note: event.target.value })}
           onKeyDown={onKeyDown}
-          className="h-11 min-w-0 flex-1 border-0 bg-transparent px-1 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
+          className="h-11 flex-1"
         />
         <IconButton icon="trash-2" label={`Remove pin ${pin.n}`} size="md" onClick={() => annotation.remove(pin.n)} />
         <IconButton icon="check" label="Done" size="md" className="text-primary" onClick={() => annotation.select(null)} />

@@ -146,23 +146,34 @@ function useSurfaceBounds(session: AnnotateSession, active: boolean) {
   return bounds;
 }
 
-/** Handles Escape in capture phase so collapsing an open pin always beats fullscreen exit. */
+/** True for a text field, select or rich editor, whose own Escape (clear, cancel) must not end feedback mode. */
+function isEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || target.matches('input, textarea, select');
+}
+
+/**
+ * Escape collapses the open pin, then leaves feedback mode. It listens on `document` in the bubble phase: Radix layers
+ * (Logs sheet, dialogs, menus) take Escape first in `document` capture and mark it handled, and FullScreenStage's
+ * `window` bubble listener still runs after this one, so an open pin collapses before fullscreen closes.
+ */
 function useEscapeHandler(session: AnnotateSession, escapeExits: boolean) {
-  const { annotation, onExit } = session;
+  const { annotation: { select, selected, surface }, onExit } = session;
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (annotation.selected !== null) {
+      if (isEditable(event.target) && !surface.current?.contains(event.target as Node)) return;
+      if (selected !== null) {
         event.preventDefault();
-        annotation.select(null);
+        select(null);
       } else if (escapeExits) {
         event.preventDefault();
         onExit();
       }
     };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [annotation, escapeExits, onExit]);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [select, selected, surface, escapeExits, onExit]);
 }
 
 interface OverlayProps {

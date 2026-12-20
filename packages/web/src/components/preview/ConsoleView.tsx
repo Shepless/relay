@@ -169,13 +169,13 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
   const range = <Badge variant="outline" className="shrink-0 rounded-full border-raised-edge tabular-nums">{count === 1 ? `Line ${selection.from}` : `Lines ${selection.from}–${selection.to}`}</Badge>;
   const clear = <IconButton icon="x" label="Clear selection" size="sm" onClick={() => onSelect(null)} />;
   const noteInput = (
-    <input
-      type="text"
+    <Input
+      variant="ghost"
       aria-label="Note for Lead"
       placeholder="Add feedback…"
       value={note}
       onChange={(event) => setNote(event.target.value)}
-      className={cn('min-w-0 flex-1 border-0 bg-transparent px-1 text-foreground placeholder:text-muted-foreground focus-visible:outline-none', phone ? 'h-10 text-base' : 'h-[30px] text-[13px]')}
+      className={cn('flex-1', phone ? 'h-10' : 'h-[30px]')}
     />
   );
   const submit = <Button type="submit" variant="primary" size={phone ? 'md' : 'sm'} icon="send" disabled={sending || problem !== null} title={problem ?? undefined}>Send to Lead</Button>;

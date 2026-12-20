@@ -14,6 +14,8 @@ const TOOLBAR = 'rounded-full border-raised-edge bg-edge enabled:hover:not-focus
 const FILTER_FIELD = 'border-0 focus-visible:ring-ring pointer-coarse:text-[16px]!';
 /** The ghost select is drawn 36px on touch; `touch-target` gives it the 44x44 reach. */
 const GHOST_TOUCH = 'touch-target pointer-coarse:data-[size=default]:h-9 pointer-coarse:data-[size=sm]:h-9';
+/** No edge, fill or ring of its own: the field sits inside a surface (a composer bar) that already draws them. Touch keeps the 44px reach. */
+const GHOST_FIELD = 'border-0 bg-transparent px-1 focus-visible:ring-0 pointer-coarse:inset-ring-0 pointer-coarse:focus-visible:inset-ring-0';
 
 interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
   readonly icon?: IconName;
@@ -21,7 +23,7 @@ interface InputProps extends Omit<ComponentProps<'input'>, 'size'> {
   readonly invalid?: boolean;
   /** md 32, sm 28 (Toolbar); both are 36 on touch. */
   readonly size?: 'sm' | 'md';
-  readonly variant?: 'default' | 'toolbar' | 'quiet';
+  readonly variant?: 'default' | 'toolbar' | 'quiet' | 'ghost';
   /** Monospace: commands, branch names, roles. */
   readonly code?: boolean;
   /** Right-align numbers. */
@@ -37,6 +39,7 @@ export function Input({ icon, invalid, size = 'md', variant, code, align, classN
         FIELD_SIZE[size],
         variant === 'toolbar' && TOOLBAR,
         variant === 'quiet' && [FILTER_FIELD, 'bg-secondary aria-invalid:border'],
+        variant === 'ghost' && GHOST_FIELD,
         code && 'font-mono',
         align === 'right' && 'text-right tabular-nums',
         icon && 'pl-8',

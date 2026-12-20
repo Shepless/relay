@@ -93,7 +93,8 @@ const type = (element: HTMLElement, value: string) =>
 const clickLine = (line: number, shiftKey = false) => act(() => void find(`[role="log"] > div:nth-of-type(${line})`).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey })));
 /** The inputs of every field labelled `label`, in page order. */
 const fields = (label: string) => all('label').filter((each) => each.firstElementChild?.textContent === label).map((each) => find('input, textarea, [role="combobox"]', each));
-const press = (element: HTMLElement, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+// cancelable like a browser keydown, so a Radix layer's preventDefault is seen by later listeners
+const press = (element: HTMLElement, key: string) => act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
 afterEach(() => { document.body.innerHTML = ''; window.location.hash = ''; delete (window as { matchMedia?: unknown }).matchMedia; });
 
 /** Runs a `⋯` menu item the way a keyboard does (Radix opens a menu on Enter, never on a bare click). */
@@ -699,6 +700,29 @@ test('lightweight web feedback: click drops a point pin, drag draws a box pin, f
     ],
   });
   await screen.answer('preview.annotate', { sessionId: SESSION, screenshotPath: null, messageSent: true });
+  expect(document.querySelector('[data-annotate-surface]')).toBeNull();
+  act(() => screen.root.unmount());
+});
+test('Escape while annotating closes an open Logs sheet first, then collapses the open pin, then leaves feedback mode', () => {
+  const screen = renderPreview();
+  screen.show(web('running'), 1);
+  click(control('Annotate'));
+  const capture = find('[data-annotate-capture]');
+  const pointer = (type: string, x: number, y: number) =>
+    act(() => void capture.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })));
+  pointer('pointerdown', 40, 50);
+  pointer('pointerup', 40, 50);
+  const popover = () => document.querySelector('[role="dialog"][aria-label="Feedback 1"]');
+  expect(popover()).not.toBeNull();
+  click(control('Logs'));
+  expect(document.querySelector('[role="log"]')).not.toBeNull();
+  press(document.body, 'Escape');
+  expect(document.querySelector('[role="log"]')).toBeNull();
+  expect(popover()).not.toBeNull();
+  press(document.body, 'Escape');
+  expect(popover()).toBeNull();
+  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
+  press(document.body, 'Escape');
   expect(document.querySelector('[data-annotate-surface]')).toBeNull();
   act(() => screen.root.unmount());
 });

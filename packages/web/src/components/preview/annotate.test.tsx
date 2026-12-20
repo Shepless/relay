@@ -207,7 +207,7 @@ test('without a Dev Bridge clicks drop point pins immediately; Annotate is off u
   press(document.body, 'Escape');
   expect(document.querySelector('[data-annotate-surface]')).toBeNull();
 });
-test('phone: no FullScreenStage takeover; slim docked composer bar with 16px input, pill switcher for 2+ pins, and floating Send pill', async () => {
+test('phone: no FullScreenStage takeover; slim docked composer bar, pill switcher for 2+ pins, and floating Send pill', async () => {
   const screen = renderPreview(true);
   screen.show('running');
   click(control('Annotate'));
@@ -220,8 +220,6 @@ test('phone: no FullScreenStage takeover; slim docked composer bar with 16px inp
   expect(dock.className).toContain('bg-composer');
   expect(dock.getAttribute('aria-modal')).toBe('false');
   expect(document.querySelector('[role="group"][aria-label="Pins"]')).toBeNull(); // hidden for 1 pin
-  const field = el('input[aria-label="Feedback for pin 1"]');
-  expect(field.className).toContain('text-base');
   typeNote('Feedback for pin 1', 'wording');
 
   drag([40, 40], [180, 120]);
