@@ -64,10 +64,11 @@ describe('trackLayout', () => {
     expect(trackLayout(entries, 'test', building, loopBack).loopBack).toEqual({ from: 3, to: 1 });
     expect(states(entries, 'test', building, loopBack)).toEqual(['build:done', 'test:active', 'review:pending', 'repair:looped', 'merge:pending']);
 
-    // Keeps the arrow on test once review runs.
+    // Moves the arrow to review once review runs.
     const reviewing = entries.map(entry => entry.name === 'test' ? { ...entry, status: 'succeeded' } : entry.name === 'review' ? { ...entry, status: 'running' } : entry);
-    expect(trackLayout(reviewing, 'review', building, loopBack).loopBack).toEqual({ from: 3, to: 1 });
-    expect(states(reviewing, 'review', building, loopBack)).toEqual(['build:done', 'test:done', 'review:active', 'repair:looped', 'merge:pending']);
+    const reviewLoop = { from: 'repair', to: 'review' };
+    expect(trackLayout(reviewing, 'review', building, reviewLoop).loopBack).toEqual({ from: 3, to: 2 });
+    expect(states(reviewing, 'review', building, reviewLoop)).toEqual(['build:done', 'test:done', 'review:active', 'repair:looped', 'merge:pending']);
   });
 
   it('leaves stale roadmapScope attempts after the current step pending without an arrow', () => {

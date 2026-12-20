@@ -100,15 +100,9 @@ function stepOutcomesOf(ctx: OutcomeContext): Record<string, 'succeeded' | 'fail
   }));
 }
 
-/** First `command` or `review` step at or before `currentStep`, else `currentStep` itself. */
-function loopTarget(names: readonly string[], types: ReadonlyMap<string, string>, at: number, currentStep: string): string {
-  const recheck = names.findIndex((name, index) => index <= at && (types.get(name) === 'command' || types.get(name) === 'review'));
-  return recheck >= 0 ? names[recheck] ?? currentStep : currentStep;
-}
-
-function loopBackOf(names: readonly string[], types: ReadonlyMap<string, string>, currentStep: string | null, origin: string | null, at: number, originIndex: number, stopped: boolean) {
+function loopBackOf(currentStep: string | null, origin: string | null, at: number, originIndex: number, stopped: boolean) {
   if (stopped || currentStep === null || at < 0 || isMergeRecovery(currentStep) || origin === null || originIndex <= at) return undefined;
-  return { from: origin, to: loopTarget(names, types, at, currentStep) };
+  return { from: origin, to: currentStep };
 }
 
 /** Project a slice run's display track from its workflow snapshot, latest attempts, current step, and return origin. */
@@ -123,7 +117,7 @@ export function projectTrack({ pipeline, attempts, currentStep, origin, scopeWar
   const mergeRecovery = origin !== null && isMergeRecovery(origin) && originIndex >= 0 && succeeded(origin);
   const stepOutcomes = stepOutcomesOf({ names, types, attempts, currentStep, origin, at, originIndex, mergeRecovery, scopeWarned, succeeded });
   const stepDurationsMs = names.map((name) => (Object.hasOwn(stepOutcomes, name) ? attempts[name]?.elapsedMs ?? null : null));
-  const loopBack = loopBackOf(names, types, currentStep, origin, at, originIndex, stopped);
+  const loopBack = loopBackOf(currentStep, origin, at, originIndex, stopped);
   return {
     stepNames: names,
     stepOutcomes,

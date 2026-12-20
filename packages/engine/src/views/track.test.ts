@@ -56,7 +56,7 @@ describe('projectTrack', () => {
       loopBack: { from: 'repair', to: 'test' },
     },
     {
-      name: 'repair return during review keeps arrow anchored to test',
+      name: 'repair return during review points arrow at review',
       workflow: feature,
       attempts: { build: ok(5), test: ok(6), review: running, repair: ok(9) },
       currentStep: 'review',
@@ -65,7 +65,7 @@ describe('projectTrack', () => {
       stepOutcomes: { build: 'succeeded', test: 'succeeded', repair: 'succeeded' },
       stepDurationsMs: [5, 6, null, 9, null],
       stepIndex: 3,
-      loopBack: { from: 'repair', to: 'test' },
+      loopBack: { from: 'repair', to: 'review' },
     },
     {
       name: 'repair return post-origin at merge omits loopBack',
@@ -92,7 +92,7 @@ describe('projectTrack', () => {
       loopBack: { from: 'repair', to: 'review' },
     },
     {
-      name: 'gate revise during build falls back loopBack.to to currentStep',
+      name: 'gate revise during build points loopBack.to to build',
       workflow: gatedFeature,
       attempts: { build: running, test: ok(6), review: ok(7) },
       currentStep: 'build',
@@ -104,7 +104,7 @@ describe('projectTrack', () => {
       loopBack: { from: 'human_gate', to: 'build' },
     },
     {
-      name: 'gate revise during repair points loopBack.to to test',
+      name: 'gate revise during repair points loopBack.to to repair',
       workflow: gatedFeature,
       attempts: { build: ok(5), test: ok(6), review: ok(7), repair: running },
       currentStep: 'repair',
@@ -113,7 +113,7 @@ describe('projectTrack', () => {
       stepOutcomes: { build: 'succeeded', test: 'succeeded', review: 'succeeded', human_gate: 'succeeded' },
       stepDurationsMs: [5, 6, 7, null, null, null],
       stepIndex: 4,
-      loopBack: { from: 'human_gate', to: 'test' },
+      loopBack: { from: 'human_gate', to: 'repair' },
     },
     {
       name: 'gate revise post-origin at merge omits loopBack',
@@ -226,7 +226,7 @@ describe('projectTrack', () => {
       loopBack: { from: 'rebase_repair', to: 'test' },
     },
     {
-      name: 'scope-warned rebase_repair re-running review keeps arrow anchored to test',
+      name: 'scope-warned rebase_repair re-running review points arrow at review',
       workflow: feature,
       attempts: { build: ok(5), test: ok(6), review: running, repair: ok(8), merge: fail(3), rebase_repair: ok(11) },
       currentStep: 'review',
@@ -236,7 +236,7 @@ describe('projectTrack', () => {
       stepOutcomes: { build: 'succeeded', test: 'succeeded', repair: 'succeeded', rebase_repair: 'succeeded' },
       stepDurationsMs: [5, 6, null, 8, 11, null],
       stepIndex: 3,
-      loopBack: { from: 'rebase_repair', to: 'test' },
+      loopBack: { from: 'rebase_repair', to: 'review' },
     },
     {
       name: 'both merge recoveries stay ordered before merge and arrow uses latest origin',
