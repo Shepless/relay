@@ -20,9 +20,12 @@
   --field-edge: rgb(255 255 255 / 9%);
   --selection: color-mix(in srgb, var(--primary) 13%, transparent);
   --tile: color-mix(in srgb, var(--primary) 13%, transparent);
-  /* Every slide-over and modal opens and closes this fast (the `motion-sheet` / `motion-fade` classes below). */
-  --overlay-open: 160ms;
-  --overlay-close: 140ms;
+  /* Every drawer, slide-over, bottom sheet, and modal opens and closes on the spatial navigation baseline. */
+  --overlay-open: 260ms;
+  --overlay-close: 220ms;
+  /* Floating menus, popovers, selects, tooltips, and collapsibles. */
+  --popover-open: 160ms;
+  --popover-close: 130ms;
   /* Directional drill, screen fade, and tab slide durations (zeroed under prefers-reduced-motion). */
   --motion-push: 260ms;
   --motion-pop: 230ms;
@@ -78,6 +81,8 @@
     --default-transition-duration: 0ms;
     --overlay-open: 0ms;
     --overlay-close: 0ms;
+    --popover-open: 0ms;
+    --popover-close: 0ms;
     --motion-push: 0ms;
     --motion-pop: 0ms;
     --motion-screen: 0ms;
@@ -176,14 +181,17 @@
   }
 }
 
-/* Collapsible content still uses tw-animate-css's enter animation, timed by the tokens above, linear. */
+/* Popovers, menus, selects, tooltips, and collapsibles use tw-animate-css, timed and eased by the shared tokens above. */
 @utility overlay-motion {
-  --tw-ease: linear;
+  --tw-animation-duration: var(--popover-open);
+  --tw-ease: var(--ease-drawer-open);
   &[data-state='open'] {
-    --tw-animation-duration: var(--overlay-open);
+    --tw-animation-duration: var(--popover-open);
+    --tw-ease: var(--ease-drawer-open);
   }
   &[data-state='closed'] {
-    --tw-animation-duration: var(--overlay-close);
+    --tw-animation-duration: var(--popover-close);
+    --tw-ease: var(--ease-drawer-close);
   }
 }
 

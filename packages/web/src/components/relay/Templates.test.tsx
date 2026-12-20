@@ -6,6 +6,7 @@ import { navigate, useLocation, type AppLocation } from '../../layouts/nav';
 import { pageRoot, unmountPages } from '../../transport/fake-wire';
 import { DrillPage, MobileBody } from './Mobile';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './Panel';
+import { NavDrawer } from './Shell';
 import { TabViewport } from './Tabs';
 import { DetailHeader, MasterDetail, Rail, RailItem, Sheet } from './Templates';
 
@@ -390,9 +391,9 @@ test('TabViewport omits data-dir initially and sets right/left direction from or
   expect(viewport().textContent).toBe('plan');
 });
 
-function dispatchPointer(target: Element, type: string, clientY: number, pointerId = 1) {
+function dispatchPointer(target: Element, type: string, clientY: number, pointerId = 1, clientX = 0) {
   const event = new Event(type, { bubbles: true, cancelable: true });
-  Object.assign(event, { clientY, pointerId, button: 0, pointerType: 'touch' });
+  Object.assign(event, { clientX, clientY, pointerId, button: 0, pointerType: 'touch' });
   target.dispatchEvent(event);
 }
 
@@ -456,6 +457,10 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     act(() => {
       vi.advanceTimersByTime(220);
     });
+    expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
+    act(() => {
+      vi.advanceTimersByTime(60);
+    });
     expect(content().style.transform).toBe('');
     expect(content().style.transition).toBe('');
 
@@ -489,6 +494,134 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
       vi.advanceTimersByTime(400);
       dispatchPointer(header(), 'pointermove', 140);
       dispatchPointer(header(), 'pointerup', 140);
+    });
+    const el = content();
+    act(() => root.unmount());
+    expect(el.style.transform).toBe('');
+    expect(el.style.transition).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('mobile left NavDrawer tracks horizontal swipe-left, ignores vertical scroll and interactive controls, snaps back short, and dismisses past threshold or flick', () => {
+  vi.useFakeTimers();
+  try {
+    setPhone(true);
+    const onOpenChange = vi.fn();
+    const onSelect = vi.fn();
+    const root = pageRoot();
+    act(() => {
+      root.render(
+        <NavDrawer
+          open
+          onOpenChange={onOpenChange}
+          header={<span>Relay</span>}
+          activeId="work"
+          onSelect={onSelect}
+          groups={[[{ id: 'work', label: 'Work', icon: 'layers' }]]}
+        />,
+      );
+    });
+
+    const content = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+    const nav = () => content().querySelector<HTMLElement>('nav')!;
+
+    // Interactive buttons ignore drag tracking and preserve click actions
+    const closeBtn = byLabel('Close navigation', content())!;
+    act(() => {
+      dispatchPointer(closeBtn, 'pointerdown', 20, 1, 200);
+      dispatchPointer(closeBtn, 'pointermove', 20, 1, 100);
+    });
+    expect(content().style.transform).toBe('');
+    act(() => {
+      dispatchPointer(closeBtn, 'pointerup', 20, 1, 100);
+      closeBtn.click();
+    });
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    onOpenChange.mockClear();
+
+    const navBtn = Array.from(nav().querySelectorAll('button')).find((b) => b.textContent?.includes('Work'))!;
+    act(() => {
+      dispatchPointer(navBtn, 'pointerdown', 120, 1, 200);
+      dispatchPointer(navBtn, 'pointermove', 120, 1, 80);
+    });
+    expect(content().style.transform).toBe('');
+    act(() => {
+      dispatchPointer(navBtn, 'pointerup', 120, 1, 80);
+      navBtn.click();
+    });
+    expect(onSelect).toHaveBeenCalledWith('work');
+
+    // Vertical-dominant gesture yields to scrolling without moving the drawer
+    act(() => {
+      dispatchPointer(nav(), 'pointerdown', 200, 1, 180);
+      dispatchPointer(nav(), 'pointermove', 140, 1, 170);
+      dispatchPointer(nav(), 'pointermove', 120, 1, 90);
+      dispatchPointer(nav(), 'pointerup', 120, 1, 90);
+    });
+    expect(content().style.transform).toBe('');
+    expect(content().style.transition).toBe('');
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // Rightward drag clamps at 0, short slow left drag snaps back and clears after 280ms
+    act(() => {
+      dispatchPointer(nav(), 'pointerdown', 120, 1, 150);
+      dispatchPointer(nav(), 'pointermove', 120, 1, 190);
+    });
+    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transition).toBe('none');
+
+    act(() => {
+      vi.advanceTimersByTime(400);
+      dispatchPointer(nav(), 'pointermove', 120, 1, 102);
+    });
+    expect(content().style.transform).toBe('translate3d(-48px, 0px, 0px)');
+
+    act(() => {
+      dispatchPointer(nav(), 'pointerup', 120, 1, 102);
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
+
+    act(() => {
+      vi.advanceTimersByTime(280);
+    });
+    expect(content().style.transform).toBe('');
+    expect(content().style.transition).toBe('');
+
+    // Left drag past 84px dismisses and clears inline styles
+    act(() => {
+      dispatchPointer(nav(), 'pointerdown', 120, 1, 200);
+      vi.advanceTimersByTime(500);
+      dispatchPointer(nav(), 'pointermove', 120, 1, 100);
+      dispatchPointer(nav(), 'pointerup', 120, 1, 100);
+    });
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    expect(content().style.transform).toBe('');
+    expect(content().style.transition).toBe('');
+    onOpenChange.mockClear();
+
+    // Fast short left flick (>= 24px and >= 0.55 px/ms) dismisses
+    act(() => {
+      dispatchPointer(nav(), 'pointerdown', 120, 1, 200);
+      vi.advanceTimersByTime(20);
+      dispatchPointer(nav(), 'pointermove', 120, 1, 170);
+      dispatchPointer(nav(), 'pointerup', 120, 1, 170);
+    });
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    expect(content().style.transform).toBe('');
+
+    // Unmount mid-snap-back clears inline styles
+    act(() => {
+      dispatchPointer(nav(), 'pointerdown', 120, 1, 200);
+      vi.advanceTimersByTime(400);
+      dispatchPointer(nav(), 'pointermove', 120, 1, 160);
+      dispatchPointer(nav(), 'pointerup', 120, 1, 160);
     });
     const el = content();
     act(() => root.unmount());

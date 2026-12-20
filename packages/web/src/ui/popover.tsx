@@ -36,7 +36,7 @@ export function PopoverContent({ className, variant = 'default', align = variant
         sideOffset={sideOffset}
         className={cn(
           menuSurface,
-          'z-50 w-fit max-w-[calc(100vw-1.5rem)] px-3 py-2 text-xs outline-hidden animate-in fade-in-0 zoom-in-95',
+          'overlay-motion z-50 w-fit max-w-[calc(100vw-1.5rem)] px-3 py-2 text-xs outline-hidden animate-in fade-in-0 zoom-in-95',
           variant === 'menu' && 'w-64 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1.5 text-[13px]',
           className,
         )}

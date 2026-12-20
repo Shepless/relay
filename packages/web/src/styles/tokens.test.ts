@@ -205,9 +205,20 @@ const keyframes = [...css.matchAll(/@keyframes ((?:sheet|overlay)-[a-z-]+)\s*\{(
 
 test('sheet and overlay motion is compositor-only: translate3d for drawers, opacity for overlays, no filter and no var() in any keyframe', () => {
   expect(css).toContain('--default-transition-duration: 140ms');
-  expect(rootBlock).toContain('--overlay-open: 160ms');
-  expect(rootBlock).toContain('--overlay-close: 140ms');
-  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*:root\s*\{\s*--default-transition-duration: 0ms;\s*--overlay-open: 0ms;\s*--overlay-close: 0ms;/);
+  expect(rootBlock).toContain('--overlay-open: 260ms');
+  expect(rootBlock).toContain('--overlay-close: 220ms');
+  expect(rootBlock).toContain('--popover-open: 160ms');
+  expect(rootBlock).toContain('--popover-close: 130ms');
+  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*:root\s*\{\s*--default-transition-duration: 0ms;\s*--overlay-open: 0ms;\s*--overlay-close: 0ms;\s*--popover-open: 0ms;\s*--popover-close: 0ms;/);
+  const overlayMotion = css.match(/@utility overlay-motion\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1] ?? '';
+  expect(overlayMotion).toContain('--tw-animation-duration: var(--popover-open);');
+  expect(overlayMotion).toContain('--tw-ease: var(--ease-drawer-open);');
+  expect(overlayMotion).toMatch(/&\[data-state='open'\]\s*\{[^}]*--tw-animation-duration:\s*var\(--popover-open\);[^}]*--tw-ease:\s*var\(--ease-drawer-open\);/);
+  expect(overlayMotion).toMatch(/&\[data-state='closed'\]\s*\{[^}]*--tw-animation-duration:\s*var\(--popover-close\);[^}]*--tw-ease:\s*var\(--ease-drawer-close\);/);
+  for (const file of ['ui/popover.tsx', 'ui/dropdown-menu.tsx', 'ui/select.tsx', 'ui/tooltip.tsx', 'ui/collapsible.tsx']) {
+    const src = readFileSync(resolve(SRC, file), 'utf8');
+    expect(src, `${file} uses overlay-motion`).toContain('overlay-motion');
+  }
   expect(keyframes.map(([, name]) => name)).toEqual([
     'sheet-in-right', 'sheet-out-right', 'sheet-in-left', 'sheet-out-left', 'sheet-in-bottom', 'sheet-out-bottom', 'overlay-fade-in', 'overlay-fade-out',
   ]);

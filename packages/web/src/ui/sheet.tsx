@@ -1,5 +1,5 @@
 import * as SheetPrimitive from '@radix-ui/react-dialog';
-import type { ComponentProps } from 'react';
+import { useCallback, useEffect, useRef, type ComponentProps, type PointerEvent as ReactPointerEvent } from 'react';
 import { cn } from './cn';
 import { floatingSurface } from './popover';
 
@@ -51,4 +51,165 @@ export function SheetContent({ className, children, side = 'right', ...props }: 
 
 export function SheetTitle({ className, ...props }: ComponentProps<typeof SheetPrimitive.Title>) {
   return <SheetPrimitive.Title data-slot="sheet-title" className={cn('font-semibold text-foreground', className)} {...props} />;
+}
+
+type SwipeEdge = 'bottom' | 'left';
+
+const DISMISS_DISTANCE_PX = 84;
+const FLICK_MIN_DISTANCE_PX = 24;
+const FLICK_VELOCITY_PX_PER_MS = 0.55;
+const AXIS_LOCK_PX = 6;
+const SNAP_BACK_CLEAR_MS = 280;
+const INTERACTIVE_DRAG_IGNORE = 'button, a, input, textarea, select, [role="button"]';
+
+interface SheetDrag {
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly startTime: number;
+  locked: boolean;
+}
+
+function isInteractiveDragTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(INTERACTIVE_DRAG_IGNORE) !== null;
+}
+
+function clearSheetMotion(el: HTMLDivElement | null) {
+  if (!el) return;
+  el.style.transform = '';
+  el.style.transition = '';
+}
+
+function capturePointer(target: HTMLElement, pointerId: number) {
+  try {
+    target.setPointerCapture?.(pointerId);
+  } catch {
+    // Synthetic pointers in tests or cancelled touches have no active pointer capture handle.
+  }
+}
+
+function releasePointer(target: HTMLElement, pointerId: number) {
+  try {
+    if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId);
+  } catch {
+    // Browser may already have released capture before pointerup/pointercancel.
+  }
+}
+
+function shouldDismissSheet(distance: number, elapsedMs: number): boolean {
+  return distance >= DISMISS_DISTANCE_PX || (distance >= FLICK_MIN_DISTANCE_PX && distance / Math.max(1, elapsedMs) >= FLICK_VELOCITY_PX_PER_MS);
+}
+
+function swipeOffset(edge: SwipeEdge, drag: SheetDrag, event: ReactPointerEvent<HTMLElement>): number {
+  return edge === 'left' ? Math.min(0, event.clientX - drag.startX) : Math.max(0, event.clientY - drag.startY);
+}
+
+function swipeTransform(edge: SwipeEdge, offset: number): string {
+  return edge === 'left' ? `translate3d(${offset}px, 0, 0)` : `translate3d(0, ${offset}px, 0)`;
+}
+
+function tryLockHorizontal(drag: SheetDrag, event: ReactPointerEvent<HTMLElement>): 'locked' | 'pending' | 'abort' {
+  const absX = Math.abs(event.clientX - drag.startX);
+  const absY = Math.abs(event.clientY - drag.startY);
+  if (absX < AXIS_LOCK_PX && absY < AXIS_LOCK_PX) return 'pending';
+  if (absY >= absX) return 'abort';
+  drag.locked = true;
+  capturePointer(event.currentTarget, event.pointerId);
+  return 'locked';
+}
+
+export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: boolean) => void) | undefined) {
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<SheetDrag | null>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  const clearReset = useCallback(() => {
+    cleanupRef.current?.();
+    cleanupRef.current = null;
+  }, []);
+
+  // React nulls refs before useEffect cleanup on unmount, so clear inline styles as the node detaches.
+  const setContentRef = useCallback((el: HTMLDivElement | null) => {
+    if (el === null && contentRef.current !== null) clearSheetMotion(contentRef.current);
+    contentRef.current = el;
+  }, []);
+
+  useEffect(() => {
+    if (!edge) {
+      dragRef.current = null;
+      clearReset();
+      clearSheetMotion(contentRef.current);
+    }
+    return () => {
+      dragRef.current = null;
+      clearReset();
+      clearSheetMotion(contentRef.current);
+    };
+  }, [edge, clearReset]);
+
+  const snapBack = useCallback((el: HTMLDivElement) => {
+    clearReset();
+    el.style.transition = 'transform var(--overlay-open) var(--ease-drawer-open)';
+    el.style.transform = 'translate3d(0, 0, 0)';
+    const finish = () => {
+      clearReset();
+      clearSheetMotion(el);
+    };
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === el && event.propertyName === 'transform') finish();
+    };
+    const timer = window.setTimeout(finish, SNAP_BACK_CLEAR_MS);
+    el.addEventListener('transitionend', onEnd);
+    cleanupRef.current = () => {
+      window.clearTimeout(timer);
+      el.removeEventListener('transitionend', onEnd);
+    };
+  }, [clearReset]);
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!edge || dragRef.current !== null || event.button > 0 || isInteractiveDragTarget(event.target)) return;
+    clearReset();
+    const locked = edge === 'bottom';
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), locked };
+    if (locked) capturePointer(event.currentTarget, event.pointerId);
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    const el = contentRef.current;
+    if (!edge || !drag || drag.pointerId !== event.pointerId || !el) return;
+    if (!drag.locked) {
+      const lock = tryLockHorizontal(drag, event);
+      if (lock === 'abort') dragRef.current = null;
+      if (lock !== 'locked') return;
+    }
+    el.style.transition = 'none';
+    el.style.transform = swipeTransform(edge, swipeOffset(edge, drag, event));
+  };
+
+  const finishDrag = (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
+    const drag = dragRef.current;
+    if (!edge || !drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    if (!drag.locked) return;
+    releasePointer(event.currentTarget, event.pointerId);
+    const el = contentRef.current;
+    const distance = cancelled ? 0 : Math.abs(swipeOffset(edge, drag, event));
+    if (!cancelled && shouldDismissSheet(distance, performance.now() - drag.startTime)) {
+      clearReset();
+      clearSheetMotion(el);
+      onOpenChange?.(false);
+      return;
+    }
+    if (el && (el.style.transform !== '' || el.style.transition !== '')) snapBack(el);
+  };
+
+  const dragProps = edge ? {
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, false),
+    onPointerCancel: (event: ReactPointerEvent<HTMLElement>) => finishDrag(event, true),
+  } : {};
+
+  return { contentRef: setContentRef, dragProps };
 }

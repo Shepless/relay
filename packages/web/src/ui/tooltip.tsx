@@ -21,7 +21,7 @@ export function TooltipContent({ className, sideOffset = 4, children, ...props }
       <TooltipPrimitive.Content
         data-slot="tooltip-content"
         sideOffset={sideOffset}
-        className={cn(menuSurface, 'z-50 w-fit max-w-[min(20rem,calc(100vw-1.5rem))] wrap-anywhere px-3 py-1.5 text-xs text-balance animate-in fade-in-0 zoom-in-95', className)}
+        className={cn(menuSurface, 'overlay-motion z-50 w-fit max-w-[min(20rem,calc(100vw-1.5rem))] wrap-anywhere px-3 py-1.5 text-xs text-balance animate-in fade-in-0 zoom-in-95', className)}
         {...props}
       >
         {children}
