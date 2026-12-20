@@ -1,7 +1,7 @@
 // The domain model of an external MCP server an owner registers once and projects opt into: limits, slug and URL rules,
 // which sessions a role scope reaches, the one display status, and the public and resolved shapes. Pure: no Node, no DOM.
 import { count, name, timestamp } from './rpc/common';
-import { array, boolean, discriminated, literal, nullable, object, oneOf, string, type Infer } from './schema';
+import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string, type Infer } from './schema';
 
 export const MCP_ROLE_SCOPES = ['lead_and_playbooks', 'all_agents'] as const;
 export type McpRoleScope = (typeof MCP_ROLE_SCOPES)[number];
@@ -249,11 +249,13 @@ export const mcpAttachable = (server: McpServer): boolean => {
 
 const pair = object({ name: string(1), value: string() });
 
+const resolvedOauth = object({ grantedAt: timestamp, expiresAt: nullable(timestamp) });
+
 /** A server with its secrets unsealed: engine memory only, crossing IPC in `host.answer` and nowhere else. */
 export const resolvedMcpServer = discriminated(
   'transport',
   object({ transport: literal('stdio'), id: name, slug: name, command: string(1), args: array(string()), env: array(pair) }),
-  object({ transport: literal('http'), id: name, slug: name, url: string(1), headers: array(pair) }),
-  object({ transport: literal('sse'), id: name, slug: name, url: string(1), headers: array(pair) }),
+  object({ transport: literal('http'), id: name, slug: name, url: string(1), headers: array(pair), oauth: optional(resolvedOauth) }),
+  object({ transport: literal('sse'), id: name, slug: name, url: string(1), headers: array(pair), oauth: optional(resolvedOauth) }),
 );
 export type ResolvedMcpServer = Infer<typeof resolvedMcpServer>;

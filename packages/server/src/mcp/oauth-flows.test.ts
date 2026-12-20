@@ -68,6 +68,7 @@ describe('start and finish', () => {
     expect(calls[0]!.body.get('code_verifier')).toBeTruthy();
     expect(calls[0]!.body.get('redirect_uri')).toBe(CALLBACK);
     expect(store.mcpServers.get('s1')!.oauth).toMatchObject({ status: 'connected', clientRegistration: 'dynamic', expiresAt: 1_000_000 + 3_600_000 });
+    expect(store.mcpServers.oauthMeta('s1')).toMatchObject({ grantedAt: 1_000_000, obtainedAt: 1_000_000, expiresAt: 1_000_000 + 3_600_000 });
     expect(JSON.stringify(store.mcpServers.secretRows('s1'))).not.toContain('at-new');
     expect(await code(() => oauth.finish({ state, code: 'abc' }))).toBe('notFound');
   });
@@ -177,6 +178,16 @@ describe('start and finish', () => {
     expect(state.registrations).toBe(2);
   });
 
+  it('updates grantedAt on a second interactive sign-in', async () => {
+    const { store, clock, addServer, signIn } = setup();
+    addServer('s1');
+    await signIn('s1');
+    const first = store.mcpServers.oauthMeta('s1')!.grantedAt;
+    clock.now += 60_000;
+    await signIn('s1');
+    expect(store.mcpServers.oauthMeta('s1')).toMatchObject({ grantedAt: first! + 60_000, obtainedAt: first! + 60_000 });
+  });
+
   it('disconnect forgets the sign-in and any pending one', async () => {
     const { oauth, store, addServer, signIn, stateOf, code } = setup();
     addServer('s1');
@@ -203,12 +214,18 @@ describe('ensureFresh', () => {
     const { oauth, addServer, signIn, clock, calls, state, store } = setup();
     addServer('s1');
     await signIn('s1');
+    const initialGrantedAt = store.mcpServers.oauthMeta('s1')!.grantedAt;
     clock.now += 3_500_000;
     state.token = () => json({ access_token: 'at-2', refresh_token: 'rt-2', token_type: 'bearer', expires_in: 3600 });
     const tokens = await Promise.all(Array.from({ length: 6 }, () => oauth.ensureFresh('s1', MIN)));
     expect(tokens).toEqual(Array(6).fill('at-2'));
     expect(calls).toHaveLength(1);
     expect(calls[0]!.body.get('refresh_token')).toBe('rt-new');
+    expect(store.mcpServers.oauthMeta('s1')).toMatchObject({
+      grantedAt: initialGrantedAt,
+      obtainedAt: 1_000_000 + 3_500_000,
+      expiresAt: 1_000_000 + 3_500_000 + 3_600_000,
+    });
     state.token = () => json({ access_token: 'at-3', token_type: 'bearer' });
     clock.now += 3_500_000;
     await oauth.ensureFresh('s1', MIN);

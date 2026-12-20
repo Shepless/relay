@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { acpMcpEntries, resolvedMcpServer } from '@relay-v3/contract';
 import { describe, expect, it } from 'vitest';
 import { controlStore } from '../control/fixture';
 import { SecretBox } from '../control/secret-box';
@@ -61,15 +62,41 @@ describe('resolveForProject', () => {
     expect(store.mcpServers.get('x')!.status).toBe('error');
   });
 
-  it('adds the bearer token for OAuth and drops only a server whose token is null', async () => {
+  it('adds the bearer token and oauth metadata for OAuth, omits oauth otherwise, and drops only a server whose token is null', async () => {
     const { add, resolve, asked, setToken, store } = setup();
     add('o', { authMode: 'oauth' });
     add('p', {}, [{ kind: 'header', key: 'X-Key', value: 'k' }]);
-    store.mcpServers.saveOauth('o', { status: 'connected', issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: null, clientRegistration: 'dynamic', redirectUri: null, scope: null, grantedAt: 0, obtainedAt: 0, expiresAt: 60 * MIN, lastError: null }, []);
+    const meta = { status: 'connected', issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: null, clientRegistration: 'dynamic', redirectUri: null, scope: null, grantedAt: 0, obtainedAt: 0, expiresAt: 60 * MIN, lastError: null } as const;
+    store.mcpServers.saveOauth('o', meta, []);
     const [o, p] = await resolve(['o', 'p']);
-    expect(o).toMatchObject({ id: 'o', headers: [{ name: 'Authorization', value: 'Bearer tok' }] });
-    expect(p!.id).toBe('p');
+    expect(o).toEqual({ transport: 'http', id: 'o', slug: 'o', url: 'https://m.example.com/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok' }], oauth: { grantedAt: 0, expiresAt: 60 * MIN } });
+    expect(p).toEqual({ transport: 'http', id: 'p', slug: 'p', url: 'https://m.example.com/mcp', headers: [{ name: 'X-Key', value: 'k' }] });
+    expect('oauth' in p!).toBe(false);
+    expect(resolvedMcpServer.safeParse(o).ok).toBe(true);
+    expect(resolvedMcpServer.safeParse(p).ok).toBe(true);
+    expect(acpMcpEntries([o!, p!], { http: true, sse: true }).entries).toEqual([
+      { type: 'http', name: 'o', url: 'https://m.example.com/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
+      { type: 'http', name: 'p', url: 'https://m.example.com/mcp', headers: [{ name: 'X-Key', value: 'k' }] },
+    ]);
     expect(asked).toEqual([['o', 30 * MIN]]);
+
+    // Re-reads expiresAt after ensureFresh rotates the token while preserving grantedAt, and handles sse + null grantedAt.
+    store.mcpServers.recordTest('o', { status: 'connected', toolCount: 1, toolNames: ['t'], httpKind: 'sse', error: null });
+    const refreshed = await resolveForProject({
+      store,
+      box: new SecretBox(randomBytes(32), 1, 'mcp_secret'),
+      ensureFresh: async (id) => {
+        store.mcpServers.saveOauth(id, { ...meta, obtainedAt: 30 * MIN, expiresAt: 90 * MIN }, []);
+        return 'tok-2';
+      },
+    }, 'p-a', ['o']);
+    expect(refreshed).toEqual([{ transport: 'sse', id: 'o', slug: 'o', url: 'https://m.example.com/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok-2' }], oauth: { grantedAt: 0, expiresAt: 90 * MIN } }]);
+
+    store.mcpServers.saveOauth('o', { ...meta, grantedAt: null }, []);
+    const [withoutGrant] = await resolve(['o']);
+    expect('oauth' in withoutGrant!).toBe(false);
+    expect(resolvedMcpServer.safeParse(withoutGrant).ok).toBe(true);
+
     setToken(null);
     expect((await resolve(['o', 'p'])).map((s) => s.id)).toEqual(['p']);
   });

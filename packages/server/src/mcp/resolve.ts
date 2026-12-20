@@ -35,15 +35,29 @@ export async function resolveForProject(
       }
       if (server.transport === 'stdio') return { transport: 'stdio', id: server.id, slug: server.slug, command: server.command ?? '', args: server.args, env: values } as const;
       const url = server.url ?? '';
+      const transport = server.httpKind === 'sse' ? 'sse' : 'http';
       if (server.authMode === 'oauth') {
-        const token = await deps.ensureFresh(server.id, sessionMinTtlMs(store.mcpServers.oauthMeta(server.id) ?? { obtainedAt: null, expiresAt: null }));
-        if (token === null) return null;
-        values.push({ name: 'Authorization', value: `Bearer ${token}` });
+        const fresh = await resolveOauth(deps, server.id);
+        if (fresh === null) return null;
+        values.push({ name: 'Authorization', value: `Bearer ${fresh.token}` });
+        return { transport, id: server.id, slug: server.slug, url, headers: values, ...(fresh.oauth ? { oauth: fresh.oauth } : {}) } as const;
       }
-      return { transport: server.httpKind === 'sse' ? 'sse' : 'http', id: server.id, slug: server.slug, url, headers: values } as const;
+      return { transport, id: server.id, slug: server.slug, url, headers: values } as const;
     }),
   );
   return resolved.filter((server): server is NonNullable<typeof server> => server !== null);
+}
+
+/** Refreshes the bearer token when stale and re-reads OAuth metadata so `expiresAt` reflects any refresh that just ran. */
+async function resolveOauth(
+  deps: { readonly store: GlobalStore; readonly ensureFresh: EnsureFresh },
+  serverId: string,
+): Promise<{ token: string; oauth?: { grantedAt: number; expiresAt: number | null } } | null> {
+  const before = deps.store.mcpServers.oauthMeta(serverId);
+  const token = await deps.ensureFresh(serverId, sessionMinTtlMs(before ?? { obtainedAt: null, expiresAt: null }));
+  if (token === null) return null;
+  const after = deps.store.mcpServers.oauthMeta(serverId);
+  return after && after.grantedAt !== null ? { token, oauth: { grantedAt: after.grantedAt, expiresAt: after.expiresAt } } : { token };
 }
 
 /** The server's header or env rows unsealed, or null when this host's key cannot open one. */
