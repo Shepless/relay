@@ -22,10 +22,11 @@ export interface Rereview {
   readonly scopeWarnedFiles: readonly string[];
 }
 
-/** The change a review is shown: the commit the build started from, the files it committed over it (undefined when git could not list them), and a re-review's history. */
+/** The change a review is shown: the commit the build started from, the files it committed over it (undefined when git could not list them), pre-review scope-warned files for Round 1, and a re-review's history. */
 export interface ReviewScope {
   readonly baseCommit: string;
   readonly changedFiles: readonly string[] | undefined;
+  readonly scopeWarnedFiles?: readonly string[] | undefined;
   readonly rereview?: Rereview | undefined;
 }
 
@@ -51,24 +52,31 @@ const routeBinds = (route: StepSlotConfig | undefined): (string | null)[] =>
   route ? [route.runner, route.model, route.effort ?? null, route.speed ?? null] : [null, null, null, null];
 
 /**
- * The round the next review of `runId` is, the latest judged review before it, and the files repairs strayed into since.
- * A dual review passes the reviewer's `route`: each reviewer verifies its own earlier findings, not its peer's.
+ * The round the next review of `runId` is, the latest judged review before it, and the files repairs strayed into since
+ * (or all pre-review warnings when `round === 1`). A dual review passes the reviewer's `route`: each reviewer verifies its
+ * own earlier findings, not its peer's.
  */
 export function loadReviewHistory(conn: SqlConnection, runId: string, route?: StepSlotConfig): { round: number; previous: PriorReview | null; scopeWarnedFiles: readonly string[] } {
   const prior = conn.prepare(PRIOR_REVIEWS).all(runId, ...routeBinds(route)) as unknown as PriorRow[];
   const last = prior.at(-1);
-  if (!last) return { round: 1, previous: null, scopeWarnedFiles: [] };
-  const reviewed = conn.prepare(REVIEWED_COMMIT_BEFORE).get(runId, last.rowid) as { commitId: string } | undefined;
-  const warned = (conn.prepare(SCOPE_WARNINGS_SINCE).all(runId, last.rowid) as { data: string }[])
+  // SQLite rowids start at 1, so `0` loads all pre-review `repair_scope_warning` events for Round 1.
+  const warned = (conn.prepare(SCOPE_WARNINGS_SINCE).all(runId, last?.rowid ?? 0) as { data: string }[])
     .flatMap(({ data }) => (JSON.parse(data) as { files?: string[] }).files ?? []);
+  const scopeWarnedFiles = [...new Set(warned)].sort();
+  if (!last) return { round: 1, previous: null, scopeWarnedFiles };
+  const reviewed = conn.prepare(REVIEWED_COMMIT_BEFORE).get(runId, last.rowid) as { commitId: string } | undefined;
   return {
     round: prior.length + 1,
     previous: { round: prior.length, verdict: last.verdict, summary: last.summary, findings: JSON.parse(last.findings ?? '[]') as string[], reviewedCommit: reviewed?.commitId ?? null },
-    scopeWarnedFiles: [...new Set(warned)].sort(),
+    scopeWarnedFiles,
   };
 }
 
 const list = (files: readonly string[]): string => files.map((file) => `- ${file}`).join('\n');
+
+/** Spotlight section for files a repair touched out of scope (shown on Round 1 reviews and Round 2+ re-reviews). */
+export const scopeWarningsSection = (files: readonly string[]): string =>
+  `Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n${list(files)}`;
 
 /** The re-review section of a review's task: what to verify, what changed since, and the rules that keep the review from moving the goalposts. */
 export function rereviewSection({ round, previous, repairFiles, scopeWarnedFiles }: Rereview): string {
@@ -77,7 +85,7 @@ export function rereviewSection({ round, previous, repairFiles, scopeWarnedFiles
   if (previous.reviewedCommit) lines.push(`Previously reviewed commit: ${previous.reviewedCommit}`);
   lines.push(repairFiles === undefined ? `Files changed since the last review: they could not be listed; inspect ${since} directly.`
     : repairFiles.length === 0 ? `Files changed since the last review (${since}): none` : `Files changed since the last review (${since}):\n${list(repairFiles)}`);
-  if (scopeWarnedFiles.length > 0) lines.push(`Out-of-scope files a repair touched (audit these carefully):\n${list(scopeWarnedFiles)}`);
+  if (scopeWarnedFiles.length > 0) lines.push(scopeWarningsSection(scopeWarnedFiles));
   lines.push(`Prior review (round ${previous.round}, verdict: ${previous.verdict}) findings to verify:`);
   if (previous.summary) lines.push(previous.summary);
   lines.push(previous.findings.length === 0 ? 'None recorded.' : list(previous.findings));

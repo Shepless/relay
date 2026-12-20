@@ -2,7 +2,7 @@ import {
   BUILT_IN_WORKFLOW_SLUGS, canTransition, FAILURE_POLICIES, LIFECYCLE_STATES, REVIEW_VERDICTS, STEP_TYPES, type Workflow, type WorkflowStep,
 } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { existsSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
@@ -392,41 +392,74 @@ describe('live delivery steps', () => {
     }
   });
 
-  test('a repair that rewrites five unrelated files is reverted as scope_violation, and the next repair, told the build files, stays in scope', async () => {
-    const { conn, root, worktrees, cleanup } = deliveryProject();
+  test('a repair that touches five unrelated source files warns instead of reverting and spotlights them to the next review', async () => {
+    const { conn, root, repo, worktrees, cleanup } = deliveryProject();
     try {
       const clock = testClock();
       const flow = workflow('feature', {}, { review: { models: [REVIEWER_SLOT] } });
       const repairPrompts: string[] = [];
+      const reviewPrompts: string[] = [];
+      const unrelated = Array.from({ length: 5 }, (_, i) => `unrelated-${i}.ts`);
       const onPrompt = (cwd: string, prompt: string): void => {
         if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), 'built\n');
-        if (prompt.includes('Review the change') && repairPrompts.length === 0) {
-          conn.prepare("UPDATE step_dispatches SET verdict = 'changes_needed', findings_json = '[\"Fix built.txt\"]' WHERE step_type = 'review' AND ended_at IS NULL").run();
-        } else if (prompt.includes('Review the change')) {
-          conn.prepare("UPDATE step_dispatches SET verdict = 'approve' WHERE step_type = 'review' AND ended_at IS NULL").run();
+        if (prompt.includes('Review the change')) {
+          reviewPrompts.push(prompt);
+          const verdict = reviewPrompts.length === 1
+            ? "verdict = 'changes_needed', findings_json = '[\"Fix built.txt\"]'"
+            : "verdict = 'approve'";
+          conn.prepare(`UPDATE step_dispatches SET ${verdict} WHERE step_type = 'review' AND ended_at IS NULL`).run();
         }
         if (!prompt.includes('Repair this slice')) return;
         repairPrompts.push(prompt);
-        if (repairPrompts.length === 1) for (let i = 0; i < 5; i += 1) writeFileSync(join(cwd, `unrelated-${i}.ts`), 'export {};\n');
-        else writeFileSync(join(cwd, 'built.txt'), 'fixed\n');
+        for (const file of unrelated) writeFileSync(join(cwd, file), 'export {};\n');
+        writeFileSync(join(cwd, 'built.txt'), 'fixed\n');
       };
       const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
       runner.start('s1', flow);
 
       expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
-      expect(repairPrompts).toHaveLength(2);
+      expect(repairPrompts).toHaveLength(1);
       expect(repairPrompts[0]).toContain('build changed these files');
       expect(repairPrompts[0]).toContain('- built.txt');
-      // the failed repair never replaces the review's findings the next repair has to apply
-      expect(repairPrompts[1]).toContain('- Fix built.txt');
-      const repairs = conn.prepare("SELECT outcome, failure_kind AS kind, last_error AS error FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all();
-      expect(repairs).toEqual([
-        { outcome: 'failed', kind: 'scope_violation', error: expect.stringContaining('5 files unrelated') },
-        { outcome: 'succeeded', kind: null, error: null },
-      ]);
-      const build = worktrees.buildFor(String(runtimeRow(conn, 's1').run_id));
-      expect(build === undefined || !existsSync(join(build.path, 'unrelated-0.ts'))).toBe(true);
+      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
+        .toEqual([{ outcome: 'succeeded', kind: null }]);
+      const warnings = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE kind = 'repair_scope_warning'").all() as { data: string }[];
+      expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: unrelated }]);
+      expect(reviewPrompts).toHaveLength(2);
+      expect(reviewPrompts[1]).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):');
+      for (const file of unrelated) expect(reviewPrompts[1]).toContain(`- ${file}`);
+      const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
+      expect(landed).toEqual(expect.arrayContaining(['built.txt', ...unrelated]));
+      expect(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))).toBeUndefined();
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('a review-less workflow still reverts unimplicated test edits as scope_violation during repair', async () => {
+    const { conn, root, repo, worktrees, cleanup } = deliveryProject();
+    try {
+      conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run("grep -q '^ok$' built.txt");
+      const clock = testClock();
+      const flow = workflow('feature', {}, { review: { enabled: false } });
+      let repairs = 0;
+      const onPrompt = (cwd: string, prompt: string): void => {
+        if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), 'broken\n');
+        if (!prompt.includes('Repair this slice')) return;
+        repairs += 1;
+        if (repairs === 1) writeFileSync(join(cwd, 'other.test.ts'), 'it.skip("poison", () => {});\n');
+        else writeFileSync(join(cwd, 'built.txt'), 'ok\n');
+      };
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+      expect(conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
+        .toEqual([{ outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null }]);
+      const landed = sh(repo, 'ls-tree', '-r', '--name-only', 'main').split('\n');
+      expect(landed).toContain('built.txt');
+      expect(landed).not.toContain('other.test.ts');
     } finally {
       cleanup();
     }

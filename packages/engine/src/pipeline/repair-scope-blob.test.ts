@@ -14,14 +14,16 @@ afterEach(async () => {
 /** Gate one fails (naming its test file) while `app.js` says BROKEN; gate two then passes ~8 KB of tests, which a tail-only 4 KB error would push gate one out of. */
 const CHECK = `node -e "const fs=require('fs'); const bad=fs.existsSync('app.js') && fs.readFileSync('app.js','utf8').includes('BROKEN'); if (bad) console.log('FAIL gate.test.js > early gate'); for (let i = 0; i < 200; i++) console.log('PASS later-' + i + '.spec.js > passing test number ' + i); process.exit(bad ? 1 : 0);"`;
 
-test('a failure pushed out of the check\'s error tail by passing output still authorizes its test file and is shown to the repair, while an unrelated test stays blocked', async () => {
+test('a failure pushed out of the check\'s error tail by passing output still authorizes its test file and is shown to the repair, while an unrelated test is warned and spotlighted to Round 1 review', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const repairs: string[] = [];
+  const reviewPrompts: string[] = [];
   const engine = assembleEngine({
     root, repo,
     async onTurn({ cwd, prompt, callTool }) {
       if (prompt.includes('Review the change')) {
+        reviewPrompts.push(prompt);
         await callTool('verdict', { verdict: 'approve', summary: 'Clean' });
         return;
       }
@@ -45,7 +47,10 @@ test('a failure pushed out of the check\'s error tail by passing output still au
 
   expect(sliceRow(engine.conn, 's-blob')).toMatchObject({ state: 'completed', hold: null });
   expect(engine.conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
-    .toEqual([{ outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null }]);
+    .toEqual([{ outcome: 'succeeded', kind: null }, { outcome: 'succeeded', kind: null }]);
+  const warnings = engine.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's-blob' AND kind = 'repair_scope_warning'").all() as { data: string }[];
+  expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: ['other.test.js'] }]);
+  expect(reviewPrompts[0]).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- other.test.js');
   const tail = (engine.conn.prepare("SELECT last_error AS error FROM step_dispatches WHERE step_type = 'command' AND outcome = 'failed'").get() as { error: string }).error;
   expect(tail).toContain('FAIL gate.test.js > early gate');
   for (const prompt of repairs) expect(prompt).toContain('FAIL gate.test.js > early gate');

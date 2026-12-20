@@ -3,7 +3,7 @@
 //   1. a reviewer that gives no verdict is switched away from at once to the next listed reviewer, never repaired;
 //   2. two slices editing one file (adjacent lines, so git cannot merge them) land: the second resolves its conflict
 //      once (`resolve_conflict`), is re-checked, and merges;
-//   3. the repair scope guard reverts a repair that edits an unrelated test (`scope_violation`), and the next repair lands;
+//   3. on a reviewed workflow, a repair that edits an unimplicated test warns (`repair_scope_warning`) and is spotlighted to the Round 1 reviewer;
 //   4. Lead's `worker_read` inspects the failed review and check dispatches the pipeline left;
 //   5. `efficiency.report` flags a check that runs more CPUs than its `test` lease's budget.
 import type { SliceId } from '@relay-v3/contract';
@@ -28,10 +28,11 @@ const valueOf = <T>(outcome: Outcome): T => {
   return outcome.value as T;
 };
 
-test('a silent reviewer is switched without repair, a repair poisoning an unrelated test is reverted, and Lead reads both failed dispatches', async () => {
+test('a silent reviewer is switched without repair, an unimplicated test edit warns for Round 1 review, and Lead reads both failed dispatches', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const reviews: Record<string, number> = {};
+  const reviewPrompts: Record<string, string[]> = {};
   const repairs: string[] = [];
   const engine = assembleEngine({
     root, repo,
@@ -39,6 +40,7 @@ test('a silent reviewer is switched without repair, a repair poisoning an unrela
       const slice = /Slice (s-[\w-]+)/.exec(prompt)?.[1] ?? 'unknown';
       if (prompt.includes('Review the change')) {
         reviews[slice] = (reviews[slice] ?? 0) + 1;
+        (reviewPrompts[slice] ??= []).push(prompt);
         // s-review's first reviewer ends its turn without a verdict: a runner abort, not a ruling.
         if (slice === 's-review' && reviews[slice] === 1) {
           say('Reviewer hesitates over the boundary condition.');
@@ -80,7 +82,7 @@ test('a silent reviewer is switched without repair, a repair poisoning an unrela
   expect(tried).toEqual(expect.arrayContaining([expect.objectContaining({ step: 'review', executionFailed: true, route: expect.objectContaining({ model: 'opus' }) })]));
   expect(read(repo, 'review.txt')).toBe('reviewed\n');
 
-  // 3. Repair scope guard: the test-poisoning repair is reverted as `scope_violation`; the in-scope repair lands.
+  // 3. Repair scope guard on a reviewed workflow: the unimplicated test edit warns and is spotlighted to Round 1 review.
   addPlannedSlice(conn, 's-scope', 'feature', 'Implement app.js');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-scope' as SliceId });
   await waitUntil(() => sliceRow(conn, 's-scope').state === 'completed' || sliceRow(conn, 's-scope').hold !== null);
@@ -88,11 +90,12 @@ test('a silent reviewer is switched without repair, a repair poisoning an unrela
   const scopeSteps = dispatchesOf('s-scope');
   const repairRows = scopeSteps.filter(({ step }) => step === 'repair');
   expect(repairRows.map(({ outcome, kind }) => ({ outcome, kind }))).toEqual([
-    { outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null },
+    { outcome: 'succeeded', kind: null }, { outcome: 'succeeded', kind: null },
   ]);
-  expect(conn.prepare('SELECT last_error AS error FROM step_dispatches WHERE id = ?').get(repairRows[0]!.id)).toEqual({ error: expect.stringContaining('other.test.ts') });
+  const warnings = conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's-scope' AND kind = 'repair_scope_warning'").all() as { data: string }[];
+  expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: ['other.test.ts'] }]);
+  expect(reviewPrompts['s-scope']?.[0]).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- other.test.ts');
   expect(read(repo, 'app.js')).toBe('export const status = "FIXED";\n');
-  expect(read(repo, 'other.test.ts')).toBeNull();
   expect(sh(repo, 'log', '-1', '--format=%s', 'main')).toBe('Slice s-scope');
   // Neither slice's working code was ever repaired for a review that said nothing.
   expect(reviewSteps.some(({ step }) => step === 'repair')).toBe(false);

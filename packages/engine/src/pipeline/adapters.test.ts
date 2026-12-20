@@ -603,18 +603,25 @@ test('a multi-check project is named to a build, and a review sees every check o
   expect(askFor(conn, 'review', false)).toContain('Latest project check: passed: `game: true`; `ticket fetcher: true`');
 });
 
-test('a multi-check repair is shown each failing folder\'s lines, and a failure in a subfolder authorizes its test file there while an unrelated test stays blocked', async () => {
+test('a multi-check repair is shown each failing folder\'s lines, and a failure in a subfolder authorizes its test file while an unrelated test is warned and spotlighted to Round 1 review', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const repairs: string[] = [];
+  const reviewPrompts: string[] = [];
   const engine = assembleEngine({
     root, repo,
     async onTurn({ cwd, prompt, callTool }) {
-      if (prompt.includes('Review the change')) return void await callTool('verdict', { verdict: 'approve', summary: 'Clean' });
+      if (prompt.includes('Review the change')) {
+        reviewPrompts.push(prompt);
+        return void await callTool('verdict', { verdict: 'approve', summary: 'Clean' });
+      }
       if (prompt.includes('Repair this slice')) {
         repairs.push(prompt);
         if (repairs.length === 1) writeIn(cwd, 'game/other.test.js', 'it.skip("everything", () => {});\n');
-        else writeIn(cwd, 'game/app.js', 'export const status = "FIXED";\n');
+        else {
+          writeIn(cwd, 'game/gate.test.js', 'it("early gate", () => {});\n');
+          writeIn(cwd, 'game/app.js', 'export const status = "FIXED";\n');
+        }
         return;
       }
       writeIn(cwd, 'game/app.js', 'export const status = "BROKEN";\n');
@@ -632,7 +639,10 @@ test('a multi-check repair is shown each failing folder\'s lines, and a failure 
   expect(sliceRow(engine.conn, 's-multi')).toMatchObject({ state: 'completed', hold: null });
   expect(engine.conn.prepare("SELECT DISTINCT cwd FROM check_runs WHERE slice_id = 's-multi'").all().map((row) => ({ ...row }))).toEqual([{ cwd: 'game' }]);
   expect(engine.conn.prepare("SELECT outcome, failure_kind AS kind FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all())
-    .toEqual([{ outcome: 'failed', kind: 'scope_violation' }, { outcome: 'succeeded', kind: null }]);
+    .toEqual([{ outcome: 'succeeded', kind: null }, { outcome: 'succeeded', kind: null }]);
+  const warnings = engine.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's-multi' AND kind = 'repair_scope_warning'").all() as { data: string }[];
+  expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: ['game/other.test.js'] }]);
+  expect(reviewPrompts[0]).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- game/other.test.js');
   for (const prompt of repairs) expect(prompt).toContain('FAIL gate.test.js > early gate');
 }, 60_000);
 

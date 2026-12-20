@@ -17,28 +17,30 @@ export interface ScopeInput {
   readonly failureKind: StepFailureKind | null;
   /** The failure's own words: a timeout or a flaky test is read from them too. */
   readonly failureText: string;
+  /** Whether the run's workflow has an enabled `review` step to audit out-of-scope edits (defaults to false). */
+  readonly hasReview?: boolean;
 }
 
-/** The guard's ruling: in scope; kept but reviewed again (`warn`); or reverted (`block`), with why. */
+/** The guard's ruling: in scope; kept and spotlighted for review (`warn`); or reverted (`block`), with why. */
 export type ScopeVerdict =
   | { readonly kind: 'ok' }
   | { readonly kind: 'warn'; readonly unrelated: readonly string[] }
   | { readonly kind: 'block'; readonly unrelated: readonly string[]; readonly reason: string };
 
-/** At this many unrelated files a repair is rewriting the project, not fixing the slice. */
-const MAX_UNRELATED = 5;
-
 const TEST_FILE = /(^|\/)(__tests__|tests?|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go|rb)$|Tests?\.(java|kt|cs)$/i;
 const TIMEOUT_OR_FLAKE = /\btimed?[\s_-]?out\b|\btimeout\b|\bflak(y|e|iness)\b|\bintermittent/i;
 /** A relative path with a file extension, as a plan, an error trace or a finding names it. */
 const PATH = /(?<![\w@/.-])(?:\.\/)?((?:[\w@-][\w.@-]*\/)*[\w@-][\w.@-]*\.[A-Za-z][\w]{0,7})(?::\d+(?::\d+)?)?(?![\w/])/g;
+/** A relative directory path with at least two segments and a trailing slash, as a plan or finding names it. */
+const DIR_PATH = /(?<![\w@/:.-])(?:\.\/)?((?:[\w@-][\w.@-]*\/){2,})(?![\w@/-]|\.\w|\.\.)/g;
 
 const isTestFile = (path: string): boolean => TEST_FILE.test(path);
 
-/** The relative file paths `text` names, each once, with any `:line:col` suffix and leading `./` dropped. */
+/** The relative file and directory paths `text` names, each once, with any `:line:col` suffix and leading `./` dropped. */
 export function pathsIn(text: string): string[] {
-  const found = [...text.matchAll(PATH)].map((match) => match[1]!).filter((path) => !/^\d+(\.\d+)+$/.test(path) && !/^https?:/.test(path));
-  return [...new Set(found)];
+  const files = [...text.matchAll(PATH)].map((match) => match[1]!).filter((path) => !/^\d+(\.\d+)+$/.test(path) && !/^https?:/.test(path));
+  const dirs = [...text.matchAll(DIR_PATH)].map((match) => match[1]!).filter((path) => !/^\d+(?:\/\d+)*\/$/.test(path));
+  return [...new Set([...files, ...dirs])];
 }
 
 /** Whether `path` is one of `related`, or sits under one of them named as a folder, or ends one named in full elsewhere (`a/b.ts` in a trace as `/abs/a/b.ts`). */
@@ -70,13 +72,13 @@ function pairedWithImplementation(path: string, implementations: readonly string
 /**
  * Rules on a repair's changed paths. A path is related when the build changed it, the plan names it, or the failure
  * does; so is a test file beside a related implementation file (a review's repair updates the tests of what it fixes).
- * A repair blocks when it edits an unrelated test file on a failed check (worse on a timeout or flaky one, where editing
- * tests hides the fault) or touches `MAX_UNRELATED` or more unrelated files; any other unrelated file, unknown test files
- * after a review included, is kept with a warning that forces another review.
+ * A repair blocks when it edits an unrelated test file on a timeout/flaky failure, or on a failed check when no enabled
+ * `review` step will audit it (`hasReview` false/omitted). Any other unrelated edit — including 5+ source files and
+ * non-timeout test edits on reviewed workflows — is kept with a warning so the reviewer audits it.
  */
 export function checkRepairScope(input: ScopeInput): ScopeVerdict {
   const related = [...input.buildFiles, ...input.planPaths, ...input.failurePaths];
-  const implementations = related.map((path) => path.replace(/^\.\//, '')).filter((path) => !isTestFile(path));
+  const implementations = related.map((path) => path.replace(/^\.\//, '')).filter((path) => !path.endsWith('/') && !isTestFile(path));
   const unrelated = [...new Set(input.changed)]
     .filter((path) => !relates(path, related) && !(isTestFile(path) && pairedWithImplementation(path, implementations))).sort();
   if (unrelated.length === 0) return { kind: 'ok' };
@@ -85,9 +87,8 @@ export function checkRepairScope(input: ScopeInput): ScopeVerdict {
   if (tests.length > 0 && flaky) {
     return { kind: 'block', unrelated, reason: `The repair edited unrelated test files on a timeout or flaky failure: ${tests.join(', ')}` };
   }
-  if (tests.length > 0 && CHECK_FAILURES.has(input.failureKind)) {
+  if (tests.length > 0 && CHECK_FAILURES.has(input.failureKind) && !input.hasReview) {
     return { kind: 'block', unrelated, reason: `The repair edited test files the failure does not implicate: ${tests.join(', ')}` };
   }
-  if (unrelated.length >= MAX_UNRELATED) return { kind: 'block', unrelated, reason: `The repair changed ${unrelated.length} files unrelated to the slice` };
   return { kind: 'warn', unrelated };
 }

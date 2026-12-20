@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import { formatCheckLabel, MAX_PROJECT_CHECKS, selectChecksForDiff, type DeploymentTarget, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, formatCheckLabel, MAX_PROJECT_CHECKS, selectChecksForDiff, type DeploymentTarget, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
 import { DUAL_REVIEWERS, keptApprovers } from './dual-review';
-import { loadReviewHistory, rereviewSection, type ReviewScope } from './review-scope';
+import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
 import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -99,6 +99,7 @@ const RUN_WORKFLOW = 'SELECT workflow_slug AS slug FROM runs WHERE id = ?';
 
 /** What a model step runs from: its run's workflow and whether it builds in a worktree, and its slice's plan. */
 const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS workflowKind, json_extract(r.pipeline_json, '$.usesWorktree') AS usesWorktree,
+    r.pipeline_json AS pipelineJson,
     s.id AS sliceId, s.title, s.spec_markdown AS plan
   FROM runs AS r JOIN slices AS s ON s.id = r.slice_id WHERE r.id = ?`;
 /**
@@ -395,6 +396,7 @@ function checkStep(deps: LiveDeps): StepAdapter {
 
 interface StepSource {
   readonly workflowSlug: string; readonly workflowKind: string; readonly usesWorktree: number | null;
+  readonly pipelineJson: string | null;
   readonly sliceId: string; readonly title: string; readonly plan: string;
 }
 
@@ -636,6 +638,7 @@ function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewSco
   }
   lines.push(`Latest project check: ${latestPassing(conn, sliceId)}`);
   if (reviewed?.rereview) lines.push(rereviewSection(reviewed.rereview));
+  else if (reviewed?.scopeWarnedFiles && reviewed.scopeWarnedFiles.length > 0) lines.push(scopeWarningsSection(reviewed.scopeWarnedFiles));
   lines.push('Review the diff and read the code. Do not re-run checks, builds, linters or tests: Relay runs them.');
   return lines.join('\n');
 }
@@ -701,7 +704,7 @@ function repairTask(
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
   const scope = buildFiles.length > 0
     ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure or the owner's feedback names. `
-      + 'Do not edit unrelated tests to make them pass: a repair that does is reverted.'
+      + 'Do not edit unrelated tests to make them pass: timeout/flaky or unreviewed test edits are reverted, and any out-of-scope edit is flagged for the reviewer.'
     : '';
   const rebased = context.step.step_name === REBASE_REPAIR ? 'It was replayed onto the latest main branch, where its tests now fail: fix it there. ' : '';
   const lead = `${rebased}${why}`.trimEnd();
@@ -805,10 +808,17 @@ async function buildScope(
   if (conflicted || !build || (step.step_type !== 'repair' && step.step_type !== 'review')) return { buildFiles: [], reviewed: undefined };
   const committed = await committedFiles(build);
   if (step.step_type === 'repair') return { buildFiles: writable ? committed ?? [] : [], reviewed: undefined };
+  return { buildFiles: [], reviewed: await reviewScopeOf(conn, runId, build, step, route, committed) };
+}
+
+/** The `ReviewScope` for a review step: Round 1 carries pre-review scope warnings directly, Round 2+ inside `rereview`. */
+async function reviewScopeOf(
+  conn: SqlConnection, runId: string, build: Worktree, step: WorkflowStep, route: StepSlotConfig, changedFiles: readonly string[] | undefined,
+): Promise<ReviewScope> {
   const { round, previous, scopeWarnedFiles } = loadReviewHistory(conn, runId, step.parallelReviewers === DUAL_REVIEWERS ? route : undefined);
   const repairFiles = previous?.reviewedCommit ? await changedPaths(build.path, previous.reviewedCommit, 'HEAD').catch(() => undefined) : undefined;
   const rereview = previous ? { round, previous, repairFiles, scopeWarnedFiles } : undefined;
-  return { buildFiles: [], reviewed: { baseCommit: build.baseCommit, changedFiles: committed, rereview } };
+  return { baseCommit: build.baseCommit, changedFiles, ...(previous ? {} : { scopeWarnedFiles }), rereview };
 }
 
 /** The files the build committed over its base (what a repair is to stay within, and what a review reads), or undefined when git cannot list them. */
@@ -846,15 +856,28 @@ function repairScopeFailure(
   return { failurePaths: [...failure.failurePaths, ...feedbackPaths], failureKind: failure.failureKind, failureText: failure.why };
 }
 
+/** Whether the run's snapshotted workflow has an enabled `review` step to audit out-of-scope repair edits. */
+function hasEnabledReview(pipelineJson: string | null): boolean {
+  if (!pipelineJson) return false;
+  try {
+    const parsed = JSON.parse(pipelineJson) as { steps?: WorkflowStep[] };
+    return Array.isArray(parsed.steps) && enabledSteps({ steps: parsed.steps }).some((step) => step.step_type === 'review');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A delivery build or repair's end. A repair's uncommitted changes are checked against the slice's scope first
- * (`checkRepairScope`): a repair out of scope has its edits reverted and fails as `scope_violation`; one that touched
- * a few unrelated source files is committed with a `scopeWarning`, so the slice is reviewed again.
+ * (`checkRepairScope`): a repair that blocks (timeout/flaky test edits, or unimplicated test edits when the workflow
+ * has no enabled `review` step) has its edits reverted and fails as `scope_violation`; any other out-of-scope edit is
+ * committed with a `scopeWarning` so the reviewer audits it.
  */
 async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext, source: StepSource, buildFiles: readonly string[]): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
   const ruling = checkRepairScope({
     changed: await uncommittedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
+    hasReview: hasEnabledReview(source.pipelineJson),
     ...repairScopeFailure(deps, context.runId, ownerFeedback(deps.conn, context.runId)),
   });
   if (ruling.kind === 'block') {
