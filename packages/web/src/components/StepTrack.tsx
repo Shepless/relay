@@ -110,19 +110,21 @@ const ALIGN_CLASS: Record<StepAlign, string> = {
   end: 'items-end text-right',
 };
 
+const CELL_BASE = 'relative flex flex-col gap-[5px] text-[10.5px] leading-[14px]';
+
 /**
- * Edge-to-edge cell layout: outer cells anchor the 16px nodes flush at 0 and W (`basis-2 flex-1`),
- * interior cells centre their nodes (`basis-0 flex-2`), so every circle centre divides `W - 16px`
- * into `total - 1` equal intervals with a 4px connector gap.
+ * Edge-to-edge cell layout: outer cells anchor the 16px nodes flush at 0 and W (`grow basis-2`),
+ * interior cells centre their nodes (`grow-2 basis-0`), so every circle centre divides `W - 16px`
+ * into `total - 1` equal intervals with a 4px connector gap. Grow and basis are separate utilities
+ * because tailwind-merge drops a `basis-*` that precedes a `flex-<n>` shorthand; `cellClass` is the
+ * final merged string the cell renders, so the geometry test checks exactly what ships.
  */
 export function stepCellPosition(index: number, total: number) {
   const isFirst = index === 0;
   const isLast = total > 1 && index === total - 1;
   const align: StepAlign = isFirst ? 'start' : isLast ? 'end' : 'center';
   const triggerAlignClass = ALIGN_CLASS[align];
-  const cellClass = align === 'center'
-    ? `basis-0 flex-2 min-w-16 ${triggerAlignClass}`
-    : `basis-2 flex-1 min-w-10 ${triggerAlignClass}`;
+  const cellClass = cn(CELL_BASE, align === 'center' ? 'grow-2 basis-0 min-w-12' : 'grow basis-2 min-w-10', triggerAlignClass);
   const leftConnector = index > 0
     ? (isLast ? 'left-0 right-5' : 'left-0 right-[calc(50%+12px)]')
     : undefined;
@@ -149,7 +151,7 @@ export function S1StepTrack({ steps, loopBack }: { readonly steps: readonly Step
         return (
           <li key={index} aria-current={state === 'active' || state === 'needs_user' ? 'step' : undefined}
             className="contents">
-            <div className={cn('relative flex flex-col gap-[5px] text-[10.5px] leading-[14px]', cell.cellClass)}>
+            <div className={cell.cellClass}>
               {cell.leftConnector && half(passed(steps, index - 1), cell.leftConnector)}
               {cell.rightConnector && half(passed(steps, index), cell.rightConnector)}
               <StepContent state={state} alignClass={cell.triggerAlignClass} {...step} />

@@ -14,15 +14,22 @@ const NODE_DIAMETER = 16;
 const NODE_RADIUS = NODE_DIAMETER / 2;
 const CONNECTOR_GAP = 4;
 
-/** Parses the Tailwind sizing/alignment tokens emitted by `stepCellPosition` directly so class drift fails geometry assertions. */
+const BASIS_PX: Record<string, number> = { 0: 0, 2: 8 };
+
+/**
+ * Derives flex sizing from the exact merged class string the cell renders (`cellClass` already went
+ * through `cn`), so a utility tailwind-merge drops — e.g. a `basis-*` before a `flex-<n>` — fails here.
+ */
 function parseCellGeometry(cell: ReturnType<typeof stepCellPosition>) {
-  const basisMatch = /\bbasis-(0|2)\b/.exec(cell.cellClass);
-  const growMatch = /\bflex-([12])\b/.exec(cell.cellClass);
-  if (!basisMatch || !growMatch) throw new Error(`Unexpected flex tokens in cellClass: "${cell.cellClass}"`);
-  return {
-    basisPx: basisMatch[1] === '2' ? 8 : 0,
-    grow: Number(growMatch[1]),
-  };
+  const tokens = cell.cellClass.split(/\s+/);
+  const basis = tokens.filter((token) => token.startsWith('basis-'));
+  const grow = tokens.filter((token) => /^grow(?:-\d+)?$/.test(token));
+  const shorthand = tokens.filter((token) => /^flex-(?:\d+|auto|initial|none)$/.test(token));
+  const basisPx = basis.length === 1 ? BASIS_PX[basis[0]!.slice('basis-'.length)] : undefined;
+  if (basisPx === undefined || grow.length !== 1 || shorthand.length) {
+    throw new Error(`Unexpected flex tokens in rendered cellClass: "${cell.cellClass}"`);
+  }
+  return { basisPx, grow: grow[0] === 'grow' ? 1 : Number(grow[0]!.slice('grow-'.length)) };
 }
 
 function parseConnectorSpan(connector: string, width: number, nodeCenter: number) {
@@ -136,9 +143,6 @@ describe('stepCellPosition geometry', () => {
       if (i > 0 && i < count - 1) {
         expect(box.cell.align).toBe('center');
         expect(box.cell.triggerAlignClass).toBe('items-center text-center');
-        expect(box.cell.cellClass).toContain('basis-0 flex-2 min-w-16');
-      } else {
-        expect(box.cell.cellClass).toContain('basis-2 flex-1 min-w-10');
       }
       if (i < count - 1) {
         const next = boxes[i + 1]!;
