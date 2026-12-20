@@ -42,10 +42,14 @@ interface ReleaseDetailHeaderProps {
   readonly embedded?: boolean;
 }
 
+/** The short name a release goes by: the TopBar title on the phone, the breadcrumb on desktop. */
+export const releaseShortTitle = (release: Release): string => (release.version === null ? 'Release' : `Release ${release.version}`);
+
 export function ReleaseDetailHeader({ release, count, actions, embedded = false }: ReleaseDetailHeaderProps) {
   return (
     <DetailHeader
-      breadcrumb={release.version === null ? 'Release' : `Release ${release.version}`}
+      // On the phone the TopBar already names the release; the short code is stated once.
+      breadcrumb={embedded ? releaseShortTitle(release) : undefined}
       title={plainTitle(milestoneName(release))}
       actions={actions}
       badges={<ReleaseMetadata release={release} count={count} />}

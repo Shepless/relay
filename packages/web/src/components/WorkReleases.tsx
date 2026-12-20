@@ -17,10 +17,10 @@ import { StatusIcon, type StatusTone } from './relay/Status';
 import { MasterDetail, Rail, RailItem, RailLabel } from './relay/Templates';
 import { ago } from './work-index';
 import { shownMilestoneCode } from './MilestoneParts';
-import { NextTrainBody, NextTrainCutButton, NextTrainHeader, milestoneLabel, slicesWord, useTrainCut, type Train } from './release-train';
+import { NextTrainBody, NextTrainCutButton, NextTrainHeader, milestoneLabel, slicesWord, trainTitle, useTrainCut, type Train } from './release-train';
 import { NoteForm, milestoneName, pastPublishPoint, publishPhaseText, releaseStatusOf, runReleaseAction, type ReleaseActionState, type Release } from './release-parts';
 import { useImageDecisions } from './ReleasePublishPlan';
-import { ReleaseDetailBody, ReleaseDetailHeader, ReleaseDetailTabs, type PlanSlice, type Pulls } from './ReleaseDetail';
+import { ReleaseDetailBody, ReleaseDetailHeader, ReleaseDetailTabs, releaseShortTitle, type PlanSlice, type Pulls } from './ReleaseDetail';
 
 const NO_PULLS: Pulls = { open: [], error: null };
 
@@ -42,21 +42,25 @@ function useOpenPullRequests(projectId: string): Pulls {
 interface PlanSlices {
   readonly byRelease: ReadonlyMap<string, readonly PlanSlice[]>;
   readonly availableByMilestone: ReadonlyMap<string, readonly PlanSlice[]>;
+  /** Every slice's roadmap code by slice id, so the next train shows the same codes its release will. */
+  readonly codes: ReadonlyMap<string, string>;
 }
 
 function usePlanSlices(projectId: string) {
   const entry = useView({ name: 'plan', projectId });
   const plan = useLastReady(entry);
-  const index = useMemo(() => {
+  const index = useMemo((): PlanSlices | null => {
     if (plan === null) return null;
     const byRelease = new Map<string, PlanSlice[]>();
     const availableByMilestone = new Map<string, PlanSlice[]>();
+    const codes = new Map<string, string>();
     for (const milestone of plan.milestones) {
       const milestoneCode = shownMilestoneCode(milestone);
       const available: PlanSlice[] = [];
       milestone.slices.forEach((slice, at) => {
         const rank = String(at + 1).padStart(2, '0');
         const enriched: PlanSlice = { ...slice, code: milestoneCode === null ? rank : `${milestoneCode} · ${rank}` };
+        codes.set(slice.sliceId, enriched.code);
         if (slice.releaseId === null) {
           if (sliceStatusOf(slice).kind === 'merged') available.push(enriched);
           return;
@@ -67,7 +71,7 @@ function usePlanSlices(projectId: string) {
       });
       availableByMilestone.set(milestone.milestoneId, available);
     }
-    return { byRelease, availableByMilestone };
+    return { byRelease, availableByMilestone, codes };
   }, [plan]);
   return { index, error: entry.status === 'error' ? entry.message : null };
 }
@@ -133,6 +137,10 @@ function ReleasesPending() {
 type Selection =
   | { readonly kind: 'release'; readonly release: Release }
   | { readonly kind: 'next'; readonly train: Train };
+
+/** The `?release=` value naming a selection. */
+const selectionId = (selection: Selection | null): string | null =>
+  selection === null ? null : selection.kind === 'next' ? 'next' : selection.release.releaseId;
 
 function resolveSelection(
   requested: string | null,
@@ -227,6 +235,12 @@ function LoadedReleases({ projectId, header, branch, releases, rawTrain, request
   readonly gatesStore: ReadonlyMap<string, Store<Gate>>;
 }) {
   const { prepared, shipped, gates, inFlight, train, empty } = partitionReleases(releases, rawTrain);
+  const selection = resolveSelection(requested, gates, inFlight, train, shipped, phone);
+  const shownId = selectionId(selection) ?? undefined;
+  // A link to a release that has since gone (dismissed, or a train already cut) is rewritten to what is shown, so reloads match.
+  useEffect(() => {
+    if (requested !== null && requested !== shownId) navigate(projectHref(projectId, 'releases', { release: shownId }), { replace: true });
+  }, [projectId, requested, shownId]);
   if (empty) {
     return (
       <>
@@ -237,7 +251,6 @@ function LoadedReleases({ projectId, header, branch, releases, rawTrain, request
       </>
     );
   }
-  const selection = resolveSelection(requested, gates, inFlight, train, shipped, phone);
   const view: ReleasesViewProps = {
     projectId, gates, inFlight, shipped, train, blocked: prepared.length > 0, latest: shipped[0]?.version ?? null,
     phone, backTo: projectHref(projectId, 'releases'), plan, planError, pulls,
@@ -295,13 +308,13 @@ function DesktopRail({ gates, inFlight, shipped, train, blocked, plan, selectedI
 
 function DesktopReleases(props: ReleasesViewProps) {
   const { projectId, gates, inFlight, shipped, train, blocked, latest, selection, plan, planError, pulls, firstActiveId, gatesStore, onChoose } = props;
-  const selectedId = selection === null ? null : selection.kind === 'next' ? 'next' : selection.release.releaseId;
+  const selectedId = selectionId(selection);
   const trainCut = useTrainCut(projectId, latest);
   const rail = <DesktopRail gates={gates} inFlight={inFlight} shipped={shipped} train={train} blocked={blocked} plan={plan} selectedId={selectedId} onChoose={onChoose} />;
   if (selection?.kind === 'next') {
     return (
       <MasterDetail rail={rail} detailHeader={<NextTrainHeader train={selection.train} blocked={blocked} embedded cut={trainCut} />}>
-        <NextTrainBody train={selection.train} blocked={blocked} embedded cut={trainCut} />
+        <NextTrainBody train={selection.train} blocked={blocked} embedded codes={plan?.codes ?? null} cut={trainCut} />
       </MasterDetail>
     );
   }
@@ -401,7 +414,7 @@ function MobileReleases(props: ReleasesViewProps) {
         header={<NextTrainHeader train={selection.train} blocked={blocked} cut={trainCut} />}
         footer={<NextTrainCutButton blocked={blocked} cut={trainCut} size="md" />}
       >
-        <NextTrainBody train={selection.train} blocked={blocked} cut={trainCut} />
+        <NextTrainBody train={selection.train} blocked={blocked} codes={plan?.codes ?? null} cut={trainCut} />
       </DrillPage>
     );
   }
@@ -471,7 +484,7 @@ function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls,
   return (
     <DrillPage
       flush
-      title={release.version === null ? 'Release' : `Release ${release.version}`}
+      title={releaseShortTitle(release)}
       backLabel="Releases"
       backTo={backTo}
       header={
@@ -522,7 +535,6 @@ function TrainRailGroup({ train, blocked, selected, onSelect }: {
   readonly onSelect: () => void;
 }) {
   const count = train.slices.length;
-  const title = blocked ? `Ready · ${count} more ${count === 1 ? 'slice' : 'slices'}` : 'Ready to release';
   return (
     <>
       <RailLabel><GroupHeading name="Next train" icon={blocked ? 'clock' : 'rocket'} count={count} /></RailLabel>
@@ -530,7 +542,7 @@ function TrainRailGroup({ train, blocked, selected, onSelect }: {
         <span data-train="next" className="flex min-w-0 flex-1 items-start gap-2.5 tabular-nums">
           <Icon name={blocked ? 'clock' : 'rocket'} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="label truncate">{title}</span>
+            <span className="label truncate">{trainTitle(count, blocked)}</span>
             <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
               {!blocked && <span>{slicesWord(count)}</span>}
               {train.milestones.map((milestone) => (
@@ -550,7 +562,6 @@ function TrainFlatGroup({ train, blocked, onSelect }: {
   readonly onSelect: () => void;
 }) {
   const count = train.slices.length;
-  const title = blocked ? `Ready to release · ${count} more ${count === 1 ? 'slice' : 'slices'}` : 'Ready to release';
   const meta = blocked
     ? 'Landed after the open release was cut'
     : train.milestones.map((milestone) => `${milestoneLabel(milestone)} · ${milestone.readyCount}`).join(' · ');
@@ -561,7 +572,7 @@ function TrainFlatGroup({ train, blocked, onSelect }: {
           <StatusRow
             layout="dense"
             icon={blocked ? 'clock' : 'rocket'}
-            title={title}
+            title={trainTitle(count, blocked)}
             meta={meta || undefined}
             cue={!blocked ? slicesWord(count) : undefined}
             onClick={onSelect}

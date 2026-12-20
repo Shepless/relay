@@ -18,7 +18,11 @@ type Bump = 'patch' | 'minor' | 'major' | 'custom';
 
 const BLOCKED_REASON = 'Finish or dismiss the open release first';
 
-export const slicesWord = (count: number): string => `${count} ${count === 1 ? 'slice' : 'slices'}`;
+const sliceNoun = (count: number): string => (count === 1 ? 'slice' : 'slices');
+export const slicesWord = (count: number): string => `${count} ${sliceNoun(count)}`;
+/** The next train's title; while a release is open the train only gathers slices for after it. */
+export const trainTitle = (count: number, blocked: boolean): string =>
+  (blocked ? `Ready to release · ${count} more ${sliceNoun(count)}` : 'Ready to release');
 export const milestoneLabel = (milestone: { readonly code: string | null; readonly title: string }): string =>
   shownMilestoneCode(milestone) ?? milestone.title;
 
@@ -69,11 +73,10 @@ interface NextTrainHeaderProps {
 
 export function NextTrainHeader({ train, blocked, embedded = false, cut }: NextTrainHeaderProps) {
   const count = train.slices.length;
-  const title = blocked ? `Ready to release · ${count} more ${count === 1 ? 'slice' : 'slices'}` : 'Ready to release';
   return (
     <DetailHeader
       breadcrumb={embedded ? 'Next train' : undefined}
-      title={title}
+      title={trainTitle(count, blocked)}
       actions={<NextTrainCutButton blocked={blocked} cut={cut} size="sm" />}
       badges={
         <>
@@ -98,6 +101,8 @@ interface NextTrainBodyProps {
   readonly train: Train;
   readonly blocked: boolean;
   readonly embedded?: boolean;
+  /** Roadmap codes by slice id; null while the plan loads, so rows show no code rather than a made-up one. */
+  readonly codes: ReadonlyMap<string, string> | null;
   readonly cut: TrainCut;
 }
 
@@ -142,7 +147,7 @@ function TrainCutControls({ cut, embedded }: { readonly cut: TrainCut; readonly 
 }
 
 /** Inline Next train view: version bump controls above grouped flat rows of ready slices. */
-export function NextTrainBody({ train, blocked, embedded = false, cut }: NextTrainBodyProps) {
+export function NextTrainBody({ train, blocked, embedded = false, codes, cut }: NextTrainBodyProps) {
   return (
     <div className="flex min-w-0 flex-col tabular-nums">
       {blocked ? (
@@ -161,12 +166,12 @@ export function NextTrainBody({ train, blocked, embedded = false, cut }: NextTra
           return (
             <FlatGroup key={milestone.milestoneId} label={heading} count={countLabel}>
               <FlatList aria-label={`${milestoneLabel(milestone)} slices`}>
-                {slices.map((slice, idx) => (
+                {slices.map((slice) => (
                   <FlatListRow key={slice.sliceId} data-slice={slice.sliceId}>
                     <StatusRow
                       layout="dense"
                       tone="completed"
-                      code={String(idx + 1).padStart(2, '0')}
+                      code={codes?.get(slice.sliceId)}
                       title={plainTitle(slice.title)}
                       meta={slice.commitId !== null ? <code className="font-mono text-xs">{slice.commitId.slice(0, 7)}</code> : undefined}
                     />

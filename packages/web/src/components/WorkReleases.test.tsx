@@ -141,6 +141,15 @@ test('a train ready to cut auto-selects when nothing is prepared, lists its slic
   expect(document.querySelector('[data-kind="release"]')).toBeNull();
   expect(document.querySelector('[role="list"][aria-label="M6 slices"]')?.textContent).toContain('b4780de');
   expect(document.querySelector('[role="list"][aria-label="M7 slices"]')?.textContent).toContain('Usage card');
+  // Rows carry the slice's roadmap code (its rank in the milestone), never their position in the train.
+  const boardRow = () => document.querySelector(`[data-slice="${id(1)}"]`)?.textContent;
+  expect(boardRow()).toBe('Boardb4780de');
+  const done = { state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [] };
+  await screen.show('plan', { milestones: [{
+    milestoneId: M6, code: 'M6', title: 'Work screen', purpose: '', status: 'active',
+    slices: [{ ...done, sliceId: id(50), title: 'Shipped earlier', state: 'released', releaseId: 'rel-5' }, { ...done, sliceId: id(1), title: 'Board' }],
+  }] });
+  expect(boardRow()).toBe('M6 · 02Boardb4780de');
   await click(button('Cut release'));
   expect(button('Cut release').getAttribute('aria-busy')).toBe('true');
   expect(button('Custom').disabled).toBe(true);
@@ -171,6 +180,8 @@ test('once a release is open it auto-selects with Abort release while verifying,
   expect(button('Cut release').disabled).toBe(true);
   await screen.show('releases', { train: { ...TRAIN, slices: [], milestones: [] }, releases: [SHIPPED] });
   expect(document.querySelector('[data-train="next"]')).toBeNull();
+  // The link to the gone train is rewritten to the release now shown.
+  expect(window.location.hash).toBe('#/p/p1/releases?release=rel-5');
 });
 
 test('Overview hosts the notes editor, contributing milestones and icon-only SHA copy, keeping failures visible across tabs', async () => {
@@ -386,6 +397,7 @@ test('on 390px mobile Releases renders pure flat grouped rows, pushes DrillPages
   expect(topBar.textContent).not.toContain('M6 · Work screen');
   expect(document.querySelectorAll('[data-slot="detail-header"] h2')).toHaveLength(1);
   expect(document.querySelector('[data-slot="detail-header"] h2')?.textContent).toBe('M6 · Work screen');
+  expect(document.querySelector('[data-slot="detail-header"]')?.textContent).not.toContain('Release 3.6.0');
   expect(button('Release 3.6.0').disabled).toBe(false);
   expect(button('Not yet').disabled).toBe(false);
 
@@ -398,4 +410,9 @@ test('on 390px mobile Releases renders pure flat grouped rows, pushes DrillPages
   expect(document.querySelector('header')?.textContent).toContain('Next train');
   expect(document.querySelector('h2')?.textContent).toBe('Ready to release · 2 more slices');
   expect(button('Cut release').disabled).toBe(true);
+
+  // Once the train is gone the phone falls back to the list and drops the stale ?release=.
+  await screen.show('releases', { train: { ...TRAIN, slices: [], milestones: [] }, releases: [SHIPPED] });
+  expect(window.location.hash).toBe('#/p/p1/releases');
+  expect(document.querySelector('[data-release="rel-5"] [role="button"]')).not.toBeNull();
 });
