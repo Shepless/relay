@@ -147,7 +147,7 @@ function AttachmentChip({ row, busy, active, open, ...controls }: ChipProps) {
     <Button variant="ghost" disabled={busy || open === null} aria-label={row.missing ? `${row.title} (missing)` : row.title} onClick={() => { if (!row.missing) open?.(row.path); }}
       className="h-8 min-w-0 shrink rounded-sm border-0 px-2.5 text-sm font-normal text-foreground hover:bg-transparent aria-expanded:bg-transparent touch-target pointer-coarse:h-8 md:h-6 md:px-2 md:text-xs">
       <ChipIcon row={row} busy={busy} />
-      <span className={cn('max-w-[11ch] truncate md:max-w-[18ch]', row.missing && 'text-muted-foreground')}>{row.title}</span>
+      <span className={cn('max-w-[22ch] truncate md:max-w-[18ch]', row.missing && 'text-muted-foreground')}>{row.title}</span>
       {inherited(row) && milestone && <span className="caption inline-flex shrink-0 items-center gap-0.5 text-muted-foreground" aria-label={`From milestone ${milestone}`}><Icon name="flag" size={12} />{milestone}</span>}
     </Button>
   );
@@ -213,22 +213,22 @@ function ChipRow({ children, loading, picker, labelled, showEmptyLabel = false }
     for (const child of Array.from(node.children)) observer.observe(child);
     return () => observer.disconnect();
   }, [children, count, phone, loading]);
-  const limit = phone ? 2 : fit;
+  const limit = phone ? count : fit;
   const overflow = count > limit;
   return (
-    <div ref={line} className="relative flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-3 md:gap-y-1.5">
+    <div ref={line} className="relative flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-3 max-md:-my-1.5 max-md:flex-nowrap max-md:overflow-x-auto max-md:overflow-y-hidden max-md:py-1.5 max-md:scrollbar-none md:gap-y-1.5">
       {labelled && <AttachedLabel count={count} showEmptyLabel={showEmptyLabel} />}
       {loading ? (
         <span aria-busy="true" className="flex min-w-0 flex-1 gap-1.5"><Skeleton className="h-8 w-24 md:h-6" /><Skeleton className="h-8 w-16 md:h-6" /></span>
       ) : children.map((child, index) => (
-        <span key={child.key} data-chip className={cn('inline-flex w-max max-w-full', !expanded && index >= limit && 'invisible absolute left-0 top-0')}>{child}</span>
+        <span key={child.key} data-chip className={cn('inline-flex w-max max-w-full shrink-0 md:shrink', !expanded && index >= limit && 'invisible absolute left-0 top-0')}>{child}</span>
       ))}
-      {!loading && count > 0 && <>
+      {!loading && !phone && count > 0 && <>
         <span data-more aria-hidden className="invisible absolute left-0 px-1.5 text-xs tabular-nums">+<span data-digit>1</span> more</span>
         {overflow && <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
           className="border-0 px-1.5 text-xs font-normal">{expanded ? 'Show fewer' : `+${count - limit} more`}</Button>}
       </>}
-      {picker && <span data-fixed className="inline-flex">{picker}</span>}
+      {picker && <span data-fixed className="inline-flex shrink-0">{picker}</span>}
     </div>
   );
 }
@@ -236,10 +236,10 @@ function ChipRow({ children, loading, picker, labelled, showEmptyLabel = false }
 /** The editable line's "Attached N" label; with nothing attached it shows only where `showEmptyLabel` asks, beside "No attachments yet". */
 function AttachedLabel({ count, showEmptyLabel }: { readonly count: number; readonly showEmptyLabel: boolean }) {
   return <>
-    {(count > 0 || showEmptyLabel) && <span data-fixed className="label inline-flex items-center gap-1 tabular-nums">
+    {(count > 0 || showEmptyLabel) && <span data-fixed className="label inline-flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums">
       <Icon name="paperclip" size={14} className="md:hidden" /><span className="hidden md:inline">Attached</span>{count > 0 && count}
     </span>}
-    {count === 0 && <span className="caption text-muted-foreground">No attachments yet</span>}
+    {count === 0 && <span className="caption shrink-0 whitespace-nowrap text-muted-foreground">No attachments yet</span>}
   </>;
 }
 

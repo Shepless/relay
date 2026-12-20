@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
+import { BELOW_MD } from '../ui/use-media-query';
 import { AttachmentLine } from './RecordAttachments';
 type Sent = { readonly type: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
@@ -139,6 +140,33 @@ test('measured overflow reserves more, expands and collapses', async () => {
     expect(button('Show fewer').getAttribute('aria-expanded')).toBe('true');
     await click('Show fewer');
     expect(button('+2 more').getAttribute('aria-expanded')).toBe('false');
+  } finally {
+    rect.mockRestore();
+    width.mockRestore();
+  }
+});
+test('below md, all attachments and Attach stay inline and actionable without a more toggle', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === BELOW_MD, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(240);
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, 0, this.hasAttribute('data-chip') ? 100 : 50, 24);
+  });
+  try {
+    const items = [LISTING.files[0]!, LISTING.files[1]!, LISTING.files[2]!, LISTING.files[4]!];
+    const screen = await render({ attachments: items.map((file) => own(file.path)) });
+    await screen.answer('files.list', LISTING);
+    expect(rows()).toEqual(['Drawer chips', 'Shot', 'Arch', 'M60 architect']);
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button'));
+    expect(buttons.some((each) => /^\+\d+ more$|^Show fewer$/.test(each.textContent?.trim() ?? ''))).toBe(false);
+    expect(button('M60 architect').disabled).toBe(false);
+    expect(button('Attach').disabled).toBe(false);
+    await click('M60 architect');
+    await settle();
+    await settle();
+    expect(document.querySelector('[role="dialog"] h1')?.textContent).toBe('Architect plan');
+    await click('Close');
+    await openPicker();
+    expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Attach a project file');
   } finally {
     rect.mockRestore();
     width.mockRestore();
