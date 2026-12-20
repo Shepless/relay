@@ -23,24 +23,56 @@ function renderPanel() {
 const counters = (over: object = {}) => ({ turns: 3, inputTokens: 1000, cacheReadTokens: 3000, cacheWriteTokens: 0, outputTokens: 500, costUsd: 1.5, partialTurns: 0, cacheHitRate: 0.75, ...over });
 const summary = (days: number, over: object = {}) => ({
   days, sinceDayUtc: '2026-12-01', untilDayUtc: '2026-12-02', totals: counters(),
-  bySubscription: [{ subscriptionId: 'claude', label: 'Claude Max', providerKey: 'claude', ...counters({ partialTurns: 1 }), byModel: [{ model: 'opus', ...counters() }] }],
+  bySubscription: [{ subscriptionId: 'claude', label: 'Claude Max', providerKey: 'claude', ...counters({ partialTurns: 1 }), byModel: [{ model: 'claude-opus-4-6', ...counters() }] }],
   byProject: [{ projectId: 'p1', projectName: 'Relay', ...counters() }],
   byRole: [{ role: 'lead', ...counters() }],
   daily: [{ dayUtc: '2026-12-01', ...counters(), bySubscription: [{ subscriptionId: 'claude', inputTokens: 1000, outputTokens: 500, cacheReadTokens: 3000, cacheWriteTokens: 200 }] }],
   ...over,
 });
 const text = () => document.body.textContent ?? '';
-test('loads, then shows stats, the daily chart, honest breakdowns; switching range reads that range again', async () => {
+const buttonNamed = (name: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="radio"], button')).find((each) => each.textContent === name)!;
+
+test('loads, then shows stats, the daily chart, and formatted FlatList breakdowns; switching range reads that range again', async () => {
   const { sent, answer } = renderPanel();
   expect(document.querySelector('[aria-label="Loading usage"]')).not.toBeNull();
   await answer(summary(30));
   expect(sent.at(-1)?.call?.input).toEqual({ days: 30 });
-  act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="radio"], button')).find((each) => each.textContent === 'Table')!.click());
+  expect(text()).toContain('Claude Opus 4.6');
+  expect(document.querySelector('[title="claude-opus-4-6"]')).not.toBeNull();
+  expect(text()).toContain('approx.');
+  expect(text()).toContain('1 Dec – 2 Dec · UTC');
+  expect(document.querySelector('[role="list"][aria-label="By subscription"]')).not.toBeNull();
+  expect(document.querySelector('[role="list"][aria-label="By project"]')).not.toBeNull();
+  expect(document.querySelector('[role="list"][aria-label="By role"]')).not.toBeNull();
+  act(() => buttonNamed('Table').click());
   expect(document.querySelector('table td')?.textContent).toBe('4,700'); // input + output + cache read + cache write, as the totals count a prompt
-  act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="radio"], button')).find((each) => each.textContent === 'Chart')!.click());
+  act(() => buttonNamed('Chart').click());
   expect(text()).toContain('4.5k');
   expect(text()).toContain('75% cached');
-  act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="radio"], button')).find((each) => each.textContent === '7d')!.click());
+  act(() => buttonNamed('7d').click());
   expect(sent.at(-1)?.call?.input).toEqual({ days: 7 });
   expect(document.querySelector('[aria-label="Loading usage"]')).not.toBeNull();
+});
+
+test('shows an empty state when no turns were recorded and lets a 7d window jump to 30d', async () => {
+  const { sent, answer } = renderPanel();
+  await answer(summary(30, { totals: counters({ turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0, cacheHitRate: null }), bySubscription: [], byProject: [], byRole: [], daily: [] }));
+  expect(text()).toContain('No usage in the last 30 days');
+  act(() => buttonNamed('7d').click());
+  await answer(summary(7, { totals: counters({ turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0, cacheHitRate: null }), bySubscription: [], byProject: [], byRole: [], daily: [] }));
+  expect(text()).toContain('No usage in the last 7 days');
+  act(() => buttonNamed('Show 30 days').click());
+  expect(sent.at(-1)?.call?.input).toEqual({ days: 30 });
+});
+
+test('shows an error alert on failure and retries the same range', async () => {
+  const { sent, fail, answer } = renderPanel();
+  await fail();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('ledger down');
+  act(() => buttonNamed('Retry').click());
+  expect(sent.length).toBe(2);
+  expect(sent.at(-1)?.call?.input).toEqual({ days: 30 });
+  expect(document.querySelector('[aria-label="Loading usage"]')).not.toBeNull();
+  await answer(summary(30));
+  expect(text()).toContain('4.5k');
 });
