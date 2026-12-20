@@ -11,7 +11,7 @@ import { hostTools } from '../tools/host-tools';
 import { HostBridge } from '../tools/preview';
 import { rpc, testEngine } from '../views/fixture';
 import type { LeaseClient } from '../views/session';
-import type { ExternalMcp } from './external-mcp';
+import { externalMcp, type ExternalMcp } from './external-mcp';
 import type { ResolvedMcpServer } from '@relay-v3/contract';
 import { CAPTURED, mockRunner } from './fixture';
 import type { AcpSessionOptions, RunnerProcess } from './session';
@@ -72,7 +72,7 @@ function runners(
       request: (method, params) => {
         asked.push(method);
         if (method === 'session/new' || method === 'session/load') mcpServers.push((params as { mcpServers?: unknown }).mcpServers);
-        if (method === 'initialize') return initialized().then(() => ({ agentCapabilities: { loadSession: true }, ...offered }));
+        if (method === 'initialize') return initialized().then(() => ({ agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } }, ...offered }));
         if (method === '_session/steering') return (steer(textOf(params)), { outcome: 'injected' });
         const configOptions = [{ id: 'model', category: 'model' }];
         const advertise = (): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: { sessionUpdate: 'available_commands_update', availableCommands: commands } });
@@ -101,7 +101,7 @@ type Engine = ReturnType<typeof testEngine>;
  * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (running
  * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
  */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp): ChatRunner {
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp, now: () => number = () => 42): ChatRunner {
   const approvals = (dir: string) => ({
     conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, recordsDir: `${dir}/records`, pipeline: {} as never,
     post: () => false, snapshots: () => engine().session.snapshots,
@@ -111,7 +111,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
     ...(leases ? { leases } : {}),
     ...(externalMcp ? { externalMcp } : {}),
     ...(recordsDir ? { assemble: promptAssembler(conn, { recordsDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }) } : {}),
-    conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
+    conn, blobs, spawn, cwd: '/project', now, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     secrets: () => engine().session.snapshots.secrets ?? {},
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
@@ -120,9 +120,9 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp) {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', repoDir?: string, leases?: LeaseClient, recordsDir?: string, externalMcp?: ExternalMcp, now?: () => number) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, recordsDir, externalMcp)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, repoDir, leases, recordsDir, externalMcp, now)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -905,28 +905,86 @@ test('updating snapshot.secrets retires and respawns a live chat runner without 
   expect(JSON.stringify(out)).not.toContain('sk-secret-v2');
 });
 
-test('a changed external MCP fingerprint retires the live chat runner and resumes the thread with the new servers; an unchanged one reuses it', async () => {
-  const server = (token: string): ResolvedMcpServer => ({ transport: 'stdio', id: 'ext', slug: 'ext', command: 'ext-mcp', args: [], env: [{ name: 'TOKEN', value: token }] });
-  let current = { servers: [server('one')], fingerprint: 'one' };
+test('warm Lead runner survives routine OAuth bearer refreshes until its bearer nears expiry, re-auth, static header edit, or server removal', async () => {
+  const MIN = 60_000;
+  const oauth = (bearer: string, grantedAt: number, expiresAt: number | null, tenant = 't1'): ResolvedMcpServer => ({
+    transport: 'http', id: 'ext', slug: 'ext', url: 'https://ext.test/mcp',
+    headers: [{ name: 'Authorization', value: bearer }, { name: 'X-Tenant', value: tenant }],
+    oauth: { grantedAt, expiresAt },
+  });
+  let clock = 0;
+  let current: ResolvedMcpServer[] = [oauth('Bearer tok-1', 100, 60 * MIN)];
   const kinds: string[] = [];
+  const source = externalMcp({
+    enabled: () => [{ id: 'ext', slug: 'ext', scope: 'all_agents' }],
+    resolve: async () => current,
+  });
   const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
-  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, undefined, { for: (kind) => (kinds.push(kind), Promise.resolve(current)) });
+  const engine = await liveEngine(live.spawn, 'opus', undefined, undefined, undefined, {
+    for: (kind) => (kinds.push(kind), source.for(kind)),
+  }, () => clock);
   const send = async (text: string): Promise<void> => {
     await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text });
     await engine.runner.sent(engine.lead);
   };
-  const names = (at: number): unknown[] => (live.mcpServers[at] as { name: string }[]).map((entry) => entry.name);
+  const routeKey = (): string | undefined =>
+    (engine.runner as unknown as { live: Map<string, { route: string }> }).live.get(engine.lead)?.route;
 
-  await send('First');
-  await send('Second');
+  // 1. Three turns across a rotated OAuth bearer (same grantedAt, ample TTL) reuse one warm runner.
+  await send('Turn 1');
+  expect(routeKey()).not.toContain('tok-1');
+  clock = 30 * MIN;
+  current = [oauth('Bearer tok-2', 100, 90 * MIN)];
+  await send('Turn 2');
+  clock = 50 * MIN - 1; // 10 min + 1 ms left on the runner's original 60-min bearer (just outside margin)
+  current = [oauth('Bearer tok-3', 100, 110 * MIN)];
+  await send('Turn 3');
   expect(live.calls).toHaveLength(1);
-  expect(names(0)).toContain('ext');
+  expect(live.ended.size).toBe(0);
 
-  current = { servers: [server('two')], fingerprint: 'two' };
-  await send('Third');
+  // 2. Entering the 10-min safety margin retires and respawns with session/load and the refreshed bearer.
+  clock = 50 * MIN;
+  await send('Turn 4');
   expect(live.ended).toEqual(new Set([1]));
   expect(live.calls[1]).toContain('session/load');
-  expect(JSON.stringify(live.mcpServers[1])).toContain('two');
+  expect(JSON.stringify(live.mcpServers[1])).toContain('tok-3');
+  expect(JSON.stringify(live.mcpServers[1])).not.toContain('grantedAt');
+
+  // 3. Re-authentication (changed grantedAt) retires and respawns with session/load.
+  current = [oauth('Bearer tok-4', 200, 110 * MIN)];
+  await send('Turn 5');
+  expect(live.ended).toEqual(new Set([1, 2]));
+  expect(live.calls[2]).toContain('session/load');
+  expect(JSON.stringify(live.mcpServers[2])).toContain('tok-4');
+
+  // 4. Static header edit retires and respawns with session/load.
+  current = [oauth('Bearer tok-4', 200, 110 * MIN, 't2')];
+  await send('Turn 6');
+  expect(live.ended).toEqual(new Set([1, 2, 3]));
+  expect(live.calls[3]).toContain('session/load');
+  expect(JSON.stringify(live.mcpServers[3])).toContain('t2');
+
+  // 5. Server removal retires and respawns with session/load and no external server.
+  current = [];
+  await send('Turn 7');
+  expect(live.ended).toEqual(new Set([1, 2, 3, 4]));
+  expect(live.calls[4]).toContain('session/load');
+  expect(JSON.stringify(live.mcpServers[4])).not.toContain('ext');
+
+  // 6. Short-lived bearer (10-min lifetime -> 5-min margin = lifetime / 2) respects the half-life margin.
+  clock = 100 * MIN;
+  current = [oauth('Bearer short-1', 300, 110 * MIN)];
+  await send('Turn 8');
+  expect(live.calls).toHaveLength(6);
+  clock = 105 * MIN - 1;
+  current = [oauth('Bearer short-2', 300, 120 * MIN)];
+  await send('Turn 9');
+  expect(live.calls).toHaveLength(6);
+  clock = 105 * MIN;
+  await send('Turn 10');
+  expect(live.ended).toEqual(new Set([1, 2, 3, 4, 5, 6]));
+  expect(live.calls[6]).toContain('session/load');
+  expect(JSON.stringify(live.mcpServers[6])).toContain('short-2');
   expect(kinds.every((kind) => kind === 'lead')).toBe(true);
 });
 
@@ -941,7 +999,7 @@ test('a stop while the chat\'s external MCP servers are still resolving starts n
   await until(() => asked);
   const stopping = rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
   await until(() => turnsOf(engine, lead).at(-1)?.state === 'stopped');
-  resolve({ servers: [], fingerprint: 'none' });
+  resolve({ servers: [], fingerprint: 'none', validUntil: null });
   await stopping;
   await engine.runner.sent(lead);
   expect(live.calls).toEqual([]);

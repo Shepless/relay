@@ -53,14 +53,16 @@ interface ChatRunnerOptions {
 
 /** The chat a taken turn runs in: its agent, route and conversation. */
 export interface ChatRoute { readonly agent: string; readonly primaryLead: number; readonly runner: string; readonly model: string | null; readonly effort: string | null; readonly thread: string | null }
-/** A chat's runner, and the route and launch it was started on: a change to either gets a new one. */
-interface Live { readonly acp: AcpSession; readonly route: string }
+/** A chat's runner, the route and launch it was started on, when it started, and its earliest OAuth bearer expiry (or null). */
+interface Live { readonly acp: AcpSession; readonly route: string; readonly startedAt: number; readonly validUntil: number | null }
 /** A chat's one turn in flight, when it settles, and whether its prompt has been sent yet. */
 interface InFlight { readonly turnId: number; readonly done: Promise<void>; prompted: boolean }
 
 type Compacted = RpcOutput<'chat.compact'>;
 /** How long a cancelled turn may take to answer before its runner is ended anyway. */
 const STOP_GRACE_MS = 5_000;
+/** Upper bound on the safety margin before a runner's OAuth bearer expires. */
+const BEARER_MARGIN_MAX_MS = 600_000;
 const CHAT = 'SELECT agent_name AS agent, is_primary_lead AS primaryLead, runner_kind AS runner, model_id AS model, effort, external_thread_id AS thread FROM sessions WHERE id = ?';
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'running'";
 const TO_NEEDS_USER = "UPDATE sessions SET state = 'needs_user', updated_at = ? WHERE id = ? AND state = 'running'";
@@ -416,9 +418,10 @@ export class ChatRunner {
       // Read after the wait: the runner may have exited or been retired meanwhile.
       const live = this.live.get(sessionId);
       const key = routeKey(route, runner, secretEnv, external.fingerprint);
-      if (live?.route === key && chat.thread !== null) return live.acp;
+      if (live?.route === key && chat.thread !== null && isFresh(live, this.now())) return live.acp;
       await this.retireLive(sessionId);
       const { conn, blobs, spawn, cwd, tools } = this.options;
+      const startedAt = this.now();
       const acp = await AcpSession.start({
         conn, blobs, spawn, cwd, tools, route, toolBridge: runner.toolBridge, now: this.now, resume: chat.thread, deferThreadSave, env: runner.launch.env, externalMcp: external.servers,
         dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
@@ -426,7 +429,7 @@ export class ChatRunner {
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
       }, starting.signal);
-      this.live.set(sessionId, { acp, route: key });
+      this.live.set(sessionId, { acp, route: key, startedAt, validUntil: external.validUntil });
       void acp.exited.then(() => { if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId); });
       return acp;
     } finally { this.starting.delete(sessionId); }
@@ -458,6 +461,12 @@ function routeKey(route: StepSlotConfig, { launch, providerKey, toolBridge }: Ru
     .filter(([envKey]) => !(secretEnv && Object.hasOwn(secretEnv, envKey)))
     .sort(([a], [b]) => a.localeCompare(b));
   return JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, toolBridge, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), externalFingerprint]);
+}
+
+/** Whether a live runner's OAuth bearer is still outside its expiry safety margin (`min(10 min, lifetime / 2)`). */
+function isFresh(live: Live, now: number): boolean {
+  if (live.validUntil === null) return true;
+  return live.validUntil - now > Math.min(BEARER_MARGIN_MAX_MS, (live.validUntil - live.startedAt) / 2);
 }
 
 /** SHA-256 fingerprint of a runner's secret env, so route keys detect secret rotation without holding plaintext. */
