@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { cn } from '../../ui/cn';
 import { ChartPanel } from '../ChartBlock';
 import { Icon } from '../relay/Icon';
-import { FlatGroup, FlatList, FlatListRow, Panel, pressable } from '../relay/Panel';
+import { FlatGroup, FlatList, FlatListRow, pressable } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { CostSourceBadge, costText, NO_COST } from './CostSourceBadge';
 import { percent } from './format';
@@ -112,7 +112,7 @@ export function ReleaseTrendsSection({ report, onSelectRelease }: { readonly rep
   return (
     <>
       {drawn === null ? (
-        <Panel title="Trends">{picker}<ReportNote>{metric === 'cost' ? `${NO_COST} for these releases.` : 'No release has this measure yet.'}</ReportNote></Panel>
+        <FlatGroup label="Trends" className="max-md:-mx-4">{picker}<ReportNote>{metric === 'cost' ? `${NO_COST} for these releases.` : 'No release has this measure yet.'}</ReportNote></FlatGroup>
       ) : (
         <ChartPanel spec={drawn.spec} toolbar={picker} onSelect={(index) => { const release = drawn.shown[index]; if (release !== undefined) onSelectRelease(release.releaseId); }} />
       )}

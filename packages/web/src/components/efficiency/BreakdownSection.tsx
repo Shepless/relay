@@ -2,7 +2,7 @@ import type { ChartSpec, RpcOutput } from '@relay-v3/contract';
 import { cn } from '../../ui/cn';
 import { ChartPanel } from '../ChartBlock';
 import { Icon, type IconName } from '../relay/Icon';
-import { FlatGroup, FlatList, FlatListRow, Panel } from '../relay/Panel';
+import { FlatGroup, FlatList, FlatListRow } from '../relay/Panel';
 import { CostSourceBadge, costText } from './CostSourceBadge';
 import { ReportNote } from './ReportNote';
 
@@ -35,7 +35,7 @@ const round2 = (value: number): number => Math.round(value * 100) / 100;
 /** Spend per delivery phase as one chart: reported dollars beside estimated. */
 function SpendChart({ spend }: { readonly spend: Spend }) {
   const phases = spend.phases.filter((row) => row.dispatches > 0 || row.costUsd > 0);
-  if (phases.length === 0) return <Panel title="Spend by phase"><ReportNote>No spend in this window yet.</ReportNote></Panel>;
+  if (phases.length === 0) return <FlatGroup label="Spend by phase" className="max-md:-mx-4"><ReportNote>No spend in this window yet.</ReportNote></FlatGroup>;
   const spec: ChartSpec = {
     type: 'hbar', title: 'Spend by phase', unit: 'USD', x: phases.map((row) => PHASE[row.phase]),
     series: [
@@ -88,7 +88,7 @@ function SpendByKind({ spend }: { readonly spend: Spend }) {
 function TimeChart({ timeSplit }: { readonly timeSplit: TimeSplit }) {
   const parts = TIME_PARTS.map((part) => ({ label: part.label, ms: timeSplit[part.key] }));
   const peak = Math.max(...parts.map((part) => part.ms));
-  if (peak === 0) return <Panel title="Delivery time split"><ReportNote>No delivery time recorded in this window yet.</ReportNote></Panel>;
+  if (peak === 0) return <FlatGroup label="Delivery time split" className="max-md:-mx-4"><ReportNote>No delivery time recorded in this window yet.</ReportNote></FlatGroup>;
   // seconds while the biggest part is under a minute, else minutes, so a short window does not round every bar to 0
   const [unit, per] = peak < 60_000 ? (['s', 1_000] as const) : (['min', 60_000] as const);
   const spec: ChartSpec = { type: 'hbar', title: 'Delivery time split', unit, x: parts.map((part) => part.label), series: [{ name: 'Time', values: parts.map((part) => round2(part.ms / per)) }] };

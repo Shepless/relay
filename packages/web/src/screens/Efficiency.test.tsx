@@ -122,6 +122,7 @@ test('Spend & Time renders Spend by work kind and expandable Check telemetry as 
   const toggle = first.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(first.textContent).toContain('packages/web/npm test');
+  expect(toggle.getAttribute('aria-label')).toMatch(/^packages\/web\/npm test · .+ · 5 runs · avg /);
   expect(first.querySelector('dl')).toBeNull();
   click(toggle);
   expect(toggle.getAttribute('aria-expanded')).toBe('true');

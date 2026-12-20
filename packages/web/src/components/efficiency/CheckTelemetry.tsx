@@ -63,6 +63,13 @@ function CheckDetail({ stat }: { readonly stat: CheckStat }) {
   );
 }
 
+/** The row's accessible name: its cells are a visual table without column semantics, so it is spoken once from one line. */
+function spokenRowOf(stat: CheckStat, summary: string): string {
+  const command = stat.cwd === undefined || stat.cwd === '.' ? stat.command : `${stat.cwd}/${stat.command}`;
+  const failed = stat.failed > 0 ? ` · ${stat.failed} failed` : '';
+  return `${command} · ${checkRunPhaseLabel(stat.phase)}${failed} · ${summary}`;
+}
+
 function CheckRow({ stat, expanded, onToggle }: { readonly stat: CheckStat; readonly expanded: boolean; readonly onToggle: () => void }) {
   const peakRam = stat.peakRssMb === null ? DASH : `${stat.peakRssMb} MB`;
   const runsWord = stat.runs === 1 ? 'run' : 'runs';
@@ -72,6 +79,7 @@ function CheckRow({ stat, expanded, onToggle }: { readonly stat: CheckStat; read
       <button
         type="button"
         aria-expanded={expanded}
+        aria-label={spokenRowOf(stat, summary)}
         onClick={onToggle}
         className={cn(
           'touch-row grid w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:active:bg-foreground/12 md:min-h-12 md:rounded-md md:px-3',
