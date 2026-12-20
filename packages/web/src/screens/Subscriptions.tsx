@@ -1,13 +1,12 @@
 import type { RpcInput, Subscription } from '@relay-v3/contract';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Button, IconButton } from '../components/relay/Button';
-import { Banner, Callout, Skeleton } from '../components/relay/Extras';
+import { Banner, Skeleton } from '../components/relay/Extras';
 import { UsageBurnPanel } from '../components/UsageBurnPanel';
 import { useLocation } from '../layouts/nav';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
-import { Grid } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
-import { EmptyState } from '../components/relay/Panel';
+import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
 import { SubscriptionAuthSheet, type AuthSheetTab } from '../components/SubscriptionAuthSheet';
 import { SubscriptionCard, type SubscriptionAction } from '../components/SubscriptionCard';
 import { AddSubscriptionSheet, EditSubscriptionSheet } from '../components/SubscriptionDrawers';
@@ -123,7 +122,7 @@ export function Subscriptions({ tab }: SubscriptionsProps) {
       <div className="flex flex-col gap-4">
         {error !== null && <Banner icon="circle-alert"><span role="alert" className="text-destructive">{error}</span></Banner>}
         {open === 'usage' ? <UsageBurnPanel /> : (
-          <SubscriptionList subscriptions={subscriptions} failure={entry.status === 'error' ? entry.message : null} onRetry={retry} render={(subscription) => (
+          <SubscriptionList subscriptions={subscriptions} failure={entry.status === 'error' ? entry.message : null} onRetry={retry} onAdd={add} render={(subscription) => (
             <SubscriptionCard key={subscription.id} subscription={subscription} busy={busy.has(subscription.id)} onAction={act(subscription)} />
           )} />
         )}
@@ -154,24 +153,62 @@ interface SubscriptionListProps {
   /** Why the view could not be read, when it never has been. */
   readonly failure: string | null;
   readonly onRetry: () => void;
+  readonly onAdd: () => void;
   readonly render: (subscription: Subscription) => ReactNode;
 }
 
-function SubscriptionList({ subscriptions, failure, onRetry, render }: SubscriptionListProps) {
+function SubscriptionList({ subscriptions, failure, onRetry, onAdd, render }: SubscriptionListProps) {
   if (subscriptions === null && failure !== null) {
     return (
-      <div role="alert">
-        <Callout tone="destructive" icon="circle-alert" title="Couldn't read subscriptions" description={failure} actions={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>} />
-      </div>
+      <EmptyState
+        tone="error"
+        size="page"
+        icon="circle-alert"
+        title="Couldn't read subscriptions"
+        description={failure}
+        action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
+      />
     );
   }
   if (subscriptions === null) {
     return (
-      <div aria-label="Loading subscriptions" aria-busy="true">
-        <Grid cols={2}>{[0, 1].map((index) => <Skeleton key={index} className="h-40 w-full" />)}</Grid>
+      <div role="status" aria-busy="true" aria-label="Loading subscriptions">
+        <FlatGroup label="AI tools" className="max-md:-mx-4">
+          <FlatList aria-label="Loading subscriptions">
+            {[0, 1].map((index) => (
+              <FlatListRow key={index} className="before:left-16 hover:bg-transparent focus-within:bg-transparent md:before:left-15">
+                <div className="grid min-w-0 grid-cols-[2.25rem_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 px-4 py-3 md:px-3">
+                  <Skeleton className="size-9 rounded-md" />
+                  <div className="flex min-w-0 flex-col gap-2">
+                    <Skeleton className="h-3.5 w-2/5" />
+                    <Skeleton className="h-3 w-3/4" />
+                    {index === 0 && <Skeleton className="mt-1 h-1 w-11/12 rounded-full" />}
+                  </div>
+                  <Skeleton className="h-7 w-[76px] rounded-sm" />
+                </div>
+              </FlatListRow>
+            ))}
+          </FlatList>
+        </FlatGroup>
       </div>
     );
   }
-  if (subscriptions.length === 0) return <EmptyState size="page" icon="key-round" description="No AI tools yet. Add one to give Relay something to run on." />;
-  return <Grid cols={2}>{subscriptions.map(render)}</Grid>;
+  if (subscriptions.length === 0) {
+    return (
+      <EmptyState
+        size="page"
+        icon="key-round"
+        title="No AI tools yet"
+        description="Add one to give Relay something to run on."
+        action={<Button variant="primary" size="sm" icon="plus" onClick={onAdd}>Add subscription</Button>}
+      />
+    );
+  }
+  return (
+    <FlatGroup label="AI tools" className="max-md:-mx-4">
+      <FlatList aria-label="AI tools">
+        {subscriptions.map(render)}
+      </FlatList>
+    </FlatGroup>
+  );
 }

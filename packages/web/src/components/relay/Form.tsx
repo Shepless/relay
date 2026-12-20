@@ -181,9 +181,10 @@ export function Field({ label, hint, error, children }: FieldProps) {
 interface ProgressProps {
   /** 0 to 100. */
   readonly value: number;
-  /** quiet: 4px accent bar for progress. meter: 6px blue bar that turns amber at warnAt. */
+  /** quiet: 4px accent bar for progress. meter: 6px bar using primary, warning at warnAt, and destructive at critAt. */
   readonly variant?: 'quiet' | 'meter';
   readonly warnAt?: number;
+  readonly critAt?: number;
   /** Forces the fill to a signal colour for a bar whose state, not its value, is the news (a slow or rolled-back update). */
   readonly tone?: 'warning' | 'destructive' | undefined;
   readonly 'aria-label'?: string;
@@ -191,12 +192,22 @@ interface ProgressProps {
 }
 
 const TONE_FILL = { warning: 'bg-warning', destructive: 'bg-destructive' } as const;
+const METER_FILL = { primary: 'bg-primary', warning: 'bg-warning', destructive: 'bg-destructive' } as const;
 
-export function Progress({ value, variant = 'quiet', warnAt = 80, tone, 'aria-label': ariaLabel, className }: ProgressProps) {
+export function Progress({ value, variant = 'quiet', warnAt = 80, critAt, tone, 'aria-label': ariaLabel, className }: ProgressProps) {
   const percent = Math.max(0, Math.min(100, value));
-  const fill = tone !== undefined ? TONE_FILL[tone] : variant === 'quiet' ? 'bg-primary' : percent >= warnAt ? 'bg-warning' : 'bg-info';
+  const meterTone = critAt !== undefined && percent >= critAt ? 'destructive' : percent >= warnAt ? 'warning' : 'primary';
+  const fill = tone !== undefined ? TONE_FILL[tone] : variant === 'quiet' ? 'bg-primary' : METER_FILL[meterTone];
   return (
-    <div role="progressbar" aria-label={ariaLabel} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className={cn('overflow-hidden rounded-full bg-secondary', variant === 'meter' ? 'h-1.5' : 'h-1', className)}>
+    <div
+      role="progressbar"
+      aria-label={ariaLabel}
+      aria-valuenow={percent}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      data-tone={variant === 'meter' ? (tone ?? meterTone) : tone}
+      className={cn('overflow-hidden rounded-full', variant === 'meter' ? 'h-1.5 bg-track' : 'h-1 bg-secondary', className)}
+    >
       <div className={cn('h-full rounded-full', fill)} style={{ width: `${percent}%` }} />
     </div>
   );
