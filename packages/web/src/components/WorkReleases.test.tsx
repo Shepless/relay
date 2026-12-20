@@ -401,7 +401,10 @@ test('on 390px mobile Releases renders pure flat grouped rows, pushes DrillPages
   expect(button('Release 3.6.0').disabled).toBe(false);
   expect(button('Not yet').disabled).toBe(false);
 
+  // Back to the list is an earlier trail entry, so it unwinds history and the hash settles on the popstate.
+  const popToList = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
   await click(button('Back to Releases'));
+  await act(() => popToList);
   expect(window.location.hash).toBe('#/p/p1/releases');
   expect(document.querySelector('[data-release="rel-6"] [role="button"]')).not.toBeNull();
 
