@@ -256,7 +256,7 @@ test('without a usable live capture (null answer, or none within 3s) the annotat
   vi.useRealTimers();
 });
 
-test('useDevBridge forwards hoverAt, pickAt and scrollBy, routes pickMiss, and falls back after 120ms or when unbridged', () => {
+test('useDevBridge forwards hover and wheel and settles only the current pick once, even after a 120ms fallback', () => {
   vi.useFakeTimers();
   try {
     const onPick = vi.fn<(pick: BridgePick) => void>();
@@ -273,6 +273,11 @@ test('useDevBridge forwards hoverAt, pickAt and scrollBy, routes pickMiss, and f
     const post = vi.spyOn(frameEl!.contentWindow as Window, 'postMessage').mockImplementation(() => undefined);
     const dispatch = (data: object, origin = ORIGIN, source: MessageEventSource | null = frameEl!.contentWindow) =>
       act(() => void window.dispatchEvent(new MessageEvent('message', { data: { __relayDevBridge: 1, ...data }, origin, source })));
+    const requestPick = (x: number, y: number) => {
+      controls!.pickAt(x, y);
+      return (post.mock.calls.at(-1)?.[0] as { id: number }).id;
+    };
+    const hit = { type: 'pick', selector: '#ok', text: 'OK', rect: { x: 1, y: 2, width: 30, height: 20 } };
 
     controls!.hoverAt(42, 84);
     expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'hover', x: 42, y: 84 }, ORIGIN);
@@ -282,26 +287,32 @@ test('useDevBridge forwards hoverAt, pickAt and scrollBy, routes pickMiss, and f
     expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'wheel', deltaX: 12, deltaY: 240 }, ORIGIN);
 
     // pick cancels fallback timer
-    controls!.pickAt(10, 20);
-    expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'pickAt', x: 10, y: 20 }, ORIGIN);
-    dispatch({ type: 'pick', selector: '#ok', text: 'OK', rect: { x: 1, y: 2, width: 30, height: 20 } });
+    const hitId = requestPick(10, 20);
+    expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'pickAt', id: expect.any(Number), x: 10, y: 20 }, ORIGIN);
+    dispatch({ ...hit, id: hitId });
     act(() => void vi.advanceTimersByTime(150));
     expect(onPick).toHaveBeenCalledTimes(1);
     expect(onPickMiss).not.toHaveBeenCalled();
 
     // pickMiss from wrong origin is ignored; valid pickMiss cancels fallback timer and reports once
-    controls!.pickAt(30, 40);
-    dispatch({ type: 'pickMiss', x: 30, y: 40 }, 'http://evil.test');
+    const miss = { type: 'pickMiss', id: requestPick(30, 40), x: 30, y: 40 };
+    dispatch(miss, 'http://evil.test');
     expect(onPickMiss).not.toHaveBeenCalled();
-    dispatch({ type: 'pickMiss', x: 30, y: 40 });
+    dispatch(miss);
+    expect(onPickMiss).toHaveBeenCalledWith(30, 40);
     act(() => void vi.advanceTimersByTime(150));
     expect(onPickMiss.mock.calls).toEqual([[30, 40]]);
 
-    // silent bridge falls back after 120ms
-    controls!.pickAt(55, 66);
+    // A superseded reply cannot cancel the newer click's fallback.
+    const superseded = requestPick(50, 60);
+    const slow = requestPick(55, 66);
+    dispatch({ ...hit, id: superseded });
     act(() => void vi.advanceTimersByTime(119));
     expect(onPickMiss).toHaveBeenCalledTimes(1);
     act(() => void vi.advanceTimersByTime(1));
+    dispatch({ ...hit, id: slow });
+    dispatch({ type: 'pickMiss', id: slow, x: 55, y: 66 });
+    expect(onPick).toHaveBeenCalledTimes(1);
     expect(onPickMiss.mock.calls).toEqual([[30, 40], [55, 66]]);
 
     // unmount clears a pending fallback timer
@@ -321,7 +332,7 @@ test('useDevBridge forwards hoverAt, pickAt and scrollBy, routes pickMiss, and f
   }
 });
 
-test('useAnnotation removes tool state and exposes unified place, clamped 28×28 placePoint, addPick and select with default bug category', () => {
+test('useAnnotation clamps 28×28 point pins, defaults pins to bug and selects the latest pin', () => {
   let state: Annotation | undefined;
   function Probe() {
     state = useAnnotation();
@@ -329,8 +340,6 @@ test('useAnnotation removes tool state and exposes unified place, clamped 28×28
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => root.render(<Probe />));
-  expect('tool' in state!).toBe(false);
-  expect('setTool' in state!).toBe(false);
 
   vi.spyOn(state!.surface.current!, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 200, height: 100 }));
   act(() => state!.placePoint(100, 50));

@@ -18,6 +18,7 @@ interface PendingCapture {
 }
 
 interface PendingPick {
+  readonly id: number;
   readonly timer: ReturnType<typeof setTimeout>;
 }
 
@@ -88,16 +89,22 @@ function reportScroll(handlers: DevBridgeHandlers, message: Record<string, unkno
   if (scrollY !== null) handlers.onScroll?.(Math.max(0, Math.round(scrollY)));
 }
 
-function missOf(handlers: DevBridgeHandlers, message: Record<string, unknown>): void {
+function answerPick(handlers: DevBridgeHandlers, message: Record<string, unknown>, pending: PendingPick | null, clearPendingPick: () => void): void {
+  // The legacy picker reports clicks independently of coordinate requests.
+  const legacy = message['type'] === 'pick' && message['id'] === undefined;
+  if (!legacy && (pending === null || pending.id !== message['id'])) return;
+  if (message['type'] === 'pick') {
+    const pick = pickOf(message);
+    if (pick === null) return;
+    if (!legacy) clearPendingPick();
+    reportScroll(handlers, message);
+    return handlers.onPick?.(pick);
+  }
   const x = num(message['x']);
   const y = num(message['y']);
-  if (x !== null && y !== null) handlers.onPickMiss?.(x, y);
-}
-
-/** Whether `message` is a valid answer to a coordinate `pickAt` request. */
-function isPickReply(message: Record<string, unknown>): boolean {
-  if (message['type'] === 'pick') return pickOf(message) !== null;
-  return message['type'] === 'pickMiss' && num(message['x']) !== null && num(message['y']) !== null;
+  if (x === null || y === null) return;
+  clearPendingPick();
+  handlers.onPickMiss?.(x, y);
 }
 
 /** Hands one verified bridge message to the handler it is for. */
@@ -105,11 +112,6 @@ function route(handlers: DevBridgeHandlers, message: Record<string, unknown>): v
   reportScroll(handlers, message);
   const type = message['type'];
   if ((type === 'ready' || type === 'route') && typeof message['route'] === 'string') return handlers.onRoute(message['route']);
-  if (type === 'pick') {
-    const pick = pickOf(message);
-    return pick === null ? undefined : handlers.onPick?.(pick);
-  }
-  if (type === 'pickMiss') return missOf(handlers, message);
   const failure = failureOf(message);
   if (failure !== null) handlers.onError(failure, type === 'network' ? 'network' : 'console');
   return undefined;
@@ -167,13 +169,14 @@ export function useDevBridge(
       clearPendingPick();
       const target = frame.current?.contentWindow;
       if (expectedOrigin === null || !target) return latest.current.onPickMiss?.(x, y);
+      const id = ++nextId.current;
       const timer = setTimeout(() => {
         pendingPick.current = null;
         latest.current.onPickMiss?.(x, y);
       }, PICK_TIMEOUT_MS);
-      pendingPick.current = { timer };
+      pendingPick.current = { id, timer };
       try {
-        target.postMessage({ __relayDevBridge: 1, type: 'pickAt', x, y }, expectedOrigin);
+        target.postMessage({ __relayDevBridge: 1, type: 'pickAt', id, x, y }, expectedOrigin);
       } catch {
         clearPendingPick();
         latest.current.onPickMiss?.(x, y);
@@ -220,7 +223,7 @@ export function useDevBridge(
       if (typeof data !== 'object' || data === null || (data as Record<string, unknown>)['__relayDevBridge'] !== 1) return;
       const message = data as Record<string, unknown>;
       if (message['type'] === 'captured') return answerCapture(pending.current, message);
-      if (isPickReply(message)) clearPendingPick();
+      if (message['type'] === 'pick' || message['type'] === 'pickMiss') return answerPick(latest.current, message, pendingPick.current, clearPendingPick);
       route(latest.current, message);
     };
     window.addEventListener('message', onMessage);

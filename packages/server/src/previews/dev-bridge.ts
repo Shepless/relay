@@ -196,14 +196,16 @@ export const BRIDGE_SCRIPT = `(function () {
     box.style.width = rect.width + 'px';
     box.style.height = rect.height + 'px';
   }
-  function sendPick(element) {
+  function sendPick(element, id) {
     var rect = element.getBoundingClientRect();
     var x = typeof rect.x === 'number' ? rect.x : rect.left;
     var y = typeof rect.y === 'number' ? rect.y : rect.top;
-    send({
+    var message = {
       type: 'pick', selector: selectorOf(element), text: clip((element.textContent || '').trim()),
       rect: { x: x, y: y, width: rect.width, height: rect.height }, route: route(), viewport: viewport(), scrollY: window.scrollY
-    });
+    };
+    if (id !== undefined) message.id = id;
+    send(message);
   }
   function onHover(event) { if (!ownUi(event.target)) highlight(event.target); }
   function onPick(event) {
@@ -220,11 +222,11 @@ export const BRIDGE_SCRIPT = `(function () {
     if (isUnpickable(hovered)) return clearBox();
     highlight(hovered);
   }
-  function pickAt(x, y) {
+  function pickAt(x, y, id) {
     if (typeof x !== 'number' || typeof y !== 'number' || !isFinite(x) || !isFinite(y)) return;
     var element = elementAt(x, y);
-    if (isUnpickable(element)) return send({ type: 'pickMiss', x: x, y: y });
-    sendPick(element);
+    if (isUnpickable(element)) return send({ type: 'pickMiss', id: id, x: x, y: y });
+    sendPick(element, id);
   }
   function setPicker(enabled) {
     var toggle = enabled ? 'addEventListener' : 'removeEventListener';
@@ -384,7 +386,7 @@ export const BRIDGE_SCRIPT = `(function () {
     if (event.origin !== parentOrigin || event.source !== window.parent || !data || data.__relayDevBridge !== 1) return;
     if (data.type === 'picker') setPicker(data.enabled === true);
     if (data.type === 'hover') hoverAt(data);
-    if (data.type === 'pickAt') pickAt(data.x, data.y);
+    if (data.type === 'pickAt') pickAt(data.x, data.y, data.id);
     if (data.type === 'wheel' && typeof data.deltaX === 'number' && typeof data.deltaY === 'number' && isFinite(data.deltaX) && isFinite(data.deltaY) && typeof window.scrollBy === 'function') {
       window.scrollBy(data.deltaX, data.deltaY);
     }

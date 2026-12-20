@@ -298,6 +298,7 @@ test('the bridge script is served uncached, talks only to its parent’s origin,
   bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => void (prevented = true), stopPropagation: () => undefined }));
   expect(prevented).toBe(true);
   expect(bridge.posted.at(-1)?.message).toMatchObject({ type: 'pick', selector: '#save', text: 'Save', rect: { x: 1, y: 2, width: 3, height: 4 }, route: '/p?x=1#h' });
+  expect(bridge.posted.at(-1)?.message).not.toHaveProperty('id');
   expect(bridge.posted.map(({ origin }) => origin)).not.toContain('*');
 });
 
@@ -818,7 +819,7 @@ test('origin-verified hover, pickAt and wheel messages drive elementFromPoint hi
 
   // another origin is ignored for all three coordinate commands
   bridge.send('https://evil.example', { __relayDevBridge: 1, type: 'hover', x: 50, y: 40 });
-  bridge.send('https://evil.example', { __relayDevBridge: 1, type: 'pickAt', x: 50, y: 40 });
+  bridge.send('https://evil.example', { __relayDevBridge: 1, type: 'pickAt', id: 7, x: 50, y: 40 });
   bridge.send('https://evil.example', { __relayDevBridge: 1, type: 'wheel', deltaX: 0, deltaY: 120 });
   expect([hoverBox(), bridge.posted.length, scrolled]).toEqual([undefined, postedCount, []]);
 
@@ -836,14 +837,14 @@ test('origin-verified hover, pickAt and wheel messages drive elementFromPoint hi
   expect(hoverBox()).toBeUndefined();
 
   // pickAt answers pick for normal DOM elements and pickMiss for null, bridge UI (or its children), canvas and iframe
-  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'pickAt', x: 50, y: 40 });
+  bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'pickAt', id: 7, x: 50, y: 40 });
   expect(bridge.posted.at(-1)).toEqual({
     origin: 'https://relay.example.test',
-    message: { __relayDevBridge: 1, type: 'pick', selector: '#cta', text: 'Buy', rect: { x: 10, y: 20, width: 80, height: 32 }, route: '/p?x=1#h', viewport: { width: 800, height: 600 }, scrollY: 12 },
+    message: { __relayDevBridge: 1, type: 'pick', id: 7, selector: '#cta', text: 'Buy', rect: { x: 10, y: 20, width: 80, height: 32 }, route: '/p?x=1#h', viewport: { width: 800, height: 600 }, scrollY: 12 },
   });
   for (const [x, y] of [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5]] as const) {
-    bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'pickAt', x, y });
-    expect(bridge.posted.at(-1)?.message).toEqual({ __relayDevBridge: 1, type: 'pickMiss', x, y });
+    bridge.send('https://relay.example.test', { __relayDevBridge: 1, type: 'pickAt', id: 8, x, y });
+    expect(bridge.posted.at(-1)?.message).toEqual({ __relayDevBridge: 1, type: 'pickMiss', id: 8, x, y });
   }
 
   // wheel forwards deltas to window.scrollBy
