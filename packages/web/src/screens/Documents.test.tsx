@@ -104,8 +104,18 @@ const row = (text: string) => {
   return found;
 };
 const nameOf = (each: Element) => each.querySelector('.code, .label')?.textContent;
-/** Each panel as its title (none for the flat Recent list) and the names of its rows. */
-const layout = () => Array.from(document.querySelectorAll('section:not([aria-label])')).map((panel) => [panel.querySelector(':scope > header button')?.textContent ?? null, ...Array.from(panel.querySelectorAll('[role="button"]')).map(nameOf)]);
+/** Each FlatGroup as its title and the names of its rows, or `[null, ...names]` for the flat Recent list. */
+const layout = () => {
+  const groups = Array.from(document.querySelectorAll('section[aria-label]:not([aria-label="Bulk actions"])'));
+  if (groups.length > 0) {
+    return groups.map((group) => [
+      group.querySelector(':scope > h2 button span.truncate')?.textContent ?? null,
+      ...Array.from(group.querySelectorAll('[role="listitem"]')).map(nameOf),
+    ]);
+  }
+  const flat = document.querySelector('[role="list"]');
+  return flat === null ? [] : [[null, ...Array.from(flat.querySelectorAll('[role="listitem"]')).map(nameOf)]];
+};
 const tabs = () => Array.from(document.querySelectorAll('[role="tab"]')).map((each) => `${each.textContent}${each.getAttribute('aria-selected') === 'true' ? '*' : ''}`);
 /** Radix activates a tab on mouse down, never on a bare click. */
 const openTab = (label: string) => act(() => void (Array.from(document.querySelectorAll('[role="tab"]')).find((each) => each.textContent === label) as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
@@ -137,7 +147,7 @@ test('the tab lives in the URL: Files by default (and for an unknown tab), a cli
 });
 test('Work groups files by the work they belong to: docs, active milestones (once, with +N), triggers, archived (folded), unlinked', async () => {
   const screen = renderDocuments();
-  expect(document.querySelector('[aria-label="Reading the files"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Reading the files"] [role="list"] [role="listitem"]')).not.toBeNull();
   await screen.answer('files.list', LISTING);
   expect(screen.calls('files.list')).toEqual([{}]);
   expect(layout()).toEqual([
@@ -147,7 +157,10 @@ test('Work groups files by the work they belong to: docs, active milestones (onc
     ['M60 · Milestone 60'], // archived: folded
     ['Unlinked / Scratch', 'shot.png', 'notes.pdf'],
   ]);
+  const m72Heading = document.querySelector('section[aria-label="M72 · Milestone 72"] > h2');
+  expect(m72Heading?.querySelectorAll('[data-tone]')).toHaveLength(1);
   expect(row('Design spec').querySelector('[title]')?.getAttribute('title')).toBe('Also attached to 1 more active milestone');
+  expect(row('arch.md').querySelector('[data-slot="badge"]')).toBeNull();
   click('M60 · Milestone 60'); // an archived milestone's files open on request
   expect(layout()[3]).toEqual(['M60 · Milestone 60', 'Old design']);
   expect(row('Old design').querySelector('[title]')?.getAttribute('title')).toBe('Also attached to 1 more archived milestone');
@@ -177,17 +190,29 @@ test('Type and Recent lay the same files out flat; Kind narrows with live counts
   expect(layout()[0]?.slice(1)).toEqual(['Smoke 12-12']);
   search('zzz');
 });
-test('phone kind sheet narrows search results and removing the chip preserves the search', async () => {
+test('phone header overflows Upload and Clean up, and FilterSheet switches layout, narrows kind with PickRow, and toggles Select', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }));
   await filesScreen();
-  click('Recent');
+  expect(button('New doc')).toBeTruthy();
+  expect(button('More document actions')).toBeTruthy();
+  expect(document.querySelector('button[aria-label="Upload"]')).toBeNull();
+  expect(document.querySelector('button[aria-label="Clean up"]')).toBeNull();
   search('design');
   click('Filter');
+  clickIn('Recent');
   clickIn('Reports');
+  expect(buttonIn(dialog(), 'Reports').getAttribute('aria-current')).toBe('true');
   clickIn('Done');
+  expect(button('Filter').querySelector('[aria-label="Filters active"]')).not.toBeNull();
   expect(layout()).toEqual([[null, 'Design spec']]);
+  expect(document.body.textContent).toContain('Recent layout');
   click('Remove Reports filter');
   expect(layout()).toEqual([[null, 'Design spec', 'Old design']]);
+  click('Filter');
+  clickIn('Select files');
+  clickIn('Done');
+  expect(document.querySelector('[aria-label="Bulk actions"]')).not.toBeNull();
+  expect(button('Filter').querySelector('[aria-label="Filters active"]')).not.toBeNull();
 });
 
 test('a file opens in the viewer, a design only inside the sandboxed frame', async () => {
@@ -326,6 +351,8 @@ test('House rules are two rows, the host’s and the project’s, each edited in
   await screen.answer('global.rules', { content: 'Be kind' });
   await screen.answer('roadmap.rules', { content: 'Be kinder.', importedFromV2At });
   const rule = (title: string) => buttonIn(document, `Edit ${title}`).parentElement as HTMLElement;
+  expect(document.querySelectorAll('section[aria-label="House rules"] [role="list"] [role="listitem"]')).toHaveLength(2);
+  expect(rule('Global engineering standards').querySelector('[data-slot="badge"]')).toBeNull();
   expect(rule('Global engineering standards').textContent).toContain('7 B');
   click('Edit Global engineering standards');
   expect(buttonIn(dialog(), 'Save').disabled).toBe(true);

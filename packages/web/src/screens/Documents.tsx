@@ -13,11 +13,12 @@ import { OpenedRecord } from '../components/records';
 import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
 import { Chip, Skeleton } from '../components/relay/Extras';
-import { Checkbox, Input, Select, Textarea } from '../components/relay/Form';
+import { Checkbox, Input, Select, Switch, Textarea } from '../components/relay/Form';
 import { Icon } from '../components/relay/Icon';
 import { Text } from '../components/relay/Layout';
 import { ActionMenu } from '../components/relay/Menu';
-import { EmptyState, IconTile, Panel, PanelRow } from '../components/relay/Panel';
+import { PickRow } from '../components/relay/Mobile';
+import { EmptyState, FlatGroup, FlatList, FlatListRow, IconTile, pressable } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, MILESTONE_STATUS_TONE } from '../components/relay/Status';
@@ -71,7 +72,14 @@ function DocumentsHeader({ projectId, tab, actions }: DocumentsHeaderProps) {
       onValueChange={(next) => navigate(projectHref(projectId, 'documents', { tab: next }))}
     />
   );
-  if (phone) return <><PageHeader title="Documents" actions={actions} />{tabs}</>;
+  if (phone) {
+    return (
+      <>
+        <PageHeader title="Documents" actions={actions} />
+        <div className="shrink-0 border-b border-hairline px-4 pb-2.5">{tabs}</div>
+      </>
+    );
+  }
   return <PageHeader title="Documents" tabs={tabs} actions={actions} />;
 }
 
@@ -112,12 +120,24 @@ interface View {
 }
 
 const SelectToggle = ({ view, size }: { readonly view: View; readonly size: 'sm' | 'md' }) => (
-  <Button size={size} variant={view.selecting ? 'primary' : 'ghost'} icon="square-check" aria-pressed={view.selecting} onClick={() => view.onSelecting(!view.selecting)}>Select</Button>
+  <Button size={size} variant={view.selecting ? 'primary' : 'ghost'} icon="square-check" aria-pressed={view.selecting} className="rounded-full" onClick={() => view.onSelecting(!view.selecting)}>Select</Button>
 );
 
-const modeControl = (view: View, size: 'sm' | 'touch') => <SegmentedControl size={size} aria-label="Layout" items={MODES} value={view.mode} onValueChange={(next) => view.onMode(next as GroupMode)} />;
-const searchBox = (view: View) => (
-  <Input variant="quiet" icon="search" size="sm" aria-label="Search files" type="search" placeholder="Search files, milestones, notes…" value={view.query} onChange={(event) => view.onQuery(event.currentTarget.value)} className="flex-1 md:basis-40" />
+const modeControl = (view: View, size: 'sm' | 'touch', block = false) => (
+  <SegmentedControl size={size} block={block} aria-label="Layout" items={MODES} value={view.mode} onValueChange={(next) => view.onMode(next as GroupMode)} />
+);
+const searchBox = (view: View, phone: boolean) => (
+  <Input
+    variant="toolbar"
+    icon="search"
+    size={phone ? 'md' : 'sm'}
+    aria-label="Search files"
+    type="search"
+    placeholder={phone ? 'Search files…' : 'Search files, milestones, notes…'}
+    value={view.query}
+    onChange={(event) => view.onQuery(event.currentTarget.value)}
+    className={cn('min-w-0 flex-1', !phone && 'md:w-72 md:flex-none')}
+  />
 );
 
 function Files({ projectId }: { readonly projectId: string }) {
@@ -161,7 +181,7 @@ function Files({ projectId }: { readonly projectId: string }) {
       <DocumentsHeader projectId={projectId} tab="files" actions={<HeaderActions phone={phone} canClean={all.length > 0} onNewDoc={() => setEditing({ path: null })} onUpload={chooser.open} onCleanUp={() => setCleaning(true)} />} />
       {chooser.element}
       <Page>
-        <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-4 rounded-lg border border-transparent', drop.highlight)}>
+        <div {...drop.handlers} className={cn('flex flex-1 flex-col gap-3 rounded-lg border border-transparent md:gap-4', drop.highlight)}>
           <FileFilters phone={phone} view={view} onFilters={() => setFiltering(true)} />
           {notices.map((notice, index) => notice !== null && <Said key={index} alert={notice.failed}>{notice.text}</Said>)}
           {selecting && <BulkBar chosen={chosen} onClear={() => setPicked(new Set())} onAttach={() => setAsking({ what: 'attach', paths: chosen.map((file) => file.path) })} onDelete={() => setAsking({ what: 'delete', paths: chosen.map((file) => file.path) })} />}
@@ -208,33 +228,64 @@ interface HeaderActionsProps {
 }
 
 /** The page's actions: start a Living Doc, upload files, clean up. */
-const HeaderActions = ({ phone, canClean, onNewDoc, onUpload, onCleanUp }: HeaderActionsProps) => (phone
-  ? <><IconButton icon="plus" label="New doc" size="md" onClick={onNewDoc} /><IconButton icon="upload" label="Upload" size="md" onClick={onUpload} /><IconButton icon="eraser" label="Clean up" size="md" disabled={!canClean} onClick={onCleanUp} /></>
-  : <><Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button><Button icon="upload" onClick={onUpload}>Upload</Button><Button icon="eraser" disabled={!canClean} onClick={onCleanUp}>Clean up…</Button></>);
+const HeaderActions = ({ phone, canClean, onNewDoc, onUpload, onCleanUp }: HeaderActionsProps) => (phone ? (
+  <>
+    <IconButton icon="plus" label="New doc" size="md" onClick={onNewDoc} />
+    <ActionMenu
+      label="More document actions"
+      variant="ghost"
+      size="md"
+      items={[
+        { id: 'upload', label: 'Upload', icon: 'upload', onSelect: onUpload },
+        { id: 'cleanup', label: 'Clean up…', icon: 'eraser', disabled: !canClean, onSelect: onCleanUp },
+      ]}
+    />
+  </>
+) : (
+  <>
+    <Button variant="primary" icon="plus" onClick={onNewDoc}>New doc</Button>
+    <Button icon="upload" onClick={onUpload}>Upload</Button>
+    <Button icon="eraser" disabled={!canClean} onClick={onCleanUp}>Clean up…</Button>
+  </>
+));
 
 function FileFilters({ phone, view, onFilters }: { readonly phone: boolean; readonly view: View; readonly onFilters: () => void }) {
   const count = view.counts[view.kind];
-  const total = <span className="caption shrink-0 tabular-nums text-muted-foreground">{count} {count === 1 ? 'file' : 'files'}</span>;
-  if (phone) return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        {searchBox(view)}
-        <Button variant="ghost" size="md" icon="sliders-horizontal" onClick={onFilters}>Filter</Button>
+  const total = <span className="caption ml-auto shrink-0 tabular-nums text-muted-foreground">{count} {count === 1 ? 'file' : 'files'}</span>;
+  if (phone) {
+    const modeLabel = MODES.find((each) => each.value === view.mode)?.label ?? view.mode;
+    const active = view.kind !== 'all' || view.selecting;
+    return (
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-2">
+          {searchBox(view, true)}
+          <Button variant="toolbar" size="md" icon="sliders-horizontal" aria-haspopup="dialog" onClick={onFilters} className="shrink-0 rounded-full">
+            Filter
+            {active && <StatusDot tone="primary" label="Filters active" />}
+          </Button>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="caption text-muted-foreground">{`${modeLabel} layout${view.selecting ? ' · selecting' : ''}`}</span>
+          {total}
+        </div>
+        {view.kind !== 'all' && <div><Chip removeLabel={`Remove ${KIND_PLURAL[view.kind]} filter`} onRemove={() => view.onKind('all')}>{KIND_PLURAL[view.kind]}</Chip></div>}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-0 flex-1 basis-52">{modeControl(view, 'touch')}</div>
-        {total}
-      </div>
-      {view.kind !== 'all' && <div><Chip removeLabel={`Remove ${KIND_PLURAL[view.kind]} filter`} onRemove={() => view.onKind('all')}>{KIND_PLURAL[view.kind]}</Chip></div>}
-    </div>
-  );
+    );
+  }
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {searchBox(view)}
-      <Select variant="ghost" label="Kind" size="sm" value={view.kind} onValueChange={(next) => view.onKind(next as KindFilter)}
+    <div role="toolbar" aria-label="Filter files" className="flex flex-wrap items-center gap-2">
+      {searchBox(view, false)}
+      <Select
+        variant="ghost"
+        label="Kind"
+        size="sm"
+        value={view.kind}
+        onValueChange={(next) => view.onKind(next as KindFilter)}
+        className="rounded-full border border-raised-edge bg-edge px-2.5 enabled:hover:bg-glass-edge aria-expanded:bg-glass-edge"
         options={KIND_FILTERS.map(({ value, label }) => ({
-          value, label: <>{label}<span className="ml-2 tabular-nums text-muted-foreground in-[[data-slot=select-value]]:hidden">{view.counts[value]}</span></>,
-        }))} />
+          value, label: <>{label}<span className="ml-1.5 tabular-nums text-muted-foreground">{view.counts[value]}</span></>,
+        }))}
+      />
       {modeControl(view, 'sm')}
       <SelectToggle view={view} size="sm" />
       {total}
@@ -329,44 +380,48 @@ interface FilesBodyProps {
   readonly onDelete: (path: string) => void;
 }
 
-const LIST_STYLE = 'rounded-none border-0 bg-transparent tabular-nums [&>header]:px-1';
-const ROW_STYLE = 'px-1 md:min-h-11 md:py-1';
+const FILE_ROW_DIVIDER = 'before:left-16 md:before:left-15';
+const SELECT_ROW_DIVIDER = 'before:left-24 md:before:left-23';
 
 /** The file list, or why there is none: still being read, failed to read, none kept yet, or none matching. */
 function FilesBody({ files, error, shown, mode, onRetry, ...rows }: FilesBodyProps) {
   if (files === null) {
     if (error !== null) {
       return (
-        <Panel tone="failed">
-          <PanelRow>
-            <span role="alert" className="flex min-w-0 flex-1 flex-col">
-              <span className="label">Couldn't load files</span>
-              <span className="small break-words text-muted-foreground">{error}</span>
-            </span>
-            <Button size="sm" onClick={onRetry}>Retry</Button>
-          </PanelRow>
-        </Panel>
+        <EmptyState
+          size="page"
+          tone="error"
+          icon="circle-alert"
+          title="Couldn't load files"
+          description={error}
+          action={<Button size="sm" icon="rotate-cw" onClick={onRetry}>Retry</Button>}
+        />
       );
     }
     return (
-      <div role="status" aria-label="Reading the files" aria-busy="true">
-        <Panel className={LIST_STYLE} title={<Skeleton className="h-3 w-28" />}>
+      <div role="status" aria-label="Reading the files" aria-busy="true" className="flex min-w-0 flex-col pt-1 max-md:-mx-4">
+        <div className="flex h-8 shrink-0 items-center px-4 md:px-0">
+          <Skeleton className="h-3 w-28" />
+        </div>
+        <FlatList aria-label="Loading files">
           {[0, 1, 2].map((each) => (
-            <PanelRow key={each} touch={rows.phone}>
-              <Skeleton className="size-9" />
-              <div className="flex flex-1 flex-col gap-1.5">
-                <Skeleton className="h-3 w-2/5" />
-                <Skeleton className="h-3 w-3/5" />
-                {rows.phone && <Skeleton className="h-3 w-1/4" />}
+            <FlatListRow key={each} className={FILE_ROW_DIVIDER}>
+              <div className="flex min-h-14 items-center gap-3 px-4 py-2 md:min-h-12 md:px-3 md:py-1.5">
+                <Skeleton className="size-9 rounded-md" />
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <Skeleton className={each === 1 ? 'h-3 w-1/3' : 'h-3 w-2/5'} />
+                  <Skeleton className={each === 2 ? 'h-3 w-2/5' : 'h-3 w-3/5'} />
+                </div>
+                <Skeleton className="hidden h-3 w-6 md:block" />
               </div>
-            </PanelRow>
+            </FlatListRow>
           ))}
-        </Panel>
+        </FlatList>
       </div>
     );
   }
   if (files.length === 0) return <EmptyState size="page" icon="file-text" title="No files yet" description="Docs, reports, designs and screenshots from milestones, slices and Lead chats appear here." />;
-  if (shown.length === 0) return <EmptyState size="inline" description="No files match." />;
+  if (shown.length === 0) return <EmptyState size="inline" role="status" description="No files match." />;
   if (mode === 'recent') return <RecentList files={listRecent(shown)} {...rows} />;
   return <Groups groups={mode === 'work' ? groupFilesByWork(shown) : groupFilesByType(shown)} {...rows} />;
 }
@@ -383,29 +438,41 @@ function Groups({ groups, ...rows }: { readonly groups: readonly FileGroup[] } &
   const [flipped, setFlipped] = useState<ReadonlySet<string>>(new Set());
   const [more, setMore] = useState<Readonly<Record<string, number>>>({});
   return (
-    <>
+    <div className="flex min-w-0 flex-col max-md:-mx-4">
       {groups.map((group) => {
         const expanded = group.collapsed === flipped.has(group.key);
         const paged = group.page === null ? null : reveal(group.page, 1 + (more[group.key] ?? 0), group.files.length);
         return (
-          <GroupPanel key={group.key} group={group} expanded={expanded} projectId={rows.projectId} phone={rows.phone}
-            onToggle={() => setFlipped((now) => { const next = new Set(now); if (!next.delete(group.key)) next.add(group.key); return next; })}>
+          <GroupSection
+            key={group.key}
+            group={group}
+            expanded={expanded}
+            projectId={rows.projectId}
+            phone={rows.phone}
+            onToggle={() => setFlipped((now) => { const next = new Set(now); if (!next.delete(group.key)) next.add(group.key); return next; })}
+          >
             {expanded && (
               <>
-                {group.files.slice(0, paged?.count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge={group.source === 'type'} archived={group.source === 'archived'} {...rows} />)}
+                <FlatList aria-label={group.title}>
+                  {group.files.slice(0, paged?.count).map((entry) => (
+                    <FileRow key={entry.file.path} entry={entry} unlinkedBadge={group.source === 'type'} archived={group.source === 'archived'} {...rows} />
+                  ))}
+                </FlatList>
                 {paged !== null && paged.next > 0 && (
-                  <Button variant="ghost" block onClick={() => setMore((now) => ({ ...now, [group.key]: (now[group.key] ?? 0) + 1 }))} icon="chevron-down">{`Show ${paged.next} more`}</Button>
+                  <div className="flex justify-center pt-1">
+                    <Button variant="ghost" onClick={() => setMore((now) => ({ ...now, [group.key]: (now[group.key] ?? 0) + 1 }))} icon="chevron-down">{`Show ${paged.next} more`}</Button>
+                  </div>
                 )}
               </>
             )}
-          </GroupPanel>
+          </GroupSection>
         );
       })}
-    </>
+    </div>
   );
 }
 
-interface GroupPanelProps {
+interface GroupSectionProps {
   readonly group: FileGroup;
   readonly expanded: boolean;
   readonly projectId: string;
@@ -414,35 +481,50 @@ interface GroupPanelProps {
   readonly children: ReactNode;
 }
 
-/** A group's panel: its title (which folds it), count, what it is, and for a milestone its status and a way into it. */
-function GroupPanel({ group, expanded, projectId, phone, onToggle, children }: GroupPanelProps) {
+function groupActions(group: FileGroup, phone: boolean, toMilestone: (() => void) | null): ReactNode {
+  const status = group.milestone === null ? null : MILESTONE_STATUS_TONE[group.milestone.status];
+  const caption = !phone && group.caption !== null ? group.caption : null;
+  if (status === null && caption === null && toMilestone === null) return undefined;
+  return (
+    <>
+      {status !== null && <span className="caption hidden shrink-0 text-muted-foreground md:inline">{status.word}</span>}
+      {caption !== null && <span className="caption shrink-0 font-normal text-muted-foreground">{caption}</span>}
+      {toMilestone !== null && (phone
+        ? <IconButton icon="arrow-right" label={`Open milestone ${group.title}`} size="md" onClick={toMilestone} />
+        : <Button size="sm" variant="ghost" iconRight="arrow-right" onClick={toMilestone}>Open milestone</Button>)}
+    </>
+  );
+}
+
+/** A collapsible FlatGroup: single milestone status dot beside the title, desktop status word, and a link into the milestone. */
+function GroupSection({ group, expanded, projectId, phone, onToggle, children }: GroupSectionProps) {
   const { milestone } = group;
   const status = milestone === null ? null : MILESTONE_STATUS_TONE[milestone.status];
   const toMilestone = milestone === null ? null : () => navigate(projectHref(projectId, 'work', { milestone: milestone.id }));
-  const title = (
-    <button type="button" aria-expanded={expanded} onClick={onToggle} className="flex min-w-0 cursor-pointer touch-target items-center gap-2 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-primary">
-      <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} className="text-muted-foreground" />
-      <span className="truncate">{group.title}</span>
-    </button>
+  return (
+    <FlatGroup
+      label={group.title}
+      count={group.files.length}
+      leading={status !== null ? <StatusDot tone={status.tone} /> : undefined}
+      expanded={expanded}
+      onToggle={onToggle}
+      actions={groupActions(group, phone, toMilestone)}
+    >
+      {children}
+    </FlatGroup>
   );
-  const actions = (
-    <>
-      {status !== null && <span className="caption inline-flex shrink-0 items-center gap-1.5 text-muted-foreground"><StatusDot tone={status.tone} />{status.word}</span>}
-      {!phone && group.caption !== null && <span className="caption font-normal text-muted-foreground">{group.caption}</span>}
-      {toMilestone !== null && (phone ? <IconButton icon="external-link" label={`Open milestone ${group.title}`} size="md" onClick={toMilestone} /> : <Button size="sm" variant="ghost" onClick={toMilestone}>Open milestone</Button>)}
-    </>
-  );
-  return <Panel className={LIST_STYLE} title={title} count={group.files.length} actions={actions}>{children}</Panel>;
 }
 
 function RecentList({ files, ...rows }: { readonly files: readonly GroupedFile[] } & RowActions) {
   const [pages, setPages] = useState(1);
   const { count, next } = reveal(RECENT_PAGE, pages, files.length);
   return (
-    <Panel className={LIST_STYLE}>
-      {files.slice(0, count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge {...rows} />)}
-      {next > 0 && <Button variant="ghost" block onClick={() => setPages((now) => now + 1)}>{`Load ${next} older`}</Button>}
-    </Panel>
+    <div className="flex min-w-0 flex-col gap-2 max-md:-mx-4">
+      <FlatList aria-label="Recent files">
+        {files.slice(0, count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge {...rows} />)}
+      </FlatList>
+      {next > 0 && <div className="flex justify-center pt-1"><Button variant="ghost" onClick={() => setPages((now) => now + 1)}>{`Load ${next} older`}</Button></div>}
+    </div>
   );
 }
 
@@ -476,60 +558,77 @@ function rowFacts(file: ProjectFile): { readonly detail: string; readonly cue: s
 const extraTitle = (extra: number, archived: boolean): string =>
   `Also attached to ${extra} more ${archived ? 'archived' : 'active'} ${extra === 1 ? 'milestone' : 'milestones'}`;
 
-/** The row's title line: a report's or design's title, else its file name, then what is worth saying about it. */
+/** The row's title line: a report's or design's title, else its file name, then quiet inline metadata. */
 function FileTitle({ entry, unlinkedBadge, archived = false }: { readonly entry: GroupedFile; readonly unlinkedBadge: boolean; readonly archived?: boolean }) {
   const { file, extra } = entry;
   const titled = file.kind === 'report' || file.kind === 'design';
   return (
-    <span className="flex min-w-0 items-center gap-1.5">
+    <span className="flex min-w-0 items-center gap-2">
       {titled ? <Text truncate className="label">{file.title}</Text> : <Text variant="code" truncate>{file.name}</Text>}
-      {file.kind === 'doc' && (file.alwaysInclude ? <Badge className="bg-primary/12 text-primary"><Icon name="pin" size={12} />Always include</Badge> : <Badge variant="outline">Indexed</Badge>)}
-      {extra > 0 && <Badge variant="outline" title={extraTitle(extra, archived)}>{`+${extra}`}</Badge>}
-      {unlinkedBadge && file.kind !== 'doc' && file.attachments.length === 0 && <Badge variant="outline">Unlinked</Badge>}
+      {file.kind === 'doc' && (file.alwaysInclude
+        ? <span className="inline-flex shrink-0 items-center gap-1 text-xs font-normal whitespace-nowrap text-primary"><Icon name="pin" size={12} />Always include</span>
+        : <span className="shrink-0 text-xs font-normal whitespace-nowrap text-muted-foreground">Indexed</span>)}
+      {extra > 0 && <span className="shrink-0 text-xs font-normal tabular-nums whitespace-nowrap text-muted-foreground max-sm:hidden" title={extraTitle(extra, archived)}>{`+${extra}`}</span>}
+      {unlinkedBadge && file.kind !== 'doc' && file.attachments.length === 0 && <span className="shrink-0 text-xs font-normal whitespace-nowrap text-muted-foreground">Unlinked</span>}
     </span>
   );
 }
 
 interface FileActionsProps {
   readonly file: ProjectFile;
-  readonly phone: boolean;
+  readonly cue: string;
   readonly onAttach: (path: string) => void;
   readonly onDelete: (path: string) => void;
 }
 
-/** Attach to… and Delete: two icon buttons on a desktop, a menu on a phone. */
-function FileActions({ file, phone, onAttach, onDelete }: FileActionsProps) {
+/** Desktop fixed right slot: quiet age cue that swaps for Attach to… and Delete on hover or focus-within. */
+function DesktopFileSlot({ file, cue, onAttach, onDelete }: FileActionsProps) {
+  return (
+    <span className="relative flex h-7 w-16 shrink-0 items-center justify-end">
+      <span className="caption tabular-nums whitespace-nowrap text-muted-foreground transition-opacity duration-130 group-hover/row:opacity-0 group-focus-within/row:opacity-0">{cue}</span>
+      <span {...stop} className="absolute inset-0 flex items-center justify-end gap-0.5 opacity-0 transition-opacity duration-130 group-hover/row:opacity-100 group-focus-within/row:opacity-100">
+        <IconButton icon="paperclip" size="sm" label={`Attach ${file.name}`} title="Attach to…" onClick={() => onAttach(file.path)} />
+        <IconButton icon="trash-2" size="sm" label={`Delete ${file.name}`} title="Delete" className="hover:text-destructive" onClick={() => onDelete(file.path)} />
+      </span>
+    </span>
+  );
+}
+
+function MobileFileMenu({ file, onAttach, onDelete }: Omit<FileActionsProps, 'cue'>) {
   const actions = [
     { id: 'attach', label: 'Attach to…', icon: 'paperclip', onSelect: () => onAttach(file.path) },
     { id: 'delete', label: 'Delete', icon: 'trash-2', destructive: true, onSelect: () => onDelete(file.path) },
   ] as const;
-  return (
-    <span {...stop} className="flex shrink-0 items-center">
-      {phone ? <ActionMenu label={`Actions for ${file.name}`} variant="ghost" size="md" items={actions} /> : (
-        <>
-          <IconButton icon="paperclip" size="sm" label={`Attach ${file.name}`} title="Attach to…" onClick={() => onAttach(file.path)} />
-          <IconButton icon="trash-2" size="sm" label={`Delete ${file.name}`} title="Delete" className="hover:text-destructive" onClick={() => onDelete(file.path)} />
-        </>
-      )}
-    </span>
-  );
+  return <span {...stop} className="shrink-0"><ActionMenu label={`Actions for ${file.name}`} variant="ghost" size="md" items={actions} /></span>;
 }
 
 function FileRow({ entry, unlinkedBadge, archived = false, projectId, phone, selecting, picked, onOpen, onToggle, onAttach, onDelete }: FileRowProps) {
   const { file } = entry;
   const { detail, cue } = rowFacts(file);
+  const checked = selecting && picked.has(file.path);
   return (
-    <PanelRow className={ROW_STYLE} touch={phone} onClick={() => (selecting ? onToggle(file.path) : onOpen(file.path))}>
-      {selecting && <span {...stop}><Checkbox checked={picked.has(file.path)} onCheckedChange={() => onToggle(file.path)}><span className="sr-only">{`Select ${file.name}`}</span></Checkbox></span>}
-      <FileThumb projectId={projectId} file={file} />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <FileTitle entry={entry} unlinkedBadge={unlinkedBadge} archived={archived} />
-        <span className="small truncate text-muted-foreground">{detail}</span>
-        {phone && <span className="caption text-muted-foreground">{cue}</span>}
+    <FlatListRow selected={checked} className={cn('group/row', selecting ? SELECT_ROW_DIVIDER : FILE_ROW_DIVIDER)}>
+      <div
+        {...pressable(() => (selecting ? onToggle(file.path) : onOpen(file.path)))}
+        className={cn(
+          'flex min-w-0 cursor-pointer items-center gap-3 px-4 py-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:min-h-12 md:px-3 md:py-1.5',
+          phone ? 'min-h-14 pr-1 active:bg-foreground/12' : 'min-h-12',
+          selecting && 'pr-4',
+        )}
+      >
+        {selecting && <span {...stop}><Checkbox checked={checked} onCheckedChange={() => onToggle(file.path)}><span className="sr-only">{`Select ${file.name}`}</span></Checkbox></span>}
+        <FileThumb projectId={projectId} file={file} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <FileTitle entry={entry} unlinkedBadge={unlinkedBadge} archived={archived} />
+          <span className="small truncate text-muted-foreground">{detail}</span>
+          {phone && <span className="caption tabular-nums text-muted-foreground">{cue}</span>}
+        </div>
+        {!phone && (selecting
+          ? <span className="caption shrink-0 tabular-nums text-muted-foreground">{cue}</span>
+          : <DesktopFileSlot file={file} cue={cue} onAttach={onAttach} onDelete={onDelete} />)}
+        {phone && !selecting && <MobileFileMenu file={file} onAttach={onAttach} onDelete={onDelete} />}
       </div>
-      {!phone && <span className="caption shrink-0 tabular-nums text-muted-foreground">{cue}</span>}
-      {!selecting && <FileActions file={file} phone={phone} onAttach={onAttach} onDelete={onDelete} />}
-    </PanelRow>
+    </FlatListRow>
   );
 }
 
@@ -543,7 +642,7 @@ interface BulkBarProps {
 function BulkBar({ chosen, onClear, onAttach, onDelete }: BulkBarProps) {
   const none = chosen.length === 0;
   return (
-    <section aria-label="Bulk actions" className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 rounded-lg bg-card px-4 py-2 tabular-nums">
+    <section aria-label="Bulk actions" className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 rounded-lg border border-edge bg-card px-4 py-2 tabular-nums">
       <Icon name="square-check" size={14} className="text-primary" />
       <span className="label min-w-0 flex-1 max-md:basis-3/4">
         {`${chosen.length} selected`}
@@ -556,20 +655,35 @@ function BulkBar({ chosen, onClear, onAttach, onDelete }: BulkBarProps) {
   );
 }
 
-/** A phone's filters: the kind and Select, which the desktop filter line holds. */
+/** A phone's filters: layout, kind picker rows with counts, and Select toggle. */
 function FilterSheet({ open, onOpenChange, view }: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void; readonly view: View }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange} kind="form" title="Filter files" footer={<Button variant="primary" size="md" block onClick={() => onOpenChange(false)}>Done</Button>}>
-      <div className="flex flex-col gap-4 p-4">
+      <div className="flex flex-col pb-2">
+        <div className="px-4 pt-3 pb-1">{modeControl(view, 'touch', true)}</div>
+        <div className="px-4 pt-3 pb-1"><span className="relay-overline text-muted-foreground">Kind</span></div>
         <div role="group" aria-label="Kind" className="flex flex-col">
           {KIND_FILTERS.map(({ value, label }) => (
-            <Button key={value} size="md" variant="ghost" aria-pressed={view.kind === value} onClick={() => view.onKind(value)}>
-              {label}<span className="ml-auto tabular-nums text-muted-foreground">{view.counts[value]}</span>
-              {view.kind === value && <Icon name="check" size={16} />}
-            </Button>
+            <PickRow
+              key={value}
+              selected={view.kind === value}
+              trailing={<span className="text-xs tabular-nums text-muted-foreground">{view.counts[value]}</span>}
+              onClick={() => view.onKind(value)}
+            >
+              {label}
+            </PickRow>
           ))}
         </div>
-        <SelectToggle view={view} size="md" />
+        <div className="mt-1 border-t border-hairline">
+          <div
+            {...pressable(() => view.onSelecting(!view.selecting))}
+            className="flex min-h-11 w-full cursor-pointer items-center gap-3 px-4 active:bg-foreground/12 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+          >
+            <Icon name="square-check" size={18} className="shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 text-sm leading-5 font-medium">Select files</span>
+            <Switch touch checked={view.selecting} onCheckedChange={view.onSelecting} aria-label="Select files" />
+          </div>
+        </div>
       </div>
     </Sheet>
   );
@@ -616,9 +730,16 @@ function HouseRules({ projectId }: { readonly projectId: string }) {
     <>
       <DocumentsHeader projectId={projectId} tab="rules" />
       <Page width="narrow">
-        <Panel className="border-0 tabular-nums [&>div]:divide-y-0" title="House rules" count={sets.length} actions={<span className="caption font-normal text-muted-foreground">Always included in every prompt</span>}>
-          {sets.map((set) => <RulesRow key={set.id} set={set} onEdit={() => setEditing(set.id)} />)}
-        </Panel>
+        <FlatGroup
+          label="House rules"
+          count={sets.length}
+          actions={<span className="caption hidden shrink-0 font-normal text-muted-foreground md:inline">Always included in every prompt</span>}
+          className="max-md:-mx-4"
+        >
+          <FlatList aria-label="House rules">
+            {sets.map((set) => <RulesRow key={set.id} set={set} onEdit={() => setEditing(set.id)} />)}
+          </FlatList>
+        </FlatGroup>
       </Page>
       {editor !== undefined && <RulesSheet key={editor.id} set={editor} onClose={() => setEditing(null)} />}
     </>
@@ -629,15 +750,20 @@ const sizeOfText = (content: string): string => formatBytes(new TextEncoder().en
 
 function RulesRow({ set, onEdit }: { readonly set: RuleSet; readonly onEdit: () => void }) {
   return (
-    <PanelRow>
-      <IconTile icon="scroll-text" />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <span className="flex min-w-0 items-center gap-1.5 max-md:flex-wrap"><Text className="label" truncate>{set.title}</Text><Badge variant="outline">{set.scope}</Badge></span>
-        {set.error !== null && set.value === null ? <Said alert>{set.error}</Said> : <span className="small truncate text-muted-foreground">{set.description}</span>}
+    <FlatListRow className="before:left-14 md:before:left-13">
+      <div className="flex min-h-14 min-w-0 items-center gap-3 px-4 py-2 md:min-h-12 md:px-3 md:py-1.5">
+        <IconTile icon="scroll-text" />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-2">
+            <Text className="label" truncate>{set.title}</Text>
+            <span className="shrink-0 text-xs font-normal whitespace-nowrap text-muted-foreground max-sm:hidden">{set.scope}</span>
+          </span>
+          {set.error !== null && set.value === null ? <Said alert>{set.error}</Said> : <span className="small truncate text-muted-foreground">{set.description}</span>}
+        </div>
+        {set.busy && !set.value ? <Skeleton className="h-3 w-10" /> : <span className="caption shrink-0 tabular-nums text-muted-foreground">{set.value && sizeOfText(set.value.content)}</span>}
+        <Button size="sm" disabled={set.value === null} onClick={onEdit} aria-label={`Edit ${set.title}`}>Edit</Button>
       </div>
-      {set.busy && !set.value ? <Skeleton className="h-3 w-10" /> : <span className="caption shrink-0 tabular-nums text-muted-foreground">{set.value && sizeOfText(set.value.content)}</span>}
-      <Button size="sm" disabled={set.value === null} onClick={onEdit} aria-label={`Edit ${set.title}`}>Edit</Button>
-    </PanelRow>
+    </FlatListRow>
   );
 }
 

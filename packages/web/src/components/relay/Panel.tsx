@@ -263,18 +263,40 @@ interface FlatGroupProps {
   readonly count?: number | string | undefined;
   readonly tone?: StatusTone | undefined;
   readonly icon?: IconName | undefined;
+  readonly leading?: ReactNode | undefined;
+  readonly expanded?: boolean | undefined;
+  readonly onToggle?: (() => void) | undefined;
+  readonly actions?: ReactNode | undefined;
   readonly className?: string | undefined;
-  readonly children: ReactNode;
+  readonly children?: ReactNode;
 }
 
-/** Accessible group of flat rows: optional 14px status or neutral icon, overline label and muted tabular count. */
-export function FlatGroup({ label, count, tone, icon, className, children }: FlatGroupProps) {
+/** Accessible group of flat rows: optional 14px status/neutral icon or leading cue, overline label, muted tabular count, optional collapse toggle and trailing actions. */
+export function FlatGroup({ label, count, tone, icon, leading, expanded, onToggle, actions, className, children }: FlatGroupProps) {
+  const lead = leading ?? <RowLead tone={tone} icon={icon} size={14} />;
+  const collapsible = onToggle !== undefined && expanded !== undefined;
   return (
     <section aria-label={label} className={cn('flex min-w-0 shrink-0 flex-col pt-3 first:pt-1', className)}>
-      <h2 className="flex h-8 shrink-0 items-center gap-2 px-4 md:px-0 in-[[data-slot=flat-list]]:md:px-3">
-        <RowLead tone={tone} icon={icon} size={14} />
-        <span className="relay-overline text-muted-foreground">{label}</span>
-        {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
+      <h2 className={cn('flex h-8 shrink-0 items-center gap-2 px-4 md:px-0 in-[[data-slot=flat-list]]:md:px-3', collapsible && 'max-md:h-9 max-md:pr-1')}>
+        {collapsible ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={onToggle}
+            className="flex min-w-0 cursor-pointer touch-target items-center gap-2 rounded-sm text-left outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <Icon name="chevron-down" size={14} className={cn('shrink-0 text-muted-foreground transition-transform duration-150', !expanded && '-rotate-90')} />
+            {lead}
+            <span className="min-w-0 truncate relay-overline text-muted-foreground">{label}</span>
+          </button>
+        ) : (
+          <>
+            {lead}
+            <span className="min-w-0 truncate relay-overline text-muted-foreground">{label}</span>
+          </>
+        )}
+        {count != null ? <span className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
+        {actions != null ? <span className="ml-auto flex shrink-0 items-center gap-2 md:gap-3">{actions}</span> : null}
       </h2>
       {children}
     </section>
