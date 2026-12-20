@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import { cn } from '../ui/cn';
 import { fileKindOf, type FileKind } from './FileViewerModal';
 import { IconButton } from './relay/Button';
@@ -18,37 +18,175 @@ interface Attachment {
   readonly error: string | null;
 }
 
+const EMPTY: readonly Attachment[] = [];
+const LOCAL_KEY = '__local__';
+
 const isUploading = (file: Attachment) => file.path === null && file.error === null;
 
 const revoke = (files: readonly Attachment[]): void => {
   for (const file of files) if (file.preview !== null) URL.revokeObjectURL(file.preview);
 };
 
+const patchList = (list: readonly Attachment[], attachmentKey: number, patch: Partial<Attachment>): readonly Attachment[] | null => {
+  if (!list.some((file) => file.key === attachmentKey)) return null;
+  return list.map((file) => (file.key === attachmentKey ? { ...file, ...patch } : file));
+};
+
+/**
+ * Keeps unsent attachments (including live `blob:` preview URLs and in-flight upload results) across component
+ * unmounts, keyed by chat scope. Previews are revoked only on `remove`, `clear`, or `dispose`.
+ */
+export class AttachmentStore {
+  private readonly entries = new Map<string, readonly Attachment[]>();
+  private readonly listeners = new Set<() => void>();
+  private readonly detached = new Set<Attachment>();
+  private pending: readonly Attachment[] = EMPTY;
+  private nextKey = 1;
+
+  allocateKey(): number {
+    return this.nextKey++;
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  get(key: string | null): readonly Attachment[] {
+    return key === null ? this.pending : (this.entries.get(key) ?? EMPTY);
+  }
+
+  add(key: string | null, file: Attachment): void {
+    this.set(key, [...this.get(key), file]);
+    this.emit();
+  }
+
+  /** Moves any files picked while the scope key was still null into the first resolved `key`. */
+  migratePending(key: string): void {
+    if (this.pending.length === 0) return;
+    this.entries.set(key, [...(this.entries.get(key) ?? EMPTY), ...this.pending]);
+    this.pending = EMPTY;
+    this.emit();
+  }
+
+  /** Updates one attachment wherever it currently lives, ignoring ones already removed or cleared. */
+  update(attachmentKey: number, patch: Partial<Attachment>): void {
+    const nextPending = patchList(this.pending, attachmentKey, patch);
+    if (nextPending !== null) {
+      this.pending = nextPending;
+      this.emit();
+      return;
+    }
+    for (const [scopeKey, list] of this.entries) {
+      const next = patchList(list, attachmentKey, patch);
+      if (next !== null) {
+        this.entries.set(scopeKey, next);
+        this.emit();
+        return;
+      }
+    }
+  }
+
+  remove(scopeKey: string | null, attachmentKey: number): void {
+    const current = this.get(scopeKey);
+    const removed = current.filter((file) => file.key === attachmentKey);
+    if (removed.length === 0) return;
+    revoke(removed);
+    this.set(scopeKey, current.filter((file) => file.key !== attachmentKey));
+    this.emit();
+  }
+
+  clear(scopeKey: string | null): void {
+    const current = this.get(scopeKey);
+    if (current.length === 0) return;
+    revoke(current);
+    this.set(scopeKey, EMPTY);
+    this.emit();
+  }
+
+  take(scopeKey: string | null): readonly Attachment[] {
+    const current = this.get(scopeKey);
+    if (current.length === 0) return EMPTY;
+    for (const file of current) this.detached.add(file);
+    this.set(scopeKey, EMPTY);
+    this.emit();
+    return current;
+  }
+
+  restore(scopeKey: string | null, saved: readonly Attachment[]): void {
+    if (saved.length === 0) return;
+    for (const file of saved) this.detached.delete(file);
+    this.set(scopeKey, [...saved, ...this.get(scopeKey)]);
+    this.emit();
+  }
+
+  dispose(saved: readonly Attachment[]): void {
+    if (saved.length === 0) return;
+    for (const file of saved) this.detached.delete(file);
+    revoke(saved);
+  }
+
+  /** Revokes and drops every tracked attachment (used when an unscoped composer unmounts). */
+  disposeAll(): void {
+    revoke(this.pending);
+    this.pending = EMPTY;
+    for (const list of this.entries.values()) revoke(list);
+    this.entries.clear();
+    revoke([...this.detached]);
+    this.detached.clear();
+  }
+
+  private set(key: string | null, files: readonly Attachment[]): void {
+    if (key === null) this.pending = files;
+    else if (files.length === 0) this.entries.delete(key);
+    else this.entries.set(key, files);
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+/** Ties `useAttachments` to a persistent `AttachmentStore` under `key` (`null` until the scope resolves). */
+export interface AttachmentScope {
+  readonly store: AttachmentStore;
+  readonly key: string | null;
+}
+
 /**
  * Files the owner attaches: each uploads as soon as it is picked, and only uploaded ones are sent. An image shows from
- * a local object URL at once; the URL is let go when the file is removed, the files are sent, or the composer goes.
+ * a local object URL at once; without `scope`, previews are let go on remove, send or unmount. With `scope`, files,
+ * previews and in-flight upload results stay in `scope.store` across unmounts until removed, cleared or disposed.
  */
-export function useAttachments(upload: Upload) {
-  const [files, setFiles] = useState<readonly Attachment[]>([]);
-  const current = useRef(files);
-  current.current = files;
-  const detached = useRef(new Set<Attachment>());
+export function useAttachments(upload: Upload, scope?: AttachmentScope) {
+  const local = useRef<AttachmentStore | null>(null);
+  const scoped = scope !== undefined;
+  if (!scoped && local.current === null) local.current = new AttachmentStore();
+  const store = scoped ? scope.store : (local.current as AttachmentStore);
+  const scopeKey = scoped ? scope.key : LOCAL_KEY;
+  const activeKey = useRef(scopeKey);
+  activeKey.current = scopeKey;
+  const getSnapshot = useCallback(() => store.get(scopeKey), [store, scopeKey]);
+  const files = useSyncExternalStore(store.subscribe, getSnapshot);
+  useLayoutEffect(() => {
+    if (scoped && scopeKey !== null) store.migratePending(scopeKey);
+  }, [scoped, store, scopeKey]);
   useEffect(() => () => {
-    revoke(current.current);
-    revoke([...detached.current]);
-  }, []);
-  const nextKey = useRef(1);
-  const change = (key: number, update: Partial<Attachment>) => setFiles((all) => all.map((file) => (file.key === key ? { ...file, ...update } : file)));
+    if (!scoped) store.disposeAll();
+  }, [scoped, store]);
   const add = (picked: Iterable<File>) => {
+    const target = activeKey.current;
     for (const file of picked) {
-      const key = nextKey.current++;
+      const key = store.allocateKey();
       const typed = fileKindOf(file.type);
       const kind = typed === 'binary' ? kindOfName(file.name) : typed;
       const preview = kind === 'image' ? URL.createObjectURL(file) : null;
-      setFiles((all) => [...all, { key, name: file.name, kind, preview, path: null, error: null }]);
+      store.add(target, { key, name: file.name, kind, preview, path: null, error: null });
       upload(file).then(
-        (path) => change(key, { path }),
-        (error: unknown) => change(key, { error: error instanceof Error ? error.message : String(error) }),
+        (path) => store.update(key, { path }),
+        (error: unknown) => store.update(key, { error: error instanceof Error ? error.message : String(error) }),
       );
     }
   };
@@ -58,40 +196,14 @@ export function useAttachments(upload: Upload) {
     paths,
     uploading: files.some(isUploading),
     add,
-    remove: (key: number) => {
-      revoke(current.current.filter((file) => file.key === key));
-      setFiles((all) => all.filter((file) => file.key !== key));
-    },
-    clear: () => {
-      revoke(current.current);
-      current.current = [];
-      setFiles([]);
-    },
+    remove: (key: number) => store.remove(activeKey.current, key),
+    clear: () => store.clear(activeKey.current),
     /** Removes the current files without revoking their previews yet, so a failed optimistic send can restore them. */
-    take: (): readonly Attachment[] => {
-      const taken = current.current;
-      if (taken.length === 0) return taken;
-      for (const file of taken) detached.current.add(file);
-      current.current = [];
-      setFiles([]);
-      return taken;
-    },
+    take: (): readonly Attachment[] => store.take(activeKey.current),
     /** Restores previously taken files before any added afterward, keeping their previews alive until removed or sent. */
-    restore: (saved: readonly Attachment[]) => {
-      if (saved.length === 0) return;
-      for (const file of saved) detached.current.delete(file);
-      setFiles((all) => {
-        const next = [...saved, ...all];
-        current.current = next;
-        return next;
-      });
-    },
+    restore: (saved: readonly Attachment[]) => store.restore(activeKey.current, saved),
     /** Revokes previews for files taken by an optimistic send that succeeded. */
-    dispose: (saved: readonly Attachment[]) => {
-      if (saved.length === 0) return;
-      for (const file of saved) detached.current.delete(file);
-      revoke(saved);
-    },
+    dispose: (saved: readonly Attachment[]) => store.dispose(saved),
   };
 }
 

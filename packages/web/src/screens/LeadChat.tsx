@@ -14,7 +14,7 @@ import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
-import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
+import { attachmentStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail, type ChatJumpTarget } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
@@ -96,6 +96,10 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
 
   const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
+  const attachmentScope = useMemo(
+    () => ({ store: attachmentStore(socket), key: thread.known ? `${projectId}:${opened ?? 'new'}` : null }),
+    [socket, projectId, thread.known, opened],
+  );
   const artifactActions = useArtifactActions(projectId);
   const releases = useReleaseActions(socket, projectId);
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
@@ -149,6 +153,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
               onSend={send}
               onStop={stop}
               upload={actions.upload}
+              attachmentScope={attachmentScope}
               picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
               queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
               meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}

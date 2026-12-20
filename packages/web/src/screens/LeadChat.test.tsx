@@ -1325,3 +1325,152 @@ test('clicking a Needs you chat row jumps to and highlights the open question ca
   });
   expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Release milestone "Web shell"?');
 });
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+function stubObjectUrls() {
+  let seq = 0;
+  const revoked: string[] = [];
+  const create = vi.fn(() => `blob:shot-${++seq}`);
+  const revoke = vi.fn((url: string) => { revoked.push(url); });
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: create, revokeObjectURL: revoke }));
+  return { create, revoke, revoked };
+}
+
+function pickFiles(files: readonly File[]) {
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+  Object.defineProperty(input, 'files', { value: files, configurable: true });
+  return act(async () => void input.dispatchEvent(new Event('change', { bubbles: true })));
+}
+
+test('unsent attachments (completed, in-flight, and image previews) and the open chat survive LeadChat unmount and remount, revoking only on remove or send', async ({ onTestFinished }) => {
+  const urls = stubObjectUrls();
+  const pendingUpload = deferred<Response>();
+  const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
+  let uploadCount = 0;
+  vi.stubGlobal('fetch', (url: string) => {
+    if (url.endsWith('/init')) return Promise.resolve(reply({ uploadId: `u${++uploadCount}` }));
+    if (url.endsWith('/chunk')) return Promise.resolve(reply({}));
+    // first file (done.png) finishes at once; second file (flight.png) stays in flight across navigation
+    return uploadCount === 1
+      ? Promise.resolve(reply({ path: 'uploads/u1/done.png' }))
+      : pendingUpload.promise;
+  });
+  const screen = renderLeadChat();
+  const otherSummary = { sessionId: FRESH, title: 'Older chat', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0 };
+  screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [summary('idle'), otherSummary], folders: [], more: false } } });
+  // switch off the newest chat to FRESH before attaching
+  followChat(FRESH);
+  await screen.answer('chat.item', { chat: otherSummary, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  const freshSub = () => screen.sent.findLast((message) => message.type === 'stream.sub' && (message.stream as { sessionId?: string } | undefined)?.sessionId === FRESH)?.subId;
+  screen.say({ type: 'stream.delta', subId: freshSub(), seq: 1, stream: { name: 'chat', chunk: { items: [], more: false } } });
+  screen.flush();
+
+  await pickFiles([new File(['a'], 'done.png', { type: 'image/png' })]);
+  await pickFiles([new File(['b'], 'flight.png', { type: 'image/png' })]);
+  expect(document.querySelector('[aria-label="Remove done.png"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Remove flight.png"]')).not.toBeNull();
+  expect(document.querySelectorAll('[aria-label="Uploading"]')).toHaveLength(1);
+  expect(urls.create).toHaveBeenCalledTimes(2);
+  expect(urls.revoked).toEqual([]);
+
+  // navigate away (unmount) and return (remount) on the same socket
+  act(() => screen.root.unmount());
+  expect(urls.revoked).toEqual([]);
+  const again = screen.mount();
+  onTestFinished(() => { act(() => again.unmount()); });
+  screen.say({ type: 'view.patch', subId: screen.sent.findLast((message) => message.view?.name === 'chats')?.subId, rev: 2, view: { name: 'chats', value: { chats: [summary('idle'), otherSummary], folders: [], more: false } } });
+
+  // exact non-latest chat and both chips (including preview URLs and in-flight spinner) are preserved
+  expect(screen.sent.findLast((message) => message.type === 'stream.sub')?.stream).toMatchObject({ sessionId: FRESH });
+  expect(document.querySelector('[aria-label="Remove done.png"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Remove flight.png"]')).not.toBeNull();
+  expect(document.querySelectorAll('[aria-label="Uploading"]')).toHaveLength(1);
+  expect(Array.from(document.querySelectorAll('img')).map((img) => img.getAttribute('src'))).toEqual(['blob:shot-1', 'blob:shot-2']);
+  expect(urls.create).toHaveBeenCalledTimes(2);
+
+  // in-flight upload finishes after remount
+  await act(async () => { pendingUpload.resolve(reply({ path: 'uploads/u2/flight.png' })); });
+  await act(async () => {});
+  expect(document.querySelectorAll('[aria-label="Uploading"]')).toHaveLength(0);
+
+  // removing one chip revokes only that preview URL
+  await act(async () => button('Remove done.png').click());
+  expect(urls.revoked).toEqual(['blob:shot-1']);
+  expect(document.querySelector('[aria-label="Remove done.png"]')).toBeNull();
+
+  // sending clears the remaining chip and revokes its preview URL
+  await press(type('Check this'));
+  expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: FRESH, text: 'Check this', attachments: ['uploads/u2/flight.png'] });
+  await screen.answer('chat.send', { ok: true });
+  expect(urls.revoked).toEqual(['blob:shot-1', 'blob:shot-2']);
+  expect(document.querySelector('[aria-label="Remove flight.png"]')).toBeNull();
+});
+
+test('a new unsent chat keeps its selection and attached files across navigation, and clears them on send', async ({ onTestFinished }) => {
+  const urls = stubObjectUrls();
+  const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
+  vi.stubGlobal('fetch', (url: string) =>
+    Promise.resolve(reply(url.endsWith('/init') ? { uploadId: 'unew' } : url.endsWith('/chunk') ? {} : { path: 'uploads/unew/draft.png' })),
+  );
+  const screen = renderLeadChat();
+  await openChat(screen);
+  await press(type('/new'));
+  await pickFiles([new File(['img'], 'draft.png', { type: 'image/png' })]);
+  expect(document.querySelector('[aria-label="Remove draft.png"]')).not.toBeNull();
+
+  act(() => screen.root.unmount());
+  expect(urls.revoked).toEqual([]);
+  const again = screen.mount();
+  onTestFinished(() => { act(() => again.unmount()); });
+  screen.say({ type: 'view.patch', subId: screen.sent.findLast((message) => message.view?.name === 'chats')?.subId, rev: 2, view: { name: 'chats', value: { chats: [summary('idle')], folders: [], more: false } } });
+
+  // returns to the new chat (not CHAT) with its attached preview intact
+  expect(screen.sent.filter((message) => message.type === 'stream.sub')).toHaveLength(1);
+  expect(document.querySelector('[aria-label="Remove draft.png"]')).not.toBeNull();
+  expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:shot-1');
+
+  await press(type('Start fresh'));
+  await screen.answer('chat.open', { sessionId: FRESH });
+  await screen.answer('chat.send', { ok: true });
+  expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: FRESH, text: 'Start fresh', attachments: ['uploads/unew/draft.png'] });
+  expect(urls.revoked).toEqual(['blob:shot-1']);
+  expect(document.querySelector('[aria-label="Remove draft.png"]')).toBeNull();
+});
+
+test('attachments stay isolated per chat across switches and files picked before the chat list resolves migrate into the first resolved chat', async ({ onTestFinished }) => {
+  const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
+  let seq = 0;
+  vi.stubGlobal('fetch', (url: string) =>
+    Promise.resolve(reply(url.endsWith('/init') ? { uploadId: `u${++seq}` } : url.endsWith('/chunk') ? {} : { path: `uploads/u${seq}/f.md` })),
+  );
+  const screen = renderLeadChat();
+  onTestFinished(() => { act(() => screen.root.unmount()); });
+
+  // attach while chats view has not resolved yet (scope key is null)
+  await pickFiles([new File(['p'], 'pending.md')]);
+  expect(document.querySelector('[aria-label="Remove pending.md"]')).not.toBeNull();
+
+  const otherSummary = { sessionId: FRESH, title: 'Other chat', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0 };
+  screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [summary('idle'), otherSummary], folders: [], more: false } } });
+  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+
+  // migrated into the first resolved chat (CHAT)
+  expect(document.querySelector('[aria-label="Remove pending.md"]')).not.toBeNull();
+
+  // switch to FRESH: CHAT's file does not leak
+  followChat(FRESH);
+  await screen.answer('chat.item', { chat: otherSummary, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  expect(document.querySelector('[aria-label="Remove pending.md"]')).toBeNull();
+  await pickFiles([new File(['o'], 'other.md')]);
+  expect(document.querySelector('[aria-label="Remove other.md"]')).not.toBeNull();
+
+  // switch back to CHAT: CHAT keeps pending.md without other.md
+  followChat(CHAT);
+  expect(document.querySelector('[aria-label="Remove pending.md"]')).not.toBeNull();
+  expect(document.querySelector('[aria-label="Remove other.md"]')).toBeNull();
+});

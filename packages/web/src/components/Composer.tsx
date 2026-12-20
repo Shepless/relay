@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import type { RelaySocket } from '../transport/ws';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Upload } from './attachments';
+import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type AttachmentScope, type Upload } from './attachments';
 import { insertMention, mentionSpans, mentionsIn, mentionTrigger, type Mention, type MentionSpan } from './composer-trigger';
 import { chipLabel, formatDrafts, type Draft } from './diff/diff-state';
 import type { QueuedMessage } from './lead-chat-state';
@@ -25,6 +25,8 @@ interface ComposerProps {
   readonly onSend: (text: string, attachments: readonly string[], steer: boolean, mentions: readonly Mention[]) => Promise<unknown>;
   readonly onStop: () => void;
   readonly upload: Upload;
+  /** Optional per-chat store keeping unsent attachments across chat switches and page navigation. */
+  readonly attachmentScope?: AttachmentScope;
   /** The model and effort pill, in the toolbar. */
   readonly picker: ReactNode;
   /** Above the box: the messages queued while Lead replies. */
@@ -87,13 +89,13 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, diffChips = NO_CHIPS }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, diffChips = NO_CHIPS }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
   const typed = useRef(text);
   typed.current = text;
-  const attachments = useAttachments(upload);
+  const attachments = useAttachments(upload, attachmentScope);
   const recall = useRecall(history, text, setText);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
@@ -108,7 +110,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   const mentions = useMentions(text, mentionSource, caret);
   const commands = useSlashMenu(slash, text, caret.at, running);
   useKeptDraft(chat, savedDraft, sending, setText, () => {
-    attachments.clear();
+    if (attachmentScope === undefined) attachments.clear();
     recall.reset();
     mentions.clear();
   });

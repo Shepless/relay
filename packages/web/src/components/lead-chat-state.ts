@@ -2,8 +2,9 @@ import { effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { mayChange, opensExchange } from '../transport/chat-resume';
-import { useLastReady, useView } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
+import { AttachmentStore } from './attachments';
 import { mergeItems, type ChatItem, type ModelSwitchItem, type TurnMeta } from './chat-exchanges';
 import { ChatTailCache, chatKey, tailOf, type ChatTail } from './chat-tail-cache';
 import type { FeedHistory, FeedReads } from './ChatFeed';
@@ -68,6 +69,22 @@ function tailCache(socket: RelaySocket): ChatTailCache {
   let cache = caches.get(socket);
   if (cache === undefined) caches.set(socket, (cache = new ChatTailCache()));
   return cache;
+}
+
+/** Each connection's unsent attachments per chat, kept across page navigation on the same socket. */
+const attachmentStores = new WeakMap<RelaySocket, AttachmentStore>();
+export function attachmentStore(socket: RelaySocket): AttachmentStore {
+  let store = attachmentStores.get(socket);
+  if (store === undefined) attachmentStores.set(socket, (store = new AttachmentStore()));
+  return store;
+}
+
+/** Each connection's last settled Lead chat selection per project, so returning to Lead Chat reopens it. */
+const selections = new WeakMap<RelaySocket, Map<string, Selection>>();
+function projectSelections(socket: RelaySocket): Map<string, Selection> {
+  let map = selections.get(socket);
+  if (map === undefined) selections.set(socket, (map = new Map()));
+  return map;
 }
 
 const turnsOf = (meta: readonly TurnMeta[]): Map<number, TurnMeta> => new Map(meta.map((turn) => [turn.turnId, turn]));
@@ -425,10 +442,12 @@ function reconciled(selection: Selection, leadChats: readonly LeadChatSummary[])
  * `runningAgents` are the agent sessions live beside it, as the same view patch carries them.
  */
 export function useLeadThread(projectId: string) {
+  const socket = useTransport();
+  const savedSelections = projectSelections(socket);
   const chats = useLastReady(useView({ name: 'chats', projectId }));
   const leadChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role === 'lead')), [chats]);
   const runningAgents = chats?.running ?? NONE_RUNNING;
-  const [selection, setSelection] = useState<Selection>({ kind: 'latest' });
+  const [selection, setSelection] = useState<Selection>(() => savedSelections.get(projectId) ?? { kind: 'latest' });
   const location = useLocation();
   const requested = location.params.get('chat');
   const target = requested && leadChats.find(chat => chat.sessionId === requested);
@@ -443,6 +462,9 @@ export function useLeadThread(projectId: string) {
   if (target && (selection.kind !== 'chosen' || selection.sessionId !== target.sessionId)) {
     setSelection({ kind: 'chosen', sessionId: target.sessionId, listed: true });
   } else if (settled !== selection) setSelection(settled);
+  useEffect(() => {
+    if (selection.kind !== 'latest') savedSelections.set(projectId, selection);
+  }, [savedSelections, projectId, selection]);
   const opened = selection.kind === 'chosen' ? selection.sessionId : null;
   const summary = leadChats.find((chat) => chat.sessionId === opened);
   const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId, listed: false }), []);
