@@ -1,6 +1,6 @@
 import { type ComponentProps, type ReactNode, memo, useEffect, useId, useRef, useState } from 'react';
 import { cn } from '../../ui/cn';
-import { Button, IconButton } from '../relay/Button';
+import { IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { ChangeBadge, DiffStat, Hunks, lineId, sameControls, Truncated, useSyntax } from './DiffFile';
 import type { DiffFileData, FullFiles } from './diff-state';
@@ -51,12 +51,12 @@ function Change({ file, onOpen, review, focus }: {
   }, [expanded, focus, id]);
   const split = file.path.lastIndexOf('/') + 1;
   return (
-    <section id={id} aria-label={file.path} className="min-w-0 rounded-lg border border-hairline bg-card">
-      <div className="flex items-center">
-        <Button variant="ghost"
-          className="h-auto pointer-coarse:h-auto min-w-0 flex-1 touch-row gap-2 px-2.5 py-2"
+    <section id={id} aria-label={file.path} className="min-w-0 overflow-hidden rounded-lg border border-hairline bg-card">
+      <div className="flex items-center transition-colors has-[>[data-diff-toggle]:hover]:bg-secondary has-[>[data-diff-toggle]:active]:bg-foreground/12">
+        <button type="button" data-diff-toggle
+          className="flex min-w-0 flex-1 cursor-pointer touch-row items-center gap-2 px-2.5 py-2 text-left text-foreground select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
           aria-label={file.status + ' ' + file.path} aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
-          <Icon name="chevron-right" size={14} className={cn('motion-safe:transition-transform duration-150', expanded && 'rotate-90')} />
+          <Icon name="chevron-right" size={14} className={cn('text-muted-foreground motion-safe:transition-transform duration-150', expanded && 'rotate-90')} />
           <ChangeBadge status={file.status} />
           <span className="flex min-w-0 flex-1 flex-col text-left md:flex-row md:items-center md:gap-1.5">
             <span className="truncate font-medium">{file.path.slice(split)}</span>
@@ -64,7 +64,7 @@ function Change({ file, onOpen, review, focus }: {
           </span>
           <SliceCodes file={file} />
           <DiffStat {...file} />
-        </Button>
+        </button>
         {onOpen && <IconButton icon="external-link" label={`Open full diff for ${file.path}`} onClick={() => onOpen(file.path)}
           className="text-muted-foreground" />}
       </div>

@@ -54,7 +54,7 @@ function DiffRowView({ tokens, mode, line, selected, onComment, marks = [] }: Di
       <span className={NUMBER}>{single ? line.newLine ?? line.oldLine : line.newLine}</span>
       {mode !== 'review' ? null : anchor !== null && onComment !== undefined ? (
         <button type="button" aria-label={`Comment on ${line.kind === 'del' ? 'removed ' : ''}line ${anchor.n}`} onClick={() => onComment(anchor.side, anchor.n)}
-          className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary text-primary-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:size-7 max-md:opacity-100">+</button>
+          className="mx-auto flex size-5 cursor-pointer items-center justify-center rounded-sm bg-primary leading-none text-primary-foreground opacity-0 transition-[color,background-color,opacity] group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary max-md:size-7 max-md:border max-md:border-hairline max-md:bg-secondary max-md:text-muted-foreground max-md:opacity-100 max-md:active:border-primary/60 max-md:active:bg-primary max-md:active:text-primary-foreground">+</button>
       ) : <span />}
       <LineCode tokens={tokens} line={line} marks={marks} />
     </div>

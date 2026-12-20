@@ -110,6 +110,8 @@ test('compact slice rows open inline and keep their place across a full-file pop
   click('Close');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(row.getAttribute('aria-expanded')).toBe('true');
+  click('modified src/a.ts');
+  expect(row.getAttribute('aria-expanded')).toBe('false');
 });
 test('a full read started on an older revision that settles after a newer revision loaded one is dropped', async () => {
   const screen = mount({ review: 'lead' });
@@ -175,6 +177,17 @@ test('Esc discards an open comment, a single line is labelled L84, and approving
   click('Comment on removed line 84');
   act(() => void document.querySelector('textarea')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   expect(document.querySelector('textarea')).toBeNull();
+  click('Comment on line 84');
+  write('Temp');
+  click('Cancel');
+  expect(document.querySelector('textarea')).toBeNull();
+  click('Comment on line 84');
+  write('Temp');
+  click('Add comment');
+  expect(button('Fix and retry (1)').disabled).toBe(false);
+  click('Delete draft');
+  expect(button('Fix and retry (0)').disabled).toBe(true);
+  expect(sessionStorage.getItem(`relay:diff-drafts:${SLICE}`)).toBeNull();
   click('Comment on line 84');
   write('Rename');
   click('Add comment');
