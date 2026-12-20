@@ -108,7 +108,7 @@ interface NavDrawerProps extends Omit<NavBodyProps, 'touch'> {
 
 /** The phone's sidebar: the same groups as `NavRail`, in a slide-over drawer from the left. */
 export function NavDrawer({ open, onOpenChange, header, groups, headings, activeId, onSelect, emptyBody, footer }: NavDrawerProps) {
-  const swipe = useSheetSwipe(open ? 'left' : null, onOpenChange);
+  const swipe = useSheetSwipe('left', onOpenChange);
   return (
     <UiSheet open={open} onOpenChange={onOpenChange}>
       <SheetContent ref={swipe.contentRef} {...swipe.dragProps} side="left" aria-describedby={undefined} className={cn('flex-row gap-0 px-0 pt-0 touch-pan-y', SURFACE)}>

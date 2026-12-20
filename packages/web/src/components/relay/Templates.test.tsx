@@ -464,7 +464,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     expect(content().style.transform).toBe('');
     expect(content().style.transition).toBe('');
 
-    // Drag past 84px dismisses and clears inline styles
+    // Drag past 84px dismisses and keeps its offset so the close animation slides on from it
     act(() => {
       dispatchPointer(handle(), 'pointerdown', 100);
       vi.advanceTimersByTime(500);
@@ -473,8 +473,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.transform).toBe('');
-    expect(content().style.transition).toBe('');
+    expect(content().style.transform).toBe('translate3d(0px, 90px, 0px)');
     onOpenChange.mockClear();
 
     // Fast short flick (>= 24px and >= 0.55 px/ms) also dismisses
@@ -486,7 +485,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.transform).toBe('');
+    expect(content().style.transform).toBe('translate3d(0px, 30px, 0px)');
 
     // Unmount mid-snap-back clears inline styles
     act(() => {
@@ -504,7 +503,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
   }
 });
 
-test('mobile left NavDrawer tracks horizontal swipe-left, ignores vertical scroll and interactive controls, snaps back short, and dismisses past threshold or flick', () => {
+test('mobile left NavDrawer swipes left from nav rows without selecting them, keeps taps, yields to vertical scroll, snaps back short, and dismisses past threshold or flick', () => {
   vi.useFakeTimers();
   try {
     setPhone(true);
@@ -527,32 +526,18 @@ test('mobile left NavDrawer tracks horizontal swipe-left, ignores vertical scrol
     const content = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
     const nav = () => content().querySelector<HTMLElement>('nav')!;
 
-    // Interactive buttons ignore drag tracking and preserve click actions
-    const closeBtn = byLabel('Close navigation', content())!;
-    act(() => {
-      dispatchPointer(closeBtn, 'pointerdown', 20, 1, 200);
-      dispatchPointer(closeBtn, 'pointermove', 20, 1, 100);
-    });
-    expect(content().style.transform).toBe('');
-    act(() => {
-      dispatchPointer(closeBtn, 'pointerup', 20, 1, 100);
-      closeBtn.click();
-    });
-    expect(onOpenChange).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    onOpenChange.mockClear();
-
+    // A still tap on a nav row (under the 6px axis lock) never starts a drag and keeps its click
     const navBtn = Array.from(nav().querySelectorAll('button')).find((b) => b.textContent?.includes('Work'))!;
     act(() => {
       dispatchPointer(navBtn, 'pointerdown', 120, 1, 200);
-      dispatchPointer(navBtn, 'pointermove', 120, 1, 80);
-    });
-    expect(content().style.transform).toBe('');
-    act(() => {
-      dispatchPointer(navBtn, 'pointerup', 120, 1, 80);
+      dispatchPointer(navBtn, 'pointermove', 122, 1, 197);
+      dispatchPointer(navBtn, 'pointerup', 122, 1, 197);
       navBtn.click();
     });
+    expect(content().style.transform).toBe('');
     expect(onSelect).toHaveBeenCalledWith('work');
+    expect(onOpenChange).not.toHaveBeenCalled();
+    onSelect.mockClear();
 
     // Vertical-dominant gesture yields to scrolling without moving the drawer
     act(() => {
@@ -592,17 +577,20 @@ test('mobile left NavDrawer tracks horizontal swipe-left, ignores vertical scrol
     expect(content().style.transform).toBe('');
     expect(content().style.transition).toBe('');
 
-    // Left drag past 84px dismisses and clears inline styles
+    // Swiping left from a nav row, the drawer's main touch surface, dismisses without selecting it and keeps the offset
     act(() => {
-      dispatchPointer(nav(), 'pointerdown', 120, 1, 200);
+      dispatchPointer(navBtn, 'pointerdown', 120, 1, 200);
       vi.advanceTimersByTime(500);
-      dispatchPointer(nav(), 'pointermove', 120, 1, 100);
-      dispatchPointer(nav(), 'pointerup', 120, 1, 100);
+      dispatchPointer(navBtn, 'pointermove', 120, 1, 100);
+    });
+    expect(content().style.transform).toBe('translate3d(-100px, 0px, 0px)');
+    act(() => {
+      dispatchPointer(navBtn, 'pointerup', 120, 1, 100);
     });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.transform).toBe('');
-    expect(content().style.transition).toBe('');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(-100px, 0px, 0px)');
     onOpenChange.mockClear();
 
     // Fast short left flick (>= 24px and >= 0.55 px/ms) dismisses
@@ -614,7 +602,7 @@ test('mobile left NavDrawer tracks horizontal swipe-left, ignores vertical scrol
     });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.transform).toBe('');
+    expect(content().style.transform).toBe('translate3d(-30px, 0px, 0px)');
 
     // Unmount mid-snap-back clears inline styles
     act(() => {

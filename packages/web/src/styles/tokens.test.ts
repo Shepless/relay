@@ -226,6 +226,7 @@ test('sheet and overlay motion is compositor-only: translate3d for drawers, opac
     expect(body, name).not.toMatch(/filter|var\(/);
     expect(body, name).toMatch(name!.startsWith('sheet') ? /transform:\s*translate3d/ : /opacity:/);
     expect(body, name).not.toMatch(name!.startsWith('sheet') ? /opacity/ : /transform/);
+    if (name!.startsWith('sheet-out')) expect(body, `${name} continues from the swipe offset`).not.toMatch(/from\s*\{/);
   }
   expect(css).toMatch(/--ease-drawer-open:\s*cubic-bezier\(0\.32, 0\.72, 0, 1\)/);
   expect(css).toMatch(/--ease-drawer-close:\s*cubic-bezier\(0\.4, 0, 1, 1\)/);

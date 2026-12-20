@@ -167,9 +167,12 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
   }, [clearReset]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!edge || dragRef.current !== null || event.button > 0 || isInteractiveDragTarget(event.target)) return;
-    clearReset();
+    if (!edge || dragRef.current !== null || event.button > 0) return;
+    // The bottom handle captures at once, so its buttons must be skipped. The left drawer is mostly buttons and only
+    // captures once a drag locks horizontally past AXIS_LOCK_PX; a still tap never locks and keeps its click.
     const locked = edge === 'bottom';
+    if (locked && isInteractiveDragTarget(event.target)) return;
+    clearReset();
     dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), locked };
     if (locked) capturePointer(event.currentTarget, event.pointerId);
   };
@@ -196,8 +199,8 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     const el = contentRef.current;
     const distance = cancelled ? 0 : Math.abs(swipeOffset(edge, drag, event));
     if (!cancelled && shouldDismissSheet(distance, performance.now() - drag.startTime)) {
+      // Keep the dragged offset: the from-less `sheet-out-*` keyframes play on from it, and setContentRef clears it on unmount.
       clearReset();
-      clearSheetMotion(el);
       onOpenChange?.(false);
       return;
     }
