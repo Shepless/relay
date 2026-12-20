@@ -1,7 +1,6 @@
 import { formatSemver, parseSemver } from '@relay-v3/contract';
 import { Fragment, useState, type ComponentProps, type ReactNode } from 'react';
 import { Icon, type IconName } from '../components/relay/Icon';
-import { ContextSwitcher as ContextButton } from '../components/relay/Extras';
 import { NavDrawer, NavGroups, NavRail, TopBar } from '../components/relay/Shell';
 import { AppShell as ShellFrame } from '../components/relay/Templates';
 import { Button } from '../components/relay/Button';
@@ -9,7 +8,7 @@ import { ContextSwitcher } from '../components/ContextSwitcher';
 import { cn } from '../ui/cn';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { useMediaQuery } from '../ui/use-media-query';
-import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet } from './header-slot';
+import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet, useMobileBackAction } from './header-slot';
 import { closeSettings, navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsOverlayHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
 
 interface AppShellProps {
@@ -71,7 +70,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
       <ContextSwitcher choices={projectChoices} projectId={project?.projectId ?? null} title={project ? projectTitle ?? project.projectId : 'Home'} onNavigate={close} />
       <Button variant="toolbar" size="sm" icon="search" aria-label="Quick switcher" aria-haspopup="dialog"
         disabled={!onOpenQuickSwitcher} className="gap-1 px-2 text-xs" onClick={() => { close(); onOpenQuickSwitcher?.(); }}>
-        Search <kbd className="font-sans text-muted-foreground">⌘K</kbd>
+        Search{!phone && <> <kbd className="font-sans text-muted-foreground">⌘K</kbd></>}
       </Button>
     </div>,
     groups: [],
@@ -87,11 +86,11 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
 }
 
 export function AppShell({ children, offline = false, projectTitle = null, ...props }: AppShellProps) {
-  const { location, unreadScreens = NONE, updateTo, onOpenQuickSwitcher } = props;
+  const { location, unreadScreens = NONE, updateTo } = props;
   const phone = useMediaQuery('(max-width: 999px)');
   const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone);
   const leading = phone ? (
-    <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} projectTitle={location.kind === 'project' ? projectTitle : null} onMenu={() => setDrawerOpen(true)} onProject={() => onOpenQuickSwitcher?.()} />
+    <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} onMenu={() => setDrawerOpen(true)} />
   ) : undefined;
   return (
     <HeaderSlotProvider>
@@ -159,13 +158,21 @@ interface SettingsDockProps {
   readonly onPick: (id: SettingsSection) => void;
 }
 
+const DOCK_SHORT_LABEL: Readonly<Record<SettingsSection, string>> = {
+  general: 'General',
+  subscriptions: 'Accounts',
+  connections: 'Connections',
+  workflows: 'Workflows',
+  server: 'Server',
+};
+
 const dockLabel = (id: SettingsSection, name: string, offline: boolean, updateAvailable: boolean): string =>
   offline ? `${name}, unavailable while offline` : id === 'server' && updateAvailable ? `${name}, update available` : name;
 
-/** One icon per System settings area, in `SETTINGS_NAV`'s order; Server & Updates is dotted while an update waits. Phones get 44 px targets and no tooltips. */
+/** One icon per System settings area, in `SETTINGS_NAV`'s order; Server & Updates is dotted while an update waits. Touch screens show short labels with no tooltips. */
 function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }: SettingsDockProps) {
   const toolbar = (
-    <div role="toolbar" aria-label="System settings" className="flex justify-between">
+    <div role="toolbar" aria-label="System settings" className={touch ? 'grid grid-cols-5 gap-0.5' : 'flex justify-between'}>
       {SETTINGS_NAV.map((item) => {
         const active = activeSection === item.id;
         const button = (
@@ -178,12 +185,13 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
             disabled={offline}
             onClick={() => onPick(item.id)}
             className={cn(
-              'relative grid cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-100 hover:bg-hairline hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
-              'size-9 touch-target',
+              'relative cursor-pointer rounded-md text-muted-foreground transition-colors duration-100 hover:bg-hairline hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
+              touch ? 'flex min-w-0 flex-col items-center justify-center gap-0.5 px-0.5 py-1.5 touch-target' : 'grid size-9 place-items-center touch-target',
               active && 'bg-sidebar-accent text-foreground',
             )}
           >
             <Icon name={NAV_ICON[item.id]} size={18} />
+            {touch && <span className="max-w-full truncate text-[10px] leading-3 font-medium">{DOCK_SHORT_LABEL[item.id]}</span>}
             {item.id === 'server' && updateAvailable && !offline && <span aria-hidden="true" className="absolute top-1 left-[calc(50%+4px)] size-1.5 rounded-full bg-primary ring-2 ring-sidebar" />}
           </button>
         );
@@ -201,33 +209,29 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
   return touch ? toolbar : <TooltipProvider>{toolbar}</TooltipProvider>;
 }
 
+const LEADING_BTN = 'relative grid size-9 touch-target cursor-pointer shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary';
+
 interface PhoneLeadingProps {
   readonly menuDot: boolean;
   readonly drawerOpen: boolean;
-  /** The project chip's name; none on Home. */
-  readonly projectTitle: string | null;
   readonly onMenu: () => void;
-  readonly onProject: () => void;
 }
 
-/** The phone bar's menu button (dotted while anything elsewhere wants the owner) and, in a project, its chip. */
-function PhoneLeading({ menuDot, drawerOpen, projectTitle, onMenu, onProject }: PhoneLeadingProps) {
-  return (
-    <>
-      <button
-        type="button"
-        aria-label="Open navigation"
-        aria-expanded={drawerOpen}
-        onClick={onMenu}
-        className="relative grid size-9 touch-target cursor-pointer shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-      >
-        <Icon name="menu" size={18} />
-        {menuDot && <span role="img" aria-label="Needs attention" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />}
+/** The phone bar's back button while drilled in, or its menu button (dotted while anything elsewhere wants the owner). */
+function PhoneLeading({ menuDot, drawerOpen, onMenu }: PhoneLeadingProps) {
+  const mobileBack = useMobileBackAction();
+  if (mobileBack !== null) {
+    return (
+      <button key="back" type="button" aria-label={`Back to ${mobileBack.label}`} onClick={mobileBack.onBack} className={LEADING_BTN}>
+        <Icon name="arrow-left" size={18} />
       </button>
-      {projectTitle !== null && (
-        <ContextButton project={projectTitle} label={projectTitle} aria-haspopup="dialog" aria-label={`Switch project: ${projectTitle}`} onClick={onProject} className="touch-target w-auto max-w-28 cursor-pointer" />
-      )}
-    </>
+    );
+  }
+  return (
+    <button key="menu" type="button" aria-label="Open navigation" aria-expanded={drawerOpen} onClick={onMenu} className={LEADING_BTN}>
+      <Icon name="menu" size={18} />
+      {menuDot && <span role="img" aria-label="Needs attention" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />}
+    </button>
   );
 }
 

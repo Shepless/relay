@@ -1,4 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
+import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -199,10 +200,12 @@ interface MasterDetailProps {
 
 export function MasterDetail({ phoneDetail, rail, railHeader, detailHeader, listBar, toolbar, children }: MasterDetailProps) {
   const phone = useMediaQuery(BELOW_MD);
+  const slot = useHeaderSlot();
   const [opened, setOpened] = useState(false);
   const listboxRef = useRef<HTMLDivElement>(null);
   const detail = phoneDetail ?? { open: opened, backLabel: 'List', onBack: () => setOpened(false) };
   const pushed = phone && detail.open;
+  useMobileBack(pushed ? { label: detail.backLabel, onBack: detail.onBack } : null);
   const wasPushed = useRef(false);
   useLayoutEffect(() => {
     if (wasPushed.current && !pushed && listboxRef.current) entryOption(listboxRef.current)?.focus();
@@ -222,7 +225,7 @@ export function MasterDetail({ phoneDetail, rail, railHeader, detailHeader, list
         </div>
         {(!phone || pushed) && (
           <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {pushed && <DrillBar autoFocus backLabel={detail.backLabel} onBack={detail.onBack} />}
+            {pushed && slot === null && <DrillBar autoFocus backLabel={detail.backLabel} onBack={detail.onBack} />}
             {detailHeader != null && <div className="flex shrink-0 flex-col gap-2.5 px-4 py-3 md:px-6 md:py-4">{detailHeader}</div>}
             {listBar != null && <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-1 text-sm text-muted-foreground tabular-nums md:px-6">{listBar}</div>}
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6">{children}</div>

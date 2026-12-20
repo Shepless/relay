@@ -113,7 +113,7 @@ export function NavDrawer({ open, onOpenChange, header, groups, headings, active
       <SheetContent side="left" aria-describedby={undefined} className={cn('flex-row gap-0 px-0 pt-0', SURFACE)}>
         <SheetTitle className="sr-only">Navigation</SheetTitle>
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-15 shrink-0 items-center gap-1 pr-1 pl-2">
+          <div className="flex h-15 shrink-0 items-center gap-1 px-2.5">
             <div className="min-w-0 flex-1">{header}</div>
             <SheetClose asChild>
               <IconButton icon="x" label="Close navigation" size="md" />
@@ -130,7 +130,7 @@ export function NavDrawer({ open, onOpenChange, header, groups, headings, active
 }
 
 interface TopBarProps {
-  /** Before the page header: the phone's menu button and project chip. */
+  /** Before the page header: the phone's menu or back button. */
   readonly leading?: ReactNode;
   /** A HeaderSlotOutlet (the screens' PageHeaders portal into it). */
   readonly children: ReactNode;

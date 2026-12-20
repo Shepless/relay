@@ -1,8 +1,6 @@
-import { Children, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
+import { Children, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
-import { RelayLogo } from '../../ui/relay-logo';
 import { Icon, type IconName } from './Icon';
-import { Monogram } from './Badge';
 
 type ChipProps = {
   readonly icon?: IconName;
@@ -254,27 +252,6 @@ export function TextLink({ arrow, onClick, children }: TextLinkProps) {
     <button type="button" onClick={onClick} className="inline-flex shrink-0 items-center gap-1 rounded-sm text-[13px] font-medium whitespace-nowrap text-foreground underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
       {children}
       {arrow ? <Icon name="arrow-right" size={14} className="text-muted-foreground" /> : null}
-    </button>
-  );
-}
-
-interface ContextSwitcherProps extends Omit<ComponentProps<'button'>, 'children'> {
-  /** A project name shows its Monogram; omit for the Relay mark (All projects). */
-  readonly project?: string;
-  readonly label: string;
-}
-
-/** The brand and project switcher: Relay's mark on Home, the project's Monogram inside one. Use it as the trigger of a Popover (desktop) or to open a picker Sheet (mobile). */
-export function ContextSwitcher({ project, label, type = 'button', className, ...rest }: ContextSwitcherProps) {
-  return (
-    <button
-      type={type}
-      className={cn('flex h-9 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-sm font-medium text-foreground hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary aria-expanded:bg-secondary', className)}
-      {...rest}
-    >
-      {project ? <Monogram name={project} /> : <RelayLogo className="size-5" />}
-      <span className="min-w-0 flex-1 truncate text-left">{label}</span>
-      <Icon name="chevrons-up-down" size={14} className="shrink-0 text-muted-foreground" />
     </button>
   );
 }

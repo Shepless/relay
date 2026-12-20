@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
 import { navigate } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Icon } from './Icon';
@@ -64,10 +65,12 @@ interface DrillPageProps {
  * this (milestone, trigger, knowledge pack), so going in and coming back always works the same way.
  */
 export function DrillPage({ title, backLabel, backTo, meta, actions, footer, overlays, flush, children }: DrillPageProps) {
+  const slot = useHeaderSlot();
+  useMobileBack({ label: backLabel, onBack: () => navigate(backTo) });
   return (
     <>
-      <PageHeader title={title} actions={actions} />
-      <DrillBar backLabel={backLabel} onBack={() => navigate(backTo)} meta={meta} />
+      <PageHeader title={title} meta={meta} actions={actions} />
+      {slot === null && <DrillBar backLabel={backLabel} onBack={() => navigate(backTo)} meta={meta} />}
       <MobileBody flush={flush}>{children}</MobileBody>
       {footer ? <MobileFooter>{footer}</MobileFooter> : null}
       {overlays}
