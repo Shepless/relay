@@ -21,7 +21,18 @@ import { messageOf } from '../transport/error';
 /** How a linked slice row or milestone stands out: calm, from the highlight tokens, over its usual border and fill. */
 export const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-inset ring-primary/30';
 
-const name = (milestone: Milestone) => (milestone.code === null ? milestone.title : `${milestone.code} · ${milestone.title}`);
+const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** A milestone's code when it adds something beyond the title; skips slug codes that repeat it (e.g. `side-requests` / `Side Requests`). */
+export function shownMilestoneCode({ code, title }: Pick<Milestone, 'code' | 'title'>): string | null {
+  if (code === null) return null;
+  return normalize(code) === normalize(title) ? null : code;
+}
+
+const name = (milestone: Milestone) => {
+  const code = shownMilestoneCode(milestone);
+  return code === null ? milestone.title : `${code} · ${milestone.title}`;
+};
 
 /** The records attached to a milestone as calm header chips (each reaches all its slices), with the reason a failed detach or open gives. */
 export function MilestoneAttachments({ projectId, milestone, readOnly = false }: { readonly projectId: string; readonly milestone: Milestone; readonly readOnly?: boolean }) {
@@ -41,9 +52,10 @@ export function MilestoneAttachments({ projectId, milestone, readOnly = false }:
 export function MilestoneProgress({ milestone, thin = false }: { readonly milestone: Milestone; readonly thin?: boolean }) {
   const merged = milestone.slices.filter((slice) => isDone(statusOf(slice))).length;
   const total = milestone.slices.length;
+  if (total === 0) return <span className="text-xs text-muted-foreground">No slices planned</span>;
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2">
-      <Progress value={total === 0 ? 0 : (merged / total) * 100} className={thin ? 'h-[3px] min-w-0 flex-1' : 'w-24 shrink-0'} />
+      <Progress value={(merged / total) * 100} className={thin ? 'h-[3px] min-w-0 flex-1' : 'w-24 shrink-0'} />
       <span className="text-xs whitespace-nowrap tabular-nums text-muted-foreground">{merged}/{total} merged</span>
     </span>
   );
@@ -206,7 +218,7 @@ export function ArchivedMilestones({ archived, busy, onUnarchive, layout }: { re
                   <StatusRow
                     layout={layout}
                     tone="archived"
-                    code={milestone.code}
+                    code={shownMilestoneCode(milestone)}
                     title={milestone.title}
                     meta={<MilestoneProgress milestone={milestone} />}
                     cue={milestone.archivedAt === undefined ? null : `Archived ${ago(milestone.archivedAt)}`}

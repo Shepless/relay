@@ -1,4 +1,4 @@
-import type { SliceId } from '@relay-v3/contract';
+import { isDone, type SliceId } from '@relay-v3/contract';
 import { useState, type MouseEvent, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { messageOf } from '../transport/error';
@@ -30,8 +30,9 @@ function quickOf({ slice, status }: Entry, index: PlanIndex): Quick | null {
 
 const QUICK_RPC = { Build: 'pipeline.build', Stop: 'pipeline.stop', Retry: 'pipeline.retry' } as const;
 
-/** Checks met and tasks done; before a build only the tasks, as nothing has been checked yet. */
+/** Checks met and tasks done; omitted once done, and before a build only the tasks, as nothing has been checked yet. */
 function countsOf({ slice, status }: Entry): string | null {
+  if (isDone(status)) return null;
   const parts = [
     status.kind !== 'planned' && slice.checks !== undefined && slice.checks.total > 0 ? `${slice.checks.met}/${slice.checks.total} checks` : null,
     slice.tasks !== undefined && slice.tasks.total > 0 ? `${slice.tasks.done}/${slice.tasks.total} tasks` : null,

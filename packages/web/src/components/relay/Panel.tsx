@@ -212,13 +212,13 @@ function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, ba
       <span className="flex w-5 shrink-0 justify-center"><RowLead tone={tone} icon={icon} /></span>
       <div className="flex min-w-0 items-center gap-2.5 md:contents">
         {code != null ? <span className={cn('min-w-5.5 shrink-0', CAPTION)}>{code}</span> : null}
-        <span className="label flex-1 truncate max-md:text-sm md:min-w-20">{title}</span>
+        <span className="label flex-1 max-md:line-clamp-2 max-md:text-sm max-md:whitespace-normal md:min-w-20 md:truncate">{title}</span>
         {link}
       </div>
       <div className={cn('col-start-2 row-start-2 flex min-w-0 items-center gap-2 whitespace-nowrap md:max-w-[55%] md:gap-3.5', CAPTION)}>
         {workType ? <span className="md:[@media(max-width:1100px)]:hidden"><WorkTypeLabel type={workType} /></span> : null}
         {meta != null ? <span className="truncate md:[@media(max-width:1100px)]:hidden">{meta}</span> : null}
-        {cue != null ? <span className="truncate">{cue}</span> : null}
+        {cue != null ? <span className="shrink-0">{cue}</span> : null}
         {badge != null ? <span className="max-md:order-first max-w-[65%] shrink-0 truncate only:max-w-full md:[@media(max-width:1100px)]:max-w-full md:min-w-16 md:text-right">{badge}</span> : null}
       </div>
       {actions ?? (onClick ? <Icon name="chevron-right" className="col-start-3 row-span-2 row-start-1 text-muted-foreground md:hidden" /> : null)}

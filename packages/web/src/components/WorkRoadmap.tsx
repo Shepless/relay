@@ -1,7 +1,7 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BuildReady, plannedIn } from './BuildReady';
-import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
+import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, shownMilestoneCode, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
 import { MilestoneBranch } from './MilestoneBranch';
 import { PhoneRoadmap } from './PhoneRoadmap';
 import { Button, ButtonGroup } from './relay/Button';
@@ -146,12 +146,13 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
     <Rail label="Milestones" count={plan.milestones.length}>
       {plan.milestones.map((each) => {
         const tone = MILESTONE_STATUS_TONE[each.status];
+        const code = shownMilestoneCode(each);
         const highlighted = highlightMilestoneIds.has(each.milestoneId);
         return (
           <RailItem key={each.milestoneId} selected={each.milestoneId === milestone?.milestoneId} onClick={() => onChoose(each.milestoneId)}>
             <span data-highlighted={highlighted || undefined} className={cn('flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-1 tabular-nums', highlighted && HIGHLIGHT)}>
               <Row gap={2}>
-                {each.code !== null && <Text variant="caption" muted>{each.code}</Text>}
+                {code !== null && <Text variant="caption" muted>{code}</Text>}
                 <Text variant="label" truncate className="flex-1">{each.title}</Text>
                 <WorkStatus {...tone} />
               </Row>
@@ -169,10 +170,11 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, highlig
   if (!milestone) return <MasterDetail {...layout}>{empty ?? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />}</MasterDetail>;
   const entries = matchingEntries(milestone, index, filter);
   const status = MILESTONE_STATUS_TONE[milestone.status];
+  const code = shownMilestoneCode(milestone);
   const header = (
     <>
       <Row gap={2} wrap>
-        {milestone.code !== null && <Text variant="caption" muted className="tabular-nums">{milestone.code}</Text>}
+        {code !== null && <Text variant="caption" muted className="tabular-nums">{code}</Text>}
         <Text as="h2" variant="title" truncate>{milestone.title}</Text>
         <WorkStatus {...status} />
         <Spacer />

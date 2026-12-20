@@ -427,3 +427,71 @@ test('Roadmap approval targets the selected gate', async () => {
   await click(button('Approve', dialog() as HTMLElement));
   expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
 });
+
+test('done slices omit checks and tasks counters while planned and in-flight slices keep them', async () => {
+  const RELEASED = sid(12);
+  const screen = await render();
+  await screen.show('plan', {
+    milestones: [{
+      ...PLAN.milestones[0]!,
+      slices: [
+        slice(MERGED, 'Contract', { state: 'completed', checks: { met: 2, total: 2 }, tasks: { done: 2, total: 2 }, updatedAt: Date.now() - 2 * HOUR }),
+        slice(RELEASED, 'Shipped', { state: 'released', checks: { met: 3, total: 3 }, tasks: { done: 4, total: 4 }, updatedAt: Date.now() - HOUR }),
+        slice(READY, 'Screen', { tasks: { done: 1, total: 3 } }),
+        slice(RUNNING, 'Engine', { state: 'active', currentStep: 'build', checks: { met: 2, total: 4 }, tasks: { done: 3, total: 3 } }),
+      ],
+    }],
+  });
+  expect(card(MERGED).textContent).not.toMatch(/\d+\/\d+ (?:checks|tasks)/);
+  expect(card(RELEASED).textContent).not.toMatch(/\d+\/\d+ (?:checks|tasks)/);
+  expect(card(READY).textContent).toContain('1/3 tasks');
+  expect(card(RUNNING).textContent).toContain('2/4 checks');
+  expect(card(RUNNING).textContent).toContain('3/3 tasks');
+});
+
+test.each([['desktop', false], ['phone', true]])('zero-slice milestones show calm copy with no progress bar and deduplicate slug codes on %s', async (_where, phone) => {
+  const EMPTY = id(103) as MilestoneId;
+  if (phone) window.matchMedia = PHONE;
+  try {
+    const screen = await render();
+    await screen.show('plan', {
+      milestones: [
+        PLAN.milestones[0]!,
+        { milestoneId: EMPTY, code: 'side-requests', title: 'Side Requests', purpose: '', status: 'scoped', slices: [] },
+      ],
+    });
+    const row = phone
+      ? Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes('Side Requests'))!
+      : railItem('Side Requests');
+    expect(row.textContent).toContain('No slices planned');
+    expect(row.textContent).not.toContain('0/0 merged');
+    expect(row.textContent).not.toContain('side-requests');
+    expect(row.querySelector('[role="progressbar"]')).toBeNull();
+    expect(document.body.textContent).toContain('M6');
+    if (!phone) {
+      await click(row);
+      const header = document.querySelector('h2')?.parentElement?.parentElement;
+      expect(header?.textContent).toContain('No slices planned');
+      expect(header?.textContent).not.toContain('side-requests');
+      expect(header?.querySelector('[role="progressbar"]')).toBeNull();
+    }
+  } finally {
+    delete (window as Partial<Window>).matchMedia;
+  }
+});
+
+test('at 390px the milestone list places Build ready in the footer outside the scroll body', async () => {
+  window.matchMedia = PHONE;
+  try {
+    const screen = await render();
+    const row = Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes('Work screen'))!;
+    const buildAll = button('Build ready · 3');
+    const body = row.parentElement?.parentElement;
+    expect(body?.contains(buildAll)).toBe(false);
+    expect(body?.nextElementSibling?.contains(buildAll)).toBe(true);
+    await click(buildAll);
+    expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
+  } finally {
+    delete (window as Partial<Window>).matchMedia;
+  }
+});
