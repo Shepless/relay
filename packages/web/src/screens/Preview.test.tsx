@@ -118,6 +118,8 @@ const DETECTION = {
 };
 test('retry resubscribes, device controls resize the sandbox and stopping disables navigation', () => {
   const screen = renderPreview();
+  expect(find('main [role="status"]').getAttribute('aria-label')).toBe('Reading the preview');
+  expect(find('main').textContent).not.toContain('Reading the preview…');
   screen.say({ type: 'sub.error', subId: screen.subOf('preview'), error: { code: 'failed', message: 'The project engine stopped' } });
   expect(textOf('main [role="alert"]')).toContain('The project engine stopped');
   const failedSub = screen.subOf('preview');
@@ -156,14 +158,15 @@ test.each([[false], [true]])('first run (phone: %s): detects the stack, then Aut
   click(control('Configure manually'));
   act(() => screen.root.unmount());
 });
-test('a running preview whose source moved on offers Restart preview, and the banner is gone once it is current', () => {
+test('a running preview whose source moved on offers inline Update in the header pill, and it clears once current', () => {
   const screen = renderPreview();
   screen.show(web('running', { sourceUpdated: true }), 1);
-  expect(textOf('main')).toContain('Source updated');
-  click(control('Restart preview'));
+  expect(find('header').textContent).toContain('Update');
+  expect(find('main').textContent).not.toContain('Source updated');
+  click(control('Update'));
   expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'restart' });
   screen.show(web('running'), 2);
-  expect(textOf('main')).not.toContain('Source updated');
+  expect(find('header').textContent).not.toContain('Update');
   act(() => screen.root.unmount());
 });
 test('Failed: the callout names the failure with its log tail, Ask Lead to fix goes to Lead chat, Restart and Open logs act', async () => {
@@ -188,6 +191,10 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   const screen = renderPreview();
   screen.show(consoleStatus('running', { lastExitCode: 1 }), 1);
   expect(document.querySelector('iframe')).toBeNull();
+  const cmdPill = find('header [aria-label="Command"]').textContent;
+  expect(cmdPill).toContain('npm run worker --queue=emails');
+  expect(cmdPill).toContain('pid 48213');
+  expect(cmdPill).toContain('exit 1');
   output(screen, ['boot', '\x1b[31mfailed\x1b[0m job 7', 'retrying']);
   clickLine(1);
   clickLine(2); // a plain click moves the selection on a desktop; only Shift extends it
@@ -277,16 +284,16 @@ test('the Dev Bridge counts only messages from the frame itself at the preview o
   post({ type: 'route', route: '/evil' }, 'null');
   post({ type: 'route', route: '/evil' }, 'http://p-a.preview.test', window);
   post({ type: 'console', level: 'warn', message: 'meh' });
-  expect(find('main').textContent).not.toContain('/evil');
+  expect(find('header').textContent).not.toContain('/evil');
   post({ type: 'route', route: '/billing' });
   post({ type: 'console', level: 'error', message: 'bad' });
   post({ type: 'network', status: 500 });
   post({ type: 'network', status: 200 });
-  expect(find('main').textContent).toContain('/billing');
+  expect(find('header').textContent).toContain('/billing');
   expect(control('Logs, 2 console errors').textContent).toContain('2');
   click(control('Reload'));
   await screen.answer('preview.control', { ok: true });
-  expect(find('main').textContent).not.toContain('/billing');
+  expect(find('header').textContent).not.toContain('/billing');
   post({ type: 'error', message: 'bad' });
   screen.show(web('running', { url: 'http://p-a.preview.test/', startedAt: 99 }), 2);
   // so is Stop then Start on the same address
@@ -333,6 +340,8 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   expect(control('Stop').hasAttribute('disabled')).toBe(false);
   await act(async () => screen.say({ type: 'rpc.error', callId: screen.calls('preview.control').at(-1)?.callId, error: { code: 'failed', message: 'port in use' } }));
   expect(textOf('main [role="alert"]')).toBe('port in use');
+  click(control('Dismiss error'));
+  expect(document.querySelector('main [role="alert"]')).toBeNull();
   expect(screen.sent.some((message) => message.type === 'stream.sub')).toBe(false);
   click(control('Logs'));
   expect(screen.sent.find((message) => message.type === 'stream.sub')?.stream).toEqual({ name: 'previewLog', projectId: 'p-a' });
@@ -415,8 +424,13 @@ test('LogsSheet: service and Browser console chips, pause and resume, ANSI-strip
 test('MobileControlsSheet at 390px: branch, address, services, actions, Keep running, Stop and Configure; Console, Failed and First-run variants', async () => {
   const screen = renderPreview(true);
   const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
-  screen.show(web('running', { services: [{ name: 'api', state: 'running' }, { name: 'web', state: 'failed', exitCode: 1 }] }), 1);
+  screen.show(web('running', { sourceUpdated: true, services: [{ name: 'api', state: 'running' }, { name: 'web', state: 'failed', exitCode: 1 }] }), 1);
+  expect(find('header').contains(control('Source updated, restart'))).toBe(true);
   click(control('Preview controls'));
+  expect(textOf('[role="dialog"] [role="status"]')).toContain('Source updated');
+  click(within(find('[role="dialog"] [role="status"]'), 'Restart'));
+  expect(controls().at(-1)).toEqual({ action: 'restart' });
+  await screen.answer('preview.control', { ok: true });
   click(control('Keep running'));
   expect(controls().at(-1)).toEqual({ action: 'pin', pinned: true });
   await screen.answer('preview.control', { ok: true });
@@ -490,7 +504,7 @@ test('web-compose: restart, rebuild and start without startedAt reset LogsSheet,
   screen.show(compose('running'), 1);
   postBridge({ type: 'route', route: '/billing', scrollY: 0 });
   postBridge({ type: 'console', level: 'error', message: 'TypeError: stale' });
-  click(control('Annotate'));
+  click(control('Feedback'));
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   click(control('Logs, 1 console error'));
   expect(logSubs()).toBe(1);
@@ -544,22 +558,22 @@ test('Fullscreen fills the window around the same frame, keeps the page tools an
   screen.show(web('running'), 1);
   const frame = find('iframe');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  click(control('Fullscreen'));
+  click(menu('Fullscreen'));
   const stage = find('[role="dialog"]');
   expect(stage.getAttribute('aria-label')).toBe('Fullscreen preview');
   expect(find('iframe')).toBe(frame);
   const names = Array.from(stage.querySelectorAll('button, a')).map((each) => each.getAttribute('aria-label') ?? each.textContent.trim());
-  for (const label of ['Reload', 'Annotate', 'Logs', 'Open in new tab', 'Exit fullscreen']) expect(names).toContain(label);
+  for (const label of ['Reload', 'Feedback', 'Logs', 'Open in new tab', 'Exit fullscreen']) expect(names).toContain(label);
   expect(stage.querySelector('[role="radiogroup"], [role="group"]')).not.toBeNull();
   // annotating works from the bar and Escape leaves fullscreen first, not the annotate session
-  click(within(stage, 'Annotate'));
+  click(within(stage, 'Feedback'));
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   press(document.body, 'Escape');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   expect(find('iframe')).toBe(frame);
   // in-place Reload keeps fullscreen open, whereas stopping or failing clears fullscreen so a later restart does not snap back
-  click(control('Fullscreen'));
+  click(menu('Fullscreen'));
   click(within(find('[role="dialog"]'), 'Reload'));
   await screen.answer('preview.control', { ok: true });
   expect(find('[role="dialog"]').getAttribute('aria-label')).toBe('Fullscreen preview');
@@ -567,12 +581,12 @@ test('Fullscreen fills the window around the same frame, keeps the page tools an
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   screen.show(web('running'), 3);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  click(control('Fullscreen'));
+  click(menu('Fullscreen'));
   screen.show(web('failed', { lastExitCode: 1 }), 4);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   screen.show(web('running'), 5);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  click(control('Fullscreen'));
+  click(menu('Fullscreen'));
   const reloadedFrame = find('iframe');
   click(within(find('[role="dialog"]'), 'Exit fullscreen'));
   expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -599,46 +613,56 @@ test('?target= starts the matching worktree once, is stripped in place, and a mi
   const gone = deepLink('/work/removed');
   gone.show(web('stopped'), 1);
   expect(controls(gone)).toEqual([]);
+  expect(textOf('main [role="status"]')).toContain('worktree is gone');
+  click(control('Dismiss notice'));
+  expect(document.querySelector('main [role="status"]')).toBeNull();
   act(() => gone.root.unmount());
   const unset = deepLink(FEATURE.path);
   unset.show(status('stopped'), 1);
   expect(controls(unset)).toEqual([]);
   act(() => unset.root.unmount());
 });
-test('Preview Browser control: hidden when unavailable or omitted; Browser, Opening… and open states in the toolbar, fullscreen bar, ⋯ menu and phone sheet', async () => {
+test('Preview Browser control: hidden when unavailable or omitted; Preview Browser, Opening… and Close Preview Browser in the ⋯ menu and fullscreen bar', async () => {
   const screen = renderPreview();
   let rev = 0;
   const controls = () => screen.calls('preview.control').map((message) => message.call?.input);
   const names = (root: ParentNode) => Array.from(root.querySelectorAll('button'), (each) => each.getAttribute('aria-label') ?? each.textContent.trim());
-  const hasMenuItem = (item: string) => {
+  const menuEntry = (item: string) => {
     press(control('More preview actions'), 'Enter');
-    const found = all('[role="menuitem"]').some((each) => each.textContent.startsWith(item));
+    const found = all('[role="menuitem"]').find((each) => each.textContent.startsWith(item));
+    return found;
+  };
+  const hasMenuItem = (item: string) => {
+    const found = menuEntry(item) !== undefined;
     press(document.body, 'Escape');
     return found;
   };
   for (const browser of [undefined, { state: 'unavailable', reason: 'no Chromium on this host' }]) {
     screen.show(web('running', { browser }), ++rev);
-    expect([names(document.body).includes('Browser'), hasMenuItem('Close Preview Browser')]).toEqual([false, false]);
-    click(control('Fullscreen'));
-    expect(names(find('[role="dialog"]'))).not.toContain('Browser');
+    expect([hasMenuItem('Preview Browser'), hasMenuItem('Close Preview Browser')]).toEqual([false, false]);
+    click(menu('Fullscreen'));
+    expect(names(find('[role="dialog"]'))).not.toContain('Open in Preview Browser');
     press(document.body, 'Escape');
   }
   screen.show(web('stopped', { browser: { state: 'closed', reason: null } }), ++rev);
-  expect(control('Browser').hasAttribute('disabled')).toBe(true);
+  expect(menuEntry('Preview Browser')?.hasAttribute('data-disabled')).toBe(true);
+  press(document.body, 'Escape');
   screen.show(web('running', { browser: { state: 'closed', reason: null } }), ++rev);
-  click(control('Browser'));
+  click(menu('Preview Browser'));
   expect(controls().at(-1)).toEqual({ action: 'openBrowser' });
   await screen.answer('preview.control', { ok: true });
   expect(hasMenuItem('Close Preview Browser')).toBe(false);
   screen.show(web('running', { browser: { state: 'launching', reason: null } }), ++rev);
-  expect(control('Opening…').hasAttribute('disabled')).toBe(true);
+  expect(menuEntry('Opening…')?.hasAttribute('data-disabled')).toBe(true);
+  press(document.body, 'Escape');
   screen.show(web('running', { browser: { state: 'open', reason: null } }), ++rev);
-  expect(control('Browser').getAttribute('aria-pressed')).toBe('true');
-  click(control('Browser'));
+  expect(menuEntry('Preview Browser')?.textContent).toContain('Open');
+  press(document.body, 'Escape');
+  click(menu('Preview Browser'));
   expect(controls().at(-1)).toEqual({ action: 'openBrowser' });
   await screen.answer('preview.control', { ok: true });
-  click(control('Fullscreen'));
-  expect(names(find('[role="dialog"]'))).toContain('Browser');
+  click(menu('Fullscreen'));
+  expect(names(find('[role="dialog"]'))).toContain('Focus Preview Browser');
   press(document.body, 'Escape');
   click(menu('Close Preview Browser'));
   expect(controls().at(-1)).toEqual({ action: 'closeBrowser' });
@@ -671,7 +695,7 @@ test('Preview Browser control in the phone controls sheet: touch Browser, Openin
 test('lightweight web feedback: click drops a point pin, drag draws a box pin, floating popover edits notes and submits preview.annotate', async () => {
   const screen = renderPreview();
   screen.show(web('running'), 1);
-  click(control('Annotate'));
+  click(control('Feedback'));
   expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   const capture = find('[data-annotate-capture]');
   const pointer = (type: string, x: number, y: number) =>
@@ -706,7 +730,7 @@ test('lightweight web feedback: click drops a point pin, drag draws a box pin, f
 test('Escape while annotating closes an open Logs sheet first, then collapses the open pin, then leaves feedback mode', () => {
   const screen = renderPreview();
   screen.show(web('running'), 1);
-  click(control('Annotate'));
+  click(control('Feedback'));
   const capture = find('[data-annotate-capture]');
   const pointer = (type: string, x: number, y: number) =>
     act(() => void capture.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })));

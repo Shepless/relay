@@ -42,7 +42,7 @@ const copyText = (rows: readonly Row[]): string => rows.map((row) => `${row.sour
 
 function LogRows({ rows, showSource }: { readonly rows: readonly Row[]; readonly showSource: boolean }) {
   return (
-    <div role="log" aria-live="polite" className="code min-h-24 rounded-md border border-border bg-card p-3">
+    <div role="log" aria-live="polite" className="code min-h-24 flex-1 bg-background px-4 py-2.5 text-xs leading-[18px] md:px-6">
       {rows.length === 0 ? <span className="text-muted-foreground">No log lines yet.</span> : rows.map((row) => (
         <div key={row.key} className={cn('flex gap-2 whitespace-pre-wrap break-all', row.failure && 'text-destructive')}>
           {row.at === null ? null : <span className="hidden shrink-0 text-muted-foreground md:inline">{clock(row.at)}</span>}
@@ -92,17 +92,19 @@ export function LogsSheet({ projectId, services, browser, count, branch, onClose
       title="Preview logs"
       badges={<span className="caption text-muted-foreground">{captionOf(frozen !== null, branch)}</span>}
       below={
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 pb-3 md:px-6">
-          <div className="min-w-0 flex-1 overflow-x-auto"><SegmentedControl aria-label="Filter by source" size="sm" items={filters} value={active} onValueChange={pick} /></div>
+        <div className="flex shrink-0 items-center gap-1 border-b border-hairline pr-2 pb-2.5 pl-4 md:pr-4 md:pl-6">
+          <div className="min-w-0 flex-1 overflow-x-auto scrollbar-none [mask-image:linear-gradient(90deg,black_85%,transparent)]">
+            <SegmentedControl aria-label="Filter by source" size="sm" items={filters} value={active} onValueChange={pick} />
+          </div>
           <IconButton icon={frozen === null ? 'pause' : 'play'} label={frozen === null ? 'Pause stream' : 'Resume stream'} onClick={() => setFrozen(frozen === null ? live : null)} />
           <CopyButton label="Copy logs" text={copyText(rows)} />
         </div>
       }
     >
-      <div className="flex min-w-0 flex-col gap-2 p-4 md:px-6">
+      <div className="flex min-h-full min-w-0 flex-col">
         <LogRows rows={rows} showSource={active === ALL} />
         {log.ended !== null && (
-          <div role="alert" className="small flex items-center justify-between gap-2 text-destructive">
+          <div role="alert" className="small flex items-center justify-between gap-2 border-t border-hairline bg-card px-4 py-2 text-destructive md:px-6">
             <span className="min-w-0">{log.ended}</span>
             <Button size="sm" icon="rotate-cw" onClick={log.retry}>Reconnect</Button>
           </div>

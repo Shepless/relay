@@ -1,8 +1,10 @@
 import type { PreviewTarget } from '@relay-v3/contract';
 import { useMemo } from 'react';
+import { cn } from '../../ui/cn';
 import { useLastReady, useView } from '../../transport/react';
 import { indexOf, type PlanIndex } from '../work-index';
 import { Select } from '../relay/Form';
+import { Icon } from '../relay/Icon';
 import { isLive, type Control, type Status } from './preview-state';
 
 /** The Select's value for the project's own checkout; a branch/worktree is keyed by its folder. */
@@ -36,7 +38,7 @@ interface TargetPickerProps {
   readonly status: Status;
   readonly busy: boolean;
   readonly control: (input: Control) => void;
-  /** Fill the width (the phone controls sheet) instead of the toolbar's 12rem. */
+  /** Fill the width as a hairline row (the phone controls sheet) instead of the header pill. */
   readonly block?: boolean;
 }
 
@@ -51,14 +53,18 @@ export function TargetPicker({ projectId, status, busy, control, block }: Target
     control({ action: isLive(status.state) ? 'restart' : 'start', target });
   };
   return (
-    <Select
-      aria-label="Branch or worktree"
-      size="sm"
-      disabled={busy}
-      className={block ? 'w-full' : 'w-48'}
-      value={targetKey(status)}
-      onValueChange={onChange}
-      options={[{ value: OWN_CHECKOUT, label: own === undefined ? 'Project checkout' : targetLabel(own, entries) }, ...worktrees.map((each) => ({ value: each.path, label: targetLabel(each, entries) }))]}
-    />
+    <span className={cn('relative inline-flex min-w-0 items-center', block ? 'w-full' : 'max-w-[190px] shrink-0')}>
+      <Icon name="git-branch" size={14} className={cn('pointer-events-none absolute text-muted-foreground', block ? 'left-0' : 'left-2.5')} />
+      <Select
+        aria-label="Branch or worktree"
+        size="sm"
+        variant={block ? 'ghost' : 'toolbar'}
+        disabled={busy}
+        className={block ? 'touch-row w-full rounded-none border-b border-hairline pr-0 pl-6' : 'w-full pr-2 pl-7 text-[12.5px]'}
+        value={targetKey(status)}
+        onValueChange={onChange}
+        options={[{ value: OWN_CHECKOUT, label: own === undefined ? 'Project checkout' : targetLabel(own, entries) }, ...worktrees.map((each) => ({ value: each.path, label: targetLabel(each, entries) }))]}
+      />
+    </span>
   );
 }

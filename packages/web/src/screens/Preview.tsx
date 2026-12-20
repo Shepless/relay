@@ -12,13 +12,15 @@ import { useDevBridge, type BridgePick, type CapturePin } from '../components/pr
 import { WebCanvas } from '../components/preview/WebCanvas';
 import { Badge } from '../components/relay/Badge';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
-import { Icon } from '../components/relay/Icon';
+import { Skeleton } from '../components/relay/Extras';
+import { Icon, Spinner, type IconName } from '../components/relay/Icon';
 import { ActionMenu } from '../components/relay/Menu';
 import { EmptyState } from '../components/relay/Panel';
-import { PageHeader, Toolbar } from '../components/relay/Shell';
-import { StatusBadge, StatusDot, StatusIcon } from '../components/relay/Status';
+import { PageHeader } from '../components/relay/Shell';
+import { StatusDot } from '../components/relay/Status';
 import { CanvasPage } from '../components/relay/Templates';
 import { ViewportSwitch, type ViewportMode } from '../components/relay/ViewportSwitch';
+import { cn } from '../ui/cn';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
@@ -61,7 +63,8 @@ function usePreviewControl(projectId: string) {
     },
     [socket, projectId],
   );
-  return { control, busy: pending.length > 0, stopping: pending.some((each) => each.action === 'stop'), ...counts, error };
+  const clearError = useCallback(() => setError(null), []);
+  return { control, busy: pending.length > 0, stopping: pending.some((each) => each.action === 'stop'), ...counts, error, clearError };
 }
 
 function ProjectPreview({ projectId, onRetry }: { readonly projectId: string; readonly onRetry: () => void }) {
@@ -223,7 +226,7 @@ function useFullscreen(phone: boolean, canShow: boolean) {
  * One-shot `?target=<worktree path>` (a slice's "Preview this slice" link): starts, or restarts, the preview on that
  * worktree, then drops the parameter in place so Back and a reload do not repeat it. The notice says why nothing started.
  */
-function useTargetLink(projectId: string, status: Status, control: (input: Control) => void): string | null {
+function useTargetLink(projectId: string, status: Status, control: (input: Control) => void): { readonly notice: string | null; readonly clearNotice: () => void } {
   const path = useLocation().params.get('target');
   const [notice, setNotice] = useState<string | null>(null);
   const consumed = useRef<string | null>(null);
@@ -240,14 +243,15 @@ function useTargetLink(projectId: string, status: Status, control: (input: Contr
       if (status.target?.path !== target.path || !isLive(status.state)) control({ action: isLive(status.state) ? 'restart' : 'start', target });
     }
   }, [path, projectId, status, control]);
-  return notice;
+  const clearNotice = useCallback(() => setNotice(null), []);
+  return { notice, clearNotice };
 }
 
 function PreviewScreen({ projectId, status }: { readonly projectId: string; readonly status: Status }) {
   const phone = useMediaQuery(BELOW_MD);
   const [mode, setMode] = useState<ViewportMode>('desktop');
-  const { control, busy, stopping, reloads, clears, error } = usePreviewControl(projectId);
-  const notice = useTargetLink(projectId, status, control);
+  const { control, busy, stopping, reloads, clears, error, clearError } = usePreviewControl(projectId);
+  const { notice, clearNotice } = useTargetLink(projectId, status, control);
   // Each sheet mounts only while open: the log follows the project only that long, the form starts from what is saved.
   const [sheet, setSheet] = useState<'logs' | 'configure' | 'controls' | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -262,14 +266,12 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   const { exit: exitFullscreen, ...fullscreenTools } = useFullscreen(phone, annotateTools.canAnnotate);
   const tools: Tools = { projectId, status, phone, busy, stopping, control, onLogs: () => setSheet('logs'), onConfigure: () => setSheet('configure'), onControls: () => setSheet('controls'), errors: bridge.errors, ...annotateTools, ...fullscreenTools };
   const fullscreenStage = tools.fullscreen ? { bar: <FullscreenBar {...tools} mode={mode} onMode={setMode} route={bridge.route} onExit={exitFullscreen} />, onExit: exitFullscreen } : null;
-  const firstRun = isFirstRun(status);
   return (
     <>
-      <PreviewHeader {...tools} />
-      <CanvasPage toolbar={phone || firstRun ? undefined : <PreviewToolbar {...tools} mode={mode} onMode={setMode} route={bridge.route} />}>
-        <div className="flex h-full min-w-0 flex-col">
-          <Notices error={error} notice={notice} />
-          <SourceUpdatedBanner status={status} busy={busy} control={control} />
+      <PreviewHeader {...tools} mode={mode} onMode={setMode} route={bridge.route} />
+      <CanvasPage>
+        <div className="relative flex h-full min-w-0 flex-col">
+          <NoticeToasts error={error} notice={notice} onDismissError={clearError} onDismissNotice={clearNotice} />
           <div className="min-h-0 min-w-0 flex-1">
             <Canvas {...tools} projectId={projectId} mode={mode} frame={frame} logKey={logKey} frameKey={pageKey} annotate={annotate} fullscreenStage={fullscreenStage} />
           </div>
@@ -282,23 +284,25 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
   );
 }
 
-/** The last control's error, and why a `?target=` link started nothing. */
-function Notices({ error, notice }: { readonly error: string | null; readonly notice: string | null }) {
+/** Transient control error and `?target=` notice, floated in the corner so the canvas never shifts. */
+function NoticeToasts({ error, notice, onDismissError, onDismissNotice }: { readonly error: string | null; readonly notice: string | null; readonly onDismissError: () => void; readonly onDismissNotice: () => void }) {
+  if (error === null && notice === null) return null;
   return (
-    <>
-      {error !== null && <p role="alert" className="small shrink-0 border-b border-border bg-destructive/12 px-4 py-2 text-destructive">{error}</p>}
-      {notice !== null && <p role="status" className="small shrink-0 border-b border-border bg-info/12 px-4 py-2 text-info">{notice}</p>}
-    </>
-  );
-}
-
-/** Offers a restart while the running preview still shows source its checkout has since moved on from. */
-function SourceUpdatedBanner({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'control'>) {
-  if (status.sourceUpdated !== true || status.state !== 'running') return null;
-  return (
-    <div role="status" className="small flex shrink-0 items-center justify-between gap-3 border-b border-border bg-info/12 px-4 py-2 text-info">
-      <span>Source updated</span>
-      <Button icon="rotate-cw" disabled={busy} onClick={() => control({ action: 'restart' })}>Restart preview</Button>
+    <div className="pointer-events-none absolute top-3 right-3 left-3 z-20 flex flex-col items-end gap-2 md:left-auto md:w-80">
+      {error !== null ? (
+        <div role="alert" className="small pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-raised-edge bg-card/95 py-2 pr-1.5 pl-3 text-foreground shadow-glass backdrop-blur-md">
+          <Icon name="triangle-alert" size={16} className="mt-0.5 shrink-0 text-destructive" />
+          <p className="m-0 min-w-0 flex-1 wrap-anywhere">{error}</p>
+          <IconButton icon="x" label="Dismiss error" size="sm" className="-mt-0.5 size-6 shrink-0" onClick={onDismissError} />
+        </div>
+      ) : null}
+      {notice !== null ? (
+        <div role="status" className="small pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-raised-edge bg-card/95 py-2 pr-1.5 pl-3 text-foreground shadow-glass backdrop-blur-md">
+          <Icon name="circle-alert" size={16} className="mt-0.5 shrink-0 text-info" />
+          <p className="m-0 min-w-0 flex-1 wrap-anywhere">{notice}</p>
+          <IconButton icon="x" label="Dismiss notice" size="sm" className="-mt-0.5 size-6 shrink-0" onClick={onDismissNotice} />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -346,18 +350,45 @@ function RunningCanvas({ status, mode, frame, frameKey, annotate, fullscreenStag
   return <EmbedCanvas url={status.url} mode={config?.embedMode ?? 'iframe'} available={status.externalAvailable !== false} integrationKey={config?.integrationKey} frameKey={frameKey} />;
 }
 
-/** Reading the preview, or why it could not be read and a way to read it again. */
+/** Reading the preview (layout-stable shimmer matching the loaded bar and canvas), or why it could not be read and a retry. */
 function Unready({ message, onRetry }: { readonly message: string | null; readonly onRetry: () => void }) {
+  if (message !== null) {
+    return (
+      <>
+        <PageHeader title="Preview" />
+        <CanvasPage>
+          <div className="grid h-full place-items-center">
+            <EmptyState tone="error" icon="triangle-alert" title="The preview could not be read" description={message} action={<Button icon="rotate-cw" onClick={onRetry}>Try again</Button>} />
+          </div>
+        </CanvasPage>
+      </>
+    );
+  }
   return (
     <>
-      <PageHeader title="Preview" />
+      <PageHeader
+        title={
+          <span className="flex min-w-0 flex-1 items-center gap-2">
+            <h1 className="title m-0 shrink-0 whitespace-nowrap">Preview</h1>
+            <Skeleton className="size-2 rounded-full" />
+            <Skeleton className="hidden h-[30px] w-72 rounded-full md:block" />
+          </span>
+        }
+        actions={
+          <span className="flex shrink-0 items-center gap-1.5" aria-hidden="true">
+            <Skeleton className="hidden h-7 w-16 rounded-md md:block" />
+            <Skeleton className="size-7 rounded-md" />
+          </span>
+        }
+      />
       <CanvasPage>
-        <div role={message === null ? 'status' : 'alert'} className="grid h-full place-items-center">
-          {message === null ? (
-            <EmptyState icon="monitor-play" title="Reading the preview…" description="The product shows here once it has been read." />
-          ) : (
-            <EmptyState icon="triangle-alert" title="The preview could not be read" description={message} action={<Button icon="rotate-cw" onClick={onRetry}>Try again</Button>} />
-          )}
+        <div role="status" aria-label="Reading the preview" className="grid h-full place-items-center p-4">
+          <div className="flex w-full flex-col gap-3 md:w-96">
+            <Skeleton className="h-[22px] w-2/5" />
+            <Skeleton className="h-24 w-full rounded-lg" />
+            <Skeleton className="h-3.5 w-4/5" />
+            <Skeleton className="h-3.5 w-3/5" />
+          </div>
         </div>
       </CanvasPage>
     </>
@@ -372,113 +403,162 @@ const hostOf = (url: string): string => {
   }
 };
 
-/** The word the status dot and badge show: a project with no saved preview is not "stopped", it is not set up. */
+/** The word the status dot shows: a project with no saved preview is not "stopped", it is not set up. */
 const wordOf = (status: Status): string => (isFirstRun(status) ? 'Not configured' : RUN_STATE[status.state].word);
 
-/** One service of the preview: its state and, once it failed, how it exited. */
-function ServicePill({ service }: { readonly service: Status['services'][number] }) {
-  return (
-    <Badge>
-      <StatusIcon tone={RUN_STATE[service.state].tone} size={14} />
-      {service.name}
-      {service.state === 'failed' && service.exitCode != null ? ` · exit ${service.exitCode}` : ''}
-    </Badge>
-  );
-}
+const toneOf = (status: Status) => (isFirstRun(status) ? 'archived' : RUN_STATE[status.state].tone);
 
-/** The most service pills the header shows; the rest are counted, so a large Compose project never widens the bar. */
-const SHOWN_SERVICES = 3;
-
-function ServicePills({ services }: { readonly services: Status['services'] }) {
-  const rest = services.slice(SHOWN_SERVICES);
+/** Inline Update mini-pill shown when the checkout moved on since this preview started. */
+function UpdatePill({ busy, phone, onRestart }: { readonly busy: boolean; readonly phone?: boolean; readonly onRestart: () => void }) {
   return (
-    <>
-      {services.slice(0, SHOWN_SERVICES).map((service) => <ServicePill key={service.name} service={service} />)}
-      {rest.length === 0 ? null : <Badge variant="outline" title={rest.map((service) => `${service.name}: ${RUN_STATE[service.state].word}`).join(', ')}>+{rest.length}</Badge>}
-    </>
-  );
-}
-
-/** The console's process: its name, then pid and how the last run ended. */
-function ConsoleSummary({ status }: { readonly status: Status }) {
-  const pid = status.services[0]?.pid;
-  const name = status.config?.kind === 'console' ? status.config.name : 'console';
-  return (
-    <>
-      <Badge><Icon name="terminal" size={12} />{name}</Badge>
-      {pid == null ? null : <span className="caption">pid {pid}</span>}
-      {status.lastExitCode == null ? null : <span className={status.lastExitCode === 0 ? 'caption' : 'caption text-destructive'}>last run exit {status.lastExitCode}</span>}
-    </>
-  );
-}
-
-/** The page's address as a link, and the services (or the adapter) behind it. */
-function WebSummary({ status }: { readonly status: Status }) {
-  const url = openableUrl(status.url);
-  return (
-    <>
-      {url === null ? (
-        <span className="caption">No address yet</span>
-      ) : (
-        <a className="caption inline-flex min-w-0 items-center gap-1 text-foreground underline-offset-4 hover:underline" href={url} target="_blank" rel="noreferrer" title={`Open ${url}`}>
-          <Icon name="globe" size={12} /><span className="truncate">{hostOf(url)}</span>
-        </a>
+    <button
+      type="button"
+      disabled={busy}
+      aria-label={phone ? 'Source updated, restart' : undefined}
+      title="Source updated — restart to load it"
+      onClick={onRestart}
+      className={cn(
+        'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-tile text-xs font-medium whitespace-nowrap text-primary transition-colors hover:bg-primary/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50',
+        phone ? 'touch-target h-[26px] px-2.5' : 'h-[22px] px-2',
       )}
-      {status.services.length > 0 ? <ServicePills services={status.services} /> : <Badge variant="outline" title="Preview adapter">{status.adapter}</Badge>}
+    >
+      <Icon name="rotate-cw" size={12} />
+      Update
+    </button>
+  );
+}
+
+/** Unified rounded pill: globe + host + live Dev Bridge route + inline Update mini-pill + Reload + Open in new tab. */
+function AddressPill({ status, busy, route, control }: Pick<Tools, 'status' | 'busy' | 'control'> & { readonly route: string | null }) {
+  const url = openableUrl(status.url);
+  const fullUrl = url === null ? undefined : route === null ? url : `${url.replace(/\/$/, '')}${route}`;
+  const updated = status.sourceUpdated === true && status.state === 'running';
+  return (
+    <div role="group" aria-label="Page address" className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-full border border-field-edge bg-secondary pr-0.5 pl-3" style={{ maxWidth: 560 }}>
+      <Icon name="globe" size={14} className="shrink-0 text-muted-foreground" />
+      <span className="flex min-w-0 flex-1 overflow-hidden font-mono text-xs whitespace-nowrap" title={fullUrl}>
+        {url === null ? (
+          <span className="truncate text-muted-foreground">No address yet</span>
+        ) : (
+          <>
+            <span className="shrink-0 text-foreground">{hostOf(url)}</span>
+            {route === null ? null : <span className="min-w-0 truncate text-muted-foreground">{route}</span>}
+          </>
+        )}
+      </span>
+      {updated ? <UpdatePill busy={busy} onRestart={() => control({ action: 'restart' })} /> : null}
+      <IconButton icon="refresh-cw" label="Reload" size="sm" disabled={busy || status.state !== 'running'} className="size-6 rounded-full" onClick={() => control({ action: 'refresh' })} />
+      <OpenLink url={url} />
+    </div>
+  );
+}
+
+/** Unified rounded pill for console previews: terminal + command + pid + non-zero exit code. */
+function CommandPill({ status }: Pick<Tools, 'status'>) {
+  const cmd = commandOf(status);
+  const pid = status.services[0]?.pid;
+  const exit = status.services[0]?.exitCode ?? status.lastExitCode ?? null;
+  const showExit = exit !== null && exit !== 0;
+  return (
+    <div role="group" aria-label="Command" className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-full border border-field-edge bg-secondary pr-3 pl-3" style={{ maxWidth: 560 }}>
+      <Icon name="terminal" size={14} className="shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={cmd}>{cmd}</span>
+      {pid == null ? null : <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-muted-foreground tabular-nums">pid {pid}</span>}
+      {showExit ? <span className="shrink-0 font-mono text-[11.5px] whitespace-nowrap text-destructive tabular-nums">exit {exit}</span> : null}
+    </div>
+  );
+}
+
+function FeedbackButton({ tools, disabled }: { readonly tools: Tools; readonly disabled?: boolean }) {
+  const off = disabled ?? !tools.canAnnotate;
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      icon="message-square"
+      aria-pressed={tools.annotating}
+      disabled={off}
+      title={off ? 'Feedback (preview not running)' : undefined}
+      className={cn(tools.annotating && 'border-primary/30 bg-tile text-primary hover:bg-tile hover:text-primary')}
+      onClick={tools.onAnnotate}
+    >
+      Feedback
+    </Button>
+  );
+}
+
+type HeaderProps = Tools & { readonly mode: ViewportMode; readonly onMode: (mode: ViewportMode) => void; readonly route: string | null };
+
+/** The single top bar: 52px desktop (`PageHeader` consolidating target, address/command, Update, viewport, Feedback, Logs, run and `⋯`), 44px phone. */
+function PreviewHeader(props: HeaderProps) {
+  if (props.phone) return <PhoneHeader {...props} />;
+  return <DesktopHeader {...props} />;
+}
+
+function DesktopLead({ route, ...tools }: Pick<HeaderProps, 'projectId' | 'status' | 'busy' | 'control' | 'route'>) {
+  const { status, busy, control } = tools;
+  const firstRun = isFirstRun(status);
+  const word = wordOf(status);
+  return (
+    <div className="flex min-w-0 flex-auto items-center gap-2">
+      <h1 className="title m-0 shrink-0 whitespace-nowrap">Preview</h1>
+      <StatusDot tone={toneOf(status)} label={word} />
+      {firstRun ? <span className="small shrink-0 whitespace-nowrap text-muted-foreground">{word}</span> : null}
+      {!firstRun && status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} /> : null}
+      {firstRun ? null : status.surface === 'console' ? <CommandPill status={status} /> : <AddressPill status={status} busy={busy} route={route} control={control} />}
+    </div>
+  );
+}
+
+function DesktopHeader({ mode, onMode, route, ...tools }: HeaderProps) {
+  const { status, busy, control, errors, onLogs } = tools;
+  const firstRun = isFirstRun(status);
+  const console = status.surface === 'console';
+  const web = !firstRun && status.surface === 'web';
+  const actions = (
+    <ButtonGroup className="shrink-0 flex-nowrap gap-1.5">
+      {web ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
+      {web ? <FeedbackButton tools={tools} /> : null}
+      {firstRun ? null : <LogsButton phone={false} errors={errors} onClick={onLogs} />}
+      {!firstRun && console ? <Button variant="ghost" size="sm" icon="trash-2" disabled={busy} onClick={() => control({ action: 'clearLogs' })}>Clear</Button> : null}
+      {console && isLive(status.state) ? <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={() => control({ action: 'restart' })}>Re-run</Button> : null}
+      <RunToggle {...tools} />
+      <MoreActions {...tools} />
+    </ButtonGroup>
+  );
+  return <PageHeader title={<DesktopLead {...tools} route={route} />} actions={actions} />;
+}
+
+function PhoneLead({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'control'>) {
+  const word = wordOf(status);
+  const console = status.surface === 'console';
+  const updated = status.sourceUpdated === true && status.state === 'running';
+  const consoleName = console && status.config?.kind === 'console' ? status.config.name : null;
+  return (
+    <>
+      <h1 className="title m-0 shrink-0 whitespace-nowrap">{console ? 'Console' : 'Preview'}</h1>
+      <StatusDot tone={toneOf(status)} label={word} />
+      {updated ? (
+        <UpdatePill phone busy={busy} onRestart={() => control({ action: 'restart' })} />
+      ) : consoleName === null ? null : (
+        <Badge className="min-w-0 shrink" title={consoleName}><Icon name="terminal" size={12} /><span className="truncate">{consoleName}</span></Badge>
+      )}
     </>
-  );
-}
-
-/** Run state and what runs, in the header's meta slot (a desktop only: a phone's top bar has no room). */
-function RunSummary({ status }: { readonly status: Status }) {
-  if (isFirstRun(status)) return <><Badge variant="outline">Not configured</Badge><span className="caption">Set up how Relay runs this project</span></>;
-  const { word, tone } = RUN_STATE[status.state];
-  // bounded: a long address or many services clip here instead of crushing the title or widening the bar
-  return (
-    <span className="flex min-w-0 items-center gap-2 overflow-hidden">
-      <StatusBadge tone={tone}>{word}</StatusBadge>
-      {status.surface === 'console' ? <ConsoleSummary status={status} /> : <WebSummary status={status} />}
-    </span>
-  );
-}
-
-/** The top bar: run state and the run controls on a desktop; the one 52px bar with the state dot and a few icons on a phone. */
-function PreviewHeader(tools: Tools) {
-  const { status, phone } = tools;
-  if (phone) return <PhoneHeader {...tools} />;
-  return (
-    <PageHeader
-      title="Preview"
-      meta={<RunSummary status={status} />}
-      actions={
-        <ButtonGroup>
-          <RunToggle {...tools} />
-          <MoreActions {...tools} />
-        </ButtonGroup>
-      }
-    />
   );
 }
 
 function PhoneHeader(tools: Tools) {
   const { status, errors, onLogs, control, busy, onControls, canAnnotate, annotating, onAnnotate } = tools;
   const console = status.surface === 'console';
-  const word = wordOf(status);
-  const lead = (
-    <>
-      <h1 className="title m-0 shrink-0 whitespace-nowrap">{console ? 'Console' : 'Preview'}</h1>
-      <span role="img" aria-label={word} title={word}><StatusDot tone={isFirstRun(status) ? 'archived' : RUN_STATE[status.state].tone} /></span>
-      {console && status.config?.kind === 'console' ? <Badge className="min-w-0 shrink" title={status.config.name}><Icon name="terminal" size={12} /><span className="truncate">{status.config.name}</span></Badge> : null}
-    </>
-  );
+  const showLogs = !console && !isFirstRun(status);
   return (
     <PageHeader
-      title={lead}
+      title={<PhoneLead status={status} busy={busy} control={control} />}
       actions={
-        <ButtonGroup className="gap-1">
+        <ButtonGroup className="flex-nowrap gap-0.5">
           {console ? <IconButton icon="rotate-ccw" label="Re-run" size="md" disabled={busy || status.config === null} onClick={() => control({ action: 'restart' })} /> : null}
-          {status.surface === 'web' ? <IconButton icon="pen-line" label="Annotate" size="md" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Annotate' : 'Annotate (preview not running)'} onClick={onAnnotate} /> : null}
-          {!console && !isFirstRun(status) ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
+          {status.surface === 'web' ? <IconButton icon="message-square" label="Feedback" size="md" aria-pressed={annotating} disabled={!canAnnotate} title={canAnnotate ? 'Feedback' : 'Feedback (preview not running)'} className={cn(annotating && 'bg-tile text-primary')} onClick={onAnnotate} /> : null}
+          {showLogs ? <LogsButton phone errors={errors} onClick={onLogs} /> : null}
           <IconButton icon="ellipsis" label="Preview controls" size="md" onClick={onControls} />
         </ButtonGroup>
       }
@@ -486,114 +566,91 @@ function PhoneHeader(tools: Tools) {
   );
 }
 
-/** The Logs button, with how many console errors the Dev Bridge counted in the page. */
+/** The Logs icon button, with a tabular count badge for console errors reported by the Dev Bridge. */
 function LogsButton({ phone, errors, onClick }: { readonly phone: boolean; readonly errors: number; readonly onClick: () => void }) {
   const label = errors > 0 ? `Logs, ${errors} console ${errors === 1 ? 'error' : 'errors'}` : 'Logs';
-  const count = errors > 0 ? <span aria-hidden="true" className="inline-grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[10px] font-medium text-destructive-foreground tabular-nums">{errors}</span> : null;
-  if (phone) {
-    return (
-      <span className="relative inline-flex">
-        <IconButton icon="scroll-text" label={label} size="md" onClick={onClick} />
-        {count === null ? null : <span className="pointer-events-none absolute -top-0.5 -right-0.5">{count}</span>}
-      </span>
-    );
-  }
-  return <Button variant="ghost" size="sm" icon="scroll-text" aria-label={label} onClick={onClick}>Logs{count}</Button>;
-}
-
-/** The desktop's canvas tools in the 44px toolbar, by surface. */
-function PreviewToolbar({ mode, onMode, route, ...tools }: Tools & { readonly mode: ViewportMode; readonly onMode: (mode: ViewportMode) => void; readonly route: string | null }) {
-  const { status, control, busy, errors, onLogs } = tools;
-  const logs = <LogsButton phone={false} errors={errors} onClick={onLogs} />;
-  if (status.surface === 'console') {
-    return (
-      <Toolbar result={logs}>
-        {status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} /> : null}
-        <span className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-secondary px-2">
-          <Icon name="terminal" size={14} className="text-muted-foreground" />
-          <span className="code truncate" title={commandOf(status)}>{commandOf(status)}</span>
-        </span>
-        <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={() => control({ action: 'restart' })}>Re-run</Button>
-        <Button variant="ghost" size="sm" icon="trash-2" disabled={busy} onClick={() => control({ action: 'clearLogs' })}>Clear</Button>
-      </Toolbar>
-    );
-  }
+  const count = errors > 0 ? <span aria-hidden="true" className={cn('pointer-events-none absolute inline-grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[10px] leading-none font-semibold text-destructive-foreground tabular-nums', phone ? '-top-0.5 -right-0.5' : '-top-1 -right-1')}>{errors}</span> : null;
   return (
-    <Toolbar result={logs}>
-      {status.capabilities.worktrees ? <TargetPicker projectId={tools.projectId} status={status} busy={busy} control={control} /> : null}
-      {status.surface === 'web' ? <ViewportSwitch value={mode} onValueChange={onMode} /> : null}
-      <ReloadButton {...tools} />
-      {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Annotate (preview not running)'} onClick={tools.onAnnotate}>Annotate</Button> : null}
-      {status.surface === 'web' ? <Button variant="ghost" size="sm" icon="scan" aria-pressed={tools.fullscreen} disabled={!tools.canAnnotate} title={tools.canAnnotate ? undefined : 'Fullscreen (preview not running)'} onClick={tools.onFullscreen}>Fullscreen</Button> : null}
-      <OpenLink url={openableUrl(status.url)} />
-      <BrowserButton status={status} busy={busy} control={control} />
-      <RouteText route={route} />
-    </Toolbar>
-  );
-}
-
-/** Opens, or focuses, the host's Preview Browser on this preview; renders nothing where the host has none. */
-function BrowserButton({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'control'>) {
-  const state = browserStateOf(status);
-  if (state === null) return null;
-  if (state === 'launching') return <Button variant="ghost" size="sm" loading>Opening…</Button>;
-  const running = status.state === 'running';
-  const open = state === 'open';
-  const title = !running ? 'Preview Browser (preview not running)' : open ? 'Focus Preview Browser' : 'Open in Preview Browser';
-  return (
-    <Button variant="ghost" size="sm" icon="app-window" aria-pressed={open || undefined} disabled={busy || !running} title={title} onClick={() => control({ action: 'openBrowser' })}>
-      Browser{open ? <StatusDot tone="completed" /> : null}
+    <Button variant="ghost" size={phone ? 'md' : 'sm'} aria-label={label} title="Logs" onClick={onClick} className={cn('relative shrink-0 p-0 text-muted-foreground hover:text-foreground', phone ? 'size-8' : 'size-7')}>
+      <Icon name="scroll-text" size={16} />
+      {count}
     </Button>
   );
 }
 
-function RouteText({ route }: { readonly route: string | null }) {
-  return route === null ? null : <span className="code caption min-w-0 truncate text-muted-foreground" title="Page route">{route}</span>;
+/** Icon button for Preview Browser in the compact fullscreen strip; nothing when unavailable. */
+function FullscreenBrowserButton({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'control'>) {
+  const state = browserStateOf(status);
+  if (state === null) return null;
+  if (state === 'launching') {
+    return (
+      <Button variant="ghost" size="sm" disabled aria-label="Opening…" title="Opening Preview Browser…" className="size-7 p-0">
+        <Spinner size={14} />
+      </Button>
+    );
+  }
+  const open = state === 'open';
+  const label = open ? 'Focus Preview Browser' : 'Open in Preview Browser';
+  return <IconButton icon="app-window" label={label} size="sm" aria-pressed={open || undefined} disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'openBrowser' })} />;
 }
 
-/** The compact bar of a full-screen page: the toolbar's page tools and the way out. */
-function FullscreenBar({ mode, onMode, route, onExit, ...tools }: Tools & { readonly mode: ViewportMode; readonly onMode: (mode: ViewportMode) => void; readonly route: string | null; readonly onExit: () => void }) {
+/** The matching single compact strip for a full-screen preview. */
+function FullscreenBar({ mode, onMode, route, onExit, ...tools }: HeaderProps & { readonly onExit: () => void }) {
   return (
     <>
       <ViewportSwitch value={mode} onValueChange={onMode} />
-      <ReloadButton {...tools} />
-      <Button variant="ghost" size="sm" icon="pen-line" aria-pressed={tools.annotating} onClick={tools.onAnnotate}>Annotate</Button>
+      <AddressPill status={tools.status} busy={tools.busy} route={route} control={tools.control} />
+      <FeedbackButton tools={tools} disabled={false} />
       <LogsButton phone={false} errors={tools.errors} onClick={tools.onLogs} />
-      <OpenLink url={openableUrl(tools.status.url)} />
-      <BrowserButton status={tools.status} busy={tools.busy} control={tools.control} />
-      <RouteText route={route} />
-      <Button size="sm" icon="x" className="ml-auto" onClick={onExit}>Exit fullscreen</Button>
+      <FullscreenBrowserButton status={tools.status} busy={tools.busy} control={tools.control} />
+      <span className="min-w-0 flex-1" />
+      <Button size="sm" icon="x" onClick={onExit}>Exit fullscreen</Button>
     </>
   );
 }
 
-function ReloadButton({ status, busy, control }: Tools) {
-  return <IconButton icon="refresh-cw" label="Reload" size="sm" disabled={busy || status.state !== 'running'} onClick={() => control({ action: 'refresh' })} />;
-}
-
 /** Start, Stop or (after a failure) Restart. A launch that hangs can still be stopped: Stop waits only for another stop. */
 function RunToggle({ status, busy, stopping, control }: Tools) {
-  if (isLive(status.state)) return <Button icon="square" disabled={stopping || (busy && status.state !== 'starting')} onClick={() => control({ action: 'stop' })}>Stop</Button>;
-  if (status.state === 'failed') return <Button icon="rotate-ccw" disabled={busy} onClick={() => control({ action: 'restart' })}>Restart</Button>;
-  return <Button variant="primary" icon="play" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: 'start' })}>Start</Button>;
+  if (isLive(status.state)) return <Button size="sm" icon="square" disabled={stopping || (busy && status.state !== 'starting')} onClick={() => control({ action: 'stop' })}>Stop</Button>;
+  if (status.state === 'failed') return <Button size="sm" icon="rotate-ccw" disabled={busy} onClick={() => control({ action: 'restart' })}>Restart</Button>;
+  return <Button variant="primary" size="sm" icon="play" disabled={busy || status.config === null} title={status.config === null ? 'Configure Preview first' : undefined} onClick={() => control({ action: 'start' })}>Start</Button>;
 }
 
-type MenuItem = { readonly id: string; readonly label: string; readonly icon: 'sliders-horizontal' | 'rotate-ccw' | 'wrench' | 'pin' | 'x'; readonly disabled?: boolean; readonly trailing?: ReactNode; readonly onSelect: () => void };
+type MenuItem = { readonly id: string; readonly label: string; readonly icon: IconName; readonly disabled?: boolean; readonly trailing?: ReactNode; readonly onSelect: () => void };
 
-/** Configure, Restart, Rebuild (a Compose preview), whether the preview is kept running while nobody looks at it, and closing an open Preview Browser. */
-function MoreActions({ status, busy, control, onConfigure }: Tools) {
-  const items: MenuItem[] = [
-    { id: 'configure', label: 'Configure', icon: 'sliders-horizontal', onSelect: onConfigure },
+function browserMenuItem({ status, busy, control }: Pick<Tools, 'status' | 'busy' | 'control'>): MenuItem | null {
+  const state = browserStateOf(status);
+  if (state === null) return null;
+  if (state === 'launching') return { id: 'browser', label: 'Opening…', icon: 'loader-circle', disabled: true, onSelect: () => undefined };
+  return {
+    id: 'browser',
+    label: 'Preview Browser',
+    icon: 'app-window',
+    disabled: busy || status.state !== 'running',
+    ...(state === 'open' ? { trailing: <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><StatusDot tone="completed" />Open</span> } : {}),
+    onSelect: () => control({ action: 'openBrowser' }),
+  };
+}
+
+/** Fullscreen, Preview Browser, Keep running, Restart/Re-run, Rebuild, Close Preview Browser, and Configure. */
+function MoreActions({ status, busy, control, canAnnotate, onFullscreen, onConfigure }: Tools) {
+  const browser = browserMenuItem({ status, busy, control });
+  const items: (MenuItem | 'separator')[] = [
+    ...(status.surface === 'web' ? [{ id: 'fullscreen', label: 'Fullscreen', icon: 'scan' as const, disabled: !canAnnotate, onSelect: onFullscreen }] : []),
+    ...(browser === null ? [] : [browser]),
+    { id: 'pin', label: 'Keep running', icon: 'pin', disabled: busy || status.config === null, ...(status.pinned ? { trailing: <Icon name="check" size={14} className="text-primary" /> } : {}), onSelect: () => control({ action: 'pin', pinned: !status.pinned }) },
+    'separator',
     // a finished one-shot run can be run again, so Restart needs only a saved config
     { id: 'restart', label: status.surface === 'console' ? 'Re-run' : 'Restart', icon: 'rotate-ccw', disabled: busy || status.config === null, onSelect: () => control({ action: 'restart' }) },
-    ...(status.adapter === 'web-compose' ? [{ id: 'rebuild', label: 'Rebuild', icon: 'wrench' as const, disabled: busy, onSelect: () => control({ action: 'rebuild' }) }] : []),
-    { id: 'pin', label: 'Keep running', icon: 'pin', disabled: busy || status.config === null, ...(status.pinned ? { trailing: <Icon name="check" size={14} className="text-primary" /> } : {}), onSelect: () => control({ action: 'pin', pinned: !status.pinned }) },
+    ...(status.adapter === 'web-compose' ? [{ id: 'rebuild', label: 'Rebuild', icon: 'wrench' as const, disabled: busy, trailing: <span className="text-xs text-muted-foreground">Compose</span>, onSelect: () => control({ action: 'rebuild' }) }] : []),
     ...(browserStateOf(status) === 'open' ? [{ id: 'closeBrowser', label: 'Close Preview Browser', icon: 'x' as const, disabled: busy, onSelect: () => control({ action: 'closeBrowser' }) }] : []),
+    'separator',
+    { id: 'configure', label: 'Configure', icon: 'sliders-horizontal', onSelect: onConfigure },
   ];
-  return <ActionMenu label="More preview actions" items={items} />;
+  return <ActionMenu variant="ghost" size="sm" label="More preview actions" items={items} />;
 }
 
 /** The product in a new tab: a link while it has an address, else a disabled button. */
 function OpenLink({ url }: { readonly url: string | null }) {
-  return <IconButton icon="external-link" label="Open in new tab" size="sm" href={url ?? undefined} disabled={url === null} />;
+  return <IconButton icon="external-link" label="Open in new tab" size="sm" href={url ?? undefined} disabled={url === null} className="size-6 rounded-full" />;
 }

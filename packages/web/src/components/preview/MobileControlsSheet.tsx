@@ -3,7 +3,7 @@ import { Badge } from '../relay/Badge';
 import { Button } from '../relay/Button';
 import { Switch } from '../relay/Form';
 import { Icon } from '../relay/Icon';
-import { StatusIcon } from '../relay/Status';
+import { StatusDot } from '../relay/Status';
 import { Sheet } from '../relay/Templates';
 import { browserStateOf, isFirstRun, isLive, openableUrl, RUN_STATE, type Control, type Status } from './preview-state';
 import { TargetPicker } from './TargetPicker';
@@ -21,14 +21,31 @@ interface MobileControlsSheetProps {
 
 function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
-    <section aria-label={title} className="flex flex-col gap-2">
-      <span className="relay-overline text-muted-foreground">{title}</span>
+    <section aria-label={title} className="flex flex-col">
+      <span className="relay-overline mb-0.5 text-muted-foreground">{title}</span>
       {children}
     </section>
   );
 }
 
-const Row = ({ children }: { readonly children: ReactNode }) => <div className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border border-border bg-background px-3">{children}</div>;
+const Row = ({ children }: { readonly children: ReactNode }) => (
+  <div className="touch-row flex min-h-10 min-w-0 items-center gap-2.5 border-b border-hairline text-[13.5px] last:border-b-0">{children}</div>
+);
+
+/** Top highlight row offering an immediate restart when the checkout moved on since this preview started. */
+function SourceUpdatedRow({ status, busy, control }: Pick<MobileControlsSheetProps, 'status' | 'busy' | 'control'>) {
+  if (status.sourceUpdated !== true || status.state !== 'running') return null;
+  return (
+    <div role="status" className="flex items-center gap-2.5 rounded-lg bg-tile py-2.5 pr-2.5 pl-3">
+      <Icon name="rotate-cw" size={16} className="shrink-0 text-primary" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <b className="text-[13px] leading-[18px] font-semibold">Source updated</b>
+        <span className="caption text-muted-foreground">The checkout moved on since this started</span>
+      </div>
+      <Button variant="primary" size="sm" disabled={busy} onClick={() => control({ action: 'restart' })}>Restart</Button>
+    </div>
+  );
+}
 
 /** What a console runs: its commandline, and the pid while it runs. */
 function CommandRow({ status }: { readonly status: Status }) {
@@ -36,9 +53,9 @@ function CommandRow({ status }: { readonly status: Status }) {
   const pid = status.services[0]?.pid;
   return (
     <Row>
-      <Icon name="terminal" className="text-muted-foreground" />
+      <Icon name="terminal" size={16} className="text-muted-foreground" />
       <span className="code min-w-0 flex-1 truncate">{config === null ? '' : [config.command, ...(config.args ?? [])].join(' ')}</span>
-      {pid == null ? null : <span className="caption text-muted-foreground">pid {pid}</span>}
+      {pid == null ? null : <span className="caption text-muted-foreground tabular-nums">pid {pid}</span>}
     </Row>
   );
 }
@@ -46,8 +63,8 @@ function CommandRow({ status }: { readonly status: Status }) {
 function UrlRow({ url }: { readonly url: string | null }) {
   return (
     <Row>
-      <Icon name="globe" className="text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate text-[13px]">{url === null ? 'No address yet' : url.replace(/^https?:\/\//, '')}</span>
+      <Icon name="globe" size={16} className="text-muted-foreground" />
+      <span className="min-w-0 flex-1 truncate font-mono text-[12.5px]">{url === null ? 'No address yet' : url.replace(/^https?:\/\//, '')}</span>
       {url === null ? null : <Button size="sm" icon="external-link" onClick={() => window.open(url, '_blank', 'noopener,noreferrer')} aria-label="Open preview in new tab">Open</Button>}
     </Row>
   );
@@ -58,8 +75,8 @@ function ServiceRows({ services }: { readonly services: Status['services'] }) {
     <>
       {services.map((service) => (
         <Row key={service.name}>
-          <StatusIcon tone={RUN_STATE[service.state].tone} size={14} />
-          <b className="text-[13px]">{service.name}</b>
+          <StatusDot tone={RUN_STATE[service.state].tone} />
+          <b className="text-[13px] font-semibold">{service.name}</b>
           <span className="caption flex-1 text-muted-foreground">{service.state === 'failed' && service.exitCode != null ? `Exited · code ${service.exitCode}` : RUN_STATE[service.state].word}</span>
         </Row>
       ))}
@@ -81,10 +98,10 @@ function RunToggle({ status, busy, stopping, control }: Pick<MobileControlsSheet
 function Facts({ status }: { readonly status: Status }) {
   if (status.surface === 'console') return <Section title="Command"><CommandRow status={status} /></Section>;
   return (
-    <>
-      <Section title="URL"><UrlRow url={openableUrl(status.url)} /></Section>
-      {status.services.length > 0 ? <Section title="Services"><ServiceRows services={status.services} /></Section> : null}
-    </>
+    <Section title="Page">
+      <UrlRow url={openableUrl(status.url)} />
+      <ServiceRows services={status.services} />
+    </Section>
   );
 }
 
@@ -133,7 +150,7 @@ function KeepRunning({ status, busy, control }: Pick<MobileControlsSheetProps, '
 
 const captionOf = (status: Status): string => (isFirstRun(status) ? 'Not configured' : `${status.config?.kind === 'console' ? status.config.name : status.adapter} · ${RUN_STATE[status.state].word}`);
 
-/** The phone's one controls sheet (the top bar's `···`): what runs, its branch and address, the actions, Keep running, Stop/Start and Configure. */
+/** The phone's one controls sheet (the top bar's `···`): Source updated, branch, hairline page/service rows, actions, Keep running, Stop/Start and Configure. */
 export function MobileControlsSheet(props: MobileControlsSheetProps) {
   const { projectId, status, busy, control, onConfigure, onClose } = props;
   const first = isFirstRun(status);
@@ -152,9 +169,10 @@ export function MobileControlsSheet(props: MobileControlsSheetProps) {
         </>
       }
     >
-      <div className="flex flex-col gap-4 p-4">
+      <div className="flex flex-col gap-3.5 px-4 pb-4">
+        <SourceUpdatedRow status={status} busy={busy} control={control} />
         {status.capabilities.worktrees && !first ? <Section title="Branch / worktree"><TargetPicker projectId={projectId} status={status} busy={busy} control={control} block /></Section> : null}
-        {first ? <p className="small text-muted-foreground">No services yet. Configure how Relay runs this project to enable Start, Reload and Annotate.</p> : <><Facts status={status} /><Actions {...props} /><KeepRunning {...props} /></>}
+        {first ? <p className="small text-muted-foreground">No services yet. Configure how Relay runs this project to enable Start, Reload and Feedback.</p> : <><Facts status={status} /><Actions {...props} /><KeepRunning {...props} /></>}
       </div>
     </Sheet>
   );

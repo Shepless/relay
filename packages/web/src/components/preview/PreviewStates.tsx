@@ -5,7 +5,6 @@ import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
 import { stripAnsi } from '../ansi';
-import { Badge } from '../relay/Badge';
 import { BrandIcon } from '../relay/BrandIcon';
 import { Button } from '../relay/Button';
 import { Callout, Skeleton } from '../relay/Extras';
@@ -88,13 +87,13 @@ function useDetection(projectId: string): { readonly found: Found; readonly retr
 function DetectedRow({ item }: { readonly item: Detection['items'][number] }) {
   const where = [item.cwd === '' ? '.' : item.cwd, item.command, item.port === null ? null : `:${item.port}`].filter((part) => part !== null).join(' · ');
   return (
-    <li className="flex min-w-0 items-center gap-3 px-4 py-3">
+    <li className="flex min-w-0 items-center gap-3 px-4 py-2.5">
       <BrandIcon name={item.stackIcon} size={20} tile />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="label truncate">{item.name} · {item.framework}</span>
         <span className="code caption truncate text-muted-foreground" title={where}>{where}</span>
       </div>
-      <Badge variant="outline">{ROLE_LABEL[item.role]}</Badge>
+      <span className="caption shrink-0 whitespace-nowrap text-muted-foreground">{ROLE_LABEL[item.role]}</span>
     </li>
   );
 }
@@ -118,7 +117,7 @@ function StackBody({ found, retry }: { readonly found: Found; readonly retry: ()
     );
   }
   if (found.detection.items.length === 0) return <p className="small p-4 text-muted-foreground">Nothing was recognised in this checkout.</p>;
-  return <ul className="m-0 flex list-none flex-col divide-y divide-border p-0">{found.detection.items.map((item) => <DetectedRow key={item.id} item={item} />)}</ul>;
+  return <ul className="m-0 flex list-none flex-col divide-y divide-hairline p-0">{found.detection.items.map((item) => <DetectedRow key={item.id} item={item} />)}</ul>;
 }
 
 interface FirstRunProps {
@@ -147,13 +146,13 @@ export function FirstRun({ projectId, busy, onConfigure }: FirstRunProps) {
   const askLead = () => lead.ask(`Please set up Preview for this project: find how it runs and save the preview configuration.${detection === null || detection.items.length === 0 ? '' : `\n\nRelay detected: ${detection.items.map((item) => `${item.name} (${item.framework}, ${item.command})`).join('; ')}.`}`);
   return (
     <Centered>
-      <section aria-label="Detected stack" className="overflow-hidden rounded-lg border border-border bg-card">
-        <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+      <section aria-label="Detected stack" className="overflow-hidden rounded-lg border border-edge bg-card">
+        <header className="flex items-center justify-between gap-2 border-b border-hairline px-4 py-2.5">
           <span className="relay-overline text-muted-foreground">Detected stack</span>
           {detection === null || detection.items.length === 0 ? null : <span className="caption text-muted-foreground">from {detection.source}</span>}
         </header>
         <StackBody found={found} retry={retry} />
-        <footer className="flex flex-wrap items-center gap-2 border-t border-border p-3">
+        <footer className="flex flex-wrap items-center gap-2 border-t border-hairline px-4 py-3 max-md:[&>button]:flex-auto">
           <Button variant="primary" size="md" icon="sparkles" disabled={saving || busy || detection?.suggested == null} onClick={autoDetect}>Auto-detect</Button>
           <Button size="md" icon="message-square" loading={lead.phase === 'sending'} onClick={askLead}>Ask Lead to configure</Button>
           <Button size="md" icon="sliders-horizontal" onClick={onConfigure}>Configure manually</Button>
@@ -182,11 +181,11 @@ export function Starting({ status }: { readonly status: Status }) {
           <span className="small truncate text-muted-foreground">{branch} · {status.adapter}</span>
         </div>
       </div>
-      <section aria-label="Start steps" className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+      <section aria-label="Start steps" className="flex flex-col gap-3">
         {steps.length > 0 && (
-          <ol className="m-0 flex list-none flex-col gap-2 p-0">
+          <ol className="m-0 flex list-none flex-col divide-y divide-hairline p-0">
             {steps.map((step, index) => (
-              <li key={`${step.label}-${index}`} className="flex items-center gap-2 text-[13px]">
+              <li key={`${step.label}-${index}`} className="flex min-h-9 items-center gap-2.5 text-[13px]">
                 <StatusIcon tone={STEP_TONE[step.state]} />
                 <span className="min-w-0 flex-1 truncate">{step.label}</span>
                 {step.durationMs == null ? null : <span className="caption tabular-nums text-muted-foreground">{seconds(step.durationMs)}</span>}
@@ -247,7 +246,7 @@ export function Failed({ projectId, status, phone, busy, onRestart, onLogs }: Fa
           </>
         }
       >
-        {tail === null ? null : <pre className="code max-h-48 overflow-auto rounded-md border border-border bg-background p-3 whitespace-pre-wrap break-words">{tail}</pre>}
+        {tail === null ? null : <pre className="code max-h-48 overflow-auto rounded-md bg-background p-3 whitespace-pre-wrap break-words text-muted-foreground">{tail}</pre>}
       </Callout>
       <LeadNote projectId={projectId} ask={lead} />
     </Centered>
