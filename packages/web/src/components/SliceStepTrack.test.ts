@@ -1,134 +1,201 @@
-import { sliceStatusOf } from '@relay-v3/contract';
+import { sliceStatusOf, type RpcOutput, type SliceStatus } from '@relay-v3/contract';
 import { describe, expect, it } from 'vitest';
-import { railEntries, trackLayout } from './SliceStepTrack';
+import { railEntries, RailSliceTrack, SliceStepTrack, trackLayout } from './SliceStepTrack';
 
 const building = sliceStatusOf({ state: 'active', hold: null, nextRetryAt: null });
 const stopped = sliceStatusOf({ state: 'active', hold: { code: 'stopped', reason: 'stopped', since: 1 }, nextRetryAt: null });
+const mergeFailed = sliceStatusOf({ state: 'active', hold: { code: 'merge_failed', reason: 'conflict', since: 1 }, nextRetryAt: null });
 
 const names = ['build', 'test', 'review', 'repair', 'merge'];
-const states = (entries: Parameters<typeof trackLayout>[0], current: string | null, status = building) =>
-  trackLayout(entries, current, status).steps.map(({ entry, state }) => `${entry.name}:${state}`);
+const types = { build: 'agent', test: 'command', review: 'review', repair: 'repair', merge: 'merge' };
+const ran: Record<string, 'succeeded' | 'failed'> = { build: 'succeeded', test: 'succeeded', review: 'succeeded', repair: 'succeeded' };
+
+type LoopBack = { readonly from: string; readonly to: string };
+type DetailProp = Parameters<typeof SliceStepTrack>[0]['detail'];
+type StepRow = DetailProp['steps'][number];
+type TrackElement = { props: { entries: Parameters<typeof trackLayout>[0]; current: string | null; status: SliceStatus; loopBack?: LoopBack; durations?: boolean } };
+
+const states = (entries: Parameters<typeof trackLayout>[0], current: string | null, status = building, loopBack?: LoopBack) =>
+  trackLayout(entries, current, status, loopBack).steps.map(({ entry, state }) => `${entry.name}:${state}`);
+
+const railOf = (
+  currentStep: string,
+  stepNames: string[],
+  stepOutcomes: Record<string, 'succeeded' | 'failed'>,
+  loopBack?: LoopBack,
+  stepDurationsMs: (number | null)[] = [],
+) => ({
+  currentStep,
+  stepNames,
+  stepOutcomes,
+  stepTypes: types,
+  stepDurationsMs,
+  ...(loopBack ? { loopBack } : {}),
+  budgetCapReached: undefined,
+} as never);
+
+const stepRow = (name: string, status: string, durationMs: number | null = null): StepRow => ({
+  name,
+  type: types[name as keyof typeof types] ?? 'agent',
+  status,
+  durationMs,
+  endedAt: status === 'running' ? null : 1000,
+});
+
+const renderDetail = (detail: DetailProp, status = building, now = 5000) => {
+  const element = SliceStepTrack({ detail, status, now }) as unknown as TrackElement;
+  return { element, layout: trackLayout(element.props.entries, element.props.current, element.props.status, element.props.loopBack) };
+};
 
 describe('trackLayout', () => {
-  it('loops back from a repair that succeeded behind the re-running test (workRail shape)', () => {
-    // Test is running for the third time; the rail omits Review's stale outcome and keeps Repair's success.
-    const rail = { currentStep: 'test', stepNames: names, stepOutcomes: { build: 'succeeded', repair: 'succeeded' }, stepDurationsMs: [9, null, null, 4, null] };
-    const entries = railEntries({ ...rail, budgetCapReached: undefined } as never, building, 5);
-    const layout = trackLayout(entries, 'test', building);
-    expect(layout.loopBack).toEqual({ from: 3, to: 1 });
-    expect(states(entries, 'test')).toEqual(['build:done', 'test:active', 'review:pending', 'repair:looped', 'merge:pending']);
-  });
-
-  it('loops back on the slice.steps fallback, whose review still carries its stale success', () => {
-    const steps = [['build', 'succeeded'], ['test', 'running'], ['review', 'succeeded'], ['repair', 'succeeded'], ['merge', 'pending']] as const;
-    const entries = steps.map(([name, status]) => ({ name, type: name === 'repair' ? 'repair' : 'agent', status }));
-    expect(trackLayout(entries, 'test', building).loopBack).toEqual({ from: 3, to: 1 });
-    expect(states(entries, 'test')).toEqual(['build:done', 'test:active', 'review:pending', 'repair:looped', 'merge:pending']);
-  });
-
-  it('draws no return on a first pass, nor for a stopped slice', () => {
-    const first = [{ name: 'build', status: 'succeeded' }, { name: 'test', status: 'running' }, { name: 'review', status: 'pending' }];
-    expect(trackLayout(first, 'test', building).loopBack).toBeUndefined();
-    const repaired = [{ name: 'build', status: 'succeeded' }, { name: 'test', status: 'running' }, { name: 'repair', type: 'repair', status: 'succeeded' }];
-    expect(trackLayout(repaired, 'test', stopped).loopBack).toBeUndefined();
-  });
-
-  describe('the return always lands on where checks restart', () => {
-    const flow = (test: string, review: string) => [
-      { name: 'build', type: 'agent', status: 'succeeded' }, { name: 'test', type: 'command', status: test },
-      { name: 'review', type: 'review', status: review }, { name: 'repair', type: 'repair', status: 'succeeded' }, { name: 'merge', type: 'merge', status: 'pending' },
+  it('draws explicit engine loopBack and marks its origin as looped', () => {
+    const entries = [
+      { name: 'build', status: 'succeeded' },
+      { name: 'test', status: 'running' },
+      { name: 'review', status: 'pending' },
+      { name: 'repair', status: 'succeeded' },
+      { name: 'merge', status: 'pending' },
     ];
+    const loopBack = { from: 'repair', to: 'test' };
+    expect(trackLayout(entries, 'test', building, loopBack).loopBack).toEqual({ from: 3, to: 1 });
+    expect(states(entries, 'test', building, loopBack)).toEqual(['build:done', 'test:active', 'review:pending', 'repair:looped', 'merge:pending']);
 
-    it('points at Test while it re-runs and still at Test once Review is running', () => {
-      expect(trackLayout(flow('running', 'pending'), 'test', building).loopBack).toEqual({ from: 3, to: 1 });
-      const reviewing = flow('succeeded', 'running');
-      expect(trackLayout(reviewing, 'review', building).loopBack).toEqual({ from: 3, to: 1 });
-      expect(states(reviewing, 'review')).toEqual(['build:done', 'test:done', 'review:active', 'repair:looped', 'merge:pending']);
-    });
-
-    it('targets the first review without a test step, and the current step when no check type is known', () => {
-      const reviewFirst = [{ name: 'build', type: 'agent', status: 'succeeded' }, { name: 'review', type: 'review', status: 'running' }, { name: 'repair', type: 'repair', status: 'succeeded' }];
-      expect(trackLayout(reviewFirst, 'review', building).loopBack).toEqual({ from: 2, to: 1 });
-      const untyped = flow('succeeded', 'running').map(({ name, status }) => ({ name, status }));
-      expect(trackLayout(untyped, 'review', building).loopBack).toEqual({ from: 3, to: 2 });
-    });
-
-    it('applies on the rail track, whose step types come from the workflow, and not to a stopped slice', () => {
-      const rail = { currentStep: 'review', stepNames: names, stepOutcomes: { build: 'succeeded', test: 'succeeded', repair: 'succeeded' },
-        stepTypes: { build: 'agent', test: 'command', review: 'review', repair: 'repair', merge: 'merge' }, stepDurationsMs: [] };
-      const entries = railEntries(rail as never, building, 5);
-      expect(trackLayout(entries, 'review', building).loopBack).toEqual({ from: 3, to: 1 });
-      expect(trackLayout(entries, 'review', stopped).loopBack).toBeUndefined();
-    });
-
-    it('keeps every later step pending after an ordinary repair, since the engine walks them all again', () => {
-      const withE2e = flow('running', 'pending');
-      withE2e.splice(2, 0, { name: 'e2e', type: 'command', status: 'pending' });
-      expect(trackLayout(withE2e, 'test', building).loopBack).toEqual({ from: 4, to: 1 });
-      expect(states(withE2e, 'test')).toEqual(['build:done', 'test:active', 'e2e:pending', 'review:pending', 'repair:looped', 'merge:pending']);
-    });
+    // Keeps the arrow on test once review runs.
+    const reviewing = entries.map(entry => entry.name === 'test' ? { ...entry, status: 'succeeded' } : entry.name === 'review' ? { ...entry, status: 'running' } : entry);
+    expect(trackLayout(reviewing, 'review', building, loopBack).loopBack).toEqual({ from: 3, to: 1 });
+    expect(states(reviewing, 'review', building, loopBack)).toEqual(['build:done', 'test:done', 'review:active', 'repair:looped', 'merge:pending']);
   });
 
-  describe('merge recovery runs just before Merge and skips what the build already passed', () => {
-    const types = { build: 'agent', test: 'command', review: 'review', repair: 'repair', merge: 'merge' };
-    const railOf = (currentStep: string, stepNames: string[], stepOutcomes: Record<string, string>, stepStatus = building) =>
-      railEntries({ currentStep, stepNames, stepOutcomes, stepTypes: types, stepDurationsMs: [] } as never, stepStatus, 5);
-    const ran = { build: 'succeeded', test: 'succeeded', review: 'succeeded', repair: 'succeeded' };
-    const listed = [...names, 'resolve_conflict'];
+  it('draws no return arrow without loopBack (roadmapScope fallback or stopped slice)', () => {
+    const fallback = [
+      { name: 'build', status: 'succeeded' },
+      { name: 'test', status: 'running' },
+      { name: 'review', status: 'pending' },
+      { name: 'repair', type: 'repair', status: 'succeeded' },
+    ];
+    expect(trackLayout(fallback, 'test', building).loopBack).toBeUndefined();
+    expect(states(fallback, 'test', building)).toEqual(['build:done', 'test:active', 'review:pending', 'repair:done']);
 
-    it('shows the recovery before a pending Merge while it resolves (Merge\'s interim conflict is not a failure)', () => {
-      const resolving = railOf('resolve_conflict', listed, { ...ran, merge: 'failed' });
-      expect(states(resolving, 'resolve_conflict')).toEqual(['build:done', 'test:done', 'review:done', 'repair:done', 'resolve_conflict:active', 'merge:pending']);
-      expect(trackLayout(resolving, 'resolve_conflict', building).loopBack).toBeUndefined();
-      // The drawer's steps carry the same facts: Merge failed on the conflict, the recovery is running.
-      const drawer = listed.map(name => ({ name, type: types[name as keyof typeof types], status: name === 'resolve_conflict' ? 'running' : name === 'merge' ? 'failed' : 'succeeded' }));
-      expect(states(drawer, 'resolve_conflict')).toEqual(states(resolving, 'resolve_conflict'));
-    });
+    const stoppedEntries = [
+      { name: 'build', status: 'succeeded' },
+      { name: 'test', status: 'failed' },
+      { name: 'repair', type: 'repair', status: 'succeeded' },
+    ];
+    expect(trackLayout(stoppedEntries, 'test', stopped).loopBack).toBeUndefined();
+    expect(states(stoppedEntries, 'test', stopped)).toEqual(['build:done', 'test:failed', 'repair:done']);
+  });
 
-    it('loops from the resolved conflict to the re-running Test, keeping Review and Repair done', () => {
-      // Test runs again: the rail omits the outcomes downstream of it, but for the recovery that succeeded.
-      const retest = railOf('test', listed, { build: 'succeeded', resolve_conflict: 'succeeded' });
-      expect(states(retest, 'test')).toEqual(['build:done', 'test:active', 'review:done', 'repair:done', 'resolve_conflict:looped', 'merge:pending']);
-      expect(trackLayout(retest, 'test', building).loopBack).toEqual({ from: 4, to: 1 });
-      const drawer = listed.map(name => ({ name, type: types[name as keyof typeof types], status: name === 'test' ? 'running' : name === 'merge' ? 'failed' : 'succeeded' }));
-      expect(states(drawer, 'test')).toEqual(states(retest, 'test'));
-    });
+  it('ignores loopBack when either step is missing or not behind its target', () => {
+    const entries = [
+      { name: 'build', status: 'succeeded' },
+      { name: 'test', status: 'running' },
+      { name: 'repair', status: 'succeeded' },
+    ];
+    expect(trackLayout(entries, 'test', building, { from: 'missing', to: 'test' }).loopBack).toBeUndefined();
+    expect(trackLayout(entries, 'test', building, { from: 'repair', to: 'missing' }).loopBack).toBeUndefined();
+    expect(trackLayout(entries, 'test', building, { from: 'test', to: 'repair' }).loopBack).toBeUndefined();
+    expect(states(entries, 'test', building, { from: 'test', to: 'repair' })).toEqual(['build:done', 'test:active', 'repair:done']);
+  });
 
-    it('keeps the arrow on Test once Merge runs, and ends with every node done', () => {
-      const merging = railOf('merge', listed, { ...ran, resolve_conflict: 'succeeded' });
-      expect(states(merging, 'merge')).toEqual(['build:done', 'test:done', 'review:done', 'repair:done', 'resolve_conflict:looped', 'merge:active']);
-      expect(trackLayout(merging, 'merge', building).loopBack).toEqual({ from: 4, to: 1 });
-      const merged = [...merging.filter(step => step.name !== 'merge'), { name: 'merge', type: 'merge', status: 'succeeded' }];
-      expect(states(merged, null).every(entry => entry.endsWith(':done'))).toBe(true);
-    });
+  it('preserves engine entry order and hides failed unreached recovery steps on fallback', () => {
+    const ordered = [
+      { name: 'build', status: 'succeeded' },
+      { name: 'resolve_conflict', status: 'running' },
+      { name: 'merge', status: 'pending' },
+    ];
+    expect(states(ordered, 'resolve_conflict')).toEqual(['build:done', 'resolve_conflict:active', 'merge:pending']);
 
-    it('lets Review show as it runs when a rebase repair strayed out of scope', () => {
-      const rebased = [...names, 'rebase_repair'];
-      expect(states(railOf('review', rebased, { ...ran, rebase_repair: 'succeeded' }), 'review'))
-        .toEqual(['build:done', 'test:done', 'review:active', 'repair:done', 'rebase_repair:looped', 'merge:pending']);
-      expect(states(railOf('test', rebased, { build: 'succeeded', rebase_repair: 'succeeded' }), 'test'))
-        .toEqual(['build:done', 'test:active', 'review:pending', 'repair:done', 'rebase_repair:looped', 'merge:pending']);
-    });
+    const withFailedRepair = [
+      { name: 'build', status: 'succeeded' },
+      { name: 'test', status: 'running' },
+      { name: 'repair', type: 'repair', status: 'failed' },
+      { name: 'merge', status: 'pending' },
+    ];
+    expect(states(withFailedRepair, 'test')).toEqual(['build:done', 'test:active', 'merge:pending']);
+  });
+});
 
-    it('still shows a Merge that finally failed in red', () => {
-      const waiting = sliceStatusOf({ state: 'active', hold: { code: 'merge_failed', reason: 'conflict', since: 1 }, nextRetryAt: null });
-      expect(states(railOf('merge', listed, { ...ran, resolve_conflict: 'succeeded' }, waiting), 'merge', waiting).at(-1)).toBe('merge:failed');
-      expect(states(railOf('merge', names, ran, waiting), 'merge', waiting).at(-1)).toBe('merge:failed');
-    });
+describe('railEntries and RailSliceTrack', () => {
+  it('projects workRail repair loopBack without recovery flags', () => {
+    const slice = railOf('test', names, { build: 'succeeded', repair: 'succeeded' }, { from: 'repair', to: 'test' }, [9, null, null, 4, null]);
+    const entries = railEntries(slice, building, 5);
+    expect(entries).toEqual([
+      { name: 'build', type: 'agent', status: 'succeeded', ms: 9 },
+      { name: 'test', type: 'command', status: 'running', ms: 5 },
+      { name: 'review', type: 'review', status: 'pending', ms: null },
+      { name: 'repair', type: 'repair', status: 'succeeded', ms: 4 },
+      { name: 'merge', type: 'merge', status: 'pending', ms: null },
+    ]);
+    const element = RailSliceTrack({ slice, status: building, elapsedMs: 5 }) as unknown as TrackElement;
+    expect(element.props.loopBack).toEqual({ from: 'repair', to: 'test' });
+    expect(states(element.props.entries, element.props.current, building, element.props.loopBack))
+      .toEqual(['build:done', 'test:active', 'review:pending', 'repair:looped', 'merge:pending']);
+  });
 
-    it('draws one node per step in order, with a Repair that never ran staying hidden', () => {
-      const noRepair = railOf('resolve_conflict', ['build', 'test', 'review', 'merge', 'resolve_conflict'], { build: 'succeeded', test: 'succeeded', review: 'succeeded' });
-      expect(states(noRepair, 'resolve_conflict')).toEqual(['build:done', 'test:done', 'review:done', 'resolve_conflict:active', 'merge:pending']);
-    });
+  it('renders in-scope vs scope-warned rebase repair and merge_failed straight from stepOutcomes', () => {
+    const rebased = ['build', 'test', 'review', 'repair', 'rebase_repair', 'merge'];
+    const inScope = railOf('test', rebased, { build: 'succeeded', review: 'succeeded', repair: 'succeeded', rebase_repair: 'succeeded' }, { from: 'rebase_repair', to: 'test' });
+    expect(states(railEntries(inScope, building, 5), 'test', building, inScope.loopBack))
+      .toEqual(['build:done', 'test:active', 'review:done', 'repair:done', 'rebase_repair:looped', 'merge:pending']);
 
-    it('puts the arrow on the latest recovery, the same on the rail and in the drawer', () => {
-      const both = [...names, 'resolve_conflict', 'rebase_repair'];
-      const rail = railOf('test', both, { build: 'succeeded', rebase_repair: 'succeeded' });
-      const drawer = both.map(name => ({ name, type: types[name as keyof typeof types], status: name === 'test' ? 'running' : name === 'merge' ? 'failed' : 'succeeded' }));
-      for (const entries of [rail, drawer]) {
-        expect(trackLayout(entries, 'test', building).loopBack).toEqual({ from: 5, to: 1 });
-        expect(states(entries, 'test').filter(entry => entry.endsWith(':looped'))).toEqual(['rebase_repair:looped']);
-      }
-    });
+    const scopeWarned = railOf('test', rebased, { build: 'succeeded', repair: 'succeeded', rebase_repair: 'succeeded' }, { from: 'rebase_repair', to: 'test' });
+    expect(states(railEntries(scopeWarned, building, 5), 'test', building, scopeWarned.loopBack))
+      .toEqual(['build:done', 'test:active', 'review:pending', 'repair:done', 'rebase_repair:looped', 'merge:pending']);
+
+    const failed = railOf('merge', names, ran);
+    expect(states(railEntries(failed, mergeFailed, 5), 'merge', mergeFailed).at(-1)).toBe('merge:failed');
+  });
+});
+
+describe('SliceStepTrack', () => {
+  it('renders engine stepNames, stepOutcomes, and loopBack while keeping step durations from detail.steps', () => {
+    const rebased = ['build', 'test', 'review', 'human_gate', 'repair', 'rebase_repair', 'merge'];
+    const detail: DetailProp = {
+      currentStep: 'test',
+      stepNames: rebased,
+      stepOutcomes: { build: 'succeeded', human_gate: 'succeeded', repair: 'succeeded', rebase_repair: 'succeeded' },
+      loopBack: { from: 'rebase_repair', to: 'test' },
+      holdDetail: null,
+      steps: [
+        stepRow('build', 'succeeded', 12_000),
+        stepRow('test', 'running', null),
+        // Stale success row omitted from stepOutcomes (scope-warned rebase repair) must stay pending.
+        stepRow('review', 'succeeded', 8_000),
+        stepRow('repair', 'succeeded', 5_000),
+        stepRow('rebase_repair', 'succeeded', 7_000),
+      ],
+    };
+    const { element, layout } = renderDetail(detail);
+    expect(element.props.loopBack).toEqual({ from: 'rebase_repair', to: 'test' });
+    expect(layout.loopBack).toEqual({ from: 5, to: 1 });
+    expect(layout.steps.map(({ entry, state }) => `${entry.name}:${state}`)).toEqual([
+      'build:done',
+      'test:active',
+      'review:pending',
+      'human_gate:done',
+      'repair:done',
+      'rebase_repair:looped',
+      'merge:pending',
+    ]);
+    expect(element.props.entries.find(entry => entry.name === 'build')?.ms).toBe(12_000);
+    expect(element.props.entries.find(entry => entry.name === 'human_gate')?.ms).toBeUndefined();
+  });
+
+  it('keeps in-scope rebase_repair review done and falls back cleanly without stepNames or loopBack', () => {
+    const inScope: DetailProp = {
+      currentStep: 'test',
+      stepNames: ['build', 'test', 'review', 'repair', 'rebase_repair', 'merge'],
+      stepOutcomes: { build: 'succeeded', review: 'succeeded', repair: 'succeeded', rebase_repair: 'succeeded' },
+      loopBack: { from: 'rebase_repair', to: 'test' },
+      holdDetail: null,
+      steps: [stepRow('build', 'succeeded', 9_000), stepRow('test', 'running', null), stepRow('review', 'succeeded', 4_000)],
+    };
+    expect(renderDetail(inScope).layout.steps.map(({ entry, state }) => `${entry.name}:${state}`))
+      .toEqual(['build:done', 'test:active', 'review:done', 'repair:done', 'rebase_repair:looped', 'merge:pending']);
+
+    const legacy: RpcOutput<'pipeline.slice'>['steps'] = [stepRow('build', 'succeeded', 3_000), stepRow('test', 'failed', 2_000)];
+    const { layout } = renderDetail({ currentStep: 'test', holdDetail: null, steps: legacy }, stopped);
+    expect(layout.loopBack).toBeUndefined();
+    expect(layout.steps.map(({ entry, state }) => `${entry.name}:${state}`)).toEqual(['build:done', 'test:failed']);
   });
 });

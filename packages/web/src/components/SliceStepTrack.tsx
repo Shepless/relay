@@ -76,7 +76,7 @@ export function stepTranscriptOf(title: string, step: TranscriptStep | null): Tr
 }
 
 interface SliceStepTrackProps {
-  readonly detail: Pick<Detail, 'currentStep' | 'stepNames' | 'steps' | 'holdDetail'>;
+  readonly detail: Pick<Detail, 'currentStep' | 'stepNames' | 'stepOutcomes' | 'loopBack' | 'steps' | 'holdDetail'>;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
   readonly now: number;
@@ -102,13 +102,14 @@ interface Entry {
   type?: string;
   status: string;
   ms?: number | null | undefined;
-  recovery?: boolean;
 }
+
+type TrackLoopBack = { readonly from: string; readonly to: string };
 
 const WORD = { done: 'Done', active: 'Running', needs_user: 'Needs you', failed: 'Failed', pending: 'Pending', looped: 'Looped back' };
 
-function recovery(step: Pick<Entry, 'name' | 'type' | 'recovery'>) {
-  return step.recovery || step.type === 'repair' || step.name === 'repair' || RESERVED_STEP_NAMES.some(name => name === step.name);
+function recovery(step: Pick<Entry, 'name' | 'type'>) {
+  return step.type === 'repair' || step.name === 'repair' || RESERVED_STEP_NAMES.some(name => name === step.name);
 }
 
 function visible(step: Entry, current: string | null) {
@@ -125,65 +126,40 @@ function trackStep(entry: Entry, state: TrackState, retrying: boolean, durations
   return { label, state, tooltip: `${label} · ${word}${time}`, ...(durations ? { duration: ms == null ? '—' : elapsed(ms) } : {}) };
 }
 
-/** The recoveries of a failed merge. The engine lists them last (or omits them); they run just before Merge. Replan restarts the run instead. */
-const isMergeRecovery = (name: string) => RESERVED_STEP_NAMES.some(reserved => reserved === name && reserved !== 'replan');
-const isReview = (step: Entry) => step.type === 'review' || step.name === 'review';
-
-/** The entries with each merge recovery moved to sit just before Merge, in the order the engine listed them. */
-function beforeMerge(entries: readonly Entry[]): Entry[] {
-  const moved = entries.filter(step => isMergeRecovery(step.name));
-  const rest = entries.filter(step => !isMergeRecovery(step.name));
-  const merge = rest.findIndex(step => step.type === 'merge' || step.name === 'merge');
-  return moved.length === 0 || merge < 0 ? [...entries] : [...rest.slice(0, merge), ...moved, ...rest.slice(merge)];
+function loopIndices(shown: readonly Entry[], loopBack: TrackLoopBack | undefined) {
+  if (!loopBack) return undefined;
+  const from = shown.findIndex(step => step.name === loopBack.from);
+  const to = shown.findIndex(step => step.name === loopBack.to);
+  return from >= 0 && to >= 0 && to < from ? { from, to } : undefined;
 }
 
 /**
- * Where the dashed return starts: the recovery that succeeded and put the slice back on an earlier step. A repair or merge
- * recovery behind the current step, or, once checks pass again and Merge runs, a merge recovery before it. The latest merge
- * recovery wins over a repair; none while a merge recovery is itself running or a slice is stopped.
+ * The steps a track shows, each in the state it draws, and the optional return arrow projected by the engine.
  */
-function returnFrom(shown: readonly Entry[], to: number, status: SliceStatus): number {
-  const current = shown[to];
-  if (!current || status.kind === 'stopped' || isMergeRecovery(current.name)) return -1;
-  const behind = shown.flatMap((step, index) => index > to && (recovery(step) || step.type === 'gate') && MARK_OF[step.status] === 'done' ? [index] : []);
-  const merged = behind.findLast(index => isMergeRecovery(shown[index]?.name ?? ''));
-  return merged ?? behind[0] ?? shown.findLastIndex((step, index) => index < to && isMergeRecovery(step.name) && MARK_OF[step.status] === 'done');
-}
-
-/**
- * The steps a track shows, each in the state it draws, and, once a repair or merge recovery succeeded, the dashed return
- * from it to where the engine restarts checks (`recheckStep`): the first check or review step. That is a fixed fact, so
- * the arrow stays on it while the current step moves on. After a merge recovery the engine goes from the re-run check
- * straight to Merge, so the steps between (Review, Repair) keep their done state; only a rebase repair that strayed out of
- * scope reviews again, so its Review stays as it stands (pending until it runs).
- */
-export function trackLayout(entries: readonly Entry[], current: string | null, status: SliceStatus) {
-  const shown = beforeMerge(entries).filter(step => visible(step, status.kind === 'stopped' ? null : current));
-  const to = shown.findIndex(step => step.name === current);
-  const from = returnFrom(shown, to, status);
-  const recheck = shown.findIndex(step => step.type === 'command' || step.type === 'review');
-  const target = from >= 0 && recheck >= 0 && recheck < from && recheck <= to ? recheck : to;
-  // Only a merge recovery skips ahead to Merge; after an ordinary repair the engine walks every later step again.
-  const recovering = from > to && isMergeRecovery(shown[from]?.name ?? '');
-  // A rebase repair reviews again only when it strayed out of scope, a flag the client cannot see, so its Review stays
-  // pending and may then be skipped.
-  const reviewSkipped = recovering && shown[from]?.name === 'resolve_conflict';
-  const skipped = (entry: Entry, index: number) => recovering && index > to && index < from && (reviewSkipped || !isReview(entry));
+export function trackLayout(
+  entries: readonly Entry[],
+  current: string | null,
+  status: SliceStatus,
+  loopBack?: TrackLoopBack,
+) {
+  const shown = entries.filter(step => visible(step, status.kind === 'stopped' ? null : current));
+  const at = shown.findIndex(step => step.name === current);
+  const arrow = loopIndices(shown, loopBack);
   const steps = shown.map((entry, index) => {
-    const mark = index === to && isInFlight(status) ? 'active' : MARK_OF[entry.status] ?? 'pending';
-    const state: TrackState = index === from ? 'looped' : skipped(entry, index) ? 'done' : to >= 0 && index > to ? 'pending' : TRACK_STATE[mark];
+    const mark = index === at && isInFlight(status) ? 'active' : MARK_OF[entry.status] ?? 'pending';
+    const state: TrackState = index === arrow?.from ? 'looped' : TRACK_STATE[mark];
     return { entry, state };
   });
-  return { steps, loopBack: from < 0 || target >= from ? undefined : { from, to: target } };
+  return { steps, loopBack: arrow };
 }
 
-export function SliceTrack({ entries, current, status, durations = false }: {
-  entries: readonly Entry[]; current: string | null; status: SliceStatus; durations?: boolean;
+export function SliceTrack({ entries, current, status, loopBack, durations = false }: {
+  entries: readonly Entry[]; current: string | null; status: SliceStatus; loopBack?: TrackLoopBack | undefined; durations?: boolean;
 }) {
-  const { steps, loopBack } = trackLayout(entries, current, status);
+  const { steps, loopBack: arrow } = trackLayout(entries, current, status, loopBack);
   const shown = steps.map(({ entry, state }) => (
     { ...trackStep(entry, state, status.kind === 'retrying', durations), inlineStatus: durations || current === null }));
-  return <TooltipProvider><S1StepTrack steps={shown} loopBack={loopBack} /></TooltipProvider>;
+  return <TooltipProvider><S1StepTrack steps={shown} loopBack={arrow} /></TooltipProvider>;
 }
 
 type RailSlice = ViewValue<'workRail'>['active'][number];
@@ -198,8 +174,8 @@ function currentOutcome(status: SliceStatus, budgetCapReached: boolean | undefin
   return status.kind === 'stopped' || retryableStep(status, budgetCapReached) ? 'failed' : 'waiting';
 }
 
-/** The rail's track as entries: only a success after the current step marks a recovery, so a custom recovery name still counts. */
-export function railEntries(slice: RailSlice, status: SliceStatus, elapsedMs: number | undefined) {
+/** The rail's track as entries, directly matching the engine-projected step names and outcomes. */
+export function railEntries(slice: RailSlice, status: SliceStatus, elapsedMs: number | undefined): Entry[] {
   const { currentStep, stepNames, stepOutcomes } = slice;
   if (!currentStep) return [];
   const names = stepNames?.includes(currentStep) ? stepNames : [currentStep];
@@ -207,9 +183,12 @@ export function railEntries(slice: RailSlice, status: SliceStatus, elapsedMs: nu
   const current = currentOutcome(status, slice.budgetCapReached);
   return names.map((name, i) => {
     const outcome = stepOutcomes && Object.hasOwn(stepOutcomes, name) ? stepOutcomes[name] : undefined;
-    // The rail omits stale downstream outcomes, so a success here identifies even a custom recovery name.
-    return { name, ...(slice.stepTypes?.[name] ? { type: slice.stepTypes[name] } : {}), status: i === at ? current : outcome ?? 'pending', recovery: i > at && outcome === 'succeeded',
-      ms: i === at ? elapsedMs : slice.stepDurationsMs?.[i] };
+    return {
+      name,
+      ...(slice.stepTypes?.[name] ? { type: slice.stepTypes[name] } : {}),
+      status: i === at ? current : outcome ?? 'pending',
+      ms: i === at ? elapsedMs : slice.stepDurationsMs?.[i],
+    };
   });
 }
 
@@ -217,27 +196,39 @@ export function RailSliceTrack({ slice, status, elapsedMs }: {
   slice: RailSlice; status: SliceStatus; elapsedMs: number | undefined;
 }) {
   if (!slice.currentStep) return null;
-  return <SliceTrack entries={railEntries(slice, status, elapsedMs)} current={slice.currentStep} status={status} />;
+  return <SliceTrack entries={railEntries(slice, status, elapsedMs)} current={slice.currentStep} status={status} loopBack={slice.loopBack} />;
+}
+
+function detailEntryStatus(
+  isCurrent: boolean,
+  current: string,
+  outcomes: Detail['stepOutcomes'],
+  name: string,
+  step: Step | undefined,
+  status: SliceStatus,
+): string {
+  if (isCurrent) return current;
+  if (outcomes !== undefined) return (Object.hasOwn(outcomes, name) ? outcomes[name] : undefined) ?? 'pending';
+  return step ? markOf(step, status) : 'pending';
 }
 
 export function SliceStepTrack({ detail, status, now, durations = true }: SliceStepTrackProps) {
   const reached = new Map(detail.steps.map(step => [step.name, step]));
-  const names = [...new Set([...(detail.stepNames ?? []), ...reached.keys()])];
-  // Recovery can bypass gates and runs out of order (even as the current step), so only a later normal step proves approval.
-  const progress = names.findLastIndex(name => {
-    const step = reached.get(name);
-    if (recovery(step ?? { name })) return false;
-    return name === detail.currentStep || (step !== undefined && step.type !== 'gate');
-  });
+  const names = detail.stepNames ?? detail.steps.map(step => step.name);
   const budgetCapReached = detail.holdDetail?.code === 'escalation_exhausted' ? detail.holdDetail.budgetCapReached ?? false : undefined;
   const current = currentOutcome(status, budgetCapReached);
-  const entries = names.map((name, index) => {
+  const entries = names.map((name): Entry => {
     const step = reached.get(name);
     const isCurrent = name === detail.currentStep;
-    if (!step) return { name, status: isCurrent ? current : index < progress ? 'done' : 'pending' };
-    return { name, type: step.type, status: isCurrent ? current : markOf(step, status), ms: stepMs(step, now, isCurrent ? status.kind : undefined) };
+    const ms = step ? stepMs(step, now, isCurrent ? status.kind : undefined) : undefined;
+    return {
+      name,
+      ...(step ? { type: step.type } : {}),
+      status: detailEntryStatus(isCurrent, current, detail.stepOutcomes, name, step, status),
+      ms,
+    };
   });
-  return <SliceTrack entries={entries} current={detail.currentStep} status={status} durations={durations} />;
+  return <SliceTrack entries={entries} current={detail.currentStep} status={status} loopBack={detail.loopBack} durations={durations} />;
 }
 
 const GLYPHS = new Map<string, IconName>([
