@@ -107,29 +107,28 @@ const questionOf = (key: string): string => (key.endsWith(FILES) ? key.slice(0, 
 export type QueuedSource = 'owner' | 'system' | 'answer';
 
 /** Predicate matching `items_open_questions` (project.db 018) so SQLite seeks only open or blob-backed question cards. */
-const OPEN_QUESTION = `i.kind = 'question'
+export const OPEN_QUESTION = `i.kind = 'question'
   AND (i.payload_json IS NULL OR NOT json_valid(i.payload_json)
     OR json_extract(i.payload_json, '$.state') IS NULL
     OR json_extract(i.payload_json, '$.state') = 'open')`;
 /** Chat `?`'s question and approval cards still open (or held in `blobs/`, read to tell), and the turn that asked each (sorted in JS so the planner always seeks `items_open_questions`). */
 const OPEN_CARDS = `SELECT i.id, i.turn_id AS turnId, i.ordinal FROM items AS i WHERE i.session_id = ? AND ${OPEN_QUESTION}`;
-/** Open top-level chats waiting on the owner (`needs_user`). */
-const NEEDS_USER_CHATS = `SELECT id FROM sessions WHERE state = 'needs_user' AND ${OPEN_CHAT}`;
-/** Open question cards of chat `?` already followed by a later owner turn (owner/steer/retry/user, no longer queued). */
-const SUPERSEDED_OPEN_CARDS = `SELECT i.id, i.ordinal FROM items AS i
-  LEFT JOIN turns AS qt ON qt.id = i.turn_id
-  WHERE i.session_id = ? AND ${OPEN_QUESTION}
-    AND EXISTS (
-      SELECT 1 FROM turns AS t
-      WHERE t.session_id = i.session_id
-        AND t.source IN ('owner', 'steer', 'retry', 'user')
-        AND t.state <> 'queued'
-        AND (
-          (qt.id IS NOT NULL AND t.ordinal > qt.ordinal)
-          OR EXISTS (SELECT 1 FROM items AS m WHERE m.turn_id = t.id AND m.ordinal > i.ordinal)
-        )
-    )`;
-const RESET_IDLE_IF_WAITING = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'needs_user'";
+/** Keep waiting chats even when the last card was settled before the session could return to idle. */
+export const WAITING_QUESTIONS = `FROM sessions
+  LEFT JOIN items AS i INDEXED BY items_open_questions ON i.session_id = sessions.id AND ${OPEN_QUESTION}
+  LEFT JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE ended_at IS NULL AND state = 'needs_user'`;
+/** TO_END moves queued messages past newer cards. Only a message inserted after the card can be a reply. */
+const RECOVER_QUESTIONS = `SELECT sessions.id AS sessionId, i.id, i.payload_json AS payload, b.hash,
+    EXISTS (
+      SELECT 1 FROM items AS m JOIN turns AS t ON t.id = m.turn_id
+      WHERE m.session_id = i.session_id AND m.kind = 'user_message' AND m.hidden = 0
+        AND m.id > i.id AND m.ordinal > i.ordinal
+        AND t.source IN ('owner', 'steer', 'retry', 'user') AND t.state <> 'queued'
+    ) AS superseded
+  ${WAITING_QUESTIONS} AND parent_session_id IS NULL AND dispatch_id IS NULL`;
+const RESET_IDLE_IF_WAITING = `UPDATE sessions SET state = 'idle', updated_at = ?
+  WHERE id IN (SELECT value FROM json_each(?)) AND state = 'needs_user' RETURNING id`;
 
 /**
  * The messages of chat `?`'s answer turns not yet finished (queued, or running but stopped before their approvals may have run), and then
@@ -187,15 +186,23 @@ export function settleCards(
   return settled.map(({ title }) => title);
 }
 
-/** Parses a stored question card payload as a JSON object; null when absent or malformed. */
-function parseCard(raw: string | null): Record<string, unknown> | null {
+/** Blob-backed candidates can already be settled even though the partial index still includes them. */
+function openCard(raw: string | null): Record<string, unknown> | null {
   if (raw === null) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const card = parsed as Record<string, unknown>;
+    return (card.state ?? 'open') === 'open' ? card : null;
   } catch {
     return null;
   }
+}
+
+function skipCard(payloads: ItemPayloads, id: number, card: Record<string, unknown>, skipApprovals: boolean): boolean {
+  if (!skipApprovals && card.questionKind === 'approval') return false;
+  payloads.write(id, JSON.stringify({ ...card, state: 'skipped', answer: null }));
+  return true;
 }
 
 /**
@@ -209,23 +216,11 @@ function skipCards(
   const payloads = new ItemPayloads(conn, blobs, now);
   const settled: string[] = [];
   for (const id of cardIds) {
-    const card = parseCard(payloads.read(id));
-    if (!card || (card.state ?? 'open') !== 'open') continue;
-    if (!skipApprovals && card.questionKind === 'approval') continue;
-    payloads.write(id, JSON.stringify({ ...card, state: 'skipped', answer: null }));
-    settled.push(String(card.title ?? ''));
+    const card = openCard(payloads.read(id));
+    if (!card) continue;
+    if (skipCard(payloads, id, card, skipApprovals)) settled.push(String(card.title ?? ''));
   }
   return settled;
-}
-
-/** Whether chat `sessionId` still has any open question or approval card (inline or blob-backed). */
-function hasOpenCard(conn: SqlConnection, blobs: BlobStore, sessionId: string): boolean {
-  const payloads = new ItemPayloads(conn, blobs, () => 0);
-  const rows = conn.prepare(OPEN_CARDS).all(sessionId) as { id: number }[];
-  return rows.some(({ id }) => {
-    const card = parseCard(payloads.read(id));
-    return card !== null && (card.state ?? 'open') === 'open';
-  });
 }
 
 /**
@@ -234,11 +229,11 @@ function hasOpenCard(conn: SqlConnection, blobs: BlobStore, sessionId: string): 
  * clicked or explicitly dismissed. Returns the titles it settled.
  */
 export function supersedeOpenQuestions(
-  conn: SqlConnection, blobs: BlobStore, sessionId: string, now: () => number, excludeTurnId?: number,
+  conn: SqlConnection, blobs: BlobStore, sessionId: string, now: () => number, firstMessage: { id: number; ordinal: number },
 ): string[] {
-  const ids = (conn.prepare(OPEN_CARDS).all(sessionId) as { id: number; turnId: number | null; ordinal: number }[])
+  // The ordinal orders the transcript, but only the item id preserves insertion order across TO_END.
+  const ids = (conn.prepare(`${OPEN_CARDS} AND i.id < ? AND i.ordinal < ?`).all(sessionId, firstMessage.id, firstMessage.ordinal) as { id: number; ordinal: number }[])
     .sort((a, b) => a.ordinal - b.ordinal)
-    .filter(({ turnId }) => excludeTurnId === undefined || turnId === null || turnId !== excludeTurnId)
     .map(({ id }) => id);
   return skipCards(conn, blobs, ids, now, false);
 }
@@ -548,17 +543,22 @@ export class ChatQueue {
 
   /** Settles historical open non-approval questions already superseded by a later owner turn (outside the orphan transaction so `ItemPayloads.write` can commit each card). */
   private sweepSupersededNeeds(at: number): void {
-    const waiting = this.conn.prepare(NEEDS_USER_CHATS).all() as unknown as { id: string }[];
-    for (const { id } of waiting) {
-      const superseded = (this.conn.prepare(SUPERSEDED_OPEN_CARDS).all(id) as { id: number; ordinal: number }[])
-        .sort((a, b) => a.ordinal - b.ordinal)
-        .map((row) => row.id);
-      if (skipCards(this.conn, this.blobs, superseded, this.now, false).length === 0) continue;
-      if (hasOpenCard(this.conn, this.blobs, id)) continue;
-      this.conn.transaction(() => {
-        if (Number(this.conn.prepare(RESET_IDLE_IF_WAITING).run(at, id).changes) > 0) this.conn.changed('sessions', id);
-      });
+    const rows = this.conn.prepare(RECOVER_QUESTIONS).all() as unknown as {
+      sessionId: string; id: number | null; payload: string | null; hash: string | null; superseded: number;
+    }[];
+    const idle = new Set(rows.map((row) => row.sessionId));
+    const payloads = new ItemPayloads(this.conn, this.blobs, this.now);
+    for (const { sessionId, id, payload, hash, superseded } of rows) {
+      if (id === null) continue;
+      const card = openCard(hash === null ? payload : this.readBlob(hash));
+      if (!card) continue;
+      if (!superseded || !skipCard(payloads, id, card, false)) idle.delete(sessionId);
     }
+    if (idle.size === 0) return;
+    this.conn.transaction(() => {
+      const reset = this.conn.prepare(RESET_IDLE_IF_WAITING).all(at, JSON.stringify([...idle])) as { id: string }[];
+      for (const { id } of reset) this.conn.changed('sessions', id);
+    });
   }
 
   /** The open chats with messages still queued. */

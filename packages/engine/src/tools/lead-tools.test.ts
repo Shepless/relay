@@ -793,6 +793,17 @@ test('a steer while an approved card runs is folded into the turn it approved, w
   expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(engine.lead)).toEqual([{ state: 'done' }, { state: 'done' }]);
 });
 
+test('a queued follow-up cannot skip a question asked after it was sent, even after the queue moves it to the transcript tail', async () => {
+  const engine = await leadEngine(async ({ tools, token }) => {
+    if (engine.prompts.length !== 1) return;
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Also fix X' });
+    await tools.call(token, 'ask_user', { questions: [{ question: 'A or B?' }] });
+  });
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
+  expect(engine.prompts).toHaveLength(2);
+  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toMatchObject([{ sessionId: engine.lead, ordinal: expect.any(Number) }]);
+});
+
 test('a plain owner message supersedes prior open non-approval ask_user cards as skipped while approval cards stay open through plain and dequeued messages, and answered mid-turn settle on the card and reach Lead once its turn ends', async () => {
   const OTHER = '00000000-0000-4000-8000-000000000002';
   let prompted = 0;

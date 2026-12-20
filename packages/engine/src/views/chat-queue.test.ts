@@ -190,12 +190,15 @@ test('supersedeOpenQuestions and dismissOpenCards handle inline and blob-backed 
   const turn2 = Number((conn.prepare("INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES (?, 2, 'owner', 'running', 2) RETURNING id").get(sessionId) as { id: number }).id);
   const inlineQ = insertCard('question:inline', { title: 'Which view?', questionKind: 'choice' }, turn1);
   const blobQ = insertCard('question:blob', { title: `Long choice? ${pad}`, questionKind: 'text' }, turn1);
+  const firstMessage = conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?1, ?2, 'message', (SELECT max(ordinal) + 1 FROM items WHERE session_id = ?1), 'user_message', '{}', 1, 1) RETURNING id, ordinal`)
+    .get(sessionId, turn2) as { id: number; ordinal: number };
   const sameTurnQ = insertCard('question:current', { title: 'Same turn?', questionKind: 'choice' }, turn2);
   const approval = insertCard('question:approval', { title: 'Remove slice?', questionKind: 'approval' }, turn1);
   expect(conn.prepare('SELECT payload_json FROM items WHERE id = ?').get(blobQ)).toEqual({ payload_json: null });
   const stateOf = (id: number) => (JSON.parse(payloads.read(id) ?? '{}') as { state: string; answer: unknown });
 
-  expect(supersedeOpenQuestions(conn, blobs, sessionId, () => 60, turn2)).toEqual(['Which view?', `Long choice? ${pad}`]);
+  expect(supersedeOpenQuestions(conn, blobs, sessionId, () => 60, firstMessage)).toEqual(['Which view?', `Long choice? ${pad}`]);
   expect(stateOf(inlineQ)).toMatchObject({ state: 'skipped', answer: null });
   expect(stateOf(blobQ)).toMatchObject({ state: 'skipped', answer: null });
   expect(stateOf(sameTurnQ)).toMatchObject({ state: 'open' });
@@ -213,9 +216,14 @@ test('ChatQueue.recover sweeps superseded non-approval questions (inline and blo
   const payloads = new ItemPayloads(conn, blobs, () => 10);
   const queue = new ChatQueue(conn, blobs, () => 100);
   const pad = 'x'.repeat(5000);
-  const addTurn = (sessionId: string, ordinal: number, source: string, state: string): number =>
-    Number((conn.prepare('INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id')
-      .get(sessionId, ordinal, source, state, ordinal) as { id: number }).id);
+  const addTurn = (sessionId: string, ordinal: number, source: string, state: string): number => {
+    const { id } = conn.prepare('INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id')
+      .get(sessionId, ordinal, source, state, ordinal) as { id: number };
+    conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'user_message', '{}', 1, 1)`)
+      .run(sessionId, id, `message:${ordinal}`);
+    return id;
+  };
   const addCard = (sessionId: string, turnId: number, key: string, body: Record<string, unknown>): number => {
     const id = Number((conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
       VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'question', '{}', 1, 1) RETURNING id`)
@@ -242,17 +250,26 @@ test('ChatQueue.recover sweeps superseded non-approval questions (inline and blo
   addTurn(approvalLeft, 2, 'steer', 'done');
   conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(approvalLeft);
 
-  // 3. Only queued/system/answer turns follow -> question stays open and chat stays needs_user.
+  // Higher-numbered owner turns predate the question, even when take() moves a message past it.
   const { sessionId: untouched } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Helper' });
   const u1 = addTurn(untouched, 1, 'owner', 'done');
+  addTurn(untouched, 2, 'owner', 'done');
+  addTurn(untouched, 3, 'owner', 'queued');
   const stayedOpen = addCard(untouched, u1, 'question:1', { title: 'Still waiting?', questionKind: 'choice' });
-  addTurn(untouched, 2, 'owner', 'queued');
-  addTurn(untouched, 3, 'system', 'done');
-  addTurn(untouched, 4, 'answer', 'done');
+  queue.take(untouched); // recover() also appends an interruption notice to this turn, which cannot answer the question.
+  addTurn(untouched, 4, 'owner', 'queued');
+  addTurn(untouched, 5, 'system', 'done');
+  addTurn(untouched, 6, 'answer', 'done');
   conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(untouched);
+
+  // A crash after the cards were dismissed but before the session update leaves only settled cards.
+  const { sessionId: dismissed } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Writer' });
+  addCard(dismissed, addTurn(dismissed, 1, 'owner', 'done'), 'question:1', { title: pad, state: 'skipped' });
+  conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(dismissed);
 
   queue.recover();
 
+  expect(chatState(dismissed)).toBe('idle');
   expect([cardState(clearedInline), cardState(clearedBlob), chatState(cleared)]).toEqual(['skipped', 'skipped', 'idle']);
   expect([cardState(skippedOne), cardState(keptApproval), chatState(approvalLeft)]).toEqual(['skipped', 'open', 'needs_user']);
   expect([cardState(stayedOpen), chatState(untouched)]).toEqual(['open', 'needs_user']);

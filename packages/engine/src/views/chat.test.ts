@@ -780,13 +780,22 @@ test('chat.inbox returns the newest open question itemId, ordinal, and created_a
   addCard('question:3', 4, 333, { title: `Already answered ${pad}`, questionKind: 'text', state: 'answered', answer: 'done' });
   conn.prepare("UPDATE sessions SET state = 'needs_user', updated_at = 999 WHERE id = ?").run(sessionId);
 
+  const { sessionId: other } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  const otherCard = conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, created_at, updated_at)
+    VALUES (?, 'question:other', 1, 'question', 444, 444) RETURNING id`).get(other) as { id: number };
+  payloads.write(otherCard.id, JSON.stringify({ title: pad, state: 'open' }));
+  conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(other);
+
   const seen: string[] = [];
-  const reads = new ChatReads({ prepare: (sql) => (seen.push(sql), conn.prepare(sql)) }, (hash) => blobs.read(hash));
-  expect(reads.needs().needs).toEqual([
+  const { needs } = await withinBudget(conn.db, { maxQueries: 1, allowScans: { sessions: 'open sessions filtered by state' } }, (db) =>
+    new ChatReads({ prepare: (sql) => (seen.push(sql), db.prepare(sql)) }, (hash) => blobs.read(hash)).needs());
+  expect(needs).toEqual([
+    { id: `chat:${other}`, sessionId: other, sliceId: null, title: 'Coder', at: 444, itemId: otherCard.id, ordinal: 1 },
     { id: `chat:${sessionId}`, sessionId, sliceId: null, title: 'Lead', at: 222, itemId: approval, ordinal: 3 },
   ]);
-  const coordsPlan = conn.db.prepare(`EXPLAIN QUERY PLAN ${seen[1] ?? ''}`).all().map((row) => String(row.detail)).join('\n');
+  const coordsPlan = conn.db.prepare(`EXPLAIN QUERY PLAN ${seen[0] ?? ''}`).all().map((row) => String(row.detail)).join('\n');
   expect(coordsPlan).toMatch(/USING INDEX items_open_questions\b/);
+  expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', needId: `chat:${other}` })).toEqual({ needs: needs.slice(1) });
 
   // Dismiss permanently settles both open cards (non-approval and approval) as skipped and sets the chat idle.
   expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', needId: `chat:${sessionId}` })).toEqual({ needs: [] });

@@ -7,6 +7,7 @@ import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '
 import { lstatSync } from 'node:fs';
 import { parkedGate } from '../pipeline/parked-gate';
 import { projectFileLocation } from '../tools/records';
+import { OPEN_QUESTION } from './chat-queue';
 
 type CardBindingKind = CardBinding['kind'];
 
@@ -58,8 +59,7 @@ type Places = Pick<CardReconcilerOptions, 'conn' | 'targets' | 'recordsDir'>;
 /** Every open question, inline or held in `blobs/`: spelled as migration 018's predicate so it seeks `items_open_questions`. */
 const OPEN = `SELECT i.id, i.session_id AS sessionId, i.created_at AS createdAt, i.payload_json AS payload, b.hash AS hash
   FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
-  WHERE i.kind = 'question' AND (i.payload_json IS NULL OR NOT json_valid(i.payload_json)
-    OR json_extract(i.payload_json, '$.state') IS NULL OR json_extract(i.payload_json, '$.state') = 'open')`;
+  WHERE ${OPEN_QUESTION}`;
 const OPEN_IN = `${OPEN} AND i.session_id = ?`;
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'needs_user'";
 const MILESTONE = 'SELECT 1 AS yes FROM milestones WHERE id = ?';

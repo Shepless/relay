@@ -77,7 +77,7 @@ const DECISIONS = `SELECT id AS decisionId, n, sentence, reason, investigation_i
 const REACHES = `WITH RECURSIVE reach(id) AS (SELECT value FROM json_each(?1)
   UNION SELECT d.depends_on_id FROM slice_dependencies AS d JOIN reach AS r ON d.slice_id = r.id) SELECT 1 AS yes FROM reach WHERE id = ?2 LIMIT 1`;
 /** The owner's messages in turn `?`, through `items_turn`. */
-const TURN_MESSAGES = "SELECT id FROM items WHERE turn_id = ? AND kind = 'user_message' ORDER BY ordinal";
+const TURN_MESSAGES = "SELECT id, ordinal FROM items WHERE turn_id = ? AND kind = 'user_message' ORDER BY ordinal";
 /** Whether turn `?` is an owner turn (not a system wake or compaction). */
 const OWNER_TURN = "SELECT 1 AS yes FROM turns WHERE id = ? AND source IN ('owner', 'steer', 'retry', 'user')";
 
@@ -436,7 +436,7 @@ export async function settleQuestions(
   execute?: (sessionId: string, only: ReadonlySet<number>) => Promise<ApprovalsRun>,
 ): Promise<ApprovalsRun> {
   const payloads = new ItemPayloads(conn, blobs, now);
-  const messages = conn.prepare(TURN_MESSAGES).all(turnId) as { id: number }[];
+  const messages = conn.prepare(TURN_MESSAGES).all(turnId) as { id: number; ordinal: number }[];
   const answering = new Set<number>();
   for (const { id } of messages) {
     const { answers } = JSON.parse(payloads.read(id) ?? '{}') as { answers?: Record<string, unknown> };
@@ -444,8 +444,9 @@ export async function settleQuestions(
     settleCards(conn, blobs, sessionId, answers, now, id);
     answering.add(id);
   }
-  if (answering.size === 0 && conn.prepare(OWNER_TURN).get(turnId)) {
-    supersedeOpenQuestions(conn, blobs, sessionId, now, turnId);
+  const [first] = messages;
+  if (first && answering.size === 0 && conn.prepare(OWNER_TURN).get(turnId)) {
+    supersedeOpenQuestions(conn, blobs, sessionId, now, first);
   }
   // Only the cards this turn's own answer messages settled run in it: a plain message's turn runs none, even one the owner approved meanwhile.
   return execute && answering.size > 0 ? execute(sessionId, answering) : { note: '', ran: [] };
