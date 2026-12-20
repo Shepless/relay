@@ -6,7 +6,7 @@ import { cn } from '../../ui/cn';
 import { parseAnsi, stripAnsi } from '../ansi';
 import { Badge } from '../relay/Badge';
 import { Button, IconButton } from '../relay/Button';
-import { Input, Select } from '../relay/Form';
+import { Input } from '../relay/Form';
 import { usePreviewLog } from './usePreviewLog';
 
 /** Matches the engine's `ConsoleAdapter` buffer, so every line the engine still holds can be shown and numbered. */
@@ -15,14 +15,6 @@ const KEEP_LINES = 2000;
 const STDIN_MAX_CHARS = 4095;
 
 type Annotate = Extract<RpcInput<'preview.annotate'>, { kind: 'console' }>;
-type Tag = Annotate['tag'];
-const TAGS: readonly { readonly value: Tag; readonly label: string }[] = [
-  { value: 'bug', label: 'Bug' },
-  { value: 'performance', label: 'Performance' },
-  { value: 'question', label: 'Question' },
-  { value: 'note', label: 'Note' },
-];
-const isTag = (value: string): value is Tag => TAGS.some((tag) => tag.value === value);
 
 /** An inclusive range of absolute line numbers; `anchor` is the line the range grew from. */
 interface Selection {
@@ -147,22 +139,26 @@ function linesOf(log: SendBarProps['log'], selection: Selection): string[] | nul
   return log.lines.slice(start, end).map((text) => stripAnsi(text));
 }
 
-/** The selected range, tagged and noted, sent to Lead as a `preview.annotate`: a floating pill on a desktop, docked on a phone. */
+function selectionProblem(count: number, lines: readonly string[] | null): string | null {
+  if (count > ANNOTATE_LIMITS.consoleLines) return `Select at most ${ANNOTATE_LIMITS.consoleLines} lines`;
+  return lines === null ? 'Part of the selection has scrolled out of the log' : null;
+}
+
+/** The selected range and note sent to Lead as `preview.annotate` (tag-free bar, always sent as `tag: 'bug'`). */
 function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }: SendBarProps) {
   const socket = useTransport();
-  const [tag, setTag] = useState<Tag>('bug');
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const count = selection.to - selection.from + 1;
   const lines = linesOf(log, selection);
-  const problem = count > ANNOTATE_LIMITS.consoleLines ? `Select at most ${ANNOTATE_LIMITS.consoleLines} lines` : lines === null ? 'Part of the selection has scrolled out of the log' : null;
+  const problem = selectionProblem(count, lines);
   const send = (event: FormEvent) => {
     event.preventDefault();
     if (sending || problem !== null) return;
     setSending(true);
     setError(null);
-    const input: Annotate = { kind: 'console', fromLine: selection.from, toLine: selection.to, lines: lines ?? [], tag, note: note.trim(), command: context.command, target: context.target, exitCode: context.exitCode };
+    const input: Annotate = { kind: 'console', fromLine: selection.from, toLine: selection.to, lines: lines ?? [], tag: 'bug', note: note.trim(), command: context.command, target: context.target, exitCode: context.exitCode };
     socket
       .call('preview.annotate', input, projectId)
       // a slow answer must not clear a selection made since, even if the bar unmounted in between
@@ -170,25 +166,44 @@ function SendBar({ projectId, phone, selection, log, context, bottom, onSelect }
       .catch((failure: unknown) => setError(messageOf(failure)))
       .finally(() => setSending(false));
   };
-  const range = <Badge variant="outline">{count === 1 ? `Line ${selection.from}` : `Lines ${selection.from}–${selection.to}`}</Badge>;
-  const tagSelect = <Select aria-label="Tag" size="sm" value={tag} options={TAGS} onValueChange={(value) => isTag(value) && setTag(value)} />;
+  const range = <Badge variant="outline" className="shrink-0 rounded-full border-raised-edge tabular-nums">{count === 1 ? `Line ${selection.from}` : `Lines ${selection.from}–${selection.to}`}</Badge>;
   const clear = <IconButton icon="x" label="Clear selection" size="sm" onClick={() => onSelect(null)} />;
-  const noteInput = <Input aria-label="Note for Lead" size="sm" className="min-w-0 flex-1" placeholder="Add a note (optional)" value={note} onChange={(event) => setNote(event.target.value)} />;
-  const submit = <Button type="submit" variant="primary" size="sm" icon="send" disabled={sending || problem !== null} title={problem ?? undefined}>Send to Lead</Button>;
+  const noteInput = (
+    <input
+      type="text"
+      aria-label="Note for Lead"
+      placeholder="Add feedback…"
+      value={note}
+      onChange={(event) => setNote(event.target.value)}
+      className={cn('min-w-0 flex-1 border-0 bg-transparent px-1 text-foreground placeholder:text-muted-foreground focus-visible:outline-none', phone ? 'h-10 text-base' : 'h-[30px] text-[13px]')}
+    />
+  );
+  const submit = <Button type="submit" variant="primary" size={phone ? 'md' : 'sm'} icon="send" disabled={sending || problem !== null} title={problem ?? undefined}>Send to Lead</Button>;
   return (
-    <form onSubmit={send} aria-label="Send selection to Lead" className={cn(phone ? 'shrink-0 border-t border-border bg-card p-3' : cn('absolute left-1/2 w-[min(720px,calc(100%-32px))] -translate-x-1/2 rounded-lg border border-primary/45 bg-card p-2 shadow-lg', bottom))}>
+    <form
+      onSubmit={send}
+      aria-label="Send selection to Lead"
+      className={cn(
+        phone
+          ? 'shrink-0 border-t border-hairline bg-composer px-2 pt-1.5 pb-2'
+          : cn('absolute left-1/2 w-[min(720px,calc(100%-32px))] -translate-x-1/2 rounded-[12px] border border-raised-edge bg-composer/95 py-1.5 pr-1.5 pl-2.5 shadow-glass backdrop-blur-md', bottom),
+      )}
+    >
       {phone ? (
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
-          {range}
-          {tagSelect}
-          {clear}
-          <span className="col-span-2 flex min-w-0">{noteInput}</span>
-          {submit}
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-2 pl-1">
+            {range}
+            {clear}
+          </div>
+          <div className="flex items-center gap-2">
+            {noteInput}
+            {submit}
+          </div>
         </div>
       ) : (
-        <div className="flex items-center gap-2">{range}{tagSelect}{noteInput}{clear}{submit}</div>
+        <div className="flex items-center gap-2">{range}{noteInput}{submit}{clear}</div>
       )}
-      {(error ?? problem) !== null && <p role="alert" className="caption mt-1.5 text-destructive">{error ?? problem}</p>}
+      {(error ?? problem) !== null && <p role="alert" className="caption mt-1.5 px-1 text-destructive">{error ?? problem}</p>}
     </form>
   );
 }

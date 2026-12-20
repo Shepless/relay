@@ -1,41 +1,16 @@
-import { useEffect, useState, type PointerEvent } from 'react';
+import { useEffect, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type WheelEvent } from 'react';
 import { cn } from '../../ui/cn';
-import { IconButton } from '../relay/Button';
-import { Icon } from '../relay/Icon';
-import { SegmentedControl } from '../relay/SegmentedControl';
-import { StatusDot } from '../relay/Status';
+import { Button, IconButton } from '../relay/Button';
 import type { AnnotateSession, Pin } from './useAnnotation';
 
-/** Temporary local tool union until Slice 2 removes Pick | Box UI state. */
-export type Tool = 'pick' | 'box';
-
-/** A drag shorter than this on either side is a stray tap, not a box. */
+/** A drag shorter than this on either side is treated as a click (element pick or point pin). */
 const MIN_BOX = 8;
 
-/** What the owner can use now: without the Dev Bridge only the box works, so a pick request falls back to it. */
-const effectiveTool = (tool: Tool, connected: boolean): Tool => (connected ? tool : 'box');
-
-/** Pick element | Draw box. Pick is disabled while the Dev Bridge is off; each segment is named for assistive tech even when only its icon shows. */
-export function ToolSwitch({ tool, connected, onChange, size }: { readonly tool: Tool; readonly connected: boolean; readonly onChange: (tool: Tool) => void; readonly size: 'sm' | 'md'; }) {
-  return (
-    <SegmentedControl
-      aria-label="Annotation tool"
-      size={size}
-      value={effectiveTool(tool, connected)}
-      onValueChange={(next) => onChange(next === 'pick' ? 'pick' : 'box')}
-      items={[
-        { value: 'pick', disabled: !connected, label: <><Icon name="mouse-pointer" size={14} /><span className="sr-only">Pick element</span></> },
-        { value: 'box', label: <><Icon name="box-select" size={14} /><span className="sr-only">Draw box</span></> },
-      ]}
-    />
-  );
-}
-
-/** The Dev Bridge's state as a dot, named once for assistive tech. */
-export function BridgeDot({ connected }: { readonly connected: boolean }) {
-  const label = connected ? 'Dev bridge connected' : 'Dev bridge off';
-  return <span role="img" aria-label={label} title={label}><StatusDot tone={connected ? 'completed' : 'archived'} /></span>;
-}
+const POP_WIDTH = 280;
+const POP_HEIGHT = 112;
+const POP_GAP = 10;
+const POP_MARGIN = 12;
+const POP_BOTTOM_CLEAR = 72;
 
 interface Draft {
   readonly x: number;
@@ -44,109 +19,247 @@ interface Draft {
   readonly y2: number;
 }
 
-const boxOf = (draft: Draft) => ({ x: Math.min(draft.x, draft.x2), y: Math.min(draft.y, draft.y2), width: Math.abs(draft.x2 - draft.x), height: Math.abs(draft.y2 - draft.y) });
+const boxOf = (draft: Draft) => ({
+  x: Math.min(draft.x, draft.x2),
+  y: Math.min(draft.y, draft.y2),
+  width: Math.abs(draft.x2 - draft.x),
+  height: Math.abs(draft.y2 - draft.y),
+});
 
-const labelOf = (pin: Pin): string => pin.selector ?? `box ${Math.round(pin.rect.width)} × ${Math.round(pin.rect.height)}`;
+const isBox = (rect: { readonly width: number; readonly height: number }): boolean =>
+  rect.width >= MIN_BOX && rect.height >= MIN_BOX;
 
-/** One numbered pin and the outline of what it marks; the pin is the only part that takes the pointer. */
-function PinMark({ pin, phone, selected, onSelect }: { readonly pin: Pin; readonly phone: boolean; readonly selected: boolean; readonly onSelect: () => void }) {
+function popoverLeft(rect: Pin['rect'], width: number): number {
+  const right = rect.x + rect.width + POP_GAP;
+  if (right + POP_WIDTH + POP_MARGIN <= width) return right;
+  const left = rect.x - POP_WIDTH - POP_GAP;
+  if (left >= POP_MARGIN) return left;
+  return Math.max(POP_MARGIN, Math.min(rect.x, width - POP_WIDTH - POP_MARGIN));
+}
+
+function popoverStyle(rect: Pin['rect'], bounds: { readonly width: number; readonly height: number } | null): CSSProperties {
+  if (bounds === null || bounds.width <= 0 || bounds.height <= 0) {
+    return { left: Math.max(POP_MARGIN, rect.x + rect.width + POP_GAP), top: Math.max(POP_MARGIN, rect.y) };
+  }
+  const maxTop = Math.max(POP_MARGIN, bounds.height - POP_HEIGHT - POP_BOTTOM_CLEAR);
+  return {
+    left: popoverLeft(rect, bounds.width),
+    top: Math.max(POP_MARGIN, Math.min(rect.y, maxTop)),
+  };
+}
+
+/** One numbered pin and the outline of what it marks; no selector or dimension badges hang below it. */
+function PinMark({ pin, selected, onSelect }: { readonly pin: Pin; readonly selected: boolean; readonly onSelect: () => void }) {
   const { x, y, width, height } = pin.rect;
   return (
     <div className="pointer-events-none absolute" style={{ left: x, top: y, width, height }}>
-      <div className={cn('absolute inset-0 rounded-sm border-2 border-dashed border-primary bg-primary/10', selected && 'bg-primary/20')} />
+      <div
+        className={cn(
+          'absolute inset-0 rounded-sm bg-selection',
+          selected ? 'border-[1.5px] border-solid border-primary ring-[3px] ring-primary/18' : 'border-[1.5px] border-dashed border-primary',
+        )}
+      />
       <button
         type="button"
-        aria-label={`Pin ${pin.n}, ${labelOf(pin)}`}
+        aria-label={selected ? `Pin ${pin.n}, selected` : `Pin ${pin.n}`}
         aria-pressed={selected}
         onClick={onSelect}
-        className={cn('pointer-events-auto absolute top-0 left-0 grid -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-primary text-xs font-medium text-primary-foreground tabular-nums focus-visible:outline-2 focus-visible:outline-ring', phone ? 'size-7' : 'size-6', selected && 'ring-2 ring-ring')}
+        className="touch-target pointer-events-auto absolute top-0 left-0 grid size-[22px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground tabular-nums shadow-md ring-2 ring-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         {pin.n}
       </button>
-      {pin.mode === 'box' ? (
-        <span className="caption absolute top-full left-0 mt-1 rounded-sm bg-card px-1.5 py-0.5 whitespace-nowrap tabular-nums text-foreground shadow-sm">{Math.round(width)} × {Math.round(height)}</span>
-      ) : (
-        <span className="code absolute top-full left-0 mt-1 max-w-full truncate rounded-sm bg-card px-1.5 py-0.5 text-foreground shadow-sm">{pin.selector ?? 'element'}</span>
-      )}
     </div>
   );
 }
 
-/** Dev Bridge state and what it caught, in one line (the floating pill's text). */
-function BridgeLine({ session }: { readonly session: AnnotateSession }) {
-  if (!session.connected) return <span className="caption truncate">Dev Bridge off · draw boxes</span>;
-  const errors = session.consoleErrors.length + session.networkErrors.length;
+interface PopoverProps {
+  readonly pin: Pin;
+  readonly style: CSSProperties;
+  readonly onUpdate: (note: string) => void;
+  readonly onRemove: () => void;
+  readonly onDone: () => void;
+}
+
+/** Desktop's floating `280px` comment popover anchored beside the active pin. */
+function DesktopPinPopover({ pin, style, onUpdate, onRemove, onDone }: PopoverProps) {
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onDone();
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      onDone();
+    }
+  };
   return (
-    <span className="caption flex min-w-0 items-center gap-1 truncate">
-      <span className="truncate">Dev bridge{session.route === null ? '' : ` · ${session.route}`}</span>
-      {errors > 0 ? <span className="shrink-0 text-destructive">· {errors} {errors === 1 ? 'error' : 'errors'}</span> : null}
-    </span>
+    <div
+      role="dialog"
+      aria-modal="false"
+      aria-label={`Feedback ${pin.n}`}
+      style={style}
+      className="pointer-events-auto absolute z-20 flex w-70 max-w-[calc(100%-24px)] flex-col gap-2 rounded-[12px] border border-raised-edge bg-composer p-2.5 text-foreground shadow-glass"
+    >
+      <div className="flex items-start gap-2">
+        <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground tabular-nums">
+          {pin.n}
+        </span>
+        <textarea
+          autoFocus
+          aria-label={`Feedback for pin ${pin.n}`}
+          rows={2}
+          placeholder="Add feedback…"
+          value={pin.note}
+          onChange={(event) => onUpdate(event.target.value)}
+          onKeyDown={onKeyDown}
+          className="min-h-[38px] min-w-0 flex-1 resize-none border-0 bg-transparent p-0.5 text-[13px] leading-[18px] text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
+        />
+      </div>
+      <div className="flex items-center gap-1">
+        <span className="text-[11px] text-muted-foreground">↵ Done · ⇧↵ new line</span>
+        <span className="min-w-0 flex-1" />
+        <IconButton icon="trash-2" label={`Remove pin ${pin.n}`} size="sm" onClick={onRemove} />
+        <Button variant="primary" size="sm" icon="check" onClick={onDone}>Done</Button>
+      </div>
+    </div>
   );
+}
+
+/** Tracks the surface box size so the floating popover stays clamped inside the preview pane. */
+function useSurfaceBounds(session: AnnotateSession, active: boolean) {
+  const [bounds, setBounds] = useState<{ readonly width: number; readonly height: number } | null>(null);
+  useEffect(() => {
+    const node = session.annotation.surface.current;
+    if (!active || node === null) return undefined;
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      setBounds({ width: rect.width, height: rect.height });
+    };
+    measure();
+    if (typeof ResizeObserver !== 'function') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [session.annotation.surface, active, session.annotation.selected]);
+  return bounds;
+}
+
+/** Handles Escape in capture phase so collapsing an open pin always beats fullscreen exit. */
+function useEscapeHandler(session: AnnotateSession, escapeExits: boolean) {
+  const { annotation, onExit } = session;
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (annotation.selected !== null) {
+        event.preventDefault();
+        annotation.select(null);
+      } else if (escapeExits) {
+        event.preventDefault();
+        onExit();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [annotation, escapeExits, onExit]);
 }
 
 interface OverlayProps {
   readonly session: AnnotateSession;
-  readonly tool: Tool;
-  readonly onTool: (tool: Tool) => void;
-  /** Why the last send failed. */
-  readonly error: string | null;
+  /** False while desktop fullscreen owns Escape for exiting fullscreen before leaving feedback mode. */
+  readonly escapeExits: boolean;
 }
 
 /**
- * The layer over the framed page: drag out a box (any page) or, with the Dev Bridge on, click an element; each becomes a
- * numbered pin. It fills the frame, so a pin's coordinates are the page's own viewport coordinates.
+ * The unified click-or-drag feedback layer over the framed page: clicking (`< 8px`) picks an element via the Dev Bridge
+ * (or drops a point pin immediately/on miss); dragging (`>= 8px`) places a dashed region box.
  */
-export function AnnotateOverlay({ session, tool: chosenTool, onTool, error }: OverlayProps) {
-  const { annotation, connected, phone, setPicker, onExit } = session;
-  const tool = effectiveTool(chosenTool, connected);
+export function AnnotateOverlay({ session, escapeExits }: OverlayProps) {
+  const { annotation, connected, phone, hoverAt, pickAt, scrollBy, setPicker } = session;
   const [draft, setDraft] = useState<Draft | null>(null);
-  // the picker listens inside the page only while it is the chosen tool and another pin fits, and is switched off when
-  // the layer goes; a full set would otherwise leave it highlighting and swallowing clicks that place() drops
-  const picking = tool === 'pick' && !annotation.full;
+  const selectedPin = annotation.pins.find((each) => each.n === annotation.selected);
+  const bounds = useSurfaceBounds(session, !phone && selectedPin !== undefined);
+
+  useEscapeHandler(session, escapeExits);
+
+  // Keep the iframe's legacy click-swallowing picker off and clear any stale hover ring on exit or when full.
   useEffect(() => {
-    setPicker(picking);
-    return () => setPicker(false);
-  }, [picking, setPicker]);
+    setPicker(false);
+    return () => hoverAt(-1, -1, true);
+  }, [setPicker, hoverAt]);
+
+  useEffect(() => {
+    if (annotation.full) hoverAt(-1, -1, true);
+  }, [annotation.full, hoverAt]);
+
   const at = (event: PointerEvent) => {
-    const bounds = annotation.surface.current?.getBoundingClientRect();
-    return { x: event.clientX - (bounds?.left ?? 0), y: event.clientY - (bounds?.top ?? 0) };
+    const rect = annotation.surface.current?.getBoundingClientRect();
+    return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) };
   };
   const down = (event: PointerEvent) => {
+    if (event.button !== 0) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
+    if (connected) hoverAt(-1, -1, true);
     const point = at(event);
     setDraft({ ...point, x2: point.x, y2: point.y });
   };
   const move = (event: PointerEvent) => {
     const point = at(event);
-    setDraft((now) => (now === null ? now : { ...now, x2: point.x, y2: point.y }));
+    if (draft !== null) {
+      setDraft((now) => (now === null ? now : { ...now, x2: point.x, y2: point.y }));
+      return;
+    }
+    if (connected && !phone && event.pointerType !== 'touch') hoverAt(point.x, point.y);
   };
   const up = (event: PointerEvent) => {
     if (draft === null) return;
     const point = at(event);
     const rect = boxOf({ ...draft, x2: point.x, y2: point.y });
     setDraft(null);
-    if (rect.width >= MIN_BOX && rect.height >= MIN_BOX) annotation.place({ mode: 'box', rect, selector: null, text: null });
+    if (isBox(rect)) annotation.place({ mode: 'box', rect, selector: null, text: null });
+    else if (connected) pickAt(point.x, point.y);
+    else annotation.placePoint(point.x, point.y);
   };
-  const live = draft === null ? null : boxOf(draft);
+  const onWheel = (event: WheelEvent) => {
+    if (connected) scrollBy(event.deltaX, event.deltaY);
+  };
+  const liveBox = draft === null ? null : boxOf(draft);
+  const showLive = liveBox !== null && isBox(liveBox);
+
   return (
     <div ref={annotation.surface} data-annotate-surface className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
-      {tool === 'box' && !annotation.full ? (
-        <div data-annotate-capture className="pointer-events-auto absolute inset-0 cursor-crosshair touch-none" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDraft(null)} />
-      ) : null}
-      {annotation.pins.map((pin) => (
-        <PinMark key={pin.n} pin={pin} phone={phone} selected={annotation.selected === pin.n} onSelect={() => annotation.select(pin.n)} />
-      ))}
-      {live === null ? null : <div className="pointer-events-none absolute rounded-sm border-2 border-dashed border-primary bg-primary/10" style={{ left: live.x, top: live.y, width: live.width, height: live.height }} />}
-      {phone ? null : (
-        <div role="toolbar" aria-label="Annotate mode" className="pointer-events-auto absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-primary/45 bg-card py-1 pr-1 pl-2 shadow-lg">
-          <ToolSwitch tool={chosenTool} connected={connected} onChange={onTool} size="sm" />
-          <BridgeDot connected={connected} />
-          <BridgeLine session={session} />
-          <IconButton icon="x" label="Exit annotate" size="sm" onClick={onExit} />
-        </div>
+      {annotation.full ? null : (
+        <div
+          data-annotate-capture
+          className="pointer-events-auto absolute inset-0 cursor-crosshair touch-none"
+          onPointerDown={down}
+          onPointerMove={move}
+          onPointerUp={up}
+          onPointerLeave={() => { if (connected) hoverAt(-1, -1, true); }}
+          onPointerCancel={() => setDraft(null)}
+          onWheel={onWheel}
+        />
       )}
-      {/* on a phone the pin sheet owns the bottom edge (and stacks above this layer), so the error sits at the top */}
-      {error === null ? null : <p role="alert" className={cn('small pointer-events-auto absolute z-10 rounded-md border border-destructive/45 bg-card px-3 py-2 text-destructive shadow-lg', phone ? 'inset-x-3 top-3' : 'bottom-3 left-3')}>{error}</p>}
+      {annotation.pins.map((pin) => (
+        <PinMark key={pin.n} pin={pin} selected={annotation.selected === pin.n} onSelect={() => annotation.select(pin.n)} />
+      ))}
+      {showLive ? (
+        <div
+          className="pointer-events-none absolute rounded-sm border-[1.5px] border-dashed border-primary bg-selection"
+          style={{ left: liveBox.x, top: liveBox.y, width: liveBox.width, height: liveBox.height }}
+        />
+      ) : null}
+      {!phone && selectedPin !== undefined ? (
+        <DesktopPinPopover
+          key={selectedPin.n}
+          pin={selectedPin}
+          style={popoverStyle(selectedPin.rect, bounds)}
+          onUpdate={(note) => annotation.update(selectedPin.n, { note })}
+          onRemove={() => annotation.remove(selectedPin.n)}
+          onDone={() => annotation.select(null)}
+        />
+      ) : null}
     </div>
   );
 }

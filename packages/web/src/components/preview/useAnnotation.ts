@@ -6,7 +6,6 @@ import type { BridgePick, CapturePin } from './useDevBridge';
 
 type WebAnnotation = Extract<RpcInput<'preview.annotate'>, { kind: 'web' }>;
 export type Pin = WebAnnotation['pins'][number];
-export type Category = Pin['category'];
 
 type Rect = Pin['rect'];
 
@@ -119,6 +118,9 @@ export interface AnnotateSession {
   readonly networkErrors: readonly string[];
   readonly target: string | null;
   readonly setPicker: (enabled: boolean) => void;
+  readonly hoverAt: (x: number, y: number, clear?: boolean) => void;
+  readonly pickAt: (x: number, y: number) => void;
+  readonly scrollBy: (deltaX: number, deltaY: number) => void;
   /** Asks the page for a live screenshot with the pins drawn on; null when it cannot or is too slow. */
   readonly capture: (pins: readonly CapturePin[]) => Promise<string | null>;
   readonly onExit: () => void;

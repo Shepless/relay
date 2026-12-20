@@ -193,7 +193,10 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   expect(all('[role="log"] > div[aria-selected="true"]')).toHaveLength(1);
   clickLine(3, true);
   expect(all('[role="log"] > div[aria-selected="true"]').map((each) => each.textContent)).toEqual(['2failed job 7', '3retrying']);
-  type(find('[aria-label="Note for Lead"]'), 'why?');
+  expect(document.querySelector('[aria-label="Tag"]')).toBeNull();
+  const noteField = find('[aria-label="Note for Lead"]');
+  expect(noteField.getAttribute('placeholder')).toBe('Add feedback…');
+  type(noteField, 'why?');
   click(control('Send to Lead'));
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toEqual({ kind: 'console', fromLine: 2, toLine: 3, lines: ['failed job 7', 'retrying'], tag: 'bug', note: 'why?', command: 'npm run worker --queue=emails', target: null, exitCode: null });
   // clearing (unmounting the bar) then selecting anew survives the older call's answer
@@ -232,6 +235,8 @@ test('phone Console: tap-range selection docks the send bar over stdin, lines pa
   clickLine(3);
   expect(find('[role="log"] > div[aria-selected="true"]').textContent).toBe('4line 4');
   expect(all('[role="log"] > div[aria-selected="true"]')).toHaveLength(3);
+  expect(document.querySelector('[aria-label="Tag"]')).toBeNull();
+  expect(find('[aria-label="Send selection to Lead"]').textContent).toContain('Lines 4–6');
   output(screen, ['line 2004', 'line 2005', 'line 2006'], 2); // the selected 4–6 slide out of the kept 2000
   expect(control('Send to Lead').hasAttribute('disabled')).toBe(true);
   expect(document.querySelector('input[aria-label="Standard input"]')).toBeNull();
@@ -485,7 +490,7 @@ test('web-compose: restart, rebuild and start without startedAt reset LogsSheet,
   postBridge({ type: 'route', route: '/billing', scrollY: 0 });
   postBridge({ type: 'console', level: 'error', message: 'TypeError: stale' });
   click(control('Annotate'));
-  expect(document.querySelector('aside[aria-label="Annotations"]')).not.toBeNull();
+  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   click(control('Logs, 1 console error'));
   expect(logSubs()).toBe(1);
   // Restart with realistic WebComposeAdapter payloads (no startedAt): RPC answer and starting do not remount; entering running remounts once and clears stale bridge/annotate state.
@@ -498,7 +503,7 @@ test('web-compose: restart, rebuild and start without startedAt reset LogsSheet,
   expect(logSubs()).toBe(1);
   screen.show(compose('running'), 3);
   expect(logSubs()).toBe(2);
-  expect(document.querySelector('aside[aria-label="Annotations"]')).toBeNull();
+  expect(document.querySelector('[data-annotate-surface]')).toBeNull();
   expect(control('Logs').getAttribute('aria-label')).toBe('Logs');
   // Rebuild: same single remount across running -> starting -> running.
   const frame2 = find('iframe');
@@ -547,10 +552,10 @@ test('Fullscreen fills the window around the same frame, keeps the page tools an
   expect(stage.querySelector('[role="radiogroup"], [role="group"]')).not.toBeNull();
   // annotating works from the bar and Escape leaves fullscreen first, not the annotate session
   click(within(stage, 'Annotate'));
-  expect(document.querySelector('aside[aria-label="Annotations"]')).not.toBeNull();
+  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   press(document.body, 'Escape');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(document.querySelector('aside[aria-label="Annotations"]')).not.toBeNull();
+  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
   expect(find('iframe')).toBe(frame);
   // in-place Reload keeps fullscreen open, whereas stopping or failing clears fullscreen so a later restart does not snap back
   click(control('Fullscreen'));
@@ -659,5 +664,41 @@ test('Preview Browser control in the phone controls sheet: touch Browser, Openin
   open({ state: 'open', reason: null }, 4);
   click(control('Close browser'));
   expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'closeBrowser' });
+  act(() => screen.root.unmount());
+});
+
+test('lightweight web feedback: click drops a point pin, drag draws a box pin, floating popover edits notes and submits preview.annotate', async () => {
+  const screen = renderPreview();
+  screen.show(web('running'), 1);
+  click(control('Annotate'));
+  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
+  const capture = find('[data-annotate-capture]');
+  const pointer = (type: string, x: number, y: number) =>
+    act(() => void capture.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })));
+  // Click (< 8px) without Dev Bridge drops a 28x28 point pin immediately
+  pointer('pointerdown', 40, 50);
+  pointer('pointerup', 42, 51);
+  // Drag (>= 8px) creates a box pin and opens its floating popover
+  pointer('pointerdown', 10, 20);
+  pointer('pointermove', 110, 90);
+  pointer('pointerup', 110, 90);
+  expect(all('button[aria-label^="Pin "]')).toHaveLength(2);
+  const noteInput = find('textarea[aria-label="Feedback for pin 2"]');
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(noteInput, 'fix spacing');
+    noteInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  press(noteInput, 'Enter');
+  expect(document.querySelector('[role="dialog"][aria-label="Feedback 2"]')).toBeNull();
+  click(control('Send to Lead'));
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({
+    kind: 'web',
+    pins: [
+      { n: 1, mode: 'box', category: 'bug', note: '', selector: null, rect: { width: 28, height: 28 } },
+      { n: 2, mode: 'box', category: 'bug', note: 'fix spacing', selector: null, rect: { x: 10, y: 20, width: 100, height: 70 } },
+    ],
+  });
+  await screen.answer('preview.annotate', { sessionId: SESSION, screenshotPath: null, messageSent: true });
+  expect(document.querySelector('[data-annotate-surface]')).toBeNull();
   act(() => screen.root.unmount());
 });

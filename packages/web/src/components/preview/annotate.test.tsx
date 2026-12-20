@@ -81,10 +81,13 @@ const control = (label: string): HTMLElement => {
 const click = (element: HTMLElement) => act(() => element.click());
 const typeNote = (label: string, value: string) =>
   act(() => {
-    const field = el(`textarea[aria-label="${label}"]`);
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, value);
+    const field = el(`textarea[aria-label="${label}"], input[aria-label="${label}"]`);
+    const proto = field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
+const press = (element: HTMLElement, key: string, shiftKey = false) =>
+  act(() => void element.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })));
 const pointer = (type: string, x: number, y: number) => act(() => void el('[data-annotate-capture]').dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })));
 const drag = (from: [number, number], to: [number, number]) => {
   pointer('pointerdown', ...from);
@@ -97,7 +100,7 @@ const bridge = (data: object) => {
   act(() => void window.dispatchEvent(new MessageEvent('message', { data: { __relayDevBridge: 1, ...data }, origin: ORIGIN, source: frame.contentWindow })));
 };
 afterEach(() => { document.body.innerHTML = ''; delete (window as { matchMedia?: unknown }).matchMedia; });
-test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; category, note and delete edit it; Send carries route, errors and pins', async () => {
+test('desktop: unified click-or-drag surface picks via pickAt or draws a box, popover edits/collapses/removes, pill sends route and errors', async () => {
   const screen = renderPreview(false);
   screen.show('running');
   const post = vi.spyOn((el('iframe') as HTMLIFrameElement).contentWindow as Window, 'postMessage');
@@ -105,97 +108,147 @@ test('desktop: Pick element via the Dev Bridge and Draw box fill the tray; categ
   bridge({ type: 'scroll', scrollY: 240.6 });
   bridge({ type: 'console', level: 'error', message: 'TypeError: amount' });
   bridge({ type: 'network', method: 'POST', url: '/api/pay', status: 500 });
-  click(control('Annotate')); // the framed page still gets the picker's hover and click
-  expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'picker', enabled: true }, ORIGIN); // Pick is the tool on entry
-  bridge({ type: 'pick', selector: 'header > .nav-cta', text: 'Upgrade', rect: { x: 100.4, y: -3, width: 90, height: 32 } });
-  const picked = el('button[aria-label="Pin 1, header > .nav-cta"]').parentElement as HTMLElement;
-  expect([picked.style.top, picked.style.height]).toEqual(['0px', '29px']); // clipped at the top edge, not shifted down
-  click(control('Draw box'));
+  click(control('Annotate'));
+  expect(document.querySelector('aside[aria-label="Annotations"]')).toBeNull();
+  expect(el('[role="toolbar"][aria-label="Feedback"]').textContent).toContain('Click an element or drag a box');
+  expect(el('[data-annotate-capture]').className).toContain('cursor-crosshair');
   expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'picker', enabled: false }, ORIGIN);
+
+  // Hover and wheel forward to the Dev Bridge while idle on the capture surface.
+  pointer('pointermove', 45, 55);
+  expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'hover', x: 45, y: 55 }, ORIGIN);
+  act(() => void el('[data-annotate-capture]').dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaX: 0, deltaY: 120 })));
+  expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'wheel', deltaX: 0, deltaY: 120 }, ORIGIN);
+
+  // Click (< 8px) requests pickAt; reply places an element pin without hanging selector badges.
+  drag([5, 5], [8, 8]);
+  const pickReq = post.mock.calls.at(-1)?.[0] as { type: string; id: number; x: number; y: number };
+  expect(pickReq).toMatchObject({ type: 'pickAt', x: 8, y: 8 });
+  bridge({ type: 'pick', id: pickReq.id, selector: 'header > .nav-cta', text: 'Upgrade', rect: { x: 100.4, y: -3, width: 90, height: 32 } });
+  const picked = el('button[aria-label^="Pin 1"]').parentElement as HTMLElement;
+  expect([picked.style.top, picked.style.height]).toEqual(['0px', '29px']); // clipped at the top edge
+  expect(el('[data-annotate-surface]').textContent).not.toContain('header > .nav-cta');
+
+  // Drag (>= 8px) places a box pin without hanging dimension badges and opens its 280px floating popover.
   drag([10, 20], [130, 100]);
-  drag([5, 5], [8, 8]); // a stray tap is not a box
-  expect(el('[data-annotate-surface]').textContent).toContain('120 × 80');
-  expect(document.querySelectorAll('section[aria-label^="Annotation"]')).toHaveLength(2);
-  click(within('Category for annotation 2', 'Performance'));
-  typeNote('Note for annotation 2', 'plans grid is cramped');
-  click(control('Remove annotation 1')); // the box is renumbered to 1
-  expect(document.querySelectorAll('section[aria-label^="Annotation"]')).toHaveLength(1);
-  expect(el('textarea[aria-label="Note for annotation 1"]')).not.toBeNull();
+  expect(el('[data-annotate-surface]').textContent).not.toContain('120 × 80');
+  expect(document.querySelectorAll('button[aria-label^="Pin "]')).toHaveLength(2);
+  const pop = el('[role="dialog"][aria-label="Feedback 2"]');
+  expect(pop.className).toContain('bg-composer');
+  typeNote('Feedback for pin 2', 'plans grid is cramped');
+  press(el('textarea[aria-label="Feedback for pin 2"]'), 'Enter', true); // Shift+Enter keeps popover open
+  expect(document.querySelector('[role="dialog"][aria-label="Feedback 2"]')).not.toBeNull();
+  press(el('textarea[aria-label="Feedback for pin 2"]'), 'Enter'); // Enter collapses popover
+  expect(document.querySelector('[role="dialog"][aria-label="Feedback 2"]')).toBeNull();
+
+  // Reopen pin 1 and remove it; pin 2 renumbers to 1.
+  click(el('button[aria-label="Pin 1"]'));
+  click(control('Remove pin 1'));
+  expect(document.querySelectorAll('button[aria-label^="Pin "]')).toHaveLength(1);
+  click(el('button[aria-label="Pin 1"]'));
+  expect((el('textarea[aria-label="Feedback for pin 1"]') as HTMLTextAreaElement).value).toBe('plans grid is cramped');
+  // Escape collapses the open pin first, leaving the feedback surface open.
+  press(el('textarea[aria-label="Feedback for pin 1"]'), 'Escape');
+  expect(document.querySelector('[role="dialog"][aria-label="Feedback 1"]')).toBeNull();
+  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
+
+  const bar = el('[role="toolbar"][aria-label="Feedback"]');
+  expect(bar.textContent).toContain('1 note');
+  expect(bar.textContent).toContain('2 errors attached');
+
   vi.spyOn(el('[data-annotate-surface]'), 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 120.4, height: 640 }));
-  click(control('Send to Lead Chat'));
+  click(control('Send to Lead'));
   bridge({ type: 'captured', id: (post.mock.calls.at(-1)?.[0] as { id: string }).id, dataUrl: null });
   await act(async () => undefined);
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({
     kind: 'web',
     route: '/billing',
     scrollY: 241,
-    viewport: { width: 120, height: 640 }, // a narrow Device Mode pane is sent as it is, not clamped up
+    viewport: { width: 120, height: 640 },
     target: null,
-    pins: [{ n: 1, mode: 'box', category: 'performance', note: 'plans grid is cramped', selector: null, rect: { x: 10, y: 20, width: 120, height: 80 } }],
+    pins: [{ n: 1, mode: 'box', category: 'bug', note: 'plans grid is cramped', selector: null, rect: { x: 10, y: 20, width: 120, height: 80 } }],
     consoleErrors: ['TypeError: amount'],
     networkErrors: ['POST /api/pay 500'],
   });
   await screen.answer('preview.annotate');
-  expect(document.querySelector('aside[aria-label="Annotations"]')).toBeNull(); // sent: the session ends
-  expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'picker', enabled: false }, ORIGIN);
+  expect(document.querySelector('[data-annotate-surface]')).toBeNull(); // sent: the session ends
+  expect(post).toHaveBeenLastCalledWith({ __relayDevBridge: 1, type: 'hover', x: -1, y: -1, clear: true }, ORIGIN);
 });
 
-/** The chip `label` inside the radio group named `group`. */
-function within(group: string, label: string): HTMLElement {
-  const chip = Array.from(el(`[role="radiogroup"][aria-label="${group}"]`).querySelectorAll<HTMLElement>('button')).find((each) => each.textContent === label);
-  if (chip === undefined) throw new Error(`no ${label} in ${group}`);
-  return chip;
-}
-test('without a Dev Bridge only Draw box works; Annotate is off unless the preview runs', async () => {
+test('without a Dev Bridge clicks drop point pins immediately; Annotate is off unless running; Escape exits when no pin is open', async () => {
   const screen = renderPreview(false);
   screen.show('stopped');
   expect((control('Annotate') as HTMLButtonElement).disabled).toBe(true);
   screen.show('running');
   click(control('Annotate'));
-  expect((control('Pick element') as HTMLButtonElement).disabled).toBe(true);
+  drag([10, 10], [12, 11]); // < 8px click without bridge drops a point pin immediately
+  expect(document.querySelectorAll('button[aria-label^="Pin "]')).toHaveLength(1);
   drag([0, 0], [50, 40]);
-  click(control('Send to Lead Chat'));
-  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', route: '/', scrollY: 0, consoleErrors: [], networkErrors: [], pins: [{ n: 1, mode: 'box' }] });
+  click(control('Send to Lead'));
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({
+    kind: 'web',
+    route: '/',
+    scrollY: 0,
+    consoleErrors: [],
+    networkErrors: [],
+    pins: [{ n: 1, mode: 'box', rect: { width: 28, height: 28 } }, { n: 2, mode: 'box', rect: { x: 0, y: 0, width: 50, height: 40 } }],
+  });
   await screen.fail('preview.annotate', 'Lead is busy');
   expect(el('[role="alert"]').textContent).toBe('Lead is busy');
-  click(control('Exit annotate')); // a failed send does not follow the owner into the next session
+  click(control('Exit feedback')); // a failed send does not follow the owner into the next session
   click(control('Annotate'));
   expect(document.querySelector('[role="alert"]')).toBeNull();
   drag([0, 0], [50, 40]);
-  click(control('Send to Lead Chat'));
-  click(control('Exit annotate'));
+  click(control('Send to Lead'));
+  click(control('Exit feedback'));
   click(control('Annotate'));
   await screen.answer('preview.annotate'); // the answer for the session already left does not close this one
-  expect(document.querySelector('aside[aria-label="Annotations"]')).not.toBeNull();
+  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
+  press(document.body, 'Escape');
+  expect(document.querySelector('[data-annotate-surface]')).toBeNull();
 });
-test('phone: Annotate takes the screen with one 48px bar; a dropped box opens the undimmed pin sheet; Pins, Escape and Send work', async () => {
+test('phone: no FullScreenStage takeover; slim docked composer bar with 16px input, pill switcher for 2+ pins, and floating Send pill', async () => {
   const screen = renderPreview(true);
   screen.show('running');
   click(control('Annotate'));
-  expect(document.querySelector('aside[aria-label="Annotations"]')).toBeNull();
-  expect(document.querySelector('[aria-label="Pin details"]')).toBeNull();
-  drag([20, 30], [220, 260]);
-  const pin = el('button[aria-label^="Pin 1"]'); // 28px to touch
-  const sheet = el('[aria-label="Pin details"]');
-  expect(sheet.getAttribute('aria-modal')).toBe('false');
-  expect(document.querySelector('[aria-modal="true"]')).toBeNull();
-  expect(pin.closest('[class*="opacity-"]')).toBeNull(); // nothing dims the pins
-  click(within('Category for annotation 1', 'Copy'));
-  typeNote('Note for annotation 1', 'wording');
-  click(control('Done'));
-  expect(document.querySelector('[aria-label="Pin details"]')).toBeNull();
-  click(pin);
-  expect(document.querySelector('[aria-label="Pin details"]')).not.toBeNull();
-  click(control('Close pin sheet'));
-  click(control('Pins, 1'));
-  expect(document.querySelector('[aria-label="Pin details"]')).not.toBeNull();
-  click(control('Send'));
-  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', pins: [{ n: 1, category: 'copy', note: 'wording' }] });
-  await screen.answer('preview.annotate');
   expect(document.querySelector('[role="dialog"][aria-label="Annotate"]')).toBeNull();
+  expect(document.querySelector('aside[aria-label="Annotations"]')).toBeNull();
+  expect(el('[role="toolbar"][aria-label="Feedback"]').textContent).toContain('Tap an element or drag a box');
+
+  drag([20, 30], [220, 260]);
+  const dock = el('[role="dialog"][aria-label="Feedback 1"]');
+  expect(dock.className).toContain('bg-composer');
+  expect(dock.getAttribute('aria-modal')).toBe('false');
+  expect(document.querySelector('[role="group"][aria-label="Pins"]')).toBeNull(); // hidden for 1 pin
+  const field = el('input[aria-label="Feedback for pin 1"]');
+  expect(field.className).toContain('text-base');
+  typeNote('Feedback for pin 1', 'wording');
+
+  drag([40, 40], [180, 120]);
+  expect(document.querySelector('[role="group"][aria-label="Pins"]')).not.toBeNull(); // shown for 2+ pins
+  expect(el('[role="dialog"][aria-label="Feedback 2"]')).not.toBeNull();
+  click(control('Done'));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(el('[role="toolbar"][aria-label="Feedback"]').textContent).toContain('2 notes');
+
+  // Tapping pin 1 reopens the dock; Escape collapses it first, then exits feedback mode.
+  click(el('button[aria-label="Pin 1"]'));
+  expect((el('input[aria-label="Feedback for pin 1"]') as HTMLInputElement).value).toBe('wording');
+  press(document.body, 'Escape');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.querySelector('[data-annotate-surface]')).not.toBeNull();
+
+  click(control('Send to Lead'));
+  expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({
+    kind: 'web',
+    pins: [{ n: 1, category: 'bug', note: 'wording' }, { n: 2, category: 'bug', note: '' }],
+  });
+  await screen.answer('preview.annotate');
+  expect(document.querySelector('[data-annotate-surface]')).toBeNull();
+
   click(control('Annotate'));
-  act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
-  expect(document.querySelector('[role="dialog"][aria-label="Annotate"]')).toBeNull(); // Escape leaves the stage
+  press(document.body, 'Escape');
+  expect(document.querySelector('[data-annotate-surface]')).toBeNull();
 });
 test('Dev Bridge scroll updates do not re-render PreviewScreen, propagate lazily on send, and reset to 0 on a new pageKey', async () => {
   const onRender = vi.fn();
@@ -210,13 +263,13 @@ test('Dev Bridge scroll updates do not re-render PreviewScreen, propagate lazily
   const rendersWhileAnnotating = onRender.mock.calls.length;
   bridge({ type: 'scroll', scrollY: 412.7 });
   expect(onRender).toHaveBeenCalledTimes(rendersWhileAnnotating);
-  click(control('Send to Lead Chat'));
+  click(control('Send to Lead'));
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', scrollY: 413 });
   await screen.answer('preview.annotate');
   screen.show('running', { startedAt: 2 });
   click(control('Annotate'));
   drag([10, 20], [110, 80]);
-  click(control('Send to Lead Chat'));
+  click(control('Send to Lead'));
   expect(screen.calls('preview.annotate').at(-1)?.call?.input).toMatchObject({ kind: 'web', scrollY: 0 });
 });
 
@@ -227,9 +280,8 @@ function sendConnected() {
   bridge({ type: 'ready', route: '/' });
   const post = vi.spyOn((el('iframe') as HTMLIFrameElement).contentWindow as Window, 'postMessage').mockImplementation(() => undefined);
   click(control('Annotate'));
-  click(control('Draw box'));
   drag([10, 20], [110, 80]);
-  click(control('Send to Lead Chat'));
+  click(control('Send to Lead'));
   return { screen, request: () => post.mock.calls.at(-1)?.[0] as { type: string; id: string; pins: unknown[] } };
 }
 test('a connected page is asked for a live capture with the pins, and the answer rides along on preview.annotate', async () => {
