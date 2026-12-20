@@ -191,20 +191,3 @@ export function PageHeader({ title, tabs, meta, actions, floating }: PageHeaderP
     </div>
   );
 }
-
-interface ToolbarProps {
-  /** Scope SegmentedControl, search Input, Selects, chips. All size="sm". No primary button. */
-  readonly children: ReactNode;
-  /** Muted result count on the right: "5 slices". */
-  readonly result?: ReactNode;
-}
-
-export function Toolbar({ children, result }: ToolbarProps) {
-  return (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4">
-      {children}
-      <span className="min-w-0 flex-1" />
-      {result ? <span className="text-[13px] whitespace-nowrap text-muted-foreground">{result}</span> : null}
-    </div>
-  );
-}
