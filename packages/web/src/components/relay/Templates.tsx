@@ -3,7 +3,7 @@ import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
-import { IconButton } from './Button';
+import { Button, IconButton } from './Button';
 import { DrillBar } from './Mobile';
 import { pressable } from './Panel';
 
@@ -183,9 +183,60 @@ export function RailItem({ selected, onClick, children }: RailItemProps) {
   );
 }
 
+function DetailBack({ label, onBack }: { readonly label: string; readonly onBack: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      icon="arrow-left"
+      aria-label={`Back to ${label}`}
+      onClick={onBack}
+      className="-ml-2 w-fit max-w-full justify-start text-muted-foreground hover:text-foreground"
+    >
+      <span className="truncate">{label}</span>
+    </Button>
+  );
+}
+
+interface DetailHeaderProps {
+  readonly back?: { readonly label: string; readonly onBack: () => void } | undefined;
+  readonly breadcrumb?: ReactNode;
+  readonly title: ReactNode;
+  readonly badges?: ReactNode;
+  readonly actions?: ReactNode;
+  readonly className?: string | undefined;
+}
+
+/** Shared object header for desktop detail panes and pushed mobile drill pages. Actions show on desktop only. */
+export function DetailHeader({ back, breadcrumb, title, badges, actions, className }: DetailHeaderProps) {
+  return (
+    <header data-slot="detail-header" className={cn('flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2.5 md:px-6 md:pt-4 [[data-slot=drill-back]+&]:pt-1.5', className)}>
+      {back ? <DetailBack label={back.label} onBack={back.onBack} /> : null}
+      <div className="flex min-w-0 flex-col gap-1">
+        {breadcrumb != null ? <span className="text-xs tabular-nums text-muted-foreground">{breadcrumb}</span> : null}
+        <div className="flex min-w-0 flex-wrap items-start gap-2">
+          <h2 className="title m-0 min-w-0 flex-1 wrap-anywhere">{title}</h2>
+          {actions != null ? <div className="hidden shrink-0 items-center gap-2 md:flex">{actions}</div> : null}
+        </div>
+      </div>
+      {badges != null ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs tabular-nums text-muted-foreground">{badges}</div> : null}
+    </header>
+  );
+}
+
+interface MasterDetailDrill {
+  readonly backLabel: string;
+  readonly onBack: () => void;
+  readonly header?: ReactNode;
+  readonly below?: ReactNode;
+  readonly children: ReactNode;
+}
+
 interface MasterDetailProps {
   /** URL-backed pages own the push via their option links, including browser Back and Forward. */
   readonly phoneDetail?: { readonly open: boolean; readonly backLabel: string; readonly onBack: () => void };
+  /** Desktop inline drill view: keeps the left Rail mounted and renders `← backLabel`, `header`, `below`, and `children`. */
+  readonly drill?: MasterDetailDrill | undefined;
   /** A Rail. */
   readonly rail: ReactNode;
   /** Replaces the default label row above the scrolling options. */
@@ -198,7 +249,40 @@ interface MasterDetailProps {
   readonly children: ReactNode;
 }
 
-export function MasterDetail({ phoneDetail, rail, railHeader, detailHeader, listBar, toolbar, children }: MasterDetailProps) {
+interface MasterDetailPaneProps {
+  readonly drill: MasterDetailDrill | undefined;
+  readonly pushed: boolean;
+  readonly showInlineDrillBar: boolean;
+  readonly detail: { readonly backLabel: string; readonly onBack: () => void };
+  readonly detailHeader: ReactNode;
+  readonly listBar: ReactNode;
+  readonly children: ReactNode;
+}
+
+function MasterDetailPane({ drill, pushed, showInlineDrillBar, detail, detailHeader, listBar, children }: MasterDetailPaneProps) {
+  if (drill != null) {
+    return (
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div data-slot="drill-back" className="shrink-0 px-4 pt-3 md:px-6 md:pt-4">
+          <DetailBack label={drill.backLabel} onBack={drill.onBack} />
+        </div>
+        {drill.header}
+        {drill.below}
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6">{drill.children}</div>
+      </section>
+    );
+  }
+  return (
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {pushed && showInlineDrillBar && <DrillBar autoFocus backLabel={detail.backLabel} onBack={detail.onBack} />}
+      {detailHeader != null && <div className="flex shrink-0 flex-col gap-2.5 px-4 py-3 md:px-6 md:py-4">{detailHeader}</div>}
+      {listBar != null && <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-1 text-sm text-muted-foreground tabular-nums md:px-6">{listBar}</div>}
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6">{children}</div>
+    </section>
+  );
+}
+
+export function MasterDetail({ phoneDetail, drill, rail, railHeader, detailHeader, listBar, toolbar, children }: MasterDetailProps) {
   const phone = useMediaQuery(BELOW_MD);
   const slot = useHeaderSlot();
   const [opened, setOpened] = useState(false);
@@ -224,12 +308,16 @@ export function MasterDetail({ phoneDetail, rail, railHeader, detailHeader, list
           </MasterList.Provider>
         </div>
         {(!phone || pushed) && (
-          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {pushed && slot === null && <DrillBar autoFocus backLabel={detail.backLabel} onBack={detail.onBack} />}
-            {detailHeader != null && <div className="flex shrink-0 flex-col gap-2.5 px-4 py-3 md:px-6 md:py-4">{detailHeader}</div>}
-            {listBar != null && <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-1 text-sm text-muted-foreground tabular-nums md:px-6">{listBar}</div>}
-            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6">{children}</div>
-          </section>
+          <MasterDetailPane
+            drill={phone ? undefined : drill}
+            pushed={pushed}
+            showInlineDrillBar={slot === null}
+            detail={detail}
+            detailHeader={detailHeader}
+            listBar={listBar}
+          >
+            {children}
+          </MasterDetailPane>
         )}
       </div>
     </>

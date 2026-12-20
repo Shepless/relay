@@ -148,10 +148,10 @@ interface StatusRowProps {
   readonly onClick?: () => void;
 }
 
-/** The state glyph, or the row's own icon, that leads a StatusRow. */
-function RowLead({ tone, icon }: { readonly tone?: StatusTone | undefined; readonly icon?: IconName | undefined }) {
-  if (tone) return <StatusIcon tone={tone} />;
-  return icon ? <Icon name={icon} className="text-muted-foreground" /> : null;
+/** The state glyph, or the row's own icon, that leads a StatusRow or FlatGroup header. */
+function RowLead({ tone, icon, size = 16 }: { readonly tone?: StatusTone | undefined; readonly icon?: IconName | undefined; readonly size?: 14 | 16 }) {
+  if (tone) return <StatusIcon tone={tone} size={size} />;
+  return icon ? <Icon name={icon} size={size} className="text-muted-foreground" /> : null;
 }
 
 const CAPTION = 'text-xs tabular-nums text-muted-foreground';
@@ -229,6 +229,79 @@ function DenseStatusRow({ tone, icon, code, title, workType, meta, link, cue, ba
 export function StatusRow({ layout = 'inline', ...row }: StatusRowProps) {
   if (layout === 'dense') return <DenseStatusRow {...row} />;
   return layout === 'stacked' ? <StackedStatusRow {...row} /> : <InlineStatusRow {...row} />;
+}
+
+interface FlatListProps {
+  readonly 'aria-label'?: string | undefined;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/**
+ * Hairline flat list container. `md:-mx-3` cancels `StatusRow`'s desktop `md:px-3` pill padding so icons align to the
+ * 24px pane keyline; on mobile inside a flush body, `StatusRow`'s `px-4` aligns icons to the 16px keyline.
+ */
+export function FlatList({ 'aria-label': ariaLabel, className, children }: FlatListProps) {
+  return (
+    <div role="list" data-slot="flat-list" aria-label={ariaLabel} className={cn('flex min-w-0 shrink-0 flex-col tabular-nums md:-mx-3', className)}>
+      {children}
+    </div>
+  );
+}
+
+type DataAttrs = { readonly [key: `data-${string}`]: string | number | boolean | undefined };
+
+interface FlatListRowProps extends DataAttrs {
+  readonly selected?: boolean | undefined;
+  readonly highlighted?: boolean | undefined;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/** One row inside a `FlatList`: shared hairline divider inset to the title column, neutral selection, hover and highlight states. */
+export function FlatListRow({ selected, highlighted, className, children, ...data }: FlatListRowProps) {
+  return (
+    <div
+      {...data}
+      role="listitem"
+      data-slot="flat-list-row"
+      data-highlighted={highlighted || undefined}
+      aria-current={selected || undefined}
+      className={cn(
+        'relative min-w-0 wrap-anywhere md:rounded-md',
+        'before:pointer-events-none before:absolute before:top-0 before:right-0 before:left-12 before:h-px before:bg-hairline first:before:hidden md:before:right-3 md:before:left-11',
+        '[[aria-current]+&]:before:opacity-0 [[data-highlighted]+&]:before:opacity-0 [[data-slot=flat-list-row]:hover+&]:before:opacity-0 [[data-slot=flat-list-row]:focus-within+&]:before:opacity-0',
+        highlighted && 'bg-primary/8 ring-1 ring-inset ring-primary/30 before:opacity-0',
+        selected ? 'bg-sidebar-accent before:opacity-0' : 'hover:bg-secondary hover:before:opacity-0 focus-within:bg-secondary focus-within:before:opacity-0',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+interface FlatGroupProps {
+  readonly label: string;
+  readonly count?: number | string | undefined;
+  readonly tone?: StatusTone | undefined;
+  readonly icon?: IconName | undefined;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}
+
+/** Accessible group of flat rows: optional 14px status or neutral icon, overline label and muted tabular count. */
+export function FlatGroup({ label, count, tone, icon, className, children }: FlatGroupProps) {
+  return (
+    <section aria-label={label} className={cn('flex min-w-0 shrink-0 flex-col pt-3 first:pt-1', className)}>
+      <h2 className="flex h-8 shrink-0 items-center gap-2 px-4 md:px-0 in-[[data-slot=flat-list]]:md:px-3">
+        <RowLead tone={tone} icon={icon} size={14} />
+        <span className="relay-overline text-muted-foreground">{label}</span>
+        {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
+      </h2>
+      {children}
+    </section>
+  );
 }
 
 const EMPTY_TONE = {

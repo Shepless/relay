@@ -41,7 +41,7 @@ export function MobileFooter({ children }: { readonly children: ReactNode }) {
 }
 
 interface DrillPageProps {
-  /** The item's name; it becomes the top-bar title. */
+  /** The item's name (or short code/breadcrumb when `header` renders the full wrapped title); it becomes the top-bar title. */
   readonly title: ReactNode;
   /** The parent list's name, shown beside the back arrow. */
   readonly backLabel: string;
@@ -51,6 +51,10 @@ interface DrillPageProps {
   readonly meta?: ReactNode;
   /** IconButton size="md", at most two. */
   readonly actions?: ReactNode;
+  /** Full wrapped detail header rendered once above the scrolling body. */
+  readonly header?: ReactNode;
+  /** Fixed row below `header` (such as segmented tabs) above the scrolling body. */
+  readonly below?: ReactNode;
   /** Sticky buttons for the item's own actions. */
   readonly footer?: ReactNode;
   /** Sheets that belong to this page. */
@@ -64,13 +68,15 @@ interface DrillPageProps {
  * The mobile half of MasterDetail: the page an item opens into from a list. Every list-to-item step on mobile uses
  * this (milestone, trigger, knowledge pack), so going in and coming back always works the same way.
  */
-export function DrillPage({ title, backLabel, backTo, meta, actions, footer, overlays, flush, children }: DrillPageProps) {
+export function DrillPage({ title, backLabel, backTo, meta, actions, header, below, footer, overlays, flush, children }: DrillPageProps) {
   const slot = useHeaderSlot();
   useMobileBack({ label: backLabel, onBack: () => navigate(backTo) });
   return (
     <>
       <PageHeader title={title} meta={meta} actions={actions} />
       {slot === null && <DrillBar backLabel={backLabel} onBack={() => navigate(backTo)} meta={meta} />}
+      {header != null ? <div className="shrink-0">{header}</div> : null}
+      {below != null ? <div className="shrink-0">{below}</div> : null}
       <MobileBody flush={flush}>{children}</MobileBody>
       {footer ? <MobileFooter>{footer}</MobileFooter> : null}
       {overlays}
