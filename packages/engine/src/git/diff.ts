@@ -455,7 +455,7 @@ async function releaseRange(git: Git, places: DiffPlaces, releaseId: string, rel
   return { base: merged || await parentOf(git, repoDir, head), head };
 }
 
-export async function readReleaseDiff(places: DiffPlaces, releaseId: string, rawPath?: string): Promise<Diff> {
+export async function readReleaseDiff(places: DiffPlaces, releaseId: string, rawPath?: string, fullFile = false): Promise<Diff> {
   const path = checkedPath(rawPath);
   const git = gitOf(places);
   const release = places.conn.prepare(RELEASE).get(releaseId) as ReleaseRow | undefined;
@@ -468,6 +468,6 @@ export async function readReleaseDiff(places: DiffPlaces, releaseId: string, raw
     throw new Error('Release commits are no longer available in git.');
   }
   if (base === head) return emptyDiff('release', base, head, tags);
-  const diff = await commitDiff(git, places.repoDir, 'release', base, head, path, tags);
+  const diff = await commitDiff(git, places.repoDir, 'release', base, head, path, tags, fullFile);
   return { ...diff, files: tagFiles(diff.files, slicesByPath(slices, tags)) };
 }

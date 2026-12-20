@@ -219,6 +219,25 @@ test('a release spans from the release before it to its own commit, tagging each
   await expect(readReleaseDiff(places, 'rel-9')).rejects.toThrow('No release rel-9');
 });
 
+test('a release full-file read returns unchanged context alongside inline edits and slice tags', async () => {
+  const { repo, conn, places } = project();
+  const lines = Array.from({ length: 12 }, (_, i) => String(i + 1));
+  const base = commit(repo, { 'long.txt': `${lines.join('\n')}\n` }, 'before');
+  const head = commit(repo, { 'long.txt': `${lines.join('\n').replace('6', 'six')}\n` }, 'edit');
+  conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, commit_id, created_at, updated_at, released_at)
+    VALUES ('rel-1', NULL, 'k1', 'Train', 'git-tag', 'released', '${head}', 1, 1, 1);
+    UPDATE slices SET release_id = 'rel-1', state = 'released' WHERE id = '${S2}';`);
+  landed(conn, S2, base, head, ['long.txt']);
+
+  const input = RPC_CATALOG['git.diff'].input.parse({ target: 'release', releaseId: 'rel-1', path: 'long.txt', fullFile: true });
+  const result = await gitHandlers(places)['git.diff'](input);
+  expect(result.files).toHaveLength(1);
+  expect(result.files[0]?.slices).toEqual([{ sliceId: S2, code: '02', title: 'Two' }]);
+  expect(result.files[0]?.hunks[0]?.lines.map(({ kind, text }) => [kind, text])).toEqual(
+    lines.flatMap((line) => (line === '6' ? [['del', line], ['add', 'six']] : [['context', line]])),
+  );
+});
+
 test('an open release ends at the latest slice landed by ancestry, even when that commit is dated before its parent', async () => {
   const { repo, conn, places } = project();
   const base = sh(repo, 'rev-parse', 'HEAD');

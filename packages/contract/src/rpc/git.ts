@@ -42,7 +42,7 @@ export const GIT_PROCEDURES = {
   'git.diff': procedure(
     discriminated('target',
       object({ ...toSlice.shape, ...fileSelection }),
-      object({ target: literal('release'), releaseId: name, path: optional(name) }),
+      object({ target: literal('release'), releaseId: name, ...fileSelection }),
       object({ target: literal('working'), ...fileSelection, includeTree: optional(boolean()) }),
     ),
     object({

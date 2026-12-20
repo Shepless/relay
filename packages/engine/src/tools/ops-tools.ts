@@ -86,10 +86,9 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
       if (sliceId !== undefined || releaseId !== undefined) throw new Error('Working diff cannot take sliceId or releaseId');
       return places.procedures['git.diff'](schema.parse({ target: 'working', path, includeTree, fullFile }));
     }
-    if (releaseId !== undefined && fullFile !== undefined) throw new Error('fullFile needs target working or sliceId');
     if (includeTree !== undefined) throw new Error('includeTree needs target working');
     if (releaseId === undefined && sliceId === undefined) throw new Error('includeDiff needs a sliceId');
-    const target = releaseId === undefined ? { target: 'slice', sliceId, fullFile } : { target: 'release', releaseId };
+    const target = releaseId === undefined ? { target: 'slice', sliceId, fullFile } : { target: 'release', releaseId, fullFile };
     return places.procedures['git.diff'](schema.parse({ ...target, path }));
   };
 

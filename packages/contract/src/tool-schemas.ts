@@ -695,7 +695,7 @@ export const TOOL_SCHEMAS = {
   git_status: tool('Git status', 'What git holds, for the project or one slice; with includeDiff or a releaseId, what changed.', {}, {
     target: choice(['working'], 'Read the project working diff, branch and recent commits. Omit sliceId and releaseId.'),
     includeTree: bool('With target working, also list active worktrees and tracked and non-ignored untracked paths.'),
-    fullFile: bool('With path and target working or sliceId, include the entire file with inline changes within the single-file limits.'),
+    fullFile: bool('With path and target working, sliceId or releaseId, include the entire file with inline changes within the single-file limits.'),
     sliceId: text('Only this slice\'s worktree.'),
     releaseId: text('Read the combined diff for this release.'),
     includeDiff: bool('When true with sliceId, returns the structured diff (changed files, stats and hunks).'),
