@@ -210,7 +210,7 @@ interface DetailHeaderProps {
 /** Shared object header for desktop detail panes and pushed mobile drill pages. Actions show on desktop only. */
 export function DetailHeader({ back, breadcrumb, title, badges, actions, className }: DetailHeaderProps) {
   return (
-    <header data-slot="detail-header" className={cn('flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2.5 md:px-6 md:pt-4 [[data-slot=drill-back]+&]:pt-1.5', className)}>
+    <header data-slot="detail-header" className={cn('flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2.5 md:px-6 md:pt-4', className)}>
       {back ? <DetailBack label={back.label} onBack={back.onBack} /> : null}
       <div className="flex min-w-0 flex-col gap-1">
         {breadcrumb != null ? <span className="text-xs tabular-nums text-muted-foreground">{breadcrumb}</span> : null}
@@ -224,19 +224,14 @@ export function DetailHeader({ back, breadcrumb, title, badges, actions, classNa
   );
 }
 
-interface MasterDetailDrill {
-  readonly backLabel: string;
-  readonly onBack: () => void;
-  readonly header?: ReactNode;
-  readonly below?: ReactNode;
-  readonly children: ReactNode;
-}
-
 interface MasterDetailProps {
   /** URL-backed pages own the push via their option links, including browser Back and Forward. */
   readonly phoneDetail?: { readonly open: boolean; readonly backLabel: string; readonly onBack: () => void };
-  /** Desktop inline drill view: keeps the left Rail mounted and renders `← backLabel`, `header`, `below`, and `children`. */
-  readonly drill?: MasterDetailDrill | undefined;
+  /**
+   * Desktop inline drill: a self-contained pane (its own `DetailHeader` with `back`, navigation and scrolling body) that
+   * replaces the detail pane while the Rail stays mounted. Key it by the drilled item so only this pane remounts.
+   */
+  readonly drill?: ReactNode;
   /** A Rail. */
   readonly rail: ReactNode;
   /** Replaces the default label row above the scrolling options. */
@@ -250,7 +245,7 @@ interface MasterDetailProps {
 }
 
 interface MasterDetailPaneProps {
-  readonly drill: MasterDetailDrill | undefined;
+  readonly drill: ReactNode;
   readonly pushed: boolean;
   readonly showInlineDrillBar: boolean;
   readonly detail: { readonly backLabel: string; readonly onBack: () => void };
@@ -260,18 +255,7 @@ interface MasterDetailPaneProps {
 }
 
 function MasterDetailPane({ drill, pushed, showInlineDrillBar, detail, detailHeader, listBar, children }: MasterDetailPaneProps) {
-  if (drill != null) {
-    return (
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div data-slot="drill-back" className="shrink-0 px-4 pt-3 md:px-6 md:pt-4">
-          <DetailBack label={drill.backLabel} onBack={drill.onBack} />
-        </div>
-        {drill.header}
-        {drill.below}
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6">{drill.children}</div>
-      </section>
-    );
-  }
+  if (drill != null) return <section className="flex min-h-0 min-w-0 flex-1 flex-col">{drill}</section>;
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col">
       {pushed && showInlineDrillBar && <DrillBar autoFocus backLabel={detail.backLabel} onBack={detail.onBack} />}

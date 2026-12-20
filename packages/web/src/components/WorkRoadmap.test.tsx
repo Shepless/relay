@@ -33,7 +33,7 @@ async function show(chosen: Milestone, phone: boolean, mode: 'direct' | 'pull_re
     <TransportProvider socket={socket}>
       <TooltipProvider>
         <WorkRoadmap projectId="p1" plan={plan} index={indexOf(plan)} onOpen={() => undefined} initialMilestoneId={MILESTONE} highlightSliceIds={new Set()} highlightMilestoneIds={new Set()} onClearHighlight={() => undefined}
-          filter={NO_FILTER} onFilter={() => undefined} archived={{ plan: null, error: null, reload: () => undefined }} changes={none} scope={null} query="" onQuery={() => undefined} types={[]} drilled={phone ? chosen : undefined} onDrill={() => undefined} backTo="#/p1/work" />
+          filter={NO_FILTER} onFilter={() => undefined} archived={{ plan: null, error: null, reload: () => undefined }} changes={none} scope={null} query="" onQuery={() => undefined} types={[]} drilled={phone ? chosen : undefined} onDrill={() => undefined} backTo="#/p1/work" onCloseSlice={() => undefined} />
       </TooltipProvider>
     </TransportProvider>,
   ));

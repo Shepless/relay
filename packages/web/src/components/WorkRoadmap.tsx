@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BuildReady, plannedIn } from './BuildReady';
 import { ArchivedMilestones, HIGHLIGHT, MilestoneAttachments, MilestoneMenu, MilestoneProgress, shownMilestoneCode, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
 import { MilestoneBranch } from './MilestoneBranch';
@@ -10,15 +10,14 @@ import { Row, Spacer, Text } from './relay/Layout';
 import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { MILESTONE_STATUS_TONE } from './relay/Status';
-import { DetailHeader, MasterDetail, Rail, RailItem } from './relay/Templates';
+import { MasterDetail, Rail, RailItem } from './relay/Templates';
 import { RoadmapGraph } from './RoadmapGraph';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
-import { useSliceDetail } from './SliceSlideOver';
-import type { SliceDep } from './SliceTabs';
+import { SliceDetailPane } from './SliceSlideOver';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
-import { type Entry, type Milestone, type Plan, type PlanIndex } from './work-index';
+import { sliceDetailOf, type Entry, type Milestone, type Plan, type PlanIndex } from './work-index';
 
 /**
  * The Roadmap: on a desktop a `MasterDetail` with the live milestones in its rail and the chosen one's slices as
@@ -40,7 +39,7 @@ interface WorkRoadmapProps {
   readonly index: PlanIndex;
   readonly onOpen: (sliceId: SliceId) => void;
   /** Desktop: clears the inline drilled slice (on Back or when switching milestones in the rail). */
-  readonly onCloseSlice?: () => void;
+  readonly onCloseSlice: () => void;
   /** The milestone a link opens on; a later link chooses again, the owner's own pick stands until then. */
   readonly initialMilestoneId: MilestoneId | null;
   /** The slice rows and rail milestones a link highlights, exactly these. */
@@ -150,10 +149,9 @@ const milestoneLabel = (milestone: Milestone) => {
 function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onCloseSlice, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, types, archived, changes, railHeader, empty, milestone, onChoose, onArchive }: DesktopProps) {
   const [mode, setMode] = useState<'list' | 'graph'>('list');
   const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
-  const closeSlice = onCloseSlice ?? (() => undefined);
   const choose = (milestoneId: MilestoneId) => {
     onChoose(milestoneId);
-    if (opened !== null) closeSlice();
+    if (opened !== null) onCloseSlice();
   };
 
   const rail = (
@@ -209,75 +207,11 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onClose
   );
   const listBar = <SliceFilters index={index} milestone={milestone} phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter} />;
   const content = mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows entries={entries} projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />;
-  if (opened !== null) {
-    return (
-      <DrilledMasterDetail
-        key={opened}
-        layout={layout}
-        detailHeader={header}
-        listBar={listBar}
-        projectId={projectId}
-        sliceId={opened}
-        index={index}
-        backLabel={milestoneLabel(milestone)}
-        onCloseSlice={closeSlice}
-        onOpenSlice={onOpen}
-      >
-        {content}
-      </DrilledMasterDetail>
-    );
-  }
-  return <MasterDetail {...layout} detailHeader={header} listBar={listBar}>{content}</MasterDetail>;
-}
-
-interface DrilledMasterDetailProps {
-  readonly layout: { readonly railHeader: ReactNode; readonly rail: ReactNode };
-  readonly detailHeader: ReactNode;
-  readonly listBar: ReactNode;
-  readonly projectId: string;
-  readonly sliceId: SliceId;
-  readonly index: PlanIndex;
-  readonly backLabel: string;
-  readonly onCloseSlice: () => void;
-  readonly onOpenSlice: (sliceId: SliceId) => void;
-  readonly children: ReactNode;
-}
-
-/** Keeps `MasterDetail`'s rail mounted while drilling the right pane inline into the selected slice. */
-function DrilledMasterDetail({ layout, detailHeader, listBar, projectId, sliceId, index, backLabel, onCloseSlice, onOpenSlice, children }: DrilledMasterDetailProps) {
-  const entry = index.entries.get(sliceId);
-  const deps = useMemo<readonly SliceDep[]>(() => (entry?.slice.deps ?? []).flatMap((dep) => {
-    const found = index.entries.get(dep);
-    return found === undefined ? [] : [{ sliceId: dep, place: found.place, status: found.status }];
-  }), [entry, index]);
-  const detail = useSliceDetail({
-    projectId,
-    sliceId,
-    place: entry?.place,
-    deps,
-    queuePosition: index.queue.get(sliceId),
-    onClose: onCloseSlice,
-    onOpenSlice,
-  });
-  return (
-    <>
-      <MasterDetail
-        {...layout}
-        detailHeader={detailHeader}
-        listBar={listBar}
-        drill={{
-          backLabel,
-          onBack: onCloseSlice,
-          header: <DetailHeader breadcrumb={detail.breadcrumb} title={detail.title} badges={detail.badges} actions={detail.headerControls} />,
-          below: detail.navigation,
-          children: detail.body,
-        }}
-      >
-        {children}
-      </MasterDetail>
-      {detail.transcriptOverlay}
-    </>
+  // one stable MasterDetail: drilling only swaps its right pane (keyed by slice), so the rail and its scroll stay mounted
+  const drill = opened === null ? undefined : (
+    <SliceDetailPane projectId={projectId} sliceId={opened} {...sliceDetailOf(index, opened)} backLabel={milestoneLabel(milestone)} onClose={onCloseSlice} onOpenSlice={onOpen} />
   );
+  return <MasterDetail {...layout} detailHeader={header} listBar={listBar} drill={drill}>{content}</MasterDetail>;
 }
 
 interface RowsProps {

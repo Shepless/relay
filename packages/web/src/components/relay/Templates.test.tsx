@@ -104,13 +104,13 @@ test('MasterDetail desktop drill swaps the detail pane, keeps the Rail mounted, 
         rail={rail}
         detailHeader={<h2>Milestone overview</h2>}
         listBar={<span>5 shown</span>}
-        drill={drilled ? {
-          backLabel: 'M143 · Native Look & Feel',
-          onBack: () => setDrilled(false),
-          header: <DetailHeader breadcrumb="M143 › 02" title="Slice detail title" />,
-          below: <div role="tablist"><button type="button" role="tab" aria-selected="true">Overview</button></div>,
-          children: <p>Drilled slice body</p>,
-        } : undefined}
+        drill={drilled ? (
+          <>
+            <DetailHeader back={{ label: 'M143 · Native Look & Feel', onBack: () => setDrilled(false) }} breadcrumb="M143 › 02" title="Slice detail title" />
+            <div role="tablist"><button type="button" role="tab" aria-selected="true">Overview</button></div>
+            <p>Drilled slice body</p>
+          </>
+        ) : undefined}
       >
         <button type="button" onClick={() => setDrilled(true)}>Open slice 02</button>
       </MasterDetail>

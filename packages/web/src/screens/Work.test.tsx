@@ -160,8 +160,12 @@ test('the Roadmap rail picks a milestone whose slices are rows with their badge,
   expect(screen.calls('pipeline.build')).toEqual([{ target: 'slice', sliceId: READY }]);
   expect(screen.calls('pipeline.stop')).toEqual([{ target: 'slice', sliceId: RUNNING }]);
   expect(dialog()).toBeNull();
+  // drilling in and back keeps the very same rail mounted (its scroll stays put), and open and close each push one entry
+  const rail = document.querySelector('aside[aria-label="Milestones"]');
+  const entries = window.history.length;
   await click(pressable(BLOCKED));
   await screen.show('slice', { ...DETAIL, sliceId: BLOCKED, state: 'planned' });
+  expect(document.querySelector('aside[aria-label="Milestones"]')).toBe(rail);
   expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}&slice=${BLOCKED}`);
   expect(dialog()).toBeNull();
   expect(railItem('Work screen').getAttribute('aria-selected')).toBe('true');
@@ -170,6 +174,8 @@ test('the Roadmap rail picks a milestone whose slices are rows with their badge,
   expect(byLabel('Slice details').textContent).toContain('Timeline');
   await click(byLabel('Back to M6 · Work screen'));
   expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
+  expect(window.history.length).toBe(entries + 2);
+  expect(document.querySelector('aside[aria-label="Milestones"]')).toBe(rail);
   expect(detailHeader()).toBeNull();
   expect(railItem('Work screen').getAttribute('aria-selected')).toBe('true');
   await click(button('Build ready · 2'));

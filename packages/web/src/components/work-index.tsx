@@ -51,6 +51,16 @@ export function indexOf(plan: Plan | null): PlanIndex {
   return { entries, queue };
 }
 
+/** What the plan says of a slice for its detail: its place, the slices it waits on (each a `SliceDep`), its queue position. */
+export function sliceDetailOf(index: PlanIndex, sliceId: SliceId) {
+  const entry = index.entries.get(sliceId);
+  const deps = (entry?.slice.deps ?? []).flatMap((dep) => {
+    const found = index.entries.get(dep);
+    return found === undefined ? [] : [{ sliceId: dep, place: found.place, status: found.status }];
+  });
+  return { place: entry?.place, deps, queuePosition: index.queue.get(sliceId) };
+}
+
 /** The slices a planned slice still waits on, in its own order; one outside the roadmap cannot be shown and is left out. */
 const openDepsOf = (slice: Slice, entries: PlanIndex['entries']): readonly Entry[] =>
   slice.deps.flatMap((dep) => {

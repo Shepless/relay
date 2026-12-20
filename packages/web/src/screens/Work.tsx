@@ -8,9 +8,8 @@ import { FlatList, FlatListRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { MasterDetail, Rail } from '../components/relay/Templates';
-import { SliceDetailPane } from '../components/SliceSlideOver';
-import type { SliceDep } from '../components/SliceTabs';
-import { ago, indexOf, type Plan, type PlanIndex } from '../components/work-index';
+import { SliceDetailPage } from '../components/SliceSlideOver';
+import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
 import { PhoneWorkHeader, WorkScope, NO_FILTER, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { WorkRoadmap } from '../components/WorkRoadmap';
 import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
@@ -43,10 +42,8 @@ function useWorkLocation(projectId: string) {
   const hrefFor = (next: URLSearchParams) => (location.settings === null
     ? projectHref(projectId, 'work', Object.fromEntries(next))
     : settingsOverlayHref({ kind: 'project', projectId, screen: 'work', params: next, settings: null }, location.settings.section, location.settings.tab));
-  const clearSlice = () => {
-    const kept = new URLSearchParams([...params].filter(([key]) => key !== 'slice'));
-    navigate(hrefFor(kept), { replace: true });
-  };
+  // closing pushes like opening does, so the browser's Back after an in-app Back returns to the slice instead of a duplicate list entry
+  const clearSlice = () => navigate(hrefFor(new URLSearchParams([...params].filter(([key]) => key !== 'slice'))));
   const openSlice = (sliceId: SliceId, milestoneId: MilestoneId | null) => {
     const next = new URLSearchParams();
     if (milestoneId !== null) next.set('milestone', milestoneId);
@@ -119,7 +116,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
     const back = phoneSliceBack(projectId, data.plan, sliceEntry?.milestone, linked);
     return (
       <>
-        <PhoneSlicePage projectId={projectId} sliceId={linkedSlice} index={data.index} {...back} onClose={() => navigate(back.backTo)} onOpenSlice={open} />
+        <SliceDetailPage projectId={projectId} sliceId={linkedSlice} {...sliceDetailOf(data.index, linkedSlice)} {...back} onClose={() => navigate(back.backTo)} onOpenSlice={open} />
         <ArchiveToast changes={data.changes} />
       </>
     );
@@ -244,36 +241,6 @@ function PlanPending({ error, phone, scope, retry }: { readonly scope: ReactNode
         <MasterDetail railHeader={scope} rail={<Rail label="Milestones">{rows}</Rail>} detailHeader={<Skeleton className="h-16" />}>{rows}</MasterDetail>
       )}
     </div>
-  );
-}
-
-/** The pushed slice page on a phone, with what the plan says of it: its place, what it waits on, its queue position. */
-function PhoneSlicePage({ projectId, sliceId, index, backLabel, backTo, onClose, onOpenSlice }: {
-  readonly projectId: string;
-  readonly sliceId: SliceId;
-  readonly index: PlanIndex;
-  readonly backLabel: string;
-  readonly backTo: string;
-  readonly onClose: () => void;
-  readonly onOpenSlice: (sliceId: SliceId) => void;
-}) {
-  const entry = index.entries.get(sliceId);
-  const deps = useMemo<readonly SliceDep[]>(() => (entry?.slice.deps ?? []).flatMap((dep) => {
-    const found = index.entries.get(dep);
-    return found === undefined ? [] : [{ sliceId: dep, place: found.place, status: found.status }];
-  }), [entry, index]);
-  return (
-    <SliceDetailPane
-      projectId={projectId}
-      sliceId={sliceId}
-      place={entry?.place}
-      deps={deps}
-      queuePosition={index.queue.get(sliceId)}
-      backLabel={backLabel}
-      backTo={backTo}
-      onClose={onClose}
-      onOpenSlice={onOpenSlice}
-    />
   );
 }
 

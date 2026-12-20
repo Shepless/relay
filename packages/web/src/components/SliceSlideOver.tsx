@@ -33,7 +33,7 @@ type HoldDetail = NonNullable<Detail['holdDetail']>;
 /** Every hold with a reason card: all but the gate, which has its own. */
 type CardCode = Exclude<Extract<SliceStatus, { readonly code: string }>['code'], 'waiting_owner'>;
 
-export interface SliceDetailProps {
+interface SliceDetailProps {
   readonly projectId: string;
   readonly sliceId: SliceId;
   /** Where the slice sits on the roadmap (`M6 · 07k`), shown as the breadcrumb over its title. */
@@ -53,9 +53,14 @@ interface SliceSlideOverProps extends Omit<SliceDetailProps, 'sliceId'> {
 }
 
 interface SliceDetailPaneProps extends SliceDetailProps {
-  /** Parent label for the back control (`M143 · Native Look & Feel` on desktop, short milestone code on mobile). */
+  /** The parent the back control names (`M143 · Native Look & Feel`); Back calls `onClose`. */
   readonly backLabel: string;
-  /** Where Back navigates on mobile `DrillPage`. */
+}
+
+interface SliceDetailPageProps extends SliceDetailProps {
+  /** The parent the `'←'` names: the short milestone code. */
+  readonly backLabel: string;
+  /** Where the page's Back navigates. */
   readonly backTo: string;
 }
 
@@ -68,42 +73,43 @@ export function SliceSlideOver({ sliceId, ...body }: SliceSlideOverProps) {
 
 const SLICE_BODY_CLASS = 'flex flex-col gap-4 text-[13px] [&>[data-slot=panel]]:rounded-none [&>[data-slot=panel]]:border-0 [&>[data-slot=panel]]:bg-transparent [&>[data-slot=panel]>header]:px-0';
 
-/** Inline slice detail pane: desktop `DetailHeader` (with `back`) or mobile full-screen `DrillPage` (no dialog sheet). */
-export function SliceDetailPane({ sliceId, backLabel, backTo, ...rest }: SliceDetailPaneProps) {
-  return <SliceDetailPaneBody key={sliceId} sliceId={sliceId} backLabel={backLabel} backTo={backTo} {...rest} />;
+/** Desktop: the slice drilled inline into `MasterDetail`'s right pane, with `← <milestone>` in its header; keyed by slice so only this pane remounts. */
+export function SliceDetailPane(props: SliceDetailPaneProps) {
+  return <SliceDetailPaneBody key={props.sliceId} {...props} />;
 }
 
-function SliceDetailPaneBody({ backLabel, backTo, ...props }: SliceDetailPaneProps) {
+function SliceDetailPaneBody({ backLabel, ...props }: SliceDetailPaneProps) {
   const detail = useSliceDetail(props);
-  if (detail.phone) {
-    return (
-      <DrillPage
-        title={detail.place ?? 'Slice'}
-        backLabel={backLabel}
-        backTo={backTo}
-        header={<DetailHeader title={detail.title} badges={detail.badges} />}
-        below={detail.navigation}
-        footer={detail.note ?? detail.controls}
-        overlays={detail.transcriptOverlay}
-        flush
-      >
-        <div className="px-4 py-4">{detail.body}</div>
-      </DrillPage>
-    );
-  }
   return (
     <>
-      <DetailHeader
-        back={{ label: backLabel, onBack: props.onClose }}
-        breadcrumb={detail.breadcrumb}
-        title={detail.title}
-        badges={detail.badges}
-        actions={detail.headerControls}
-      />
+      <DetailHeader back={{ label: backLabel, onBack: props.onClose }} breadcrumb={detail.breadcrumb} title={detail.title} badges={detail.badges} actions={detail.headerControls} />
       {detail.navigation}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">{detail.body}</div>
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4 md:px-6">{detail.body}</div>
       {detail.transcriptOverlay}
     </>
+  );
+}
+
+/** Phone: the slice as a full-screen pushed `'←'` page (short place in the TopBar, full title once below, actions in the footer); keyed by slice. */
+export function SliceDetailPage(props: SliceDetailPageProps) {
+  return <SliceDetailPageBody key={props.sliceId} {...props} />;
+}
+
+function SliceDetailPageBody({ backLabel, backTo, ...props }: SliceDetailPageProps) {
+  const detail = useSliceDetail(props);
+  return (
+    <DrillPage
+      title={detail.place ?? 'Slice'}
+      backLabel={backLabel}
+      backTo={backTo}
+      header={<DetailHeader title={detail.title} badges={detail.badges} />}
+      below={detail.navigation}
+      footer={detail.note ?? detail.controls}
+      overlays={detail.transcriptOverlay}
+      flush
+    >
+      <div className="px-4 py-4">{detail.body}</div>
+    </DrillPage>
   );
 }
 
@@ -157,8 +163,8 @@ const sliceTitle = (item: { readonly title: string } | null) => plainTitle(item?
 
 const canPutBack = (shown: Shown | null) => shown !== null && allowed(shown.status).includes('Put back');
 
-/** Shared slice detail state and sub-views used by `SliceSlideOver`, `SliceDetailPane`, and `MasterDetail` inline drill. */
-export function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queuePosition, onClose, onOpenSlice }: SliceDetailProps) {
+/** Shared slice detail state and sub-views used by `SliceSlideOver`, `SliceDetailPane` and `SliceDetailPage`. */
+function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queuePosition, onClose, onOpenSlice }: SliceDetailProps) {
   const socket = useTransport();
   const phone = useMediaQuery(BELOW_MD);
   const [tab, setTab] = useState<SliceTab>('overview');
