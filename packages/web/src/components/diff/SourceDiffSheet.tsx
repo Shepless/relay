@@ -9,13 +9,15 @@ import { Sheet } from '../relay/Templates';
 import { DiffStat, hasChanges } from './DiffFile';
 import type { DiffFileData } from './diff-state';
 
-export function useLoadFullFile(projectId: string, sliceId: SliceId | null) {
+export function useLoadFullFile(projectId: string, sliceId: SliceId | null, releaseId?: string) {
   const socket = useTransport();
   return useCallback(async (path: string) => {
-    const target = sliceId === null ? { target: 'working' as const } : { target: 'slice' as const, sliceId };
+    const target = releaseId !== undefined
+      ? { target: 'release' as const, releaseId }
+      : sliceId === null ? { target: 'working' as const } : { target: 'slice' as const, sliceId };
     const diff = await socket.call('git.diff', { ...target, path, fullFile: true }, projectId);
     return diff.files.find(item => item.path === path);
-  }, [socket, projectId, sliceId]);
+  }, [socket, projectId, sliceId, releaseId]);
 }
 
 interface SheetProps {

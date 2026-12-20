@@ -1,12 +1,8 @@
-import { FileIcon } from './file-icons';
 import type { Syntax } from './highlight';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { Button } from '../relay/Button';
-import { Checkbox } from '../relay/Form';
-import { EmptyState } from '../relay/Panel';
-import { DiffRow, SplitDiffRow, type Highlight, type SplitSideData } from './DiffRow';
-import { lineKey, pairSplitLines, type DiffMatch, type SplitCell } from './diff-search';
+import { DiffRow } from './DiffRow';
 import { covers, lineAnchor, type DiffFileData, type DiffLineData, type Side } from './diff-state';
 import { LineThread, ReviewerCallout, type ThreadControls } from './LineThread';
 import type { LookItem } from './LookClosely';
@@ -40,31 +36,6 @@ export const DiffStat = ({ additions, deletions }: { readonly additions: number;
   </span>
 );
 
-interface DiffFileProps {
-  /** The element id the file jump list scrolls to. */
-  readonly id: string;
-  /** The file as listed, or as read whole once `loaded`. */
-  readonly file: DiffFileData;
-  /** True once `Load full file` has replaced `file` with its full read. */
-  readonly loaded: boolean;
-  /** Hands the full read up to the owner of the diff, so the inline list and the full-screen view share it. */
-  readonly onLoaded: (file: DiffFileData) => void;
-  /** Comments and the composer; null where nothing can be commented on. */
-  readonly controls: ThreadControls | null;
-  readonly onLine: (path: string, side: Side, n: number) => void;
-  /** Reads this one file alone, within the larger single-file bounds. */
-  readonly load: (path: string) => Promise<DiffFileData>;
-  /** The reviewer's callouts shown on this file's lines. */
-  readonly looks?: readonly LookItem[];
-  /** Ticked once the owner has read the file: its diff folds away. Held by the caller so a sidebar and a search can read it too. */
-  readonly viewed: boolean;
-  readonly onViewed: (path: string, viewed: boolean) => void;
-  /** Unified lines, or each hunk side by side. */
-  readonly layout?: 'unified' | 'split' | undefined;
-  /** Search hits by line and the one the search bar is stopped on. */
-  readonly search?: FileSearch | undefined;
-}
-
 /** The file's change as one letter, in its signal colour. */
 const KIND = {
   added: ['A', 'text-add'], modified: ['M', 'text-warning'], deleted: ['D', 'text-del'], renamed: ['R', 'text-info'],
@@ -75,30 +46,23 @@ export function ChangeBadge({ status }: { readonly status: DiffFileData['status'
   return <span title={status} className={`inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-secondary font-mono text-[11px] font-bold ${tone}`}>{letter}</span>;
 }
 
-/** The change badge and path; rtl on the clipping box ellipsises the start of a long path, so the filename stays visible. */
-const FileName = ({ file }: { readonly file: DiffFileData }) => (
-  <span className="flex min-w-0 flex-1 items-center gap-3 text-foreground">
-    <ChangeBadge status={file.status} />
-    <FileIcon name={file.path.slice(file.path.lastIndexOf('/') + 1)} />
-    <span className="min-w-0 flex-1 truncate text-left font-mono text-xs [direction:rtl]" title={file.path}><bdi>{file.oldPath === null ? file.path : `${file.oldPath} → ${file.path}`}</bdi></span>
-  </span>
-);
-
-export interface FileSearch {
-  readonly byLine: ReadonlyMap<string, readonly DiffMatch[]>;
-  readonly current: DiffMatch | null;
-}
-
 /** The element id of a line a reviewer callout points at. */
 export const lineId = (fileId: string, line: number | null | undefined): string => `${fileId}-L${line}`;
 
 const REASON = { file_too_large: 'This file is too large to show in the overview.', diff_budget_exceeded: 'The overview ran out of room before this file.' } as const;
 
-type HunksProps = Pick<DiffFileProps, 'id' | 'file' | 'controls' | 'looks' | 'layout' | 'search'> & {
+interface HunksProps {
+  /** The element id the file's reviewer callout anchors hang from. */
+  readonly id: string;
+  readonly file: DiffFileData;
+  /** Comments and the composer; null where nothing can be commented on. */
+  readonly controls: ThreadControls | null;
   readonly syntax?: Syntax | undefined;
   readonly compact?: boolean;
-  readonly onLine?: DiffFileProps['onLine'] | undefined;
-};
+  readonly onLine?: ((path: string, side: Side, n: number) => void) | undefined;
+  /** The reviewer's callouts shown on this file's lines. */
+  readonly looks?: readonly LookItem[];
+}
 
 type Hunk = DiffFileData['hunks'][number];
 
@@ -117,7 +81,7 @@ function HunkGap({ count }: { count: number }) {
   ) : null;
 }
 
-export function Hunks({ syntax, id, file, controls, compact = false, onLine, looks = [], layout = 'unified', search }: HunksProps) {
+export function Hunks({ syntax, id, file, controls, compact = false, onLine, looks = [] }: HunksProps) {
   const { path } = file;
   const mode = compact ? 'compact' : onLine ? 'review' : hasChanges(file) ? 'sheet' : 'plain';
   const marked = (side: Side, n: number) => controls !== null && (controls.composer !== null && covers(controls.composer, path, side, n) || controls.drafts.some((draft) => covers(draft, path, side, n)));
@@ -126,8 +90,6 @@ export function Hunks({ syntax, id, file, controls, compact = false, onLine, loo
     composer: controls?.composer != null && controls.composer.path === path && controls.composer.side === side && controls.composer.to === n ? controls.composer : null,
   });
   const marksOf = (line: DiffLineData) => (line.newLine === null ? [] : looks.filter((item) => item.file === path && item.line === line.newLine));
-  const hitsOf = (hunk: number, at: number, scrollTarget: boolean): readonly Highlight[] =>
-    (search?.byLine.get(lineKey(path, hunk, at)) ?? []).map((match) => ({ start: match.start, end: match.end, current: scrollTarget && match === search?.current }));
   /** The reviewer's callouts and the comment thread that end at this line. */
   const under = (line: DiffLineData, here: readonly LookItem[]) => {
     const anchor = lineAnchor(line);
@@ -139,36 +101,21 @@ export function Hunks({ syntax, id, file, controls, compact = false, onLine, loo
       </>
     );
   };
-  // stable so the memoized rows skip re-rendering while a comment is typed or the search steps elsewhere
+  // stable so the memoized rows skip re-rendering while a comment is typed
   const comment = useCallback((side: Side, n: number) => onLine?.(path, side, n), [onLine, path]);
   const onComment = controls === null ? undefined : comment;
-  const pairs = useMemo(() => (layout === 'split' ? file.hunks.map((hunk) => pairSplitLines(hunk.lines)) : null), [file.hunks, layout]);
   const selectedOf = (line: DiffLineData) => { const anchor = lineAnchor(line); return anchor !== null && marked(anchor.side, anchor.n); };
-  const sideOf = (hunk: number, cell: SplitCell | null, onRight: boolean): SplitSideData => {
-    if (cell === null) return { line: null, selected: false, marks: [], highlights: [] };
-    const shared = cell.line.kind === 'context'; // context shows on both sides; only the right one is selected, highlighted as current and scrolled to
-    return { line: cell.line, selected: (onRight || !shared) && selectedOf(cell.line), marks: onRight ? marksOf(cell.line).map((item) => item.n) : [], highlights: hitsOf(hunk, cell.at, onRight || !shared) };
-  };
   return (
     <div className="min-w-0">
       {file.hunks.map((hunk, hunkAt) => (
         <div key={hunk.header + hunk.newStart + hunk.oldStart}>
           {compact ? <HunkGap count={omittedBefore(hunk, file.hunks[hunkAt - 1])} /> :
             mode !== 'plain' && <div className="wrap-anywhere bg-secondary px-3 font-mono text-[11px] leading-5 text-muted-foreground">{hunk.header}</div>}
-          {pairs !== null ? (pairs[hunkAt] ?? []).map((row, at) => {
-            const here = row.right === null ? [] : marksOf(row.right.line);
-            return (
-              <div key={at} id={here.length > 0 ? lineId(id, row.right?.line.newLine) : undefined}>
-                <SplitDiffRow left={sideOf(hunkAt, row.left, false)} right={sideOf(hunkAt, row.right, true)} onComment={onComment} />
-                {row.left !== null && row.left.line.kind === 'del' && under(row.left.line, [])}
-                {row.right !== null && under(row.right.line, here)}
-              </div>
-            );
-          }) : hunk.lines.map((line, at) => {
+          {hunk.lines.map((line, at) => {
             const here = marksOf(line);
             return (
               <div key={at} id={here.length > 0 ? lineId(id, line.newLine) : undefined}>
-                <DiffRow mode={mode} tokens={syntax?.get(line)} line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} highlights={hitsOf(hunkAt, at, true)} onComment={onComment} />
+                <DiffRow mode={mode} tokens={syntax?.get(line)} line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} onComment={onComment} />
                 {under(line, here)}
               </div>
             );
@@ -197,49 +144,6 @@ export function Truncated({ file, loaded, load }: { readonly file: DiffFileData;
   );
 }
 
-// Search marks take precedence over token spans, and split rows render their own columns.
-const shouldHighlight = (collapsed: boolean, layout: DiffFileProps['layout'], search: FileSearch | undefined) =>
-  !collapsed && layout !== 'split' && !search?.byLine.size;
-
-/** One changed file: its path, stats and Viewed box, then its unified diff (collapsed once Viewed). */
-function DiffFileView({ id, file, loaded, onLoaded, controls, onLine, load, looks = [], viewed, onViewed, layout, search }: DiffFileProps) {
-  const collapsed = viewed;
-  const syntax = useSyntax(file, shouldHighlight(collapsed, layout, search));
-  return (
-    <section id={id} aria-label={file.path} className="min-w-0 shrink-0 overflow-clip rounded-lg border border-hairline bg-card">
-      <header className="sticky top-0 z-10 flex bg-card min-h-11 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
-        <FileName file={file} />
-        <DiffStat additions={file.additions} deletions={file.deletions} />
-        <Checkbox checked={viewed} onCheckedChange={(on) => onViewed(file.path, on)}>Viewed</Checkbox>
-      </header>
-      {!collapsed && (
-        <div className="border-t border-hairline">
-          {file.binary ? <EmptyState size="inline" description="Binary file, not shown." /> : <Hunks syntax={syntax} id={id} file={file} controls={controls} onLine={onLine} looks={looks} layout={layout} search={search} />}
-          {file.truncated && <Truncated file={file} loaded={loaded} load={async () => onLoaded(await load(file.path))} />}
-        </div>
-      )}
-    </section>
-  );
-}
-
-const hitsIn = (path: string, search: FileSearch | undefined): DiffMatch | null => (search?.current?.path === path ? search.current : null);
-
-/**
- * A file re-renders only for what it shows: its own comments and composer and its own current hit. The handlers
- * are not compared: every one acts through functional state or the store, and the one that reads the composer
- * (submit) is only reachable from the file the composer is in, which does re-render as it is typed.
- */
-function sameProps(prev: DiffFileProps, next: DiffFileProps): boolean {
-  const { controls: prevControls, search: prevSearch, looks: prevLooks = [], ...prevRest } = prev;
-  const { controls: nextControls, search: nextSearch, looks: nextLooks = [], ...nextRest } = next;
-  const path = next.file.path;
-  const same = (Object.keys(nextRest) as (keyof typeof nextRest)[]).every((key) => typeof nextRest[key] === 'function' || Object.is(prevRest[key], nextRest[key]));
-  // callouts are rebuilt by the caller on every render, so they are compared by what they say about this file
-  const lookKey = (looks: readonly LookItem[]) => JSON.stringify(looks.filter((item) => item.file === path));
-  if (!same || lookKey(prevLooks) !== lookKey(nextLooks) || prevSearch?.byLine !== nextSearch?.byLine || hitsIn(path, prevSearch) !== hitsIn(path, nextSearch)) return false;
-  return sameControls(path, prevControls, nextControls);
-}
-
 /** Whether this file's own drafts and composer are unchanged. */
 export function sameControls(path: string, prevControls: ThreadControls | null, nextControls: ThreadControls | null): boolean {
   if (prevControls === nextControls) return true;
@@ -249,5 +153,3 @@ export function sameControls(path: string, prevControls: ThreadControls | null, 
   const composer = (controls: ThreadControls) => (controls.composer?.path === path ? controls.composer : null);
   return composer(prevControls) === composer(nextControls) && before.length === after.length && before.every((draft, at) => draft === after[at]);
 }
-
-export const DiffFile = memo(DiffFileView, sameProps);

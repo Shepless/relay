@@ -3,7 +3,6 @@ import { Button, IconButton } from '../relay/Button';
 import { ChangeBadge, DiffStat, Hunks, lineId, sameControls, Truncated, useSyntax } from './DiffFile';
 import type { DiffFileData, FullFiles } from './diff-state';
 import type { Focus } from './LookClosely';
-import { Checkbox } from '../relay/Form';
 import { CodeMinimap } from './CodeMinimap';
 import { isImageFile } from './file-icons';
 
@@ -12,12 +11,6 @@ interface ListProps {
   onOpen?: (path: string) => void;
   review?: DiffReview;
   focus?: Focus | null;
-  release?: {
-    fileId: (index: number) => string;
-    tags: (file: DiffFileData) => ReactNode;
-    viewed: ReadonlySet<string>;
-    onViewed: (path: string, viewed: boolean) => void;
-  };
 }
 
 // The inspector already owns the file header and needs the entire scroll area.
@@ -30,25 +23,22 @@ export function ChangedFilesList(props: ListProps | InspectorProps) {
       <SourceDiff file={file} id="source" projectId={props.projectId} />
     </section>;
   }
-  const { files, onOpen, review, focus, release } = props;
+  const { files, onOpen, review, focus } = props;
   return (
     <div className="flex min-w-0 flex-col gap-2 text-[13px] tabular-nums">
-      {files.map((file, index) => <Change key={file.path} file={file} onOpen={onOpen}
-        release={release} index={index} review={review} focus={focus?.path === file.path ? focus : null} />)}
+      {files.map((file) => <Change key={file.path} file={file} onOpen={onOpen}
+        review={review} focus={focus?.path === file.path ? focus : null} />)}
     </div>
   );
 }
 
-function Change({ file, onOpen, review, focus, release, index }: {
+function Change({ file, onOpen, review, focus }: {
   file: DiffFileData;
   onOpen: ListProps['onOpen'];
-  release: ListProps['release'];
-  index: number;
   review: DiffReview | undefined;
   focus: Focus | null;
 }) {
-  const localId = useId();
-  const id = release?.fileId(index) ?? localId;
+  const id = useId();
   const handled = useRef<Focus | null>(null);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
@@ -69,13 +59,8 @@ function Change({ file, onOpen, review, focus, release, index }: {
             <span className="truncate font-medium">{file.path.slice(split)}</span>
             {split > 0 && <span className="truncate text-xs font-normal text-muted-foreground">{file.path.slice(0, split)}</span>}
           </span>
-          {release?.tags(file)}
           <DiffStat {...file} />
         </Button>
-        {release && <span className="pr-2.5 max-md:hidden"><Checkbox checked={release.viewed.has(file.path)} onCheckedChange={on => {
-          release.onViewed(file.path, on);
-          setExpanded(!on);
-        }}>Viewed</Checkbox></span>}
         {onOpen && <IconButton icon="external-link" label={`Open full diff for ${file.path}`} onClick={() => onOpen(file.path)}
           className="text-muted-foreground" />}
       </div>

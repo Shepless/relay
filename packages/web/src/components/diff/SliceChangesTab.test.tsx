@@ -8,7 +8,8 @@ import { RelaySocket } from '../../transport/ws';
 import { TooltipProvider } from '../../ui/tooltip';
 import type { Diff, DiffFileData } from './diff-state';
 import { lookItemsOf, type LookItem } from './LookClosely';
-import { SliceChangesTab, type SliceDiff } from './SliceChangesTab';
+import { pendingDiffComments, setPendingDiffComments } from './lead-handoff';
+import { ReleaseChangesTab, SliceChangesTab, type SliceDiff } from './SliceChangesTab';
 import type { ReviewMode } from './ReviewFooter';
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
 const file = (over: Partial<DiffFileData>): DiffFileData => ({ path: 'src/a.ts', oldPath: null, status: 'modified', binary: false, additions: 2, deletions: 1, truncated: false, truncatedReason: null, slices: [], hunks: [], ...over });
@@ -25,7 +26,7 @@ const diffOf = (files: DiffFileData[]): Diff => ({
   source: 'worktree', baseCommit: null, headCommit: null, worktree: null, totalFiles: files.length, truncatedFiles: false, totalAdditions: 142, totalDeletions: 38, slices: [], files,
 });
 const READY = diffOf([file({ hunks: [HUNK] }), file({ path: 'logo.png', binary: true, hunks: [] }), file({ path: 'big.ts', truncated: true, truncatedReason: 'file_too_large' })]);
-afterEach(() => { unmountPages(); sessionStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { unmountPages(); sessionStorage.clear(); setPendingDiffComments('p1', []); window.location.hash = ''; vi.unstubAllGlobals(); });
 
 interface Mount {
   readonly diff?: Diff | null;
@@ -222,4 +223,57 @@ test('Visual QA screenshots show the slice\'s own newest first, then the milesto
   mount({ diff: { ...READY, worktree: { path: '/w/build/1', branch: 'relay/one' } } });
   click('Preview this slice');
   expect(window.location.hash).toBe('#/p/p1/preview?target=%2Fw%2Fbuild%2F1');
+});
+test('release mode loads the release diff, opens SourceDiffSheet, comments on lines, and hands drafts to Lead Chat', async () => {
+  const sent: { callId?: number; call?: { name: string; input: unknown } }[] = [];
+  let events: { opened(): void; message(text: string): void } | undefined;
+  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text)), close: () => undefined }), {
+    frames: { request: () => 1, cancel: () => undefined },
+    timer: () => () => undefined,
+  });
+  act(() => events?.opened());
+  const root = pageRoot();
+  act(() => root.render(
+    <TransportProvider socket={socket}>
+      <TooltipProvider>
+        <ReleaseChangesTab projectId="p1" releaseId="rel-1" />
+      </TooltipProvider>
+    </TransportProvider>,
+  ));
+  const calls = () => sent.filter((message) => message.call?.name === 'git.diff').map((message) => message.call?.input);
+  const answer = (output: Diff, at = -1) => act(async () => events?.message(JSON.stringify({
+    type: 'rpc.answer', callId: sent.filter((message) => message.call?.name === 'git.diff').at(at)?.callId, answer: { name: 'git.diff', output },
+  })));
+  expect(calls()).toEqual([{ target: 'release', releaseId: 'rel-1' }]);
+  await answer(diffOf([]));
+  expect(text()).toContain('No changes');
+  expect(text()).toContain('This release has no file changes to show.');
+  act(() => root.unmount());
+  const next = pageRoot();
+  act(() => next.render(
+    <TransportProvider socket={socket}>
+      <TooltipProvider>
+        <ReleaseChangesTab projectId="p1" releaseId="rel-1" />
+      </TooltipProvider>
+    </TransportProvider>,
+  ));
+  const releaseDiff: Diff = { ...diffOf([file({ hunks: [HUNK] })]), source: 'release' };
+  expect(calls()).toHaveLength(2);
+  await answer(releaseDiff);
+  expect(document.querySelector('[role="checkbox"]')).toBeNull();
+  click('modified src/a.ts');
+  click('Open full diff for src/a.ts');
+  expect(calls().at(-1)).toEqual({ target: 'release', releaseId: 'rel-1', path: 'src/a.ts', fullFile: true });
+  await answer(releaseDiff);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(HUNK.header);
+  click('Close');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  click('Comment on line 84');
+  write('Why here?');
+  act(() => void document.querySelector('textarea')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true })));
+  expect(sessionStorage.getItem('relay:diff-drafts:release:rel-1')).toContain('Why here?');
+  click('Send to Lead (1)');
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  expect(pendingDiffComments('p1').map((chip) => [chip.path, chip.from, chip.text])).toEqual([['src/a.ts', 84, 'Why here?']]);
+  expect(sessionStorage.getItem('relay:diff-drafts:release:rel-1')).toBeNull();
 });

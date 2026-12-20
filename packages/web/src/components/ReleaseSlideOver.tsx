@@ -11,7 +11,7 @@ import { plainTitle } from './display-subject';
 import { S1StepTrack } from './StepTrack';
 import { SLICE_STATUS_TONE, workTypeFromSlug } from './relay/Status';
 import { ChatMarkdown } from './ChatMarkdown';
-import { ReleaseDiffDrawer } from './diff/ReleaseDiffDrawer';
+import { ReleaseChangesTab } from './diff/SliceChangesTab';
 import { CopyButton } from './CodeBlock';
 import { shownMilestoneCode } from './MilestoneParts';
 import { SliceSlideOver } from './SliceSlideOver';
@@ -73,7 +73,7 @@ export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
           {tab === 'overview' && <Overview {...props} />}
           {tab === 'slices' && <ReleaseSlices {...props} onOpenSlice={setOpenSliceId} />}
           {props.images.error !== null && <p role="alert" className="small text-destructive">Image update failed · {props.images.error}</p>}
-          {tab === 'changes' && <ReleaseDiffDrawer projectId={projectId} releaseId={release.releaseId} />}
+          {tab === 'changes' && <ReleaseChangesTab projectId={projectId} releaseId={release.releaseId} />}
         </div>
       </Sheet>
       <SliceSlideOver
