@@ -1,28 +1,35 @@
-import { recordUrlOf, type RpcOutput, type RunId } from '@relay-v3/contract';
+import { recordKindOf, recordUrlOf, type RpcOutput, type RunId } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
-import { RelayLoader } from '../ui/relay-logo';
+import { ConfirmModal } from '../ui/modal';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
+import type { TurnArtifact } from './chat-exchanges';
 import { ChatMarkdown } from './ChatMarkdown';
+import { displaySubject } from './display-subject';
 import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
-import { FileCard } from './FileCard';
-import { GateControl, playbookGateInput, RUN_STYLE, StepRow, StopRun, stepAgentOf, type ResolveGate } from './PlaybookRunCard';
-import { Button, ButtonGroup } from './relay/Button';
-import { Skeleton, Stat, StatGrid } from './relay/Extras';
+import { GateControl, playbookGateInput, playbookStepMs, RUN_STYLE, StepRow, stepAgentOf, TRACK_STATE, useAsk, type ResolveGate } from './PlaybookRunCard';
+import { OpenedRecord } from './records';
+import { Button } from './relay/Button';
+import { Callout, Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
-import { Row, Spacer, Text } from './relay/Layout';
+import { Spacer, Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
-import { EmptyState, FlatGroup, FlatList, FlatListRow, Panel, PanelRow, StatusRow } from './relay/Panel';
-import { StatusDot, StatusBadge, type StatusTone } from './relay/Status';
-import { duration } from './SliceStepTrack';
+import { EmptyState, FlatGroup, FlatList, FlatListRow, StatusRow } from './relay/Panel';
+import { StatusBadge, StatusDot, StatusIcon, type StatusTone } from './relay/Status';
+import { DetailHeader } from './relay/Templates';
+import { stepLabel } from './roadmap-card-model';
+import { duration, elapsed, StepGlyph } from './SliceStepTrack';
+import { S1StepTrack } from './StepTrack';
 import { describeCron, utcText } from './trigger-schedule';
 import { EVENT_LABEL, type Trigger } from './TriggerSheet';
+import { RecordRow } from './TurnArtifactsCard';
 import { ago } from './work-index';
-import { messageOf } from '../transport/error';
 
 type TriggerRun = RpcOutput<'triggers.runs'>['runs'][number];
 type RunStep = TriggerRun['steps'][number];
+type RecordArtifact = Extract<TurnArtifact, { readonly type: 'doc' | 'upload' | 'report' | 'design' | 'screenshot' }>;
 
 /** How many of a trigger's runs the history shows: the newest, enough to compare without paging. */
 const RUNS_SHOWN = 10;
@@ -30,6 +37,11 @@ const RUNS_SHOWN = 10;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const cooldownText = (ms: number): string => (ms === 0 ? 'No cooldown' : `Cooldown ${duration(ms)}`);
 const renderNoCard = () => null;
+const isLiveState = (state: TriggerRun['state'] | null): boolean => state === 'running' || state === 'awaiting_gate';
+
+/** True while the trigger has a running or gate-parked run (disables starting another). */
+export const isTriggerLive = (trigger: Trigger, runs: readonly TriggerRun[] | null): boolean =>
+  isLiveState(trigger.lastRunStatus) || (runs?.some((run) => isLiveState(run.state)) ?? false);
 
 /** A trigger's last run as the tone its list row and header show; never run reads as planned. */
 export const lastRunTone = (trigger: Trigger): StatusTone => (trigger.lastRunStatus === null ? 'planned' : RUN_STYLE[trigger.lastRunStatus].tone);
@@ -46,7 +58,7 @@ export function UnreadDot() {
  * The trigger's newest runs, read on mount and again whenever its last run changes or ends (the `triggers` view says so),
  * or on `reload`. A failed read keeps the runs last shown beside its error; only the latest read's answer is kept.
  */
-function useTriggerRuns(projectId: string, trigger: Trigger, starts: number) {
+export function useTriggerRuns(projectId: string, trigger: Trigger, starts: number) {
   const socket = useTransport();
   const [runs, setRuns] = useState<readonly TriggerRun[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -68,10 +80,10 @@ function useTriggerRuns(projectId: string, trigger: Trigger, starts: number) {
 }
 
 /**
- * Marks the trigger read while its output is shown and unread: once per run it last started, so a failed or answered
- * call is never repeated by a re-render; a failure offers a retry.
+ * Marks the trigger read while its detail or run is shown and unread: once per run it last started, so a failed or
+ * answered call is never repeated by a re-render; a failure offers a retry.
  */
-function useMarkRead(projectId: string, trigger: Trigger) {
+export function useMarkRead(projectId: string, trigger: Trigger) {
   const socket = useTransport();
   const marked = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -88,13 +100,14 @@ function useMarkRead(projectId: string, trigger: Trigger) {
   return { error, retry: mark };
 }
 
-/** Run now and the two-step Delete: what is busy, and why the last one failed. */
-function useTriggerActions(projectId: string, trigger: Trigger, ran: () => void) {
+/** Run now and Delete (through `ConfirmModal`): what is busy, and why the last call failed. */
+export function useTriggerActions(projectId: string, trigger: Trigger, ran: () => void) {
   const socket = useTransport();
   const [busy, setBusy] = useState<'run' | 'remove' | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const call = (what: 'run' | 'remove', send: () => Promise<unknown>, failed: string, done: () => void) => {
+    if (busy !== null) return;
     setBusy(what);
     setError(null);
     send().then(
@@ -112,166 +125,257 @@ function useTriggerActions(projectId: string, trigger: Trigger, ran: () => void)
   return {
     busy, confirming, error,
     runNow: () => call('run', () => socket.call('triggers.test', { triggerId }, projectId), 'Not started', ran),
-    // the view drops a removed trigger and the screen moves on; until then its buttons stay disabled
     remove: () => call('remove', () => socket.call('triggers.remove', { triggerId }, projectId), 'Not deleted', () => setConfirming(false)),
     confirm: setConfirming,
   };
 }
 
-interface TriggerDetailProps {
-  readonly projectId: string;
+type TriggerActionsState = ReturnType<typeof useTriggerActions>;
+type TriggerHistoryState = ReturnType<typeof useTriggerRuns>;
+type TriggerReadState = ReturnType<typeof useMarkRead>;
+
+const deleteMenuItems = (actions: TriggerActionsState) => [
+  { id: 'delete', label: 'Delete', icon: 'trash-2' as const, destructive: true, disabled: actions.busy !== null, onSelect: () => actions.confirm(true) },
+];
+
+/** Confirms deleting a trigger before sending `triggers.remove`. */
+export function TriggerDeleteModal({ title, actions }: { readonly title: string; readonly actions: TriggerActionsState }) {
+  return (
+    <ConfirmModal
+      open={actions.confirming}
+      title={`Delete “${title}”?`}
+      message="It stops firing and its run history leaves this list. Reports it saved stay in Files."
+      action={actions.busy === 'remove' ? 'Deleting…' : 'Delete'}
+      onConfirm={actions.remove}
+      onCancel={() => actions.confirm(false)}
+    />
+  );
+}
+
+interface TriggerDetailHeaderProps {
   readonly trigger: Trigger;
-  /** The trigger's shown title: its name, else its workflow's title. */
   readonly title: string;
-  readonly phone: boolean;
-}
-
-interface TriggerHeaderProps extends TriggerDetailProps {
-  readonly onEdit: () => void;
-  readonly onStarted: () => void;
-}
-
-interface TriggerOutputPaneProps extends TriggerDetailProps {
   readonly workflowTitle: string;
-  readonly starts: number;
-}
-
-export function TriggerHeader({ projectId, trigger, title, onEdit, onStarted }: TriggerHeaderProps) {
-  const actions = useTriggerActions(projectId, trigger, onStarted);
-  return (
-    <>
-      <Row gap={3} wrap>
-        <Text as="h2" variant="title" truncate>{title}</Text>
-        <StatusBadge tone={trigger.enabled ? 'completed' : 'archived'}>{trigger.enabled ? 'Active' : 'Paused'}</StatusBadge>
-        <Spacer />
-        <ButtonGroup><TriggerActions actions={actions} onEdit={onEdit} /></ButtonGroup>
-      </Row>
-      {actions.error !== null && <Failure text={actions.error} />}
-    </>
-  );
-}
-
-/**
- * One trigger's detail: what it is and its actions, then its facts and the output of its runs: the newest runs to pick
- * from, and the picked run's report inline, its kept files, and its steps (each opening its transcript), with Stop while
- * it runs. Seeing its output marks the trigger read. Mount it per trigger (`key`), so nothing of another trigger's lingers.
- */
-export function TriggerOutputPane({ projectId, trigger, title, workflowTitle, starts }: TriggerOutputPaneProps) {
-  const history = useTriggerRuns(projectId, trigger, starts);
-  const read = useMarkRead(projectId, trigger);
-  const [picked, setPicked] = useState<{ readonly lastRunId: RunId | null; readonly runId: RunId } | null>(null);
-  // a pick holds until the trigger starts another run, which then shows
-  const selected = history.runs?.find((run) => picked?.lastRunId === trigger.lastRunId && run.runId === picked.runId) ?? history.runs?.[0] ?? null;
-  return (
-    <>
-      <Text muted>{trigger.objective}</Text>
-      {read.error !== null && <Failure text={`Could not mark it read: ${read.error}`} onRetry={read.retry} />}
-      <TriggerFacts trigger={trigger} workflowTitle={workflowTitle} />
-      <RunHistory projectId={projectId} title={title} history={history} selected={selected} onPick={(runId) => setPicked({ lastRunId: trigger.lastRunId, runId })} />
-    </>
-  );
-}
-
-/** What fires the trigger, its workflow, when it last fired and next will, and its cooldown. */
-function TriggerFacts({ trigger, workflowTitle }: { readonly trigger: Trigger; readonly workflowTitle: string }) {
-  return (
-    <StatGrid>
-      <Stat label="When" value={firesText(trigger)} sub={trigger.cron !== null ? <code className="font-mono">{trigger.cron}</code> : undefined} />
-      <Stat label="Workflow" value={workflowTitle} />
-      <Stat label="Last run" value={trigger.lastFiredAt === null ? 'Never' : ago(trigger.lastFiredAt)} />
-      <Stat label="Next run" value={trigger.nextFireAt === null ? '—' : utcText(trigger.nextFireAt)} sub={cooldownText(trigger.cooldownMs)} />
-    </StatGrid>
-  );
-}
-
-interface TriggerActionsProps {
-  readonly actions: ReturnType<typeof useTriggerActions>;
+  readonly actions: TriggerActionsState;
+  readonly live: boolean;
+  readonly embedded?: boolean | undefined;
   readonly onEdit: () => void;
 }
 
-/** Run now, Edit and a menu with Delete (asked once more before it is sent); why the last one failed shows above the facts. */
-function TriggerActions({ actions, onEdit }: TriggerActionsProps) {
-  if (actions.confirming) {
+/** Shared Level 2 header: status, workflow glyph, schedule/event & cooldown, plus desktop actions. */
+export function TriggerDetailHeader({ trigger, title, workflowTitle, actions, live, embedded, onEdit }: TriggerDetailHeaderProps) {
+  return (
+    <DetailHeader
+      className={embedded ? 'p-0 md:p-0' : undefined}
+      title={title}
+      badges={(
+        <>
+          <span className="inline-flex items-center gap-1.5 text-foreground">
+            <StatusIcon tone={trigger.enabled ? 'completed' : 'archived'} size={14} />
+            {trigger.enabled ? 'Active' : 'Paused'}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <StepGlyph name={trigger.workflowSlug} />
+            {workflowTitle}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <Icon name={trigger.eventKind === null ? 'clock' : 'zap'} size={14} />
+            <span>
+              {firesText(trigger)}
+              {trigger.cron !== null ? <> · <code className="font-mono text-foreground">{trigger.cron}</code></> : null}
+            </span>
+          </span>
+          <span>{cooldownText(trigger.cooldownMs)}</span>
+        </>
+      )}
+      actions={(
+        <>
+          <ActionMenu label="Trigger actions" variant="ghost" size="sm" className="flex-none!" items={deleteMenuItems(actions)} />
+          <Button size="sm" variant="outline" icon="pen-line" onClick={onEdit}>Edit</Button>
+          <Button size="sm" variant="outline" icon="play" disabled={actions.busy !== null || live} title={live ? 'A run is in progress' : undefined} onClick={actions.runNow}>
+            {actions.busy === 'run' ? 'Starting…' : 'Run now'}
+          </Button>
+        </>
+      )}
+    />
+  );
+}
+
+/** Sticky Level 2 mobile footer: `⋯` (Delete), `Edit`, and growing `Run now`. */
+export function TriggerMobileFooter({ actions, live, onEdit }: { readonly actions: TriggerActionsState; readonly live: boolean; readonly onEdit: () => void }) {
+  return (
+    <div className="flex w-full items-center gap-2">
+      <ActionMenu label="Trigger actions" variant="outline" size="md" className="flex-none!" items={deleteMenuItems(actions)} />
+      <Spacer />
+      <Button size="md" variant="outline" icon="pen-line" onClick={onEdit}>Edit</Button>
+      <Button size="md" variant="primary" icon="play" className="flex-1" disabled={actions.busy !== null || live} title={live ? 'A run is in progress' : undefined} onClick={actions.runNow}>
+        {actions.busy === 'run' ? 'Starting…' : 'Run now'}
+      </Button>
+    </div>
+  );
+}
+
+interface TriggerOutputPaneProps {
+  readonly trigger: Trigger;
+  readonly actions: TriggerActionsState;
+  readonly read: TriggerReadState;
+  readonly history: TriggerHistoryState;
+  readonly onOpenRun: (runId: RunId) => void;
+}
+
+/** Level 2 body: objective, one Last run · Next run line, and the full-height Run history FlatList (no stacked output below). */
+export function TriggerOutputPane({ trigger, actions, read, history, onOpenRun }: TriggerOutputPaneProps) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-3">
+      <div className="flex min-w-0 flex-col gap-2 px-4 md:px-0">
+        {actions.error !== null && <Callout tone="destructive" icon="circle-alert" title={actions.error} />}
+        {read.error !== null && (
+          <Callout
+            tone="destructive"
+            icon="circle-alert"
+            title={`Could not mark it read: ${read.error}`}
+            actions={<Button size="sm" onClick={read.retry}>Retry</Button>}
+          />
+        )}
+        <Text muted>{trigger.objective}</Text>
+        <div className="flex flex-wrap gap-x-6 gap-y-1 text-[13px] leading-[18px] tabular-nums">
+          <span><span className="mr-1.5 text-muted-foreground">Last run</span>{trigger.lastFiredAt === null ? 'Never' : ago(trigger.lastFiredAt)}</span>
+          <span><span className="mr-1.5 text-muted-foreground">Next run</span>{trigger.nextFireAt === null ? '—' : utcText(trigger.nextFireAt)}</span>
+        </div>
+      </div>
+      <RunHistory history={history} onOpenRun={onOpenRun} />
+    </div>
+  );
+}
+
+function RunHistorySkeleton() {
+  return (
+    <div role="status" aria-label="Reading its runs" aria-busy="true" className="flex flex-col">
+      <FlatGroup label="Run history">
+        <FlatList>
+          {[0, 1, 2].map((index) => (
+            <FlatListRow key={index}>
+              <div className="flex min-h-11 items-center gap-3 px-4 py-2 md:min-h-9 md:px-3">
+                <Skeleton className="size-4 shrink-0 rounded-full" />
+                <Skeleton className="h-3.5 w-24" />
+                <Skeleton className="h-3 flex-1" />
+                <Skeleton className="h-3 w-16" />
+              </div>
+            </FlatListRow>
+          ))}
+        </FlatList>
+      </FlatGroup>
+    </div>
+  );
+}
+
+function RunHistory({ history, onOpenRun }: { readonly history: TriggerHistoryState; readonly onOpenRun: (runId: RunId) => void }) {
+  const { runs, error, reload } = history;
+  const failed = error !== null && (
+    <div className="px-4 md:px-0">
+      <Callout
+        tone="destructive"
+        icon="circle-alert"
+        title={`Could not read its runs: ${error}`}
+        actions={<Button size="sm" onClick={reload}>Retry</Button>}
+      />
+    </div>
+  );
+  if (runs === null) return <>{failed || <RunHistorySkeleton />}</>;
+  if (runs.length === 0) {
     return (
       <>
-        <Button size="md" variant="ghost" onClick={() => actions.confirm(false)}>Keep</Button>
-        <Button size="md" variant="danger" disabled={actions.busy !== null} onClick={actions.remove}>Confirm delete</Button>
+        {failed}
+        <div className="px-4 md:px-0">
+          <EmptyState size="panel" icon="zap" description="No runs yet. Run it now, or wait for it to fire." />
+        </div>
       </>
     );
   }
   return (
     <>
-      <Button size="md" variant="ghost" icon="play" disabled={actions.busy !== null} onClick={actions.runNow}>{actions.busy === 'run' ? 'Starting…' : 'Run now'}</Button>
-      <Button size="md" variant="ghost" icon="pen-line" onClick={onEdit}>Edit</Button>
-      <ActionMenu label="Trigger actions" size="md" className="flex-none!" items={[{ id: 'delete', label: 'Delete', icon: 'trash-2', destructive: true, disabled: actions.busy !== null, onSelect: () => actions.confirm(true) }]} />
-    </>
-  );
-}
-
-/** A failed call, in words, and Retry when it can be asked again. */
-function Failure({ text, onRetry }: { readonly text: string; readonly onRetry?: () => void }) {
-  return (
-    <Panel tone="failed">
-      <PanelRow>
-        <p role="alert" className="small m-0 min-w-0 flex-1 break-words text-destructive">{text}</p>
-        {onRetry !== undefined && <Button size="sm" onClick={onRetry}>Retry</Button>}
-      </PanelRow>
-    </Panel>
-  );
-}
-
-interface RunHistoryProps {
-  readonly projectId: string;
-  readonly title: string;
-  readonly history: ReturnType<typeof useTriggerRuns>;
-  readonly selected: TriggerRun | null;
-  readonly onPick: (runId: RunId) => void;
-}
-
-/** The newest runs as rows to pick from, then the picked run's output; or what stands in their place. */
-function RunHistory({ projectId, title, history, selected, onPick }: RunHistoryProps) {
-  const { runs, error, reload } = history;
-  const failed = error !== null && <Failure text={`Could not read its runs: ${error}`} onRetry={reload} />;
-  if (runs === null) return <>{failed || <div role="status" aria-label="Reading its runs" className="flex flex-col gap-2"><Skeleton className="h-12 w-full" /><Skeleton className="h-40 w-full" /></div>}</>;
-  if (runs.length === 0) return <>{failed}<EmptyState size="panel" icon="zap" description="No runs yet. Run it now, or wait for it to fire." /></>;
-  return (
-    <>
       {failed}
-      <FlatGroup label="Run history" count={runs.length} className="max-md:-mx-4">
+      <FlatGroup label="Run history" count={runs.length} className="pb-4">
         <FlatList aria-label="Run history">
-          {runs.map((run) => <RunRow key={run.runId} run={run} selected={run.runId === selected?.runId} onPick={() => onPick(run.runId)} />)}
+          {runs.map((run) => <RunRow key={run.runId} run={run} onOpen={() => onOpenRun(run.runId)} />)}
         </FlatList>
       </FlatGroup>
-      {selected?.endedAt === null && <RunSync key={`sync-${selected.runId}`} projectId={projectId} runId={selected.runId} onChanged={reload} />}
-      {selected !== null && <RunOutput key={selected.runId} projectId={projectId} title={title} run={selected} onChanged={reload} />}
     </>
   );
+}
+
+const RUN_FALLBACK_STEP: Readonly<Partial<Record<TriggerRun['state'], { readonly status: RunStep['status']; readonly prefix: string; readonly fallback: string }>>> = {
+  running: { status: 'running', prefix: 'Running', fallback: 'Working on it…' },
+  awaiting_gate: { status: 'waiting', prefix: 'Waiting at', fallback: 'Waiting for approval' },
+  failed: { status: 'failed', prefix: 'Failed at', fallback: 'Failed' },
+};
+
+function runStatePreview(run: TriggerRun): string {
+  if (run.state === 'stopped') return 'Stopped';
+  const entry = RUN_FALLBACK_STEP[run.state];
+  if (entry === undefined) return 'No report kept';
+  const match = run.steps.find((step) => step.status === entry.status);
+  return match === undefined ? entry.fallback : `${entry.prefix} ${stepLabel(match.name)}`;
+}
+
+/** One-line preview for a run row: report opening sentence, last step summary, error, or live state cue. */
+function runPreview(run: TriggerRun): string {
+  if (run.reportMarkdown !== null && run.reportMarkdown.trim() !== '') return displaySubject(run.reportMarkdown, '', 120);
+  const summary = run.steps.findLast((step) => step.summary !== null && step.summary.trim() !== '')?.summary;
+  if (summary !== null && summary !== undefined) return displaySubject(summary, '', 120);
+  if (run.error !== null && run.error.trim() !== '') return displaySubject(run.error, '', 120);
+  return runStatePreview(run);
 }
 
 /** How long a run took, or has taken so far while it runs. */
 function RunDuration({ run }: { readonly run: TriggerRun }) {
   const now = useNow(run.endedAt === null);
-  return <span className="tabular-nums">{duration(run.durationMs ?? (run.endedAt ?? now) - run.createdAt)}</span>;
+  return <span className="tabular-nums">{elapsed(run.durationMs ?? (run.endedAt ?? now) - run.createdAt)}</span>;
 }
 
-function RunRow({ run, selected, onPick }: { readonly run: TriggerRun; readonly selected: boolean; readonly onPick: () => void }) {
+function RunRow({ run, onOpen }: { readonly run: TriggerRun; readonly onOpen: () => void }) {
   const style = RUN_STYLE[run.state];
+  const live = isLiveState(run.state);
   return (
-    <FlatListRow selected={selected}>
+    <FlatListRow>
       <StatusRow
         tone={style.tone}
-        title={<span className={cn(run.unread && 'font-semibold')}>{when(run.createdAt)}</span>}
-        meta={<><RunDuration run={run} /> · {costText(run.costUsd, run.costSource)}</>}
-        cue={run.unread ? <UnreadDot /> : undefined}
-        actions={<Icon name={selected ? 'chevron-down' : 'chevron-right'} className="text-muted-foreground" />}
-        onClick={onPick}
+        title={(
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <span className={cn('truncate', run.unread && 'font-semibold')}>{when(run.createdAt)}</span>
+            {run.unread ? <UnreadDot /> : null}
+          </span>
+        )}
+        meta={runPreview(run)}
+        cue={<><RunDuration run={run} /> · {costText(run.costUsd, run.costSource)}</>}
+        badge={live ? <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge> : undefined}
+        actions={<Icon name="chevron-right" className="col-start-3 row-span-2 row-start-1 shrink-0 text-muted-foreground" />}
+        onClick={onOpen}
       />
     </FlatListRow>
   );
 }
 
-/** What a run kept to open: its report first, then each step's reports and designs, each once. */
-const filesOf = (run: TriggerRun): string[] => [...new Set([...(run.reportPath === null ? [] : [run.reportPath]), ...run.steps.flatMap((step) => step.artifacts.map((artifact) => artifact.path))])];
+/** What a run kept to open: its report first, then each step's artifacts, each path once. */
+function savedArtifactsOf(run: TriggerRun): RecordArtifact[] {
+  const seen = new Set<string>();
+  const out: RecordArtifact[] = [];
+  const add = (artifact: RecordArtifact) => {
+    if (seen.has(artifact.path)) return;
+    seen.add(artifact.path);
+    out.push(artifact);
+  };
+  if (run.reportPath !== null) {
+    const basename = run.reportPath.split('/').at(-1) ?? run.reportPath;
+    const type = recordKindOf(run.reportPath) ?? 'report';
+    const title = run.reportMarkdown !== null ? displaySubject(run.reportMarkdown, basename) : basename;
+    add({ type, title, path: run.reportPath });
+  }
+  for (const step of run.steps) {
+    for (const artifact of step.artifacts) add(artifact);
+  }
+  return out;
+}
 
 /**
  * Asks for the run's output again whenever the live `workRail` view shows the open run's steps moved (a step started,
@@ -283,72 +387,282 @@ function RunSync({ projectId, runId, onChanged }: { readonly projectId: string; 
   const seen = useRef<string | null>(null);
   const signature = playbook === undefined ? null : JSON.stringify([playbook.state, playbook.steps.map((step) => [step.name, step.status, step.sessionId, step.endedAt])]);
   useEffect(() => {
-    // the first reading is what the history was read with; only a later one differs
     if (signature !== null && seen.current !== null && seen.current !== signature) onChanged();
     if (signature !== null) seen.current = signature;
   }, [signature, onChanged]);
   return null;
 }
 
-/** A run's output: the gate it waits at, how it stands, its report (or its last step's summary), its files and its steps. */
-function RunOutput({ projectId, title, run, onChanged }: { readonly projectId: string; readonly title: string; readonly run: TriggerRun; readonly onChanged: () => void }) {
-  const socket = useTransport();
-  const [opened, setOpened] = useState<RunStep | null>(null);
-  const running = run.state === 'running';
-  const waiting = run.state === 'awaiting_gate';
-  const style = RUN_STYLE[run.state];
-  const recordUrl = useCallback((path: string) => recordUrlOf(projectId, path), [projectId]);
-  // a stop or an answer moves the run on at once: read it again rather than wait for the view to say its last run changed
-  const stop = useCallback((runId: RunId) => socket.call('pipeline.stop', { target: 'run', runId }, projectId).then((out) => (onChanged(), out)), [socket, projectId, onChanged]);
-  const resolveGate = useCallback<ResolveGate>(
-    (runId, approve, note, revise) => socket.call('pipeline.resolve', playbookGateInput(runId, approve, note, revise), projectId).then((out) => (onChanged(), out)),
-    [socket, projectId, onChanged],
-  );
-  // the step shown follows the run as it is read again; a step that left it stays as opened
-  const watched = useMemo(() => (opened === null ? null : stepAgentOf(title, run.steps.find((step) => step.name === opened.name && step.sessionId === opened.sessionId) ?? opened)), [opened, run, title]);
-  const summary = run.steps.findLast((step) => step.summary !== null)?.summary ?? null;
-  const files = filesOf(run);
+function stepDurationText(step: RunStep, now: number): string | undefined {
+  if (step.status === 'waiting') return 'Waiting';
+  if (step.status === 'pending') return 'Pending';
+  const ms = playbookStepMs(step, now);
+  return ms === null ? undefined : elapsed(ms);
+}
+
+function RunTrack({ steps, ticking }: { readonly steps: readonly RunStep[]; readonly ticking: boolean }) {
+  const now = useNow(ticking);
+  if (steps.length <= 1) return null;
   return (
-    <article aria-label="Run output" className="flex min-w-0 flex-col gap-4">
-      {waiting && (
-        <Panel tone="attention" title="Approve to continue" actions={<StatusBadge tone="needs_user" icon={false}>Needs you</StatusBadge>}>
-          <PanelRow top>
-            <div className="min-w-0 flex-1"><GateControl runId={run.runId} steps={run.steps} resolveGate={resolveGate} /></div>
-          </PanelRow>
-        </Panel>
-      )}
-      {run.error !== null && <Panel tone="failed"><PanelRow top><p role="alert" className="small m-0 break-words text-destructive">{run.error}</p></PanelRow></Panel>}
-      <Text as="h3" variant="label">Output</Text>
-      <Row gap={2} wrap>
-        <StatusBadge tone={style.tone}>{style.word}</StatusBadge>
-        <Text variant="small" muted><RunDuration run={run} /></Text>
-        <Text variant="small" muted>{costText(run.costUsd, run.costSource)}</Text>
-        <CostSourceBadge source={run.costSource} />
-        {running && <><Spacer /><StopRun runId={run.runId} stop={stop} /></>}
-      </Row>
-      <div className="flex min-w-0 flex-col gap-2">
-        {run.reportMarkdown !== null ? (
-          <>
-            <ChatMarkdown text={run.reportMarkdown} streaming={false} renderCard={renderNoCard} />
-            {run.reportTruncated && <Text variant="small" muted>Showing the start of the report; open it below for the rest.</Text>}
-          </>
-        ) : summary !== null ? (
-          <ChatMarkdown text={summary} streaming={false} renderCard={renderNoCard} />
-        ) : running ? (
-          <p className="small m-0 flex items-center gap-2 text-muted-foreground"><RelayLoader label="Running" /> Working on it…</p>
-        ) : (
-          <Text variant="small" muted>{run.endedAt === null ? 'Nothing kept yet.' : 'This run kept no report.'}</Text>
-        )}
+    <S1StepTrack
+      steps={steps.map((step) => {
+        const label = stepLabel(step.name);
+        const state = TRACK_STATE[step.status];
+        const dur = stepDurationText(step, now);
+        return dur === undefined ? { label, state } : { label, state, duration: dur };
+      })}
+    />
+  );
+}
+
+function RunDetailSkeleton() {
+  return (
+    <div role="status" aria-label="Loading run" aria-busy="true" className="flex flex-col gap-3.5 px-4 py-4 md:px-6">
+      <Skeleton className="h-3 w-48" />
+      <Skeleton className="h-5 w-32" />
+      <Skeleton className="h-3 w-56" />
+      <div className="flex justify-between pt-2">
+        <Skeleton className="size-4 rounded-full" />
+        <Skeleton className="size-4 rounded-full" />
+        <Skeleton className="size-4 rounded-full" />
       </div>
-      {files.length > 0 && <div className="flex min-w-0 flex-col gap-2">{files.map((path) => <FileCard key={path} shown={path} fileUrl={recordUrl} />)}</div>}
-      <ol aria-label="Steps" className="-mx-2 m-0 flex min-w-0 flex-1 list-none flex-col gap-0.5 p-0">
-        {run.steps.map((step) => (
+      <Skeleton className="h-3 w-11/12" />
+      <Skeleton className="h-3 w-4/5" />
+      <Skeleton className="h-3 w-2/3" />
+    </div>
+  );
+}
+
+function RunNotFound({ triggerTitle, phone, onBack }: { readonly triggerTitle: string; readonly phone: boolean; readonly onBack: () => void }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {!phone && (
+        <header className="flex shrink-0 flex-col px-6 pt-4">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="arrow-left"
+            aria-label={`Back to ${triggerTitle}`}
+            onClick={onBack}
+            className="-ml-2 w-fit max-w-full justify-start text-muted-foreground hover:text-foreground"
+          >
+            <span className="truncate">{triggerTitle}</span>
+          </Button>
+        </header>
+      )}
+      <EmptyState
+        icon="circle-alert"
+        title="This run is no longer here"
+        description="It was removed with an older trigger version. Go back to see this trigger's runs."
+      />
+    </div>
+  );
+}
+
+interface TriggerRunHeaderProps {
+  readonly run: TriggerRun;
+  readonly triggerTitle: string;
+  readonly phone: boolean;
+  readonly stopBusy: boolean;
+  readonly onStop: () => void;
+  readonly onBack: () => void;
+}
+
+/** Level 3 header: desktop back link (`← <Trigger>`), run timestamp, status/duration/cost meta, and Stop when running. */
+function TriggerRunHeader({ run, triggerTitle, phone, stopBusy, onStop, onBack }: TriggerRunHeaderProps) {
+  const style = RUN_STYLE[run.state];
+  const running = run.state === 'running';
+  return (
+    <DetailHeader
+      back={phone ? undefined : { label: triggerTitle, onBack }}
+      title={<span className="tabular-nums">{when(run.createdAt)}</span>}
+      badges={(
+        <>
+          <span className="inline-flex items-center gap-1.5 text-foreground">
+            <StatusIcon tone={style.tone} size={14} />
+            {style.word}
+          </span>
+          <RunDuration run={run} />
+          <span className="inline-flex items-center gap-1.5">
+            {costText(run.costUsd, run.costSource)}
+            <CostSourceBadge source={run.costSource} />
+          </span>
+        </>
+      )}
+      actions={running ? (
+        <Button size="sm" variant="ghost" icon="square" disabled={stopBusy} className="text-destructive" onClick={onStop}>
+          {stopBusy ? 'Stopping…' : 'Stop'}
+        </Button>
+      ) : undefined}
+    />
+  );
+}
+
+function RunReport({ run }: { readonly run: TriggerRun }) {
+  const summary = run.steps.findLast((step) => step.summary !== null)?.summary ?? null;
+  if (run.reportMarkdown !== null) {
+    return (
+      <div className="flex min-w-0 flex-col gap-2">
+        <ChatMarkdown text={run.reportMarkdown} streaming={false} renderCard={renderNoCard} />
+        {run.reportTruncated && <Text variant="small" muted>Showing the start of the report; open it below for the rest.</Text>}
+      </div>
+    );
+  }
+  if (summary !== null) return <ChatMarkdown text={summary} streaming={false} renderCard={renderNoCard} />;
+  if (run.state === 'running') {
+    return (
+      <div role="status" aria-busy="true" className="flex flex-col gap-2">
+        <Skeleton className="h-3 w-11/12" />
+        <Skeleton className="h-3 w-3/4" />
+        <Skeleton className="h-3 w-1/2" />
+        <span className="text-xs text-muted-foreground">The report appears when this run finishes.</span>
+      </div>
+    );
+  }
+  return <Text variant="small" muted>{run.endedAt === null ? 'Nothing kept yet.' : 'This run kept no report.'}</Text>;
+}
+
+function RunSavedFiles({ files, recordUrl, recordError, onOpen }: {
+  readonly files: readonly RecordArtifact[];
+  readonly recordUrl: (path: string) => string;
+  readonly recordError: string | null;
+  readonly onOpen: (path: string) => void;
+}) {
+  if (files.length === 0) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <span className="relay-overline text-muted-foreground">Saved</span>
+        <span className="text-xs font-medium tabular-nums text-muted-foreground">{files.length}</span>
+      </div>
+      <ul aria-label="Saved artifacts" className="divide-y divide-hairline overflow-hidden rounded-lg border border-edge bg-card">
+        {files.map((artifact) => (
+          <li key={artifact.path} className="min-w-0">
+            <RecordRow artifact={artifact} recordUrl={recordUrl} openRecord={onOpen} />
+          </li>
+        ))}
+      </ul>
+      {recordError !== null && <Callout tone="destructive" icon="circle-alert" title={recordError} />}
+    </div>
+  );
+}
+
+interface RunShellParts {
+  readonly header: React.ReactNode;
+  readonly footer: React.ReactNode;
+  readonly body: React.ReactNode;
+}
+
+type RenderRunShell = (parts: RunShellParts) => React.ReactNode;
+
+function withRunShell(renderShell: RenderRunShell | undefined, parts: RunShellParts): React.ReactNode {
+  if (renderShell) return renderShell(parts);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {parts.header}
+      {parts.body}
+    </div>
+  );
+}
+
+function RunStepsList({ steps, onOpen }: { readonly steps: readonly RunStep[]; readonly onOpen: (step: RunStep) => void }) {
+  if (steps.length === 0) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <span className="relay-overline text-muted-foreground">Steps</span>
+        <span className="text-xs font-medium tabular-nums text-muted-foreground">{steps.length}</span>
+      </div>
+      <ol aria-label="Steps" className="-mx-2 m-0 flex min-w-0 list-none flex-col gap-0.5 p-0">
+        {steps.map((step) => (
           <li key={step.name} className="min-w-0">
-            <StepRow step={step} onOpen={step.sessionId === null ? null : () => setOpened(step)} />
+            <StepRow step={step} quiet={steps.length > 1} onOpen={step.sessionId === null ? null : () => onOpen(step)} />
           </li>
         ))}
       </ol>
-      <AgentTranscriptSlideOver projectId={projectId} agent={watched} onClose={() => setOpened(null)} />
+    </div>
+  );
+}
+
+function RunDetailContent({ projectId, triggerTitle, run, phone, reload, onBack, renderShell }: {
+  readonly projectId: string;
+  readonly triggerTitle: string;
+  readonly run: TriggerRun;
+  readonly phone: boolean;
+  readonly reload: () => void;
+  readonly onBack: () => void;
+  readonly renderShell?: RenderRunShell | undefined;
+}) {
+  const socket = useTransport();
+  const stopAsk = useAsk();
+  const [openedStep, setOpenedStep] = useState<RunStep | null>(null);
+  const [openedRecord, setOpenedRecord] = useState<string | null>(null);
+  const [recordError, setRecordError] = useState<string | null>(null);
+  const recordUrl = useCallback((path: string) => recordUrlOf(projectId, path), [projectId]);
+  const resolveGate = useCallback<ResolveGate>(
+    (id, approve, note, revise) => socket.call('pipeline.resolve', playbookGateInput(id, approve, note, revise), projectId).then((out) => (reload(), out)),
+    [socket, projectId, reload],
+  );
+  const watched = useMemo(
+    () => (openedStep === null ? null : stepAgentOf(triggerTitle, run.steps.find((step) => step.name === openedStep.name && step.sessionId === openedStep.sessionId) ?? openedStep)),
+    [openedStep, run, triggerTitle],
+  );
+  const onStop = () => stopAsk.ask(() => socket.call('pipeline.stop', { target: 'run', runId: run.runId }, projectId).then((out) => (reload(), out)));
+  const running = run.state === 'running';
+  const header = <TriggerRunHeader run={run} triggerTitle={triggerTitle} phone={phone} stopBusy={stopAsk.busy} onStop={onStop} onBack={onBack} />;
+  const footer = running && phone ? (
+    <Button size="md" variant="ghost" icon="square" disabled={stopAsk.busy} className="flex-1 text-destructive" onClick={onStop}>
+      {stopAsk.busy ? 'Stopping…' : 'Stop'}
+    </Button>
+  ) : null;
+  const body = (
+    <article aria-label="Run output" className="flex min-w-0 flex-1 flex-col gap-5 overflow-x-hidden overflow-y-auto px-4 pt-1 pb-6 md:px-6">
+      {run.endedAt === null && <RunSync key={`sync-${run.runId}`} projectId={projectId} runId={run.runId} onChanged={reload} />}
+      {stopAsk.error !== null && <Callout tone="destructive" icon="circle-alert" title={stopAsk.error} />}
+      <RunTrack steps={run.steps} ticking={running} />
+      {run.state === 'awaiting_gate' && (
+        <Callout tone="attention" icon="triangle-alert" title="Approve to continue" badges={<StatusBadge tone="needs_user" icon={false}>Needs you</StatusBadge>} stacked={phone}>
+          <GateControl runId={run.runId} steps={run.steps} resolveGate={resolveGate} />
+        </Callout>
+      )}
+      {run.error !== null && <Callout tone="destructive" icon="octagon-x" title="Run failed" description={<span role="alert" className="wrap-anywhere text-destructive">{run.error}</span>} />}
+      <RunReport run={run} />
+      <RunSavedFiles files={savedArtifactsOf(run)} recordUrl={recordUrl} recordError={recordError} onOpen={(path) => { setRecordError(null); setOpenedRecord(path); }} />
+      <RunStepsList steps={run.steps} onOpen={setOpenedStep} />
+      {openedRecord !== null && <OpenedRecord record={{ path: openedRecord, url: recordUrl(openedRecord) }} onClose={() => setOpenedRecord(null)} onFail={setRecordError} />}
+      <AgentTranscriptSlideOver projectId={projectId} agent={watched} onClose={() => setOpenedStep(null)} />
     </article>
   );
+  return withRunShell(renderShell, { header, footer, body });
+}
+
+interface TriggerRunDetailProps {
+  readonly projectId: string;
+  readonly triggerTitle: string;
+  readonly runId: string;
+  readonly history: TriggerHistoryState;
+  readonly phone: boolean;
+  readonly onBack: () => void;
+  /** Desktop renders `TriggerRunHeader` inline; mobile passes it to `DrillPage`'s `header` slot and Stop to `footer`. */
+  readonly renderShell?: RenderRunShell | undefined;
+}
+
+/**
+ * Level 3 run detail: header, full-width `S1StepTrack` when multi-step, `Callout` gate/error, report `ChatMarkdown`,
+ * 2-line `RecordRow` saved files opening `OpenedRecord`, and `StepRow` transcripts.
+ */
+export function TriggerRunDetail({ projectId, triggerTitle, runId, history, phone, onBack, renderShell }: TriggerRunDetailProps) {
+  const run = history.runs?.find((each) => each.runId === runId);
+  if (history.runs === null) {
+    const body = history.error !== null ? (
+      <div className="px-4 py-4 md:px-6">
+        <Callout tone="destructive" icon="circle-alert" title={`Could not read its runs: ${history.error}`} actions={<Button size="sm" onClick={history.reload}>Retry</Button>} />
+      </div>
+    ) : <RunDetailSkeleton />;
+    return withRunShell(renderShell, { header: null, footer: null, body });
+  }
+  if (run === undefined) {
+    return withRunShell(renderShell, { header: null, footer: null, body: <RunNotFound triggerTitle={triggerTitle} phone={phone} onBack={onBack} /> });
+  }
+  return <RunDetailContent projectId={projectId} triggerTitle={triggerTitle} run={run} phone={phone} reload={history.reload} onBack={onBack} renderShell={renderShell} />;
 }
