@@ -25,7 +25,7 @@ interface PanelProps {
   /** attention: amber border (waiting on the owner). failed: red border. */
   readonly tone?: 'default' | 'attention' | 'failed';
   readonly className?: string;
-  /** PanelRow, SettingRow or StatusRow. Never a Card. */
+  /** PanelRow, SettingRow or StatusRow. */
   readonly children: ReactNode;
 }
 
@@ -86,19 +86,6 @@ export function SettingRow({ label, description, control, layout = 'row' }: Sett
       <div className={stack ? 'min-w-0' : 'flex items-center gap-2 md:shrink-0'}>{control}</div>
     </div>
   );
-}
-
-interface CardProps {
-  /** dashed: an "add" placeholder with centred content. */
-  readonly dashed?: boolean;
-  /** Names the card for assistive tech when its title is not one heading. */
-  readonly 'aria-label'?: string;
-  readonly className?: string;
-  readonly children: ReactNode;
-}
-
-export function Card({ dashed, 'aria-label': ariaLabel, className, children }: CardProps) {
-  return <article aria-label={ariaLabel} className={cn('flex min-w-0 shrink-0 flex-col gap-3 rounded-lg p-4', dashed ? 'items-center justify-center border border-dashed border-input text-muted-foreground' : 'border border-edge bg-card', !dashed && NESTED_SURFACE, className)}>{children}</article>;
 }
 
 const TILE_SIZE = { sm: 'size-6', md: 'size-7', lg: 'size-10' } as const;

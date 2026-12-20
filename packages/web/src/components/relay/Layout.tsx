@@ -31,27 +31,9 @@ export function Column({ gap = 2, align = 'stretch', className, children }: Colu
   return <div className={cn('flex min-w-0 flex-col', GAP[gap], ALIGN[align], className)}>{children}</div>;
 }
 
-const COLS = { 2: 'md:grid-cols-2', 3: 'md:grid-cols-2 lg:grid-cols-3', 4: 'md:grid-cols-2 lg:grid-cols-4' } as const;
-
-interface GridProps {
-  /** Columns at lg and up. Collapses to 2 at md and 1 below. */
-  readonly cols?: keyof typeof COLS;
-  readonly gap?: 2 | 3 | 4 | 6;
-  readonly className?: string;
-  readonly children: ReactNode;
-}
-
-export function Grid({ cols = 3, gap = 3, className, children }: GridProps) {
-  return <div className={cn('grid grid-cols-1', COLS[cols], GAP[gap], className)}>{children}</div>;
-}
-
 /** Pushes what follows to the far end of a Row. */
 export function Spacer() {
   return <span className="min-w-0 flex-1" />;
-}
-
-export function Divider({ className }: { readonly className?: string }) {
-  return <div role="separator" className={cn('h-px shrink-0 bg-border', className)} />;
 }
 
 /** The nine type styles are `@utility` classes in tokens.css, named for themselves. */
