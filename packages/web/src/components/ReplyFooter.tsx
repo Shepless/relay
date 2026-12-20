@@ -3,6 +3,7 @@ import type { TurnMeta } from './chat-exchanges';
 import { compactTokens, exactTokens } from './format-tokens';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
+import { formatEffortName, formatModelName } from './relay/StepRunner';
 
 /** A wait shorter than this is not worth saying. */
 const SHOWN_WAIT_MS = 500;
@@ -30,6 +31,11 @@ function cacheReadPercent(meta: TurnMeta): number | null {
 
 const finished = (meta: TurnMeta): boolean => meta.state === 'done' || meta.state === 'failed' || meta.state === 'stopped';
 
+const modelLabel = (meta: TurnMeta): string => {
+  const model = formatModelName(meta.model || meta.runner || 'Unknown model');
+  return meta.effort ? `${model} · ${formatEffortName(meta.effort)}` : model;
+};
+
 /**
  * A quiet line under a finished Lead reply: the provider, model and effort that turn actually ran on (from its own
  * `turnMeta`, never the picker), how long it took, its tokens and cache read share, and "approx." when the runtime
@@ -42,7 +48,7 @@ export function ReplyFooter({ meta }: { readonly meta: TurnMeta | undefined }) {
   const approx = meta.telemetryQuality === 'partial';
   const cache = cacheReadPercent(meta);
   const parts = [
-    [meta.model || meta.runner || 'Unknown model', meta.effort].filter(Boolean).join(' · '),
+    modelLabel(meta),
     duration(meta.activeMs) + (meta.waitMs >= SHOWN_WAIT_MS ? ` + ${duration(meta.waitMs)} wait` : ''),
     `${compactTokens(meta.inputTokens)} in / ${compactTokens(meta.outputTokens)} out`,
     cache === null ? null : `${cache}% cache`,
@@ -75,8 +81,11 @@ export function ReplyFooter({ meta }: { readonly meta: TurnMeta | undefined }) {
 
 /** Every number of the turn, exact. */
 function Breakdown({ meta }: { readonly meta: TurnMeta }) {
+  const model = [meta.runner, meta.model ? formatModelName(meta.model) : null, meta.effort ? formatEffortName(meta.effort) : null]
+    .filter(Boolean)
+    .join(' · ') || 'Unknown';
   const rows: (readonly [string, string])[] = [
-    ['Model', [meta.runner, meta.model, meta.effort].filter(Boolean).join(' · ') || 'Unknown'],
+    ['Model', model],
     ['Active', duration(meta.activeMs)],
     ['Waiting', duration(meta.waitMs)],
     ['Input tokens', exactTokens(meta.inputTokens)],

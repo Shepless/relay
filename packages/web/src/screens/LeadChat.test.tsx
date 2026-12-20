@@ -624,7 +624,7 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   };
   const footer = () => document.querySelector('[data-reply-footer]')?.textContent;
   const divider = () => document.querySelector('[data-model-switch]')?.textContent;
-  const shown = 'opus · medium· 4.0s· 900 in / 120 out· 10% cache';
+  const shown = 'Opus · Medium· 4.0s· 900 in / 120 out· 10% cache';
   await open(1);
   chunk(1, [item(1, 'user_message', 'Plan it'), item(2, 'assistant_message', 'Planned.'), moved('pending')], [ran]);
   expect(footer()).toBe(shown);
@@ -643,7 +643,7 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   expect(divider()).toContain('Context handoff pending');
   expect(latest((message) => message.type === 'stream.sub')?.stream?.after).toBe(2);
   chunk(1, [moved('switched')]);
-  expect(divider()).toContain('Switched to gpt-5.5');
+  expect(divider()).toContain('Switched to GPT-5.5');
   expect(footer()).toBe(shown);
   act(() => again.unmount());
 });

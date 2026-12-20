@@ -18,8 +18,7 @@ import { CheckCommand } from './efficiency/CheckTelemetry';
 import { checkRunPhaseLabel } from './efficiency/format';
 import { Button } from './relay/Button';
 import { Icon, type IconName } from './relay/Icon';
-import { BrandIcon } from './relay/BrandIcon';
-import { modelBrandOf } from './relay/brands';
+import { ModelBadge } from './relay/StepRunner';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
 import { duration, elapsed, SliceStepTrack, ModelPill, TimelineRow, TranscriptButton, type TranscriptStep } from './SliceStepTrack';
@@ -140,8 +139,17 @@ function Fact({ icon, label, children }: { icon: IconName; label: string; childr
 }
 
 function modelOf(detail: Detail) {
-  const model = detail.steps.find(step => step.name === detail.currentStep && step.model) ?? detail.steps.findLast(step => step.model);
-  return [model?.model, model?.effort].filter(Boolean).join(' · ') || '—';
+  const step = detail.steps.find(each => each.name === detail.currentStep && each.model) ?? detail.steps.findLast(each => each.model);
+  if (!step?.model) return '—';
+  return (
+    <ModelBadge
+      model={step.model}
+      runner={step.runner ?? undefined}
+      effort={step.effort ?? undefined}
+      size={14}
+      className="inline-flex min-w-0 items-center gap-1"
+    />
+  );
 }
 
 function Overview({ detail, runs, status, branch, notice }: Pick<SliceTabPanelProps, 'detail' | 'runs' | 'status' | 'branch' | 'notice'>) {
@@ -354,10 +362,15 @@ function TimelineStepHeader({ step, onOpen }: { step: RunStep; onOpen: (step: Tr
         {step.startedAt != null && <time>{new Date(step.startedAt).toLocaleTimeString()}</time>}
         <b className="text-[13px] font-medium text-foreground">{cap(plainTitle(step.name))}</b>
         {(step.attempt ?? 1) > 1 && <span>{`attempt ${step.attempt}`}</span>}
-        {step.model && <span className="inline-flex min-w-0 items-center gap-1">
-          <BrandIcon name={modelBrandOf(step.model, step.runner ?? '')} size={14} />
-          {[step.model, step.effort ?? step.runner].filter(Boolean).join(' · ')}
-        </span>}
+        {step.model && (
+          <ModelBadge
+            model={step.model}
+            runner={step.runner ?? undefined}
+            effort={step.effort ?? undefined}
+            size={14}
+            className="inline-flex min-w-0 items-center gap-1"
+          />
+        )}
         {took !== null && <span>{took}</span>}
       </div>
       {step.sessionId != null && <TranscriptButton inline name={step.name} onOpen={() => onOpen(step)} />}

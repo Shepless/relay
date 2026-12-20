@@ -126,8 +126,12 @@ test('each step shows its latest dispatch\'s tokens and a handoff pill that unfo
     dispatch('research', { dispatchId: '88888888-8888-4888-8888-888888888888', startedAt: 500, inputTokens: 1 }),
     dispatch('research', { effort: 'high', inputTokens: 12_000, outputTokens: 3_100, handoff: { kind: 'plan', tokens: 900, preview: 'Plan first', fromStep: null } }),
   ]);
+  const facts = dialog()!.querySelector('dl')!;
+  expect(facts.querySelector('[title="opus-5"]')?.textContent).toBe('Opus 5');
+  expect(facts.textContent).toContain('Opus 5 · High');
   act(() => button('Transcript').click());
   const first = dialog()!.querySelector('ol[aria-label="Step transcripts"] > li')!;
+  expect(first.querySelector('[title="opus-5"]')?.textContent).toBe('Opus 5');
   act(() => first.querySelector<HTMLButtonElement>('[data-handoff] button')!.click());
   expect(dialog()!.querySelectorAll('[data-step-tokens]')).toHaveLength(1);
 });

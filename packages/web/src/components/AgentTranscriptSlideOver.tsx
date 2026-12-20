@@ -5,12 +5,11 @@ import { Skeleton } from './relay/Extras';
 import { plainTitle } from './display-subject';
 import { ChatFeed } from './ChatFeed';
 import { feedReads, useChatItems, type RunningAgent } from './lead-chat-state';
-import { BrandIcon } from './relay/BrandIcon';
 import { exactTokens, promptTokens } from './format-tokens';
 import type { TurnMeta } from './chat-exchanges';
 import { Icon } from './relay/Icon';
-import { modelBrandOf } from './relay/brands';
 import { StatusDot, type StatusTone } from './relay/Status';
+import { ModelBadge } from './relay/StepRunner';
 import { Sheet } from './relay/Templates';
 import { duration, useNow, type TranscriptAgent } from './SliceStepTrack';
 
@@ -51,11 +50,13 @@ function Telemetry({ agent, turn }: { readonly agent: RunningAgent; readonly tur
   const model = turn?.model || turn?.runner || agent.agent;
   return (
     <div className="flex w-full min-w-0 items-center gap-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums md:gap-3">
-      <span className="flex min-w-0 items-center gap-1.5 text-foreground">
-        <BrandIcon name={modelBrandOf(model, turn?.runner ?? agent.agent)} size={14} />
-        <span className="truncate" title={model}>{model}</span>
-        {turn?.effort && <span className="shrink-0 capitalize">· {turn.effort}</span>}
-      </span>
+      <ModelBadge
+        model={model}
+        runner={turn?.runner ?? agent.agent}
+        effort={turn?.effort ?? undefined}
+        size={14}
+        className="flex min-w-0 items-center gap-1.5 text-foreground"
+      />
       {turn && <TurnTokens turn={turn} />}
       <span className="ml-auto flex items-center gap-1">
         <StatusDot tone={AGENT_STATE_TONE[agent.state]} /><span className="capitalize max-md:sr-only">{agent.state}</span>

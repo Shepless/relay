@@ -12,6 +12,7 @@ import { ChatMarkdown } from './ChatMarkdown';
 import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
 import { StatusIcon } from './relay/Status';
+import { ModelBadge } from './relay/StepRunner';
 import { Sheet } from './relay/Templates';
 import { OpenedRecord } from './records';
 import { duration, ModelPill, StepGlyph, TimelineRow, TranscriptButton } from './SliceStepTrack';
@@ -200,7 +201,20 @@ function RunFacts({ run, details, now }: RunPanelProps & { readonly now: number 
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 border-b border-hairline pb-4 wrap-anywhere tabular-nums [&>dt]:text-muted-foreground">
       <dt>Workflow</dt><dd>{workflowName(run)}</dd>
-      {latest && <><dt>Model</dt><dd>{latest.model}{effort && ` · ${effort}`}</dd></>}
+      {latest?.model && (
+        <>
+          <dt>Model</dt>
+          <dd>
+            <ModelBadge
+              model={latest.model}
+              runner={latest.runner ?? undefined}
+              effort={effort ?? undefined}
+              size={14}
+              className="inline-flex min-w-0 items-center gap-1"
+            />
+          </dd>
+        </>
+      )}
       <dt>Elapsed time</dt><dd>{duration(elapsed)}</dd>
     </dl>
   );

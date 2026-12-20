@@ -4,10 +4,9 @@ import type { ViewValue } from '../transport/ws';
 import { spent } from './PlaybookRunCard';
 import { cn } from '../ui/cn';
 import { Button } from './relay/Button';
-import { BrandIcon } from './relay/BrandIcon';
-import { modelBrandOf } from './relay/brands';
 import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
+import { ModelBadge } from './relay/StepRunner';
 import { isInFlight, RESERVED_STEP_NAMES, type RpcOutput, type SliceStatus } from '@relay-v3/contract';
 import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack, StepNode } from './StepTrack';
@@ -262,9 +261,7 @@ export function TranscriptButton({ name, onOpen, inline = false }: { readonly in
 }
 
 export function ModelPill({ model, runner, inline = false }: { readonly inline?: boolean; readonly model: string; readonly runner: string | null | undefined }) {
-  if (inline) return <span className="inline-flex min-w-0 items-center gap-1">
-    <BrandIcon name={modelBrandOf(model, runner ?? '')} size={14} />
-    <span className="truncate" title={model}>{model}</span>
-  </span>;
-  return <Chip code>{runner == null ? model : `${model} · ${runner}`}</Chip>;
+  const badge = <ModelBadge model={model} runner={runner ?? undefined} size={14} className="inline-flex min-w-0 items-center gap-1" />;
+  if (inline) return badge;
+  return <Chip>{badge}</Chip>;
 }

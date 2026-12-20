@@ -65,6 +65,13 @@ test('a read that outlives its row never settles into the next one, which reads 
   expect(host.querySelector('[data-handoff-carried]')!.textContent).toContain('summary of 2');
 });
 
+test('a switch divider formats model names with raw slug tooltips', () => {
+  const { host } = draw(item());
+  expect(host.querySelector('[title="opus"]')?.textContent).toBe('Opus');
+  expect(host.querySelector('[title="gpt-5.5"]')?.textContent).toBe('GPT-5.5');
+  expect(host.textContent).toContain('Switched to GPT-5.5');
+});
+
 test('handoff docs open as records while rules stay plain labels', () => {
   const openRecord = vi.fn();
   const { host, open } = draw(item({ handoff: { ...HANDOFF, attachedDocs: ['Global rules', 'docs/house.md'] } }), undefined, openRecord);

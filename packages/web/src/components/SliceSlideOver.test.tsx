@@ -357,6 +357,32 @@ test('reverting opens the new slice and unqueue sends the preflight flag', async
   click('Unqueue');
   expect(screen.calls('pipeline.stop')).toEqual([{ target: 'slice', sliceId: SLICE, unqueue: true }]);
 });
+test('Overview, Checks, and Timeline format model and effort names via ModelBadge with raw slug tooltips', async () => {
+  const screen = await open();
+  const step = {
+    name: 'review', type: 'review', status: 'succeeded', startedAt: 300, endedAt: 900,
+    model: 'claude-opus-4-6', runner: 'claude', effort: 'xhigh', dispatchId: '88888888-8888-4888-8888-888888888888' as DispatchId, sessionId: null,
+  };
+  await screen.show(detail({
+    currentStep: 'review',
+    steps: [step],
+    revisions: [{ n: 1, commit: 'abcdef1234567', at: 200, current: true, outcome: 'approved', outcomeText: 'Looks good', met: 1, total: 1 }],
+  }));
+  const overview = document.querySelector('dl')!;
+  expect(overview.querySelector('[title="claude-opus-4-6"]')?.textContent).toBe('Claude Opus 4.6');
+  expect(overview.textContent).toContain('Claude Opus 4.6 · XHigh');
+  await screen.answer('pipeline.runs', {
+    more: false,
+    runs: [{ runId: '44444444-4444-4444-8444-444444444444', sliceId: SLICE, sessionId: null, step: 'review', status: 'succeeded', startedAt: 200, endedAt: 900, steps: [step] }],
+  });
+  tab('Checks');
+  expect(panel('Code review')?.querySelector('[title="claude-opus-4-6"]')?.textContent).toBe('Claude Opus 4.6');
+  tab('Timeline');
+  const header = document.querySelector('li[data-step="review"] header')!;
+  expect(header.querySelector('[title="claude-opus-4-6"]')?.textContent).toBe('Claude Opus 4.6');
+  expect(header.textContent).toContain('Claude Opus 4.6 · XHigh');
+});
+
 test('task edits are optimistic and roll back on refusal', async () => {
   const screen = await open('## Tasks\n\n- [ ] Ship it\n');
   await screen.show(detail({ tasksDone: [1] }));

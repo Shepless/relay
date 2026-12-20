@@ -9,6 +9,7 @@ import { Button } from './relay/Button';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Icon, Spinner } from './relay/Icon';
+import { formatModelName } from './relay/StepRunner';
 
 function SwitchLabel({ item }: { readonly item: ModelSwitchItem }) {
   if (item.reason === 'compacted') {
@@ -16,7 +17,7 @@ function SwitchLabel({ item }: { readonly item: ModelSwitchItem }) {
       ? <><Spinner size={14} />Compacting conversation…</>
       : <>Compacted</>;
   }
-  const status = item.status === 'pending' ? 'Context handoff pending' : `Switched to ${item.toModel ?? item.toRunner}`;
+  const status = item.status === 'pending' ? 'Context handoff pending' : `Switched to ${formatModelName(item.toModel ?? item.toRunner)}`;
   return (
     <>
       <Icon name="arrow-right-left" size={14} />
@@ -39,7 +40,7 @@ function Route({ runner, model }: { readonly runner: string; readonly model: str
   return (
     <span data-provider={brand} className="inline-flex min-w-0 items-center gap-1 font-medium">
       <BrandIcon name={brand} size={14} />
-      <span className="truncate">{model}</span>
+      <span className="truncate" title={model}>{formatModelName(model)}</span>
     </span>
   );
 }
