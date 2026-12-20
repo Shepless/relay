@@ -64,6 +64,8 @@ const tab = (label: string) => act(() => void body('[role="tab"]').find((node) =
 /** The Panel or FlatGroup titled `title`. */
 const panel = (title: string) =>
   body('section').find((node) => node.getAttribute('aria-label') === title || node.querySelector(':scope > header')?.textContent?.startsWith(title));
+/** The FlatGroup titled `label`. */
+const group = (label: string) => body(`section[aria-label="${label}"]`)[0];
 const flatList = (label: string) => body(`[role="list"][aria-label="${label}"] [role="listitem"]`);
 const checkRows = () => flatList('Check telemetry');
 test('the window selector offers 24 hours to 90 days, reads again over the chosen window and shows only the latest answer', async () => {
@@ -134,32 +136,98 @@ test('Spend & Time renders Spend by work kind and expandable Check telemetry as 
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(first.querySelector('dl')).toBeNull();
 });
-test('every recommendation kind has a button that opens the screen where it is fixed', async () => {
+function listItems(label: string): Element[] {
+  const section = group(label);
+  expect(section, label).toBeTruthy();
+  const list = section!.querySelector('[role="list"]');
+  expect(list, `${label} list`).toBeTruthy();
+  return Array.from(list!.querySelectorAll('[role="listitem"]'));
+}
+
+test('Quality & Models renders FlatGroup diagnostics with BrandIcon meters and ModelBadge step comparisons', async () => {
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf({
+    failures: [
+      { failureKind: 'tests_failed', count: 2, timeLostMs: MIN, costLostUsd: 0.5 },
+      { failureKind: 'legacy_kind', count: 1, timeLostMs: 30_000, costLostUsd: 0.1 },
+    ],
+    cacheByModel: [
+      { runner: 'claude', model: 'claude-opus-4-6', dispatches: 2, inputTokens: 100, outputTokens: 10, cacheReadTokens: 300, cacheWriteTokens: 0, thoughtTokens: 0, totalCostUsd: 1, reportedCostUsd: 1, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: 0.75 },
+      { runner: 'agy', model: 'gemini-4-argon', dispatches: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, totalCostUsd: 0.2, reportedCostUsd: 0.2, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: null },
+    ],
+    rows: [
+      { ...RANKING, model: 'claude-opus-4-6', effort: 'high', dispatches: 4 },
+      { ...RANKING, runner: 'agy', model: 'gemini-4-argon', effort: null, dispatches: 2, costSource: 'estimated', cacheHitRate: 0.5 },
+    ],
+  }));
+  tab('Quality & Models');
+
+  const [failA, failB] = listItems('Failure reasons');
+  expect([failA?.textContent, failB?.textContent]).toEqual([
+    expect.stringContaining('Tests failed'),
+    expect.stringContaining('Retired'),
+  ]);
+  expect(failB?.textContent).toContain('legacy_kind');
+  expect(listItems('Review verdicts').map((row) => row.textContent)).toEqual([expect.stringContaining('Approve')]);
+
+  const [cacheA, cacheB] = listItems('Prompt cache');
+  expect(cacheA!.querySelector('[data-provider-logo="claude"]')).toBeTruthy();
+  expect(cacheA!.querySelector('[title="claude/claude-opus-4-6"]')?.textContent).toBe('Claude Opus 4.6');
+  const meter = cacheA!.querySelector('[role="meter"]');
+  expect([meter?.getAttribute('aria-label'), meter?.getAttribute('aria-valuenow'), meter?.getAttribute('aria-valuemin'), meter?.getAttribute('aria-valuemax')]).toEqual([
+    'Claude Opus 4.6 cache hit rate', '75', '0', '100',
+  ]);
+  expect(cacheB!.querySelector('[title="agy/gemini-4-argon"]')?.textContent).toBe('Gemini 4 Argon');
+  expect(cacheB!.textContent).toContain('Not reported');
+
+  const [routeA, routeB] = listItems('feature · build');
+  expect(routeA!.querySelector('[data-provider-logo="claude"]')).toBeTruthy();
+  expect(routeA!.querySelector('[title="claude-opus-4-6"]')?.textContent).toBe('Claude Opus 4.6');
+  expect(routeA!.textContent).toContain('High');
+  expect(routeA!.textContent).toContain('n = 4');
+  expect(routeA!.textContent).not.toContain('Low sample');
+  expect(Array.from(routeA!.querySelectorAll('dt')).map((dt) => dt.textContent)).toEqual([
+    'First pass', 'Repair', 'Avg cost', 'Total', 'Avg time', 'Cache',
+  ]);
+  expect(routeB!.querySelector('[data-provider-logo="agy"]')).toBeTruthy();
+  expect(routeB!.textContent).toContain('n = 2 · Low sample');
+  expect(routeB!.textContent).toContain('Estimated');
+});
+test('every recommendation kind renders inside a FlatGroup list with a StatusIcon and navigates where it is fixed', async () => {
   const screen = renderPage();
   const kinds = {
-    cache_bleed: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows'],
-    over_provisioned: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows'],
-    false_economy: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows'],
-    bottleneck: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows'],
-    check_oversubscribed: ['Project settings', '#/p/p-a/settings'],
-    check_contention: ['Resource governor', '#/p/p-a/efficiency?settings=server.resources'],
-    check_high_memory: ['Project settings', '#/p/p-a/settings'],
-    check_flaky_timeouts: ['Project settings', '#/p/p-a/settings'],
-    check_slow: ['Project settings', '#/p/p-a/settings'],
-    merge_retest_overhead: ['Project settings', '#/p/p-a/settings'],
-    runner_abort_rate: ['Open Subscriptions', '#/p/p-a/efficiency?settings=subscriptions'],
+    cache_bleed: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows', 'review'],
+    over_provisioned: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows', 'review'],
+    false_economy: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows', 'review'],
+    bottleneck: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows', 'needs_user'],
+    check_oversubscribed: ['Project settings', '#/p/p-a/settings', 'needs_user'],
+    check_contention: ['Resource governor', '#/p/p-a/efficiency?settings=server.resources', 'needs_user'],
+    check_high_memory: ['Project settings', '#/p/p-a/settings', 'needs_user'],
+    check_flaky_timeouts: ['Project settings', '#/p/p-a/settings', 'failed'],
+    check_slow: ['Project settings', '#/p/p-a/settings', 'needs_user'],
+    merge_retest_overhead: ['Project settings', '#/p/p-a/settings', 'needs_user'],
+    runner_abort_rate: ['Open Subscriptions', '#/p/p-a/efficiency?settings=subscriptions', 'failed'],
   } as const;
-  const suggestions = Object.keys(kinds).map((kind) => ({ kind, workflowSlug: null, stepName: null, route: null, instead: null, command: null, detail: kind }));
+  const suggestions = Object.keys(kinds).map((kind) => ({
+    kind, workflowSlug: 'feature', stepName: 'build', route: null, instead: 'claude/sonnet@medium', command: kind === 'check_flaky_timeouts' ? 'npm test' : null, detail: `Detail for ${kind}`,
+  }));
   await screen.answer('efficiency.report', reportOf({ suggestions }));
   tab('Quality & Models');
-  const cards = Array.from(panel('Recommendations')?.querySelectorAll('[role="article"]') ?? []);
+  const recs = group('Recommendations');
+  expect(recs?.querySelector('[role="list"]')?.querySelectorAll('[role="listitem"]')).toHaveLength(11);
+  const cards = Array.from(recs?.querySelectorAll('[role="article"]') ?? []);
   expect(cards).toHaveLength(11);
   cards.forEach((card, index) => {
-    const [label, hash] = Object.values(kinds)[index] ?? [];
+    const [kind, [label, hash, tone]] = Object.entries(kinds)[index]!;
+    expect(card.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe(tone);
+    expect(card.textContent).toContain(`Detail for ${kind}`);
+    expect(card.textContent).toContain('Instead: claude/sonnet@medium');
+    expect(card.querySelector('code')?.textContent).toBe('claude/sonnet@medium');
     window.location.hash = '#/p/p-a/efficiency';
     const action = Array.from(card.querySelectorAll('button')).find((node) => node.textContent === label);
     expect(action, label).toBeTruthy();
     click(action);
     expect(window.location.hash).toBe(hash);
   });
+  expect(cards[7]?.textContent).toContain('npm test');
 });

@@ -1,13 +1,12 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { navigate, openSettings, projectHref } from '../../layouts/nav';
 import { Button } from '../relay/Button';
-import { Panel, PanelRow } from '../relay/Panel';
-import { StatusBadge, type StatusTone } from '../relay/Status';
-import { ReportNote } from './ReportNote';
+import { FlatGroup, FlatList, FlatListRow } from '../relay/Panel';
+import { StatusIcon, type StatusTone } from '../relay/Status';
 
 type Suggestion = NonNullable<RpcOutput<'efficiency.report'>['suggestions']>[number];
 
-/** Each advisor rule's title and how loud its row is: the bad-actor check rules warn, the route rules inform. */
+/** Each advisor rule's title and calm icon tone: the bad-actor check rules warn, the route rules inform. */
 const SUGGESTION: Readonly<Record<Suggestion['kind'], { readonly title: string; readonly tone: StatusTone }>> = {
   cache_bleed: { title: 'Cache bleed', tone: 'review' },
   over_provisioned: { title: 'Over-provisioned', tone: 'review' },
@@ -47,30 +46,51 @@ const ACTION: Readonly<Record<Suggestion['kind'], Action>> = {
   runner_abort_rate: OPEN_SUBSCRIPTIONS,
 };
 
+const REC_ROW_DIVIDER = 'before:right-4 before:left-11 hover:bg-transparent focus-within:bg-transparent md:before:right-3 md:before:left-10';
+
 function Recommendation({ suggestion, projectId }: { readonly suggestion: Suggestion; readonly projectId: string }) {
   const rule = SUGGESTION[suggestion.kind];
   const action = ACTION[suggestion.kind];
   const subject = suggestion.command ?? suggestion.route ?? ([suggestion.workflowSlug, suggestion.stepName].filter((part) => part !== null).join(' · ') || null);
   return (
-    <PanelRow top>
-      <div role="article" aria-label={rule.title} className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
-        <StatusBadge tone={rule.tone} icon={false}>{rule.title}</StatusBadge>
-        {subject !== null && <p className="code m-0 max-w-full truncate">{subject}</p>}
-        <p className="body m-0">{suggestion.detail}</p>
-        {suggestion.instead !== null && <p className="small m-0 text-muted-foreground">Instead: <span className="font-mono">{suggestion.instead}</span></p>}
-        <Button size="sm" onClick={() => action.open(projectId)}>{action.label}</Button>
+    <FlatListRow className={REC_ROW_DIVIDER}>
+      <div
+        role="article"
+        aria-label={rule.title}
+        className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 md:flex-nowrap md:px-3"
+      >
+        <StatusIcon tone={rule.tone} size={16} className="mt-0.5" />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-[13px] leading-[18px] font-medium">{rule.title}</span>
+          {subject !== null && (
+            <p className="m-0 max-w-full truncate font-mono text-xs leading-[18px] text-muted-foreground">{subject}</p>
+          )}
+          <p className="m-0 pt-0.5 text-[13px] leading-5">{suggestion.detail}</p>
+          {suggestion.instead !== null && (
+            <p className="m-0 pt-0.5 text-xs leading-[18px] text-muted-foreground">
+              Instead: <code className="font-mono text-foreground">{suggestion.instead}</code>
+            </p>
+          )}
+        </div>
+        <div className="basis-full pl-7 md:shrink-0 md:basis-auto md:self-center md:pl-0">
+          <Button size="sm" onClick={() => action.open(projectId)}>{action.label}</Button>
+        </div>
       </div>
-    </PanelRow>
+    </FlatListRow>
   );
 }
 
-/** The advisor's suggestions: the rule, what it is about, what to use instead, and why. */
+/** The advisor's suggestions: calm icon-led rule rows with what to change, why, and where to fix it. */
 export function Recommendations({ suggestions, projectId }: { readonly suggestions: readonly Suggestion[]; readonly projectId: string }) {
   return (
-    <Panel title="Recommendations" count={suggestions.length}>
+    <FlatGroup label="Recommendations" count={suggestions.length} className="max-md:-mx-4">
       {suggestions.length === 0
-        ? <ReportNote>No recommendations: nothing in this window stands out.</ReportNote>
-        : suggestions.map((suggestion, index) => <Recommendation key={`${suggestion.kind}-${index}`} suggestion={suggestion} projectId={projectId} />)}
-    </Panel>
+        ? <p role="status" className="caption m-0 px-4 py-2.5 text-muted-foreground md:px-0">No recommendations: nothing in this window stands out.</p>
+        : (
+          <FlatList aria-label="Recommendations">
+            {suggestions.map((suggestion, index) => <Recommendation key={`${suggestion.kind}-${index}`} suggestion={suggestion} projectId={projectId} />)}
+          </FlatList>
+        )}
+    </FlatGroup>
   );
 }
