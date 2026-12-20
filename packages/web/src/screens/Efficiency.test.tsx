@@ -61,13 +61,17 @@ const click = (node: Element | null | undefined) => act(() => void node?.dispatc
 const button = (label: string) => body('button, [role="radio"]').find((node) => node.textContent === label);
 /** A Radix tab selects on mouse down, not on click. */
 const tab = (label: string) => act(() => void body('[role="tab"]').find((node) => node.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
-/** The Panel titled `title`: its header starts with it (a count may follow). */
-const panel = (title: string) => body('section').find((node) => node.querySelector(':scope > header')?.textContent?.startsWith(title));
-const checkRows = () => body('table[aria-label="Check telemetry"] tbody tr').map((row) => Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent));
+/** The Panel or FlatGroup titled `title`. */
+const panel = (title: string) =>
+  body('section').find((node) => node.getAttribute('aria-label') === title || node.querySelector(':scope > header')?.textContent?.startsWith(title));
+const flatList = (label: string) => body(`[role="list"][aria-label="${label}"] [role="listitem"]`);
+const checkRows = () => flatList('Check telemetry');
 test('the window selector offers 24 hours to 90 days, reads again over the chosen window and shows only the latest answer', async () => {
   vi.useFakeTimers({ now: NOW });
   onTestFinished(() => void vi.useRealTimers());
   const screen = renderPage();
+  expect(panel('Key metrics')?.textContent).toContain('Total spend');
+  expect(panel('Key metrics')?.textContent).toContain('Cache hit rate');
   click(button('24 hours'));
   click(button('7 days'));
   click(button('90 days'));
@@ -86,7 +90,8 @@ test('the window selector offers 24 hours to 90 days, reads again over the chose
 test('choosing a release opens its slices, choosing a slice its waterfall, and closing returns to the overview without reading the report again', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf());
-  const releaseRow = panel('Releases')?.querySelector('[role="button"]');
+  expect(flatList('Releases')).toHaveLength(1);
+  const releaseRow = flatList('Releases')[0]?.querySelector('[role="button"]');
   click(releaseRow);
   expect(screen.calls('efficiency.releaseSlices')).toEqual([{ releaseId: 'rel-1' }]);
   await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
@@ -100,8 +105,33 @@ test('choosing a release opens its slices, choosing a slice its waterfall, and c
   expect(body('[role="dialog"] [role="button"]')).toHaveLength(1);
   click(document.querySelector('button[aria-label="Close"]'));
   expect(body('[role="dialog"]')).toEqual([]);
-  expect(panel('Releases')).toBeTruthy();
+  expect(flatList('Releases')).toHaveLength(1);
   expect(screen.calls('efficiency.report')).toHaveLength(1);
+});
+test('Spend & Time renders Spend by work kind and expandable Check telemetry as flat lists without a 13-column table', async () => {
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf({ checkStats: [{ ...CHECK, cwd: 'packages/web' }, { ...CHECK, phase: 'merge_retest', runs: 2 }] }));
+  tab('Spend & Time');
+  expect(document.querySelector('table[aria-label="Check telemetry"]')).toBeNull();
+  const [kindRow] = flatList('Spend by work kind');
+  expect(kindRow?.textContent).toContain('Delivery');
+  expect(kindRow?.textContent).toContain('100% of spend');
+  const rows = checkRows();
+  expect(rows).toHaveLength(2);
+  const first = rows[0]!;
+  const toggle = first.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(first.textContent).toContain('packages/web/npm test');
+  expect(first.querySelector('dl')).toBeNull();
+  click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  const detail = first.querySelector('dl')!.textContent;
+  for (const fact of ['CPU budget', '2.0 cores', 'Parallelism', '3.5', 'Peak procs', '17', 'Timed out', '1 of 5', 'packages/web/']) {
+    expect(detail).toContain(fact);
+  }
+  click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(first.querySelector('dl')).toBeNull();
 });
 test('every recommendation kind has a button that opens the screen where it is fixed', async () => {
   const screen = renderPage();

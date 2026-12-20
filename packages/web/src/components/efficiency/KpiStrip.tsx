@@ -1,5 +1,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { Stat, StatGrid, Skeleton } from '../relay/Extras';
+import type { ReactNode } from 'react';
+import { cn } from '../../ui/cn';
+import { Skeleton } from '../relay/Extras';
 import { CostSourceBadge, costText } from './CostSourceBadge';
 import { percent, span } from './format';
 
@@ -42,6 +44,23 @@ function cacheHitRate(models: Report['cacheByModel']): number | null {
 }
 
 const LABELS = ['Total spend', 'Delivery time', 'First-pass rate', 'Cache hit rate'] as const;
+const KPI_GRID = 'grid shrink-0 grid-cols-2 overflow-hidden rounded-lg border border-edge bg-card tabular-nums md:grid-cols-4';
+const CELL_DIVIDER = [
+  '',
+  'border-l border-hairline',
+  'border-t border-hairline md:border-t-0 md:border-l',
+  'border-t border-l border-hairline md:border-t-0',
+] as const;
+
+function KpiCell({ index, label, value, sub }: { readonly index: 0 | 1 | 2 | 3; readonly label: string; readonly value: ReactNode; readonly sub: ReactNode }) {
+  return (
+    <div className={cn('flex min-h-28 min-w-0 flex-col gap-0.5 p-3 md:min-h-26 md:px-4 md:py-3.5', CELL_DIVIDER[index])}>
+      <span className="text-xs leading-[18px] text-muted-foreground">{label}</span>
+      <span className="wrap-anywhere text-lg leading-[26px] font-semibold tracking-[-0.025em] text-foreground tabular-nums md:text-[20px] md:leading-7">{value}</span>
+      <span className="caption flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-[18px] text-muted-foreground tabular-nums">{sub}</span>
+    </div>
+  );
+}
 
 /** The four headline figures of the report: spend, delivery time, first-pass rate and prompt-cache hit rate. */
 export function KpiStrip({ report }: { readonly report: Pick<Report, 'releases' | 'spend' | 'cacheByModel'> }) {
@@ -49,25 +68,33 @@ export function KpiStrip({ report }: { readonly report: Pick<Report, 'releases' 
   const avg = weightedMean(releases, (r) => r.avgDeliveryMs, (r) => r.measuredSliceCount);
   const median = medianOf(releases.map((r) => r.medianDeliveryMs));
   return (
-    <StatGrid framed>
-      <Stat size="lg" label={LABELS[0]} value={costText(spend.totalCostUsd, spend.costSource)} sub={<span className="inline-flex flex-wrap items-center gap-1.5">
-        <CostSourceBadge source={spend.costSource} />
-        {spend.uncostedTurns > 0 && <span>{`${spend.uncostedTurns} turns without cost data`}</span>}
-      </span>} />
-      <Stat size="lg" label={LABELS[1]} value={span(avg)} sub={`Median ${span(median)}`} />
-      <Stat size="lg" label={LABELS[2]} value={percent(weightedMean(releases, (r) => r.firstPassRate, (r) => r.sliceCount))} sub="Slices that passed first time" />
-      <Stat size="lg" label={LABELS[3]} value={percent(cacheHitRate(report.cacheByModel))} sub="Prompt tokens served from cache" />
-    </StatGrid>
+    <div className={KPI_GRID}>
+      <KpiCell index={0} label={LABELS[0]} value={costText(spend.totalCostUsd, spend.costSource)} sub={
+        <>
+          <CostSourceBadge source={spend.costSource} />
+          {spend.uncostedTurns > 0 && <span>{`${spend.uncostedTurns} turns without cost data`}</span>}
+        </>
+      } />
+      <KpiCell index={1} label={LABELS[1]} value={span(avg)} sub={`Median ${span(median)}`} />
+      <KpiCell index={2} label={LABELS[2]} value={percent(weightedMean(releases, (r) => r.firstPassRate, (r) => r.sliceCount))} sub="Slices that passed first time" />
+      <KpiCell index={3} label={LABELS[3]} value={percent(cacheHitRate(report.cacheByModel))} sub="Prompt tokens served from cache" />
+    </div>
   );
 }
 
 /** The strip's outline while the report is read: the same grid and cells, so nothing jumps when the figures arrive. */
 export function KpiStripSkeleton() {
   return (
-    <StatGrid framed>
-      {LABELS.map((label) => (
-        <Stat key={label} size="lg" label={label} value={<Skeleton className="h-7 w-24" />} sub={<Skeleton className="h-4 w-32" />} />
+    <div className={KPI_GRID}>
+      {LABELS.map((label, index) => (
+        <KpiCell
+          key={label}
+          index={index as 0 | 1 | 2 | 3}
+          label={label}
+          value={<Skeleton className="h-6.5 w-24 md:h-7" />}
+          sub={<Skeleton className="h-4 w-32 max-w-full" />}
+        />
       ))}
-    </StatGrid>
+    </div>
   );
 }

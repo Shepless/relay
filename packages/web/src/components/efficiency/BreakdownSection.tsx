@@ -1,19 +1,26 @@
 import type { ChartSpec, RpcOutput } from '@relay-v3/contract';
+import { cn } from '../../ui/cn';
 import { ChartPanel } from '../ChartBlock';
-import { Panel, PanelRow } from '../relay/Panel';
+import { Icon, type IconName } from '../relay/Icon';
+import { FlatGroup, FlatList, FlatListRow, Panel } from '../relay/Panel';
 import { CostSourceBadge, costText } from './CostSourceBadge';
 import { ReportNote } from './ReportNote';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Spend = Report['spend'];
+type SpendCategory = Spend['categories'][number]['category'];
 type TimeSplit = Report['timeSplit'];
 
 const PHASE: Readonly<Record<Spend['phases'][number]['phase'], string>> = {
   build: 'Build', review: 'Review', repair: 'Repair', test: 'Tests', merge: 'Merge',
   playbook: 'Playbooks', release: 'Release', worker: 'Workers', lead_chat: 'Lead chat',
 };
-const CATEGORY: Readonly<Record<Spend['categories'][number]['category'], string>> = {
-  delivery: 'Delivery', playbook: 'Playbooks', release: 'Release', worker: 'Workers', lead_chat: 'Lead chat',
+const CATEGORY: Readonly<Record<SpendCategory, { readonly label: string; readonly icon: IconName }>> = {
+  delivery: { label: 'Delivery', icon: 'wrench' },
+  playbook: { label: 'Playbooks', icon: 'workflow' },
+  release: { label: 'Release', icon: 'rocket' },
+  worker: { label: 'Workers', icon: 'bot' },
+  lead_chat: { label: 'Lead chat', icon: 'messages-square' },
 };
 const TIME_PARTS: readonly { readonly key: keyof TimeSplit; readonly label: string }[] = [
   { key: 'llmActiveMs', label: 'Model working' },
@@ -39,20 +46,41 @@ function SpendChart({ spend }: { readonly spend: Spend }) {
   return <ChartPanel spec={spec} />;
 }
 
+const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+
 /** Spend per kind of work, each row naming where its figure came from. */
 function SpendByKind({ spend }: { readonly spend: Spend }) {
   return (
-    <Panel title="Spend by kind of work" count={spend.categories.length}>
-      {spend.categories.map((row) => (
-        <PanelRow key={row.category}>
-          <span className="label min-w-0 flex-1 truncate">{CATEGORY[row.category]}</span>
-          <span className="flex shrink-0 items-center gap-1.5">
-            <span className={row.costSource === 'unknown' ? 'small text-muted-foreground' : 'small tabular-nums'}>{costText(row.costUsd, row.costSource)}</span>
-            <CostSourceBadge source={row.costSource} />
-          </span>
-        </PanelRow>
-      ))}
-    </Panel>
+    <FlatGroup label="Spend by work kind" count={spend.categories.length} className="max-md:-mx-4">
+      <FlatList aria-label="Spend by work kind">
+        {spend.categories.map((row) => {
+          const { label, icon } = CATEGORY[row.category];
+          const volume = row.dispatches > 0 ? plural(row.dispatches, 'dispatch', 'dispatches') : plural(row.turns, 'turn', 'turns');
+          const share = spend.totalCostUsd > 0 && row.costSource !== 'unknown'
+            ? `${Math.round((row.costUsd / spend.totalCostUsd) * 100)}% of spend`
+            : null;
+          return (
+            <FlatListRow key={row.category} className="before:left-15 md:before:left-14">
+              <div className="flex min-h-14 min-w-0 items-center gap-3 px-4 py-2 md:min-h-11 md:px-3 md:py-1.5">
+                <span className="grid size-8 shrink-0 place-items-center rounded-md border border-edge bg-secondary text-muted-foreground">
+                  <Icon name={icon} />
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-[13px] leading-[18px] font-medium">{label}</span>
+                  <span className="truncate text-xs leading-[18px] text-muted-foreground tabular-nums">{share === null ? volume : `${volume} · ${share}`}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                  <span className={cn('text-[13px] leading-[18px]', row.costSource === 'unknown' ? 'text-muted-foreground' : 'font-medium text-foreground')}>
+                    {costText(row.costUsd, row.costSource)}
+                  </span>
+                  <CostSourceBadge source={row.costSource} />
+                </span>
+              </div>
+            </FlatListRow>
+          );
+        })}
+      </FlatList>
+    </FlatGroup>
   );
 }
 

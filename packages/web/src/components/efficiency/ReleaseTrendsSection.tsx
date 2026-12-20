@@ -1,9 +1,9 @@
 import type { ChartSpec, RpcOutput } from '@relay-v3/contract';
 import { useState } from 'react';
+import { cn } from '../../ui/cn';
 import { ChartPanel } from '../ChartBlock';
-import { Badge } from '../relay/Badge';
 import { Icon } from '../relay/Icon';
-import { Panel, PanelRow } from '../relay/Panel';
+import { FlatGroup, FlatList, FlatListRow, Panel, pressable } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { CostSourceBadge, costText, NO_COST } from './CostSourceBadge';
 import { percent } from './format';
@@ -51,27 +51,40 @@ function seriesOf(metric: Metric, releases: readonly Release[]): { readonly show
 }
 
 function ReleaseRow({ release, onSelect }: { readonly release: Release; readonly onSelect: (releaseId: string) => void }) {
+  const shipped = release.state === 'released';
+  const day = dayOf(release);
+  const cost = costText(release.totalCostUsd, release.costSource);
+  const slices = `${release.sliceCount} ${release.sliceCount === 1 ? 'slice' : 'slices'}`;
+  const rework = `${percent(release.reworkRate)} rework`;
   return (
-    <PanelRow top onClick={() => onSelect(release.releaseId)}>
-      <Icon name="package" className="mt-0.5 text-muted-foreground" />
-      <div className="flex min-w-0 flex-1 flex-col gap-1 md:flex-row md:items-center md:gap-4">
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          {release.version !== null && <Badge variant="outline">{release.version}</Badge>}
-          <span className="label truncate">{release.version === null ? nameOf(release) : release.title}</span>
-          {release.version !== null && release.milestoneCode !== null && <span className="small text-muted-foreground">{release.milestoneCode}</span>}
+    <FlatListRow className="before:left-15 md:before:left-14">
+      <div
+        {...pressable(() => onSelect(release.releaseId))}
+        className="touch-row flex min-h-14 min-w-0 cursor-pointer items-center gap-3 px-4 py-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:active:bg-foreground/12 md:min-h-11 md:rounded-md md:px-3 md:py-1.5"
+      >
+        <span className={cn('grid size-8 shrink-0 place-items-center rounded-md border border-edge bg-secondary', shipped ? 'text-released' : 'text-muted-foreground')}>
+          <Icon name={shipped ? 'rocket' : 'package'} />
         </span>
-        <span className="small flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums text-muted-foreground md:shrink-0">
-          <span>{dayOf(release)}</span>
-          <span>{`${release.sliceCount} slices`}</span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-2 text-[13px] leading-[18px] font-medium">
+            {release.version !== null && <span className="shrink-0 font-mono text-xs font-medium">{release.version}</span>}
+            <span className="min-w-0 truncate">{release.version === null ? nameOf(release) : release.title}</span>
+            {release.version !== null && release.milestoneCode !== null && <span className="shrink-0 text-xs font-normal text-muted-foreground max-md:hidden">{release.milestoneCode}</span>}
+          </span>
+          <span className="truncate text-xs leading-[18px] text-muted-foreground tabular-nums md:hidden">{`${day} · ${slices} · ${cost} · ${rework}`}</span>
+        </span>
+        <span className="hidden shrink-0 items-center gap-4 text-xs leading-[18px] text-muted-foreground tabular-nums md:flex">
+          <span>{day}</span>
+          <span>{slices}</span>
           <span className="inline-flex items-center gap-1.5">
-            <span className={release.costSource === 'unknown' ? undefined : 'text-foreground'}>{costText(release.totalCostUsd, release.costSource)}</span>
+            <span className={release.costSource === 'unknown' ? undefined : 'text-foreground'}>{cost}</span>
             <CostSourceBadge source={release.costSource} focusable={false} />
           </span>
-          <span>{`${percent(release.reworkRate)} rework`}</span>
+          <span>{rework}</span>
         </span>
+        <Icon name="chevron-right" className="shrink-0 text-muted-foreground" />
       </div>
-      <Icon name="chevron-right" className="mt-0.5 text-muted-foreground" />
-    </PanelRow>
+    </FlatListRow>
   );
 }
 
@@ -85,7 +98,11 @@ export function ReleaseTrendsSection({ report, onSelectRelease }: { readonly rep
   const oldestFirst = [...report.releases].sort((a, b) => (a.releasedAt ?? a.createdAt) - (b.releasedAt ?? b.createdAt) || a.releaseId.localeCompare(b.releaseId));
   const drawn = seriesOf(metric, oldestFirst);
   if (report.releases.length === 0) {
-    return <Panel title="Releases"><ReportNote>No releases yet: trends appear once a release ships.</ReportNote></Panel>;
+    return (
+      <FlatGroup label="Releases" count={0} className="max-md:-mx-4">
+        <ReportNote>No releases yet: trends appear once a release ships.</ReportNote>
+      </FlatGroup>
+    );
   }
   const picker = (
     <div className="flex px-4 py-2.5">
@@ -100,9 +117,11 @@ export function ReleaseTrendsSection({ report, onSelectRelease }: { readonly rep
         <ChartPanel spec={drawn.spec} toolbar={picker} onSelect={(index) => { const release = drawn.shown[index]; if (release !== undefined) onSelectRelease(release.releaseId); }} />
       )}
       {drawn !== null && drawn.shown.length < report.releases.length && <p className="small -mt-2 text-muted-foreground">{`${report.releases.length - drawn.shown.length} releases without this measure are left out.`}</p>}
-      <Panel title="Releases" count={report.releases.length}>
-        {[...oldestFirst].reverse().map((release) => <ReleaseRow key={release.releaseId} release={release} onSelect={onSelectRelease} />)}
-      </Panel>
+      <FlatGroup label="Releases" count={report.releases.length} className="max-md:-mx-4">
+        <FlatList aria-label="Releases">
+          {[...oldestFirst].reverse().map((release) => <ReleaseRow key={release.releaseId} release={release} onSelect={onSelectRelease} />)}
+        </FlatList>
+      </FlatGroup>
     </>
   );
 }
