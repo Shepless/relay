@@ -91,7 +91,7 @@ function RunProgress({ run, actions, openRecord, attachments }: PlaybookRunCardP
     <div className="flex min-w-0 flex-wrap items-start gap-2">
       {prompt && <p className="basis-full text-muted-foreground">{prompt}</p>}
       <details className="group min-w-0 flex-1 open:basis-full">
-        <summary className="caption flex min-h-11 cursor-pointer list-none items-center gap-1 text-muted-foreground md:min-h-7">
+        <summary className="caption flex min-h-7 cursor-pointer list-none items-center gap-1 text-muted-foreground touch-target">
           <Icon name="chevron-right" size={14} className="group-open:rotate-90" />
           <RunRoute run={run} attachments={attachments} />
           {start != null && <> · <span className="shrink-0 tabular-nums">{formatElapsed(now - start)}</span></>}

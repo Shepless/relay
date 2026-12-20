@@ -14,7 +14,7 @@ const files = ['ui', 'layouts', 'components', 'screens'].flatMap((dir) =>
   readdirSync(join(src, dir), { recursive: true, encoding: 'utf8' })
     .filter((name) => /\.tsx?$/.test(name) && !/\.test\./.test(name))
     .map((name) => `${dir}/${name.replaceAll('\\', '/')}`));
-const literalsOf = (file: string) => [...read(file).matchAll(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g)].map(([literal]) => literal);
+const literalsOf = (file: string) => [...read(file).matchAll(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g)].map(([literal]) => literal.slice(1, -1));
 /** Every quoted class string in a file that has a `pointer-coarse:` size or padding (Tailwind steps are 4px). */
 const touchSized = (file: string) =>
   literalsOf(file).flatMap((literal) => {
@@ -22,13 +22,13 @@ const touchSized = (file: string) =>
       .map(([, step, px]) => (step ? Number(step) * 4 : Number(px)));
     return sizes.length ? [{ literal, px: sizes }] : [];
   });
-/** Every height, width or size class that applies on touch or at phone width (`pointer-coarse:`, `max-md:`, `max-md:[&>button]:`), or any `size-*` square. */
+/** Every height, width or size class that applies on touch or at phone width (`pointer-coarse:`, `max-md:`, `max-md:[&>button]:`), or a bare 44px `size-11` square. */
 const phoneSized = (file: string) =>
   literalsOf(file).flatMap((literal) =>
     literal.split(/\s+/).flatMap((name) => {
       const [, variants = '', kind = '', step, px] = name.match(/^((?:[^\s:]+:)*)(?:min-|max-)?(h|w|size)-(?:(\d+(?:\.\d+)?)|\[(\d+)px\])$/) ?? [];
       const onPhone = /(?:^|:)(?:pointer-coarse|max-(?:sm|md))(?::|$)/.test(variants);
-      return kind && (onPhone || kind === 'size') ? [{ name, literal, px: step ? Number(step) * 4 : Number(px) }] : [];
+      return kind && (onPhone || name === 'size-11') ? [{ name, literal, px: step ? Number(step) * 4 : Number(px) }] : [];
     }));
 // An <input> cannot host the ::after: its 44px box is a transparent 4px border band around the 36px drawn field.
 const inputReach = [

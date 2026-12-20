@@ -67,7 +67,7 @@ function ChangedFiles({ diff, comments, viewed, onViewed }: Pick<FullScreenDiffM
             <div key={file.path} className="flex touch-row items-center gap-2 text-xs pointer-coarse:gap-4">
               {/* The row is the 44px band and the gap clears the checkbox's reach, so neighbouring tap areas never overlap. */}
               <Checkbox aria-label={`Viewed ${file.path}`} checked={viewed.has(file.path)} onCheckedChange={(next) => onViewed(file.path, next)} />
-              <button type="button" className="min-w-0 flex-1 cursor-pointer truncate text-left font-mono hover:text-primary" title={file.path} onClick={() => jump(at)}>{file.path.slice(dir === './' ? 0 : dir.length)}</button>
+              <button type="button" className="min-w-0 flex-1 cursor-pointer self-stretch truncate text-left font-mono hover:text-primary" title={file.path} onClick={() => jump(at)}>{file.path.slice(dir === './' ? 0 : dir.length)}</button>
               {(comments.get(file.path) ?? 0) > 0 && <span className="text-primary">{`● ${comments.get(file.path)}`}</span>}
               <DiffStat additions={file.additions} deletions={file.deletions} />
             </div>
@@ -82,7 +82,7 @@ function ChangedFiles({ diff, comments, viewed, onViewed }: Pick<FullScreenDiffM
 function FilePicker({ diff, comments, viewed }: Pick<FullScreenDiffModalProps, 'diff' | 'viewed'> & { readonly comments: ReadonlyMap<string, number> }) {
   return (
     <details className="shrink-0 rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
-      <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-xs select-none"><b>{diffTotals(diff)}</b><span className="text-muted-foreground">{`· ${diff.files.filter((file) => viewed.has(file.path)).length} viewed`}</span></summary>
+      <summary className="flex cursor-pointer items-center gap-2 text-xs touch-target select-none"><b>{diffTotals(diff)}</b><span className="text-muted-foreground">{`· ${diff.files.filter((file) => viewed.has(file.path)).length} viewed`}</span></summary>
       <ul>
         {diff.files.map((file, at) => (
           <li key={file.path}>
