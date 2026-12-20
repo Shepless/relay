@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState, type ReactNode } from 'react';
+import { act, useState, type ComponentProps, type ReactNode } from 'react';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { DrillPage } from '../components/relay/Mobile';
 import { PageHeader } from '../components/relay/Shell';
@@ -9,6 +9,7 @@ import { AppShell } from './AppShell';
 import type { AppLocation } from './nav';
 
 const WORK_LOC: AppLocation = { kind: 'project', projectId: 'p1', screen: 'work', params: new URLSearchParams(), settings: null };
+const HOME_LOC: AppLocation = { kind: 'home', params: new URLSearchParams(), settings: null };
 
 function setPhone(matches: boolean) {
   window.matchMedia = ((query: string) => ({
@@ -19,14 +20,24 @@ function setPhone(matches: boolean) {
   })) as unknown as typeof window.matchMedia;
 }
 
-function renderShell(children: ReactNode, extra: { updateTo?: string | null; onReload?: (() => void) | null; offline?: boolean; version?: string | null } = {}) {
+interface ShellOptions {
+  location?: AppLocation;
+  projectTitle?: string | null;
+  projectChoices?: ComponentProps<typeof AppShell>['projectChoices'];
+  updateTo?: string | null;
+  onReload?: (() => void) | null;
+  offline?: boolean;
+  version?: string | null;
+}
+
+function renderShell(children: ReactNode, extra: ShellOptions = {}) {
   const root = pageRoot();
   act(() => {
     root.render(
       <AppShell
-        location={WORK_LOC}
-        projectTitle="Relay v3"
-        projectChoices={{
+        location={extra.location ?? WORK_LOC}
+        projectTitle={extra.projectTitle === undefined ? 'Relay v3' : extra.projectTitle}
+        projectChoices={extra.projectChoices ?? {
           projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }],
           error: null,
         }}
@@ -198,4 +209,62 @@ test('sidebar footer renders a standalone single-line reload pill when online wi
   expect(onlineFooter.textContent).toContain('Connected');
   expect(onlineFooter.textContent).toContain('v3.40.0');
   expect(onlineFooter.querySelector('.break-all')).toBeNull();
+});
+
+test('ContextSwitcher marks the active project or Home, pairs counts with semantic status dots before the check, and shows a house tile on Home', () => {
+  setPhone(false);
+  const projectChoices = {
+    projects: [
+      { projectId: 'p1', engine: 'active' as const, summary: { title: 'Relay v3', active: 4, queued: 0, needs: 1, releaseReady: 2, updatedAt: 3 } },
+      { projectId: 'p2', engine: 'active' as const, summary: { title: 'Docs Site', active: 2, queued: 0, needs: 0, releaseReady: 0, updatedAt: 2 } },
+      { projectId: 'p3', engine: 'cold' as const, summary: { title: 'Idle App', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } },
+    ],
+    error: null,
+  };
+
+  renderShell(<PageHeader title="Work" />, { projectChoices });
+  const trigger = buttonsByLabel('Switch project: Relay v3')[0];
+  expect(trigger?.querySelector('[aria-hidden]')?.textContent).toBe('R');
+
+  clickButton(trigger);
+  const menu = document.querySelector<HTMLElement>('[aria-label="Projects"]');
+  expect(menu).not.toBeNull();
+
+  const rows = Array.from(menu!.querySelectorAll<HTMLButtonElement>('button'));
+  expect(rows.map((row) => row.textContent?.trim())).toEqual(['Home', 'RRelay v33', 'DDocs Site2', 'IIdle App', 'Add project']);
+  expect(rows.filter((row) => row.getAttribute('aria-current') === 'page')).toEqual([rows[1]]);
+  expect(rows.filter((row) => row.hasAttribute('aria-current'))).toEqual([rows[1]]);
+
+  const waitingBadge = rows[1]!.querySelector('[aria-label="3 waiting"]');
+  expect(waitingBadge?.querySelector('[data-tone="needs_user"]')).not.toBeNull();
+  const activeCheck = rows[1]!.querySelector('svg.lucide-check');
+  expect(activeCheck).not.toBeNull();
+  expect(waitingBadge!.compareDocumentPosition(activeCheck!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  const activeBadge = rows[2]!.querySelector('[aria-label="2 active"]');
+  expect(activeBadge?.querySelector('[data-tone="building"]')).not.toBeNull();
+  expect(rows[2]!.querySelector('svg.lucide-check')).toBeNull();
+
+  expect(rows[3]!.querySelector('[data-tone]')).toBeNull();
+  expect(rows[0]!.querySelector('svg.lucide-check')).toBeNull();
+
+  clickButton(rows[2]);
+  expect(window.location.hash).toBe('#/p/p2/lead');
+  expect(document.querySelector('[aria-label="Projects"]')).toBeNull();
+
+  clickButton(buttonsByLabel('Switch project: Relay v3')[0]);
+  clickButton(Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Projects"] button'))[0]);
+  expect(window.location.hash).toBe('#/home');
+
+  unmountPages();
+  renderShell(<PageHeader title="Home" />, { location: HOME_LOC, projectTitle: null, projectChoices });
+  const homeTrigger = buttonsByLabel('Switch project: Home')[0];
+  expect(homeTrigger?.querySelector('[aria-hidden] svg.lucide-house')).not.toBeNull();
+
+  clickButton(homeTrigger);
+  const homeMenu = document.querySelector<HTMLElement>('[aria-label="Projects"]');
+  const homeRows = Array.from(homeMenu!.querySelectorAll<HTMLButtonElement>('button'));
+  expect(homeRows.filter((row) => row.getAttribute('aria-current') === 'page')).toEqual([homeRows[0]]);
+  expect(homeRows[0]!.querySelector('svg.lucide-check')).not.toBeNull();
+  expect(homeRows.slice(1).every((row) => !row.hasAttribute('aria-current'))).toBe(true);
 });
