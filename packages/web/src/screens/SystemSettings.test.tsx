@@ -60,8 +60,8 @@ const click = (text: string, scope?: ParentNode) => act(() => button(text, scope
 const pick = (name: string) => act(() => Array.from(document.querySelectorAll('label')).find((label) => label.textContent?.startsWith(name) && label.querySelector('input[type="radio"]'))?.querySelector('input')?.click());
 const radios = (group: string) =>
   Array.from(document.querySelectorAll<HTMLInputElement>(`fieldset[aria-label="${group}"] input[type="radio"]`)).map((radio) => `${radio.closest('label')?.textContent}${radio.checked ? '*' : ''}`);
-/** The panel whose header starts with `title`. */
-const region = (title: string) => Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.firstChild?.textContent === title) ?? null;
+/** The FlatGroup section whose accessible name matches `title`. */
+const region = (title: string) => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
 /** A Stat's figure, by its label. */
 const stat = (label: string) => Array.from(document.querySelectorAll('span')).find((each) => each.textContent === label)?.nextElementSibling?.textContent;
 const chrome = () => document.querySelector('[data-slot="settings-chrome-fallback"]')?.textContent;
@@ -176,7 +176,7 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(checkbox('Questions for you').disabled).toBe(true); // push off: the events wait
   await screen.fail('global.settings.set', 'disk full');
   expect(button('Push notifications').getAttribute('aria-checked')).toBe('true');
-  expect(alerts(region('Notifications'))).toEqual(['Not saved: disk full']);
+  expect(alerts(region('Delivery'))).toEqual(['Not saved: disk full']);
 });
 
 /** A browser that can take push messages: its permission answer, its subscription, and the server's push routes. */
@@ -197,7 +197,7 @@ function stubPush(permission: NotificationPermission, { registered = true, subje
   });
   return { fetched, pushManager, subscription, register };
 }
-const pushBadge = () => region('Notifications')?.querySelector('[role="group"][aria-label="This browser"]')?.firstElementChild?.textContent;
+const pushBadge = () => region('Delivery')?.querySelector('[role="group"][aria-label="This browser"]')?.firstElementChild?.textContent;
 test('this browser subscribes to push with the server key and unsubscribes; a dismissed prompt can be asked again, a denied one is blocked', async () => {
   const push = stubPush('default');
   const screen = renderSettings('general', 'notifications');
@@ -310,6 +310,32 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
   await screen.fail('global.settings.set', 'refused', 1);
   expect(field('Test slots').value).toBe('3');
   expect(alerts(region('Resource governor'))).toEqual(['Not saved: refused']);
+});
+test('Host unreachable renders a retryable error EmptyState, and Resources renders lease meters, Project load rows without a table, and Media tools', async () => {
+  const hostScreen = renderSettings('server', 'host');
+  await hostScreen.endView('server', 'socket closed');
+  const alert = document.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain('Host status unavailable');
+  click('Retry', alert as HTMLElement);
+  await hostScreen.show('server', {
+    version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
+    governor: {
+      pressure: 'normal', usableCores: 16, reservedCores: 2, testSlots: 2, coresPerTestSlot: 4, agentPoolCores: 6,
+      leases: [{ kind: 'agent', active: 3, cap: 6, waiting: 0 }, { kind: 'test', active: 2, cap: 2, waiting: 3 }],
+      projects: [{ projectId: 'relay', activeLeases: 3, waitingLeases: 2, heldMs1h: 2_880_000, waitMs1h: 360_000, waitTimeouts1h: 1 }],
+    },
+    mediaTools: { ffmpeg: true, ffprobe: true, transcriber: null },
+  });
+  hostScreen.showTab('resources');
+  expect(document.querySelector('table')).toBeNull();
+  expect(region('Resource governor')?.querySelectorAll('[aria-label="Leases"] [role="listitem"]')).toHaveLength(2);
+  expect(region('Resource governor')?.querySelectorAll('[role="progressbar"]')).toHaveLength(2);
+  const projectRows = region('Resource governor')?.querySelectorAll('[aria-label="Project load"] [role="listitem"]');
+  expect(projectRows).toHaveLength(1);
+  expect(projectRows?.[0]?.textContent).toContain('relay');
+  expect(projectRows?.[0]?.textContent).toContain('1 timeout');
+  expect(region('Media tools')?.textContent).toContain('Ready');
+  expect(region('Media tools')?.textContent).toContain('Unavailable');
 });
 test('Server & Updates picks the registry connection Relay updates through: None or a registry connection, saved at once', async () => {
   const screen = renderSettings('server', 'updates');

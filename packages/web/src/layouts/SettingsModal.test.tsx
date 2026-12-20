@@ -233,6 +233,29 @@ test('desktop renders one inline tablist inside the header with motion-modal sur
   expect(card.querySelectorAll('[role="tablist"]')).toHaveLength(0);
 });
 
+test('desktop keeps full settings tab labels while phone uses shortened touch labels', async () => {
+  mockPhoneMedia(false);
+  renderAt('#/p/p1/work?settings=general');
+  await settle();
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Appearance', 'Lead', 'Notifications', 'House rules']);
+  act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=server'));
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  await settle();
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Host', 'Access & Network', 'Updates', 'Resources', 'Upkeep']);
+  act(() => root?.unmount());
+  root = null;
+  document.body.innerHTML = '';
+
+  mockPhoneMedia(true);
+  renderAt('#/p/p1/work?settings=general');
+  await settle();
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Appearance', 'Lead', 'Alerts', 'Rules']);
+  act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=server'));
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  await settle();
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Host', 'Access', 'Updates', 'Load', 'Upkeep']);
+});
+
 test('phone keeps settings size, mounts one tablist outside sheet-head, and drags sheet-head down to dismiss while dimming modal-overlay', async () => {
   mockPhoneMedia(true);
   renderAt('#/p/p1/work?settings=general');

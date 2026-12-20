@@ -5,13 +5,12 @@ import { HostAccessPanel } from '../components/HostAccessPanel';
 import { UpdatesAndServicePanel } from '../components/UpdatesAndServicePanel';
 import { CpuSparkline, Donut, pushSample } from '../components/HostTelemetryCharts';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
-import { Badge } from '../components/relay/Badge';
 import { Button, IconButton } from '../components/relay/Button';
-import { Callout, Skeleton, Stat, StatGrid } from '../components/relay/Extras';
-import { Checkbox, Input, Select, Switch, Textarea } from '../components/relay/Form';
-import { Icon } from '../components/relay/Icon';
-import { EmptyState, Panel, PanelRow, SettingRow } from '../components/relay/Panel';
-import { StatusBadge, type StatusTone } from '../components/relay/Status';
+import { Skeleton } from '../components/relay/Extras';
+import { Checkbox, Input, Progress, Select, Switch, Textarea } from '../components/relay/Form';
+import { Icon, type IconName } from '../components/relay/Icon';
+import { EmptyState, FlatGroup, SettingRow } from '../components/relay/Panel';
+import { StatusIcon, type StatusTone } from '../components/relay/Status';
 import { useDraft, useRemote } from '../components/SettingsPanel';
 import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
@@ -92,9 +91,14 @@ function SavedStatus({ settings }: { readonly settings: SettingsState }) {
 
 function SettingsLoadError({ message, onRetry }: { readonly message: string; readonly onRetry: () => void }) {
   return (
-    <div role="alert">
-      <Callout tone="destructive" icon="circle-alert" title="Couldn't read settings" description={message} actions={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>} />
-    </div>
+    <EmptyState
+      tone="error"
+      size="panel"
+      icon="circle-alert"
+      title="Couldn't read settings"
+      description={message}
+      action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
+    />
   );
 }
 
@@ -104,14 +108,71 @@ const described = (hint: string | undefined, error: string | null): ReactNode =>
 /** A grey bar where a control will be once its value is read. */
 const Pending = () => <Skeleton className="h-6 w-32" />;
 
-/** A panel's rows as grey bars while what they show is read. */
-const Reading = () => (
-  <PanelRow>
-    <div aria-busy="true" className="flex w-full flex-col gap-3">
-      <Skeleton className="h-6 w-full" />
-      <Skeleton className="h-6 w-2/3" />
+/** Calm status glyph + plain word with no pill frame. */
+function CalmStatus({ tone, label }: { readonly tone: StatusTone | 'unavailable'; readonly label: string }) {
+  if (tone === 'unavailable') {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
+        <Icon name="circle-dashed" size={14} />
+        {label}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-foreground">
+      <StatusIcon tone={tone} size={14} />
+      {label}
+    </span>
+  );
+}
+
+/** Pure-flat hairline row inside a `FlatGroup` directly on `--background`. */
+function FlatSettingRow({ icon, label, description, control }: {
+  readonly icon?: IconName;
+  readonly label: ReactNode;
+  readonly description?: ReactNode;
+  readonly control: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        'relative flex min-h-12 min-w-0 flex-col gap-2 py-3 md:flex-row md:items-center md:gap-3 md:py-2',
+        'before:pointer-events-none before:absolute before:top-0 before:right-0 before:h-px before:bg-hairline first:before:hidden',
+        icon ? 'before:left-8' : 'before:left-0',
+      )}
+    >
+      {icon ? (
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <span className="flex w-5 shrink-0 justify-center text-muted-foreground"><Icon name={icon} size={16} /></span>
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="label">{label}</span>
+            {description ? <span className="small text-muted-foreground">{description}</span> : null}
+          </div>
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="label">{label}</span>
+          {description ? <span className="small text-muted-foreground">{description}</span> : null}
+        </div>
+      )}
+      <div className={cn('flex min-w-0 items-center gap-2 md:shrink-0', icon && 'max-md:pl-8')}>{control}</div>
     </div>
-  </PanelRow>
+  );
+}
+
+/** Layout-stable shimmer rows while a flat settings group is being read. */
+const Reading = ({ rows = 2 }: { readonly rows?: number }) => (
+  <div aria-busy="true" className="flex w-full flex-col divide-y divide-hairline">
+    {Array.from({ length: rows }, (_, index) => (
+      <div key={index} className="flex min-h-12 items-center gap-3 py-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <Skeleton className={index % 2 === 0 ? 'h-3 w-2/5' : 'h-3 w-1/3'} />
+          <Skeleton className={index % 2 === 0 ? 'h-2.5 w-2/3' : 'h-2.5 w-1/2'} />
+        </div>
+        <Skeleton className="h-7 w-20" />
+      </div>
+    ))}
+  </div>
 );
 
 interface SettingsState {
@@ -184,11 +245,11 @@ function General({ tab, themePreference, settings }: { readonly tab: string; rea
 function AppearancePanel({ themePreference, settings }: { readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
   const reading = settings.settings === null && settings.loadError === null;
   return (
-    <Panel title="Appearance">
-      {reading ? (
-        <Reading />
-      ) : <ThemeControls preference={themePreference} />}
-    </Panel>
+    <FlatGroup label="Appearance" className="pt-0 first:pt-0 max-md:-mx-4">
+      <div className="px-4 md:px-0">
+        {reading ? <Reading /> : <ThemeControls preference={themePreference} />}
+      </div>
+    </FlatGroup>
   );
 }
 
@@ -205,18 +266,20 @@ function LeadPanel({ state }: { readonly state: SettingsState }) {
   };
   const watermark = state.settings?.spillWatermarkPercent;
   return (
-    <Panel title="Lead">
-      <SettingRow
-        label="Default model"
-        description={described(undefined, errorFor(state, 'leadDefault'))}
-        control={state.settings === null ? <Pending /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
-      />
-      <SettingRow
-        label="Spill watermark"
-        description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
-        control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
-      />
-    </Panel>
+    <FlatGroup label="Lead" className="pt-0 first:pt-0 max-md:-mx-4">
+      <div className="flex min-w-0 flex-col px-4 md:px-0">
+        <FlatSettingRow
+          label="Default model"
+          description={described(undefined, errorFor(state, 'leadDefault'))}
+          control={state.settings === null ? <Pending /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
+        />
+        <FlatSettingRow
+          label="Spill watermark"
+          description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
+          control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
+        />
+      </div>
+    </FlatGroup>
   );
 }
 
@@ -225,18 +288,40 @@ function GlobalHouseRules() {
   const socket = useTransport();
   const rules = useRemote(() => socket.call('global.rules', { op: 'get' }));
   const [content, setContent] = useDraft(rules.value?.content ?? '');
+  const dirty = rules.value !== null && content !== rules.value.content;
   return (
-    <Panel title="Global house rules" actions={<Button size="sm" variant="primary" loading={rules.busy} disabled={rules.value === null || content === rules.value.content} onClick={() => void rules.run(() => socket.call('global.rules', { op: 'set', content }))}>Save</Button>}>
-      <PanelRow top>
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <p className="text-xs text-muted-foreground">Followed by every project&apos;s agents, on top of each project&apos;s own rules.</p>
-          {rules.value === null ? (rules.busy && <Pending />) : (
-            <Textarea code aria-label="Global house rules" rows={9} className="field-sizing-fixed resize-y text-xs md:text-xs" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
+    <FlatGroup label="Global house rules" className="pt-0 first:pt-0 max-md:-mx-4">
+      <div className="flex min-w-0 flex-col gap-2.5 px-4 pt-1 md:px-0">
+        <p className="text-xs text-muted-foreground">Followed by every project&apos;s agents, on top of each project&apos;s own rules.</p>
+        {rules.value === null ? (rules.busy && <Pending />) : (
+          <Textarea
+            code
+            aria-label="Global house rules"
+            rows={9}
+            className="field-sizing-fixed min-h-48 resize-y rounded-md border-field-edge bg-composer px-3.5 py-3 leading-5 max-md:text-[16px] md:text-xs pointer-coarse:text-[16px]"
+            value={content}
+            onChange={(event) => setContent(event.currentTarget.value)}
+          />
+        )}
+        {rules.error !== null && <p role="alert" className="small text-destructive">{rules.error}</p>}
+        <div className="flex items-center justify-end gap-2 pt-0.5">
+          {rules.value !== null && (
+            <span className="caption mr-auto text-muted-foreground tabular-nums">
+              {dirty ? `Edited · ${content.length.toLocaleString('en-US')} characters` : `${content.length.toLocaleString('en-US')} characters`}
+            </span>
           )}
+          <Button
+            size="sm"
+            variant="primary"
+            loading={rules.busy}
+            disabled={!dirty}
+            onClick={() => void rules.run(() => socket.call('global.rules', { op: 'set', content }))}
+          >
+            Save
+          </Button>
         </div>
-      </PanelRow>
-      {rules.error !== null && <PanelRow><p role="alert" className="small text-destructive">{rules.error}</p></PanelRow>}
-    </Panel>
+      </div>
+    </FlatGroup>
   );
 }
 
@@ -279,25 +364,33 @@ function Notifications({ settings: state }: { readonly settings: SettingsState }
   const notify = state.settings?.notify ?? false;
   const events = state.settings?.notifyEvents ?? {};
   const eventsError = errorFor(state, 'notifyEvents');
+  const entries = Object.entries(EVENT_LABELS) as [EventKey, string][];
+  const enabledCount = entries.filter(([key]) => events[key] ?? false).length;
   return (
-    <Panel title="Notifications">
-      <SettingRow
-        label="Push notifications"
-        description={described(undefined, errorFor(state, 'notify'))}
-        control={state.settings === null ? <Pending /> : <Switch aria-label="Push notifications" checked={notify} onCheckedChange={(on) => state.save({ notify: on })} />}
-      />
-      <SettingRow label="This browser" control={<BrowserPush />} />
-      <PanelRow top>
-        <div className={cn('grid w-full gap-x-4 gap-y-1 md:grid-cols-2', !notify && 'opacity-50')}>
-          {(Object.entries(EVENT_LABELS) as [EventKey, string][]).map(([key, label]) => (
-            <Checkbox key={key} disabled={!notify} checked={events[key] ?? false} onCheckedChange={(on) => state.save({ notifyEvents: { ...events, [key]: on } })}>
-              {label}
-            </Checkbox>
-          ))}
-          {eventsError !== null && <p role="alert" className="text-sm text-destructive md:col-span-2">{eventsError}</p>}
+    <>
+      <FlatGroup label="Delivery" className="pt-0 first:pt-0 max-md:-mx-4">
+        <div className="flex min-w-0 flex-col px-4 md:px-0">
+          <FlatSettingRow
+            label="Push notifications"
+            description={described('Sent to every subscribed browser', errorFor(state, 'notify'))}
+            control={state.settings === null ? <Pending /> : <Switch aria-label="Push notifications" checked={notify} onCheckedChange={(on) => state.save({ notify: on })} />}
+          />
+          <FlatSettingRow label="This browser" control={<BrowserPush />} />
         </div>
-      </PanelRow>
-    </Panel>
+      </FlatGroup>
+      <FlatGroup label="Events" count={state.settings === null ? undefined : `${enabledCount} of ${entries.length}`} className="max-md:-mx-4">
+        <div className={cn('grid w-full gap-x-6 px-4 md:grid-cols-2 md:px-0', !notify && 'opacity-50')}>
+          {entries.map(([key, label]) => (
+            <div key={key} className="touch-row flex min-h-9 items-center border-t border-hairline first:border-t-0 md:[&:nth-child(2)]:border-t-0">
+              <Checkbox disabled={!notify} checked={events[key] ?? false} onCheckedChange={(on) => state.save({ notifyEvents: { ...events, [key]: on } })}>
+                {label}
+              </Checkbox>
+            </div>
+          ))}
+          {eventsError !== null && <p role="alert" className="pt-2 text-sm text-destructive md:col-span-2">{eventsError}</p>}
+        </div>
+      </FlatGroup>
+    </>
   );
 }
 
@@ -399,17 +492,17 @@ function BrowserPush() {
   return (
     <div role="group" aria-label="This browser" className="flex flex-wrap items-center gap-2">
       {state.kind === 'checking' && <Pending />}
-      {state.kind === 'unavailable' && <Badge variant="outline">Not available in this browser</Badge>}
-      {state.kind === 'blocked' && <StatusBadge tone="needs_user">Blocked in browser</StatusBadge>}
+      {state.kind === 'unavailable' && <CalmStatus tone="unavailable" label="Not available in this browser" />}
+      {state.kind === 'blocked' && <CalmStatus tone="needs_user" label="Blocked in browser" />}
       {state.kind === 'off' && (
         <>
-          <Badge variant="outline">Not subscribed</Badge>
+          <CalmStatus tone="unavailable" label="Not subscribed" />
           <Button size="sm" variant="primary" disabled={busy} onClick={subscribe}>Subscribe</Button>
         </>
       )}
       {state.kind === 'on' && (
         <>
-          <StatusBadge tone="completed">Subscribed</StatusBadge>
+          <CalmStatus tone="completed" label="Subscribed" />
           <Button size="sm" disabled={busy} onClick={() => unsubscribe(state.subscription)}>Unsubscribe</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => pushApi('test', {}).then(() => null))}>Send test</Button>
         </>
@@ -418,8 +511,12 @@ function BrowserPush() {
         <p role="alert" className="basis-full text-sm text-destructive">{error}</p>
       )}
       {subjectWarning && (
-        <div className="basis-full">
-          <Callout tone="attention" icon="triangle-alert" title="Apple push may be refused" description="This host's VAPID contact is on localhost, which Apple's push service rejects. Set RELAY_VAPID_SUBJECT to a mailto: or https: address you own." />
+        <div role="note" className="mt-1 flex basis-full items-start gap-2.5 rounded-md bg-warning/10 px-3 py-2.5 text-xs leading-[18px]">
+          <Icon name="triangle-alert" size={14} className="mt-0.5 shrink-0 text-warning" />
+          <div className="min-w-0">
+            <p className="font-medium text-foreground">Apple push may be refused</p>
+            <p className="text-muted-foreground">This host&apos;s VAPID contact is on localhost, which Apple&apos;s push service rejects. Set <code className="rounded bg-secondary px-1 font-mono text-xs">RELAY_VAPID_SUBJECT</code> to a mailto: or https: address you own.</p>
+          </div>
         </div>
       )}
     </div>
@@ -435,10 +532,19 @@ const gb = (bytes: number): string => (bytes / 1e9).toFixed(1);
 /** A share of a whole as a percent; nothing of nothing is 0. */
 const share = (part: number, whole: number): number => (whole > 0 ? (part / whole) * 100 : 0);
 
+const SERVER_VIEW = { name: 'server' } as const;
+
 /** The `server` view's reading; the last one stays while the view re-syncs, and only a view that never answered reads as unreachable. */
-function useServerStatus(): ServerStatus | 'loading' | 'unreachable' {
-  const view = useView({ name: 'server' });
-  return useLastReady(view) ?? (view.status === 'error' ? 'unreachable' : 'loading');
+function useServerStatus(): { readonly status: ServerStatus | 'loading' | 'unreachable'; readonly retry: () => void } {
+  const socket = useTransport();
+  const view = useView(SERVER_VIEW);
+  const retry = useCallback(() => {
+    const id = socket.subscribeView(SERVER_VIEW);
+    socket.retryView(id);
+    socket.unsubscribeView(id);
+  }, [socket]);
+  const status = useLastReady(view) ?? (view.status === 'error' ? 'unreachable' : 'loading');
+  return { status, retry };
 }
 
 const isUpdateAction = (action: ServerAction | null): action is 'checkUpdates' | 'update' => action === 'checkUpdates' || action === 'update';
@@ -486,36 +592,47 @@ function useServerActions(): ServerActions {
 
 /** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-docker`; risky actions ask first. */
 function Server({ tab, settings }: { readonly tab: string; readonly settings: SettingsState }) {
-  const status = useServerStatus();
+  const { status, retry } = useServerStatus();
   const { confirming, setConfirming, busy, updateOutcome, upkeepOutcome, updateBusy, act } = useServerActions();
   const known = typeof status === 'object' ? status : null;
   const idle = known !== null && busy === null;
   return (
     <>
-      {tab === 'host' && (status === 'unreachable' ? <HostUnreachable /> : <HostPanel status={status} />)}
+      {tab === 'host' && (status === 'unreachable' ? <HostUnreachable onRetry={retry} /> : <HostPanel status={status} />)}
       {tab === 'access' && <HostAccessPanel />}
       {tab === 'updates' && (
         <UpdatesAndServicePanel status={known} busy={updateBusy} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />
       )}
-      {tab === 'resources' && <Resources status={status} settings={settings} />}
+      {tab === 'resources' && <Resources status={status} settings={settings} onRetry={retry} />}
       {tab === 'upkeep' && <UpkeepPanel idle={idle} busy={busy} outcome={upkeepOutcome} onBackup={() => act('backup')} onAsk={setConfirming} />}
       <Confirm action={confirming} onCancel={() => setConfirming(null)} onConfirm={act} />
     </>
   );
 }
 
-function HostUnreachable() {
+function HostUnreachable({ onRetry }: { readonly onRetry: () => void }) {
   return (
-    <div role="alert">
-      <Callout tone="destructive" icon="circle-alert" title="Host status unavailable" description="Could not read live status from the server." />
-    </div>
+    <EmptyState
+      tone="error"
+      size="page"
+      icon="circle-alert"
+      title="Host status unavailable"
+      description="Could not read live status from the server."
+      action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>}
+    />
   );
 }
 
 /** The governor and the media tools as the server reports them; grey bars while the status is asked, an alert if it never answered. */
-function Resources({ status, settings }: { readonly status: ServerStatus | 'loading' | 'unreachable'; readonly settings: SettingsState }) {
-  if (status === 'unreachable') return <HostUnreachable />;
-  if (status === 'loading') return <Panel title="Resources"><Reading /></Panel>;
+function Resources({ status, settings, onRetry }: { readonly status: ServerStatus | 'loading' | 'unreachable'; readonly settings: SettingsState; readonly onRetry: () => void }) {
+  if (status === 'unreachable') return <HostUnreachable onRetry={onRetry} />;
+  if (status === 'loading') {
+    return (
+      <FlatGroup label="Resources" className="pt-0 first:pt-0 max-md:-mx-4">
+        <div className="px-4 md:px-0"><Reading rows={3} /></div>
+      </FlatGroup>
+    );
+  }
   const { governor, mediaTools } = status;
   if (governor === undefined && mediaTools === undefined) return <EmptyState size="panel" icon="server" description="Resource telemetry is not reported by this server." />;
   return (
@@ -526,44 +643,74 @@ function Resources({ status, settings }: { readonly status: ServerStatus | 'load
   );
 }
 
-/** Backup, Docker clean-up and restart; the buttons stack at full width, 44 high, on a phone. */
+/** Backup, Docker clean-up and restart; the buttons stack at full width on a phone. */
 function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
   readonly idle: boolean; readonly busy: ServerAction | null; readonly outcome: { readonly ok: boolean; readonly text: string } | null;
   readonly onBackup: () => void; readonly onAsk: (action: keyof typeof CONFIRM) => void;
 }) {
   const phone = useMediaQuery(BELOW_MD);
   return (
-    <Panel title="Upkeep">
-      <SettingRow label="Backup" description="A snapshot of Relay's data" control={<Button size="sm" block={phone} loading={busy === 'backup'} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
-      <SettingRow label="Docker" description="Frees disk from unused containers, images and build cache" control={<Button size="sm" block={phone} disabled={!idle} onClick={() => onAsk('dockerPrune')}>Prune Docker</Button>} />
-      <SettingRow label="Restart" description="Relay goes offline for a moment" control={<Button size="sm" block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
-      {outcome !== null && (
-        <PanelRow>
-          <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
-            {outcome.text}
-          </p>
-        </PanelRow>
-      )}
-    </Panel>
+    <FlatGroup label="Upkeep" className="pt-0 first:pt-0 max-md:-mx-4">
+      <div className="flex min-w-0 flex-col px-4 md:px-0">
+        <FlatSettingRow icon="archive" label="Backup" description="A snapshot of Relay's data" control={<Button size="sm" block={phone} loading={busy === 'backup'} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
+        <FlatSettingRow icon="package" label="Docker" description="Frees disk from unused containers, images and build cache" control={<Button size="sm" block={phone} disabled={!idle} onClick={() => onAsk('dockerPrune')}>Prune Docker</Button>} />
+        <FlatSettingRow icon="rotate-cw" label="Restart" description="Relay goes offline for a moment" control={<Button size="sm" block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
+        {outcome !== null && (
+          <div className="border-t border-hairline py-2.5">
+            <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
+              {outcome.text}
+            </p>
+          </div>
+        )}
+      </div>
+    </FlatGroup>
   );
 }
 
-/** Version, uptime and engines, then CPU, memory and disk; a grey bar while asked, a dash when the server could not say. */
+/** Version, uptime and engines in a 3-cell KPI strip, then 3 telemetry cards (CPU, memory, disk). */
 function HostPanel({ status }: { readonly status: ServerStatus | 'loading' }) {
   const known = typeof status === 'object' ? status : null;
   const engines = known?.engines && `${known.engines.active} of ${known.engines.total}`;
   const cells = [['Version', known?.version], ['Uptime', known && uptime(known.uptimeMs)], ['Active engines', engines]] as const;
   return (
-    <Panel title="Host">
-      <StatGrid cols={3}>
-        {cells.map(([label, value]) => <Stat key={label} label={label} value={status === 'loading' ? <Skeleton className="h-5 w-16" /> : (value ?? '—')} />)}
-      </StatGrid>
-      {known !== null && <Load status={known} />}
-    </Panel>
+    <section aria-label="Host" className="flex min-w-0 flex-col gap-3">
+      <div role="group" aria-label="Host summary" className="grid shrink-0 grid-cols-3 divide-x divide-hairline rounded-lg border border-edge bg-card tabular-nums">
+        {cells.map(([label, value]) => (
+          <div key={label} className="flex min-w-0 flex-col gap-0.5 px-3 py-2.5 md:px-4 md:py-3">
+            <span className="caption text-muted-foreground">{label}</span>
+            {status === 'loading' ? (
+              <Skeleton className="mt-1 h-5 w-16" />
+            ) : (
+              <span className="truncate text-[17px] leading-6 font-semibold tracking-[-0.02em] text-foreground md:text-[20px] md:leading-7">
+                {value ?? '—'}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+      {known === null ? <LoadSkeleton /> : <Load status={known} />}
+    </section>
   );
 }
 
-/** CPU, memory and free disk, each as its value, a chart of the load and a detail line; a server too old to say has none. */
+function LoadSkeleton() {
+  return (
+    <div aria-busy="true" className="grid grid-cols-1 gap-3 md:grid-cols-3">
+      {[0, 1, 2].map((index) => (
+        <div key={index} className="flex min-w-0 items-center gap-3 rounded-lg border border-edge bg-card px-3.5 py-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <Skeleton className="h-2.5 w-2/5" />
+            <Skeleton className="h-5 w-1/2" />
+            <Skeleton className="h-2.5 w-3/4" />
+          </div>
+          <Skeleton className={index === 0 ? 'h-9 w-24' : 'size-12 rounded-full'} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** CPU, memory and free disk, each in a `--card` telemetry card with its chart and detail line. */
 function Load({ status: { cpu, memory, disk, diskFreeBytes } }: { readonly status: ServerStatus }) {
   const [cpuSamples, setCpuSamples] = useState<readonly number[]>([]);
   // `cpu` is a fresh object per server view update, so equal readings still extend the line.
@@ -571,16 +718,16 @@ function Load({ status: { cpu, memory, disk, diskFreeBytes } }: { readonly statu
     if (cpu) setCpuSamples((samples) => pushSample(samples, cpu.percent));
   }, [cpu]);
   const meters: readonly MeterProps[] = [
-    ...(cpu ? [{ label: 'CPU usage', value: `${Math.round(cpu.percent)}%`, chart: <CpuSparkline samples={cpuSamples} />, detail: `${cpu.cores} cores · load ${cpu.load1m.toFixed(2)}` }] : []),
+    ...(cpu ? [{ label: 'CPU usage', value: `${Math.round(cpu.percent)}%`, chart: <div className="w-24 shrink-0"><CpuSparkline samples={cpuSamples} /></div>, detail: `${cpu.cores} cores · load ${cpu.load1m.toFixed(2)}` }] : []),
     ...(memory ? [{ label: 'Memory usage', value: `${gb(memory.usedBytes)} / ${gb(memory.totalBytes)} GB`, chart: <Donut label="Memory usage" used={share(memory.usedBytes, memory.totalBytes)} series={2} />, detail: `Relay ${Math.round(memory.rssBytes / 1e6)} MB` }] : []),
     disk
       ? { label: 'Free disk', value: `${gb(disk.freeBytes)} GB`, chart: <Donut label="Disk" used={share(disk.usedBytes, disk.totalBytes)} series={3} />, detail: `${gb(disk.usedBytes)} of ${gb(disk.totalBytes)} GB used` }
       : { label: 'Free disk', value: `${gb(diskFreeBytes)} GB` },
   ];
   return (
-    <StatGrid cols={3}>
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-3 tabular-nums">
       {meters.map((meter) => <Meter key={meter.label} {...meter} />)}
-    </StatGrid>
+    </div>
   );
 }
 
@@ -593,8 +740,13 @@ interface MeterProps {
 
 function Meter({ label, value, chart, detail }: MeterProps) {
   return (
-    <div role="group" aria-label={label}>
-      <Stat label={label} value={value} meter={chart} sub={detail} />
+    <div role="group" aria-label={label} className="flex min-w-0 items-center gap-3 rounded-lg border border-edge bg-card px-3.5 py-3">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="caption text-muted-foreground">{label}</span>
+        <span className="truncate text-[20px] leading-7 font-semibold tracking-[-0.02em] text-foreground">{value}</span>
+        {detail && <span className="caption truncate text-muted-foreground">{detail}</span>}
+      </div>
+      {chart}
     </div>
   );
 }
@@ -636,29 +788,44 @@ const MAX_CORES = 1024;
 function GovernorPanel({ governor, settings: state }: { readonly governor: Governor; readonly settings: SettingsState }) {
   const pressure = PRESSURE[governor.pressure];
   return (
-    <Panel title="Resource governor" actions={<StatusBadge tone={pressure.tone}>{pressure.label}</StatusBadge>}>
-      <PanelRow top>
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
-          <span className="caption text-muted-foreground">{partitionLine(governor)}</span>
-          <ul aria-label="Leases" className="flex flex-wrap gap-2">
-            {governor.leases.map((lease) => (
-              <li key={lease.kind} className="caption rounded-md border px-2.5 py-1.5">
-                <span className="text-muted-foreground">{lease.kind}</span> {`${lease.active}/${lease.cap} active · ${lease.waiting} waiting`}
-              </li>
-            ))}
-          </ul>
-          {governor.projects.length > 0 && <ProjectLoad projects={governor.projects} />}
+    <FlatGroup label="Resource governor" className="pt-0 first:pt-0 max-md:-mx-4" actions={<CalmStatus tone={pressure.tone} label={pressure.label} />}>
+      <div className="flex min-w-0 flex-col px-4 md:px-0">
+        <p className="caption -mt-0.5 mb-2 text-muted-foreground tabular-nums">{partitionLine(governor)}</p>
+        {governor.leases.length > 0 && (
+          <div role="list" aria-label="Leases" className="flex min-w-0 flex-col divide-y divide-hairline">
+            {governor.leases.map((lease) => {
+              const ratio = lease.cap > 0 ? Math.min(100, (lease.active / lease.cap) * 100) : 0;
+              const congested = lease.waiting > 0 && lease.active >= lease.cap;
+              return (
+                <div key={lease.kind} role="listitem" className="grid min-h-9 grid-cols-[4rem_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 py-2 md:grid-cols-[4rem_minmax(0,1fr)_auto]">
+                  <span className="font-mono text-xs text-muted-foreground">{lease.kind}</span>
+                  <Progress value={ratio} tone={congested ? 'warning' : undefined} aria-label={`${lease.kind} leases`} className={cn('bg-track', !congested && '[&>div]:bg-muted-foreground')} />
+                  <span className="caption col-start-2 text-muted-foreground tabular-nums md:col-start-auto">
+                    {`${lease.active}/${lease.cap} active · `}
+                    <span className={lease.waiting > 0 ? 'text-warning' : undefined}>{`${lease.waiting} waiting`}</span>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {governor.projects.length > 0 && <ProjectLoad projects={governor.projects} />}
+        <div className="mt-3 flex min-w-0 flex-col">
+          <h3 className="flex h-8 shrink-0 items-center gap-2">
+            <span className="relay-overline text-muted-foreground">Partition</span>
+            <span className="caption text-muted-foreground">· empty is Auto, sized from the host</span>
+          </h3>
+          {GOVERNOR_FIELDS.map(({ field, label, hint, least }) => (
+            <FlatSettingRow
+              key={field}
+              label={label}
+              description={described(hint, errorFor(state, field))}
+              control={state.settings === null ? <Pending /> : <CoreCount label={label} least={least} saved={state.settings[field] ?? null} onCommit={(value) => void state.save({ [field]: value })} />}
+            />
+          ))}
         </div>
-      </PanelRow>
-      {GOVERNOR_FIELDS.map(({ field, label, hint, least }) => (
-        <SettingRow
-          key={field}
-          label={label}
-          description={described(hint, errorFor(state, field))}
-          control={state.settings === null ? <Pending /> : <CoreCount label={label} least={least} saved={state.settings[field] ?? null} onCommit={(value) => void state.save({ [field]: value })} />}
-        />
-      ))}
-    </Panel>
+      </div>
+    </FlatGroup>
   );
 }
 
@@ -697,23 +864,28 @@ function CoreCount({ label, least, saved, onCommit }: { readonly label: string; 
 }
 
 function ProjectLoad({ projects }: { readonly projects: Governor['projects'] }) {
-  const head = ['Project', 'Active', 'Waiting', 'Held 1h', 'Waited 1h', 'Timeouts 1h'];
   return (
-    <div className="overflow-x-auto">
-      <table aria-label="Project load" className="w-full border-collapse text-left text-xs">
-        <thead>
-          <tr className="text-muted-foreground">{head.map((cell) => <th key={cell} scope="col" className="py-1.5 pr-3 font-medium whitespace-nowrap">{cell}</th>)}</tr>
-        </thead>
-        <tbody className="tabular-nums">
-          {projects.map((project) => (
-            <tr key={project.projectId} className="border-t">
-              {[project.projectId, project.activeLeases, project.waitingLeases, minutes(project.heldMs1h), minutes(project.waitMs1h), project.waitTimeouts1h].map((cell, index) => (
-                <td key={head[index]} className="py-1.5 pr-3 whitespace-nowrap">{cell}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="mt-3 flex min-w-0 flex-col">
+      <h3 className="flex h-8 shrink-0 items-center gap-2">
+        <span className="relay-overline text-muted-foreground">Project load · last hour</span>
+        <span className="text-xs font-medium text-muted-foreground tabular-nums">{projects.length}</span>
+      </h3>
+      <div role="list" aria-label="Project load" className="flex min-w-0 flex-col divide-y divide-hairline tabular-nums">
+        {projects.map((project) => (
+          <div key={project.projectId} role="listitem" className="flex min-h-11 min-w-0 flex-col items-start justify-center gap-1 py-2 md:flex-row md:items-center md:justify-between md:gap-3">
+            <span className="font-mono text-xs font-medium text-foreground">{project.projectId}</span>
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-xs text-muted-foreground">
+              <span><span className="text-foreground">{project.activeLeases}</span> active</span>
+              <span><span className="text-foreground">{project.waitingLeases}</span> waiting</span>
+              <span>held <span className="text-foreground">{minutes(project.heldMs1h)}</span></span>
+              <span>waited <span className="text-foreground">{minutes(project.waitMs1h)}</span></span>
+              <span className={project.waitTimeouts1h > 0 ? 'text-warning' : undefined}>
+                <span className={project.waitTimeouts1h > 0 ? undefined : 'text-foreground'}>{project.waitTimeouts1h}</span> {project.waitTimeouts1h === 1 ? 'timeout' : 'timeouts'}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -728,18 +900,22 @@ function MediaToolsPanel({ mediaTools }: { readonly mediaTools: NonNullable<Serv
       : 'install ffmpeg & ffprobe';
   const transcribing = mediaTools.transcriber !== null;
   return (
-    <Panel title="Media tools">
-      <SettingRow
-        label="Video keyframes"
-        description={<span className="font-mono">{videoDetail}</span>}
-        control={videoReady ? <StatusBadge tone="completed">Ready</StatusBadge> : videoPartial ? <StatusBadge tone="needs_user">Partial</StatusBadge> : <Badge variant="outline">Unavailable</Badge>}
-      />
-      <SettingRow
-        label="Audio transcripts"
-        description={<span className="font-mono">{transcribing ? mediaTools.transcriber : 'install whisper or whisper-cli'}</span>}
-        control={transcribing ? <StatusBadge tone="completed">Ready</StatusBadge> : <Badge variant="outline">Unavailable</Badge>}
-      />
-    </Panel>
+    <FlatGroup label="Media tools" className="max-md:-mx-4">
+      <div className="flex min-w-0 flex-col px-4 md:px-0">
+        <FlatSettingRow
+          icon="film"
+          label="Video keyframes"
+          description={<span className="font-mono">{videoDetail}</span>}
+          control={videoReady ? <CalmStatus tone="completed" label="Ready" /> : videoPartial ? <CalmStatus tone="needs_user" label="Partial" /> : <CalmStatus tone="unavailable" label="Unavailable" />}
+        />
+        <FlatSettingRow
+          icon="music"
+          label="Audio transcripts"
+          description={<span className="font-mono">{transcribing ? mediaTools.transcriber : 'install whisper or whisper-cli'}</span>}
+          control={transcribing ? <CalmStatus tone="completed" label="Ready" /> : <CalmStatus tone="unavailable" label="Unavailable" />}
+        />
+      </div>
+    </FlatGroup>
   );
 }
 

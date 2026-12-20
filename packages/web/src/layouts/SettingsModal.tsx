@@ -17,6 +17,14 @@ const TAB_LABEL: Readonly<Record<string, string>> = {
   host: 'Host', access: 'Access & Network', updates: 'Updates', resources: 'Resources', upkeep: 'Upkeep',
 };
 
+/** Short labels for `<768px` touch tab strips so every tab fits at 390px without horizontal scroll. */
+const TAB_SHORT_LABEL: Readonly<Record<string, string>> = {
+  notifications: 'Alerts',
+  rules: 'Rules',
+  access: 'Access',
+  resources: 'Load',
+};
+
 type TabCounts = Readonly<Record<string, number | undefined>>;
 const NO_COUNTS: TabCounts = {};
 
@@ -181,10 +189,10 @@ const sectionLabel = (section: SettingsSection) => SETTINGS_NAV.find((item) => i
 const sectionDescription = (section: SettingsSection) =>
   (section === 'workflows' ? 'Global defaults and project overrides' : 'Applies to all projects on this host');
 
-function TabTriggers({ tabs, counts, updateDot, itemClassName }: { readonly tabs: readonly string[]; readonly counts: TabCounts; readonly updateDot: boolean; readonly itemClassName: string }) {
+function TabTriggers({ tabs, counts, updateDot, shortLabels = false, itemClassName }: { readonly tabs: readonly string[]; readonly counts: TabCounts; readonly updateDot: boolean; readonly shortLabels?: boolean; readonly itemClassName: string }) {
   return tabs.map((tab) => (
     <TabsTrigger key={tab} value={tab} className={cn(itemClassName, 'shrink-0')}>
-      {TAB_LABEL[tab] ?? tab}
+      {(shortLabels ? TAB_SHORT_LABEL[tab] : undefined) ?? TAB_LABEL[tab] ?? tab}
       {counts[tab] !== undefined && <span className="text-[11px] text-muted-foreground tabular-nums">{counts[tab]}</span>}
       {updateDot && tab === 'updates' && <span role="img" aria-label="Update available" className="size-1.5 rounded-full bg-primary" />}
     </TabsTrigger>
@@ -260,7 +268,7 @@ function PhoneHeader({ section, tabs, counts, updateDot, statusRef, actionsRef }
       {tabs.length > 0 && (
         <div className="px-4 pb-2">
           <TabsList aria-label={label} className={cn(touchBar.track, 'h-9 min-w-0 p-[3px] scrollbar-none')}>
-            <TabTriggers tabs={tabs} counts={counts} updateDot={updateDot} itemClassName={cn(touchBar.item, 'h-[30px]')} />
+            <TabTriggers tabs={tabs} counts={counts} updateDot={updateDot} shortLabels itemClassName={cn(touchBar.item, 'h-[30px] px-1.5')} />
           </TabsList>
         </div>
       )}
