@@ -1,4 +1,4 @@
-import type { ServerToEngine } from '@relay-v3/contract';
+import type { ServerToEngine, Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 
 /** The model catalog `snapshot.workflows` carries for an engine's pre-dispatch preflight. */
@@ -31,10 +31,10 @@ export function pushSecrets(secrets: SecretsSnapshot, engines: ActiveEngines, pr
   pushTo(engines, projectId, () => ({ type: 'snapshot.secrets', secrets }));
 }
 
-/** Pushes every active engine the host's subscriptions and their usage. */
-export function pushQuota(store: GlobalStore, engines: ActiveEngines): void {
+/** Pushes every active engine the host's subscriptions and their usage; `subscriptions` is read only when an engine is active. */
+export function pushQuota(subscriptions: () => Subscription[], engines: ActiveEngines): void {
   if (engines.active().length === 0) return;
-  const quota = { subscriptions: store.subscriptions.list() };
+  const quota = { subscriptions: subscriptions() };
   pushTo(engines, undefined, () => ({ type: 'snapshot.quota', quota }));
 }
 

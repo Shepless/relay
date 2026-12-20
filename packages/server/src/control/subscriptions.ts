@@ -154,6 +154,15 @@ export class SubscriptionService {
     return this.openSecrets();
   }
 
+  /**
+   * The stored subscriptions as engines launch them: an unpinned `npx -y` adapter already resolved to its installed
+   * binary, which saves the engine the package-manager start-up on every spawn. Rows and views keep the stored launch,
+   * and secrets ride `snapshot.secrets`, not the launch.
+   */
+  forEngines(): Subscription[] {
+    return this.store.subscriptions.list().map((subscription) => ({ ...subscription, launch: this.providers.serving(subscription).resolveLaunch(subscription) }));
+  }
+
   /** Every model each subscription offers, available while it is signed in and not failing. Read from `global.db`, so it survives a restart. */
   catalog(): Catalog {
     return this.store.subscriptions.list().flatMap((subscription) => {
@@ -567,7 +576,7 @@ export class SubscriptionService {
 
   /** Pushes running engines the subscriptions, and their workflows when the model catalog changed. */
   private publish(): void {
-    pushQuota(this.store, this.engines);
+    pushQuota(() => this.forEngines(), this.engines);
     const catalog = this.catalog();
     const key = JSON.stringify(catalog);
     if (key === this.publishedCatalog) return;

@@ -342,6 +342,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   // Frames only relayed to browsers are checked by type alone in production; dev and tests check them in full.
   checkInFull: process.env['NODE_ENV'] !== 'production',
   catalog: () => subscriptions.catalog(),
+  subscriptions: () => subscriptions.forEngines(),
   secrets: () => subscriptions.resolveAllSecrets(),
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);

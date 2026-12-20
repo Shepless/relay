@@ -1,4 +1,4 @@
-import { engineToServer, type EngineToServer, type ServerToEngine } from '@relay-v3/contract';
+import { engineToServer, type EngineToServer, type ServerToEngine, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { ChildProcess } from 'node:child_process';
 import { pushMcp, pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from '../control/engines';
@@ -194,6 +194,7 @@ function writeSummary(store: GlobalStore, projectId: string, summary: Extract<En
 export function pushSnapshots(
   store: GlobalStore,
   catalog: Catalog,
+  subscriptions: () => Subscription[],
   secrets: SecretsSnapshot,
   projectId: string,
   send: (message: ServerToEngine) => void,
@@ -208,5 +209,5 @@ export function pushSnapshots(
   // before quota: quota resumes queued work, whose first turns must not outrun the engine's backfill of the turns the ledger missed
   // (the engine runs that backfill when the quota snapshot, which names the providers its buckets carry, arrives)
   send({ type: 'lifecycle.wake', projectId, usageWatermark: store.tokenUsage.watermark(projectId) });
-  pushQuota(store, only);
+  pushQuota(subscriptions, only);
 }

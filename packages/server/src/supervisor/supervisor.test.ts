@@ -32,7 +32,7 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
     now: () => clock.now,
   });
   const route = vi.fn();
-  const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull });
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], subscriptions: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull });
   /** The latest engine spawned for `projectId`. */
   const engine = (projectId: string) => children.get(projectId)!.at(-1)!;
   /** Holds `projectId` and lets its newest engine say it is ready. */

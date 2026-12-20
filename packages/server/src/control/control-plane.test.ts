@@ -119,6 +119,31 @@ test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool,
   expect(engines.sent.every(([target]) => target === 'p-a')).toBe(true);
 });
 
+test('engines are sent unpinned npx adapters resolved to the installed binary, on wake and on live pushes, while stored rows keep their launch', async () => {
+  const bin = mkdtempSync(join(tmpdir(), 'relay-bin-'));
+  onTestFinished(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, 'codex-acp'), '#!/bin/sh\n', { mode: 0o755 });
+  const npx = (pkg: string) => ({ command: 'npx', args: ['-y', pkg, '--flag'], env: { K: 'v' } });
+  const { store, engines, subscriptions, rpc } = plane(['p-a'], fakeTools({ pathEnv: bin }));
+  const stored = { unpinned: npx('@agentclientprotocol/codex-acp'), pinned: npx('@agentclientprotocol/codex-acp@0.9.0'), missing: npx('@agentclientprotocol/claude-agent-acp') };
+  await rpc['global.subscriptions.change']({ op: 'add', id: 'unpinned', providerKey: 'codex', label: 'Codex', launch: stored.unpinned });
+  await rpc['global.subscriptions.change']({ op: 'add', id: 'pinned', providerKey: 'codex', label: 'Pinned', launch: stored.pinned });
+  await rpc['global.subscriptions.change']({ op: 'add', id: 'missing', providerKey: 'claude', label: 'Claude', launch: stored.missing });
+
+  const launchesOf = (list: readonly Subscription[]) => Object.fromEntries(list.filter((s) => s.id in stored).map((s) => [s.id, s.launch]));
+  const resolved = { unpinned: { command: 'codex-acp', args: ['--flag'], env: { K: 'v' } }, pinned: stored.pinned, missing: stored.missing };
+  expect(launchesOf(subscriptions.forEngines())).toEqual(resolved);
+  expect(launchesOf(store.subscriptions.list())).toEqual(stored);
+
+  const quota = engines.sent.filter(([, message]) => message.type === 'snapshot.quota').at(-1)?.[1];
+  expect(quota?.type === 'snapshot.quota' && launchesOf(quota.quota.subscriptions)).toEqual(resolved);
+
+  const woken: ServerToEngine[] = [];
+  pushSnapshots(store, [], () => subscriptions.forEngines(), {}, 'p-a', (message) => woken.push(message));
+  const wakeQuota = woken.find((message) => message.type === 'snapshot.quota');
+  expect(wakeQuota?.type === 'snapshot.quota' && launchesOf(wakeQuota.quota.subscriptions)).toEqual(resolved);
+});
+
 test('registry answers the presets and the listed agents, asks again only after 5 minutes, and serves the last list when unreachable', async () => {
   const clock = { now: 1_000 };
   let online = true;
@@ -458,7 +483,7 @@ function host(localRegistry?: string) {
   const leases = new LeaseArbiter(store, {
     governor: testGovernor().governor, ttlMs: 60_000, send: () => undefined, now: () => 0,
   });
-  const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [], subscriptions: () => [] });
   const updater = {
     status: vi.fn<(source?: UpdateSource, options?: { readonly fresh?: boolean }) => Promise<null>>(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined),
     apply: vi.fn<(source?: UpdateSource) => Promise<undefined>>(async () => undefined),
@@ -1253,7 +1278,7 @@ test('host.mcp.resolve answers the calling engine\'s own project only, and pushM
   expect(onlyA.sent).toEqual([]);
 
   const woken: ServerToEngine[] = [];
-  pushSnapshots(store, [], {}, 'p-b', (message) => woken.push(message));
+  pushSnapshots(store, [], () => [], {}, 'p-b', (message) => woken.push(message));
   expect(woken.filter((message) => message.type === 'snapshot.mcp')).toEqual([
     { type: 'snapshot.mcp', servers: [{ id: 'both', slug: 'both', scope: 'all_agents' }, { id: 'only-b', slug: 'only-b', scope: 'all_agents' }] },
   ]);
