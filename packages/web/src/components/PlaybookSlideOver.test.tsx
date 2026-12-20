@@ -75,7 +75,11 @@ test('a kept record opens in the viewer from its row, and a step that ran opens 
   const groups = Array.from(dialog()!.querySelectorAll('section:not([hidden] *)'), (section) => [
     section.querySelector('h3')?.textContent, ...Array.from(section.querySelectorAll('button'), (row) => row.textContent),
   ]);
-  expect(groups).toEqual([['Saved files', 'Launch researchReport', 'Launch layoutDesign'], ['QA screenshots', 'Mobile previewVisual QA screenshot']]);
+  // each row reads title, then `Kind · filename`, then its Open/Preview cue
+  expect(groups).toEqual([
+    ['Saved files', 'Launch researchReport · launch-research.mdOpen', 'Launch layoutDesign · launch.htmlPreview'],
+    ['QA screenshots', 'Mobile previewVisual QA screenshot · mobile.pngPreview'],
+  ]);
   await act(async () => button(/Launch research/).click());
   expect(fetched).toEqual([recordUrlOf('p1', REPORT.path)]);
   act(() => button('Transcript').click());
