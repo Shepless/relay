@@ -429,11 +429,13 @@ export class ChatWrites {
     if (Number(changes) === 0) throw new Error(`No chat ${sessionId}`);
   }
 
-  /** Dismisses a need `chat.inbox` listed: a chat waiting on the owner goes back to idle. */
+  /** Dismisses a need `chat.inbox` listed: settles all open cards as skipped so later turns do not re-open the need, and returns the chat to idle. */
   dismiss(needId: string): void {
     // A slice held for the owner is settled from its own card: dismissing it here would leave the hold in place.
     if (!needId.startsWith(CHAT_NEED)) throw new Error('A slice waiting on you is settled from its card');
-    this.conn.transaction(() => this.setSession(needId.slice(CHAT_NEED.length), "state = CASE WHEN state = 'needs_user' THEN 'idle' ELSE state END", []));
+    const sessionId = needId.slice(CHAT_NEED.length);
+    this.queue.dismissOpenCards(sessionId);
+    this.conn.transaction(() => this.setSession(sessionId, "state = CASE WHEN state = 'needs_user' THEN 'idle' ELSE state END", []));
   }
 
   /**

@@ -106,9 +106,30 @@ const questionOf = (key: string): string => (key.endsWith(FILES) ? key.slice(0, 
 /** Who queued a turn: the owner writing, Relay waking a chat (`system`), or the owner answering a card in the chat (`answer`). */
 export type QueuedSource = 'owner' | 'system' | 'answer';
 
-/** Chat `?`'s question and approval cards still open (or held in `blobs/`, read to tell), and the turn that asked each, through its item keys, which all begin `question:`. */
-const OPEN_CARDS = `SELECT id, turn_id AS turnId FROM items WHERE session_id = ? AND item_key >= 'question:' AND item_key < 'question;'
-  AND (payload_json IS NULL OR coalesce(json_extract(payload_json, '$.state'), 'open') = 'open') ORDER BY ordinal`;
+/** Predicate matching `items_open_questions` (project.db 018) so SQLite seeks only open or blob-backed question cards. */
+const OPEN_QUESTION = `i.kind = 'question'
+  AND (i.payload_json IS NULL OR NOT json_valid(i.payload_json)
+    OR json_extract(i.payload_json, '$.state') IS NULL
+    OR json_extract(i.payload_json, '$.state') = 'open')`;
+/** Chat `?`'s question and approval cards still open (or held in `blobs/`, read to tell), and the turn that asked each (sorted in JS so the planner always seeks `items_open_questions`). */
+const OPEN_CARDS = `SELECT i.id, i.turn_id AS turnId, i.ordinal FROM items AS i WHERE i.session_id = ? AND ${OPEN_QUESTION}`;
+/** Open top-level chats waiting on the owner (`needs_user`). */
+const NEEDS_USER_CHATS = `SELECT id FROM sessions WHERE state = 'needs_user' AND ${OPEN_CHAT}`;
+/** Open question cards of chat `?` already followed by a later owner turn (owner/steer/retry/user, no longer queued). */
+const SUPERSEDED_OPEN_CARDS = `SELECT i.id, i.ordinal FROM items AS i
+  LEFT JOIN turns AS qt ON qt.id = i.turn_id
+  WHERE i.session_id = ? AND ${OPEN_QUESTION}
+    AND EXISTS (
+      SELECT 1 FROM turns AS t
+      WHERE t.session_id = i.session_id
+        AND t.source IN ('owner', 'steer', 'retry', 'user')
+        AND t.state <> 'queued'
+        AND (
+          (qt.id IS NOT NULL AND t.ordinal > qt.ordinal)
+          OR EXISTS (SELECT 1 FROM items AS m WHERE m.turn_id = t.id AND m.ordinal > i.ordinal)
+        )
+    )`;
+const RESET_IDLE_IF_WAITING = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'needs_user'";
 
 /**
  * The messages of chat `?`'s answer turns not yet finished (queued, or running but stopped before their approvals may have run), and then
@@ -147,7 +168,9 @@ export function settleCards(
   // An answer settles its cards once: settled again (when its turn is taken) it must not reach an older duplicate left open.
   const settledBy = (id: number): boolean => (JSON.parse(payloads.read(id) ?? '{}') as { answeredBy?: unknown }).answeredBy === by;
   if (by !== undefined && (conn.prepare(ANSWERED_CARDS).all(sessionId, JSON.stringify([by])) as { id: number }[]).some(({ id }) => settledBy(id))) return [];
-  const open = (conn.prepare(OPEN_CARDS).all(sessionId) as { id: number; turnId: number | null }[]).flatMap(({ id, turnId }): OpenCard[] => {
+  const open = (conn.prepare(OPEN_CARDS).all(sessionId) as { id: number; turnId: number | null; ordinal: number }[])
+    .sort((a, b) => a.ordinal - b.ordinal)
+    .flatMap(({ id, turnId }): OpenCard[] => {
     const card = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
     return (card.state ?? 'open') === 'open' ? [{ id, turnId, card, title: String(card.title) }] : [];
   });
@@ -162,6 +185,75 @@ export function settleCards(
     payloads.write(id, JSON.stringify({ ...card, state: answer === null ? 'skipped' : 'answered', answer, ...(by === undefined ? {} : { answeredBy: by }) }));
   }
   return settled.map(({ title }) => title);
+}
+
+/** Parses a stored question card payload as a JSON object; null when absent or malformed. */
+function parseCard(raw: string | null): Record<string, unknown> | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Marks each still-open card in `cardIds` (inline or blob-backed) as `'skipped'` with `answer: null`.
+ * When `skipApprovals` is false, `questionKind === 'approval'` cards stay open. Returns the titles settled.
+ */
+function skipCards(
+  conn: SqlConnection, blobs: BlobStore, cardIds: readonly number[], now: () => number, skipApprovals: boolean,
+): string[] {
+  if (cardIds.length === 0) return [];
+  const payloads = new ItemPayloads(conn, blobs, now);
+  const settled: string[] = [];
+  for (const id of cardIds) {
+    const card = parseCard(payloads.read(id));
+    if (!card || (card.state ?? 'open') !== 'open') continue;
+    if (!skipApprovals && card.questionKind === 'approval') continue;
+    payloads.write(id, JSON.stringify({ ...card, state: 'skipped', answer: null }));
+    settled.push(String(card.title ?? ''));
+  }
+  return settled;
+}
+
+/** Whether chat `sessionId` still has any open question or approval card (inline or blob-backed). */
+function hasOpenCard(conn: SqlConnection, blobs: BlobStore, sessionId: string): boolean {
+  const payloads = new ItemPayloads(conn, blobs, () => 0);
+  const rows = conn.prepare(OPEN_CARDS).all(sessionId) as { id: number }[];
+  return rows.some(({ id }) => {
+    const card = parseCard(payloads.read(id));
+    return card !== null && (card.state ?? 'open') === 'open';
+  });
+}
+
+/**
+ * Settles chat `sessionId`'s open non-approval `ask_user` cards (`questionKind !== 'approval'`) as `'skipped'`
+ * when the owner replies past them in a plain message, steer, or retry turn. Approval cards stay open until
+ * clicked or explicitly dismissed. Returns the titles it settled.
+ */
+export function supersedeOpenQuestions(
+  conn: SqlConnection, blobs: BlobStore, sessionId: string, now: () => number, excludeTurnId?: number,
+): string[] {
+  const ids = (conn.prepare(OPEN_CARDS).all(sessionId) as { id: number; turnId: number | null; ordinal: number }[])
+    .sort((a, b) => a.ordinal - b.ordinal)
+    .filter(({ turnId }) => excludeTurnId === undefined || turnId === null || turnId !== excludeTurnId)
+    .map(({ id }) => id);
+  return skipCards(conn, blobs, ids, now, false);
+}
+
+/**
+ * Permanently dismisses all open question and approval cards in chat `sessionId` as `'skipped'`, so later
+ * turns do not return the chat to `needs_user`. Returns the titles it settled.
+ */
+export function dismissOpenCards(
+  conn: SqlConnection, blobs: BlobStore, sessionId: string, now: () => number,
+): string[] {
+  const ids = (conn.prepare(OPEN_CARDS).all(sessionId) as { id: number; ordinal: number }[])
+    .sort((a, b) => a.ordinal - b.ordinal)
+    .map(({ id }) => id);
+  return skipCards(conn, blobs, ids, now, true);
 }
 
 /**
@@ -310,6 +402,11 @@ export class ChatQueue {
     return settleCards(this.conn, this.blobs, sessionId, answers, this.now, by);
   }
 
+  /** Permanently dismisses all open question and approval cards in chat `sessionId` as `'skipped'`. */
+  dismissOpenCards(sessionId: string): string[] {
+    return dismissOpenCards(this.conn, this.blobs, sessionId, this.now);
+  }
+
   /**
    * Chat `sessionId` is being stopped or closed with owner-input answers still queued or running, which are dropped: the cards they settled (answered or
    * skipped) whose approval has not been claimed to run are opened again with no answer, so none shows an approval that will never run. Each card
@@ -429,11 +526,13 @@ export class ChatQueue {
 
   /**
    * After a restart: the turns chats were running when the engine stopped are marked interrupted (their partial reply
-   * stays) and their chats idle again, so their queues can run. Call before any turn runs.
+   * stays) and their chats idle again, so their queues can run; waiting chats whose open non-approval questions were
+   * already followed by a later owner turn have those questions skipped and return to idle when no open card remains.
+   * Call before any turn runs.
    */
   recover(): void {
+    const at = this.now();
     this.conn.transaction(() => {
-      const at = this.now();
       const orphans = this.conn.prepare(ORPHANS).all() as unknown as { turnId: number; sessionId: string }[];
       for (const { turnId, sessionId } of orphans) this.endTurn(sessionId, turnId, { ...INTERRUPTED, reason: 'the engine stopped' }, at);
       const dropped = this.conn.prepare(DROP_QUEUED_SYSTEM).all() as unknown as { id: number; sessionId: string }[];
@@ -444,6 +543,22 @@ export class ChatQueue {
       const unstuck = this.conn.prepare(UNSTICK).all(at) as unknown as { id: string }[];
       for (const { id } of unstuck) this.conn.changed('sessions', id);
     });
+    this.sweepSupersededNeeds(at);
+  }
+
+  /** Settles historical open non-approval questions already superseded by a later owner turn (outside the orphan transaction so `ItemPayloads.write` can commit each card). */
+  private sweepSupersededNeeds(at: number): void {
+    const waiting = this.conn.prepare(NEEDS_USER_CHATS).all() as unknown as { id: string }[];
+    for (const { id } of waiting) {
+      const superseded = (this.conn.prepare(SUPERSEDED_OPEN_CARDS).all(id) as { id: number; ordinal: number }[])
+        .sort((a, b) => a.ordinal - b.ordinal)
+        .map((row) => row.id);
+      if (skipCards(this.conn, this.blobs, superseded, this.now, false).length === 0) continue;
+      if (hasOpenCard(this.conn, this.blobs, id)) continue;
+      this.conn.transaction(() => {
+        if (Number(this.conn.prepare(RESET_IDLE_IF_WAITING).run(at, id).changes) > 0) this.conn.changed('sessions', id);
+      });
+    }
   }
 
   /** The open chats with messages still queued. */

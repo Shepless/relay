@@ -179,7 +179,10 @@ const searchMatch = object({
  */
 const textAppend = object({ id: count, from: count, append: string(), at: timestamp, streaming: boolean() });
 
-const need = object({ id: name, sessionId: nullable(sessionId), sliceId: nullable(sliceId), title: string(), at: timestamp });
+const need = object({
+  id: name, sessionId: nullable(sessionId), sliceId: nullable(sliceId), title: string(), at: timestamp,
+  itemId: optional(count), ordinal: optional(count),
+});
 
 /** Files attached to a message, by their uploaded path. */
 const attachments = optional(array(name));

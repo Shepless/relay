@@ -12,7 +12,7 @@ import { cdpBrowserDriver } from '../visual-qa/cdp';
 import { runVisualQa } from '../visual-qa/runner';
 import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
-import { settleCards } from '../views/chat-queue';
+import { settleCards, supersedeOpenQuestions } from '../views/chat-queue';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
@@ -78,6 +78,8 @@ const REACHES = `WITH RECURSIVE reach(id) AS (SELECT value FROM json_each(?1)
   UNION SELECT d.depends_on_id FROM slice_dependencies AS d JOIN reach AS r ON d.slice_id = r.id) SELECT 1 AS yes FROM reach WHERE id = ?2 LIMIT 1`;
 /** The owner's messages in turn `?`, through `items_turn`. */
 const TURN_MESSAGES = "SELECT id FROM items WHERE turn_id = ? AND kind = 'user_message' ORDER BY ordinal";
+/** Whether turn `?` is an owner turn (not a system wake or compaction). */
+const OWNER_TURN = "SELECT 1 AS yes FROM turns WHERE id = ? AND source IN ('owner', 'steer', 'retry', 'user')";
 
 /** `deps` as `slice` `save` takes it: absent, or a list of distinct slice ids. */
 function depsOf({ deps }: Args): string[] | undefined {
@@ -426,7 +428,8 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
 
 /**
  * Settles chat `sessionId`'s open cards that turn `turnId`'s answer cards name (`settleCards`; a card the owner answered while Lead was still
- * replying was settled as it was sent, so this finds it settled); a plain message settles none. Then `execute` runs approved cards, once each, saying what ran.
+ * replying was settled as it was sent, so this finds it settled). When an owner turn (`owner`, `steer`, `retry`, `user`) carries no `answers`,
+ * prior open non-approval `ask_user` cards are superseded as `'skipped'` while approval cards stay open. Then `execute` runs approved cards, once each.
  */
 export async function settleQuestions(
   conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number,
@@ -440,6 +443,9 @@ export async function settleQuestions(
     if (!answers || Object.keys(answers).length === 0) continue;
     settleCards(conn, blobs, sessionId, answers, now, id);
     answering.add(id);
+  }
+  if (answering.size === 0 && conn.prepare(OWNER_TURN).get(turnId)) {
+    supersedeOpenQuestions(conn, blobs, sessionId, now, turnId);
   }
   // Only the cards this turn's own answer messages settled run in it: a plain message's turn runs none, even one the owner approved meanwhile.
   return execute && answering.size > 0 ? execute(sessionId, answering) : { note: '', ran: [] };

@@ -1,5 +1,5 @@
 import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type MilestoneId, type RpcOutput, type SessionId, type SliceId, type StreamDelta } from '@relay-v3/contract';
-import { openProjectDatabase } from '@relay-v3/storage';
+import { ItemPayloads, openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
@@ -746,4 +746,56 @@ test('deleting chats refuses the Lead chat, a worker\'s or consult\'s session an
   expect(conn.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(blobs.list().sort()).toEqual([sharedBlob, held(lead)].sort()); // the queued message's and the mail's blobs went; the shared one stays
   expect(blobs.list()).not.toContain(queuedBlob);
+});
+
+test('chat.inbox returns the newest open question itemId, ordinal, and created_at, and dismiss permanently settles open question and approval cards', async () => {
+  const engine = testEngine({}, undefined, (conn, blobs) => new ChatRunner({
+    conn, blobs, cwd: '/project', now: () => 200, subscriptions: () => null,
+    spawn: () => mockRunner(7001, {
+      notification: () => undefined,
+      request: (method) => (method === 'initialize'
+        ? { agentCapabilities: { loadSession: true } }
+        : method === 'session/new'
+          ? { sessionId: 'thread-dismiss', configOptions: [{ id: 'model', category: 'model' }] }
+          : method === 'session/prompt'
+            ? { stopReason: 'end_turn' }
+            : {}),
+    }).child,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+  }));
+  made.push(engine);
+  const { conn, blobs } = engine;
+  const payloads = new ItemPayloads(conn, blobs, () => 100);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
+  const pad = 'detail '.repeat(800);
+  const addCard = (key: string, ordinal: number, createdAt: number, body: Record<string, unknown>): number => {
+    const id = Number((conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES (?, ?, ?, 'question', '{}', ?, ?) RETURNING id`).get(sessionId, key, ordinal, createdAt, createdAt) as { id: number }).id);
+    payloads.write(id, JSON.stringify(body));
+    return id;
+  };
+  const q1 = addCard('question:1', 2, 111, { title: 'Which view?', questionKind: 'choice', state: 'open', answer: null });
+  const approval = addCard('question:2', 3, 222, { title: 'Delete slice?', questionKind: 'approval', state: 'open', answer: null });
+  addCard('question:3', 4, 333, { title: `Already answered ${pad}`, questionKind: 'text', state: 'answered', answer: 'done' });
+  conn.prepare("UPDATE sessions SET state = 'needs_user', updated_at = 999 WHERE id = ?").run(sessionId);
+
+  const seen: string[] = [];
+  const reads = new ChatReads({ prepare: (sql) => (seen.push(sql), conn.prepare(sql)) }, (hash) => blobs.read(hash));
+  expect(reads.needs().needs).toEqual([
+    { id: `chat:${sessionId}`, sessionId, sliceId: null, title: 'Lead', at: 222, itemId: approval, ordinal: 3 },
+  ]);
+  const coordsPlan = conn.db.prepare(`EXPLAIN QUERY PLAN ${seen[1] ?? ''}`).all().map((row) => String(row.detail)).join('\n');
+  expect(coordsPlan).toMatch(/USING INDEX items_open_questions\b/);
+
+  // Dismiss permanently settles both open cards (non-approval and approval) as skipped and sets the chat idle.
+  expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', needId: `chat:${sessionId}` })).toEqual({ needs: [] });
+  expect([q1, approval].map((id) => (JSON.parse(payloads.read(id) ?? '{}') as { state: string }).state)).toEqual(['skipped', 'skipped']);
+  expect(conn.prepare('SELECT state FROM sessions WHERE id = ?').get(sessionId)).toEqual({ state: 'idle' });
+
+  // A subsequent plain turn finishes idle and does not resurrect needs_user.
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Carry on' });
+  for (let i = 0; i < 100 && conn.prepare("SELECT count(*) AS n FROM turns WHERE session_id = ? AND state = 'done'").get(sessionId)?.n === 0; i += 1) await settle();
+  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toEqual([]);
+  expect(conn.prepare('SELECT state FROM sessions WHERE id = ?').get(sessionId)).toEqual({ state: 'idle' });
 });

@@ -4,7 +4,7 @@
 // is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
 import { OWNER_HOLD_CODES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
-import { blobText, chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
+import { blobText, chatItem, chunkOf, ITEM_COLUMNS, payloadOf, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 import { queuedMessages } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
@@ -166,6 +166,13 @@ const NEEDS = `SELECT 'chat:' || id AS id, id AS sessionId, NULL AS sliceId, coa
   UNION ALL
   SELECT 'slice:' || id, NULL, id, title, updated_at FROM slices WHERE ${OWNER_HELD}
   ORDER BY at DESC, id`;
+/** Open question cards of chat `?`, spelled as migration 018's predicate so SQLite seeks `items_open_questions` (sorted in JS so the planner never prefers `(session_id, ordinal)`). */
+const OPEN_QUESTION_COORDS = `SELECT i.id AS itemId, i.ordinal, i.created_at AS at, i.payload_json AS payload, b.hash AS hash
+  FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE i.kind = 'question' AND i.session_id = ?
+    AND (i.payload_json IS NULL OR NOT json_valid(i.payload_json)
+      OR json_extract(i.payload_json, '$.state') IS NULL
+      OR json_extract(i.payload_json, '$.state') = 'open')`;
 
 interface SummaryRow extends Omit<ChatSummary, 'done' | 'unread' | 'isPrimaryLead'> {
   readonly done: number;
@@ -351,8 +358,30 @@ export class ChatReads {
     return { messages: typed, more: rows.length > limit };
   }
 
+  /** The newest open question card's coordinates and creation time in chat `sessionId`, reading `blobs/` only when needed. */
+  private newestOpenQuestion(sessionId: string): { itemId: number; ordinal: number; at: number } | null {
+    const rows = (this.conn.prepare(OPEN_QUESTION_COORDS).all(sessionId) as unknown as {
+      itemId: number; ordinal: number; at: number; payload: string | null; hash: string | null;
+    }[]).sort((a, b) => b.ordinal - a.ordinal);
+    for (const row of rows) {
+      if (row.payload !== null) return { itemId: row.itemId, ordinal: row.ordinal, at: row.at };
+      if (row.hash !== null && (payloadOf(this.readBlob(row.hash)).state ?? 'open') === 'open') {
+        return { itemId: row.itemId, ordinal: row.ordinal, at: row.at };
+      }
+    }
+    return null;
+  }
+
   needs(): RpcOutput<'chat.inbox'> {
-    return { needs: this.conn.prepare(NEEDS).all() as unknown as Need[] };
+    const rows = this.conn.prepare(NEEDS).all() as unknown as Need[];
+    if (!rows.some((row) => row.sessionId !== null)) return { needs: rows };
+    const enriched = rows.map((row) => {
+      if (row.sessionId === null) return row;
+      const open = this.newestOpenQuestion(row.sessionId);
+      return open === null ? row : { ...row, itemId: open.itemId, ordinal: open.ordinal, at: open.at };
+    });
+    enriched.sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { needs: enriched };
   }
 }
 

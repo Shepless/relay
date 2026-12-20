@@ -793,7 +793,7 @@ test('a steer while an approved card runs is folded into the turn it approved, w
   expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(engine.lead)).toEqual([{ state: 'done' }, { state: 'done' }]);
 });
 
-test('owner-input cards (approval, ask_user wizard, decision) are never settled by a plain or dequeued message, and answered mid-turn settle on the card, stay out of the Queued bar and the transcript, and reach Lead once its turn ends', async () => {
+test('a plain owner message supersedes prior open non-approval ask_user cards as skipped while approval cards stay open through plain and dequeued messages, and answered mid-turn settle on the card and reach Lead once its turn ends', async () => {
   const OTHER = '00000000-0000-4000-8000-000000000002';
   let prompted = 0;
   let release = (): void => undefined;
@@ -822,10 +822,15 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
     .flatMap((item) => (item.kind === 'user_message' ? [item.text] : []));
 
   await engine.send({ kind: 'message', sessionId: lead, text: 'Tidy the views' });
-  // A plain message, and one queued then taken back, while cards are open: none settles, nothing approved runs (chat-send-does-not-settle-input-panels).
+  // A plain message supersedes prior open non-approval ask_user cards as skipped; it creates the two approval cards in its reply.
   await engine.send({ kind: 'message', sessionId: lead, text: 'Before that, what is left?' });
   const [, , removeCard = '', retryCard = ''] = cards().map(({ title }) => title);
-  expect(cards().map(({ state, settledAt }) => ({ state, settledAt }))).toEqual(Array(4).fill({ state: 'open', settledAt: null }));
+  expect(cards().map(({ state, settledAt }) => ({ state, settledAt }))).toEqual([
+    { state: 'skipped', settledAt: null },
+    { state: 'skipped', settledAt: null },
+    { state: 'open', settledAt: null },
+    { state: 'open', settledAt: null },
+  ]);
   expect(slices()).toHaveLength(2);
   expect(engine.pipeline).toEqual([]);
 
@@ -835,16 +840,17 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
   const [dequeued] = (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued;
   await rpc(engine, 'chat.queue', { op: 'remove', sessionId: lead, turnId: dequeued?.turnId ?? 0 });
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'And then this' });
-  expect(cards().map(({ state }) => state)).toEqual(['open', 'open', 'open', 'open']);
+  // Approval cards stay open through plain and queued-then-removed messages.
+  expect(cards().map(({ state }) => state)).toEqual(['skipped', 'skipped', 'open', 'open']);
 
-  // Answered while Lead's turn still runs: each card settles on itself at once, and nothing of them is queued as prose or shown as a bubble.
+  // Answered while Lead's turn still runs: open approval cards settle on themselves at once, and nothing of them is queued as prose or shown as a bubble.
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { [removeCard]: 'Remove slice' } });
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { [retryCard]: 'Cancel' } });
-  // The wizard's second step was skipped: only its first is sent, and the step stepped past settles with it.
+  // Already-skipped ask_user cards stay skipped when an old answer arrives.
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'Which view?': 'Needs' } });
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'decision-7': 'Ship the board first' } });
   expect(cards()).toEqual([
-    { title: 'Which view?', state: 'answered', answer: 'Needs', settledAt: null },
+    { title: 'Which view?', state: 'skipped', answer: null, settledAt: null },
     { title: 'Anything else?', state: 'skipped', answer: null, settledAt: null },
     { title: removeCard, state: 'answered', answer: 'Remove slice', settledAt: null },
     { title: retryCard, state: 'answered', answer: 'Cancel', settledAt: null },
@@ -873,7 +879,7 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
   expect(slices()).toEqual([{ id: OTHER }]);
   expect(engine.pipeline).toEqual([]); // the cancelled retry ran nothing
   expect(cards().map(({ state, answer }) => ({ state, answer }))).toEqual([
-    { state: 'answered', answer: 'Needs' },
+    { state: 'skipped', answer: null },
     { state: 'skipped', answer: null },
     { state: 'answered', answer: 'Remove slice — removed' },
     { state: 'answered', answer: 'Cancel' },
