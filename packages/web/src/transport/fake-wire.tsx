@@ -45,10 +45,13 @@ export function renderOnWire(page: ReactNode) {
 export function openWire<Frame>() {
   const sent: Frame[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
+  const booked = new Set<() => void>();
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Frame), close: () => undefined }), {
     frames: { request: () => 1, cancel: () => undefined },
-    timer: () => () => undefined,
+    timer: (callback) => (booked.add(callback), () => void booked.delete(callback)),
   });
   act(() => events?.opened());
-  return { sent, events, socket };
+  /** Lets every booked timer (a lingering view's 30 s, a reconnect wait) run now. */
+  const elapse = () => act(() => [...booked].forEach((callback) => (booked.delete(callback), callback())));
+  return { sent, events, socket, elapse };
 }

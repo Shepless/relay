@@ -3,9 +3,12 @@ import { expect, test } from 'vitest';
 import type { FrameScheduler } from './raf-batcher';
 import { RelaySocket, type StreamChunk } from './ws';
 
+const LINGER_MS = 30_000;
+
 /**
  * A socket on a fake wire: what it sends lands in `sent`; `say` delivers a server message on the latest connection;
- * `tick` runs one frame; `lose` drops the connection and `wait` runs the reconnect the socket booked (its delay in `waits`).
+ * `tick` runs one frame; `lose` drops the connection and `wait` runs the reconnect the socket booked (its delay in `waits`);
+ * the 30 s timers of lingering views are kept apart (`lingers`), and `expire` runs them.
  */
 function connect() {
   const sent: Record<string, unknown>[] = [];
@@ -17,11 +20,12 @@ function connect() {
   let opens = 0;
   const waits: number[] = [];
   let retry: (() => void) | undefined;
+  const lingers = new Set<() => void>();
   const socket = new RelaySocket(
     (handlers) => ((events = handlers), opens++, { send: (text) => void sent.push(JSON.parse(text) as Record<string, unknown>), close: () => undefined }),
     {
       frames,
-      timer: (callback, ms) => (waits.push(ms), (retry = callback), () => (retry = undefined)),
+      timer: (callback, ms) => (ms === LINGER_MS ? (lingers.add(callback), () => void lingers.delete(callback)) : (waits.push(ms), (retry = callback), () => (retry = undefined))),
       onProtocolError: (problem) => void problems.push(problem),
     },
   );
@@ -36,7 +40,8 @@ function connect() {
     retry = undefined;
     due?.();
   };
-  return { socket, sent, problems, say, tick, lose: () => events?.closed(), open: () => events?.opened(), wait, waits, opens: () => opens };
+  const expire = () => [...lingers].forEach((callback) => (lingers.delete(callback), callback()));
+  return { socket, sent, problems, say, tick, lose: () => events?.closed(), open: () => events?.opened(), wait, waits, opens: () => opens, lingers, expire };
 }
 
 const CHECK_LOG = { name: 'checkLog', projectId: 'p-a', runId: '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as RunId } as const;
@@ -47,7 +52,7 @@ const line = (subId: unknown, seq: number, text: string) => ({ type: 'stream.del
 const project = (title: string) => ({ projectId: 'p-a', engine: 'cold', summary: { title, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } });
 
 test('typed RPC checks input before sending and answers against the contract; views share one subscription per ref and keep its newest valid patch', async () => {
-  const { socket, sent, problems, say, lose } = connect();
+  const { socket, sent, problems, say, lose, expire } = connect();
 
   await expect(socket.call('global.settings.set', { changes: { theme: 'neon' as 'pitch' } })).rejects.toMatchObject({ code: 'invalid' });
   expect(sent).toEqual([]);
@@ -83,6 +88,7 @@ test('typed RPC checks input before sending and answers against the contract; vi
   expect(sent).toHaveLength(subsSent);
   expect(socket.views.get()[subId]).toMatchObject({ status: 'ready', rev: 2 });
   socket.unsubscribeView(subId);
+  expire();
   expect(sent.at(-1)).toEqual({ type: 'view.unsub', subId });
   expect(socket.views.get()).toEqual({});
 
@@ -90,6 +96,101 @@ test('typed RPC checks input before sending and answers against the contract; vi
   lose();
   await expect(lost).rejects.toMatchObject({ code: 'failed' });
   expect(socket.views.get()[kept]).toMatchObject({ status: 'error' });
+});
+
+const patched = (subId: string, rev: number, title: string) => ({ type: 'view.patch', subId, rev, view: { name: 'projects', value: { projects: [project(title)] } } });
+const unsubs = (sent: readonly Record<string, unknown>[]) => sent.filter((message) => message['type'] === 'view.unsub');
+
+test('a live view outlives its last reader for 30 s: returning sends nothing and shows what arrived meanwhile; expiry ends it and ignores late patches', () => {
+  const { socket, sent, say, lingers, expire } = connect();
+  const subId = socket.subscribeView({ name: 'projects' });
+  say(patched(subId, 1, 'one'));
+  socket.unsubscribeView(subId);
+  expect(lingers.size).toBe(1);
+  const before = sent.length;
+  say(patched(subId, 2, 'two'));
+
+  expect(socket.subscribeView({ name: 'projects' })).toBe(subId);
+  expect(sent).toHaveLength(before);
+  expect(lingers.size).toBe(0);
+  expect(socket.views.get()[subId]).toEqual({ status: 'ready', rev: 2, value: { projects: [project('two')] } });
+
+  socket.unsubscribeView(subId);
+  expire();
+  expect(sent.at(-1)).toEqual({ type: 'view.unsub', subId });
+  expect(socket.views.get()).toEqual({});
+  say(patched(subId, 3, 'late'));
+  expect(socket.views.get()).toEqual({});
+});
+
+test('at most 16 views linger: the 17th to lose its last reader releases the oldest at once', () => {
+  const { socket, sent, lingers } = connect();
+  const ids = Array.from({ length: 17 }, (_, at) => socket.subscribeView({ name: 'projectWorkflows', projectId: `p${at}` }));
+  ids.forEach((subId, at) => {
+    socket.unsubscribeView(subId);
+    expect(unsubs(sent)).toHaveLength(Math.max(0, at - 15));
+  });
+  expect(unsubs(sent)).toEqual([{ type: 'view.unsub', subId: ids[0] }]);
+  expect(lingers.size).toBe(16);
+  expect(Object.keys(socket.views.get())).toEqual(ids.slice(1));
+});
+
+test('only a live view lingers: an ended one, an errored one and a source view are released, so a returning reader subscribes afresh', () => {
+  const { socket, sent, say } = connect();
+  const subs = () => sent.filter((message) => message['type'] === 'view.sub');
+
+  const lingering = socket.subscribeView({ name: 'projects' });
+  say(patched(lingering, 1, 'one'));
+  socket.unsubscribeView(lingering);
+  say({ type: 'sub.error', subId: lingering, error: { code: 'failed', message: 'the engine stopped' } }); // ended while no reader held it
+  expect(socket.views.get()).toEqual({});
+  const fresh = socket.subscribeView({ name: 'projects' });
+  expect(fresh).not.toBe(lingering);
+  expect(subs().at(-1)).toMatchObject({ subId: fresh });
+
+  say({ type: 'sub.error', subId: fresh, error: { code: 'failed', message: 'the engine stopped' } });
+  socket.unsubscribeView(fresh); // its last reader leaves an errored view
+  expect(sent.at(-1)).toEqual({ type: 'view.unsub', subId: fresh });
+  expect(socket.views.get()).toEqual({});
+
+  const source = socket.subscribeView({ name: 'source', projectId: 'p-a' });
+  socket.unsubscribeView(source);
+  expect(sent.at(-1)).toEqual({ type: 'view.unsub', subId: source });
+});
+
+test('a lost connection forgets lingering views without resubscribing them, and still shows a view with a reader why; close() cancels every linger timer', () => {
+  const { socket, sent, say, lose, wait, lingers, waits } = connect();
+  const lingering = socket.subscribeView({ name: 'projects' });
+  say(patched(lingering, 1, 'one'));
+  const held = socket.subscribeView({ name: 'projectWorkflows', projectId: 'p-a' });
+  socket.unsubscribeView(lingering);
+  expect(lingers.size).toBe(1);
+
+  lose();
+  expect(lingers.size).toBe(0);
+  expect(socket.views.get()).toEqual({ [held]: { status: 'error', message: 'The connection to Relay was lost' } });
+  const before = sent.length;
+  wait();
+  expect(sent.slice(before)).toEqual([{ type: 'view.sub', subId: held, view: { name: 'projectWorkflows', projectId: 'p-a' } }]);
+
+  socket.unsubscribeView(held);
+  expect(lingers.size).toBe(1);
+  socket.close();
+  expect(lingers.size).toBe(0);
+  expect(socket.views.get()).toEqual({});
+  expect(unsubs(sent)).toEqual([]); // nothing is said on a connection that is gone
+
+  // A `views` listener that closes the socket while a lingering view is forgotten leaves it closed, with no reconnect booked.
+  const closing = connect();
+  const other = closing.socket.subscribeView({ name: 'projects' });
+  closing.socket.unsubscribeView(other);
+  closing.socket.views.subscribe(() => closing.socket.close());
+  closing.lose();
+  closing.wait();
+  expect(closing.socket.connection.get()).toBe('closed');
+  expect(closing.opens()).toBe(1);
+  expect(closing.waits).toEqual([]);
+  expect(waits).toEqual([500]);
 });
 
 test('once closed on purpose, nothing reconnects: a call fails, a view or stream ends at once, and nothing is sent', async () => {

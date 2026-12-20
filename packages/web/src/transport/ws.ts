@@ -17,7 +17,7 @@ export interface StreamListener {
   onEnd(message: string): void;
 }
 
-/** One server subscription to a view, shared by every reader of the same ref; kept until its last reader leaves. */
+/** One server subscription to a view, shared by every reader of the same ref; kept until its last reader leaves and, if live, a linger after. */
 interface SharedView {
   readonly subId: string;
   readonly view: ViewRef;
@@ -83,6 +83,16 @@ const retryWait = (attempt: number): number => Math.min(500 * 2 ** attempt, 10_0
 /** Streams that can pick up past what was shown (`after`); any other ends with the connection, for its subscriber to restart. */
 const RESUMABLE = new Set<StreamRef['name']>(['chat', 'pipeline']);
 
+/** How long a live view outlives its last reader, so a screen returned to within it shows live data at once. */
+const LINGER_MS = 30_000;
+/** At most this many views linger; the oldest is released as soon as one more would. */
+const LINGER_MAX = 16;
+/**
+ * Views that never linger: `source` holds a repo watcher in the engine per subscription, and only a new subscription
+ * re-reads a snapshot that failed, which is how its screen retries.
+ */
+const UNLINGERED = new Set<ViewName>(['source']);
+
 const browserTimer: Timer = (callback, ms) => {
   const handle = setTimeout(callback, ms);
   return () => clearTimeout(handle);
@@ -106,6 +116,8 @@ export class RelaySocket {
   /** Each followed view by its ref's JSON, and the same by its subscription id. */
   private readonly viewsByRef = new Map<string, SharedView>();
   private readonly viewsById = new Map<string, SharedView>();
+  /** Views with no reader still subscribed until their timer fires, by ref key; the oldest first. */
+  private readonly lingering = new Map<string, { readonly shared: SharedView; readonly cancel: () => void }>();
   private readonly streams = new Map<string, FollowedStream>();
   private readonly frames: FrameScheduler;
   private readonly timer: Timer;
@@ -140,13 +152,14 @@ export class RelaySocket {
 
   /**
    * Reads a view; its state is `views.get()[subId]` until this reader calls `unsubscribeView(subId)`. Readers of the
-   * same ref share one server subscription, so a later reader sees the current entry at once.
+   * same ref share one server subscription, so a later reader sees the current entry at once, also one that is
+   * lingering after its last reader left.
    */
   subscribeView(view: ViewRef): string {
     const key = JSON.stringify(view);
     const shared = this.viewsByRef.get(key);
     if (shared !== undefined) {
-      shared.readers++;
+      if (shared.readers++ === 0) this.stopLingering(shared);
       return shared.subId;
     }
     const added: SharedView = { subId: `v${this.nextSubId++}`, view, key, readers: 1 };
@@ -163,18 +176,50 @@ export class RelaySocket {
     if (shared !== undefined && this.wire !== undefined && this.views.get()[subId]?.status === 'error') this.resubscribeView(shared);
   }
 
-  /** One reader leaves; the subscription ends when the last one does. */
+  /**
+   * One reader leaves. When the last one does, a live view lingers `LINGER_MS` (up to `LINGER_MAX` views) before its
+   * subscription ends, so a reader returning meanwhile attaches to it with no wire traffic; a view that ended or
+   * cannot linger ends now, so a returning reader subscribes afresh.
+   */
   unsubscribeView(subId: string): void {
     const shared = this.viewsById.get(subId);
     if (shared === undefined || --shared.readers > 0) return;
-    this.viewsById.delete(subId);
+    const status = this.views.get()[subId]?.status;
+    if (this.wire === undefined || UNLINGERED.has(shared.view.name) || (status !== 'ready' && status !== 'loading')) return this.release(shared);
+    this.lingering.set(shared.key, { shared, cancel: this.timer(() => this.release(shared), LINGER_MS) });
+    const oldest = this.lingering.values().next().value;
+    if (this.lingering.size > LINGER_MAX && oldest !== undefined) this.release(oldest.shared);
+  }
+
+  /** Ends a view's subscription and forgets its state. */
+  private release(shared: SharedView): void {
+    this.stopLingering(shared);
+    this.viewsById.delete(shared.subId);
     this.viewsByRef.delete(shared.key);
-    if (this.wire !== undefined) this.send({ type: 'view.unsub', subId });
+    if (this.wire !== undefined) this.send({ type: 'view.unsub', subId: shared.subId });
     this.views.update((views) => {
       const rest = { ...views };
-      delete rest[subId];
+      delete rest[shared.subId];
       return rest;
     });
+  }
+
+  private stopLingering(shared: SharedView): void {
+    this.lingering.get(shared.key)?.cancel();
+    this.lingering.delete(shared.key);
+  }
+
+  /** Forgets every lingering view without a word to the server (the connection is gone) and returns their ids. */
+  private forgetLingering(): ReadonlySet<string> {
+    const forgotten = new Set<string>();
+    for (const { shared, cancel } of this.lingering.values()) {
+      cancel();
+      this.viewsById.delete(shared.subId);
+      this.viewsByRef.delete(shared.key);
+      forgotten.add(shared.subId);
+    }
+    this.lingering.clear();
+    return forgotten;
   }
 
   /**
@@ -287,11 +332,12 @@ export class RelaySocket {
     }, retryWait(this.attempts++));
   }
 
-  /** Every call fails and every view shows why (in one store update); the streams `ending` picks end. */
+  /** Every call fails, every view with a reader shows why and lingering ones are forgotten (in one store update); the streams `ending` picks end. */
   private endAll(ending: (followed: FollowedStream) => boolean): void {
     this.rpc.failAll(new RpcFailure('failed', LOST));
     const failed: ViewEntry = { status: 'error', message: LOST };
-    this.views.update((views) => Object.fromEntries(Object.keys(views).map((subId) => [subId, failed])));
+    const forgotten = this.forgetLingering();
+    this.views.update((views) => Object.fromEntries(Object.keys(views).filter((subId) => !forgotten.has(subId)).map((subId) => [subId, failed])));
     for (const [subId, followed] of [...this.streams]) {
       if (!ending(followed)) continue;
       this.streams.delete(subId);
@@ -363,9 +409,11 @@ export class RelaySocket {
     this.onProtocolError(issues);
   }
 
-  /** The server ended a subscription: a view keeps its readers and shows why until retried or reconnected; a stream ends. */
+  /** The server ended a subscription: a view keeps its readers and shows why until retried or reconnected (a lingering one has none and is released); a stream ends. */
   private subscriptionEnded(subId: string, message: string): void {
-    if (this.views.get()[subId] !== undefined) this.setView(subId, { status: 'error', message });
+    const shared = this.viewsById.get(subId);
+    if (shared !== undefined && this.lingering.has(shared.key)) this.release(shared);
+    else if (this.views.get()[subId] !== undefined) this.setView(subId, { status: 'error', message });
     const followed = this.streams.get(subId);
     this.streams.delete(subId);
     if (followed !== undefined) endStream(followed, message);

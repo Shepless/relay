@@ -33,7 +33,7 @@ afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); 
 
 /** The card mounted on a fake wire: `show` pushes its `roadmapScope` view, `unmount` takes it away. */
 function mount(items: readonly RoadmapItem[]) {
-  const { sent, events, socket } = openWire<Sent>();
+  const { sent, events, socket, elapse } = openWire<Sent>();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   const render = (shown: readonly RoadmapItem[]) => act(() => root.render(
@@ -48,6 +48,7 @@ function mount(items: readonly RoadmapItem[]) {
     sent,
     subs,
     render,
+    elapse,
     show: (value: Scope) => act(async () => events?.message(JSON.stringify({ type: 'view.patch', subId: subs().at(-1)?.subId, rev: (rev += 1), view: { name: 'roadmapScope', value } }))),
     unmount: () => act(() => roots.splice(roots.indexOf(root), 1)[0]?.unmount()),
   };
@@ -88,6 +89,7 @@ test('a card holds one roadmapScope subscription for its sorted ids, updates in 
   expect(text()).toContain('19 of 19 merged');
   const subId = card.subs()[0]?.subId;
   card.unmount();
+  card.elapse(); // the view lingers 30 s after its card
   expect(card.sent.filter((message) => message.type === 'view.unsub')).toEqual([{ type: 'view.unsub', subId }]);
 });
 test('a growing exchange keeps its new entities marked as theirs while their view loads, and changes netting to nothing hold no view', async () => {
@@ -96,6 +98,7 @@ test('a growing exchange keeps its new entities marked as theirs while their vie
   await card.show({ milestones: [liveMilestone(1)], slices: [live(1, 1), live(2, 1)] });
   card.render([first, item(2, [milestoneChange(2)], [sliceChange(3, 2)])]);
   expect(card.subs()).toHaveLength(2);
+  card.elapse();
   expect(card.sent.filter((message) => message.type === 'view.unsub')).toHaveLength(1);
   await act(async () => all(`[data-milestone="${mid(2)}"] button`)[0]?.click());
   expect(all('[aria-label="Added"]')).toHaveLength(2); // the last view never asked for slice 3 or milestone 2

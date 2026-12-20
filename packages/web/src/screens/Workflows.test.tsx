@@ -14,7 +14,7 @@ beforeAll(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   globalThis.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} } as unknown as typeof DOMMatrixReadOnly;
 });
-type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
+type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string; readonly projectId?: string } };
 const FEATURE = {
   ...DEFAULT_WORKFLOW_TEMPLATES.feature, id: 'wf-feature',
   steps: DEFAULT_WORKFLOW_TEMPLATES.feature.steps.map((step) => (step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'opus' }] } : step)),
@@ -45,8 +45,8 @@ function renderWorkflows(workflows: readonly object[], projectId: string | null 
   root = createRoot(host);
   act(() => root?.render(<TransportProvider socket={socket}><TooltipProvider><Workflows projectId={projectId} /></TooltipProvider></TransportProvider>));
   let rev = 0;
-  const show = (name: string, value: object) => {
-    const subId = sent.findLast((message) => message.view?.name === name)?.subId;
+  const show = (name: string, value: object, projectId?: string) => {
+    const subId = sent.findLast((message) => message.view?.name === name && (projectId === undefined || message.view.projectId === projectId))?.subId;
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } })));
   };
   show('projects', { projects: ['Alpha', 'Beta'].map((title, i) => ({
@@ -62,7 +62,7 @@ function renderWorkflows(workflows: readonly object[], projectId: string | null 
   /** The server's `workflows` view changed: what a save, reset or Replace model sends back. */
   const showWorkflows = (next: readonly object[]) => show('workflows', { workflows: next.map(row) });
   /** The server's `projectWorkflows` view for the project: each row says where the workflow is defined. */
-  const showProject = (next: readonly object[]) => show('projectWorkflows', { workflows: next });
+  const showProject = (next: readonly object[], projectId?: string) => show('projectWorkflows', { workflows: next }, projectId);
   const views = (name: string) => sent.filter((message) => message.type === 'view.sub' && message.view?.name === name).map((message) => message.view);
   return { calls, answer, showWorkflows, showProject, views };
 }
@@ -293,7 +293,7 @@ test('in This Project scope a save, a project-only delete and Replace model all 
   click(byLabel('Add Test / Check'));
   // Replace model counts only the overrides (Research's and Hotfix's slots, not Feature's Opus), and names the project.
   chooseScope('Alpha');
-  screen.showProject(PROJECT_ROWS);
+  screen.showProject(PROJECT_ROWS, 'p1'); // Alpha's view lingered: no new subscription, so not the latest sent (Beta's)
   click(byText('Replace model'));
   const models = RESEARCH.steps.filter((step) => step.models.length > 0).length;
   expect(dialog()?.textContent).toContain(`Replaces ${models * 2} slots across 2 workflows`);
