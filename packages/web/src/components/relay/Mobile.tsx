@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
-import { navigate } from '../../layouts/nav';
+import { navigate, useDrillDirection } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Icon } from './Icon';
 import { PageHeader } from './Shell';
@@ -29,10 +29,26 @@ export function PickerTitle({ children, leading, onClick }: { readonly children:
   );
 }
 
+function BodyPane({ children, flush, end, dir }: { readonly children: ReactNode; readonly flush?: boolean | undefined; readonly end?: boolean | undefined; readonly dir: 'push' | 'pop' | null }) {
+  // `mt-auto` on the first child, not `justify-end` on the scroller: a justified overflow clips its start above the scroll top
+  return (
+    <div
+      data-dir={dir ?? undefined}
+      className={cn(
+        'flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [&>*]:shrink-0',
+        !flush && 'p-4',
+        end && '[&>*:first-child]:mt-auto',
+        dir && 'motion-drill',
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** The scrolling body of a mobile screen; `end` sits a short body at the bottom while a tall one still scrolls from its top. */
 export function MobileBody({ children, flush, end }: { readonly children: ReactNode; readonly flush?: boolean | undefined; readonly end?: boolean }) {
-  // `mt-auto` on the first child, not `justify-end` on the scroller: a justified overflow clips its start above the scroll top
-  return <div className={cn('flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto [&>*]:shrink-0', !flush && 'p-4', end && '[&>*:first-child]:mt-auto')}>{children}</div>;
+  return <BodyPane flush={flush} end={end} dir={useDrillDirection()}>{children}</BodyPane>;
 }
 
 /** Sticky action bar above the tab bar. */
@@ -70,14 +86,17 @@ interface DrillPageProps {
  */
 export function DrillPage({ title, backLabel, backTo, meta, actions, header, below, footer, overlays, flush, children }: DrillPageProps) {
   const slot = useHeaderSlot();
+  const dir = useDrillDirection();
   useMobileBack({ label: backLabel, onBack: () => navigate(backTo) });
   return (
     <>
       <PageHeader title={title} meta={meta} actions={actions} />
       {slot === null && <DrillBar backLabel={backLabel} onBack={() => navigate(backTo)} meta={meta} />}
-      {header != null ? <div className="shrink-0">{header}</div> : null}
-      {below != null ? <div className="shrink-0">{below}</div> : null}
-      <MobileBody flush={flush}>{children}</MobileBody>
+      <div data-dir={dir ?? undefined} className={cn('flex min-h-0 flex-1 flex-col', dir && 'motion-drill')}>
+        {header != null ? <div className="shrink-0">{header}</div> : null}
+        {below != null ? <div className="shrink-0">{below}</div> : null}
+        <BodyPane flush={flush} dir={null}>{children}</BodyPane>
+      </div>
       {footer ? <MobileFooter>{footer}</MobileFooter> : null}
       {overlays}
     </>

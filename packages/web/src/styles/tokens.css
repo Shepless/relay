@@ -23,6 +23,11 @@
   /* Every slide-over and modal opens and closes this fast (the `motion-sheet` / `motion-fade` classes below). */
   --overlay-open: 160ms;
   --overlay-close: 140ms;
+  /* Directional drill, screen fade, and tab slide durations (zeroed under prefers-reduced-motion). */
+  --motion-push: 150ms;
+  --motion-pop: 130ms;
+  --motion-screen: 120ms;
+  --motion-tab: 110ms;
   /* Decelerate into place, accelerate away. */
   --ease-drawer-open: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-drawer-close: cubic-bezier(0.4, 0, 1, 1);
@@ -73,6 +78,10 @@
     --default-transition-duration: 0ms;
     --overlay-open: 0ms;
     --overlay-close: 0ms;
+    --motion-push: 0ms;
+    --motion-pop: 0ms;
+    --motion-screen: 0ms;
+    --motion-tab: 0ms;
   }
 }
 
@@ -255,6 +264,60 @@
 @media (max-width: 767.98px) {
   .motion-sheet[data-state='open'][data-side='right'] { animation-name: sheet-in-bottom; }
   .motion-sheet[data-state='closed'][data-side='right'] { animation-name: sheet-out-bottom; }
+}
+
+/*
+ * Directional drill push/pop, sibling screen fade, and tab slide micro-motion: compositor-only (`translate3d` + `opacity`,
+ * no `filter`, no `var()` in keyframes). `backwards` fill avoids leaving a lingering `transform` that traps fixed children.
+ */
+@keyframes drill-push-in {
+  from { transform: translate3d(18px, 0, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes drill-pop-in {
+  from { transform: translate3d(-14px, 0, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes tab-slide-right {
+  from { transform: translate3d(8px, 0, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes tab-slide-left {
+  from { transform: translate3d(-8px, 0, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+
+.motion-drill {
+  animation-fill-mode: backwards;
+}
+.motion-drill[data-dir='push'] {
+  animation-name: drill-push-in;
+  animation-duration: var(--motion-push);
+  animation-timing-function: var(--ease-drawer-open);
+}
+.motion-drill[data-dir='pop'] {
+  animation-name: drill-pop-in;
+  animation-duration: var(--motion-pop);
+  animation-timing-function: var(--ease-drawer-open);
+}
+.motion-screen {
+  animation-name: overlay-fade-in;
+  animation-duration: var(--motion-screen);
+  animation-timing-function: var(--ease-drawer-open);
+  animation-fill-mode: backwards;
+}
+.motion-tab {
+  animation-fill-mode: backwards;
+}
+.motion-tab[data-dir='right'] {
+  animation-name: tab-slide-right;
+  animation-duration: var(--motion-tab);
+  animation-timing-function: var(--ease-drawer-open);
+}
+.motion-tab[data-dir='left'] {
+  animation-name: tab-slide-left;
+  animation-duration: var(--motion-tab);
+  animation-timing-function: var(--ease-drawer-open);
 }
 
 /* ── Surface tints ─────────────────────────────────────────────────────────────── */

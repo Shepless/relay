@@ -1,5 +1,7 @@
 import { type ComponentProps, type ReactNode, memo, useEffect, useId, useRef, useState } from 'react';
+import { cn } from '../../ui/cn';
 import { Button, IconButton } from '../relay/Button';
+import { Icon } from '../relay/Icon';
 import { ChangeBadge, DiffStat, Hunks, lineId, sameControls, Truncated, useSyntax } from './DiffFile';
 import type { DiffFileData, FullFiles } from './diff-state';
 import type { Focus } from './LookClosely';
@@ -51,9 +53,10 @@ function Change({ file, onOpen, review, focus }: {
   return (
     <section id={id} aria-label={file.path} className="min-w-0 rounded-lg border border-hairline bg-card">
       <div className="flex items-center">
-        <Button variant="ghost" icon={expanded ? 'chevron-down' : 'chevron-right'}
+        <Button variant="ghost"
           className="h-auto pointer-coarse:h-auto min-w-0 flex-1 touch-row gap-2 px-2.5 py-2"
           aria-label={file.status + ' ' + file.path} aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
+          <Icon name="chevron-right" size={14} className={cn('motion-safe:transition-transform duration-150', expanded && 'rotate-90')} />
           <ChangeBadge status={file.status} />
           <span className="flex min-w-0 flex-1 flex-col text-left md:flex-row md:items-center md:gap-1.5">
             <span className="truncate font-medium">{file.path.slice(split)}</span>
@@ -65,7 +68,7 @@ function Change({ file, onOpen, review, focus }: {
         {onOpen && <IconButton icon="external-link" label={`Open full diff for ${file.path}`} onClick={() => onOpen(file.path)}
           className="text-muted-foreground" />}
       </div>
-      {expanded && <SourceDiff id={id} file={file} review={review} />}
+      {expanded && <div className="motion-screen"><SourceDiff id={id} file={file} review={review} /></div>}
     </section>
   );
 }

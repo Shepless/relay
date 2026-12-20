@@ -195,6 +195,39 @@ const safeDecode = (segment: string): string => {
 /** Told by `navigate` itself: a replace fires no browser event, and a push's `hashchange` comes a task later. */
 const listeners = new Set<() => void>();
 
+type DrillDirection = 'push' | 'pop' | null;
+
+const hasParam = (params: URLSearchParams, key: string): boolean => {
+  const value = params.get(key);
+  return value !== null && value !== '';
+};
+
+/** How deep the owner has drilled within the current screen (0 on home or a top-level list). */
+export function navDepthOf(location: AppLocation): number {
+  if (location.kind !== 'project') return 0;
+  let depth = 0;
+  if (hasParam(location.params, 'milestone') || hasParam(location.params, 'release') || hasParam(location.params, 'trigger')) depth += 1;
+  if (hasParam(location.params, 'slice')) depth += 1;
+  return depth;
+}
+
+const screenKeyOf = (location: AppLocation): string =>
+  location.kind === 'project' ? `${location.kind}:${location.projectId}:${location.screen}` : location.kind;
+
+let lastNav: { readonly hash: string; readonly key: string; readonly depth: number; readonly dir: DrillDirection } | null = null;
+
+function syncDrillState(hash: string): DrillDirection {
+  if (lastNav !== null && lastNav.hash === hash) return lastNav.dir;
+  const location = parseHash(hash);
+  const key = screenKeyOf(location);
+  const depth = navDepthOf(location);
+  const dir: DrillDirection = lastNav === null || lastNav.key !== key
+    ? null
+    : depth > lastNav.depth ? 'push' : depth < lastNav.depth ? 'pop' : null;
+  lastNav = { hash, key, depth, dir };
+  return dir;
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   window.addEventListener('hashchange', listener);
@@ -203,6 +236,7 @@ function subscribe(listener: () => void): () => void {
     listeners.delete(listener);
     window.removeEventListener('hashchange', listener);
     window.removeEventListener('popstate', listener);
+    if (listeners.size === 0) lastNav = null;
   };
 }
 
@@ -260,6 +294,15 @@ const currentHash = () => window.location.hash;
 export function useLocation(): AppLocation {
   const hash = useSyncExternalStore(subscribe, currentHash, () => '');
   return useMemo(() => parseHash(hash), [hash]);
+}
+
+/**
+ * Whether the latest navigation drilled deeper (`'push'`) or stepped back (`'pop'`) on the same screen.
+ * Shared across the active hash store so newly mounted drill panes and returning lists read the transition on frame 1.
+ */
+export function useDrillDirection(): DrillDirection {
+  const hash = useSyncExternalStore(subscribe, currentHash, () => '');
+  return syncDrillState(hash);
 }
 
 /** The roadmap items a link opens the Work screen on. */

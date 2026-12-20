@@ -2,9 +2,9 @@
 import { act, useState } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AppShell } from '../../layouts/AppShell';
-import type { AppLocation } from '../../layouts/nav';
+import { navigate, useLocation, type AppLocation } from '../../layouts/nav';
 import { pageRoot, unmountPages } from '../../transport/fake-wire';
-import { DrillPage } from './Mobile';
+import { DrillPage, MobileBody } from './Mobile';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './Panel';
 import { DetailHeader, MasterDetail, Rail, RailItem } from './Templates';
 
@@ -182,4 +182,94 @@ test('DrillPage renders short title in TopBar and full DetailHeader plus below r
   expect(body).not.toBeNull();
   expect(Boolean(detailHeaders[0]!.compareDocumentPosition(tablist!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   expect(Boolean(tablist!.compareDocumentPosition(body!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+});
+
+test('MasterDetail sets data-dir push/pop on desktop inline drill and phone local push/pop', () => {
+  function DesktopDemo() {
+    const [drilled, setDrilled] = useState(false);
+    return (
+      <MasterDetail
+        rail={<Rail label="Milestones"><RailItem selected onClick={() => undefined}>M143</RailItem></Rail>}
+        detailHeader={<h2>Parent</h2>}
+        drill={drilled ? <button type="button" onClick={() => setDrilled(false)}>Back to parent</button> : undefined}
+      >
+        <button type="button" onClick={() => setDrilled(true)}>Open drill</button>
+      </MasterDetail>
+    );
+  }
+
+  const root = pageRoot();
+  act(() => root.render(<DesktopDemo />));
+  const initialSection = document.querySelector('section') as HTMLElement;
+  expect(initialSection.getAttribute('data-dir')).toBeNull();
+  expect(initialSection.className).not.toContain('motion-drill');
+
+  act(() => document.querySelector<HTMLButtonElement>('section button')?.click());
+  const drilledSection = document.querySelector('section') as HTMLElement;
+  expect(drilledSection.getAttribute('data-dir')).toBe('push');
+  expect(drilledSection.className).toContain('motion-drill');
+
+  act(() => document.querySelector<HTMLButtonElement>('section button')?.click());
+  const parentSection = document.querySelector('section') as HTMLElement;
+  expect(parentSection.getAttribute('data-dir')).toBe('pop');
+  expect(parentSection.className).toContain('motion-drill');
+  act(() => root.unmount());
+
+  setPhone(true);
+  function PhoneDemo() {
+    return (
+      <MasterDetail
+        rail={<Rail label="Triggers"><RailItem onClick={() => undefined}>Nightly</RailItem></Rail>}
+        detailHeader={<h2>Nightly detail</h2>}
+      >
+        <p>Output</p>
+      </MasterDetail>
+    );
+  }
+  const phoneRoot = pageRoot();
+  act(() => phoneRoot.render(<PhoneDemo />));
+  const railWrapper = () => document.querySelector('aside[aria-label="Triggers"]')?.parentElement as HTMLElement;
+  expect(railWrapper().getAttribute('data-dir')).toBeNull();
+
+  act(() => document.querySelector<HTMLElement>('[role="option"]')?.click());
+  const pushedPane = document.querySelector('section') as HTMLElement;
+  expect(pushedPane.getAttribute('data-dir')).toBe('push');
+  expect(pushedPane.className).toContain('motion-drill');
+
+  act(() => byLabel('Back to List')?.click());
+  expect(railWrapper().getAttribute('data-dir')).toBe('pop');
+  expect(railWrapper().className).toContain('motion-drill');
+});
+
+test('URL-driven DrillPage and MobileBody apply single directional motion-drill markers on push and pop', () => {
+  setPhone(true);
+  function Flow() {
+    const location = useLocation();
+    const drilled = location.params.has('milestone');
+    if (drilled) {
+      return (
+        <DrillPage title="M143" backLabel="Roadmap" backTo="#/p/p1/work">
+          <p>Milestone body</p>
+        </DrillPage>
+      );
+    }
+    return <MobileBody><p>Milestone list</p></MobileBody>;
+  }
+
+  const root = pageRoot();
+  act(() => root.render(<Flow />));
+  const initialBody = Array.from(document.querySelectorAll('p')).find((el) => el.textContent === 'Milestone list')?.parentElement as HTMLElement;
+  expect(initialBody.getAttribute('data-dir')).toBeNull();
+
+  act(() => navigate('#/p/p1/work?milestone=m143'));
+  const pushedBody = Array.from(document.querySelectorAll('p')).find((el) => el.textContent === 'Milestone body')?.parentElement as HTMLElement;
+  const pushedWrapper = pushedBody.parentElement as HTMLElement;
+  expect(pushedWrapper.getAttribute('data-dir')).toBe('push');
+  expect(pushedWrapper.className).toContain('motion-drill');
+  expect(pushedBody.className).not.toContain('motion-drill');
+
+  act(() => navigate('#/p/p1/work'));
+  const poppedBody = Array.from(document.querySelectorAll('p')).find((el) => el.textContent === 'Milestone list')?.parentElement as HTMLElement;
+  expect(poppedBody.getAttribute('data-dir')).toBe('pop');
+  expect(poppedBody.className).toContain('motion-drill');
 });

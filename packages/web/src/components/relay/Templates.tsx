@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
+import { useDrillDirection } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -244,8 +245,43 @@ interface MasterDetailProps {
   readonly children: ReactNode;
 }
 
+type DrillDir = 'push' | 'pop' | null;
+
+interface DrillMotionState {
+  readonly phone: boolean;
+  readonly pushed: boolean;
+  readonly drilled: boolean;
+  readonly urlDir: DrillDir;
+  readonly paneDir: DrillDir;
+  readonly railDir: DrillDir;
+}
+
+function nextDrillMotion(prev: DrillMotionState, phone: boolean, pushed: boolean, drilled: boolean, urlDir: DrillDir): { readonly paneDir: DrillDir; readonly railDir: DrillDir } {
+  if (prev.phone === phone) {
+    if (drilled !== prev.drilled) return { paneDir: drilled ? 'push' : 'pop', railDir: null };
+    if (pushed !== prev.pushed) return pushed ? { paneDir: 'push', railDir: null } : { paneDir: null, railDir: 'pop' };
+  }
+  const showPane = !phone || pushed;
+  return {
+    paneDir: showPane ? urlDir : null,
+    railDir: !showPane && urlDir === 'pop' ? 'pop' : null,
+  };
+}
+
+function useMasterDetailMotion(phone: boolean, pushed: boolean, drilled: boolean): { readonly paneDir: DrillDir; readonly railDir: DrillDir } {
+  const urlDir = useDrillDirection();
+  const [prev, setPrev] = useState<DrillMotionState>({ phone, pushed, drilled, urlDir, paneDir: null, railDir: null });
+  if (prev.phone !== phone || prev.pushed !== pushed || prev.drilled !== drilled || prev.urlDir !== urlDir) {
+    const next = nextDrillMotion(prev, phone, pushed, drilled, urlDir);
+    setPrev({ phone, pushed, drilled, urlDir, ...next });
+    return next;
+  }
+  return { paneDir: prev.paneDir, railDir: prev.railDir };
+}
+
 interface MasterDetailPaneProps {
   readonly drill: ReactNode;
+  readonly paneDir: DrillDir;
   readonly pushed: boolean;
   readonly showInlineDrillBar: boolean;
   readonly detail: { readonly backLabel: string; readonly onBack: () => void };
@@ -254,10 +290,12 @@ interface MasterDetailPaneProps {
   readonly children: ReactNode;
 }
 
-function MasterDetailPane({ drill, pushed, showInlineDrillBar, detail, detailHeader, listBar, children }: MasterDetailPaneProps) {
-  if (drill != null) return <section className="flex min-h-0 min-w-0 flex-1 flex-col">{drill}</section>;
+function MasterDetailPane({ drill, paneDir, pushed, showInlineDrillBar, detail, detailHeader, listBar, children }: MasterDetailPaneProps) {
+  const dirAttr = paneDir ?? undefined;
+  const motion = cn('flex min-h-0 min-w-0 flex-1 flex-col', paneDir && 'motion-drill');
+  if (drill != null) return <section key="drill" data-dir={dirAttr} className={motion}>{drill}</section>;
   return (
-    <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <section key="parent" data-dir={dirAttr} className={motion}>
       {pushed && showInlineDrillBar && <DrillBar autoFocus backLabel={detail.backLabel} onBack={detail.onBack} />}
       {detailHeader != null && <div className="flex shrink-0 flex-col gap-2.5 px-4 py-3 md:px-6 md:py-4">{detailHeader}</div>}
       {listBar != null && <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-1 text-sm text-muted-foreground tabular-nums md:px-6">{listBar}</div>}
@@ -273,6 +311,7 @@ export function MasterDetail({ phoneDetail, drill, rail, railHeader, detailHeade
   const listboxRef = useRef<HTMLDivElement>(null);
   const detail = phoneDetail ?? { open: opened, backLabel: 'List', onBack: () => setOpened(false) };
   const pushed = phone && detail.open;
+  const { paneDir, railDir } = useMasterDetailMotion(phone, pushed, !phone && drill != null);
   useMobileBack(pushed ? { label: detail.backLabel, onBack: detail.onBack } : null);
   const wasPushed = useRef(false);
   useLayoutEffect(() => {
@@ -286,7 +325,7 @@ export function MasterDetail({ phoneDetail, drill, rail, railHeader, detailHeade
     <>
       {toolbar}
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden wrap-anywhere">
-        <div hidden={pushed} className={cn(!pushed && 'flex', phone && 'w-full')}>
+        <div hidden={pushed} data-dir={railDir ?? undefined} className={cn(!pushed && 'flex', phone && 'w-full', railDir && 'motion-drill')}>
           <MasterList.Provider value={{ header: railHeader, phone, push, listboxRef }}>
             {rail}
           </MasterList.Provider>
@@ -294,6 +333,7 @@ export function MasterDetail({ phoneDetail, drill, rail, railHeader, detailHeade
         {(!phone || pushed) && (
           <MasterDetailPane
             drill={phone ? undefined : drill}
+            paneDir={paneDir}
             pushed={pushed}
             showInlineDrillBar={slot === null}
             detail={detail}

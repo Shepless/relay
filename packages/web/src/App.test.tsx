@@ -229,3 +229,29 @@ test('the server closing /ws with 4401 closes the socket for good and reloads th
   expect(app.socket.connection.get()).toBe('closed');
   act(() => app.root.unmount());
 });
+
+test('switching top-level screens applies motion-screen after first mount, while in-screen drill params keep the screen mounted', async () => {
+  const app = renderApp('#/p/p1/lead');
+  await app.projects('p1');
+  await settle();
+  const lead = Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Lead of p1')!;
+  const leadWrapper = lead.parentElement!;
+  expect(leadWrapper.className).not.toContain('motion-screen');
+
+  act(() => {
+    window.history.replaceState(null, '', '#/p/p1/lead?milestone=m1&slice=s1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await settle();
+  expect(Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Lead of p1')).toBe(lead);
+  expect(lead.parentElement).toBe(leadWrapper);
+
+  act(() => {
+    window.history.replaceState(null, '', '#/home');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await settle();
+  const home = Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Home page')!;
+  expect(home.parentElement?.className).toContain('motion-screen');
+  act(() => app.root.unmount());
+});

@@ -233,6 +233,33 @@ test('the update splash glow and heartbeat are compositor-only and held still un
   expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.splash-glow,\s*\.splash-hb\s*\{\s*animation:\s*none;/);
 });
 
+test('drill, screen and tab motion tokens, keyframes and fill modes are compositor-only and zeroed under reduced motion', () => {
+  for (const [name, ms] of [['push', '150ms'], ['pop', '130ms'], ['screen', '120ms'], ['tab', '110ms']] as const) {
+    expect(rootBlock).toContain(`--motion-${name}: ${ms};`);
+  }
+  const reducedRoot = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*:root\s*\{([^}]*)\}/)?.[1] ?? '';
+  for (const name of ['push', 'pop', 'screen', 'tab'] as const) {
+    expect(reducedRoot).toContain(`--motion-${name}: 0ms;`);
+  }
+  const micro = [...css.matchAll(/@keyframes ((?:drill|tab)-[a-z-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)];
+  expect(micro.map(([, name]) => name)).toEqual(['drill-push-in', 'drill-pop-in', 'tab-slide-right', 'tab-slide-left']);
+  for (const [, name, body] of micro) {
+    expect(body, name).not.toMatch(/filter|var\(/);
+    const properties = [...body!.matchAll(/([a-z-]+):/g)].map(([, property]) => property);
+    expect(new Set(properties), name).toEqual(new Set(['transform', 'opacity']));
+    expect(body, name).toMatch(/transform:\s*translate3d\(/);
+  }
+  for (const selector of ['.motion-drill', '.motion-screen', '.motion-tab']) {
+    const rule = css.match(new RegExp(String.raw`${selector.replace('.', '\\.')}\s*\{([^}]*)\}`))?.[1] ?? '';
+    expect(rule, selector).toContain('animation-fill-mode: backwards;');
+  }
+  expect(css).toMatch(/\.motion-drill\[data-dir='push'\]\s*\{[^}]*animation-name:\s*drill-push-in;[^}]*animation-duration:\s*var\(--motion-push\);[^}]*animation-timing-function:\s*var\(--ease-drawer-open\);/);
+  expect(css).toMatch(/\.motion-drill\[data-dir='pop'\]\s*\{[^}]*animation-name:\s*drill-pop-in;[^}]*animation-duration:\s*var\(--motion-pop\);[^}]*animation-timing-function:\s*var\(--ease-drawer-open\);/);
+  expect(css).toMatch(/\.motion-screen\s*\{[^}]*animation-name:\s*overlay-fade-in;[^}]*animation-duration:\s*var\(--motion-screen\);[^}]*animation-timing-function:\s*var\(--ease-drawer-open\);/);
+  expect(css).toMatch(/\.motion-tab\[data-dir='right'\]\s*\{[^}]*animation-name:\s*tab-slide-right;[^}]*animation-duration:\s*var\(--motion-tab\);[^}]*animation-timing-function:\s*var\(--ease-drawer-open\);/);
+  expect(css).toMatch(/\.motion-tab\[data-dir='left'\]\s*\{[^}]*animation-name:\s*tab-slide-left;[^}]*animation-duration:\s*var\(--motion-tab\);[^}]*animation-timing-function:\s*var\(--ease-drawer-open\);/);
+});
+
 test('below md the right sheet slides vertically from the bottom (left stays a horizontal drawer), after the per-side rules so it wins at equal specificity', () => {
   const mobile = css.slice(css.indexOf('@media (max-width: 767.98px)'));
   expect(mobile).toMatch(/\[data-state='open'\]\[data-side='right'\]\s*\{\s*animation-name:\s*sheet-in-bottom/);

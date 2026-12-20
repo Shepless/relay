@@ -244,11 +244,37 @@ interface PageProps {
   readonly themePreference: ThemePreference;
 }
 
+function pageKeyOf(location: AppLocation, projectId: string | null): string | null {
+  if (location.kind === 'home') return `${location.kind}:${projectId ?? ''}:home`;
+  if (location.kind === 'project' && projectId !== null) return `${location.kind}:${projectId}:${location.screen}`;
+  return null;
+}
+
+/** Tracks whether the active screen key has changed since its first non-null mount (skips fade on initial paint). */
+function useScreenChanged(screenKey: string | null): boolean {
+  const [nav, setNav] = useState<{ readonly initial: string | null; readonly changed: boolean }>({ initial: screenKey, changed: false });
+  if (screenKey !== null && screenKey !== nav.initial) {
+    if (nav.initial === null) setNav({ initial: screenKey, changed: false });
+    else if (!nav.changed) setNav({ initial: nav.initial, changed: true });
+  }
+  return nav.changed;
+}
+
 /** The page the location names; nothing while an old link or an unknown project waits on its redirect. */
 function Page({ location, projectId, themePreference }: PageProps) {
-  if (location.kind === 'home') return <Suspense fallback={null}><Home /></Suspense>;
-  if (location.kind === 'project') return projectId === null ? null : <Suspense fallback={null}>{PROJECT_PAGES[location.screen]({ projectId, themePreference })}</Suspense>;
-  return null;
+  const screenKey = pageKeyOf(location, projectId);
+  const animate = useScreenChanged(screenKey);
+  if (screenKey === null) return null;
+  const content = location.kind === 'home'
+    ? <Home />
+    : location.kind === 'project' && projectId !== null
+      ? PROJECT_PAGES[location.screen]({ projectId, themePreference })
+      : null;
+  return (
+    <div key={screenKey} className={animate ? 'motion-screen flex min-h-0 min-w-0 flex-1 flex-col' : 'flex min-h-0 min-w-0 flex-1 flex-col'}>
+      <Suspense fallback={null}>{content}</Suspense>
+    </div>
+  );
 }
 
 interface ProjectPageProps {

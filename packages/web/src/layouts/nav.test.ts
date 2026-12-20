@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test } from 'vitest';
-import { closeSettings, followLink, homeHref, navigate, openSettings, parseHash, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useLocation, workHref, type AppLocation } from './nav';
+import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useDrillDirection, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -158,5 +158,45 @@ test('a Settings link followed by click is pushed like navigate, and closing twi
   for (let task = 0; task < 3; task += 1) await nextTask();
   expect(window.location.hash).toBe('#/home');
   expect(window.history.state).toBeNull();
+  act(() => root.unmount());
+});
+
+test('navDepthOf counts detail and slice depth per screen, and useDrillDirection reports push/pop only within the same screen after mount', () => {
+  expect([
+    '#/home',
+    '#/home?milestone=m1',
+    '#/p/p1/work',
+    '#/p/p1/work?tab=roadmap&settings=general',
+    '#/p/p1/work?milestone=&slice=',
+    '#/p/p1/work?milestone=m1',
+    '#/p/p1/releases?release=r1',
+    '#/p/p1/triggers?trigger=t1',
+    '#/p/p1/work?slice=s1',
+    '#/p/p1/work?milestone=m1&slice=s1',
+    '#/p/p1/work?milestone=m1&release=r1&slice=s1',
+  ].map((hash) => navDepthOf(parseHash(hash)))).toEqual([0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2]);
+
+  const seen: Array<'push' | 'pop' | null> = [];
+  const Probe = () => {
+    seen.push(useDrillDirection());
+    return null;
+  };
+  window.history.replaceState(null, '', '#/p/p1/work');
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root.render(createElement(Probe)));
+  expect(seen.at(-1)).toBeNull();
+
+  act(() => navigate('#/p/p1/work?milestone=m1'));
+  expect(seen.at(-1)).toBe('push');
+  act(() => navigate('#/p/p1/work?milestone=m2'));
+  expect(seen.at(-1)).toBeNull();
+  act(() => navigate('#/p/p1/work?milestone=m2&slice=s1'));
+  expect(seen.at(-1)).toBe('push');
+  act(() => navigate('#/p/p1/work?milestone=m2'));
+  expect(seen.at(-1)).toBe('pop');
+  act(() => navigate('#/p/p1/releases'));
+  expect(seen.at(-1)).toBeNull();
+  act(() => navigate('#/p/p1/work'));
+  expect(seen.at(-1)).toBeNull();
   act(() => root.unmount());
 });
