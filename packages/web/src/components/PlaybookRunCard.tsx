@@ -267,7 +267,7 @@ export function useAsk() {
 }
 
 /** Stop, disabled while asked; why it failed if it did. The card itself shows the run stopped once the engine says so. */
-export function StopRun({ runId, stop, lead }: { readonly runId: RunId; readonly stop: PlaybookActions['stop']; readonly lead?: ReactNode }) {
+function StopRun({ runId, stop, lead }: { readonly runId: RunId; readonly stop: PlaybookActions['stop']; readonly lead?: ReactNode }) {
   const { busy, error, ask } = useAsk();
   return (
     <CardActions>
