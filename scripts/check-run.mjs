@@ -6,8 +6,7 @@ const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
 const TEST_FILE = /\.test\.tsx?$/;
 /**
  * Vitest workers for a leaf's related run, never above the grant. More workers barely help: on 21 related files 4 took
- * ~16 s against ~13 s at 8 or 14, while `typecheck:tests` (~23 s) sets the leaf's wall time, so 4 leaves the slots to
- * the gates beside it (measurements in the slice's leaf-parity report).
+ * ~16 s against ~13 s at 8 or 14, so 4 leaves the slots to the gates beside it (measurements in the slice's leaf-parity report).
  */
 const LEAF_WORKERS = 4;
 // `vitest related` exits 0 when nothing relates to the files, which would be a green run that tested nothing.
@@ -40,7 +39,7 @@ function validLeaf(leaf, packages) {
 }
 
 /**
- * The leaf gate: changed-file lint, the web project's type check, test-source typing, knip and the tests related to
+ * The leaf gate: changed-file lint, the web test type check (which also builds the web project's declarations), knip and the tests related to
  * the changed files, side by side in one phase. `vitest related` is given the changed files alone (changed tests are
  * run because it always runs a test file it is named), so an edit nothing tests selects no file and widens to the whole
  * package (see widenOnEmpty). The guards run in their own `vitest run`: named to `related` they would always make it
@@ -51,8 +50,7 @@ function leafPhases(scope, workers, nodeTestWidth, withTests) {
   const guards = scope.guards.filter((guard) => !scope.leaf.includes(guard));
   const gates = [
     { script: 'lint:paths', weight: 1, args: [...scope.leaf, ...guards] },
-    { script: 'typecheck:refs', weight: 1, args: ['packages/web'] },
-    { script: 'typecheck:tests', weight: 1, args: [] },
+    { script: 'typecheck:tests:web', weight: 1, args: [] },
     { script: 'knip', weight: 1, args: [] },
   ];
   if (withTests) {
@@ -193,10 +191,11 @@ export function finalReport({ results, skipped }, seconds) {
 /**
  * Everything whose change must discard the per-worktree lint and test type-check caches (dist/cache): the configs, the
  * lockfile, and the root and package tsconfig and package.json files, which the ESLint import resolver reads (paths,
- * `exports`). Measured (cold / unchanged / one-file edit): `typecheck:tests` 20.1 / 3.7 / 4.6 s for a web leaf, but 19.3 s for
+ * `exports`). Measured (cold / unchanged / one-file edit): the former single `typecheck:tests` 20.1 / 3.7 / 4.6 s for a web leaf, but 19.3 s for
  * a contract edit, whose dependents all re-check; `lint:paths packages/web` 13.5 / 1.0 / 3.9 s (reports/per-worktree-check-caches-cache-timing-measurements.md).
  */
-const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'eslint.config.mjs', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.test.json',
+const TOOLCHAIN_FILES = ['package.json', 'package-lock.json', 'eslint.config.mjs', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.test.node.json',
+  'tsconfig.test.web.json',
   ...SCOPE_PACKAGES.flatMap((pkg) => [`packages/${pkg}/package.json`, `packages/${pkg}/tsconfig.json`])];
 
 /**

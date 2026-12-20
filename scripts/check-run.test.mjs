@@ -109,17 +109,17 @@ const leafScope = (leaf, guards = [WEB('styles/tokens.test.ts')]) => scope({ pac
 
 const TOKENS = WEB('styles/tokens.test.ts');
 
-test('a leaf web change runs changed-file lint, both type checks, knip, fitness, related tests and guards together in one phase', () => {
+test('a leaf web change runs changed-file lint, the web test type check, knip, fitness, related tests and guards together in one phase', () => {
   const phases = checkPhases([leafScope([WEB('screens/Work.tsx'), WEB('screens/Work.test.tsx')])], 8, 4);
   assert.equal(phases.length, 1);
   const leaf = [WEB('screens/Work.tsx'), WEB('screens/Work.test.tsx')];
   // The related run takes at most four of the grant's workers; the widened package run takes them all.
   assert.deepEqual(shape(phases[0]), [
-    ['lint:paths', 1, [...leaf, TOKENS]], ['typecheck:refs', 1, ['packages/web']], ['typecheck:tests', 1, []], ['knip', 1, []],
+    ['lint:paths', 1, [...leaf, TOKENS]], ['typecheck:tests:web', 1, []], ['knip', 1, []],
     ['test:related', 4, ['--maxWorkers=4', '--minWorkers=1', ...leaf]], ['test', 1, ['--maxWorkers=1', '--minWorkers=1', TOKENS]],
     ['check:fitness', 4, []],
   ]);
-  assert.deepEqual(phases[0][4].widen.args, ['--maxWorkers=8', '--minWorkers=1', 'packages/web']);
+  assert.deepEqual(phases[0][3].widen.args, ['--maxWorkers=8', '--minWorkers=1', 'packages/web']);
 });
 
 test('vitest related is given only the changed files, so a guard can never make it non-empty; a changed guard is not run twice', () => {
@@ -228,7 +228,7 @@ test('the toolchain key changes with the lockfile, a config or the Node version,
   assert.equal(base, toolchainKey('v22.20.0', read(files)));
   assert.equal(cacheIsStale(base, base), false);
   for (const changed of [toolchainKey('v22.21.0', read(files)), toolchainKey('v22.20.0', read({ ...files, 'package-lock.json': 'c' })),
-    toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.json': '{}' })), toolchainKey('v22.20.0', read({ ...files, 'packages/web/tsconfig.json': '{}' }))]) {
+    toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.node.json': '{}' })), toolchainKey('v22.20.0', read({ ...files, 'tsconfig.test.web.json': '{}' })), toolchainKey('v22.20.0', read({ ...files, 'packages/web/tsconfig.json': '{}' }))]) {
     assert.equal(cacheIsStale(base, changed), true);
   }
   assert.equal(cacheIsStale(null, base), true);
@@ -260,9 +260,26 @@ test('an added, removed or renamed file or a changed import drops the lint cache
 test('caches are per worktree under dist/, only the changed-file lint uses the ESLint cache, and the full lint does not', async () => {
   const { readFileSync } = await import('node:fs');
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  const testConfig = JSON.parse(readFileSync(new URL('../tsconfig.test.json', import.meta.url), 'utf8'));
+  const testConfigs = ['node', 'web'].map((kind) => JSON.parse(readFileSync(new URL(`../tsconfig.test.${kind}.json`, import.meta.url), 'utf8')));
   assert.match(pkg.scripts['lint:paths'], /--cache .*--cache-location dist\/cache\//);
   assert.doesNotMatch(pkg.scripts.lint, /cache/);
-  assert.equal(testConfig.compilerOptions.incremental, true);
-  assert.match(testConfig.compilerOptions.tsBuildInfoFile, /^\.\/dist\/cache\//);
+  for (const testConfig of testConfigs) {
+    assert.equal(testConfig.compilerOptions.incremental, true);
+    assert.match(testConfig.compilerOptions.tsBuildInfoFile, /^\.\/dist\/cache\//);
+  }
+});
+
+test('every package test file is type-checked by exactly one of the Node and Web test configs', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const root = new URL('../', import.meta.url);
+  const globRegex = (glob) => new RegExp(`^${glob.replace(/\./g, '\\.').replace(/\*\*\/|\*/g, (token) => (token === '*' ? '[^/]*' : '(?:.*/)?'))}$`);
+  const matchers = ['node', 'web'].map((kind) =>
+    JSON.parse(readFileSync(new URL(`tsconfig.test.${kind}.json`, root), 'utf8')).include.map(globRegex));
+  const tests = readdirSync(new URL('packages/', root), { recursive: true })
+    .filter((file) => /^[a-z]+\/src\/.*\.test\.tsx?$/.test(file));
+  assert.ok(tests.length > 100);
+  for (const file of tests) {
+    const owners = matchers.filter((patterns) => patterns.some((re) => re.test(`packages/${file}`)));
+    assert.equal(owners.length, 1, file);
+  }
 });

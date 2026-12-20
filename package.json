@@ -13,7 +13,8 @@
   "scripts": {
     "typecheck": "npm run --silent typecheck:refs && npm run --silent typecheck:tests",
     "typecheck:refs": "tsc -b",
-    "typecheck:tests": "tsc -p tsconfig.test.json",
+    "typecheck:tests": "tsc -b tsconfig.test.node.json tsconfig.test.web.json",
+    "typecheck:tests:web": "tsc -b tsconfig.test.web.json",
     "build": "node scripts/build.mjs",
     "test": "vitest run",
     "test:related": "vitest related --run",

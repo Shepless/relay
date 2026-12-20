@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "emitDeclarationOnly": false,
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./dist/cache/tsc-test-web.tsbuildinfo",
+    "lib": ["es2023", "dom"],
+    "types": ["node"],
+    "jsx": "react-jsx"
+  },
+  "include": ["packages/web/src/**/*.test.ts", "packages/web/src/**/*.test.tsx", "packages/web/vite.config.ts"],
+  "references": [{ "path": "packages/contract" }, { "path": "packages/web" }]
+}

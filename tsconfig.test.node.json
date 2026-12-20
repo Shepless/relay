@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "emitDeclarationOnly": false,
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./dist/cache/tsc-test-node.tsbuildinfo",
+    "lib": ["es2023"],
+    "types": ["node"]
+  },
+  "include": [
+    "packages/contract/src/**/*.test.ts",
+    "packages/storage/src/**/*.test.ts",
+    "packages/engine/src/**/*.test.ts",
+    "packages/server/src/**/*.test.ts",
+    "vitest.config.ts"
+  ],
+  "references": [{ "path": "packages/contract" }, { "path": "packages/storage" }, { "path": "packages/engine" }, { "path": "packages/server" }]
+}
