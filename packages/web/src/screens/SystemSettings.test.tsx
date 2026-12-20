@@ -62,7 +62,7 @@ const radios = (group: string) =>
   Array.from(document.querySelectorAll<HTMLInputElement>(`fieldset[aria-label="${group}"] input[type="radio"]`)).map((radio) => `${radio.closest('label')?.textContent}${radio.checked ? '*' : ''}`);
 /** The FlatGroup section whose accessible name matches `title`. */
 const region = (title: string) => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
-/** A Stat's figure, by its label. */
+/** A KPI or telemetry figure, by the label just before it. */
 const stat = (label: string) => Array.from(document.querySelectorAll('span')).find((each) => each.textContent === label)?.nextElementSibling?.textContent;
 const chrome = () => document.querySelector('[data-slot="settings-chrome-fallback"]')?.textContent;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');

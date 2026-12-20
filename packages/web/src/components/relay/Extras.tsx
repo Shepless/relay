@@ -1,4 +1,4 @@
-import { Children, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Icon, type IconName } from './Icon';
 
@@ -104,54 +104,6 @@ export function Callout({ tone = 'attention', icon, title, description, badges, 
       {children ? <div className="px-4 pb-3">{children}</div> : null}
       <CalloutActions actions={actions} aside={aside} stacked={stacked} />
     </section>
-  );
-}
-
-interface StatProps {
-  readonly label: string;
-  readonly value: ReactNode;
-  /** A caption under the value. */
-  readonly sub?: ReactNode;
-  /** A Progress between the value and the caption. */
-  readonly meter?: ReactNode;
-  /** lg: 20px figure, for KPI cards. */
-  readonly size?: 'md' | 'lg';
-}
-
-/** A labelled figure. */
-export function Stat({ label, value, sub, meter, size = 'md' }: StatProps) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="small text-muted-foreground">{label}</span>
-      <span className={cn('wrap-anywhere tabular-nums text-foreground', size === 'lg' ? 'display' : 'text-[13px] leading-5 font-medium')}>{value}</span>
-      {meter ? <span className="my-1 block">{meter}</span> : null}
-      {sub ? <span className="caption text-muted-foreground">{sub}</span> : null}
-    </div>
-  );
-}
-
-const STAT_COLS = { 2: 'md:grid-cols-2', 3: 'md:grid-cols-3', 4: 'md:grid-cols-4' } as const;
-
-interface StatGridProps {
-  /** Columns from md up; two below. */
-  readonly cols?: keyof typeof STAT_COLS;
-  /** framed: its own border and card fill. Leave off inside a Panel. */
-  readonly framed?: boolean;
-  /** Stat elements; a conditional one that is false leaves no empty cell. */
-  readonly children: ReactNode;
-}
-
-/** Stats side by side with hairlines between them. */
-export function StatGrid({ cols = 4, framed, children }: StatGridProps) {
-  return (
-    <div className={cn('grid shrink-0 grid-cols-2 gap-px overflow-hidden bg-hairline tabular-nums [&>*:last-child:nth-child(odd)]:col-span-2 md:[&>*:last-child:nth-child(odd)]:col-span-1', STAT_COLS[cols], framed && 'rounded-lg border border-hairline')}>
-      {Children.toArray(children).map((child, index) => (
-        // the cells are positional: stats are a fixed list, never reordered
-        <div key={index} className="bg-card px-4 py-3">
-          {child}
-        </div>
-      ))}
-    </div>
   );
 }
 
