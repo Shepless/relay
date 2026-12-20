@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { viewSub, type SliceId } from '@relay-v3/contract';
+import { viewSub, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -149,4 +149,32 @@ test('the phone inspector subscribes only on activation and retries a failed vie
   act(() => document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
   expect(wire.views().filter(name => name === 'source')).toHaveLength(2);
   expect(document.querySelector('[aria-label="Reading working tree"]')).not.toBeNull();
+});
+test('chat need rows pass jump targets on click and dismiss via chat.inbox without opening the chat', async () => {
+  desktop();
+  const chatId = '11111111-2222-4333-8444-555555555555' as SessionId;
+  const opened: Array<readonly [SessionId, { readonly itemId: number; readonly ordinal: number } | undefined]> = [];
+  const wire = renderOnWire(
+    <LeadRail
+      {...props}
+      leadChats={[{ sessionId: chatId, title: 'Plan', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0 }]}
+      needs={[
+        { id: 'n-chat', sessionId: chatId, sliceId: null, title: 'Pick a theme', at: 0, itemId: 12, ordinal: 7 },
+        { id: 'n-slice', sessionId: null, sliceId: slice.sliceId, title: 'Approve slice', at: 0 },
+      ]}
+      onOpenChat={(id, target) => void opened.push([id, target])}
+    />,
+  );
+  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [] });
+  await wire.show('releases', { releases: [] });
+  const rows = Array.from(document.querySelectorAll<HTMLElement>('section[aria-label="Needs you"] [role="button"]'));
+  const chatRow = rows.find((row) => row.textContent?.includes('Pick a theme'))!;
+  const sliceRow = rows.find((row) => row.textContent?.includes('Approve slice'))!;
+  expect(sliceRow.querySelector('button[aria-label="Dismiss"]')).toBeNull();
+  const dismiss = chatRow.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!;
+  act(() => dismiss.click());
+  expect(opened).toEqual([]);
+  expect(wire.calls('chat.inbox')).toEqual([{ op: 'dismiss', needId: 'n-chat' }]);
+  act(() => chatRow.click());
+  expect(opened).toEqual([[chatId, { itemId: 12, ordinal: 7 }]]);
 });

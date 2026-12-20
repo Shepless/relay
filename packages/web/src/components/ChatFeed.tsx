@@ -704,8 +704,8 @@ const HIGHLIGHT = 'ring-2 ring-primary/60';
 const WRAP = '[overflow-wrap:anywhere]';
 
 /** A card's frame in the feed: never wider than the column, its long words wrapped. */
-function CardFrame({ children }: { readonly children: ReactNode }) {
-  return <div className={cn('max-w-full min-w-0', WRAP)}>{children}</div>;
+function CardFrame({ children, highlighted = false }: { readonly children: ReactNode; readonly highlighted?: boolean }) {
+  return <div {...(highlighted ? { 'data-highlighted': '' } : {})} className={cn('max-w-full min-w-0', WRAP, highlighted && cn('rounded-xl', HIGHLIGHT))}>{children}</div>;
 }
 
 interface EntryProps {
@@ -768,13 +768,13 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
       );
     case 'release':
       return (
-        <CardFrame>
+        <CardFrame highlighted={entry.item.id === highlight}>
           <ReleaseEntry item={entry.item} milestoneId={entry.milestoneId} resolveKey={`r:${entry.key}`} context={context} />
         </CardFrame>
       );
     case 'questions':
       return (
-        <CardFrame>
+        <CardFrame highlighted={entry.items.some((item) => item.id === highlight)}>
           <Questions items={entry.items} context={context} resolveKey={`q:${entry.key}`} />
         </CardFrame>
       );

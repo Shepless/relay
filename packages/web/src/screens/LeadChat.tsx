@@ -15,7 +15,7 @@ import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
-import { LeadActivity, LeadRail } from '../components/LeadRail';
+import { LeadActivity, LeadRail, type ChatJumpTarget } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
@@ -62,6 +62,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const { draft, savedDraft, history, context, statusContext, activeCompact, threadUsage, compact } = useComposerChat(socket, projectId, opened, picked.item, stream, fail, clearError);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
+  const needJump = useNeedJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
   useWatchPresence(socket, projectId, thread, fail);
 
   // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message
@@ -129,7 +130,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     needs: needs.list,
     leadChats: thread.leadChats,
     runningAgents: thread.runningAgents,
-    onOpenChat: thread.select,
+    onOpenChat: needJump.openChat,
     onOpenAgent: agent.open,
     onOpenSlice: slice.roadmap.openSlice,
     onOpenPlaybook: shownRun.open,
@@ -188,7 +189,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={search.jump} roadmap={slice.roadmap} releases={releases} history={stream} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} />
         )}
       </WorkspaceSplit>
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
@@ -324,8 +325,56 @@ function useChatSearch(
       setState((now) => (now === null ? now : { ...now, jump: { itemId } }));
       jumpToItem(ordinal).catch(fail);
     },
-    close: () => setState(null),
+    close: useCallback(() => setState(null), []),
   };
+}
+
+/**
+ * Jumps from a **Needs you** chat row to its open question or release card: immediately when that chat is open and
+ * caught up, or once switching chats finishes catching up.
+ */
+function useNeedJump(
+  opened: SessionId | null,
+  caughtUp: boolean,
+  select: (sessionId: SessionId) => void,
+  jumpToItem: (ordinal: number) => Promise<void>,
+  search: Pick<ReturnType<typeof useChatSearch>, 'jump' | 'close'>,
+  fail: (failure: unknown) => void,
+) {
+  const { close: closeSearch } = search;
+  const [jump, setJump] = useState<{ readonly chat: SessionId; readonly feed: FeedJump } | null>(null);
+  const [pending, setPending] = useState<{ readonly sessionId: SessionId; readonly target: ChatJumpTarget } | null>(null);
+  if (jump !== null && jump.chat !== opened) setJump(null);
+  useEffect(() => {
+    if (pending === null) return;
+    if (opened !== pending.sessionId) {
+      setPending(null);
+      return;
+    }
+    if (!caughtUp) return;
+    setPending(null);
+    setJump({ chat: pending.sessionId, feed: { itemId: pending.target.itemId } });
+    jumpToItem(pending.target.ordinal).catch(fail);
+  }, [pending, opened, caughtUp, jumpToItem, fail]);
+  const openChat = useCallback(
+    (sessionId: SessionId, target?: ChatJumpTarget) => {
+      select(sessionId);
+      if (target === undefined) {
+        setPending(null);
+        return;
+      }
+      closeSearch();
+      if (opened === sessionId && caughtUp) {
+        setPending(null);
+        setJump({ chat: sessionId, feed: { itemId: target.itemId } });
+        jumpToItem(target.ordinal).catch(fail);
+        return;
+      }
+      setPending({ sessionId, target });
+    },
+    [opened, caughtUp, select, jumpToItem, closeSearch, fail],
+  );
+  return { jump: search.jump ?? (jump !== null && jump.chat === opened ? jump.feed : null), openChat };
 }
 
 /**

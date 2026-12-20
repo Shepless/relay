@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
-import { useLastReady, useView } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { ActiveWork, WorkGroup, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
@@ -18,6 +18,7 @@ import type { Diff } from './diff/diff-state';
 import { LeadSource } from './LeadSource';
 import { useLoadFullFile } from './diff/SourceDiffSheet';
 import { plainTitle } from './display-subject';
+import { useCardAction } from './InlineCard';
 import { duration } from './SliceStepTrack';
 
 const LeadTerminal = lazy(() => import('./LeadTerminal'));
@@ -26,13 +27,18 @@ type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
 type Release = RpcOutput<'release.list'>['releases'][number];
 
+export interface ChatJumpTarget {
+  readonly itemId: number;
+  readonly ordinal: number;
+}
+
 interface LeadRailProps {
   readonly projectId: string;
   readonly needs: readonly Need[] | null;
   /** The active Lead chats: a need raised in one of them opens it. */
   readonly leadChats: readonly ChatSummary[];
   readonly runningAgents: readonly RunningAgent[];
-  readonly onOpenChat: (sessionId: SessionId) => void;
+  readonly onOpenChat: (sessionId: SessionId, target?: ChatJumpTarget) => void;
   /** Opens an agent's transcript, read-only, in the screen's agent slide-over. */
   readonly onOpenAgent: (agent: RunningAgent) => void;
   /** Opens a slice in the screen's live slice slide-over. */
@@ -334,7 +340,7 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
         <WorkGroup key={String(facts.loadingOwner)} title="Needs you" count={needCount}>
           {gates.map((release) => <GateRow key={release.releaseId} release={release} onOpenReleases={onOpenReleases} />)}
           {facts.needs.map((need) => (
-            <NeedRow key={need.id} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
+            <NeedRow key={need.id} projectId={projectId} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
           ))}
           {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} projectId={projectId} onOpenSlice={onOpenSlice} />)}
           {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
@@ -369,26 +375,46 @@ function GateRow({ release, onOpenReleases }: { readonly release: Release; reado
 }
 
 interface NeedRowProps {
+  readonly projectId: string;
   readonly need: Need;
   /** The need was raised in one of the Lead chats, so it opens there. */
   readonly leadChat: boolean;
-  readonly onOpenChat: (sessionId: SessionId) => void;
+  readonly onOpenChat: (sessionId: SessionId, target?: ChatJumpTarget) => void;
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
 /** A chat asking the owner (opened in its Lead chat), or a slice waiting on them (opened in the slice slide-over). */
-function NeedRow({ need, leadChat, onOpenChat, onOpenSlice }: NeedRowProps) {
-  const { sessionId, sliceId } = need;
+function NeedRow({ projectId, need, leadChat, onOpenChat, onOpenSlice }: NeedRowProps) {
+  const socket = useTransport();
+  const dismiss = useCardAction();
+  const { sessionId, sliceId, itemId, ordinal } = need;
+  const target = itemId !== undefined && ordinal !== undefined ? { itemId, ordinal } : undefined;
   // A chat ask raised outside the Lead chats has nowhere to open here, so its row stays inert rather than looking clickable.
-  const open = sessionId !== null && leadChat ? () => onOpenChat(sessionId) : sliceId !== null ? () => onOpenSlice(sliceId) : undefined;
+  const open = sessionId !== null && leadChat ? () => onOpenChat(sessionId, target) : sliceId !== null ? () => onOpenSlice(sliceId) : undefined;
   const asks = sessionId !== null;
   return (
     <StatusRow
       layout="stacked"
       {...(asks ? { icon: 'message-square' as const } : { tone: 'needs_user' as const })}
       title={plainTitle(need.title)}
+      {...(dismiss.error === null ? {} : { meta: <span role="alert" className="text-destructive">{dismiss.error}</span> })}
       badge={<StatusBadge tone="needs_user" icon={asks}>{asks ? 'Ask' : 'Waiting'}</StatusBadge>}
       cue={waiting(need.at)}
+      {...(asks ? {
+        actions: (
+          <IconButton
+            icon="x"
+            label="Dismiss"
+            variant="ghost"
+            size="sm"
+            disabled={dismiss.pending}
+            onClick={(event) => {
+              event.stopPropagation();
+              dismiss.run(() => socket.call('chat.inbox', { op: 'dismiss', needId: need.id }, projectId));
+            }}
+          />
+        ),
+      } : {})}
       {...(open === undefined ? {} : { onClick: open })}
     />
   );

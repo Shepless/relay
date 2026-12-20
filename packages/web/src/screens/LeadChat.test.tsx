@@ -1234,3 +1234,68 @@ test('a live roadmap hold accepts or puts back the selected slice', async ({ onT
   act(() => textButton('Put back').click());
   expect(screen.callOf('pipeline.putBack')?.call?.input).toMatchObject({ sliceId: THIRD_SLICE });
 });
+test('clicking a Needs you chat row jumps to and highlights the open question card on the already-open chat, and switches to another chat before jumping to its release card', async ({ onTestFinished }) => {
+  screenWidth(true);
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) { this.scrollTop = top; };
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
+  });
+  const screen = renderLeadChat();
+  onTestFinished(() => {
+    delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+    scrollHeight.mockRestore();
+    act(() => screen.root.unmount());
+  });
+  const otherSummary = { sessionId: FRESH, title: 'Ship M6', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0 };
+  screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [summary('idle'), otherSummary], folders: [], more: false } } });
+  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  screen.say({
+    type: 'stream.delta', subId: screen.subOf('chat'), seq: 1,
+    stream: { name: 'chat', chunk: { items: [item(90, 'user_message', 'Latest'), item(91, 'assistant_message', 'Done.')], more: false, hasMoreBefore: true } },
+  });
+  screen.flush();
+  screen.say({
+    type: 'view.patch', subId: screen.subOf('needs'), rev: 1,
+    view: {
+      name: 'needs',
+      value: {
+        needs: [
+          { id: 'n-open', sessionId: CHAT, sliceId: null, title: 'Pick a color?', at: 0, itemId: 12, ordinal: 12 },
+          { id: 'n-other', sessionId: FRESH, sliceId: null, title: 'Release M6?', at: 0, itemId: 24, ordinal: 24 },
+        ],
+      },
+    },
+  });
+  const needRow = (title: string) =>
+    Array.from(rail()!.querySelectorAll<HTMLElement>('section[aria-label="Needs you"] [role="button"]')).find((row) => row.textContent?.includes(title))!;
+
+  // Already-open chat: jumps immediately to the unloaded question card and highlights it.
+  act(() => needRow('Pick a color?').click());
+  const openAround = screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 12);
+  expect(openAround?.call?.input).toEqual({ sessionId: CHAT, around: 12, limit: 100 });
+  const asked = {
+    kind: 'question', id: 12, ordinal: 12, turnId: 2, at: 0, streaming: false,
+    title: 'Pick a color?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: 'o1', label: 'Blue' }],
+  };
+  await screen.answerCall(openAround, { items: [inTurn(2, item(11, 'user_message', 'Start')), asked], more: false, hasMoreBefore: true, hasMoreAfter: true });
+  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Pick a color?');
+
+  // Switching chats: waits until the target chat catches up before calling chat.transcript around its release card.
+  act(() => needRow('Release M6?').click());
+  expect(screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { sessionId?: string }).sessionId === FRESH)).toBeUndefined();
+  await screen.answer('chat.item', { chat: otherSummary, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  const freshSub = screen.sent.findLast((message) => message.type === 'stream.sub' && (message.stream as { sessionId?: string } | undefined)?.sessionId === FRESH)?.subId;
+  screen.say({
+    type: 'stream.delta', subId: freshSub, seq: 1,
+    stream: { name: 'chat', chunk: { items: [item(80, 'user_message', 'Later')], more: false, hasMoreBefore: true } },
+  });
+  screen.flush();
+  const otherAround = screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 24);
+  expect(otherAround?.call?.input).toEqual({ sessionId: FRESH, around: 24, limit: 100 });
+  await screen.answerCall(otherAround, {
+    items: [inTurn(4, item(23, 'user_message', 'Ship it')), { ...releaseApproval('open', null), id: 24, ordinal: 24, turnId: 4 }],
+    more: false, hasMoreBefore: true, hasMoreAfter: true,
+  });
+  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Release milestone "Web shell"?');
+});
