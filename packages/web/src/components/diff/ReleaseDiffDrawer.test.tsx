@@ -56,11 +56,13 @@ const button = (label: string) => {
   return found;
 };
 const click = (label: string) => act(() => button(label).click());
-test('the combined release diff tags each file with its slices, expands full screen, and sends comments to Lead Chat as unsent chips', async () => {
+test('the combined release diff tags each file inline with its slice codes, omits the duplicate top strip, expands full screen, and sends comments to Lead Chat as unsent chips', async () => {
   const screen = mount();
   expect(screen.calls()).toEqual([{ target: 'release', releaseId: 'rel-1' }]);
   await screen.answer(DIFF);
-  expect(document.querySelector('ul[aria-label="Slices that changed src/b.ts"]')).toBeNull();
+  expect(document.querySelector('[aria-label="Slices in this release"]')).toBeNull();
+  expect(button('modified src/a.ts').querySelector('[aria-label="Slices that changed src/a.ts"]')?.textContent).toBe('M85/06');
+  expect(document.querySelector('[aria-label="Slices that changed src/b.ts"]')).toBeNull();
   expect(button('Send to Lead (0)').disabled).toBe(true);
   expect(button('modified src/a.ts').getAttribute('aria-expanded')).toBe('false');
   click('modified src/a.ts');

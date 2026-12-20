@@ -60,22 +60,22 @@ function Change({ file, onOpen, review, focus, release, index }: {
   const split = file.path.lastIndexOf('/') + 1;
   return (
     <section id={id} aria-label={file.path} className="min-w-0 rounded-lg border border-hairline bg-card">
-      {release?.tags(file)}
       <div className="flex items-center">
         <Button variant="ghost" icon={expanded ? 'chevron-down' : 'chevron-right'}
-          className="min-w-0 flex-1 touch-row gap-1.5 px-2"
+          className="h-auto pointer-coarse:h-auto min-w-0 flex-1 touch-row gap-2 px-2.5 py-2"
           aria-label={file.status + ' ' + file.path} aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
           <ChangeBadge status={file.status} />
-          <span className="flex min-w-0 flex-1 items-center gap-1 text-left">
-            <span className="truncate">{file.path.slice(split)}</span>
-            <span className="shrink-[2] truncate text-xs text-muted-foreground">{file.path.slice(0, split)}</span>
+          <span className="flex min-w-0 flex-1 flex-col text-left md:flex-row md:items-center md:gap-1.5">
+            <span className="truncate font-medium">{file.path.slice(split)}</span>
+            {split > 0 && <span className="truncate text-xs font-normal text-muted-foreground">{file.path.slice(0, split)}</span>}
           </span>
+          {release?.tags(file)}
           <DiffStat {...file} />
         </Button>
-        {release && <Checkbox checked={release.viewed.has(file.path)} onCheckedChange={on => {
+        {release && <span className="pr-2.5 max-md:hidden"><Checkbox checked={release.viewed.has(file.path)} onCheckedChange={on => {
           release.onViewed(file.path, on);
           setExpanded(!on);
-        }}>Viewed</Checkbox>}
+        }}>Viewed</Checkbox></span>}
         {onOpen && <IconButton icon="external-link" label={`Open full diff for ${file.path}`} onClick={() => onOpen(file.path)}
           className="text-muted-foreground" />}
       </div>

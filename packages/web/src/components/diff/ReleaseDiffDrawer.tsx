@@ -33,13 +33,17 @@ function useReleaseDiff(projectId: string, releaseId: string): ReleaseDiff {
   return { ...state, retry };
 }
 
-/** The slices a release's files came from, as tags on each file. */
+/** The slices a release's files came from, as inline code pills on each file row. */
 function SliceTags({ file }: { readonly file: DiffFileData }) {
   if (file.slices.length === 0) return null;
   return (
-    <ul aria-label={`Slices that changed ${file.path}`} className="flex flex-wrap gap-1">
-      {file.slices.map((slice) => <li key={slice.sliceId}><Badge title={slice.title}>{slice.code}</Badge></li>)}
-    </ul>
+    <span aria-label={`Slices that changed ${file.path}`} className="inline-flex shrink-0 items-center gap-1">
+      {file.slices.map((slice) => (
+        <span key={slice.sliceId} title={slice.title} className="rounded-sm bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+          {slice.code}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -100,14 +104,9 @@ function Drawer({ projectId, releaseId, diff }: { readonly projectId: string; re
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {diff.truncatedFiles && <p className="text-xs text-muted-foreground">{`Showing ${diff.files.length} of ${diff.totalFiles} files.`}</p>}
-      {diff.slices.length > 0 && (
-        <ul aria-label="Slices in this release" className="flex flex-wrap gap-1">
-          {diff.slices.map((slice) => <li key={slice.sliceId}><Badge title={slice.title}>{`${slice.code} ${slice.title}`}</Badge></li>)}
-        </ul>
-      )}
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1"><JumpList diff={diff} comments={countByPath(drafts)} prefix={releaseId} /></div>
-        <Button icon="maximize-2" onClick={() => setExpanded(true)}>Expand</Button>
+        <Button size="sm" icon="maximize-2" onClick={() => setExpanded(true)}>Expand</Button>
       </div>
       {/* one diff tree at a time: the full-screen modal shows its own */}
       {!expanded && <ChangedFilesList files={full.files} review={{ controls, onLine, full, load, looks: NO_LOOKS }}
