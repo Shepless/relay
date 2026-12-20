@@ -1,9 +1,10 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
+import { cn } from '../ui/cn';
 import { formatBytes } from './files-grouping';
 import { fileKindOf, FileViewerModal, type FileKind, type FileMeta } from './FileViewerModal';
 import { chatSurface } from './InlineCard';
-import { Button } from './relay/Button';
-import { Icon, Spinner } from './relay/Icon';
+import { Icon, Spinner, type IconName } from './relay/Icon';
+import { IconTile } from './relay/Panel';
 
 const KIND_LABEL: Readonly<Record<FileKind, string>> = {
   markdown: 'Markdown',
@@ -16,16 +17,84 @@ const KIND_LABEL: Readonly<Record<FileKind, string>> = {
   binary: 'File',
 };
 
-const KIND_ICON: Readonly<Record<FileKind, ReactNode>> = {
-  markdown: <Icon name="file-text" />,
-  code: <Icon name="file-code" />,
-  image: <Icon name="image" />,
-  pdf: <Icon name="file-text" />,
-  html: <Icon name="app-window" />,
-  audio: <Icon name="music" />,
-  video: <Icon name="film" />,
-  binary: <Icon name="file" />,
+const KIND_ICON: Readonly<Record<FileKind, IconName>> = {
+  markdown: 'file-text',
+  code: 'file-code',
+  image: 'image',
+  pdf: 'file-text',
+  html: 'app-window',
+  audio: 'music',
+  video: 'film',
+  binary: 'file',
 };
+
+const ARTIFACT_ROW = 'flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left';
+const ARTIFACT_ROW_BUTTON = `${ARTIFACT_ROW} cursor-pointer touch-row hover:bg-secondary active:bg-foreground/12 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent disabled:active:bg-transparent`;
+
+/** Leading 32px icon tile, or a live lazy thumbnail for image records with fallback to the icon tile on error. */
+function ArtifactTile({ icon, thumbUrl }: { readonly icon: IconName; readonly thumbUrl?: string | undefined }) {
+  const [brokenUrl, setBrokenUrl] = useState<string | null>(null);
+  if (thumbUrl !== undefined && brokenUrl !== thumbUrl) {
+    return (
+      <img
+        src={thumbUrl}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onError={() => setBrokenUrl(thumbUrl)}
+        className="size-8 shrink-0 rounded-md border border-hairline bg-secondary object-cover"
+      />
+    );
+  }
+  return (
+    <span className="grid size-8 shrink-0 place-items-center rounded-md border border-hairline bg-secondary">
+      <IconTile icon={icon} />
+    </span>
+  );
+}
+
+interface ArtifactRowProps {
+  readonly icon: IconName;
+  readonly thumbUrl?: string | undefined;
+  readonly title: string;
+  readonly detail: string;
+  readonly hint?: string | undefined;
+  readonly detailHint?: string | undefined;
+  readonly actionLabel?: 'Open' | 'Preview' | undefined;
+  readonly trailing?: ReactNode;
+  readonly disabled?: boolean | undefined;
+  readonly describedBy?: string | undefined;
+  readonly onOpen: (() => void) | null;
+}
+
+/** Shared full-width 2-line Raycast Native row for files, designs, reports, screenshots, docs and proposals. */
+export function ArtifactRow({ icon, thumbUrl, title, detail, hint, detailHint, actionLabel = 'Open', trailing, disabled, describedBy, onOpen }: ArtifactRowProps) {
+  const body = (
+    <>
+      <ArtifactTile icon={icon} thumbUrl={thumbUrl} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-[13px] leading-snug font-medium text-foreground" title={hint ?? title}>
+          {title}
+        </span>
+        <span className="caption truncate text-muted-foreground" title={detailHint ?? detail}>
+          {detail}
+        </span>
+      </span>
+      {trailing !== undefined ? trailing : onOpen !== null ? (
+        <span className="flex shrink-0 items-center gap-1 text-muted-foreground">
+          <span className="caption hidden sm:inline">{actionLabel}</span>
+          <Icon name="chevron-right" size={16} />
+        </span>
+      ) : null}
+    </>
+  );
+  if (onOpen === null) return <div className={ARTIFACT_ROW}>{body}</div>;
+  return (
+    <button type="button" disabled={disabled} aria-describedby={describedBy} onClick={onOpen} className={ARTIFACT_ROW_BUTTON}>
+      {body}
+    </button>
+  );
+}
 
 /** A shown path may name a line to open at, as `src/app.ts:42`. */
 function splitTarget(shown: string): { readonly path: string; readonly line: number | null } {
@@ -56,33 +125,50 @@ export function useFileMeta(url: string): MetaState {
   return state;
 }
 
-/** A file Lead showed, inline in the chat: its name, type and size, and Open for the full-screen viewer. */
+function fileDetail(state: MetaState, dir: string, kind: FileKind): string {
+  if (state.status === 'ready') return [KIND_LABEL[kind], dir, formatBytes(state.meta.size)].filter(Boolean).join(' · ');
+  if (state.status === 'loading') return [dir, 'Reading…'].filter(Boolean).join(' · ');
+  return [dir, 'Unavailable'].filter(Boolean).join(' · ');
+}
+
+function fileParts(path: string, line: number | null) {
+  const slash = path.lastIndexOf('/');
+  const name = slash >= 0 ? path.slice(slash + 1) : path;
+  return { name, dir: slash > 0 ? path.slice(0, slash) : '', nested: path !== name, title: line === null ? name : `${name}:${line}` };
+}
+
+function fileTrailing(status: MetaState['status']): ReactNode {
+  if (status === 'loading') return <span role="img" aria-label="Reading the file" className="shrink-0 text-muted-foreground"><Spinner /></span>;
+  return status === 'failed' ? null : undefined;
+}
+
+/** A file Lead showed, inline in the chat: its name, type and size, and Open/Preview for the full-screen viewer. */
 export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly fileUrl: (path: string) => string }) {
   const { path, line } = splitTarget(shown);
   const url = fileUrl(path);
   const state = useFileMeta(url);
   const [open, setOpen] = useState(false);
   const pathId = useId();
-  const name = path.split('/').at(-1) ?? path;
-  const nested = path !== name;
-  const size = state.status === 'ready' ? formatBytes(state.meta.size) : null;
+  const { dir, nested, title } = fileParts(path, line);
   const kind = state.status === 'ready' ? state.meta.kind : 'binary';
   return (
-    <div data-slot="card" className={chatSurface}>
-      <Button variant="ghost" disabled={state.status !== 'ready'} aria-describedby={nested ? pathId : undefined} onClick={() => setOpen(true)}
-        className="h-auto min-h-11 w-full min-w-0 cursor-pointer gap-2 rounded-xl px-3 py-1.5 text-left font-normal md:min-h-8">
-        <span className="text-muted-foreground">{KIND_ICON[kind]}</span>
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium" title={path}>
-          {line === null ? name : `${name}:${line}`}
-        </span>
-        {size !== null && <span className="caption shrink-0 text-muted-foreground">{size}</span>}
-        <span className="caption shrink-0 text-muted-foreground">{KIND_LABEL[kind]}</span>
-        {state.status === 'loading' && <span role="img" aria-label="Reading the file" className="text-muted-foreground"><Spinner /></span>}
-        {state.status === 'ready' && <Icon name="chevron-right" className="text-muted-foreground" />}
-      </Button>
+    <div data-slot="card" className={cn(chatSurface, 'overflow-hidden')}>
+      <ArtifactRow
+        icon={KIND_ICON[kind]}
+        thumbUrl={state.status === 'ready' && kind === 'image' ? url : undefined}
+        title={title}
+        detail={fileDetail(state, dir, kind)}
+        hint={path}
+        detailHint={path}
+        actionLabel={kind === 'image' || kind === 'html' ? 'Preview' : 'Open'}
+        trailing={fileTrailing(state.status)}
+        disabled={state.status !== 'ready'}
+        describedBy={nested ? pathId : undefined}
+        onOpen={() => setOpen(true)}
+      />
       {nested && <span id={pathId} hidden>{path}</span>}
       {state.status === 'failed' && (
-        <p role="alert" className="px-3 pb-2 text-xs text-destructive [overflow-wrap:anywhere]">
+        <p role="alert" className="border-t border-hairline px-3 py-2 text-xs text-destructive [overflow-wrap:anywhere]">
           {state.error}
         </p>
       )}

@@ -144,6 +144,8 @@ interface FeedContext {
   readonly checkFiles: (paths: readonly string[]) => void;
   /** Opens a file a sent message carried in the viewer. */
   readonly openAttachment: (path: string) => void;
+  /** The file route's URL for a kept record, used for live image thumbnails. */
+  readonly recordUrl: ((path: string) => string) | undefined;
   /** Opens a kept report or design in the viewer; null without `artifactActions`. */
   readonly openRecord: ((path: string) => void) | null;
   readonly roadmap: RoadmapOpens | null;
@@ -204,8 +206,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, roadmap, playbook, abTest, releases: readOnly ? null : releaseActions }),
-    [openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, roadmap, playbook, abTest, releaseActions],
+    () => ({ openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, releases: readOnly ? null : releaseActions }),
+    [openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, releaseActions],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
@@ -749,6 +751,7 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
             artifacts={entry.artifacts}
             ids={entry.items.map((item) => item.id)}
             fileUrl={context.actions.fileUrl}
+            recordUrl={context.recordUrl}
             openFile={context.files.openFile}
             openRecord={context.openRecord}
           />
@@ -757,7 +760,7 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
     case 'playbook':
       return (
         <CardFrame>
-          <PlaybookRunCard run={entry.run} actions={context.playbook} openRecord={context.openRecord} />
+          <PlaybookRunCard run={entry.run} actions={context.playbook} recordUrl={context.recordUrl} openRecord={context.openRecord} />
         </CardFrame>
       );
     case 'abtest':

@@ -59,13 +59,25 @@ test('several files in a turn share one Files card and each row opens the viewer
   await settle();
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('42line 42');
 });
-test('chat-line: saved records open from compact chips alongside file references and proposals', async () => {
+const expectRow = (within: ParentNode, title: string, detail: string, action: string) => {
+  const row = button(title, within) as HTMLElement;
+  expect(row.textContent).toContain(detail);
+  expect(row.textContent).toContain(action);
+  return row;
+};
+const clickAndWait = async (element: HTMLElement) => {
+  await act(async () => element.click());
+  await settle();
+};
+test('saved records render as full-width rows with full titles and open in the viewer alongside files and proposals', async () => {
   const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
+  const longDesignTitle = 'Unified **MasterDetail** and Artifact Cards Direction A (Desktop & 390px)';
+  const expectedDesignTitle = 'Unified MasterDetail and Artifact Cards Direction A (Desktop & 390px)';
   await render(
     [
       artifact(1, { type: 'file', path: 'src/app.ts', line: 3 }),
       artifact(2, { type: 'report', title: 'Audit', path: 'reports/audit.md' }),
-      artifact(3, { type: 'design', title: 'Home page', path: 'designs/home.html' }),
+      artifact(3, { type: 'design', title: longDesignTitle, path: 'designs/home.html' }),
       artifact(4, { type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }),
       artifact(5, { type: 'proposal', id: 'prop-1', pack: 'v3-architecture', file: 'notes.md', summary: 'Records live beside the roadmap' }),
     ],
@@ -74,31 +86,48 @@ test('chat-line: saved records open from compact chips alongside file references
   expect(cards()).toHaveLength(1);
   const card = cards()[0] as HTMLElement;
   expect(card.getAttribute('aria-label')).toBe('Saved & shared');
-  const opens = ['app.ts:3', 'Audit', 'Home page', 'Home QA'].map((title) => button(title, card) as HTMLElement);
+  expect(card.querySelectorAll('li')).toHaveLength(5);
+  expect(card.querySelector('[data-attachment]')).toBeNull();
+  const fileRow = expectRow(card, 'app.ts:3', 'File · src', 'Open');
+  const reportRow = expectRow(card, 'Audit', 'Report · audit.md', 'Open');
+  const designRow = expectRow(card, expectedDesignTitle, 'Design · home.html', 'Preview');
+  const shotRow = expectRow(card, 'Home QA', 'Visual QA screenshot · home.png', 'Preview');
   expect(card.textContent).not.toContain('Attached');
   expect(button('Attach', card)).toBeUndefined();
   expect(card.querySelector('[aria-label^="Detach"]')).toBeNull();
-  await act(async () => opens[0]?.click());
-  await settle();
+  await clickAndWait(fileRow);
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('3line 3');
   closeDialog();
-  await act(async () => opens[1]?.click());
-  await settle();
+  await clickAndWait(reportRow);
   expect(dialog()?.querySelector('h1')?.textContent).toBe('Audit');
   expect(dialog()?.querySelector('[aria-label^="Detach"]')).toBeNull();
   closeDialog();
-  await act(async () => opens[2]?.click());
-  await settle();
+  await clickAndWait(designRow);
   const frame = dialog()?.querySelector('iframe');
   expect(frame?.hasAttribute('srcdoc')).toBe(true); // read as text, never run under the file route's own CSP
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
   closeDialog();
-  await act(async () => opens[3]?.click());
-  await settle();
+  await clickAndWait(shotRow);
   expect(document.querySelector('[role="dialog"] img[src="/api/file/p-a@records/qa/home.png"]')).not.toBeNull();
   closeDialog();
   expect(button('Accept', card)).toBeUndefined();
   expect(button('Dismiss', card)).toBeUndefined();
+});
+test('image records render a live thumbnail when recordUrl is given and fall back to an icon tile on error', async () => {
+  const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
+  await render(
+    [
+      artifact(1, { type: 'screenshot', title: 'Home QA', path: 'qa/home.png' }),
+      artifact(2, { type: 'report', title: 'Audit', path: 'reports/audit.md' }),
+    ],
+    { recordUrl },
+  );
+  const shotRow = button('Home QA', cards()[0]!) as HTMLElement;
+  const thumb = shotRow.querySelector('img[src="/api/file/p-a@records/qa/home.png"]') as HTMLImageElement;
+  expect(thumb).not.toBeNull();
+  await act(async () => { thumb.dispatchEvent(new Event('error')); });
+  expect(shotRow.querySelector('img')).toBeNull();
+  expect(shotRow.querySelector('svg')).not.toBeNull();
 });
 test('a historical proposal is read-only: pending offers no buttons and an answered one shows its answer', async () => {
   const shown = { type: 'proposal', id: 'prop-3', pack: 'notes', file: 'notes.md', summary: 'Use tokens' };

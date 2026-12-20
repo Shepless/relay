@@ -11,7 +11,7 @@ import { plainTitle, remainingMarkdown } from './display-subject';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import type { StatusTone } from './relay/Status';
-import { AttachmentLine } from './RecordAttachments';
+import { RecordRow } from './TurnArtifactsCard';
 
 /** The owner's answer to a gate: approve it (with an optional steering note), stop the run, or `revise`: send the step before the gate back with the note as feedback. */
 export type ResolveGate = (runId: RunId, approve: boolean, note?: string, revise?: boolean) => Promise<unknown>;
@@ -33,6 +33,8 @@ export interface PlaybookActions {
 interface PlaybookRunCardProps {
   readonly run: PlaybookRun;
   readonly actions: PlaybookActions | null;
+  /** The file route's URL for a kept record, used for live image thumbnails. */
+  readonly recordUrl?: ((path: string) => string) | undefined;
   /** Opens a kept report, design or screenshot in the viewer; null where records cannot be opened. */
   readonly openRecord: ((path: string) => void) | null;
 }
@@ -74,13 +76,13 @@ function useNow(start: number | null | undefined) {
   return now;
 }
 
-function RunProgress({ run, actions, openRecord, attachments }: PlaybookRunCardProps & { attachments: string }) {
+function RunProgress({ run, actions, recordUrl, openRecord, attachments }: PlaybookRunCardProps & { attachments: string }) {
   const running = run.state === 'running';
   const prompt = running ? '' : objectiveOf(run);
   const start = running ? run.steps.find(step => step.startedAt !== null)?.startedAt : null;
   const now = useNow(start);
   const [only] = run.steps.length === 1 ? run.steps : [];
-  if (only) return <SingleStepRun run={run} step={only} actions={actions} openRecord={openRecord} now={now} />;
+  if (only) return <SingleStepRun run={run} step={only} actions={actions} recordUrl={recordUrl} openRecord={openRecord} now={now} />;
   return <>
     {run.steps.length > 1 && <S1StepTrack steps={run.steps.map(step => {
       const label = stepLabel(step.name);
@@ -96,7 +98,7 @@ function RunProgress({ run, actions, openRecord, attachments }: PlaybookRunCardP
           <RunRoute run={run} attachments={attachments} />
           {start != null && <> · <span className="shrink-0 tabular-nums">{formatElapsed(now - start)}</span></>}
         </summary>
-        <RunDetails run={run} actions={actions} openRecord={openRecord} track />
+        <RunDetails run={run} actions={actions} recordUrl={recordUrl} openRecord={openRecord} track />
       </details>
       {running && actions !== null && <StopRun runId={run.runId} stop={actions.stop} />}
     </div>
@@ -104,7 +106,7 @@ function RunProgress({ run, actions, openRecord, attachments }: PlaybookRunCardP
 }
 
 /** A one-step run flat: the step and its route on one row (the step's own node is the run's only indicator), then what it kept and how to reach or stop it. */
-function SingleStepRun({ run, step, actions, openRecord, now }: PlaybookRunCardProps & { step: PlaybookStep; now: number }) {
+function SingleStepRun({ run, step, actions, recordUrl, openRecord, now }: PlaybookRunCardProps & { step: PlaybookStep; now: number }) {
   const objective = objectiveOf(run);
   const elapsed = step.startedAt !== null && run.state === 'running' ? formatElapsed(now - step.startedAt) : null;
   const open = actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null;
@@ -118,7 +120,7 @@ function SingleStepRun({ run, step, actions, openRecord, now }: PlaybookRunCardP
         <span className="flex min-w-0 shrink-0 items-center gap-1"><StepRoute step={step} elapsed={elapsed} /></span>
       </div>
       {objective !== '' && <p className="small break-words text-muted-foreground">{objective}</p>}
-      <StepKept step={step} openRecord={openRecord} />
+      <StepKept step={step} recordUrl={recordUrl} openRecord={openRecord} />
       {run.state === 'running' && actions !== null
         ? <StopRun runId={run.runId} stop={actions.stop} lead={open && <OpenAgent onOpen={open} />} />
         : open && <CardActions><OpenAgent onOpen={open} /></CardActions>}
@@ -185,16 +187,25 @@ function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string 
 const objectiveOf = (run: PlaybookRun) => plainTitle(remainingMarkdown(run.objective, plainTitle(run.title) || run.workflowSlug));
 
 /** What a step kept: the owner's note at its gate, and its artifacts. */
-function StepKept({ step, openRecord }: { readonly step: PlaybookStep; readonly openRecord: PlaybookRunCardProps['openRecord'] }) {
-  return <>
-    {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
-    <AttachmentLine variant="chat" onOpen={openRecord}
-      attachments={step.artifacts.map(({ path, title, type }) => ({ path, title, kind: type }))} />
-  </>;
+function StepKept({ step, recordUrl, openRecord }: { readonly step: PlaybookStep; readonly recordUrl: PlaybookRunCardProps['recordUrl']; readonly openRecord: PlaybookRunCardProps['openRecord'] }) {
+  return (
+    <>
+      {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
+      {step.artifacts.length > 0 && (
+        <ul aria-label="Saved files" className="overflow-hidden rounded-lg border border-hairline bg-background/50 divide-y divide-hairline">
+          {step.artifacts.map((artifact, index) => (
+            <li key={`${artifact.path}:${index}`} className="min-w-0">
+              <RecordRow artifact={artifact} recordUrl={recordUrl} openRecord={openRecord} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
 }
 
 /** `track`: the run's step track already spins for the active step, so its row here does not spin a second time. */
-function RunDetails({ run, actions, openRecord, track = false }: PlaybookRunCardProps & { readonly track?: boolean }) {
+function RunDetails({ run, actions, recordUrl, openRecord, track = false }: PlaybookRunCardProps & { readonly track?: boolean }) {
   const objective = run.state === 'awaiting_gate' ? '' : objectiveOf(run);
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -203,8 +214,8 @@ function RunDetails({ run, actions, openRecord, track = false }: PlaybookRunCard
         {run.steps.map((step) => (
           <li key={step.name} className="min-w-0">
             <StepRow step={step} quiet={track} onOpen={actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null} />
-            <div className="flex min-w-0 flex-col gap-0.5 pl-4">
-              <StepKept step={step} openRecord={openRecord} />
+            <div className="flex min-w-0 flex-col gap-1 pl-4">
+              <StepKept step={step} recordUrl={recordUrl} openRecord={openRecord} />
             </div>
           </li>
         ))}

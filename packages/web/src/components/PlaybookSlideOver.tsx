@@ -208,6 +208,7 @@ function RunFacts({ run, details, now }: RunPanelProps & { readonly now: number 
 
 function Artifacts({ run, projectId }: { readonly run: Run; readonly projectId: string }) {
   const { record, recordError, setRecordError, openRecord, closeRecord } = useOpenedRecord();
+  const recordUrl = useCallback((path: string) => recordUrlOf(projectId, path), [projectId]);
   const files = new Map(run.steps.flatMap((step) => step.artifacts.map((file) => [file.path, file] as const)));
   if (!files.size) return <p className="text-muted-foreground">No saved files yet.</p>;
   return (
@@ -215,14 +216,20 @@ function Artifacts({ run, projectId }: { readonly run: Run; readonly projectId: 
       {['Saved files', 'QA screenshots'].map((heading) => {
         const rows = [...files.values()].filter((file) => (file.type === 'screenshot') === (heading === 'QA screenshots'));
         return rows.length > 0 && (
-          <section key={heading} className="flex min-w-0 flex-col gap-1">
-            <h3 className="mb-1 font-semibold">{heading}</h3>
-            {rows.map((file) => <RecordRow key={file.path} artifact={file} openRecord={openRecord} />)}
+          <section key={heading} className="flex min-w-0 flex-col gap-1.5">
+            <h3 className="font-semibold">{heading}</h3>
+            <ul aria-label={heading} className="overflow-hidden rounded-lg border border-hairline bg-card divide-y divide-hairline">
+              {rows.map((file) => (
+                <li key={file.path} className="min-w-0">
+                  <RecordRow artifact={file} recordUrl={recordUrl} openRecord={openRecord} />
+                </li>
+              ))}
+            </ul>
           </section>
         );
       })}
       {recordError !== null && <p role="alert" className="small break-words text-destructive">{recordError}</p>}
-      {record !== null && <OpenedRecord record={{ path: record, url: recordUrlOf(projectId, record) }} onClose={closeRecord} onFail={setRecordError} />}
+      {record !== null && <OpenedRecord record={{ path: record, url: recordUrl(record) }} onClose={closeRecord} onFail={setRecordError} />}
     </>
   );
 }
