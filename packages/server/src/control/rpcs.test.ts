@@ -10,7 +10,7 @@ import { McpOAuth } from '../mcp/oauth-flows';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import { McpServersService } from './mcp-servers';
 import { CodedError } from '../ws/project-served';
-import { answerHostCall, hostInfoReader, mcpBindingServices, mcpHandlers, type HostRoutes } from './rpcs';
+import { answerHostCall, hostInfoReader, mcpBindingServices, mcpHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { engineToServer, type EngineToServer } from '@relay-v3/contract';
 import { SecretBox } from './secret-box';
 
@@ -47,6 +47,62 @@ test("projects.add 'clone' registers the cloned repository as a project", async 
 test('the host view carries projectsDir', async () => {
   const read = hostInfoReader({ updater: { status: async () => null } as never, updateAuth: () => undefined, version: '1', projectsDir: '/p' });
   expect(await read()).toMatchObject({ projectsDir: '/p' });
+});
+
+test('global.server.status resolves while updater.status() is pending and shares an injected hostInfoReader', async () => {
+  let resolveStatus!: (value: { image: string; latestDigest: null; latestVersion: string; updateAvailable: boolean; busy: boolean }) => void;
+  const updater = { status: vi.fn(() => new Promise<{ image: string; latestDigest: null; latestVersion: string; updateAvailable: boolean; busy: boolean }>((resolve) => (resolveStatus = resolve))) };
+  const onUpdateChanged = vi.fn();
+  const hostFacts = async () => ({
+    installMode: 'native-direct' as const,
+    service: { mode: 'native-direct' as const, installed: false, enabled: false, running: true, unitName: null },
+    onboarding: { required: false, dismissedAt: 1, initialPath: null },
+    capabilities: {
+      gh: { installed: true, state: 'ready' as const, version: '2.0.0', detail: null },
+      docker: { installed: true, state: 'ready' as const, version: '27.0.0', daemonRunning: true, composeAvailable: true, viaSidecar: false, detail: null },
+    },
+  });
+  const hostInfo = hostInfoReader({ updater: updater as never, updateAuth: () => undefined, version: '3.0.0', hostFacts }, onUpdateChanged);
+  const store = controlStore({ now: 0 });
+  const rpc = serverHandlers({
+    store,
+    engines: { active: () => [], restart: async () => undefined, whileStopped: async (_id, work) => work() },
+    updater: updater as never,
+    hostInfo,
+    updateAuth: () => undefined,
+    backups: {} as never,
+    home: '/tmp',
+    version: '3.0.0',
+    hostFacts,
+    bootId: 'boot-1',
+    now: () => 0,
+    announce: () => undefined,
+    uptimeMs: () => 10,
+    cpu: () => ({ idleMs: 0, totalMs: 10, cores: 2, load1m: 0 }),
+    memory: () => ({ totalBytes: 100, freeBytes: 50, rssBytes: 10 }),
+    disk: () => ({ freeBytes: 50, totalBytes: 100 }),
+    mediaTools: async () => ({ ffmpeg: false, ffprobe: false, transcriber: null }),
+    restart: async () => undefined,
+  });
+
+  // global.server.status resolves immediately while updater.status() is pending, and a sibling hostInfo() read joins the same call.
+  const statusWhilePending = await rpc['global.server.status']({});
+  const firstRead = await hostInfo();
+  expect(firstRead).toMatchObject({ updateAvailable: null, updateInfo: { checkedAt: null } });
+  expect(statusWhilePending).toMatchObject({ updateAvailable: null, updateInfo: { checkedAt: null } });
+  expect(updater.status).toHaveBeenCalledTimes(1);
+  expect(onUpdateChanged).not.toHaveBeenCalled();
+
+  resolveStatus({ image: 'relay:latest', latestDigest: null, latestVersion: '3.1.0', updateAvailable: true, busy: false });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(onUpdateChanged).toHaveBeenCalledTimes(1);
+
+  const settledStatus = await rpc['global.server.status']({});
+  const settledHost = await hostInfo();
+  expect(settledStatus.updateAvailable).toBe('3.1.0');
+  expect(settledStatus.updateInfo?.checkedAt).toBeTypeOf('number');
+  expect(settledStatus.updateInfo?.checkedAt).toBe(settledHost.updateInfo?.checkedAt);
+  expect(updater.status).toHaveBeenCalledTimes(2);
 });
 
 test('integrations.mcp adds, lists masked, tests and removes a server, and the integrations view follows every MCP table', async () => {

@@ -473,12 +473,18 @@ const hostPlane = {
   projectsDir: env.projectsDir,
   hostFacts: environment.facts,
 };
+// One shared reader keeps `host`, `server` and push checks on the same cached update answer and `checkedAt`.
+const hostInfo = hostInfoReader(hostPlane, () => {
+  hostView.changed();
+  serverView.changed();
+});
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir }),
   ...serverHandlers({
     store,
     engines: supervisor,
     ...hostPlane,
+    hostInfo,
     backups: new ProjectBackups({ home, now: Date.now }),
     home,
     bootId,
@@ -523,7 +529,7 @@ const previewServed = previewServices(previews, repeat);
 /** The host's live telemetry, read only while a tab follows it (Home, Server & Updates). */
 const serverView = new PolledViewService({ name: 'server', read: () => handlers['global.server.status']({}), intervalMs: 5_000, repeat });
 /** The host's version, update and local registry, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
-const hostView = new PolledViewService({ name: 'host', read: hostInfoReader(hostPlane, () => hostView.changed()), intervalMs: 300_000, repeat, retainWhenIdle: true });
+const hostView = new PolledViewService({ name: 'host', read: hostInfo, intervalMs: 300_000, repeat, retainWhenIdle: true });
 const served: ProjectServices = { ...previewServed, rpcs: { ...previewServed.rpcs, ...mcpBindingServices(mcpServers) }, views: { ...previewServed.views, ...workflowServices(store).views } };
 const mux = new Multiplexer({
   global: handlers,
@@ -547,7 +553,7 @@ const logNotifyFailure = (error: unknown): void => console.error('relay-server: 
 const checkUpdateAvailable = (): void => {
   const settings = store.settings.get();
   if (settings.notify === false || settings.notifyEvents?.updateAvailable === false || store.pushSubscriptions.list().length === 0) return;
-  void hostInfoReader(hostPlane)({ waitForUpdate: true }).then((info) => {
+  void hostInfo({ waitForUpdate: true }).then((info) => {
     if (info.updateAvailable !== null) return notifications.notifyHost('updateAvailable', info.updateAvailable, { title: 'Relay update available', body: `${info.updateAvailable} is ready to install` });
   }).catch(logNotifyFailure);
 };

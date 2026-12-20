@@ -1,6 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { expect, test, vi } from 'vitest';
-import { hostInfoReader } from '../control/rpcs';
+import { hostInfoReader, serverHandlers } from '../control/rpcs';
 import { PolledViewService, type PolledView } from './server-view';
 
 type Status = RpcOutput<'global.server.status'>;
@@ -219,4 +219,67 @@ test('a retained host view is sent at once to a new follower, until a change whi
   expect(third.sent).toEqual([]);
   await settle();
   expect(third.sent).toEqual([{ rev: 0, value: hostValue('3.1.0') }]);
+});
+
+test('host and server views sharing one hostInfoReader resolve immediately while pending and share updateAvailable and checkedAt', async () => {
+  const lookups: { resolve(answer: UpdaterAnswer): void }[] = [];
+  const updater = { status: vi.fn(() => new Promise<UpdaterAnswer>((resolve) => lookups.push({ resolve }))) };
+  const hostFacts = async () => ({
+    installMode: 'native-direct' as const,
+    service: { mode: 'native-direct' as const, installed: false, enabled: false, running: true, unitName: null },
+    onboarding: { required: false, dismissedAt: 1, initialPath: null },
+    capabilities: {
+      gh: { installed: true, state: 'ready' as const, version: '2.0.0', detail: null },
+      docker: { installed: true, state: 'ready' as const, version: '27.0.0', daemonRunning: true, composeAvailable: true, viaSidecar: false, detail: null },
+    },
+  });
+  const sharedReader = hostInfoReader({ updater: updater as never, updateAuth: () => undefined, version: '3.0.0', hostFacts }, () => {
+    hostService.changed();
+    serverService.changed();
+  });
+  const handlers = serverHandlers({
+    store: { projects: { count: () => 0, get: () => undefined } } as never,
+    engines: { active: () => [], restart: async () => undefined, whileStopped: async (_id, work) => work() },
+    updater: updater as never,
+    hostInfo: sharedReader,
+    updateAuth: () => undefined,
+    backups: {} as never,
+    home: '/tmp',
+    version: '3.0.0',
+    hostFacts,
+    bootId: 'boot-1',
+    now: () => 0,
+    announce: () => undefined,
+    uptimeMs: () => 10,
+    cpu: () => ({ idleMs: 0, totalMs: 10, cores: 2, load1m: 0 }),
+    memory: () => ({ totalBytes: 100, freeBytes: 50, rssBytes: 10 }),
+    disk: () => ({ freeBytes: 50, totalBytes: 100 }),
+    mediaTools: async () => ({ ffmpeg: false, ffprobe: false, transcriber: null }),
+    restart: async () => undefined,
+  });
+  const noopRepeat = () => () => undefined;
+  const hostService = new PolledViewService({ name: 'host', read: sharedReader, intervalMs: 300_000, repeat: noopRepeat, retainWhenIdle: true });
+  const serverService = new PolledViewService({ name: 'server', read: () => handlers['global.server.status']({}), intervalMs: 5_000, repeat: noopRepeat });
+
+  const hostSent: HostView[] = [];
+  const serverSent: ServerView[] = [];
+  hostService.follow({ send: (_rev, value) => hostSent.push(value), fail: () => undefined });
+  serverService.follow({ send: (_rev, value) => serverSent.push(value), fail: () => undefined });
+  await settle();
+
+  expect(updater.status).toHaveBeenCalledTimes(1);
+  expect(hostSent.at(-1)?.value).toMatchObject({ updateAvailable: null, updateInfo: { checkedAt: null } });
+  expect(serverSent.at(-1)?.value).toMatchObject({ updateAvailable: null, updateInfo: { checkedAt: null } });
+
+  lookups[0]!.resolve(offer('3.1.0'));
+  await settle();
+
+  const latestHost = hostSent.at(-1)!.value;
+  const latestServer = serverSent.at(-1)!.value;
+  expect(latestHost.updateAvailable).toBe('3.1.0');
+  expect(latestServer.updateAvailable).toBe('3.1.0');
+  expect(latestHost.updateInfo?.checkedAt).toBeTypeOf('number');
+  expect(latestServer.updateInfo?.checkedAt).toBe(latestHost.updateInfo?.checkedAt);
+  // Both refreshed views joined the lookup that was just settling instead of starting new status calls.
+  expect(updater.status).toHaveBeenCalledTimes(1);
 });

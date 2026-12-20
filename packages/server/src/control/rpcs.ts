@@ -65,6 +65,8 @@ interface ServerPlane {
   readonly store: GlobalStore;
   readonly engines: EngineControl;
   readonly updater: Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply'> & { readonly assertCanApply?: () => void };
+  /** Shared host info reader (update-check state and host facts); defaults to a private `hostInfoReader(plane)` for isolated unit tests. */
+  readonly hostInfo?: HostInfoReader;
   /** Tells open tabs a fresh update check has landed, so the `host` and `server` views re-read it now, not at their next poll. */
   readonly onUpdateChecked?: () => void;
   /** The registry and credentials of the chosen update connection (`settings.updateConnectionId`); undefined for the configured registry, anonymously. Throws when they cannot be had. */
@@ -266,7 +268,7 @@ function availableUpdate(sidecar: UpdaterStatus | null, version: string): string
 export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
   const { store, engines, updater, backups, home } = plane;
   const cpuPercent = cpuSampler();
-  const hostInfo = hostInfoReader(plane);
+  const hostInfo = plane.hostInfo ?? hostInfoReader(plane);
   const mediaProbe = plane.mediaTools ? null : new MediaToolProbe();
   const announce = (mode: ServerLifecycle['mode'], toVersion: string): void =>
     plane.announce({ type: 'server.lifecycle', mode, fromVersion: plane.version, toVersion, startedAt: plane.now(), fromBootId: plane.bootId });
@@ -278,7 +280,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
   return {
     'global.server.status': async () => {
       const [info, mediaTools] = await Promise.all([
-        hostInfo({ waitForUpdate: true }),
+        hostInfo(),
         plane.mediaTools ? plane.mediaTools() : mediaProbe!.status(),
       ]);
       const [cpu, memory, disk] = [plane.cpu(), plane.memory(), plane.disk()];
