@@ -1,12 +1,12 @@
 import { WORKFLOW_KINDS, type StepSlotConfig, type WorkflowDefinition } from '@relay-v3/contract';
-import { ArrowRight } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Input } from '../../ui/input';
-import { Modal } from '../../ui/modal';
+import { ConfirmModal, Modal } from '../../ui/modal';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
 import { type Provider } from '../ModelPicker';
 import { BrandIcon } from '../relay/BrandIcon';
 import { Button } from '../relay/Button';
+import { Icon } from '../relay/Icon';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { slugify } from './workflow-model';
 import { slotLabels, SpeedGroup, withSpeed } from './SortableModelList';
@@ -119,13 +119,13 @@ function ReplaceModelBody({ workflows, providers, busy, onReplace, onCancel }: P
   const replace = () => fromModel !== undefined && toModel !== undefined && onReplace({ from: fromModel, to: withSpeed(toModel, fast ? speed : 'standard') });
   return (
     <div className="flex flex-col gap-4 p-4">
-      <div className="flex items-end gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1">
           <Labelled label="From" htmlFor={ids.from}>
             <ModelSelect id={ids.from} models={used} providers={providers} value={from} onChange={setFrom} placeholder="No workflow uses a model yet" />
           </Labelled>
         </div>
-        <ArrowRight aria-hidden="true" className="mb-2 size-5 shrink-0 text-primary" />
+        <Icon name="arrow-right" size={20} className="shrink-0 rotate-90 self-center text-primary sm:mb-2 sm:rotate-0 sm:self-end" />
         <div className="min-w-0 flex-1">
           <Labelled label="To" htmlFor={ids.to}>
             <ModelSelect id={ids.to} models={offered} providers={providers} value={to} onChange={setTo} placeholder="Pick a model" />
@@ -224,11 +224,9 @@ function NewWorkflowBody({ workflows, onCreate }: Pick<NewWorkflowDialogProps, '
 
 // ── Confirm ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The kit's `danger` is red text on an outline; only a confirm dialog's own button is solid red. */
-const SOLID_RED = 'border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/90 active:bg-destructive/80';
 const CONFIRM = {
-  reset: { title: 'Reset workflow', verb: 'Reset', variant: 'primary', solid: '', body: (name: string) => `Put “${name}” back to how Relay ships it? Your changes to it are lost.` },
-  delete: { title: 'Delete workflow', verb: 'Delete', variant: 'danger', solid: SOLID_RED, body: (name: string) => `Delete “${name}”? Slices and tasks can no longer use it.` },
+  reset: { title: 'Reset workflow', action: 'Reset', destructive: false, message: (name: string) => `Put “${name}” back to how Relay ships it? Your changes to it are lost.` },
+  delete: { title: 'Delete workflow', action: 'Delete', destructive: true, message: (name: string) => `Delete “${name}”? Slices and tasks can no longer use it.` },
 } as const;
 
 interface ConfirmWorkflowDialogProps {
@@ -244,14 +242,14 @@ interface ConfirmWorkflowDialogProps {
 export function ConfirmWorkflowDialog({ open, onOpenChange, action, workflowTitle, onConfirm }: ConfirmWorkflowDialogProps) {
   const copy = CONFIRM[action];
   return (
-    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title={copy.title} description="This can’t be undone.">
-      <div className="flex flex-col gap-4 p-4">
-        <p className="text-sm">{copy.body(workflowTitle)}</p>
-        <div className="flex justify-end gap-2">
-          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant={copy.variant} className={copy.solid} onClick={onConfirm}>{copy.verb}</Button>
-        </div>
-      </div>
-    </Modal>
+    <ConfirmModal
+      open={open}
+      title={copy.title}
+      message={copy.message(workflowTitle)}
+      action={copy.action}
+      destructive={copy.destructive}
+      onConfirm={onConfirm}
+      onCancel={() => onOpenChange(false)}
+    />
   );
 }

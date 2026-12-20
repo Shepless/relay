@@ -132,6 +132,7 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
   expect([save.disabled, unsaved('Research')]).toEqual([true, null]);
   // Reset puts the built-in back on the server after a confirm.
   click(byText('Reset'));
+  expect(dialog()?.querySelector('[role="alertdialog"]')).not.toBeNull();
   click(byText('Reset', dialog() as HTMLElement));
   expect(screen.calls('global.workflows.change')[1]).toEqual({ op: 'reset', slug: 'research' });
   await screen.answer('global.workflows.change', { ok: true });
@@ -251,10 +252,10 @@ test("Lead's effort change on the workflow in view reaches the open canvas and d
   click(byLabel('Delete Test'));
   click(byText('Undo'));
   click(byLabel('Model 1: Opus'));
-  expect([caption(), effort()]).toEqual([expect.stringContaining('high'), 'High']);
-  for (const [next, shown] of [['medium', 'Medium'], ['xhigh', 'Xhigh']] as const) {
+  expect([caption(), effort()]).toEqual([expect.stringContaining('High'), 'High']);
+  for (const [next, shown] of [['medium', 'Medium'], ['xhigh', 'XHigh']] as const) {
     screen.showWorkflows([withEffort(next)]);
-    expect([caption(), effort()]).toEqual([expect.stringContaining(next), shown]);
+    expect([caption(), effort()]).toEqual([expect.stringContaining(shown), shown]);
   }
 });
 test('This Project scope subscribes to projectWorkflows, keeps drafts per scope, and an override is reset to global in one click', async () => {

@@ -1,12 +1,13 @@
 import type { EFFORTS, StepSlotConfig } from '@relay-v3/contract';
-import { GripVertical } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { cn } from '../../ui/cn';
 import { isEffort, ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from '../ModelPicker';
 import { BrandIcon } from '../relay/BrandIcon';
 import { Button, IconButton } from '../relay/Button';
 import { Select } from '../relay/Form';
+import { Icon } from '../relay/Icon';
 import { SegmentedControl } from '../relay/SegmentedControl';
+import { formatEffortName } from '../relay/StepRunner';
 import { modelBrandOf, type BrandName } from '../relay/brands';
 
 type Effort = (typeof EFFORTS)[number];
@@ -69,11 +70,9 @@ export function SpeedGroup({ value, onChange }: { readonly value: Speed; readonl
   return <SegmentedControl size="sm" aria-label="Speed" items={SPEED_OPTIONS} value={value} onValueChange={(next) => onChange(next === 'fast' ? 'fast' : 'standard')} />;
 }
 
-const capitalised = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
-
 /** `Default`, then the efforts the slot's subscription advertises (else Relay's own) that a slot can store. */
 function effortOptions(provider: Provider | undefined): readonly { readonly value: Effort; readonly label: string }[] {
-  const advertised = (provider?.efforts ?? STANDARD_EFFORTS).flatMap((effort) => (isEffort(effort.id) ? [{ value: effort.id, label: capitalised(effort.label) }] : []));
+  const advertised = (provider?.efforts ?? STANDARD_EFFORTS).flatMap((effort) => (isEffort(effort.id) ? [{ value: effort.id, label: formatEffortName(effort.label) }] : []));
   return [DEFAULT_EFFORT, ...advertised];
 }
 
@@ -280,7 +279,7 @@ function SlotRow({ slot, rank, providers, dragged, editing, onGrip, onGripKey, o
           type="button" aria-label={`Drag ${name} to reorder`} aria-roledescription="sortable" onPointerDown={onGrip} onKeyDown={onGripKey}
           className="flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 active:cursor-grabbing"
         >
-          <GripVertical className="size-4" />
+          <Icon name="grip-vertical" size={16} />
         </button>
         <SlotName slot={slot} rank={rank} providers={providers} />
         <Button variant="ghost" size="sm" aria-expanded={editing} onClick={onChangeModel}>Change</Button>

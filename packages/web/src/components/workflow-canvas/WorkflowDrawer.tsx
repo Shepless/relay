@@ -157,7 +157,7 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
           )}
         </>
       )}
-      <Collapsible className="flex flex-col gap-2">
+      <Collapsible className="flex flex-col gap-2 border-t border-hairline pt-4">
         <FoldTrigger title="Limits" summary={`${step.max_retries} ${step.max_retries === 1 ? 'retry' : 'retries'} · ${minutesOf(step.timeout_ms)}m`} />
         <CollapsibleContent className="grid grid-cols-3 gap-2">
           <Field label="Max retries" min={0} value={String(step.max_retries)} parse={(text) => wholeAtLeast(text, 0)} onCommit={(value) => edit({ max_retries: value ?? 0 })} />
@@ -203,19 +203,16 @@ function OutputField({ step, workflow, onChange }: { readonly step: WorkflowStep
     : workflow.kind === 'thinking' ? 'The next step reads this as its input.'
       : value === undefined ? 'What the step leaves follows from its type.' : STEP_OUTPUT[value].description;
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1.5 border-t border-hairline pt-4">
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">Output</label>
       <Select value={value} disabled={locked !== undefined} onValueChange={(next) => onChange(next as StepOutputKind)}>
         <SelectTrigger id={id} className="w-full"><SelectValue placeholder="Step default" /></SelectTrigger>
         <SelectContent>
-          {STEP_OUTPUT_KINDS.filter((output) => allowed.includes(output)).map((output) => {
-            const Icon = STEP_OUTPUT[output].icon;
-            return (
-              <SelectItem key={output} value={output}>
-                <Icon className="text-muted-foreground" />{STEP_OUTPUT[output].label}
-              </SelectItem>
-            );
-          })}
+          {STEP_OUTPUT_KINDS.filter((output) => allowed.includes(output)).map((output) => (
+            <SelectItem key={output} value={output}>
+              <Icon name={STEP_OUTPUT[output].icon} size={16} className="text-muted-foreground" />{STEP_OUTPUT[output].label}
+            </SelectItem>
+          ))}
         </SelectContent>
       </Select>
       <p className="text-xs text-muted-foreground">{hint}</p>
@@ -241,7 +238,7 @@ function NameField({ name, problem, onCommit }: { readonly name: string; readonl
     <div className="flex flex-col gap-1.5">
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">Step name</label>
       <Input
-        id={id} value={text} aria-invalid={error !== null} aria-describedby={error === null ? undefined : errorId} className="h-8 text-xs"
+        id={id} value={text} aria-invalid={error !== null} aria-describedby={error === null ? undefined : errorId} className="h-8 text-base md:text-xs"
         onChange={(event) => setText(event.currentTarget.value)} onBlur={commit} onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
       />
       {error !== null && <p id={errorId} role="alert" className="text-xs text-destructive">{error}</p>}
@@ -283,14 +280,14 @@ function BriefField({ brief, defaultOpen, onChange }: { readonly brief: string |
     if (committed(value) !== brief) onChange(committed(value));
   };
   return (
-    <Collapsible defaultOpen={over || defaultOpen} className="group/brief flex flex-col gap-2">
+    <Collapsible defaultOpen={over || defaultOpen} className="group/brief flex flex-col gap-2 border-t border-hairline pt-4">
       <FoldTrigger title="Step brief" icon={<Icon name="scroll-text" size={14} />} summary={brief === undefined ? 'none' : `${count(brief.length)} chars`} />
       {brief !== undefined && <p data-slot="brief-peek" className="line-clamp-2 text-xs text-muted-foreground italic group-data-[state=open]/brief:hidden">{brief}</p>}
       <CollapsibleContent className="flex flex-col gap-1.5">
         <Textarea
           id={id} aria-label="Step brief" aria-describedby={hintId} aria-invalid={over} rows={6} value={text}
           placeholder="Optional. What this step should focus on, for this step only."
-          className="max-h-64 text-xs md:text-xs" onChange={(event) => change(event.currentTarget.value)}
+          className="max-h-64 text-base md:text-xs" onChange={(event) => change(event.currentTarget.value)}
         />
         <div id={hintId} className="flex justify-between gap-2 text-[11px] text-muted-foreground">
           <span>Applies to this step only.</span>
@@ -327,7 +324,7 @@ function ModelBody({ step, slot, providers, onChange, onRemove }: ModelBodyProps
 }
 
 const Section = ({ title, children }: { readonly title: string; readonly children: ReactNode }) => (
-  <section className="flex flex-col gap-2">
+  <section className="flex flex-col gap-2 border-t border-hairline pt-4">
     <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
     {children}
   </section>
@@ -369,7 +366,7 @@ function Field({ label, min, value, parse, onCommit }: FieldProps) {
     <div className="flex min-w-0 flex-col gap-1">
       <label htmlFor={id} className="truncate text-[11px] text-muted-foreground">{label}</label>
       <Input
-        id={id} type="number" min={min} step={1} inputMode="numeric" value={text} className="h-8"
+        id={id} type="number" min={min} step={1} inputMode="numeric" value={text} className="h-8 text-base md:text-xs"
         onChange={(event) => change(event.currentTarget)} onBlur={(event) => blur(event.currentTarget)}
       />
     </div>
@@ -393,7 +390,7 @@ function ParallelReviewersRow({ two, onChange }: { readonly two: boolean; readon
 function EnabledRow({ enabled, onChange }: { readonly enabled: boolean; readonly onChange: (enabled: boolean) => void }) {
   const id = useId();
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex items-center justify-between gap-2 border-t border-hairline pt-4">
       <label htmlFor={id} className="text-sm">Enabled</label>
       <Switch id={id} checked={enabled} onCheckedChange={onChange} />
     </div>

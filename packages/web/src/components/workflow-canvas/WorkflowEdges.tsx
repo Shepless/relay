@@ -129,14 +129,14 @@ export const SpineEdge = memo(function SpineEdge({ id, sourceX, sourceY, targetX
 function HandoffPill({ data, x, y }: { readonly data: CanvasEdgeData | undefined; readonly x: number; readonly y: number }) {
   const output = data?.handoff;
   if (output === undefined || STEP_OUTPUT[output].short === null) return null;
-  const { short, icon: OutputIcon } = STEP_OUTPUT[output];
+  const { short, icon } = STEP_OUTPUT[output];
   return (
     <Badge
       variant="outline" data-handoff={output}
       className="pointer-events-none absolute rounded-full bg-background"
       style={{ transform: `translate(-50%, -100%) translate(${x}px, ${y - 12}px)` }}
     >
-      <OutputIcon className="size-3 text-primary" />{short} →
+      <Icon name={icon} size={12} className="text-primary" />{short} →
     </Badge>
   );
 }

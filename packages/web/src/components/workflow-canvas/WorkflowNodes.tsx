@@ -11,6 +11,7 @@ import { Icon, type IconName } from '../relay/Icon';
 import { Switch } from '../relay/Form';
 import { IconTile } from '../relay/Panel';
 import { WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
+import { formatEffortName } from '../relay/StepRunner';
 import { slotLabels } from './SortableModelList';
 import { shownOutput, STEP_OUTPUT } from './step-output';
 import type { layoutWorkflow, stepPalette } from './workflow-model';
@@ -232,6 +233,9 @@ function StepMeta({ step }: { readonly step: WorkflowStep }) {
     <span className="flex items-center gap-1 text-[10px] text-muted-foreground tabular-nums">
       <span>{step.max_retries} {step.max_retries === 1 ? 'retry' : 'retries'}</span>
       <span>{minutes(step.timeout_ms)}</span>
+      {step.parallelReviewers === 2 && (
+        <Badge variant="outline" title="2 parallel reviewers" className="h-4 rounded-full px-1 text-[10px] leading-none">2×</Badge>
+      )}
       {step.brief !== undefined && <span role="img" aria-label="Has a step brief"><Icon name="scroll-text" size={12} /></span>}
       {step.enabled && step.models.length === 0 && <span className="text-warning">no model</span>}
     </span>
@@ -242,10 +246,10 @@ function StepMeta({ step }: { readonly step: WorkflowStep }) {
 function OutputBadge({ step }: { readonly step: WorkflowStep }) {
   const output = shownOutput(step);
   if (output === undefined || STEP_OUTPUT[output].short === null) return null;
-  const { short, icon: OutputIcon } = STEP_OUTPUT[output];
+  const { short, icon } = STEP_OUTPUT[output];
   return (
     <Badge variant="outline" data-output={output} className="rounded-full">
-      <OutputIcon className="size-3 text-primary" />{short}
+      <Icon name={icon} size={12} className="text-primary" />{short}
     </Badge>
   );
 }
@@ -318,7 +322,7 @@ function ModelCircle({ data, selected, step }: { readonly data: CanvasNodeData; 
         <Badge className={cn('pointer-events-none absolute -top-1 -left-1 size-[18px] justify-center rounded-full p-0', slot === 0 && 'bg-primary text-primary-foreground')}>{slot + 1}</Badge>
       )}
       <DeleteButton entity={data.entity} label={`Remove ${name} from ${step.step_name}`} hint="Remove model" />
-      <Under title={name} caption={model?.effort ?? 'default'} />
+      <Under title={name} caption={formatEffortName(model?.effort ?? 'default')} />
     </>
   );
 }
