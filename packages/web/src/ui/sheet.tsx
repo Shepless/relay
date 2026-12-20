@@ -63,6 +63,8 @@ const SNAP_BACK_CLEAR_MS = 280;
 const FALLBACK_SHEET_EXTENT_PX = 320;
 const HEADER_DRAG_IGNORE = 'button, a, input, textarea, select, [role="button"]';
 const TEXT_FIELD_IGNORE = 'input, textarea, select, [contenteditable="true"], [contenteditable=""]';
+// A pannable canvas (the Workflows editor's ReactFlow) owns its own drags; a sheet must never capture them.
+const PAN_SURFACE_IGNORE = '.react-flow';
 
 interface SheetDrag {
   readonly pointerId: number;
@@ -199,7 +201,7 @@ function canStartDrag(edge: SwipeEdge, event: ReactPointerEvent<HTMLElement>, el
   if (edge === 'bottom' && matchesSelector(event.target, '[data-slot="sheet-head"]')) {
     return { start: !matchesSelector(event.target, HEADER_DRAG_IGNORE), locked: true };
   }
-  if (matchesSelector(event.target, TEXT_FIELD_IGNORE)) return { start: false, locked: false };
+  if (matchesSelector(event.target, TEXT_FIELD_IGNORE) || matchesSelector(event.target, PAN_SURFACE_IGNORE)) return { start: false, locked: false };
   if (edge === 'bottom' && hasScrolledAncestor(event.target, el)) return { start: false, locked: false };
   return { start: true, locked: false };
 }
@@ -285,6 +287,9 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
     const el = contentRef.current;
     if (!edge || !el || dragRef.current !== null || event.button > 0) return;
+    // React bubbles a portalled child sheet's pointerdown up through this sheet's handlers; only the sheet that really
+    // contains the target in the DOM may start a drag, or it would steal the child's pointer capture.
+    if (!(event.target instanceof Node) || !el.contains(event.target)) return;
     // The bottom sheet head captures at once (skipping buttons/inputs). Non-header content and the left drawer only
     // capture once a drag locks past AXIS_LOCK_PX; a still tap never locks and keeps its click.
     const { start, locked } = canStartDrag(edge, event, el);

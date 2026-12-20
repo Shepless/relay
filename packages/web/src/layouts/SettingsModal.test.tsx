@@ -2,6 +2,7 @@
 import { act, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { Sheet as RelaySheet } from '../components/relay/Templates';
 import { ConfirmModal } from '../ui/modal';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { AppShell } from './AppShell';
@@ -253,4 +254,26 @@ test('phone keeps settings size, mounts one tablist outside sheet-head, and drag
   dispatchPointer('pointerup', card, 220);
   expect(window.location.hash).toBe('#/p/p1/work');
   expect(modal()).toBeNull();
+});
+
+test('phone: dragging a bottom sheet opened inside Settings moves only that sheet, never the Settings card beneath', async () => {
+  mockPhoneMedia(true);
+  renderAt('#/p/p1/work?settings=workflows', {
+    screen: <RelaySheet open kind="picker" side="bottom" title="Palette" onOpenChange={() => undefined}><p>Steps</p></RelaySheet>,
+  });
+  await settle();
+  const card = modal() as HTMLElement;
+  const child = find('[data-slot="sheet-content"]');
+  const childHead = find('[data-slot="sheet-head"]', child);
+  expect(card.contains(child)).toBe(false); // portalled, yet a React descendant of the card
+  const dispatchPointer = (type: string, target: HTMLElement, clientY: number) =>
+    act(() => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientY })));
+  dispatchPointer('pointerdown', childHead, 100);
+  dispatchPointer('pointermove', child, 220);
+  expect(child.style.transform).toBe('translate3d(0px, 120px, 0px)');
+  expect(card.style.transform).toBe('');
+  dispatchPointer('pointerup', child, 220);
+  expect(card.style.transform).toBe('');
+  expect(window.location.hash).toBe('#/p/p1/work?settings=workflows');
+  expect(modal()).toBe(card);
 });

@@ -14,7 +14,7 @@ import { BELOW_MD, useMediaQuery } from './use-media-query';
 type ModalSize = 'full' | 'dialog' | 'settings' | 'settings-wide';
 
 const SETTINGS_CARD =
-  'inset-x-0 bottom-0 top-auto h-[94dvh] w-full overflow-hidden rounded-t-lg border border-b-0 border-raised-edge bg-background pb-[env(safe-area-inset-bottom)] shadow-window md:inset-y-6 md:right-6 md:left-[calc(var(--workspace-left)+1.5rem)] md:mx-auto md:h-auto md:w-auto md:rounded-lg md:border-b md:pb-0 md:transition-[max-width] md:duration-[var(--overlay-close)] md:ease-[var(--ease-drawer-open)]';
+  'inset-x-0 bottom-0 top-auto h-[94dvh] w-full overflow-hidden rounded-t-lg border border-b-0 border-raised-edge bg-background pb-[env(safe-area-inset-bottom)] shadow-window md:inset-y-6 md:right-6 md:left-[calc(var(--workspace-left)+1.5rem)] md:mx-auto md:h-auto md:w-auto md:rounded-lg md:border-b md:pb-0 md:transition-[max-width] md:duration-[var(--overlay-open)] md:ease-[var(--ease-modal-in)]';
 
 const CONTENT: Readonly<Record<ModalSize, string>> = {
   full: 'inset-0 bg-background',
