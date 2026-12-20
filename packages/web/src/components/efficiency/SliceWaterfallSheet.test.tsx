@@ -7,10 +7,12 @@ import { TransportProvider } from '../../transport/react';
 import { TooltipProvider } from '../../ui/tooltip';
 import { ReleaseDrilldownSheet } from './ReleaseDrilldownSheet';
 import { SliceWaterfallSheet } from './SliceWaterfallSheet';
+
 type Release = RpcOutput<'efficiency.releaseSlices'>;
 type ReleaseSlice = Release['slices'][number];
 type Waterfall = RpcOutput<'efficiency.sliceWaterfall'>;
 type Step = Waterfall['steps'][number];
+
 const SLICE_A = '11111111-1111-4111-8111-111111111111' as SliceId;
 const SLICE_B = '22222222-2222-4222-8222-222222222222' as SliceId;
 const RUN_1 = '33333333-3333-4333-8333-333333333333';
@@ -34,6 +36,7 @@ function render(node: React.ReactNode) {
   };
 }
 afterEach(unmountPages);
+
 const slice = (over: Partial<ReleaseSlice>): ReleaseSlice => ({
   sliceId: SLICE_A, title: 'Add login', sliceKind: 'feature', state: 'completed', hold: null, workflowSlug: 'feature', deliveryMs: 5 * MIN, activeMs: 4 * MIN,
   costUsd: 1.5, costSource: 'reported', dispatches: 3, repairs: 1, firstPass: false, finalVerdict: 'approve', ...over,
@@ -53,7 +56,7 @@ const step = (over: Partial<Step>): Step => ({
 const CHECK = { checkRunId: 1, command: 'npm test', outcome: 'failed', classification: null, phase: 'initial', durationMs: 45_000, leaseWaitMs: 4_000, cpuMs: 90_000, peakRssMb: 2_048, peakProcs: 17 } as const;
 const waterfall = (over: Partial<Waterfall>): Waterfall => ({
   sliceId: SLICE_A, title: 'Add login', sliceKind: 'feature', state: 'completed', hold: null, releaseId: 'rel-1', runId: RUN_2,
-  runs: [ { runId: RUN_2, state: 'done', createdAt: 2, endedAt: 3, workflowSlug: 'feature' }, { runId: RUN_1, state: 'failed', createdAt: 1, endedAt: 2, workflowSlug: 'feature' }],
+  runs: [{ runId: RUN_2, state: 'done', createdAt: 2, endedAt: 3, workflowSlug: 'feature' }, { runId: RUN_1, state: 'failed', createdAt: 1, endedAt: 2, workflowSlug: 'feature' }],
   summary: { deliveryMs: 8 * MIN, queueWaitMs: 0, holdWaitMs: 0, llmActiveMs: 3 * MIN, checkDurationMs: 45_000, checkLeaseWaitMs: 4_000, costUsd: 0.5, reportedCostUsd: 0, estimatedCostUsd: 0.5, costSource: 'estimated', inputTokens: 1_200, outputTokens: 300, cacheReadTokens: 4_000, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: 0.75 },
   steps: [
     step({ activeMs: 50_000, waitMs: 10_000, endedAt: MIN }),
@@ -69,50 +72,67 @@ const body = (selector: string) => Array.from(document.body.querySelectorAll(sel
 const text = () => document.body.textContent ?? '';
 const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const button = (label: string | RegExp) => body('button, [role="radio"]').find((node) => (typeof label === 'string' ? node.textContent === label : label.test(node.textContent ?? '')));
-const panel = (title: string) => body('section').find((node) => node.querySelector(':scope > header')?.textContent?.startsWith(title));
-const stepRows = () => Array.from(panel('Step waterfall')?.querySelectorAll('ul:not([aria-label]) > li') ?? []);
+const section = (label: string) => body(`section[aria-label="${label}"]`)[0];
+const stepRows = () => Array.from(section('Step timeline')?.querySelectorAll('ul:not([aria-label]) > li') ?? []);
 
-/** The two sheets as the Efficiency screen holds them: one open at a time, the slice's way back being its release. */
+/** The two inline drill views as Efficiency holds them: one visible at a time, the slice's way back being its release. */
 function Drilldown() {
-  const [releaseId, setReleaseId] = useState<string | null>('rel-1');
   const [sliceId, setSliceId] = useState<SliceId | null>(null);
-  return (
-    <>
-      <ReleaseDrilldownSheet projectId="p-a" releaseId={sliceId === null ? releaseId : null} onClose={() => setReleaseId(null)} onSelectSlice={setSliceId} />
-      <SliceWaterfallSheet projectId="p-a" sliceId={sliceId} onBack={() => setSliceId(null)} onClose={() => { setSliceId(null); setReleaseId(null); }} />
-    </>
+  return sliceId === null ? (
+    <ReleaseDrilldownSheet projectId="p-a" releaseId="rel-1" backHref="#/p/p-a/efficiency" onBack={() => undefined} onSelectSlice={setSliceId} />
+  ) : (
+    <SliceWaterfallSheet projectId="p-a" sliceId={sliceId} backLabel="3.1.0" backHref="#/p/p-a/efficiency?release=rel-1" onBack={() => setSliceId(null)} />
   );
 }
-test('choosing a slice opens its waterfall with a way back to the release', async () => {
-  const sheet = render(<Drilldown />);
-  await sheet.answer('efficiency.releaseSlices', RELEASE);
-  click(body('[role="dialog"] [role="button"]')[1]);
-  expect(sheet.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE_B }]);
-  expect(panel('Slices')).toBeUndefined();
-  await sheet.answer('efficiency.sliceWaterfall', waterfall({ sliceId: SLICE_B, title: 'Fix logout', sliceKind: 'bugfix', state: 'queued', hold: { code: 'waiting_owner', reason: 'Approve it', since: 1 } }));
-  click(button('Back to release'));
-  expect(sheet.calls('efficiency.releaseSlices')).toHaveLength(2);
-  await sheet.answer('efficiency.releaseSlices', RELEASE);
-  expect(body('[role="dialog"] [role="button"]')).toHaveLength(2);
+
+test('choosing a slice opens its inline waterfall with a 4-cell KPI summary and a way back to the release', async () => {
+  const view = render(<Drilldown />);
+  await view.answer('efficiency.releaseSlices', RELEASE);
+  click(body('[role="list"][aria-label="Slices"] [role="button"]')[1]);
+  expect(view.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE_B }]);
+  expect(section('Slices')).toBeUndefined();
+  await view.answer('efficiency.sliceWaterfall', waterfall({ sliceId: SLICE_B, title: 'Fix logout', sliceKind: 'bugfix', state: 'queued', hold: { code: 'waiting_owner', reason: 'Approve it', since: 1 } }));
+  const figures = section('Slice figures')?.textContent ?? '';
+  for (const label of ['Wall time', 'Cost', 'Tries', 'Tokens']) {
+    expect(figures).toContain(label);
+  }
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  click(button('3.1.0'));
+  expect(view.calls('efficiency.releaseSlices')).toHaveLength(2);
+  await view.answer('efficiency.releaseSlices', RELEASE);
+  expect(body('[role="list"][aria-label="Slices"] [role="button"]')).toHaveLength(2);
 });
+
 test('the run switcher appears only with more than one run, and the answer to the run last chosen wins over a slower earlier one', async () => {
-  const sheet = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} onClose={() => undefined} />);
-  await sheet.answer('efficiency.sliceWaterfall', waterfall({}));
+  const view = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} />);
+  await view.answer('efficiency.sliceWaterfall', waterfall({}));
   click(button('Run 1'));
   click(button('Run 2'));
-  expect(sheet.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE_A }, { sliceId: SLICE_A, runId: RUN_1 }, { sliceId: SLICE_A, runId: RUN_2 }]);
-  await sheet.answer('efficiency.sliceWaterfall', waterfall({ steps: [step({ stepName: 'latest-run-step' })] }), 2);
-  await sheet.answer('efficiency.sliceWaterfall', waterfall({ runId: RUN_1, steps: [step({ stepName: 'stale-run-step' })] }), 1);
+  expect(view.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE_A }, { sliceId: SLICE_A, runId: RUN_1 }, { sliceId: SLICE_A, runId: RUN_2 }]);
+  await view.answer('efficiency.sliceWaterfall', waterfall({ steps: [step({ stepName: 'latest-run-step' })] }), 2);
+  await view.answer('efficiency.sliceWaterfall', waterfall({ runId: RUN_1, steps: [step({ stepName: 'stale-run-step' })] }), 1);
   expect(text()).not.toContain('stale-run-step');
-  const single = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_B} onClose={() => undefined} />);
+  const single = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_B} />);
   await single.answer('efficiency.sliceWaterfall', waterfall({ sliceId: SLICE_B, runs: [{ runId: RUN_2, state: 'done', createdAt: 2, endedAt: 3, workflowSlug: 'feature' }] }));
-  expect(body('[aria-label="Run"]')).toHaveLength(1); // the first sheet's only
+  expect(body('[aria-label="Run"]')).toHaveLength(1); // the first view's only
 });
-test('View transcript opens the step\'s session in the read-only transcript, and only a step with a session offers it', async () => {
-  const sheet = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} onClose={() => undefined} />);
-  await sheet.answer('efficiency.sliceWaterfall', waterfall({ steps: [step({ sessionId: '66666666-6666-4666-8666-666666666666' as NonNullable<Step['sessionId']> }), step({ dispatchId: 'd2', stepName: 'test' })] }));
+
+test('expanding a step shows check runs, and View transcript opens the step session only when one exists', async () => {
+  const view = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} />);
+  await view.answer('efficiency.sliceWaterfall', waterfall({ steps: [step({ sessionId: '66666666-6666-4666-8666-666666666666' as NonNullable<Step['sessionId']> }), step({ dispatchId: 'd2', stepName: 'test', checkRuns: [CHECK] })] }));
   stepRows().forEach((row) => click(row.querySelector('button')));
+  expect(text()).toContain('npm test');
   expect(body('button').filter((node) => node.textContent === 'View transcript')).toHaveLength(1);
   click(button('View transcript'));
-  expect(sheet.transcripts()).toEqual(['66666666-6666-4666-8666-666666666666']);
+  expect(view.transcripts()).toEqual(['66666666-6666-4666-8666-666666666666']);
+});
+
+test('drill views render retryable EmptyState on read error', async () => {
+  const view = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} />);
+  await view.fail('efficiency.sliceWaterfall', 'slice gone');
+  const alert = document.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain("Couldn't read this slice");
+  expect(alert?.textContent).toContain('slice gone');
+  click(button('Try again'));
+  expect(view.calls('efficiency.sliceWaterfall')).toHaveLength(2);
 });

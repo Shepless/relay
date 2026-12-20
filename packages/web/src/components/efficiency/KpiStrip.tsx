@@ -45,9 +45,9 @@ function cacheHitRate(models: Report['cacheByModel']): number | null {
 const LABELS = ['Total spend', 'Delivery time', 'First-pass rate', 'Cache hit rate'] as const;
 // The hairlines are the 1px gaps showing the grid's background, so they follow whatever column count applies
 // (the viewport breakpoint here, or the page's container query) without any per-cell border rule.
-const KPI_GRID = 'grid shrink-0 grid-cols-2 gap-px overflow-hidden rounded-lg border border-edge bg-hairline tabular-nums md:grid-cols-4';
+export const KPI_GRID = 'grid shrink-0 grid-cols-2 gap-px overflow-hidden rounded-lg border border-edge bg-hairline tabular-nums md:grid-cols-4';
 
-function KpiCell({ label, value, sub }: { readonly label: string; readonly value: ReactNode; readonly sub: ReactNode }) {
+export function KpiCell({ label, value, sub }: { readonly label: string; readonly value: ReactNode; readonly sub: ReactNode }) {
   return (
     <div className="flex min-h-28 min-w-0 flex-col gap-0.5 bg-card p-3 md:min-h-26 md:px-4 md:py-3.5">
       <span className="text-xs leading-[18px] text-muted-foreground">{label}</span>

@@ -3,8 +3,25 @@ import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { act } from 'react';
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { Efficiency } from './Efficiency';
-const renderPage = () => renderOnWire(<Efficiency projectId="p-a" />);
-afterEach(unmountPages);
+
+const renderPage = () => {
+  window.location.hash = '#/p/p-a/efficiency';
+  return renderOnWire(<Efficiency projectId="p-a" />);
+};
+const setPhone = (matches: boolean) => {
+  window.matchMedia = ((query: string) => ({
+    matches,
+    media: query,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  })) as unknown as typeof window.matchMedia;
+};
+afterEach(() => {
+  unmountPages();
+  window.location.hash = '';
+  delete (window as Partial<Window>).matchMedia;
+});
+
 const DAY = 86_400_000;
 const NOW = 100 * DAY;
 const MIN = 60_000;
@@ -58,6 +75,11 @@ const WATERFALL = {
 };
 const body = (selector: string) => Array.from(document.body.querySelectorAll<HTMLElement>(selector));
 const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+const clickAndPop = async (node: Element | null | undefined) => {
+  const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+  click(node);
+  await act(() => popped);
+};
 const button = (label: string) => body('button, [role="radio"]').find((node) => node.textContent === label);
 /** A Radix tab selects on mouse down, not on click. */
 const tab = (label: string) => act(() => void body('[role="tab"]').find((node) => node.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
@@ -68,15 +90,19 @@ const panel = (title: string) =>
 const group = (label: string) => body(`section[aria-label="${label}"]`)[0];
 const flatList = (label: string) => body(`[role="list"][aria-label="${label}"] [role="listitem"]`);
 const checkRows = () => flatList('Check telemetry');
-test('the window selector offers 24 hours to 90 days, reads again over the chosen window and shows only the latest answer', async () => {
+
+test('compact 24h to 90d window selector reads again over the chosen window, shows FlatGroup skeletons while loading, and keeps only the latest answer', async () => {
   vi.useFakeTimers({ now: NOW });
   onTestFinished(() => void vi.useRealTimers());
   const screen = renderPage();
   expect(panel('Key metrics')?.textContent).toContain('Total spend');
   expect(panel('Key metrics')?.textContent).toContain('Cache hit rate');
-  click(button('24 hours'));
-  click(button('7 days'));
-  click(button('90 days'));
+  expect(group('Releases')?.querySelector('[role="list"]')).toBeTruthy();
+  expect(document.querySelector('[data-slot="panel"]')).toBeNull();
+  expect(body('[role="radio"]').map((node) => node.textContent)).toEqual(['24h', '7d', '30d', '90d']);
+  click(button('24h'));
+  click(button('7d'));
+  click(button('90d'));
   expect(screen.calls('efficiency.report')).toEqual([
     { since: NOW - 30 * DAY, until: NOW },
     { since: NOW - DAY, until: NOW },
@@ -89,27 +115,68 @@ test('the window selector offers 24 hours to 90 days, reads again over the chose
   tab('Spend & Time');
   expect(checkRows()).toEqual([]);
 });
-test('choosing a release opens its slices, choosing a slice its waterfall, and closing returns to the overview without reading the report again', async () => {
+
+test('phone renders Releases | Spend | Quality touch tabs with compact window segments in a sub-bar, and load errors offer Try again', async () => {
+  setPhone(true);
+  const screen = renderPage();
+  expect(body('[role="tab"]').map((node) => node.textContent)).toEqual(['Releases', 'Spend', 'Quality']);
+  expect(body('[role="radio"]').map((node) => node.textContent)).toEqual(['24h', '7d', '30d', '90d']);
+  await screen.fail('efficiency.report', 'engine waking');
+  const alert = document.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain("Couldn't read the efficiency report");
+  expect(alert?.textContent).toContain('engine waking');
+  expect(panel('Key metrics')).toBeUndefined();
+  click(button('Try again'));
+  expect(screen.calls('efficiency.report')).toHaveLength(2);
+  await screen.answer('efficiency.report', reportOf());
+  expect(flatList('Releases')).toHaveLength(1);
+});
+
+test('choosing a release and slice drills via URL (?release=&slice=) inline on desktop without re-fetching efficiency.report', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf());
   expect(flatList('Releases')).toHaveLength(1);
-  const releaseRow = flatList('Releases')[0]?.querySelector('[role="button"]');
-  click(releaseRow);
+  click(flatList('Releases')[0]?.querySelector('[role="button"]'));
+  expect(window.location.hash).toBe('#/p/p-a/efficiency?release=rel-1');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(screen.calls('efficiency.releaseSlices')).toEqual([{ releaseId: 'rel-1' }]);
   await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
-  const sliceRow = body('[role="dialog"] [role="button"]')[0];
-  click(sliceRow);
+  expect(document.querySelector('[data-slot="detail-header"]')?.textContent).toContain('All releases');
+  click(flatList('Slices')[0]?.querySelector('[role="button"]'));
+  expect(window.location.hash).toBe(`#/p/p-a/efficiency?release=rel-1&slice=${SLICE}`);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(screen.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE }]);
   expect(panel('Slices')).toBeUndefined();
   await screen.answer('efficiency.sliceWaterfall', WATERFALL);
-  click(button('Back to release'));
+  expect(document.querySelector('[data-slot="detail-header"]')?.textContent).toContain('3.1.0');
+  await clickAndPop(document.querySelector('button[aria-label="Back to 3.1.0"]'));
+  expect(window.location.hash).toBe('#/p/p-a/efficiency?release=rel-1');
   await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
-  expect(body('[role="dialog"] [role="button"]')).toHaveLength(1);
-  click(document.querySelector('button[aria-label="Close"]'));
-  expect(body('[role="dialog"]')).toEqual([]);
+  expect(flatList('Slices')).toHaveLength(1);
+  await clickAndPop(document.querySelector('button[aria-label="Back to All releases"]'));
+  expect(window.location.hash).toBe('#/p/p-a/efficiency');
   expect(flatList('Releases')).toHaveLength(1);
   expect(screen.calls('efficiency.report')).toHaveLength(1);
 });
+
+test('on 390px phone, release and slice push DrillPage headers without opening bottom sheets or re-fetching efficiency.report', async () => {
+  setPhone(true);
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf());
+  click(flatList('Releases')[0]?.querySelector('[role="button"]'));
+  expect(window.location.hash).toBe('#/p/p-a/efficiency?release=rel-1');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
+  expect(document.querySelector('button[aria-label="Back to Efficiency"]')).toBeTruthy();
+  click(flatList('Slices')[0]?.querySelector('[role="button"]'));
+  expect(window.location.hash).toBe(`#/p/p-a/efficiency?release=rel-1&slice=${SLICE}`);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await screen.answer('efficiency.sliceWaterfall', WATERFALL);
+  await clickAndPop(document.querySelector('button[aria-label="Back to 3.1.0"]'));
+  expect(window.location.hash).toBe('#/p/p-a/efficiency?release=rel-1');
+  expect(screen.calls('efficiency.report')).toHaveLength(1);
+});
+
 test('Spend & Time renders Spend by work kind and expandable Check telemetry as flat lists without a 13-column table', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf({ checkStats: [{ ...CHECK, cwd: 'packages/web' }, { ...CHECK, phase: 'merge_retest', runs: 2 }] }));
@@ -136,6 +203,7 @@ test('Spend & Time renders Spend by work kind and expandable Check telemetry as 
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(first.querySelector('dl')).toBeNull();
 });
+
 function listItems(label: string): Element[] {
   const section = group(label);
   expect(section, label).toBeTruthy();
@@ -193,6 +261,7 @@ test('Quality & Models renders FlatGroup diagnostics with BrandIcon meters and M
   expect(routeB!.textContent).toContain('n = 2 · Low sample');
   expect(routeB!.textContent).toContain('Estimated');
 });
+
 test('every recommendation kind renders inside a FlatGroup list with a StatusIcon and navigates where it is fixed', async () => {
   const screen = renderPage();
   const kinds = {
