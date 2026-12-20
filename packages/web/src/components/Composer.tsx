@@ -101,6 +101,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   const [hiddenChipIds, setHiddenChipIds] = useState<ReadonlySet<string>>(EMPTY_IDS);
   const latestChips = useRef(diffChips.chips);
   latestChips.current = diffChips.chips;
+  const sendChat = useSendChat(chat, sendingRef);
   // why the command typed cannot run, until the text changes
   const [commandError, setCommandError] = useState<string | null>(null);
   const caret = useCaret(text);
@@ -180,7 +181,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       },
       () => {
         finishSend();
-        restoreDraft(snapshotText, snapshotMentions);
+        if (sendChat.stillOpen()) restoreDraft(snapshotText, snapshotMentions);
       },
     );
   };
@@ -203,8 +204,13 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       },
       () => {
         finishSend();
-        attachments.restore(takenFiles);
         if (chipIds.length > 0) setHiddenChipIds((now) => removeIds(now, chipIds));
+        // another chat is open now: its box is not where this draft belongs, so the files are let go
+        if (!sendChat.stillOpen()) {
+          attachments.dispose(takenFiles);
+          return;
+        }
+        attachments.restore(takenFiles);
         restoreDraft(snapshotText, snapshotMentions);
       },
     );
@@ -220,6 +226,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
     }
     const snapshotMentions = mentions.picked;
     sendingRef.current = true;
+    sendChat.begin();
     setSending(true);
     if (command !== null) submitSlash(command.command, snapshotText, snapshotMentions);
     else submitMessage(steer, message, snapshotText, snapshotMentions);
@@ -276,12 +283,26 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
         <div className="@container/composer flex min-w-0 flex-1 justify-end [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12">{picker}</div>
         <div className="flex shrink-0 items-center gap-1">
           {meter}
-          <SendControls touch={touch} running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
+          <SendControls touch={touch} running={running} hasMessage={hasMessage || sending} canSend={canSend} onSubmit={submit} onStop={onStop} />
         </div>
       </div>
       <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
     </div>
   );
+}
+
+/**
+ * The chat a send belongs to, so a failed send restores its draft only into that chat's box: the chat open as it was
+ * sent, or the new chat opened (from none) while it is in flight, as `sessionFor` does for a new chat's first message.
+ */
+function useSendChat(chat: SessionId | null, sending: { readonly current: boolean }) {
+  const open = useRef(chat);
+  const sentFrom = useRef(chat);
+  useEffect(() => {
+    if (sending.current && sentFrom.current === null && open.current === null) sentFrom.current = chat;
+    open.current = chat;
+  }, [chat, sending]);
+  return { begin: () => void (sentFrom.current = open.current), stillOpen: () => sentFrom.current === open.current };
 }
 
 /** Files or diff comments alone are a message too, so Stop gives way to Queue once one is attached. */

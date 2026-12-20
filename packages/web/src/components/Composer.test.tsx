@@ -420,3 +420,43 @@ test('a slash command clears immediately on submit and restores without overwrit
   expect(box.value).toBe('/status\nTyped while running');
   expect(onDraft).toHaveBeenLastCalledWith('/status\nTyped while running');
 });
+
+test('while Lead replies, a sent message keeps a disabled Queue in its place until the send settles, so a second tap never stops the reply', async () => {
+  const flight = deferred();
+  const onStop = vi.fn();
+  const host = render(<Composer {...BARE} running onStop={onStop} onSend={() => flight.promise} />);
+  type(host.querySelector('textarea')!, 'Queued thought');
+  const queue = () => host.querySelector<HTMLButtonElement>('[aria-label="Queue"]');
+  act(() => queue()!.click());
+  expect(host.querySelector('[aria-label="Stop"]')).toBeNull();
+  expect(queue()!.disabled).toBe(true);
+  act(() => queue()!.click());
+  expect(onStop).not.toHaveBeenCalled();
+  await act(async () => { flight.resolve(); });
+  expect(host.querySelector('[aria-label="Stop"]')).not.toBeNull();
+});
+
+test("a send that fails after the owner moved to another chat leaves that chat's box alone; one that opened a new chat restores there", async () => {
+  const [a, b, opened] = ['chat-a', 'chat-b', 'chat-new'] as SessionId[];
+  const flight = deferred();
+  const onDraft = vi.fn();
+  const host = render(null);
+  const show = (chat: SessionId | null) => act(() => mounted.at(-1)!.root.render(<TooltipProvider><Composer {...BARE} chat={chat} onDraft={onDraft} onSend={() => flight.promise} /></TooltipProvider>));
+  const box = () => host.querySelector('textarea')!;
+  show(a!);
+  type(box(), 'for a');
+  press(box(), 'Enter');
+  show(b!);
+  onDraft.mockClear();
+  await act(async () => { flight.reject(new Error('offline')); });
+  expect(box().value).toBe('');
+  expect(onDraft).not.toHaveBeenCalled();
+  const second = deferred();
+  const reshow = (chat: SessionId | null) => act(() => mounted.at(-1)!.root.render(<TooltipProvider><Composer {...BARE} chat={chat} onDraft={onDraft} onSend={() => second.promise} /></TooltipProvider>));
+  reshow(null);
+  type(box(), 'first message');
+  press(box(), 'Enter');
+  reshow(opened!); // the send opened its chat
+  await act(async () => { second.reject(new Error('offline')); });
+  expect(box().value).toBe('first message');
+});
