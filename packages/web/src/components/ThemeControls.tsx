@@ -65,7 +65,7 @@ function AccentChip({ accent, checked, onSelect }: { readonly accent: Accent; re
       <input type="radio" name="highlight" value={accent} checked={checked} onChange={onSelect} className={RADIO} />
       <span
         data-accent={accent}
-        className={cn('flex min-h-11 min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 text-sm font-medium transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary md:min-h-9', checked ? 'border-primary bg-secondary' : 'border-border hover:border-input')}
+        className={cn('flex min-h-9 touch-target min-w-0 items-center gap-2 rounded-lg border bg-background px-2.5 text-sm font-medium transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary', checked ? 'border-primary bg-secondary' : 'border-border hover:border-input')}
       >
         <span className={cn('grid size-4 shrink-0 place-items-center rounded-full bg-primary', checked && 'ring-2 ring-primary ring-offset-2 ring-offset-secondary')}>
           {checked ? <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="size-2.5 text-background"><path d="M2.5 6.2l2.3 2.3 4.7-4.9" /></svg> : null}

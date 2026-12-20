@@ -27,7 +27,7 @@ export function QaProofStrip({ projectId, attachments }: { readonly projectId: s
       <div className="flex gap-2 overflow-x-auto pb-1">
         {shots.map(({ path }) => (
           <button key={path} type="button" aria-label={`Open ${recordTitleOf(path)}`} onClick={() => { setError(null); setOpened(path); }}
-            className="flex shrink-0 cursor-pointer flex-col items-start gap-1 rounded-md border border-border p-1.5 text-left text-xs hover:border-primary max-md:min-h-11">
+            className="flex shrink-0 cursor-pointer flex-col items-start gap-1 rounded-md border border-border p-1.5 text-left text-xs touch-target hover:border-primary">
             <FileThumb projectId={projectId} file={{ path, kind: 'screenshot', name: recordTitleOf(path), mtimeMs: 0 }} />
             <span className="max-w-32 truncate">{recordTitleOf(path)}</span>
           </button>

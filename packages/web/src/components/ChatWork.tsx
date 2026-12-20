@@ -26,7 +26,7 @@ const TOOL_ICONS: Readonly<Record<string, IconName>> = {
 
 const toolIcon = (toolKind: string | null): IconName => (toolKind !== null && Object.hasOwn(TOOL_ICONS, toolKind) ? (TOOL_ICONS[toolKind] ?? 'wrench') : 'wrench');
 
-const ROW = 'flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:min-h-11';
+const ROW = 'flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary touch-row';
 
 /** A row that opens to its detail; `open` given makes it controlled. */
 function Expandable({
@@ -205,7 +205,7 @@ function NoticeDivider({ item }: { readonly item: ActivityItem }) {
       <div className="flex items-center gap-3">
         <Icon name="message-square" />
         <span className="min-w-0 flex-1 truncate">{summary}</span>
-        {details !== null && <CollapsibleTrigger className="shrink-0 rounded-sm px-1 hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:min-h-11">Details</CollapsibleTrigger>}
+        {details !== null && <CollapsibleTrigger className="shrink-0 rounded-sm px-1 hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary touch-target">Details</CollapsibleTrigger>}
       </div>
       {details !== null && (
         <CollapsibleContent>
@@ -240,7 +240,7 @@ function WakeStrip({ messages, at }: { readonly messages: readonly WakeMessage[]
   const worst = BY_SEVERITY.find((tone) => messages.some((message) => message.tone === tone)) ?? 'info';
   return (
     <Collapsible data-activity data-wake className="caption min-w-0 border-y border-edge tabular-nums">
-      <CollapsibleTrigger className="group flex h-8 w-full items-center gap-2 px-1 text-left text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-sm:h-11">
+      <CollapsibleTrigger className="group flex h-8 w-full touch-row items-center gap-2 px-1 text-left text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
         <span className="relative shrink-0">
           <Icon name="mail" />
           <StatusDot tone={WAKE_TONE[worst]} className="absolute -top-0.5 -right-0.5 ring-1 ring-background" />

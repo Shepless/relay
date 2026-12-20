@@ -263,7 +263,7 @@ export function TimelineRow({ name, status, label = status, children }: {
 }
 
 export function TranscriptButton({ name, onOpen, inline = false }: { readonly inline?: boolean; readonly name: string; readonly onOpen: () => void }) {
-  return <Button size="sm" iconRight="arrow-right" variant={inline ? 'ghost' : 'outline'} className={cn('ml-auto max-md:min-h-11', inline ? 'shrink-0 px-1 text-xs text-primary' : 'bg-secondary')} aria-label={`Open ${name} transcript`} onClick={onOpen}>Transcript</Button>;
+  return <Button size="sm" iconRight="arrow-right" variant={inline ? 'ghost' : 'outline'} className={cn('ml-auto', inline ? 'shrink-0 px-1 text-xs text-primary' : 'bg-secondary')} aria-label={`Open ${name} transcript`} onClick={onOpen}>Transcript</Button>;
 }
 
 export function ModelPill({ model, runner, inline = false }: { readonly inline?: boolean; readonly model: string; readonly runner: string | null | undefined }) {

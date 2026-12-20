@@ -141,7 +141,7 @@ export function AbTestPickerCard({ workflows, providers, onPickerOpenChange, men
             {failure}
           </p>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2 max-md:flex-col-reverse max-md:items-stretch max-md:[&>button]:h-11 max-md:[&>button]:w-full">
+        <div className="flex flex-wrap items-center justify-between gap-2 max-md:flex-col-reverse max-md:items-stretch max-md:[&>button]:w-full">
           <span className="caption text-muted-foreground">
             {chosen.length === 0 ? `None ticked: the latest finished slices replay (up to ${ABTEST_MAX_SLICES})` : `${chosen.length} of ${ABTEST_MAX_SLICES} slices`}
           </span>

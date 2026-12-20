@@ -49,7 +49,7 @@ function StepContent({ label, state, duration, tooltip, inlineStatus, onClick }:
   const layout = 'flex w-full min-w-0 flex-col [align-items:inherit] justify-start gap-[5px] rounded-sm focus-visible:outline-2 focus-visible:outline-primary';
   const trigger = onClick
     ? <Button type="button" variant="ghost" onClick={onClick} aria-label={tooltip ?? `${label}, ${status}`}
-        className={cn(layout, 'h-auto min-h-11 p-0 text-[10.5px] leading-[14px] whitespace-normal pointer-coarse:h-auto')}>{content}</Button>
+        className={cn(layout, 'h-auto touch-target p-0 text-[10.5px] leading-[14px] whitespace-normal pointer-coarse:h-auto')}>{content}</Button>
     : <span role="img" tabIndex={0} aria-label={tooltip} className={layout}>{content}</span>;
   if (!tooltip) return trigger;
   return (

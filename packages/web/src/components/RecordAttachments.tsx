@@ -145,7 +145,7 @@ function AttachmentChip({ row, busy, active, open, ...controls }: ChipProps) {
   const [missingOpen, setMissingOpen] = useState(false);
   const trigger = (
     <Button variant="ghost" disabled={busy || open === null} aria-label={row.missing ? `${row.title} (missing)` : row.title} onClick={() => { if (!row.missing) open?.(row.path); }}
-      className="relative h-8 min-w-0 shrink rounded-sm border-0 px-2.5 text-sm font-normal text-foreground after:absolute after:-inset-y-1.5 after:inset-x-0 hover:bg-transparent aria-expanded:bg-transparent pointer-coarse:h-8 md:h-6 md:px-2 md:text-xs md:after:hidden">
+      className="h-8 min-w-0 shrink rounded-sm border-0 px-2.5 text-sm font-normal text-foreground hover:bg-transparent aria-expanded:bg-transparent touch-target pointer-coarse:h-8 md:h-6 md:px-2 md:text-xs">
       <ChipIcon row={row} busy={busy} />
       <span className={cn('max-w-[11ch] truncate md:max-w-[18ch]', row.missing && 'text-muted-foreground')}>{row.title}</span>
       {inherited(row) && milestone && <span className="caption inline-flex shrink-0 items-center gap-0.5 text-muted-foreground" aria-label={`From milestone ${milestone}`}><Icon name="flag" size={12} />{milestone}</span>}

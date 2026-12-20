@@ -168,7 +168,7 @@ export function ModelSwitchDivider({ item, loadItemBlob, openRecord = null }: { 
     <Collapsible data-model-switch={item.status} className="caption py-1 text-muted-foreground" onOpenChange={(open) => open && summary.state === 'idle' && read()}>
       <div className="flex items-center gap-3">
         {rule}
-        <CollapsibleTrigger aria-label={`Handoff details: ${STRATEGIES[handoff.strategy]}`} className={`${LABEL} group/handoff rounded-sm hover:text-foreground max-md:min-h-11`}>
+        <CollapsibleTrigger aria-label={`Handoff details: ${STRATEGIES[handoff.strategy]}`} className={`${LABEL} group/handoff rounded-sm hover:text-foreground touch-target`}>
           {route}
         </CollapsibleTrigger>
         {rule}

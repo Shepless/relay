@@ -459,7 +459,7 @@ function ChatMenu({ phone, chat, onRename, onArchive, onDelete }: ChatMenuProps)
           icon="ellipsis"
           label={`Chat actions for ${titleOf(chat)}`}
           size="md"
-          className={cn('shrink-0', !phone && 'max-xl:size-11 xl:opacity-0 xl:group-hover/row:opacity-100 xl:focus-visible:opacity-100 xl:data-[state=open]:opacity-100')}
+          className={cn('shrink-0', !phone && 'xl:opacity-0 xl:group-hover/row:opacity-100 xl:focus-visible:opacity-100 xl:data-[state=open]:opacity-100')}
         />
       </DropdownMenuTrigger>
       {/* focus stays where the chosen action puts it (the rename box), not back on this trigger */}

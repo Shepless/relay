@@ -179,7 +179,7 @@ function SettingsHeader({ section, bordered, statusRef }: SettingsHeaderProps) {
       <div ref={statusRef} className="flex shrink-0 items-center gap-2" />
       <ModalClose
         aria-label="Close"
-        className="inline-flex size-11 shrink-0 items-center justify-center gap-1.5 rounded-md text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:h-8 md:w-auto md:pr-1.5 md:pl-2"
+        className="inline-flex size-9 touch-target shrink-0 items-center justify-center gap-1.5 rounded-md text-muted-foreground outline-none hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:h-8 md:w-auto md:pr-1.5 md:pl-2"
       >
         <kbd className="hidden rounded-sm border border-border px-1 text-[11px] leading-4 md:inline">Esc</kbd>
         <Icon name="x" size={16} />

@@ -111,7 +111,7 @@ function StreamingVisualCard({ kind, text }: VisualBlock) {
       title={<span role="status" className="flex min-w-0 items-center gap-2"><Spinner size={14} />{GENERATING_LABEL[kind]}</span>}
       count={`${lines} ${lines === 1 ? 'line' : 'lines'}`}
       actions={
-        <Button variant="ghost" size="sm" className="max-md:h-11" aria-pressed={peek} onClick={() => setPeek(!peek)}>
+        <Button variant="ghost" size="sm" aria-pressed={peek} onClick={() => setPeek(!peek)}>
           Code
         </Button>
       }

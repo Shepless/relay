@@ -533,7 +533,7 @@ function Heatmap({ spec }: { readonly spec: ChartSpec }) {
             const first = row === 0 && col === 0;
             return (
               <td key={col} data-mark="heatmap" ref={first ? tabStop : undefined} tabIndex={first ? 0 : -1} aria-label={label} style={{ backgroundColor: scale.colour(value) }}
-                className="h-11 rounded-sm hover:ring-1 hover:ring-inset hover:ring-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:h-8"
+                className="h-9 rounded-sm hover:ring-1 hover:ring-inset hover:ring-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:h-8"
                 onPointerEnter={(event) => event.pointerType !== 'touch' && setTip(label)}
                 onPointerLeave={(event) => event.pointerType !== 'touch' && setTip(null)}
                 onClick={() => setTip(label)} onBlur={() => setTip(null)}

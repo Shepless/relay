@@ -399,7 +399,7 @@ function holdOf({ tab, shown, projectId, actions, phone: touch, changes }: Pick<
   return <ReasonCard code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} touch={touch} />;
 }
 
-const go = (href: string, label: string) => <a key={href} href={href} onClick={followLink} className="inline-flex items-center text-xs text-primary underline-offset-2 hover:underline max-md:min-h-11">{label}</a>;
+const go = (href: string, label: string) => <a key={href} href={href} onClick={followLink} className="inline-flex items-center text-xs text-primary underline-offset-2 hover:underline touch-target">{label}</a>;
 const muted = (text: string) => <p className="text-muted-foreground">{text}</p>;
 const of = <C extends HoldDetail['code']>(detail: HoldDetail | null, code: C) => (detail?.code === code ? (detail as Extract<HoldDetail, { code: C }>) : null);
 

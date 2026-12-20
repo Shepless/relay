@@ -394,7 +394,7 @@ function Groups({ groups, ...rows }: { readonly groups: readonly FileGroup[] } &
               <>
                 {group.files.slice(0, paged?.count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge={group.source === 'type'} archived={group.source === 'archived'} {...rows} />)}
                 {paged !== null && paged.next > 0 && (
-                  <Button variant="ghost" className="max-md:min-h-11" block onClick={() => setMore((now) => ({ ...now, [group.key]: (now[group.key] ?? 0) + 1 }))} icon="chevron-down">{`Show ${paged.next} more`}</Button>
+                  <Button variant="ghost" block onClick={() => setMore((now) => ({ ...now, [group.key]: (now[group.key] ?? 0) + 1 }))} icon="chevron-down">{`Show ${paged.next} more`}</Button>
                 )}
               </>
             )}
@@ -420,7 +420,7 @@ function GroupPanel({ group, expanded, projectId, phone, onToggle, children }: G
   const status = milestone === null ? null : MILESTONE_STATUS_TONE[milestone.status];
   const toMilestone = milestone === null ? null : () => navigate(projectHref(projectId, 'work', { milestone: milestone.id }));
   const title = (
-    <button type="button" aria-expanded={expanded} onClick={onToggle} className="flex min-w-0 cursor-pointer max-md:min-h-11 items-center gap-2 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-primary">
+    <button type="button" aria-expanded={expanded} onClick={onToggle} className="flex min-w-0 cursor-pointer touch-target items-center gap-2 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-primary">
       <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} className="text-muted-foreground" />
       <span className="truncate">{group.title}</span>
     </button>
@@ -441,7 +441,7 @@ function RecentList({ files, ...rows }: { readonly files: readonly GroupedFile[]
   return (
     <Panel className={LIST_STYLE}>
       {files.slice(0, count).map((entry) => <FileRow key={entry.file.path} entry={entry} unlinkedBadge {...rows} />)}
-      {next > 0 && <Button variant="ghost" className="max-md:min-h-11" block onClick={() => setPages((now) => now + 1)}>{`Load ${next} older`}</Button>}
+      {next > 0 && <Button variant="ghost" block onClick={() => setPages((now) => now + 1)}>{`Load ${next} older`}</Button>}
     </Panel>
   );
 }
@@ -543,7 +543,7 @@ interface BulkBarProps {
 function BulkBar({ chosen, onClear, onAttach, onDelete }: BulkBarProps) {
   const none = chosen.length === 0;
   return (
-    <section aria-label="Bulk actions" className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 rounded-lg bg-card px-4 py-2 tabular-nums max-md:[&>button]:min-h-11">
+    <section aria-label="Bulk actions" className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 rounded-lg bg-card px-4 py-2 tabular-nums">
       <Icon name="square-check" size={14} className="text-primary" />
       <span className="label min-w-0 flex-1 max-md:basis-3/4">
         {`${chosen.length} selected`}
@@ -636,7 +636,7 @@ function RulesRow({ set, onEdit }: { readonly set: RuleSet; readonly onEdit: () 
         {set.error !== null && set.value === null ? <Said alert>{set.error}</Said> : <span className="small truncate text-muted-foreground">{set.description}</span>}
       </div>
       {set.busy && !set.value ? <Skeleton className="h-3 w-10" /> : <span className="caption shrink-0 tabular-nums text-muted-foreground">{set.value && sizeOfText(set.value.content)}</span>}
-      <Button size="sm" className="max-md:min-h-11" disabled={set.value === null} onClick={onEdit} aria-label={`Edit ${set.title}`}>Edit</Button>
+      <Button size="sm" disabled={set.value === null} onClick={onEdit} aria-label={`Edit ${set.title}`}>Edit</Button>
     </PanelRow>
   );
 }

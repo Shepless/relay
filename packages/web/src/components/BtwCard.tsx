@@ -117,7 +117,7 @@ export function CardAction({ icon, label, onClick, disabled = false }: { readonl
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <IconButton icon={icon} label={label} className="shrink-0 max-md:size-11" disabled={disabled} onClick={onClick} />
+        <IconButton icon={icon} label={label} className="shrink-0" disabled={disabled} onClick={onClick} />
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>

@@ -98,7 +98,7 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
         </PanelRow>)}
       </Section>}
       {deps.length > 0 && <Section title="Depends on"><PanelRow className="flex-wrap">
-        {deps.map(dep => <Button key={dep.sliceId} size="sm" className="max-md:min-h-11" onClick={() => onOpenSlice(dep.sliceId)}>
+        {deps.map(dep => <Button key={dep.sliceId} size="sm" onClick={() => onOpenSlice(dep.sliceId)}>
           {dep.place}<SliceStatusBadge status={dep.status} />
         </Button>)}
       </PanelRow></Section>}
@@ -213,7 +213,7 @@ function Tasks({ projectId, detail, tasks, onError }: { readonly projectId: stri
 function Disclosure({ summary, children }: { readonly summary: string; readonly children: ReactNode }) {
   return (
     <details className="py-1.5 [&[open]>summary]:mb-1.5">
-      <summary className="cursor-pointer text-xs text-muted-foreground select-none max-md:flex max-md:min-h-11 max-md:items-center">{summary}</summary>
+      <summary className="cursor-pointer text-xs text-muted-foreground touch-target select-none">{summary}</summary>
       {children}
     </details>
   );

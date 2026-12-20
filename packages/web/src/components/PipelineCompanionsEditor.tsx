@@ -127,7 +127,7 @@ function AdvancedFields({ companion, n, onChange }: RowProps) {
   const set = companion.target !== undefined || companion.platforms !== undefined || companion.verifyCommand !== undefined;
   return (
     <Collapsible defaultOpen={set}>
-      <CollapsibleTrigger className="group/advanced flex min-h-8 items-center gap-1 rounded-sm small text-muted-foreground hover:text-foreground max-md:min-h-11">
+      <CollapsibleTrigger className="group/advanced flex min-h-8 items-center gap-1 rounded-sm small text-muted-foreground hover:text-foreground touch-target">
         <Icon name="chevron-right" size={14} className="transition-transform group-data-[state=open]/advanced:rotate-90" />
         Advanced
       </CollapsibleTrigger>
@@ -157,7 +157,7 @@ function CompanionRow({ companion, n, open, onOpenChange, onChange, onRemove }: 
           <span className="caption hidden min-w-0 truncate font-mono text-muted-foreground md:inline">{companion.image}</span>
           <Badge variant="outline">{POLICY_LABEL.get(companion.publishPolicy)}</Badge>
         </CollapsibleTrigger>
-        <IconButton icon="trash-2" label={`Remove ${name}`} size="sm" onClick={onRemove} className="max-md:size-11" />
+        <IconButton icon="trash-2" label={`Remove ${name}`} size="sm" onClick={onRemove} />
       </div>
       <CollapsibleContent className="flex min-w-0 flex-col gap-3 border-t px-3 py-3">
         <IdentityFields companion={companion} n={n} onChange={onChange} />

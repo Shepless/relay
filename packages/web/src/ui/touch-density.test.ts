@@ -6,20 +6,30 @@ const src = resolve(__dirname, '..');
 const read = (path: string) => readFileSync(join(src, path), 'utf8');
 const css = read('styles/tokens.css');
 
-// Rows of menus, selects and sliders are whole-row targets by design.
-const ROWS = ['ui/dropdown-menu.tsx', 'ui/select.tsx', 'ui/slider.tsx'];
-// Still drawn 44px on touch until a later slice migrates it; delete each entry as it goes.
-const TO_MIGRATE = ['ui/modal.tsx'];
+// A whole-row target (menu, select, tree or list row, slider) takes the `touch-row` utility; a control takes `touch-target`.
+// A scrolling tab or segment bar is the one other place a 44px+ size is allowed: its scrollport must hold the segments' 44px reach.
+const BARS = ['max-md:min-h-13', 'max-md:[&>div]:h-13'];
 
-const files = ['ui', 'components/relay'].flatMap((dir) =>
-  readdirSync(join(src, dir)).filter((name) => /\.tsx?$/.test(name) && !/\.test\./.test(name)).map((name) => `${dir}/${name}`));
+const files = ['ui', 'layouts', 'components', 'screens'].flatMap((dir) =>
+  readdirSync(join(src, dir), { recursive: true, encoding: 'utf8' })
+    .filter((name) => /\.tsx?$/.test(name) && !/\.test\./.test(name))
+    .map((name) => `${dir}/${name.replaceAll('\\', '/')}`));
+const literalsOf = (file: string) => [...read(file).matchAll(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g)].map(([literal]) => literal);
 /** Every quoted class string in a file that has a `pointer-coarse:` size or padding (Tailwind steps are 4px). */
 const touchSized = (file: string) =>
-  [...read(file).matchAll(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g)].map(([literal]) => literal).flatMap((literal) => {
+  literalsOf(file).flatMap((literal) => {
     const sizes = [...literal.matchAll(/pointer-coarse:(?:min-)?(?:h|w|size|p[xytb]?)-(?:(\d+(?:\.\d+)?)|\[(\d+)px\])(?![\w.[])/g)]
       .map(([, step, px]) => (step ? Number(step) * 4 : Number(px)));
     return sizes.length ? [{ literal, px: sizes }] : [];
   });
+/** Every height, width or size class that applies on touch or at phone width (`pointer-coarse:`, `max-md:`, `max-md:[&>button]:`), or any `size-*` square. */
+const phoneSized = (file: string) =>
+  literalsOf(file).flatMap((literal) =>
+    literal.split(/\s+/).flatMap((name) => {
+      const [, variants = '', kind = '', step, px] = name.match(/^((?:[^\s:]+:)*)(?:min-|max-)?(h|w|size)-(?:(\d+(?:\.\d+)?)|\[(\d+)px\])$/) ?? [];
+      const onPhone = /(?:^|:)(?:pointer-coarse|max-(?:sm|md))(?::|$)/.test(variants);
+      return kind && (onPhone || kind === 'size') ? [{ name, literal, px: step ? Number(step) * 4 : Number(px) }] : [];
+    }));
 // An <input> cannot host the ::after: its 44px box is a transparent 4px border band around the 36px drawn field.
 const inputReach = [
   'pointer-coarse:h-11', 'pointer-coarse:-my-1', 'pointer-coarse:border-y-4', 'pointer-coarse:bg-clip-padding',
@@ -28,22 +38,28 @@ const inputReach = [
   'pointer-coarse:focus-visible:inset-ring-primary', 'pointer-coarse:aria-invalid:inset-ring-destructive',
 ];
 const isInputReach = (literal: string) => inputReach.every((name) => literal.includes(name));
-const checked = files.filter((name) => ![...ROWS, ...TO_MIGRATE].includes(name));
 
-test('a control never draws itself 44px or taller on touch: it is drawn at native size and takes the tap area', () => {
-  for (const file of checked) {
-    for (const { literal, px } of touchSized(file)) {
-      if (!isInputReach(literal)) expect(Math.max(...px), `${file}: ${literal}`).toBeLessThan(44);
+test('a control never draws itself 44px or taller on touch or at phone width: it is drawn at native size and takes the tap area', () => {
+  for (const file of files) {
+    for (const { name, literal, px } of phoneSized(file)) {
+      if (!isInputReach(literal) && !BARS.includes(name)) expect(px, `${file}: ${name}`).toBeLessThan(44);
     }
   }
 });
 
 test('a touch-only size is only allowed in the same class string as the tap-area utility', () => {
-  for (const file of checked) {
+  for (const file of files) {
     for (const { literal } of touchSized(file)) {
       if (!isInputReach(literal)) expect(literal, file).toContain('touch-target');
     }
   }
+});
+
+test('the row utility is 44px on touch only, and menus, selects and sliders use it', () => {
+  const utility = css.match(/@utility touch-row \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  expect(utility).toContain('@media (pointer: coarse)');
+  expect(utility).toMatch(/min-height: 44px/);
+  for (const file of ['ui/dropdown-menu.tsx', 'ui/select.tsx', 'ui/slider.tsx']) expect(read(file), file).toContain('touch-row');
 });
 
 test('the tap area is an invisible, centred 44x44 on touch screens, and Button and Segmented use it', () => {

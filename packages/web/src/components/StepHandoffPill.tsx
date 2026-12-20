@@ -68,7 +68,7 @@ export function StepHandoffPill({ projectId, dispatchId, handoff }: { readonly p
         aria-expanded={open}
         aria-label={`${label}. Toggle details`}
         onClick={toggle}
-        className={cn('inline-flex min-h-6 max-w-full flex-wrap items-center gap-x-1.5 rounded-full px-2.5 py-0.5 text-xs text-muted-foreground tabular-nums ring-1 ring-border hover:text-foreground max-md:min-h-11', open && 'text-foreground ring-primary')}
+        className={cn('inline-flex min-h-6 max-w-full flex-wrap items-center gap-x-1.5 rounded-full px-2.5 py-0.5 text-xs text-muted-foreground tabular-nums ring-1 ring-border hover:text-foreground touch-target', open && 'text-foreground ring-primary')}
       >
         <Icon name="arrow-right-left" size={14} />
         Handoff · <b className="font-medium text-foreground">{compactTokens(handoff.tokens)} tokens</b> · {KIND_LABEL[handoff.kind]}

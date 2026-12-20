@@ -29,7 +29,7 @@ function bumpedVersions(latest: string | null): Readonly<Record<Exclude<Bump, 'c
 function TrainSlices({ train, open, onChange }: { readonly train: Train; readonly open: boolean; readonly onChange: (open: boolean) => void }) {
   return (
     <Collapsible open={open} onOpenChange={onChange} className="flex min-w-0 flex-col gap-2">
-      <CollapsibleTrigger className="group caption flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-sm text-muted-foreground hover:text-foreground md:min-h-0">
+      <CollapsibleTrigger className="group caption flex touch-target cursor-pointer items-center gap-1 self-start rounded-sm text-muted-foreground hover:text-foreground">
         <Icon name="chevron-right" size={14} className="transition-transform group-data-[state=open]:rotate-90" />
         {`${open ? 'Hide' : 'Show'} ${slicesWord(train.slices.length)}`}
       </CollapsibleTrigger>
@@ -94,7 +94,7 @@ function CutControls({ projectId, latest, phone, footer }: Omit<TrainCardProps, 
           ].map((item) => ({ ...item, disabled: busy }))}
         />
       </div>
-      {bump === 'custom' && <Input disabled={busy} className="max-md:h-11" aria-label="Custom tag" placeholder={versions.minor} value={custom} onChange={(event) => setCustom(event.target.value)} />}
+      {bump === 'custom' && <Input disabled={busy} aria-label="Custom tag" placeholder={versions.minor} value={custom} onChange={(event) => setCustom(event.target.value)} />}
       {error !== null && <p role="alert" className="small text-destructive">{error}</p>}
       <div className="flex items-start gap-3">
         <span className="min-w-0 flex-1 text-xs text-muted-foreground">Relay writes release notes and verifies in a clean worktree, then waits for your approval before publishing.</span>

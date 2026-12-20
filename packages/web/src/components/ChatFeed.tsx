@@ -357,7 +357,7 @@ function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonl
     <div className="pointer-events-none absolute inset-x-0 bottom-3 px-[13px] md:px-6">
       <div className="mx-auto flex w-full justify-end [max-inline-size:41rem]">
         <span className="pointer-events-auto relative">
-          <IconButton icon="chevron-down" label="Scroll to latest" variant="outline" onClick={onClick} className="size-11 rounded-full bg-card md:size-9" />
+          <IconButton icon="chevron-down" label="Scroll to latest" variant="outline" onClick={onClick} className="size-9 rounded-full bg-card" />
           {unread && <StatusDot tone="primary" label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 ring-2 ring-background" />}
         </span>
       </div>
@@ -600,7 +600,7 @@ function ReplyTools({ entries, onRetry }: { readonly entries: readonly ExchangeE
 
 function QuietAction({ label, icon, onClick }: { readonly label: string; readonly icon: IconName; readonly onClick: () => void }) {
   return (
-    <Button variant="ghost" size="sm" icon={icon} className="min-w-0 max-md:h-11" onClick={onClick}>
+    <Button variant="ghost" size="sm" icon={icon} className="min-w-0" onClick={onClick}>
       {label}
     </Button>
   );

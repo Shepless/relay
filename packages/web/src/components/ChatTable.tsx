@@ -67,7 +67,7 @@ function DataTable({ spec }: { readonly spec: TableSpec }) {
                 const numeric = rows.length > 0 && rows.every(row => typeof row[key] === 'number');
                 return (
                   <th key={key} scope="col" aria-sort={direction} className={alignment[align ?? (numeric ? 'right' : 'left')]}>
-                    <Button variant="ghost" size="sm" disabled={!rows.length} className="px-3 max-md:h-11" iconRight={arrows[direction]}
+                    <Button variant="ghost" size="sm" disabled={!rows.length} className="px-3" iconRight={arrows[direction]}
                       onClick={() => setSort({ key, direction: direction === 'ascending' ? 'descending' : 'ascending' })}>
                       {label}
                     </Button>

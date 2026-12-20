@@ -25,7 +25,7 @@ export function Slider({ value, onValueChange, min = 0, max = 100, className, st
       onChange={(event) => onValueChange(Number(event.currentTarget.value))}
       style={{ ...style, background: `linear-gradient(to right, var(--primary) ${filled}%, var(--secondary) ${filled}%) center / 100% 6px no-repeat` }}
       className={cn(
-        'h-5 pointer-coarse:h-11 w-full min-w-0 cursor-pointer appearance-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50',
+        'h-5 touch-row w-full min-w-0 cursor-pointer appearance-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50',
         '[&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-primary [&::-webkit-slider-thumb]:bg-foreground [&::-webkit-slider-thumb]:shadow-sm',
         '[&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-primary [&::-moz-range-thumb]:bg-foreground',
         className,

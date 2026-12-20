@@ -179,7 +179,7 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
             onClick={() => onPick(item.id)}
             className={cn(
               'relative grid cursor-pointer place-items-center rounded-md text-muted-foreground transition-colors duration-100 hover:bg-hairline hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
-              touch ? 'size-11' : 'size-9',
+              'size-9 touch-target',
               active && 'bg-sidebar-accent text-foreground',
             )}
           >
@@ -219,13 +219,13 @@ function PhoneLeading({ menuDot, drawerOpen, projectTitle, onMenu, onProject }: 
         aria-label="Open navigation"
         aria-expanded={drawerOpen}
         onClick={onMenu}
-        className="relative grid size-11 cursor-pointer shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        className="relative grid size-9 touch-target cursor-pointer shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
       >
         <Icon name="menu" size={18} />
-        {menuDot && <span role="img" aria-label="Needs attention" className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-primary" />}
+        {menuDot && <span role="img" aria-label="Needs attention" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />}
       </button>
       {projectTitle !== null && (
-        <ContextButton project={projectTitle} label={projectTitle} aria-haspopup="dialog" aria-label={`Switch project: ${projectTitle}`} onClick={onProject} className="h-11 w-auto max-w-28 cursor-pointer" />
+        <ContextButton project={projectTitle} label={projectTitle} aria-haspopup="dialog" aria-label={`Switch project: ${projectTitle}`} onClick={onProject} className="touch-target w-auto max-w-28 cursor-pointer" />
       )}
     </>
   );
@@ -252,7 +252,7 @@ function VersionLine({ version, updateTo, onReload, offline, href, onOpen }: Ver
   if (onReload !== null) {
     return (
       <button type="button" onClick={onReload}
-        className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md text-primary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary min-[1000px]:min-h-0 min-[1000px]:min-w-0">
+        className="inline-flex touch-target cursor-pointer items-center justify-center gap-1 rounded-md text-primary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
         <Icon name="rotate-cw" size={12} />
         <span className={pill}>Reload for {label}</span>
       </button>
@@ -263,7 +263,7 @@ function VersionLine({ version, updateTo, onReload, offline, href, onOpen }: Ver
   if (offline) return <span className={pill} aria-disabled="true" title={action}>{label}</span>;
   return (
     <a href={href} aria-label={`${label}, ${action}`} title={action}
-      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md hover:text-foreground min-[1000px]:min-h-0 min-[1000px]:min-w-0"
+      className="inline-flex touch-target items-center justify-center rounded-md hover:text-foreground"
       onClick={(event) => {
         event.preventDefault();
         onOpen(href);

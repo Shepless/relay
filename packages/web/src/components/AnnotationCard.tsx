@@ -67,7 +67,7 @@ function TechnicalDetails({ view }: { readonly view: WebAnnotationView }) {
   if (facts.length === 0) return null;
   return (
     <details className="group border-t border-hairline">
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 py-1.5 text-[13px] max-md:min-h-11 text-muted-foreground hover:text-foreground">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 py-1.5 text-[13px] touch-target text-muted-foreground hover:text-foreground">
         <Icon name="chevron-right" size={16} className="transition-transform group-open:rotate-90" /> Technical details
         {facts.map((fact) => (
           <Badge key={fact} variant="outline">

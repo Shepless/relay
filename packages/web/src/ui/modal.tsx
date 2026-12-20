@@ -54,7 +54,7 @@ function StandardHeader({ title, description, actions }: { readonly title: strin
       <ModalTitle className="text-sm font-semibold text-foreground">{title}</ModalTitle>
       <ModalDescription className="sr-only">{description}</ModalDescription>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{actions}</div>
-      <ModalClose className="inline-flex size-7 cursor-pointer pointer-coarse:size-11 items-center justify-center rounded-sm text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+      <ModalClose className="inline-flex size-7 cursor-pointer touch-target pointer-coarse:size-8 items-center justify-center rounded-sm text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
         <XIcon className="size-4" />
         <span className="sr-only">Close</span>
       </ModalClose>

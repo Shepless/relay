@@ -189,7 +189,7 @@ function Progress({ release, stage }: ProgressProps) {
         }))} />
         {release.steps.length > 0 && (
           <details className="caption text-muted-foreground">
-            <summary className="min-h-11 cursor-pointer md:min-h-6">Workflow steps</summary>
+            <summary className="touch-target cursor-pointer">Workflow steps</summary>
             <S1StepTrack steps={stepTrackOf(release.steps)} />
           </details>
         )}
@@ -247,7 +247,7 @@ function Notes({ notes, preview = false }: { readonly notes: string; readonly pr
   if (text === '') return null;
   return (
     <Collapsible defaultOpen={preview} className="flex min-w-0 flex-col gap-2">
-      <CollapsibleTrigger className="group caption flex min-h-11 cursor-pointer items-center gap-1 self-start rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary md:min-h-0">
+      <CollapsibleTrigger className="group caption flex touch-target cursor-pointer items-center gap-1 self-start rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
         <Icon name="file-text" size={16} />
         Release notes
         <Icon name="chevron-right" size={14} className="transition-transform group-data-[state=open]:rotate-90" />

@@ -41,7 +41,7 @@ export function DropdownMenuRadioGroup(props: ComponentProps<typeof DropdownMenu
   return <DropdownMenuPrimitive.RadioGroup data-slot="dropdown-menu-radio-group" {...props} />;
 }
 
-const menuRow = "relative flex min-h-7 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[13px] leading-[18px] wrap-anywhere outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+const menuRow = "relative flex min-h-7 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[13px] leading-[18px] wrap-anywhere outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 touch-row [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
 
 export function DropdownMenuRadioItem({ className, children, ...props }: ComponentProps<typeof DropdownMenuPrimitive.RadioItem>) {
   return (

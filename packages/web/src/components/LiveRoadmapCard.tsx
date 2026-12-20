@@ -96,7 +96,7 @@ interface Opens {
 
 function OpenInRoadmap({ onOpenRoadmap }: { readonly onOpenRoadmap: () => void }) {
   return (
-    <div className="max-md:[&>button]:h-11 max-md:[&>button]:w-full">
+    <div className="max-md:[&>button]:w-full">
       <Button variant="ghost" className="rounded-full" size="sm" iconRight="arrow-right" onClick={onOpenRoadmap}>
         Open roadmap
       </Button>
@@ -146,7 +146,7 @@ function SliceRow({ row, onOpenSlice }: { readonly row: Row; readonly onOpenSlic
       <StatusDot tone={SLICE_STATUS_TONE[status.kind]} />{status.label}
     </span>}
   </>;
-  const frame = 'flex w-full min-w-0 items-center justify-start gap-2 px-1 text-left font-normal max-md:h-11';
+  const frame = 'flex w-full min-w-0 items-center justify-start gap-2 px-1 text-left font-normal touch-row';
   return (
     <li data-slice={row.sliceId} className="min-w-0">
       {status ? <Button variant="ghost" className={frame} onClick={() => onOpenSlice(row.sliceId)}>{body}</Button>
@@ -231,7 +231,7 @@ function MilestoneGroup({ group, onOpenSlice }: { readonly group: Group; readonl
           <SliceRows rows={rows} onOpenSlice={onOpenSlice} />
           {!all && group.rows.length > SHOWN_ROWS && (
             <div>
-              <Button variant="ghost" size="sm" className="max-md:h-11" onClick={() => setAll(true)}>
+              <Button variant="ghost" size="sm" onClick={() => setAll(true)}>
                 Show all {group.rows.length}
               </Button>
             </div>

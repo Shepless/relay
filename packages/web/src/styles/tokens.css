@@ -434,6 +434,13 @@
   }
 }
 
+/* A whole-row target (list, tree or picker row): 44px tall on touch, whatever it draws on a mouse. Controls use touch-target instead. */
+@utility touch-row {
+  @media (pointer: coarse) {
+    min-height: 44px;
+  }
+}
+
 /* Settings portals into body, outside the shell. Drawer rails occupy no workspace width. */
 body { --workspace-left: 0px; }
 body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }

@@ -118,7 +118,7 @@ function QuickCompact({ running, onCompact }: { readonly running: boolean; reado
     void onCompact().finally(() => setCompacting(false));
   };
   return (
-    <Button size="sm" icon="chevrons-up-down" className="shrink-0 max-md:h-11" disabled={running || compacting} title={running ? 'Lead is replying — compact once it finishes' : undefined} onClick={compact}>
+    <Button size="sm" icon="chevrons-up-down" className="shrink-0" disabled={running || compacting} title={running ? 'Lead is replying — compact once it finishes' : undefined} onClick={compact}>
       Quick Compact
     </Button>
   );

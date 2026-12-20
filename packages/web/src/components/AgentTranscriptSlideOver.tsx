@@ -70,7 +70,7 @@ function TranscriptBack({ agent, onClose }: { readonly agent: TranscriptAgent; r
   const step = agent.stepName ? ` · ${plainTitle(agent.stepName)}` : '';
   return (
     <Button variant="ghost" icon="arrow-left" aria-label={`Back from ${title}${step}`} onClick={onClose}
-      className="max-w-full px-0 text-sm text-primary hover:bg-transparent hover:underline max-md:min-h-11">
+      className="max-w-full px-0 text-sm text-primary hover:bg-transparent hover:underline">
       <span className="truncate">{title}</span>
       {step && <span className="max-w-1/2 shrink-0 truncate capitalize">{step}</span>}
     </Button>
@@ -101,7 +101,7 @@ function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: str
           <div role="alert" className="flex items-center gap-2 border-t border-hairline p-3 text-sm text-muted-foreground">
             <span className="min-w-0 flex-1">{stream.ended ?? stream.pageError}</span>
             {stream.ended !== null && (
-              <Button size="sm" className="max-md:min-h-11" onClick={stream.retry}>
+              <Button size="sm" onClick={stream.retry}>
                 Reconnect
               </Button>
             )}

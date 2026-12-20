@@ -34,7 +34,7 @@ function useOpenSlice(loadPlan: (sliceId: SliceId) => Promise<string>) {
 }
 
 function OpenSlice({ open }: { readonly open: () => void }) {
-  return <Button variant="ghost" size="sm" className="self-start rounded-full max-md:h-11" iconRight="arrow-right" onClick={open}>Open slice</Button>;
+  return <Button variant="ghost" size="sm" className="self-start rounded-full" iconRight="arrow-right" onClick={open}>Open slice</Button>;
 }
 
 export function SliceCard({ projectId, card, loadPlan, onOpen = null }: SliceCardProps) {

@@ -195,7 +195,7 @@ test('the theme names the three radii, the four named widths and nine type style
   expect(css).toMatch(/@theme\s*\{[^}]*--radius-sm:\s*6px;[^}]*--radius-md:\s*8px;[^}]*--radius-lg:\s*14px;/);
   expect(css).toMatch(/--container-rail-nav:\s*14\.5rem;[^}]*--container-rail-lead:\s*21rem;[^}]*--container-rail-list:\s*17\.5rem;[^}]*--container-sheet-lg:\s*42\.5rem;/);
   expect(css).toMatch(/--font-sans:\s*'Inter Variable'/);
-  expect([...css.matchAll(/@utility ([a-z-]+) \{/g)].map(([, name = '']) => name).filter((name) => !['overlay-motion', 'touch-target', 'scrollbar-none'].includes(name))).toEqual([
+  expect([...css.matchAll(/@utility ([a-z-]+) \{/g)].map(([, name = '']) => name).filter((name) => !['overlay-motion', 'touch-target', 'touch-row', 'scrollbar-none'].includes(name))).toEqual([
     'display', 'title', 'heading', 'label', 'body', 'small', 'caption', 'relay-overline', 'code',
   ]);
   expect(css).not.toMatch(/--tint-|--highlight|data-highlight|--status-|--work-|--monogram|--brand-|--provider-|font-sans-face|font-mono-face/);

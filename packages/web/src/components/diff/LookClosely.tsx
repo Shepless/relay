@@ -45,7 +45,7 @@ export function LookClosely({ items, open, onToggle, onJump }: { readonly items:
           {items.map((item) => (
             <li key={item.n}>
               <button type="button" aria-label={`Look closely ${item.n}: ${item.file}`} onClick={() => onJump(item)}
-                className="flex w-full cursor-pointer items-start gap-2 text-left text-xs hover:text-primary max-md:min-h-11">
+                className="flex w-full cursor-pointer items-start gap-2 text-left text-xs touch-row hover:text-primary">
                 <Badge className="bg-primary text-primary-foreground">{item.n}</Badge>
                 <span className="min-w-0 flex-1"><span className="font-mono break-all">{item.line === undefined ? item.file : `${item.file}:${item.line}`}</span> <span className="text-muted-foreground">{item.note}</span></span>
               </button>

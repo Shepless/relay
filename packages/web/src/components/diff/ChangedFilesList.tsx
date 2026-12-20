@@ -63,7 +63,7 @@ function Change({ file, onOpen, review, focus, release, index }: {
       {release?.tags(file)}
       <div className="flex items-center">
         <Button variant="ghost" icon={expanded ? 'chevron-down' : 'chevron-right'}
-          className="min-w-0 flex-1 gap-1.5 px-2 max-md:min-h-11"
+          className="min-w-0 flex-1 touch-row gap-1.5 px-2"
           aria-label={file.status + ' ' + file.path} aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
           <ChangeBadge status={file.status} />
           <span className="flex min-w-0 flex-1 items-center gap-1 text-left">
@@ -77,7 +77,7 @@ function Change({ file, onOpen, review, focus, release, index }: {
           setExpanded(!on);
         }}>Viewed</Checkbox>}
         {onOpen && <IconButton icon="external-link" label={`Open full diff for ${file.path}`} onClick={() => onOpen(file.path)}
-          className="text-muted-foreground max-md:size-11" />}
+          className="text-muted-foreground" />}
       </div>
       {expanded && <SourceDiff id={id} file={file} review={review} />}
     </section>

@@ -107,8 +107,8 @@ function CardSkeleton({ title, meta, actions = false }: { title: string; meta: s
       <Skeleton className={cn('ml-6 h-3', meta)} />
       {actions && (
         <div className="flex gap-2 md:ml-6">
-          <Skeleton className="h-11 w-30 rounded-full md:h-7" />
-          <Skeleton className="h-11 w-18 rounded-full md:h-7" />
+          <Skeleton className="h-8 w-30 rounded-full md:h-7" />
+          <Skeleton className="h-8 w-18 rounded-full md:h-7" />
         </div>
       )}
     </div>

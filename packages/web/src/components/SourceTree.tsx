@@ -32,7 +32,7 @@ interface BranchProps extends TreeProps {
   folder: Folder;
 }
 
-const row = 'h-6 pointer-coarse:h-11 w-full justify-start gap-1 px-1 font-normal text-foreground aria-expanded:bg-transparent';
+const row = 'h-6 touch-row w-full justify-start gap-1 px-1 font-normal text-foreground aria-expanded:bg-transparent';
 
 function Directory({ name, ...props }: BranchProps & { name: string }) {
   const [expanded, setExpanded] = useState(false);

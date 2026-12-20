@@ -64,9 +64,9 @@ function ChangedFiles({ diff, comments, viewed, onViewed }: Pick<FullScreenDiffM
         <div key={dir} className="flex flex-col gap-0.5">
           <span className="truncate pt-1 font-mono text-[11px] text-muted-foreground" title={dir}>{dir}</span>
           {entries.map(({ file, at }) => (
-            <div key={file.path} className="flex items-center gap-2 text-xs">
-              {/* Coarse pointers get a real 44px box so neighbouring rows' tap targets never overlap. */}
-              <span className="grid shrink-0 place-items-center pointer-coarse:size-11"><Checkbox aria-label={`Viewed ${file.path}`} checked={viewed.has(file.path)} onCheckedChange={(next) => onViewed(file.path, next)} /></span>
+            <div key={file.path} className="flex touch-row items-center gap-2 text-xs pointer-coarse:gap-4">
+              {/* The row is the 44px band and the gap clears the checkbox's reach, so neighbouring tap areas never overlap. */}
+              <Checkbox aria-label={`Viewed ${file.path}`} checked={viewed.has(file.path)} onCheckedChange={(next) => onViewed(file.path, next)} />
               <button type="button" className="min-w-0 flex-1 cursor-pointer truncate text-left font-mono hover:text-primary" title={file.path} onClick={() => jump(at)}>{file.path.slice(dir === './' ? 0 : dir.length)}</button>
               {(comments.get(file.path) ?? 0) > 0 && <span className="text-primary">{`● ${comments.get(file.path)}`}</span>}
               <DiffStat additions={file.additions} deletions={file.deletions} />
