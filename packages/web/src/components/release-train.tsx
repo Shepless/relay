@@ -11,13 +11,15 @@ import { Column } from './relay/Layout';
 import { ItemCard } from './relay/ItemCard';
 import { MobileFooter } from './relay/Mobile';
 import { SegmentedControl } from './relay/SegmentedControl';
+import { shownMilestoneCode } from './MilestoneParts';
 import { useReleaseAction } from './release-parts';
 
 export type Train = NonNullable<RpcOutput<'release.list'>['train']>;
 type Bump = 'patch' | 'minor' | 'major' | 'custom';
 
 export const slicesWord = (count: number): string => `${count} ${count === 1 ? 'slice' : 'slices'}`;
-export const milestoneLabel = (milestone: { readonly code: string | null; readonly title: string }): string => milestone.code ?? milestone.title;
+export const milestoneLabel = (milestone: { readonly code: string | null; readonly title: string }): string =>
+  shownMilestoneCode(milestone) ?? milestone.title;
 
 /** The tag each bump would give, from the newest shipped version (a project with none starts from v0.0.0). */
 function bumpedVersions(latest: string | null): Readonly<Record<Exclude<Bump, 'custom'>, string>> {
@@ -34,19 +36,23 @@ function TrainSlices({ train, open, onChange }: { readonly train: Train; readonl
         {`${open ? 'Hide' : 'Show'} ${slicesWord(train.slices.length)}`}
       </CollapsibleTrigger>
       <CollapsibleContent className="flex min-w-0 flex-col gap-3 text-[13px]">
-        {train.milestones.map((milestone) => (
-          <div key={milestone.milestoneId} className="min-w-0">
-            <h4 className="small mb-1 text-muted-foreground">{`${milestone.code === null ? milestone.title : `${milestone.code} · ${milestone.title}`} — ${milestone.complete ? 'milestone complete' : `${milestone.readyCount} of ${milestone.totalCount} slices`}`}</h4>
-            <ul aria-label={`${milestoneLabel(milestone)} slices`} className="flex flex-col gap-1">
-              {train.slices.filter((slice) => slice.milestoneId === milestone.milestoneId).map((slice) => (
-                <li key={slice.sliceId} className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate">{slice.title}</span>
-                  {slice.commitId !== null && <code className="font-mono text-xs text-muted-foreground">{slice.commitId.slice(0, 7)}</code>}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
+        {train.milestones.map((milestone) => {
+          const code = shownMilestoneCode(milestone);
+          const heading = code === null ? milestone.title : `${code} · ${milestone.title}`;
+          return (
+            <div key={milestone.milestoneId} className="min-w-0">
+              <h4 className="small mb-1 text-muted-foreground">{`${heading} — ${milestone.complete ? 'milestone complete' : `${milestone.readyCount} of ${milestone.totalCount} slices`}`}</h4>
+              <ul aria-label={`${milestoneLabel(milestone)} slices`} className="flex flex-col gap-1">
+                {train.slices.filter((slice) => slice.milestoneId === milestone.milestoneId).map((slice) => (
+                  <li key={slice.sliceId} className="flex min-w-0 items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate">{slice.title}</span>
+                    {slice.commitId !== null && <code className="font-mono text-xs text-muted-foreground">{slice.commitId.slice(0, 7)}</code>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
       </CollapsibleContent>
     </Collapsible>
   );
@@ -70,7 +76,7 @@ function CutControls({ projectId, latest, phone, footer }: Omit<TrainCardProps, 
   const versions = bumpedVersions(latest);
   const tag = bump === 'custom' ? custom.trim() : versions[bump];
   const cut = (
-    <Button className="rounded-full" variant="primary" icon="rocket" size="md"
+    <Button variant="primary" icon="rocket" size="md"
       loading={busy} disabled={tag === ''} onClick={() => void run(() => socket.call('release.cut', { title: tag }, projectId))}>
       Cut release
     </Button>
@@ -79,11 +85,11 @@ function CutControls({ projectId, latest, phone, footer }: Omit<TrainCardProps, 
   return (
     <>
       {phone && <span className="text-xs text-muted-foreground">Version</span>}
-      {/* Scroll the row so a horizontal scrollbar never consumes the segment tap targets. */}
-      <div className="overflow-x-auto max-md:[&>div]:h-13 max-md:[&>div]:w-max max-md:[&>div]:max-w-none">
+      {/* Pad the scrollport so the slim segments' 44px touch reach is not clipped while the bar stays 28px/36px. */}
+      <div className="-my-1.5 overflow-x-auto py-1.5 scrollbar-none [&>div]:w-max [&>div]:max-w-none">
         <SegmentedControl
           aria-label="Version bump"
-          size="md"
+          size="slim"
           value={bump}
           onValueChange={(next) => setBump(next as Bump)}
           items={[
@@ -119,7 +125,7 @@ export function TrainCard({ projectId, train, latest, blocked, phone, footer }: 
       {(!blocked || open) && <TrainSlices train={train} open={open} onChange={setOpen} />}
       {blocked ? (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <Button className="rounded-full" variant="outline" icon="rocket" size="sm" disabled title={reason}>Cut release</Button>
+          <Button variant="outline" icon="rocket" size="sm" disabled title={reason}>Cut release</Button>
           {reason}
         </div>
       ) : (

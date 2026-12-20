@@ -16,7 +16,7 @@ export function Releases({ projectId }: { readonly projectId: string }) {
         <WorkReleases projectId={projectId} footer={footer} header={(branch) => (
           <PageHeader title="Releases" meta={branch && <>
             <Icon name="git-branch" size={14} />
-            <span className="truncate">{`Releases to ${branch}`}</span>
+            <span className="truncate">{branch}</span>
           </>} />
         )} />
       </Page>

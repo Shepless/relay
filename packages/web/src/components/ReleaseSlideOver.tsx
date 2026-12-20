@@ -58,11 +58,11 @@ export function ReleaseSlideOver(props: ReleaseSlideOverProps) {
         event.preventDefault();
         props.focusCard();
       }}
-      className="tabular-nums wrap-anywhere max-md:h-[88dvh] [&>header>div]:items-start"
+      className="tabular-nums wrap-anywhere max-md:h-[90dvh] [&>header>div]:items-start"
       breadcrumb={release.version === null ? 'Release' : `Release ${release.version}`}
       wrapTitle title={plainTitle(milestoneName(release))}
       badges={<ReleaseMetadata release={release} count={count} />}
-      below={<Tabs variant={phone ? 'sheet' : 'row'} items={tabs} value={tab} onValueChange={setTab} />}
+      below={<div className="border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1"><Tabs variant="row" items={tabs} value={tab} onValueChange={setTab} /></div>}
       footer={release.state === 'released' ? null : <ReleaseFooter {...props} />}>
       <div className="flex min-w-0 flex-col gap-4 p-4 text-[13px] md:px-6">
         {tab === 'overview' && <Overview {...props} />}

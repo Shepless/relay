@@ -6,6 +6,7 @@ import { messageOf } from '../transport/error';
 import type { S1StepTrack } from './StepTrack';
 import { stepLabel } from './roadmap-card-model';
 import { StatusIcon, type StatusTone } from './relay/Status';
+import { shownMilestoneCode } from './MilestoneParts';
 
 /**
  * Release presentation shared by the Releases screen and Lead Chat's release card: the status words, the step track, the
@@ -21,6 +22,10 @@ export const pastPublishPoint = (release: Release): boolean => release.publishPh
 const PUBLISH_PHASE_LABEL: Readonly<Record<NonNullable<Release['publishPhase']>, string>> = {
   build: 'Building image…', verify: 'Verifying images…', git: 'Tagging & pushing git…', push: 'Pushing image…',
 };
+
+/** The publish phase line while a registry release is actively publishing, or null otherwise. */
+export const publishPhaseText = (release: Release): string | null =>
+  release.state === 'running' && release.publishPhase != null ? PUBLISH_PHASE_LABEL[release.publishPhase] : null;
 
 /** A release's one status word and tone: being prepared and publishing both read as releasing, a held one as failed. */
 type Status = { readonly word: string; readonly tone: StatusTone };
@@ -41,11 +46,15 @@ export function ReleaseStatus({ tone, word }: Status) {
   return <span className="inline-flex items-center gap-1"><StatusIcon tone={tone} size={14} />{word}</span>;
 }
 
-export const milestoneName = (release: Release): string => (release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`);
+export function milestoneName(release: Release): string {
+  const code = shownMilestoneCode({ code: release.milestoneCode, title: release.milestoneTitle });
+  return code === null ? release.milestoneTitle : `${code} · ${release.milestoneTitle}`;
+}
 /** What the summary must still say: the publish phase while it ships, why it failed, or that it is held back. */
 function noticesOf(release: Release): readonly ReactNode[] {
+  const phase = publishPhaseText(release);
   return [
-    release.state === 'running' && release.publishPhase != null && <p key="phase" role="status" className="text-muted-foreground">{PUBLISH_PHASE_LABEL[release.publishPhase]}</p>,
+    phase !== null && <p key="phase" role="status" className="text-muted-foreground">{phase}</p>,
     release.state === 'held' && <p key="failed" className="text-destructive">{`Release failed: ${release.lastError?.trim() || 'no reason was recorded'}`}</p>,
     release.notYet && <p key="held" className="text-muted-foreground">{release.notYetNote === null ? 'Held back for now.' : `Held back: ${release.notYetNote}`}</p>,
   ].filter((notice) => notice !== false);
