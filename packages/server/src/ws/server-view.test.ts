@@ -142,26 +142,81 @@ test('the last unfollow stops the timer and drops the value; a read in flight th
   expect(c.sent).toEqual([{ rev: 0, value: { name: 'server', value: status(3) } }]);
 });
 
-test('the host view is read every 5 minutes from the update check alone, and re-sent only when what it says changed', async () => {
-  let latestVersion = '3.0.0';
-  const updater = { status: vi.fn(async () => ({ image: 'relay:latest', latestDigest: null, latestVersion, updateAvailable: true, busy: false })) };
-  // the plane has no CPU, memory or disk to read: the host view cannot ask for telemetry
-  const read = hostInfoReader({ updater: updater as never, updateAuth: () => undefined, version: '3.0.0', localRegistry: 'localhost:5000' });
-  const timers: { ms: number; run: () => void }[] = [];
-  const service = new PolledViewService({ name: 'host', read, intervalMs: 300_000, repeat: (ms, run) => (timers.push({ ms, run }), () => undefined) });
-  const sent: { rev: number; value: PolledView<'host'> }[] = [];
-  service.follow({ send: (rev, value) => sent.push({ rev, value }), fail: () => undefined });
-  await settle();
-  expect(timers.map(({ ms }) => ms)).toEqual([300_000]);
-  expect(sent).toEqual([{ rev: 0, value: { name: 'host', value: { version: '3.0.0', updateAvailable: null, localRegistry: 'localhost:5000' } } }]);
+type HostView = PolledView<'host'>;
+type UpdaterAnswer = { image: string; latestDigest: null; latestVersion: string; updateAvailable: boolean; busy: boolean };
+const offer = (latestVersion: string): UpdaterAnswer => ({ image: 'relay:latest', latestDigest: null, latestVersion, updateAvailable: true, busy: false });
 
+/** A `host` view over an updater whose answers the test settles by hand; the reader signals the view when a lookup lands. */
+function hostHarness() {
+  const lookups: { resolve(answer: UpdaterAnswer): void }[] = [];
+  const updater = { status: vi.fn(() => new Promise<UpdaterAnswer>((resolve) => lookups.push({ resolve }))) };
+  const timers: { ms: number; run: () => void }[] = [];
+  const read = hostInfoReader({ updater: updater as never, updateAuth: () => undefined, version: '3.0.0', localRegistry: 'localhost:5000' }, () => service.changed());
+  const service = new PolledViewService({
+    name: 'host',
+    read,
+    intervalMs: 300_000,
+    repeat: (ms, run) => (timers.push({ ms, run }), () => undefined),
+    retainWhenIdle: true,
+  });
+  const follow = () => {
+    const sent: { rev: number; value: HostView }[] = [];
+    const stop = service.follow({ send: (rev, value) => sent.push({ rev, value }), fail: () => undefined });
+    return { sent, stop };
+  };
+  return { service, updater, lookups, timers, follow };
+}
+
+const hostValue = (updateAvailable: string | null): HostView => ({ name: 'host', value: { version: '3.0.0', updateAvailable, localRegistry: 'localhost:5000' } });
+
+test('a slow update check never holds back the first host view, which is re-sent once the check answers', async () => {
+  const { updater, lookups, timers, follow } = hostHarness();
+  const tab = follow();
+  await settle();
+  // the registry has not answered: the shell still gets the local facts at once
+  expect(tab.sent).toEqual([{ rev: 0, value: hostValue(null) }]);
+  expect(timers.map(({ ms }) => ms)).toEqual([300_000]);
+
+  lookups[0]!.resolve(offer('3.1.0'));
+  await settle();
+  expect(tab.sent).toEqual([{ rev: 0, value: hostValue(null) }, { rev: 1, value: hostValue('3.1.0') }]);
+
+  // the re-read it caused joined that lookup; a later tick asks again, learns nothing new and sends nothing
+  expect(updater.status).toHaveBeenCalledTimes(1);
   timers[0]!.run();
   await settle();
-  expect(sent).toHaveLength(1);
+  lookups[1]!.resolve(offer('3.1.0'));
+  await settle();
+  expect(tab.sent).toHaveLength(2);
+  expect(updater.status).toHaveBeenCalledTimes(2);
+});
 
-  latestVersion = '3.1.0';
+test('reads share one update lookup while it is pending', async () => {
+  const { updater, service, follow } = hostHarness();
+  follow();
+  service.changed();
   service.changed();
   await settle();
-  expect(updater.status).toHaveBeenCalledTimes(3);
-  expect(sent.at(-1)).toEqual({ rev: 1, value: { name: 'host', value: { version: '3.0.0', updateAvailable: '3.1.0', localRegistry: 'localhost:5000' } } });
+  expect(updater.status).toHaveBeenCalledTimes(1);
+});
+
+test('a retained host view is sent at once to a new follower, until a change while idle drops it', async () => {
+  const { service, lookups, follow } = hostHarness();
+  const first = follow();
+  await settle();
+  lookups[0]!.resolve(offer('3.1.0'));
+  await settle();
+  first.stop();
+
+  // idle, then followed again: the last value is there before any read finishes
+  const second = follow();
+  expect(second.sent).toEqual([{ rev: 1, value: hostValue('3.1.0') }]);
+  second.stop();
+
+  // what it showed is stale: the next follower waits for a fresh read
+  service.changed();
+  const third = follow();
+  expect(third.sent).toEqual([]);
+  await settle();
+  expect(third.sent).toEqual([{ rev: 0, value: hostValue('3.1.0') }]);
 });

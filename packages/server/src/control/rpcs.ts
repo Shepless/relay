@@ -200,17 +200,29 @@ const targetOf = (sidecar: UpdaterStatus | null): string | undefined => sidecar?
 
 type HostInfo = Extract<ViewPatch['view'], { name: 'host' }>['value'];
 
+/** Reads the host's info; with `waitForUpdate` it first waits for the update source's current answer, else it never does. */
+export type HostInfoReader = (options?: { readonly waitForUpdate?: boolean }) => Promise<HostInfo>;
+
 /**
  * What seldom changes about the host (its version, an update to install, its local registry), read without any
  * telemetry. The update check still answers when the update connection cannot be used: none is offered, saying why in the log.
+ * The update source can take seconds (a registry on the internet), so by default a read answers at once with the last
+ * answer it knows (none, before the first) while the lookup runs in the background; `onUpdateChanged` is called when
+ * that lookup brings a new answer, so the view re-reads. Callers that need the answer itself pass `waitForUpdate`.
  */
-export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth' | 'version' | 'localRegistry' | 'projectsDir' | 'hostFacts'>): () => Promise<HostInfo> {
+export function hostInfoReader(
+  plane: Pick<ServerPlane, 'updater' | 'updateAuth' | 'version' | 'localRegistry' | 'projectsDir' | 'hostFacts'>,
+  onUpdateChanged?: () => void,
+): HostInfoReader {
   /**
    * Since when the update source has given its current answer. It moves only when that answer does, so a poll that
    * learns nothing new leaves the `host` view unchanged and it is not re-sent.
    */
   let checkedAt: number | null = null;
-  let lastAnswer: string | null = null;
+  let latest: UpdaterStatus | null = null;
+  let lastAnswer = 'null';
+  /** The lookup under way, joined by every read meanwhile so the source is asked once at a time. */
+  let pending: Promise<void> | null = null;
   const sidecarStatus = (): Promise<UpdaterStatus | null> => {
     let source: UpdateSource | undefined;
     try {
@@ -221,18 +233,24 @@ export function hostInfoReader(plane: Pick<ServerPlane, 'updater' | 'updateAuth'
     }
     return plane.updater.status(source);
   };
-  const noteAnswer = (sidecar: UpdaterStatus | null): void => {
-    const answer = sidecar === null ? null : JSON.stringify(sidecar);
-    if (answer !== null && answer !== lastAnswer) [checkedAt, lastAnswer] = [Date.now(), answer];
+  const settle = (sidecar: UpdaterStatus | null): void => {
+    const answer = JSON.stringify(sidecar);
+    if (answer === lastAnswer) return;
+    [latest, lastAnswer] = [sidecar, answer];
+    if (sidecar !== null) checkedAt = Date.now();
+    onUpdateChanged?.();
   };
-  return async () => {
-    const [sidecar, facts] = await Promise.all([sidecarStatus(), plane.hostFacts?.()]);
-    noteAnswer(sidecar);
+  const lookUp = (): Promise<void> => (pending ??= sidecarStatus().then(settle).finally(() => void (pending = null)));
+  return async ({ waitForUpdate = false } = {}) => {
+    const lookup = lookUp();
+    // a background lookup that fails is only logged: the last answer stays shown and the next read asks again
+    if (!waitForUpdate) lookup.catch((error: unknown) => console.error('relay-server: update check failed:', error));
+    const [, facts] = await Promise.all([waitForUpdate ? lookup : undefined, plane.hostFacts?.()]);
     return {
       // the environment and update progress come with the host's facts; a plane that cannot read them shows neither
-      ...(facts === undefined ? {} : { ...facts, updateInfo: { checkedAt, releaseNotesUrl: null, updating: sidecar?.busy ?? false, stage: null } }),
+      ...(facts === undefined ? {} : { ...facts, updateInfo: { checkedAt, releaseNotesUrl: null, updating: latest?.busy ?? false, stage: null } }),
       version: plane.version,
-      updateAvailable: availableUpdate(sidecar, plane.version),
+      updateAvailable: availableUpdate(latest, plane.version),
       ...(plane.localRegistry === undefined ? {} : { localRegistry: plane.localRegistry }),
       ...(plane.projectsDir === undefined ? {} : { projectsDir: plane.projectsDir }),
     };
@@ -260,7 +278,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
   return {
     'global.server.status': async () => {
       const [info, mediaTools] = await Promise.all([
-        hostInfo(),
+        hostInfo({ waitForUpdate: true }),
         plane.mediaTools ? plane.mediaTools() : mediaProbe!.status(),
       ]);
       const [cpu, memory, disk] = [plane.cpu(), plane.memory(), plane.disk()];

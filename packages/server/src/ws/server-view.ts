@@ -25,6 +25,11 @@ export interface PolledViewOptions<N extends PolledViewName> {
   readonly repeat?: Repeat;
   /** Where a read that failed while a value is already shown is reported; defaults to `console.error`. */
   readonly report?: (error: unknown) => void;
+  /**
+   * Keeps the last value (and its revision) when the last follower leaves, so the next follower is sent it at once
+   * while a fresh read runs. An idle `changed()` drops it: what it showed is known to be stale.
+   */
+  readonly retainWhenIdle?: boolean;
 }
 
 const unrefRepeat: Repeat = (ms, run) => {
@@ -34,7 +39,8 @@ const unrefRepeat: Repeat = (ms, run) => {
 };
 
 /**
- * Follower-gated: the first follower starts the timer and a read, the last one to leave stops it and drops the value.
+ * Follower-gated: the first follower starts the timer and a read, the last one to leave stops it and drops the value
+ * (unless `retainWhenIdle`).
  * One read runs at a time however many follow or ask (a change meanwhile queues one more), and followers are sent a
  * value only when its JSON changed.
  */
@@ -56,6 +62,7 @@ export class PolledViewService<N extends PolledViewName> {
     this.followers.add(follower);
     if (this.followers.size === 1) {
       this.stopTimer = (this.options.repeat ?? unrefRepeat)(this.options.intervalMs, () => this.changed());
+      if (this.value !== null) follower.send(this.rev, this.value);
       this.changed();
     } else if (this.value !== null) follower.send(this.rev, this.value);
     return () => {
@@ -65,7 +72,10 @@ export class PolledViewService<N extends PolledViewName> {
 
   /** What the view shows may have changed: it is re-read if followed, after any read under way. */
   changed(): void {
-    if (this.followers.size === 0) return;
+    if (this.followers.size === 0) {
+      if (this.options.retainWhenIdle) this.forget();
+      return;
+    }
     if (this.reading) this.again = true;
     else void this.refresh();
   }
@@ -74,11 +84,15 @@ export class PolledViewService<N extends PolledViewName> {
     this.stopTimer?.();
     this.stopTimer = null;
     this.epoch++;
+    if (!this.options.retainWhenIdle) this.forget();
+    this.reading = false;
+    this.again = false;
+  }
+
+  private forget(): void {
     this.rev = 0;
     this.json = null;
     this.value = null;
-    this.reading = false;
-    this.again = false;
   }
 
   private async refresh(): Promise<void> {
