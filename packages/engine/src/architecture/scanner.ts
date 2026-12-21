@@ -9,9 +9,9 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { loadLivingDocs } from '../files/docs';
 import { runGit } from '../git/git';
 
-export type ArchitectureTone = 'calm' | 'watch' | 'trouble';
+type ArchitectureTone = 'calm' | 'watch' | 'trouble';
 
-export type ArchitectureFindingKind =
+type ArchitectureFindingKind =
   | 'too_much_in_one_file'
   | 'hard_to_change_safely'
   | 'split_across_files'
@@ -19,7 +19,7 @@ export type ArchitectureFindingKind =
   | 'circular_imports'
   | 'outdated_doc';
 
-export interface ArchitectureFileMetric {
+interface ArchitectureFileMetric {
   readonly path: string;
   readonly name: string;
   readonly partId: string;
@@ -34,7 +34,7 @@ export interface ArchitectureFileMetric {
   readonly subtitle: string;
 }
 
-export interface ArchitecturePart {
+interface ArchitecturePart {
   readonly id: string;
   readonly name: string;
   readonly path: string;
@@ -48,14 +48,14 @@ export interface ArchitecturePart {
   readonly topFiles: readonly ArchitectureFileMetric[];
 }
 
-export interface ArchitectureLink {
+interface ArchitectureLink {
   readonly from: string;
   readonly to: string;
   readonly count: number;
   readonly busy: boolean;
 }
 
-export interface ArchitectureCoChangeGroup {
+interface ArchitectureCoChangeGroup {
   readonly primaryFile: string;
   readonly files: readonly string[];
   readonly sharedCommits: number;
@@ -65,7 +65,7 @@ export interface ArchitectureCoChangeGroup {
   readonly detail: string;
 }
 
-export interface ArchitectureOutdatedDoc {
+interface ArchitectureOutdatedDoc {
   readonly path: string;
   readonly title: string;
   readonly reason: string;
@@ -73,7 +73,7 @@ export interface ArchitectureOutdatedDoc {
   readonly daysOld: number;
 }
 
-export interface ArchitectureBentoTile {
+interface ArchitectureBentoTile {
   readonly id: string;
   readonly kind: 'file' | 'group';
   readonly partId: string;
@@ -87,7 +87,7 @@ export interface ArchitectureBentoTile {
   readonly failedBuilds: number;
 }
 
-export interface ArchitectureFinding {
+interface ArchitectureFinding {
   readonly key: string;
   readonly kind: ArchitectureFindingKind;
   readonly label: string;
