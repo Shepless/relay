@@ -175,9 +175,7 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
 
 function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string }) {
   const active = run.steps.find((step) => step.status === 'running');
-  if (!active || (!active.model && active.type !== 'command' && active.type !== 'merge')) {
-    return <span className="truncate">{run.workflowSlug}{attachments}</span>;
-  }
+  if (!active?.model) return <span className="truncate">{run.workflowSlug}{attachments}</span>;
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
       <StepRunner stepType={active.type} model={active.model} runner={undefined} effort={active.effort} size={14} className="inline-flex min-w-0 items-center gap-1" />

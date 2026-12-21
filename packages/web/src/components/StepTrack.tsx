@@ -193,7 +193,11 @@ export function stepCellPosition(index: number, total: number) {
   return { align, cellClass, triggerAlignClass, leftConnector, rightConnector };
 }
 
-const TRACK_SETTLE_MS = 380;
+/**
+ * Clears entrance flags once the longest track timeline has finished: the loop arrowhead
+ * (`--track-loop-head-delay` 240ms + `--track-loop-head` 220ms = 460ms in tokens.css) plus a frame.
+ */
+const TRACK_SETTLE_MS = 480;
 
 const loopKeyOf = (loopBack: LoopBack | undefined): string | null =>
   (loopBack ? `${loopBack.from}:${loopBack.to}` : null);
@@ -319,34 +323,38 @@ export function S1StepTrack({ steps, loopBack }: { readonly steps: readonly Step
 
   if (!steps.length) return null;
   return (
-    <div className="w-full min-w-0">
-      <ol aria-label="Steps" ref={trackRef} className="relative flex w-full min-w-0 scrollbar-none overflow-x-auto overflow-y-hidden py-1 tabular-nums">
-        {steps.map(({ state, ...step }, index) => {
-          const cell = stepCellPosition(index, steps.length);
-          return (
-            <li key={index} aria-current={state === 'active' || state === 'needs_user' ? 'step' : undefined}
-              className="contents">
-              <div className={cell.cellClass}>
-                {cell.leftConnector && <HalfConnector halfSide="left" joined={passed(steps, index - 1)} animate={motion.sweepOn[index - 1] ?? false} side={cell.leftConnector} />}
-                {cell.rightConnector && <HalfConnector halfSide="right" joined={passed(steps, index)} animate={motion.sweepOn[index] ?? false} side={cell.rightConnector} />}
-                <StepContent state={state} entering={motion.checkIn[index] ?? false} alignClass={cell.triggerAlignClass} {...step} />
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-      <div className="track-loop-row" data-open={loopOpen ? 'true' : 'false'}>
-        <div className="min-h-0 overflow-hidden">
-          {motion.renderedLoop && (
-            <ReturnArrow
-              {...motion.renderedLoop}
-              trackRef={trackRef}
-              open={loopOpen}
-              draw={motion.loopDraw}
-              active={loopActive}
-              seq={motion.loopSeq}
-            />
-          )}
+    // One scroll container holds both the track and the loop row, so the return arrow shares the
+    // nodes' scroll offset; `w-fit min-w-full` widens both to the track's min-content when it overflows.
+    <div className="w-full min-w-0 scrollbar-none overflow-x-auto overflow-y-hidden">
+      <div className="w-fit min-w-full">
+        <ol aria-label="Steps" ref={trackRef} className="relative flex w-full min-w-0 py-1 tabular-nums">
+          {steps.map(({ state, ...step }, index) => {
+            const cell = stepCellPosition(index, steps.length);
+            return (
+              <li key={index} aria-current={state === 'active' || state === 'needs_user' ? 'step' : undefined}
+                className="contents">
+                <div className={cell.cellClass}>
+                  {cell.leftConnector && <HalfConnector halfSide="left" joined={passed(steps, index - 1)} animate={motion.sweepOn[index - 1] ?? false} side={cell.leftConnector} />}
+                  {cell.rightConnector && <HalfConnector halfSide="right" joined={passed(steps, index)} animate={motion.sweepOn[index] ?? false} side={cell.rightConnector} />}
+                  <StepContent state={state} entering={motion.checkIn[index] ?? false} alignClass={cell.triggerAlignClass} {...step} />
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        <div className="track-loop-row" data-open={loopOpen ? 'true' : 'false'}>
+          <div className="min-h-0 overflow-hidden">
+            {motion.renderedLoop && (
+              <ReturnArrow
+                {...motion.renderedLoop}
+                trackRef={trackRef}
+                open={loopOpen}
+                draw={motion.loopDraw}
+                active={loopActive}
+                seq={motion.loopSeq}
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>

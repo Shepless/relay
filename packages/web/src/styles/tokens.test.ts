@@ -333,6 +333,12 @@ test('StepRunner and S1StepTrack motion keyframes are defined and zeroed under r
   const motionBlock = css.slice(css.indexOf('@keyframes runner-dock-in'));
   expect(motionBlock).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.track-loop-flow\[data-active='true'\][\s\S]*?animation:\s*none;/);
   expect(motionBlock).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.track-connector-fill,[\s\S]*?transition-duration:\s*0ms;[\s\S]*?transition-delay:\s*0ms;/);
+  // `animation: none` would suppress `animationend`, leaving the exiting badge visible over the
+  // incoming one until StepRunner's fallback timer; the 0ms tokens must finish the swap at once.
+  const reducedMotion = motionBlock.match(/@media \(prefers-reduced-motion: reduce\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1] ?? '';
+  expect(reducedMotion).not.toBe('');
+  expect(reducedMotion).not.toMatch(/\.runner-dock-(in|out)/);
+  expect(css).toMatch(/\.runner-dock-out\s*\{[^}]*animation-duration:\s*var\(--runner-out\);[^}]*animation-fill-mode:\s*forwards;/);
 });
 
 /** Every shipped source file (tests excluded: they may name a retired class to prove it is gone), as `path` relative to `src/`. */

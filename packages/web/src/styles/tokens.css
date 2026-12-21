@@ -504,9 +504,9 @@
   animation: track-loop-flow 2.2s linear infinite;
 }
 
+/* The runner swap keeps its 0ms-token animations under reduced motion (not `animation: none`) so
+   `animationend` still fires at once and the exiting badge never lingers over the incoming one. */
 @media (prefers-reduced-motion: reduce) {
-  .runner-dock-in,
-  .runner-dock-out,
   .track-check-in,
   .track-check-in > svg,
   .track-loop-mask[data-open='true'][data-draw='true'],

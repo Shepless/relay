@@ -39,6 +39,9 @@ test('stays static on initial mount even with passed connectors, done nodes, and
   expect(container.querySelector('.track-loop-row')?.getAttribute('data-open')).toBe('true');
   expect(container.querySelector('.track-loop-mask')?.getAttribute('data-draw')).toBe('false');
   expect(container.querySelector('.track-loop-flow')?.getAttribute('data-active')).toBe('true');
+  // The arrow scrolls with the nodes: it sits beside the list inside the one scrolling element.
+  const list = container.querySelector('ol');
+  expect(list?.parentElement?.contains(container.querySelector('svg'))).toBe(true);
 });
 
 test('advancing steps sweeps half-connectors right→left, pops checkmarks, preserves rapid transitions, and re-seeds on length change', () => {
@@ -74,7 +77,7 @@ test('advancing steps sweeps half-connectors right→left, pops checkmarks, pres
   ]);
   expect(container.querySelectorAll('.track-check-in')).toHaveLength(2);
 
-  act(() => { vi.advanceTimersByTime(380); });
+  act(() => { vi.advanceTimersByTime(480); });
   expect(container.querySelectorAll('.track-check-in')).toHaveLength(0);
 
   // Dynamic step insertion (length change) re-seeds silently with zero pops or sweeps.
@@ -118,7 +121,7 @@ test('ReturnArrow draws in on appear and target switch, flows only while target 
   expect(container.querySelector('.track-loop-flow')?.hasAttribute('data-active')).toBe(false);
 
   // Target switches to Review (active) → fresh draw-in and flow active again.
-  act(() => { vi.advanceTimersByTime(380); });
+  act(() => { vi.advanceTimersByTime(480); });
   draw([base[0]!, { label: 'Test', state: 'done' }, { label: 'Review', state: 'active' }, base[3]!], { from: 3, to: 2 });
   expect(container.querySelector('.track-loop-mask')?.getAttribute('data-draw')).toBe('true');
   expect(container.querySelector('.track-loop-flow')?.getAttribute('data-active')).toBe('true');
@@ -128,6 +131,6 @@ test('ReturnArrow draws in on appear and target switch, flows only while target 
   expect(container.querySelector('.track-loop-row')?.getAttribute('data-open')).toBe('false');
   expect(container.querySelector('.track-loop-flow')).not.toBeNull();
   expect(container.querySelector('.track-loop-flow')?.hasAttribute('data-active')).toBe(false);
-  act(() => { vi.advanceTimersByTime(380); });
+  act(() => { vi.advanceTimersByTime(480); });
   expect(container.querySelector('.track-loop-flow')).toBeNull();
 });
