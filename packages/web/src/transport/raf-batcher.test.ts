@@ -31,6 +31,12 @@ function stubRaf(): StubRaf {
   };
 }
 
+function onlyPendingRaf(raf: StubRaf): [number, () => void] {
+  const entries = [...raf.callbacks.entries()];
+  expect(entries).toHaveLength(1);
+  return entries[0] as [number, () => void];
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
 });
@@ -60,7 +66,7 @@ test('animationFrames falls back to the 100ms timer when rAF is throttled and ca
   const fired = vi.fn();
 
   animationFrames.request(fired);
-  const [[rafId, staleRaf]] = [...raf.callbacks.entries()];
+  const [rafId, staleRaf] = onlyPendingRaf(raf);
 
   vi.advanceTimersByTime(99);
   expect(fired).not.toHaveBeenCalled();
@@ -78,7 +84,7 @@ test('animationFrames.cancel cancels both the pending rAF and fallback timer', (
   const fired = vi.fn();
 
   const handle = animationFrames.request(fired);
-  const [[rafId, staleRaf]] = [...raf.callbacks.entries()];
+  const [rafId, staleRaf] = onlyPendingRaf(raf);
 
   animationFrames.cancel(handle);
   expect(raf.cancelled).toEqual([rafId]);
