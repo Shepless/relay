@@ -72,7 +72,7 @@ export const latestSnapshotRow = (conn: Pick<SqlConnection, 'prepare'>, windowDa
 export const latestAnySnapshotRow = (conn: Pick<SqlConnection, 'prepare'>) =>
   conn.prepare(LATEST_SNAPSHOT_ANY).get() as SnapshotRow | undefined;
 
-export const readLatestReview = (conn: Pick<SqlConnection, 'prepare'>): ArchitectureReviewData | null => {
+const readLatestReview = (conn: Pick<SqlConnection, 'prepare'>): ArchitectureReviewData | null => {
   const row = latestAnySnapshotRow(conn);
   return row ? (parseStoredSnapshot(row.snapshotJson)?.review ?? null) : null;
 };

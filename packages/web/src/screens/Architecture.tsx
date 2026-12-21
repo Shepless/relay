@@ -34,7 +34,7 @@ type Loaded =
   | { readonly status: 'failed'; readonly error: string };
 
 type ArchitectureAction = RpcInput<'architecture.act'>;
-type BusyAction = 'scan' | 'analyze' | 'keep' | 'enable';
+type BusyAction = 'scan' | 'analyze' | 'keep' | 'enable' | 'cancel';
 type ActionFailure = { readonly message: string; readonly payload: ArchitectureAction };
 type LeadState =
   | { readonly phase: 'idle' | 'sending' | 'sent' }

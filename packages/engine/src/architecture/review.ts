@@ -6,7 +6,6 @@ import { groupTone, type ArchitectureScanSnapshot } from './scanner';
 type ArchitectureTone = 'calm' | 'watch' | 'trouble';
 type PartInput = ArchitectureScanSnapshot['parts'][number];
 type FileInput = ArchitectureScanSnapshot['files'][number];
-type FindingInput = ArchitectureScanSnapshot['findings'][number];
 type FlowStepOutput = NonNullable<RpcOutput<'architecture.get'>['parts'][number]['flowSteps']>[number];
 export type ArchitectureTier = NonNullable<RpcOutput<'architecture.get'>['tiers']>[number];
 export type ArchitectureRole = NonNullable<RpcOutput<'architecture.get'>['roles']>[number];
@@ -66,15 +65,6 @@ export interface ArchitectureReviewData {
   readonly flows?: readonly ArchitectureFlow[];
   readonly patterns?: readonly ArchitecturePattern[];
   readonly semanticFindings?: readonly ArchitectureSemanticFinding[];
-}
-
-interface ReviewPromptInput {
-  readonly repoParts: readonly PartInput[];
-  readonly targetParts: readonly PartInput[];
-  readonly targetFiles: readonly FileInput[];
-  readonly targetFindings: readonly FindingInput[];
-  readonly links: ArchitectureScanSnapshot['links'];
-  readonly needSystemSummary: boolean;
 }
 
 export const ARCH_PROMPT_MAX_CHARS = 1_600;
@@ -193,58 +183,6 @@ export function buildPartFlowSteps(
       topFile: top?.path ?? null,
     };
   });
-}
-
-function summarizeFolderList(part: PartInput, files: readonly FileInput[]): string {
-  const counts = new Map<string, number>();
-  for (const file of files) {
-    if (file.partId !== part.id) continue;
-    const key = folderLabel(file.folder);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, MAX_FLOW_STEPS)
-    .map(([folder, n]) => `${folder} (${n})`)
-    .join(', ');
-}
-
-/** Builds a compact, strictly grounded prompt asking for plain-English JSON descriptions only for changed parts/findings. */
-export function buildReviewPrompt(input: ReviewPromptInput): string {
-  const lines: string[] = [
-    'Describe this codebase in simple, plain English for a non-specialist product owner.',
-    'Rules:',
-    '- Return ONLY a valid JSON object (no prose outside JSON).',
-    '- No Markdown formatting (no **, backticks, headings).',
-    '- No jargon (never say AST, cyclomatic, SCC, Tarjan, coupling, cohesion, fan-in, fan-out, heuristic, monolithic, or refactor).',
-    '- systemSummary: at most 2 short sentences explaining what the app does and how its main parts connect.',
-    '- parts[id]: { "summary": 1 short phrase (max 8 words), "overview": 1-2 short sentences, "flowSteps": [{ "folder": "views/", "name": "Short Title", "summary": "1 short phrase" }] }.',
-    '- findings[key]: 1 short plain-English sentence explaining why this file or group slows builds or is risky.',
-    '',
-    'All parts:',
-    ...input.repoParts.map((p) => `- ${p.id}: ${p.name} (${p.fileCount} files, ${p.troubleCount} trouble, ${p.watchCount} watch)`),
-    ...(input.links.length > 0 ? ['', 'Links:', ...input.links.slice(0, 12).map((l) => `- ${l.from} -> ${l.to} (${l.count})`)] : []),
-  ];
-
-  if (input.targetParts.length > 0) {
-    lines.push('', 'Parts to describe:');
-    for (const part of input.targetParts) {
-      const folders = summarizeFolderList(part, input.targetFiles);
-      const top = part.topFiles.slice(0, 4).map((f) => `${f.name} (${f.lines}L)`).join(', ');
-      lines.push(`- id="${part.id}" name="${part.name}" folders=[${folders}] top=[${top}]`);
-    }
-  }
-  if (input.targetFindings.length > 0) {
-    lines.push('', 'Findings to explain (1 sentence each):');
-    for (const f of input.targetFindings.slice(0, 20)) {
-      lines.push(`- key="${f.key}" subject="${f.subject}" label="${f.label}" stats="${f.stats}"`);
-    }
-  }
-  lines.push(
-    '',
-    `JSON shape: { ${input.needSystemSummary ? '"systemSummary": string, ' : ''}"parts": { [id]: { "summary": string, "overview": string, "flowSteps": [{ "folder": string, "name": string, "summary": string }] } }, "findings": { [key]: string } }`,
-  );
-  return lines.join('\n');
 }
 
 /** Extracts the first JSON object from raw or fenced model output. */
