@@ -10,13 +10,8 @@ import { basename, extname, join, relative } from 'node:path';
 import { loadLivingDocs } from '../files/docs';
 import { readGitHistory } from './git-history';
 import {
-  buildResolverContext,
-  discoverParts,
-  extractImports,
-  IGNORED_DIRS,
-  isSupportedSource,
-  measureComplexity,
-  type DiscoveredPart,
+  buildResolverContext, collectDeferredRefs, discoverParts, extractImports,
+  IGNORED_DIRS, isSupportedSource, measureComplexity, resolveDeferredRefs, type DiscoveredPart,
 } from './polyglot';
 
 type ArchView = RpcOutput<'architecture.get'>;
@@ -61,7 +56,7 @@ export interface ArchitectureScanSnapshot {
   readonly changedFiles: number;
 }
 
-export const SCANNER_VERSION = 2;
+export const SCANNER_VERSION = 3;
 
 const DEFAULT_WINDOW_DAYS = 30;
 const DEFAULT_MAX_FILES = 5000;
@@ -496,14 +491,21 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const importGraph = new Map<string, string[]>();
   const importedByCounts = new Map<string, number>();
 
+  const deferredRefs: { filePath: string; refs: string[] }[] = [];
+  const recordImports = (filePath: string, imports: string[]): void => {
+    importGraph.set(filePath, imports);
+    for (const target of imports) importedByCounts.set(target, (importedByCounts.get(target) ?? 0) + 1);
+  };
+
   for await (const { filePath, content } of readSourceBatches(filePaths, options)) {
     if (content === null) continue;
     lineCounts.set(filePath, countLines(content));
     complexities.set(filePath, measureComplexity(content, extname(filePath)));
-    const imports = extractImports(filePath, content, resolver);
-    importGraph.set(filePath, imports);
-    for (const target of imports) importedByCounts.set(target, (importedByCounts.get(target) ?? 0) + 1);
+    const deferred = collectDeferredRefs(filePath, content, resolver);
+    if (deferred) deferredRefs.push({ filePath, refs: deferred });
+    else recordImports(filePath, extractImports(filePath, content, resolver));
   }
+  for (const { filePath, refs } of deferredRefs) recordImports(filePath, resolveDeferredRefs(filePath, refs, resolver));
 
   const cycles = findCircularImports(importGraph);
   const cycleFiles = new Set(cycles.flat());

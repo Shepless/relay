@@ -124,6 +124,7 @@ function collectImportTargets(value: unknown): string[] {
 interface MergedCompiler {
   baseUrl: string | null;
   rules: PathAliasRule[];
+  hasPaths: boolean;
 }
 
 function extendsListOf(raw: unknown): string[] {
@@ -135,28 +136,45 @@ function compilerOptionsOf(raw: unknown): Record<string, unknown> {
   return typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {};
 }
 
-function loadTsconfigChain(repoDir: string, relConfig: string, visited: Set<string>, depth: number): MergedCompiler {
-  if (depth > MAX_EXTENDS_DEPTH || visited.has(relConfig)) return { baseUrl: null, rules: [] };
-  visited.add(relConfig);
-  const json = readJsonc(join(repoDir, relConfig));
-  if (!json) return { baseUrl: null, rules: [] };
+function readDeclaredBase(opts: Record<string, unknown>, configDir: string): string | null {
+  return typeof opts.baseUrl === 'string' && opts.baseUrl.trim()
+    ? cleanPosix(posix.join(configDir || '.', opts.baseUrl))
+    : null;
+}
 
+function mergeParents(repoDir: string, relConfig: string, specs: readonly string[], visited: Set<string>, depth: number): MergedCompiler {
   let baseUrl: string | null = null;
-  const rules: PathAliasRule[] = [];
-  for (const spec of extendsListOf(json.extends)) {
+  let rules: PathAliasRule[] = [];
+  let hasPaths = false;
+  for (const spec of specs) {
     const parentRel = resolveExtendPath(relConfig, spec);
     if (!parentRel) continue;
     const parent = loadTsconfigChain(repoDir, parentRel, visited, depth + 1);
     baseUrl = parent.baseUrl ?? baseUrl;
-    rules.push(...parent.rules);
+    if (parent.hasPaths) {
+      rules = parent.rules;
+      hasPaths = true;
+    }
   }
+  return { baseUrl, rules, hasPaths };
+}
 
+function loadTsconfigChain(repoDir: string, relConfig: string, visited: Set<string>, depth: number): MergedCompiler {
+  if (depth > MAX_EXTENDS_DEPTH || visited.has(relConfig)) return { baseUrl: null, rules: [], hasPaths: false };
+  visited.add(relConfig);
+  const json = readJsonc(join(repoDir, relConfig));
+  if (!json) return { baseUrl: null, rules: [], hasPaths: false };
+
+  const parent = mergeParents(repoDir, relConfig, extendsListOf(json.extends), visited, depth);
   const configDir = cleanPosix(posix.dirname(relConfig));
   const opts = compilerOptionsOf(json.compilerOptions);
-  const declaredBase = typeof opts.baseUrl === 'string' && opts.baseUrl.trim()
-    ? cleanPosix(posix.join(configDir || '.', opts.baseUrl))
-    : null;
-  return { baseUrl: declaredBase ?? baseUrl, rules: [...extractRules(opts.paths, declaredBase ?? configDir), ...rules] };
+  const declaredBase = readDeclaredBase(opts, configDir);
+  const effectiveBase = declaredBase ?? parent.baseUrl;
+  const hasOwnPaths = typeof opts.paths === 'object' && opts.paths !== null && !Array.isArray(opts.paths);
+  const rules = hasOwnPaths
+    ? extractRules(opts.paths, effectiveBase ?? configDir)
+    : (declaredBase !== null ? parent.rules.map((r) => ({ ...r, baseDir: declaredBase })) : parent.rules);
+  return { baseUrl: effectiveBase, rules, hasPaths: hasOwnPaths || parent.hasPaths };
 }
 
 function loadDirConfig(repoDir: string, dir: string): AliasConfig | null {

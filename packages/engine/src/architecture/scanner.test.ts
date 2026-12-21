@@ -104,7 +104,7 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
-  expect(snap.scannerVersion).toBe(2);
+  expect(snap.scannerVersion).toBe(3);
   expect(snap.parts.map((p) => p.id)).toEqual(['contract', 'engine', 'web', 'root']);
   expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1 });
   expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'root', folder: 'scripts' });
@@ -447,29 +447,33 @@ test('flags outdated Living Docs for migration count drift, missing paths, and s
   expectNoJargon(snap);
 });
 
-test('resolves tsconfig/jsconfig path aliases (@/*, ~/*, #*, extends, JSONC) and package.json subpath imports', async () => {
+test('resolves tsconfig/jsconfig path aliases (@/*, ~/*, #*, extends, JSONC) and package.json subpath imports with TS extends semantics', async () => {
   const repo = makeTemp('relay-arch-tsconfig-');
   write(
     repo,
     'tsconfig.base.json',
-    '{\n  // base config\n  "compilerOptions": {\n    "baseUrl": ".",\n    "paths": {\n      "~/*": ["src/*"],\n    },\n  },\n}\n',
+    '{\n  // base config\n  "compilerOptions": {\n    "baseUrl": "./src",\n    "paths": {\n      "~/*": ["shared/*"],\n    },\n  },\n}\n',
   );
+  // Inherits baseUrl and paths without redefining paths
+  write(repo, 'packages/inherited/tsconfig.json', '{\n  "extends": "../../tsconfig.base",\n}\n');
+  // Overrides paths without redefining baseUrl: child paths replace parent paths and resolve against inherited baseUrl
   write(
     repo,
-    'tsconfig.json',
-    '{\n  /* extends base */\n  "extends": "./tsconfig.base",\n  "compilerOptions": {\n    "paths": {\n      "@/*": ["./src/*"],\n      "#alias/*": ["./src/alias/*"],\n    },\n  },\n}\n',
+    'packages/override/tsconfig.json',
+    '{\n  /* extends base */\n  "extends": "../../tsconfig.base",\n  "compilerOptions": {\n    "paths": {\n      "@/*": ["util/*"],\n      "#alias/*": ["alias/*"],\n    },\n  },\n}\n',
   );
   write(repo, 'package.json', '{"name":"demo","imports":{"#*":"./src/*"}}\n');
   write(repo, 'src/util/math.ts', 'export const add = (a: number, b: number) => a + b;\n');
   write(repo, 'src/shared/fmt.ts', 'export const fmt = (v: number) => String(v);\n');
   write(repo, 'src/alias/cfg.ts', 'export const cfg = true;\n');
   write(repo, 'src/internal/tok.ts', 'export const tok = "ok";\n');
+  write(repo, 'packages/inherited/index.ts', "import { fmt } from '~/fmt';\nexport const run = () => fmt(1);\n");
   write(
     repo,
-    'src/app/main.ts',
+    'packages/override/main.ts',
     [
-      "import { add } from '@/util/math';",
-      "import { fmt } from '~/shared/fmt';",
+      "import { add } from '@/math';",
+      "import { fmt } from '~/fmt';",
       "import { cfg } from '#alias/cfg';",
       "import { tok } from '#internal/tok';",
       'export const run = () => fmt(add(cfg ? 1 : 0, tok.length));',
@@ -477,13 +481,56 @@ test('resolves tsconfig/jsconfig path aliases (@/*, ~/*, #*, extends, JSONC) and
   );
 
   const snap = await scanProjectArchitecture({ repoDir: repo });
-  const main = snap.files.find((f) => f.path === 'src/app/main.ts');
-  expect([...(main?.imports ?? [])].sort()).toEqual([
+  const inherited = snap.files.find((f) => f.path === 'packages/inherited/index.ts');
+  const override = snap.files.find((f) => f.path === 'packages/override/main.ts');
+  expect(inherited?.imports).toEqual(['src/shared/fmt.ts']);
+  // ~/fmt is NOT resolved because child paths replaced parent paths; @/* & #alias/* resolve via inherited baseUrl ("src")
+  expect([...(override?.imports ?? [])].sort()).toEqual([
     'src/alias/cfg.ts',
     'src/internal/tok.ts',
-    'src/shared/fmt.ts',
     'src/util/math.ts',
   ]);
+});
+
+test('handles Rust lifetimes vs char literals, JVM path boundaries, and order-independent async C#/Elixir indexing', async () => {
+  const repo = makeTemp('relay-arch-edge-');
+  // Rust lifetimes across lines must not swallow code between two `'a` tokens
+  write(
+    repo,
+    'src/lifetimes.rs',
+    [
+      "pub fn pick<'a>(a: &'a str, b: &'a str) -> &'a str {",
+      "  let quote = '\\'';",
+      "  let dbl = '\"';",
+      '  if a.len() > b.len() && quote != dbl {',
+      '    a',
+      '  } else if b.len() > 0 {',
+      '    b',
+      '  } else {',
+      '    ""',
+      '  }',
+      '}',
+    ].join('\n'),
+  );
+  // JVM path boundary: xcom/foo/Bar.java must NOT match `import com.foo.Bar;`
+  write(repo, 'src/xcom/foo/Bar.java', 'package xcom.foo;\nclass Bar {}\n');
+  write(repo, 'src/com/foo/Bar.java', 'package com.foo;\nclass Bar {}\n');
+  write(repo, 'src/app/Caller.java', 'package app;\nimport com.foo.Bar;\nclass Caller {}\n');
+  write(repo, 'src/app/WrongCaller.java', 'package app;\nimport missing.Bar;\nclass WrongCaller {}\n');
+  // C# & Elixir: caller sorts alphabetically before declaration file
+  write(repo, 'src/A_Caller.cs', 'using Zeta.Core;\nclass Caller {}\n');
+  write(repo, 'src/Z_Decl.cs', 'namespace Zeta.Core;\nclass Core {}\n');
+  write(repo, 'src/a_caller.ex', 'defmodule A.Caller do\n  alias Zeta.Mod\nend\n');
+  write(repo, 'src/z_decl.ex', 'defmodule Zeta.Mod do\nend\n');
+
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  const byPath = new Map(snap.files.map((f) => [f.path, f]));
+  // Base 1 + `if` + `&&` + `else if` = 4 (lifetimes do not swallow branches; char literals `'\''` and `'"'` are stripped)
+  expect(byPath.get('src/lifetimes.rs')?.complexity).toBe(4);
+  expect(byPath.get('src/app/Caller.java')?.imports).toEqual(['src/com/foo/Bar.java']);
+  expect(byPath.get('src/app/WrongCaller.java')?.imports).toEqual([]);
+  expect(byPath.get('src/A_Caller.cs')?.imports).toEqual(['src/Z_Decl.cs']);
+  expect(byPath.get('src/a_caller.ex')?.imports).toEqual(['src/z_decl.ex']);
 });
 
 test('supports 18+ languages, SFC scripts, expanded workspace roots, and language-specific test exclusions', async () => {

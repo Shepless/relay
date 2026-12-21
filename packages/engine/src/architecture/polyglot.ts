@@ -187,15 +187,27 @@ function skipComment(code: string, i: number, ext: string): number | null {
   return null;
 }
 
+const RUST_CHAR_LITERAL = /'(?:\\(?:['"\\nrt0]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,12}\})|[^'\\\r\n])'/uy;
+
+function skipString(code: string, i: number, ext: string): number | null {
+  const ch = code[i] ?? '';
+  if (!QUOTE_CHARS.has(ch)) return null;
+  if (ext === '.rs' && ch === '\'') {
+    RUST_CHAR_LITERAL.lastIndex = i;
+    return RUST_CHAR_LITERAL.exec(code) ? RUST_CHAR_LITERAL.lastIndex : null;
+  }
+  return skipQuotedString(code, i, ch);
+}
+
 function stripCodeNoise(code: string, ext: string): string {
   let out = '';
   let i = 0;
   while (i < code.length) {
     const commentEnd = skipComment(code, i, ext);
     if (commentEnd !== null) { i = commentEnd; continue; }
-    const ch = code[i] ?? '';
-    if (QUOTE_CHARS.has(ch)) { out += '""'; i = skipQuotedString(code, i, ch); continue; }
-    out += ch;
+    const stringEnd = skipString(code, i, ext);
+    if (stringEnd !== null) { out += '""'; i = stringEnd; continue; }
+    out += code[i] ?? '';
     i += 1;
   }
   return out;
@@ -212,22 +224,23 @@ export function measureComplexity(code: string, ext: string): number {
   return 1 + keywords + ops;
 }
 
+interface JvmEntry { readonly file: string; readonly stem: string; }
+
 export interface ResolverContext {
-  readonly repoDir: string;
-  readonly fileSet: ReadonlySet<string>;
-  readonly aliasConfigs: readonly AliasConfig[];
-  readonly packageEntryMap: ReadonlyMap<string, string>;
-  readonly rustCrateEntryMap: ReadonlyMap<string, string>;
-  readonly goModuleName: string | null;
-  readonly goDirEntryMap: ReadonlyMap<string, string>;
-  readonly jvmFiles: readonly string[];
+  readonly fileSet: ReadonlySet<string>; readonly aliasConfigs: readonly AliasConfig[];
+  readonly packageEntryMap: ReadonlyMap<string, string>; readonly rustCrateEntryMap: ReadonlyMap<string, string>;
+  readonly goModuleName: string | null; readonly goDirEntryMap: ReadonlyMap<string, string>;
+  readonly jvmBySimpleName: ReadonlyMap<string, readonly JvmEntry[]>;
   readonly headerByBase: ReadonlyMap<string, readonly string[]>;
-  readonly swiftTargetEntryMap: ReadonlyMap<string, string>;
-  readonly dartPackageName: string | null;
+  readonly swiftTargetEntryMap: ReadonlyMap<string, string>; readonly dartPackageName: string | null;
   readonly phpPsr4Prefixes: readonly { readonly prefix: string; readonly dir: string }[];
-  readonly csharpNamespaces: ReadonlyMap<string, string>;
-  readonly elixirModules: ReadonlyMap<string, string>;
+  readonly csharpNamespaces: Map<string, string>; readonly elixirModules: Map<string, string>;
 }
+
+const CSHARP_DECL_RE = /^\s*namespace\s+([\w.]+)/gm;
+const CSHARP_USE_RE = /^\s*using\s+(?:static\s+)?([\w.]+)\s*;/gm;
+const ELIXIR_DECL_RE = /^\s*defmodule\s+([\w.]+)/gm;
+const ELIXIR_USE_RE = /^\s*(?:alias|import|use)\s+([\w.]+)/gm;
 
 function findPartEntry(partPath: string, files: readonly string[], fileSet: ReadonlySet<string>): string | null {
   const candidates = [
@@ -241,14 +254,10 @@ function extractRegexFirst(filePath: string, re: RegExp): string | null {
   try { return existsSync(filePath) ? (re.exec(readFileSync(filePath, 'utf8'))?.[1]?.trim() ?? null) : null; } catch { return null; }
 }
 
-function indexByRegex(repoDir: string, files: readonly string[], match: (ext: string) => boolean, re: RegExp): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const file of files) {
-    if (!match(extname(file))) continue;
-    const key = extractRegexFirst(join(repoDir, file), re);
-    if (key && !map.has(key)) map.set(key, file);
-  }
-  return map;
+function pushMapEntry<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
 }
 
 function readPhpPsr4(repoDir: string): { prefix: string; dir: string }[] {
@@ -266,25 +275,28 @@ function readPhpPsr4(repoDir: string): { prefix: string; dir: string }[] {
   } catch { return []; }
 }
 
-function buildFileIndexes(repoDir: string, files: readonly string[]) {
+function buildFileIndexes(files: readonly string[]) {
   const goDirEntryMap = new Map<string, string>();
   const swiftTargetEntryMap = new Map<string, string>();
   const headerByBase = new Map<string, string[]>();
-  const jvmFiles: string[] = [];
+  const jvmBySimpleName = new Map<string, JvmEntry[]>();
   for (const file of files) {
     const ext = extname(file);
-    if (JVM_EXTENSIONS.has(ext)) jvmFiles.push(file);
+    if (JVM_EXTENSIONS.has(ext)) {
+      const stem = file.slice(0, -ext.length);
+      pushMapEntry(jvmBySimpleName, posix.basename(stem), { file, stem });
+    }
     if (ext === '.go' && !goDirEntryMap.has(posix.dirname(file))) goDirEntryMap.set(posix.dirname(file), file);
     if (ext === '.swift') {
       const m = /^Sources\/([^/]+)\//.exec(file);
       if (m?.[1] && !swiftTargetEntryMap.has(m[1])) swiftTargetEntryMap.set(m[1], file);
     }
-    if (C_EXTENSIONS.has(ext)) headerByBase.set(posix.basename(file), [...(headerByBase.get(posix.basename(file)) ?? []), file]);
+    if (C_EXTENSIONS.has(ext)) pushMapEntry(headerByBase, posix.basename(file), file);
   }
   return {
-    goDirEntryMap, swiftTargetEntryMap, headerByBase, jvmFiles,
-    csharpNamespaces: indexByRegex(repoDir, files, (e) => e === '.cs', /^\s*namespace\s+([\w.]+)/m),
-    elixirModules: indexByRegex(repoDir, files, (e) => ELIXIR_EXTENSIONS.has(e), /^\s*defmodule\s+([\w.]+)/m),
+    goDirEntryMap, swiftTargetEntryMap, headerByBase, jvmBySimpleName,
+    csharpNamespaces: new Map<string, string>(),
+    elixirModules: new Map<string, string>(),
   };
 }
 
@@ -300,11 +312,11 @@ export function buildResolverContext(repoDir: string, files: readonly string[], 
     if (existsSync(join(repoDir, part.path, 'Cargo.toml'))) rustCrateEntryMap.set(part.packageName.replaceAll('-', '_'), entry);
   }
   return {
-    repoDir, fileSet, aliasConfigs: loadAliasConfigs(repoDir, parts.map((p) => p.path)), packageEntryMap, rustCrateEntryMap,
+    fileSet, aliasConfigs: loadAliasConfigs(repoDir, parts.map((p) => p.path)), packageEntryMap, rustCrateEntryMap,
     goModuleName: extractRegexFirst(join(repoDir, 'go.mod'), /^module\s+(\S+)/m),
     dartPackageName: extractRegexFirst(join(repoDir, 'pubspec.yaml'), /^\s*name:\s*['"]?([a-zA-Z0-9_]+)['"]?/m),
     phpPsr4Prefixes: readPhpPsr4(repoDir),
-    ...buildFileIndexes(repoDir, files),
+    ...buildFileIndexes(files),
   };
 }
 
@@ -337,15 +349,12 @@ function resolveJsSpec(filePath: string, spec: string, ctx: ResolverContext): st
 }
 
 function extractJsImports(filePath: string, code: string, ctx: ResolverContext): string[] {
-  const specs: string[] = [];
-  for (const re of [/(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g, /(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)/g]) {
-    for (const m of code.matchAll(re)) if (m[1]) specs.push(m[1]);
-  }
+  const specs = [
+    ...collectMatches(code, /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g),
+    ...collectMatches(code, /(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)/g),
+  ];
   const resolved = new Set<string>();
-  for (const spec of specs) {
-    const hit = resolveJsSpec(filePath, spec, ctx);
-    if (hit && hit !== filePath) resolved.add(hit);
-  }
+  for (const spec of specs) addIfNew(resolved, resolveJsSpec(filePath, spec, ctx), filePath);
   return [...resolved];
 }
 
@@ -368,24 +377,21 @@ function extractPythonImports(filePath: string, code: string, ctx: ResolverConte
     const base = dots.length > 0 ? posix.join(dir, '../'.repeat(dots.length - 1), mod) : mod;
     addIfNew(out, resolveWithSuffix(base, ['.py', '/__init__.py'], ctx.fileSet), filePath);
   }
-  for (const m of code.matchAll(/^\s*import\s+([\w.]+)/gm)) {
-    addIfNew(out, resolveWithSuffix((m[1] ?? '').replaceAll('.', '/'), ['.py', '/__init__.py'], ctx.fileSet), filePath);
+  for (const mod of collectMatches(code, /^\s*import\s+([\w.]+)/gm)) {
+    addIfNew(out, resolveWithSuffix(mod.replaceAll('.', '/'), ['.py', '/__init__.py'], ctx.fileSet), filePath);
   }
   return [...out];
 }
 
 function extractGoImports(filePath: string, code: string, ctx: ResolverContext): string[] {
   if (!ctx.goModuleName) return [];
-  const specs: string[] = [];
-  for (const m of code.matchAll(/^\s*import\s+(?:[\w.]+\s+)?"([^"]+)"/gm)) if (m[1]) specs.push(m[1]);
-  for (const b of code.matchAll(/import\s*\(([\s\S]*?)\)/g)) {
-    for (const l of (b[1] ?? '').matchAll(/"([^"]+)"/g)) if (l[1]) specs.push(l[1]);
-  }
+  const specs = [
+    ...collectMatches(code, /^\s*import\s+(?:[\w.]+\s+)?"([^"]+)"/gm),
+    ...collectMatches(code, /import\s*\(([\s\S]*?)\)/g).flatMap((b) => collectMatches(b, /"([^"]+)"/g)),
+  ];
   const prefix = `${ctx.goModuleName}/`;
   const out = new Set<string>();
-  for (const spec of specs) {
-    if (spec.startsWith(prefix)) addIfNew(out, ctx.goDirEntryMap.get(spec.slice(prefix.length)), filePath);
-  }
+  for (const spec of specs) if (spec.startsWith(prefix)) addIfNew(out, ctx.goDirEntryMap.get(spec.slice(prefix.length)), filePath);
   return [...out];
 }
 
@@ -401,24 +407,26 @@ function resolveRustCratePath(filePath: string, target: string, ctx: ResolverCon
 function extractRustImports(filePath: string, code: string, ctx: ResolverContext): string[] {
   const out = new Set<string>();
   const dir = posix.dirname(filePath);
-  for (const m of code.matchAll(/^\s*(?:pub\s+)?mod\s+(\w+)\s*;/gm)) {
-    if (m[1]) addIfNew(out, resolveWithSuffix(posix.join(dir, m[1]), ['.rs', '/mod.rs'], ctx.fileSet), filePath);
-  }
-  for (const m of code.matchAll(/\buse\s+crate::([\w:]+)/g)) {
-    if (m[1]) addIfNew(out, resolveRustCratePath(filePath, m[1], ctx), filePath);
-  }
-  for (const m of code.matchAll(/\buse\s+([a-zA-Z_]\w*)::/g)) {
-    if (m[1] && !RUST_IGNORED_CRATES.has(m[1])) addIfNew(out, ctx.rustCrateEntryMap.get(m[1]), filePath);
-  }
+  for (const mod of collectMatches(code, /^\s*(?:pub\s+)?mod\s+(\w+)\s*;/gm)) addIfNew(out, resolveWithSuffix(posix.join(dir, mod), ['.rs', '/mod.rs'], ctx.fileSet), filePath);
+  for (const target of collectMatches(code, /\buse\s+crate::([\w:]+)/g)) addIfNew(out, resolveRustCratePath(filePath, target, ctx), filePath);
+  for (const crate of collectMatches(code, /\buse\s+([a-zA-Z_]\w*)::/g)) if (!RUST_IGNORED_CRATES.has(crate)) addIfNew(out, ctx.rustCrateEntryMap.get(crate), filePath);
   return [...out];
+}
+
+function collectMatches(code: string, re: RegExp): string[] {
+  const out: string[] = [];
+  for (const m of code.matchAll(re)) if (m[1]) out.push(m[1]);
+  return out;
 }
 
 function extractJvmImports(filePath: string, code: string, ctx: ResolverContext): string[] {
   const out = new Set<string>();
-  for (const m of code.matchAll(/^\s*import\s+(?:static\s+)?([\w.]+)/gm)) {
-    const rel = (m[1] ?? '').replaceAll('.', '/');
-    const hit = ctx.jvmFiles.find((c) => c !== filePath && JVM_EXTENSIONS.has(extname(c)) && c.replace(/\.[^.]+$/, '').endsWith(rel));
-    addIfNew(out, hit, filePath);
+  for (const raw of collectMatches(code, /^\s*import\s+(?:static\s+)?([\w.]+)/gm)) {
+    const rel = raw.replaceAll('.', '/');
+    const candidates = ctx.jvmBySimpleName.get(posix.basename(rel));
+    if (!candidates) continue;
+    const suffix = `/${rel}`;
+    addIfNew(out, candidates.find((c) => c.file !== filePath && (c.stem === rel || c.stem.endsWith(suffix)))?.file, filePath);
   }
   return [...out];
 }
@@ -426,13 +434,11 @@ function extractJvmImports(filePath: string, code: string, ctx: ResolverContext)
 function extractCImports(filePath: string, code: string, ctx: ResolverContext): string[] {
   const out = new Set<string>();
   const dir = posix.dirname(filePath);
-  for (const m of code.matchAll(/^\s*#\s*include\s*["<]([^">]+)[">]/gm)) {
-    const inc = m[1];
-    if (!inc) continue;
+  for (const inc of collectMatches(code, /^\s*#\s*include\s*["<]([^">]+)[">]/gm)) {
     const rel = posix.normalize(posix.join(dir, inc));
     if (ctx.fileSet.has(rel)) { addIfNew(out, rel, filePath); continue; }
     const candidates = ctx.headerByBase.get(posix.basename(inc)) ?? [];
-    addIfNew(out, candidates.find((c) => c.endsWith(inc)) ?? candidates[0], filePath);
+    addIfNew(out, candidates.find((c) => c === inc || c.endsWith(`/${inc}`)) ?? candidates[0], filePath);
   }
   return [...out];
 }
@@ -441,9 +447,8 @@ function extractDartImports(filePath: string, code: string, ctx: ResolverContext
   const out = new Set<string>();
   const dir = posix.dirname(filePath);
   const pkgPrefix = ctx.dartPackageName ? `package:${ctx.dartPackageName}/` : null;
-  for (const m of code.matchAll(/^\s*(?:import|export|part)\s+['"]([^'"]+)['"]/gm)) {
-    const spec = m[1];
-    if (!spec || spec.startsWith('dart:')) continue;
+  for (const spec of collectMatches(code, /^\s*(?:import|export|part)\s+['"]([^'"]+)['"]/gm)) {
+    if (spec.startsWith('dart:')) continue;
     const target = pkgPrefix && spec.startsWith(pkgPrefix) ? `lib/${spec.slice(pkgPrefix.length)}`
       : spec.startsWith('package:') ? null : posix.normalize(posix.join(dir, spec));
     if (target && ctx.fileSet.has(target)) addIfNew(out, target, filePath);
@@ -454,12 +459,11 @@ function extractDartImports(filePath: string, code: string, ctx: ResolverContext
 function extractRubyImports(filePath: string, code: string, ctx: ResolverContext): string[] {
   const out = new Set<string>();
   const dir = posix.dirname(filePath);
-  for (const m of code.matchAll(/^\s*require_relative\s+['"]([^'"]+)['"]/gm)) {
-    if (m[1]) addIfNew(out, resolveWithSuffix(posix.join(dir, m[1].replace(/\.rb$/, '')), ['.rb'], ctx.fileSet), filePath);
+  for (const spec of collectMatches(code, /^\s*require_relative\s+['"]([^'"]+)['"]/gm)) {
+    addIfNew(out, resolveWithSuffix(posix.join(dir, spec.replace(/\.rb$/, '')), ['.rb'], ctx.fileSet), filePath);
   }
-  for (const m of code.matchAll(/^\s*require\s+['"]([^'"]+)['"]/gm)) {
-    if (!m[1]) continue;
-    const clean = m[1].replace(/\.rb$/, '');
+  for (const spec of collectMatches(code, /^\s*require\s+['"]([^'"]+)['"]/gm)) {
+    const clean = spec.replace(/\.rb$/, '');
     addIfNew(out, resolveWithSuffix(clean, ['.rb'], ctx.fileSet) ?? resolveWithSuffix(`lib/${clean}`, ['.rb'], ctx.fileSet), filePath);
   }
   return [...out];
@@ -467,8 +471,7 @@ function extractRubyImports(filePath: string, code: string, ctx: ResolverContext
 
 function extractPhpImports(filePath: string, code: string, ctx: ResolverContext): string[] {
   const out = new Set<string>();
-  for (const m of code.matchAll(/^\s*use\s+([A-Za-z0-9_\\]+)/gm)) {
-    const fqn = m[1] ?? '';
+  for (const fqn of collectMatches(code, /^\s*use\s+([A-Za-z0-9_\\]+)/gm)) {
     for (const { prefix, dir } of ctx.phpPsr4Prefixes) {
       if (!fqn.startsWith(prefix)) continue;
       const rel = posix.join(dir || '.', `${fqn.slice(prefix.length).replaceAll('\\', '/')}.php`);
@@ -476,24 +479,23 @@ function extractPhpImports(filePath: string, code: string, ctx: ResolverContext)
     }
   }
   const dir = posix.dirname(filePath);
-  for (const m of code.matchAll(/\b(?:require|include)(?:_once)?\s*\(?\s*['"]([^'"]+)['"]/gm)) {
-    if (!m[1]) continue;
-    const rel = posix.normalize(posix.join(dir, m[1]));
+  for (const inc of collectMatches(code, /\b(?:require|include)(?:_once)?\s*\(?\s*['"]([^'"]+)['"]/gm)) {
+    const rel = posix.normalize(posix.join(dir, inc));
     if (ctx.fileSet.has(rel)) addIfNew(out, rel, filePath);
   }
   return [...out];
 }
 
-function extractRegexMapped(code: string, re: RegExp, map: ReadonlyMap<string, string>, filePath: string): string[] {
+function resolveRefs(refs: readonly string[], map: ReadonlyMap<string, string>, filePath: string): string[] {
   const out = new Set<string>();
-  for (const m of code.matchAll(re)) if (m[1]) addIfNew(out, map.get(m[1]), filePath);
+  for (const ref of refs) addIfNew(out, map.get(ref), filePath);
   return [...out];
 }
 
 function extractLuaImports(filePath: string, code: string, ctx: ResolverContext): string[] {
   const out = new Set<string>();
-  for (const m of code.matchAll(/\brequire\s*\(?\s*['"]([^'"]+)['"]/g)) {
-    if (m[1]) addIfNew(out, resolveWithSuffix(m[1].replaceAll('.', '/'), ['.lua', '/init.lua'], ctx.fileSet), filePath);
+  for (const spec of collectMatches(code, /\brequire\s*\(?\s*['"]([^'"]+)['"]/g)) {
+    addIfNew(out, resolveWithSuffix(spec.replaceAll('.', '/'), ['.lua', '/init.lua'], ctx.fileSet), filePath);
   }
   return [...out];
 }
@@ -501,32 +503,45 @@ function extractLuaImports(filePath: string, code: string, ctx: ResolverContext)
 function extractShellImports(filePath: string, code: string, ctx: ResolverContext): string[] {
   const out = new Set<string>();
   const dir = posix.dirname(filePath);
-  for (const m of code.matchAll(/^\s*(?:source|\.)\s+['"]?([^\s'"#]+)['"]?/gm)) {
-    if (!m[1]) continue;
-    const rel = posix.normalize(posix.join(dir, m[1]));
+  for (const inc of collectMatches(code, /^\s*(?:source|\.)\s+['"]?([^\s'"#]+)['"]?/gm)) {
+    const rel = posix.normalize(posix.join(dir, inc));
     if (ctx.fileSet.has(rel)) addIfNew(out, rel, filePath);
   }
   return [...out];
 }
 
+function recordDecls(filePath: string, code: string, re: RegExp, target: Map<string, string>): void {
+  for (const name of collectMatches(code, re)) if (!target.has(name)) target.set(name, filePath);
+}
+
+/** Indexes declarations and extracts raw referenced names for languages whose imports require a two-pass index. */
+export function collectDeferredRefs(filePath: string, code: string, ctx: ResolverContext): string[] | null {
+  const ext = extname(filePath);
+  if (ext === '.cs') { recordDecls(filePath, code, CSHARP_DECL_RE, ctx.csharpNamespaces); return collectMatches(code, CSHARP_USE_RE); }
+  if (ELIXIR_EXTENSIONS.has(ext)) { recordDecls(filePath, code, ELIXIR_DECL_RE, ctx.elixirModules); return collectMatches(code, ELIXIR_USE_RE); }
+  return null;
+}
+
+/** Resolves previously collected raw namespace/module references once all files have been indexed. */
+export function resolveDeferredRefs(filePath: string, refs: readonly string[], ctx: ResolverContext): string[] {
+  return resolveRefs(refs, extname(filePath) === '.cs' ? ctx.csharpNamespaces : ctx.elixirModules, filePath);
+}
+
 type ImportExtractor = (filePath: string, code: string, ctx: ResolverContext) => string[];
+const bindExts = (exts: Iterable<string>, fn: ImportExtractor): Record<string, ImportExtractor> =>
+  Object.fromEntries([...exts].map((ext) => [ext, fn]));
 
 const IMPORT_EXTRACTORS: Readonly<Record<string, ImportExtractor>> = {
-  ...Object.fromEntries(JS_EXTENSIONS.map((ext) => [ext, extractJsImports])),
+  ...bindExts(JS_EXTENSIONS, extractJsImports),
   ...Object.fromEntries([...SFC_EXTENSIONS].map((ext) => [ext, (f, c, ctx) => extractJsImports(f, extractScriptContent(c, ext), ctx)])),
-  ...Object.fromEntries([...JVM_EXTENSIONS].map((ext) => [ext, extractJvmImports])),
-  ...Object.fromEntries([...C_EXTENSIONS].map((ext) => [ext, extractCImports])),
-  ...Object.fromEntries([...ELIXIR_EXTENSIONS].map((ext) => [ext, (f, c, ctx) => extractRegexMapped(c, /^\s*(?:alias|import|use)\s+([\w.]+)/gm, ctx.elixirModules, f)])),
-  ...Object.fromEntries([...SHELL_EXTENSIONS].map((ext) => [ext, extractShellImports])),
-  '.py': extractPythonImports,
-  '.go': extractGoImports,
-  '.rs': extractRustImports,
-  '.cs': (f, c, ctx) => extractRegexMapped(c, /^\s*using\s+(?:static\s+)?([\w.]+)\s*;/gm, ctx.csharpNamespaces, f),
-  '.swift': (f, c, ctx) => extractRegexMapped(c, /^\s*import\s+(\w+)/gm, ctx.swiftTargetEntryMap, f),
-  '.dart': extractDartImports,
-  '.rb': extractRubyImports,
-  '.php': extractPhpImports,
-  '.lua': extractLuaImports,
+  ...bindExts(JVM_EXTENSIONS, extractJvmImports),
+  ...bindExts(C_EXTENSIONS, extractCImports),
+  ...bindExts(ELIXIR_EXTENSIONS, (f, c, ctx) => resolveRefs(collectMatches(c, ELIXIR_USE_RE), ctx.elixirModules, f)),
+  ...bindExts(SHELL_EXTENSIONS, extractShellImports),
+  '.py': extractPythonImports, '.go': extractGoImports, '.rs': extractRustImports,
+  '.cs': (f, c, ctx) => resolveRefs(collectMatches(c, CSHARP_USE_RE), ctx.csharpNamespaces, f),
+  '.swift': (f, c, ctx) => resolveRefs(collectMatches(c, /^\s*import\s+(\w+)/gm), ctx.swiftTargetEntryMap, f),
+  '.dart': extractDartImports, '.rb': extractRubyImports, '.php': extractPhpImports, '.lua': extractLuaImports,
 };
 
 export function extractImports(filePath: string, code: string, ctx: ResolverContext): string[] {

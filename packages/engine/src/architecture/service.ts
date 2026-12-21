@@ -57,7 +57,7 @@ const UPDATE_REVIEW = `UPDATE architecture_snapshots SET snapshot_json = json_se
   RETURNING id`;
 
 const LATEST_VERSION_BY_WINDOW = `SELECT coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) AS version ${LATEST_BY_WINDOW}`;
-// Runs at most once per window (only while its latest row is still pre-v2), so the full window scan is a one-off migration cost.
+// Runs at most once per window (only while its latest row predates SCANNER_VERSION), so the full window scan is a one-off migration cost.
 const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
   WHERE window_days = ? AND coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ?
   RETURNING id`;

@@ -455,9 +455,10 @@ test('promptAssembler appends a compact, cache-stable # Project architecture exc
   expect(p1.slice(0, p1.indexOf('# Task'))).toBe(p2.slice(0, p2.indexOf('# Task')));
 });
 
-test('ArchitectureService heals pre-v2 snapshots per window without ever dropping the paid AI review', async () => {
+test('ArchitectureService heals legacy pre-v3 snapshots per window without ever dropping the paid AI review', async () => {
   const { root, repoDir, recordsDir, conn, firstCommit } = makeFixture();
-  const legacyPayload = (windowDays: number) => ({
+  const legacyPayload = (windowDays: number, scannerVersion?: number) => ({
+    ...(scannerVersion === undefined ? {} : { scannerVersion }),
     commitSha: firstCommit,
     historyUnavailable: false,
     truncated: false,
@@ -492,7 +493,7 @@ test('ArchitectureService heals pre-v2 snapshots per window without ever droppin
   const insertLegacy = conn.prepare(`INSERT INTO architecture_snapshots
     (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
     VALUES (?, ?, ?, 2, 50, 0, 50, 1, 0, 0, 0, ?, ?)`);
-  insertLegacy.run('legacy-30', firstCommit, 30, JSON.stringify(legacyPayload(30)), 500);
+  insertLegacy.run('legacy-30', firstCommit, 30, JSON.stringify(legacyPayload(30, 2)), 500);
   insertLegacy.run('legacy-7', firstCommit, 7, JSON.stringify(legacyPayload(7)), 400);
   const rows = () => conn.prepare(`SELECT id, window_days AS windowDays, json_extract(snapshot_json, '$.scannerVersion') AS v,
     json_extract(snapshot_json, '$.review.systemSummary') AS summary FROM architecture_snapshots ORDER BY window_days, id`).all();
@@ -512,13 +513,13 @@ test('ArchitectureService heals pre-v2 snapshots per window without ever droppin
   expect(healed.systemSummary).toBe('Preserved summary across v2 rescan.');
   expect(healed.reviewCommitId).toBe(firstCommit);
   expect(healed.parts.find((p) => p.id === 'web')?.summary).toBe('Preserved web summary');
-  // Only the healed window's legacy rows are purged, in the same transaction as the v2 save.
+  // Only the healed window's legacy rows are purged, in the same transaction as the v3 save.
   const afterThirty = rows() as { id: string; windowDays: number; v: number | null; summary: string }[];
-  expect(afterThirty.map((row) => [row.windowDays, row.v])).toEqual([[7, null], [30, 2]]);
+  expect(afterThirty.map((row) => [row.windowDays, row.v])).toEqual([[7, null], [30, 3]]);
   expect(afterThirty.every((row) => row.summary === 'Preserved summary across v2 rescan.')).toBe(true);
 
   expect((await service.get(7)).scannedAt).toBe(2_000);
-  expect((rows() as { windowDays: number; v: number }[]).map((row) => [row.windowDays, row.v])).toEqual([[7, 2], [30, 2]]);
+  expect((rows() as { windowDays: number; v: number }[]).map((row) => [row.windowDays, row.v])).toEqual([[7, 3], [30, 3]]);
 });
 
 test('buildPartFlowSteps uses density-based folder tone', () => {
