@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { Architecture } from './Architecture';
 
@@ -128,6 +128,7 @@ const renderPage = (phone = false) => {
 
 afterEach(() => {
   unmountPages();
+  vi.useRealTimers();
   window.location.hash = '';
   delete (window as Partial<Window>).matchMedia;
 });
@@ -140,7 +141,7 @@ test('renders health strip, system flow map, bento regions, and handles window s
   await screen.answer('architecture.get', sampleView());
   const text = document.body.textContent ?? '';
   expect(text).toContain('94%');
-  expect(text).toContain('Down from 6 last month');
+  expect(body('span').some((el) => el.textContent === 'Down from 6')).toBe(true);
   expect(text).toContain('docs/v3-storage.md');
   expect(text).toContain('Shared with AI builders');
   expect(text).toContain('930 lines · Stable');
@@ -158,11 +159,54 @@ test('renders health strip, system flow map, bento regions, and handles window s
 
   click(btn('Check 3 changes'));
   expect(screen.calls('architecture.act')[0]).toEqual({ op: 'analyze', windowDays: 7 });
+  await screen.fail('architecture.act', 'Review unavailable');
+  click(btn('Try again'));
+  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'analyze', windowDays: 7 });
   await screen.answer('architecture.act', sampleView({ windowDays: 7, changedFilesSinceReview: 0 }));
 
   click(body('button[aria-label="Refresh"]')[0]);
-  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'scan', windowDays: 7 });
+  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'scan', windowDays: 7 });
   await screen.answer('architecture.act', sampleView({ windowDays: 7 }));
+});
+
+test('a sixth, low-ranked part still exposes its trouble tile and the base counts only its users', async () => {
+  const screen = renderPage();
+  const view = sampleView();
+  const parts = view.parts.map((part) => ({ ...part, fileCount: Math.max(150, part.fileCount) }));
+  await screen.answer('architecture.get', {
+    ...view,
+    parts: [...parts, { ...parts[1]!, id: 'root', name: 'Repo Tools', path: '.', fileCount: 10 }],
+    tiles: [...view.tiles, { ...view.tiles[0]!, id: 't-root', partId: 'root', label: 'build.ts', path: 'build.ts' }],
+    links: [...view.links, ...['server', 'engine', 'storage'].map((from) => ({ from, to: 'contract', count: 1, busy: false }))],
+  });
+  expect(body('[data-bento-region]')).toHaveLength(6);
+  click(body('[data-bento-region="root"] button[data-bento-tile="t-root"]')[0]);
+  expect(body('[role="dialog"][aria-label="build.ts"]')).toHaveLength(1);
+  expect(document.body.textContent).toContain('used by 4 parts above');
+});
+
+test('a checking poll cannot hide a failed Keep as-is request or change its retry', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const screen = renderPage();
+  const view = sampleView();
+  const checking = { ...view.checking, active: true, total: 3, startedAt: NOW };
+  await screen.answer('architecture.get', { ...view, checking });
+  click(body('button[data-bento-tile="t-sub"]')[0]);
+  click(btn('Keep as-is'));
+  act(() => { vi.advanceTimersByTime(1_500); });
+  expect(screen.calls('architecture.get')).toHaveLength(2);
+  await screen.answer('architecture.get', { ...view, checking: { ...checking, done: 1 } });
+  await screen.fail('architecture.act', 'Could not save decision');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not save decision');
+  click(btn('Try again'));
+  const actions = screen.calls('architecture.act');
+  expect(actions).toEqual([actions[0], actions[0]]);
+  await screen.answer('architecture.act', { ...view, checking: { ...view.checking, error: 'Background review failed' } });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Background review failed');
+  click(btn('Try again'));
+  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'analyze', windowDays: 30 });
+  await screen.answer('architecture.act', view);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
 });
 
 test('bento lens switching updates labels and tile popover triggers Fix with Lead and Keep as-is', async () => {
@@ -187,6 +231,10 @@ test('bento lens switching updates labels and tile popover triggers Fix with Lea
   click(body('[role="dialog"] button').find((el) => el.textContent?.includes('Fix with Lead')));
   const leadId = '11111111-1111-4111-8111-111111111111';
   await screen.answer('chat.open', { sessionId: leadId });
+  await screen.fail('chat.send', 'Send failed');
+  click(btn('Try again'));
+  await screen.answer('chat.open', { sessionId: leadId });
+  expect(screen.calls('chat.send')[1]).toEqual(screen.calls('chat.send')[0]);
   await screen.answer('chat.send', { ok: true });
   expect(screen.calls('chat.send')[0]).toMatchObject({ kind: 'message', sessionId: leadId });
   expect(document.body.textContent).toContain('Sent to Lead');
@@ -199,7 +247,14 @@ test('bento lens switching updates labels and tile popover triggers Fix with Lea
 
 test('390px mobile renders inline tile popover and responsive actions cleanly', async () => {
   const screen = renderPage(true);
-  await screen.answer('architecture.get', sampleView());
+  const view = sampleView();
+  await screen.answer('architecture.get', {
+    ...view,
+    links: [...view.links, { from: 'engine', to: 'server', count: 50, busy: true }],
+  });
+  expect(body('[data-flow-layout="stack"] [role="img"]').map((el) => el.getAttribute('aria-label'))).toEqual([
+    'web uses server', 'server uses engine · Busy link', 'engine uses storage · Busy link',
+  ]);
 
   expect(btn('Check 3 changes')).toBeDefined();
   click(body('button[data-bento-tile="t-sub"]')[0]);
@@ -236,8 +291,11 @@ test('renders first-run, checking progress, and retryable error states', async (
   unmountPages();
 
   const failed = renderPage(false);
-  await failed.fail('architecture.get', 'ENOENT');
-  expect(document.body.textContent).toContain("Couldn't read the code");
+  await failed.fail('architecture.get', 'Engine unavailable');
+  expect(document.body.textContent).toContain('Engine unavailable');
+  click(btn('Ask Lead'));
+  await failed.fail('chat.open', 'Lead unavailable');
+  expect(document.body.textContent).toContain('Lead unavailable');
   click(btn('Try again'));
   expect(failed.calls('architecture.get')).toHaveLength(2);
   await failed.answer('architecture.get', sampleView());

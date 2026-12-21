@@ -376,7 +376,7 @@ export function CodebaseBentoMap({ parts, tiles, findings, busyAction, onFixWith
   const sortedParts = [...parts].sort((a, b) => (b.troubleCount * 100 + b.fileCount) - (a.troubleCount * 100 + a.fileCount));
   const maxEdits = Math.max(0, ...tiles.map((t) => t.edits));
   const maxWeight = Math.max(0, ...tiles.map((t) => t.weight));
-  const useFiveSlot = sortedParts.length >= 5;
+  const useFiveSlot = sortedParts.length === 5;
   const toggleTile = (id: string) => setSelectedId((curr) => (curr === id ? null : id));
 
   const slotFor = (index: number): 'eng' | 'srv' | 'web' | 'small' | 'auto' => {

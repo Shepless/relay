@@ -42,15 +42,18 @@ const CANVAS_BG: CSSProperties = {
   backgroundPosition: '10px 10px',
 };
 
-function findBasePart(parts: readonly ArchitecturePart[], links: readonly ArchitectureLink[]): ArchitecturePart | null {
-  if (parts.length < 3) return null;
-  const incoming = new Map<string, Set<string>>();
+type IncomingLinks = ReadonlyMap<string, ReadonlyMap<string, ArchitectureLink>>;
+
+function incomingLinks(parts: readonly ArchitecturePart[], links: readonly ArchitectureLink[]): IncomingLinks {
+  const incoming = new Map(parts.map((part) => [part.id, new Map<string, ArchitectureLink>()]));
   for (const link of links) {
-    if (link.from === link.to) continue;
-    const set = incoming.get(link.to) ?? new Set<string>();
-    set.add(link.from);
-    incoming.set(link.to, set);
+    if (link.from !== link.to && incoming.has(link.from)) incoming.get(link.to)?.set(link.from, link);
   }
+  return incoming;
+}
+
+function findBasePart(parts: readonly ArchitecturePart[], incoming: IncomingLinks): ArchitecturePart | null {
+  if (parts.length < 3) return null;
   const threshold = Math.max(2, parts.length - 1);
   const byHint = parts.find((part) => /contract|shared|types|common|core/i.test(part.id) && (incoming.get(part.id)?.size ?? 0) >= Math.max(2, parts.length - 2));
   if (byHint) return byHint;
@@ -102,10 +105,10 @@ function computeRows(parts: readonly ArchitecturePart[], links: readonly Archite
   return rows;
 }
 
-function layoutParts(parts: readonly ArchitecturePart[], links: readonly ArchitectureLink[]): LayoutResult {
+function layoutParts(parts: readonly ArchitecturePart[], links: readonly ArchitectureLink[], incoming: IncomingLinks): LayoutResult {
   const diamond = relayDiamondLayout(parts);
   if (diamond) return diamond;
-  const base = findBasePart(parts, links);
+  const base = findBasePart(parts, incoming);
   const above = base ? parts.filter((part) => part.id !== base.id) : [...parts];
   const rows = computeRows(above, links);
   const nodes: PositionedNode[] = [];
@@ -162,7 +165,9 @@ function PartNodeCard({ node, baseUsersCount, selected, onSelect, className, sty
   readonly style?: CSSProperties;
 }) {
   const { part, isBase } = node;
-  const roleText = isBase && baseUsersCount > 0 ? `${part.summary} · used by all ${baseUsersCount} parts above` : part.summary;
+  const roleText = isBase && baseUsersCount > 0
+    ? `${part.summary} · used by ${baseUsersCount} ${baseUsersCount === 1 ? 'part' : 'parts'} above`
+    : part.summary;
   const toneStyle = NODE_TONE_STYLE[part.tone];
   return (
     <button
@@ -204,25 +209,26 @@ function defaultSummary(parts: readonly ArchitecturePart[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} work together across ${parts.length} parts. Tap any part to look inside.`;
 }
 
-function StackedFlow({ orderedParts, busyTargets, selectedPartId, onSelectPart }: {
+function StackedFlow({ orderedParts, incoming, selectedPartId, onSelectPart }: {
   readonly orderedParts: readonly PositionedNode[];
-  readonly busyTargets: ReadonlySet<string>;
+  readonly incoming: IncomingLinks;
   readonly selectedPartId: string | null | undefined;
   readonly onSelectPart: (partId: string) => void;
 }) {
   return (
     <div className="mx-auto flex max-w-xl flex-col items-stretch px-3 sm:px-4">
       {orderedParts.map((node, idx) => {
-        const hot = busyTargets.has(node.part.id);
+        const previous = orderedParts[idx - 1]?.part;
+        const link = previous && incoming.get(node.part.id)?.get(previous.id);
         return (
-          <div key={node.part.id} className="flex flex-col items-stretch">
-            {idx > 0 && (
-              <div aria-hidden="true" className="relative flex h-[26px] justify-center">
-                <span className={cn('h-full w-0.5 rounded-full', hot ? 'bg-warning' : 'bg-foreground/30')} />
+          <div key={node.part.id} className={cn('flex flex-col items-stretch', previous && !link && 'pt-3')}>
+            {link && (
+              <div role="img" aria-label={`${link.from} uses ${link.to}${link.busy ? ' · Busy link' : ''}`} className="relative flex h-[26px] justify-center">
+                <span className={cn('h-full w-0.5 rounded-full', link.busy ? 'bg-warning' : 'bg-foreground/30')} />
                 <span
                   className={cn(
                     'absolute bottom-0 left-1/2 size-[7px] -translate-x-1/2 -translate-y-px rotate-45 border-r-2 border-b-2',
-                    hot ? 'border-warning' : 'border-foreground/30',
+                    link.busy ? 'border-warning' : 'border-foreground/30',
                   )}
                 />
               </div>
@@ -243,15 +249,15 @@ function StackedFlow({ orderedParts, busyTargets, selectedPartId, onSelectPart }
 
 /** Smooth cubic Bezier dot-grid system flow map with responsive vertical stack fallback on narrow screens. */
 export function SystemFlowMap({ parts, links, systemSummary, selectedPartId = null, onSelectPart }: SystemFlowMapProps) {
-  const layout = layoutParts(parts, links);
+  const incoming = incomingLinks(parts, links);
+  const layout = layoutParts(parts, links, incoming);
   const byId = new Map(layout.nodes.map((node) => [node.part.id, node]));
   const visibleLinks = links.filter((link) => {
     if (link.from === link.to) return false;
     if (layout.baseId !== null && link.to === layout.baseId) return false;
     return byId.has(link.from) && byId.has(link.to);
   });
-  const busyTargets = new Set(links.filter((link) => link.busy).map((link) => link.to));
-  const baseUsersCount = layout.baseId === null ? 0 : Math.max(0, layout.nodes.length - 1);
+  const baseUsersCount = layout.baseId === null ? 0 : incoming.get(layout.baseId)?.size ?? 0;
   const summary = systemSummary && systemSummary.trim() !== '' ? systemSummary : defaultSummary(parts);
 
   return (
@@ -326,7 +332,7 @@ export function SystemFlowMap({ parts, links, systemSummary, selectedPartId = nu
           <div data-flow-layout="stack" className="xl:hidden">
             <StackedFlow
               orderedParts={layout.nodes}
-              busyTargets={busyTargets}
+              incoming={incoming}
               selectedPartId={selectedPartId}
               onSelectPart={onSelectPart}
             />

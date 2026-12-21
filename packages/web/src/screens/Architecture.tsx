@@ -1,4 +1,4 @@
-import type { ArchitectureWindowDays } from '@relay-v3/contract';
+import type { ArchitectureWindowDays, RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CodebaseBentoMap } from '../components/architecture/CodebaseBentoMap';
 import { HealthStrip } from '../components/architecture/HealthStrip';
@@ -30,7 +30,11 @@ type Loaded =
   | { readonly status: 'ready'; readonly view: ArchitectureView; readonly windowDays: ArchitectureWindowDays }
   | { readonly status: 'failed'; readonly error: string };
 
-type LeadState = { readonly phase: 'idle' | 'sending' | 'sent'; readonly error: string | null };
+type ArchitectureAction = RpcInput<'architecture.act'>;
+type ActionFailure = { readonly message: string; readonly payload: ArchitectureAction };
+type LeadState =
+  | { readonly phase: 'idle' | 'sending' | 'sent' }
+  | { readonly phase: 'failed'; readonly message: string; readonly text: string };
 
 function parseWindow(raw: string): ArchitectureWindowDays {
   if (raw === '7') return 7;
@@ -240,11 +244,11 @@ function ArchitectureBody({ projectId, loaded, activeView, selectedPartId, busyA
         tone="error"
         icon="triangle-alert"
         title="Couldn't read the code"
-        description="The project folder was moved or is locked. Try again, or ask Lead to take a look."
+        description={loaded.error}
         action={(
           <ButtonGroup>
             <Button icon="refresh-cw" onClick={onRetryLoad}>Try again</Button>
-            <Button variant="ghost" onClick={() => onAskLead('The Architecture page could not read this project folder. Please inspect why.')}>Ask Lead</Button>
+            <Button variant="ghost" onClick={() => onAskLead('The Architecture page failed to load. Please inspect why.')}>Ask Lead</Button>
           </ButtonGroup>
         )}
       />
@@ -277,22 +281,35 @@ function ArchitectureBody({ projectId, loaded, activeView, selectedPartId, busyA
   );
 }
 
-function ArchitectureNotices({ projectId, error, sentToLead, onRetry }: {
+function FailureNotice({ message, onRetry }: { readonly message: string; readonly onRetry: (() => void) | undefined }) {
+  return (
+    <div role="alert" className="flex items-center gap-2 rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+      <Icon name="triangle-alert" size={14} />
+      <span className="min-w-0 flex-1 wrap-anywhere">{message}</span>
+      {onRetry && <Button variant="ghost" size="sm" onClick={onRetry}>Try again</Button>}
+    </div>
+  );
+}
+
+function ArchitectureNotices({ projectId, actionError, checkingError, lead, runAct, retryLead }: {
   readonly projectId: string;
-  readonly error: string | null;
-  readonly sentToLead: boolean;
-  readonly onRetry: () => void;
+  readonly actionError: ActionFailure | null;
+  readonly checkingError: string | null;
+  readonly lead: LeadState;
+  readonly runAct: ((payload: ArchitectureAction) => void) | undefined;
+  readonly retryLead: ((text: string) => void) | undefined;
 }) {
   return (
     <>
-      {error !== null && (
-        <div role="alert" className="flex items-center gap-2 rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-          <Icon name="triangle-alert" size={14} />
-          <span className="min-w-0 flex-1">{error}</span>
-          <Button variant="ghost" size="sm" onClick={onRetry}>Try again</Button>
-        </div>
+      {actionError ? (
+        <FailureNotice message={actionError.message} onRetry={runAct && (() => runAct(actionError.payload))} />
+      ) : checkingError && (
+        <FailureNotice message={checkingError} onRetry={runAct && (() => runAct({ op: 'analyze' }))} />
       )}
-      {sentToLead && (
+      {lead.phase === 'failed' && (
+        <FailureNotice message={lead.message} onRetry={retryLead && (() => retryLead(lead.text))} />
+      )}
+      {lead.phase === 'sent' && (
         <p role="status" className="m-0 text-xs text-muted-foreground">
           Sent to Lead · <a className="text-foreground underline underline-offset-4" href={projectHref(projectId, 'lead')}>Open Lead chat</a>
         </p>
@@ -308,8 +325,8 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const [windowDays, setWindowDays] = useState<ArchitectureWindowDays>(30);
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
   const [busyAction, setBusyAction] = useState<'scan' | 'analyze' | 'keep' | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [lead, setLead] = useState<LeadState>({ phase: 'idle', error: null });
+  const [actionError, setActionError] = useState<ActionFailure | null>(null);
+  const [lead, setLead] = useState<LeadState>({ phase: 'idle' });
   const requestSeq = useRef(0);
 
   const loadView = useCallback((days: ArchitectureWindowDays, silent = false) => {
@@ -334,31 +351,26 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
     return () => globalThis.clearInterval(timer);
   }, [isChecking, loadView, windowDays]);
 
-  const runAct = useCallback((payload:
-    | { readonly op: 'scan' }
-    | { readonly op: 'analyze' }
-    | { readonly op: 'keepAsIs'; readonly findingKey: string; readonly keptAsIs: boolean; readonly note?: string | null },
-  ) => {
+  const runAct = useCallback((payload: ArchitectureAction) => {
     setBusyAction(payload.op === 'keepAsIs' ? 'keep' : payload.op);
     setActionError(null);
     const seq = ++requestSeq.current;
     socket.call('architecture.act', { ...payload, windowDays }, projectId).then(
       (view) => { if (seq === requestSeq.current) setLoaded({ status: 'ready', view, windowDays }); },
-      (error: unknown) => { if (seq === requestSeq.current) setActionError(messageOf(error)); },
+      // A newer poll can supersede a view, but cannot settle the user's action.
+      (error: unknown) => setActionError({ message: messageOf(error), payload }),
     ).finally(() => setBusyAction(null));
   }, [socket, projectId, windowDays]);
 
   const askLead = useCallback((text: string) => {
     if (lead.phase === 'sending') return;
-    setLead({ phase: 'sending', error: null });
+    setLead({ phase: 'sending' });
     socket
       .call('chat.open', { kind: 'lead' }, projectId)
       .then(({ sessionId }) => socket.call('chat.send', { kind: 'message', sessionId, text }, projectId))
-      .then(() => setLead({ phase: 'sent', error: null }))
-      .catch((error: unknown) => setLead({ phase: 'idle', error: messageOf(error) }));
+      .then(() => setLead({ phase: 'sent' }))
+      .catch((error: unknown) => setLead({ phase: 'failed', message: messageOf(error), text }));
   }, [socket, projectId, lead.phase]);
-
-  const errorToShow = loaded.status === 'failed' ? null : (actionError ?? activeView?.checking.error ?? lead.error);
 
   return (
     <>
@@ -366,7 +378,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
         phone={phone}
         windowDays={windowDays}
         activeView={activeView}
-        scanningBusy={busyAction === 'scan' || loaded.status === 'loading'}
+        scanningBusy={busyAction === 'scan' || busyAction === 'keep' || loaded.status === 'loading'}
         checkingBusy={isChecking || busyAction === 'analyze'}
         onWindow={setWindowDays}
         onAnalyze={() => runAct({ op: 'analyze' })}
@@ -376,9 +388,11 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
       <Page gap={6}>
         <ArchitectureNotices
           projectId={projectId}
-          error={errorToShow}
-          sentToLead={lead.phase === 'sent'}
-          onRetry={() => runAct({ op: 'scan' })}
+          actionError={actionError}
+          checkingError={busyAction === null ? activeView?.checking.error ?? null : null}
+          lead={lead}
+          runAct={activeView ? runAct : undefined}
+          retryLead={loaded.status === 'failed' ? undefined : askLead}
         />
         <ArchitectureBody
           projectId={projectId}

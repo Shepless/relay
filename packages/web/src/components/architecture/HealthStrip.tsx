@@ -34,13 +34,12 @@ function trendInfo(view: ArchitectureView): {
       : SPARK_PAD_Y + ((max - value) / span) * (SPARK_H - SPARK_PAD_Y * 2);
     return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), value };
   });
-  const period = view.windowDays === 7 ? 'last week' : view.windowDays === 90 ? '90d ago' : 'last month';
   const label = series.length < 2
     ? 'First snapshot in window'
     : current < baseline
-      ? `Down from ${baseline} ${period}`
+      ? `Down from ${baseline}`
       : current > baseline
-        ? `Up from ${baseline} ${period}`
+        ? `Up from ${baseline}`
         : `Steady at ${current}`;
   const tone = series.length < 2 || current === baseline ? 'flat' : current < baseline ? 'good' : 'warn';
   const summary = `Trouble spots over ${view.windowDays} days: ${series.join(', ')}`;
