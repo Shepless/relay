@@ -44,3 +44,4 @@ export { ReleaseRunner, type ReleaseAdapters } from './release/runner';
 export { ReleaseStore } from './release/store';
 export { gitTagPublisher, registryPublisher, commandPublisher } from './release/publish';
 export { EngineSession } from './views/session';
+export { scanProjectArchitecture } from './architecture/scanner';

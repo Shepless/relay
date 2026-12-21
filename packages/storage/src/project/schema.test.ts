@@ -13,13 +13,13 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events'],
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_snapshots', 'architecture_suppressions'],
 ];
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 31 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 33 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -61,6 +61,7 @@ test('project.db migrates once, idempotently, into 31 strict tables and one FTS5
     { version: 29, name: 'project_checks' },
     { version: 30, name: 'qa_jpg_attachments' },
     { version: 31, name: 'chat_reminders' },
+    { version: 32, name: 'project_architecture' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -811,6 +812,46 @@ test('031 creates STRICT chat_reminders with session FK cascade, checks, and ind
   db.exec("DELETE FROM sessions WHERE id = 's-rem'");
   expect(db.prepare('SELECT count(*) AS n FROM chat_reminders').get()).toEqual({ n: 0 });
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  db.close();
+});
+
+test('032 creates STRICT architecture_snapshots (indexed on scanned_at DESC) and architecture_suppressions with checks', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 31));
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 31);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  const addSnap = db.prepare(`INSERT INTO architecture_snapshots
+    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  addSnap.run('snap-1', 'abc123', 30, 12, 90, 8, 2, 1, 2, 0, 1, '{"parts":[]}', 1000);
+  addSnap.run('snap-2', 'def456', 30, 12, 95, 5, 0, 0, 1, 0, 0, '{"parts":[]}', 2000);
+
+  expect(() => addSnap.run('  ', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{}', 1000)).toThrow(/CHECK/);
+  expect(() => addSnap.run('snap-bad-win', 'abc', 0, 1, 100, 0, 0, 0, 0, 0, 0, '{}', 1000)).toThrow(/CHECK/);
+  expect(() => addSnap.run('snap-bad-pct', 'abc', 30, 1, 101, 0, 0, 0, 0, 0, 0, '{}', 1000)).toThrow(/CHECK/);
+  expect(() => addSnap.run('snap-bad-json', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, 'not-json', 1000)).toThrow(/CHECK/);
+  expect(() => addSnap.run('snap-neg-at', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{}', -1)).toThrow(/CHECK/);
+
+  const addSup = db.prepare(`INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
+    VALUES (?, ?, ?, 1, 1)`);
+  addSup.run('file:src/big.ts', 1, 'Stable legacy module');
+  addSup.run('doc:docs/old.md', 0, null);
+  expect(() => addSup.run('   ', 1, null)).toThrow(/CHECK/);
+  expect(() => addSup.run('file:x', 2, null)).toThrow(/CHECK/);
+
+  db.exec('ANALYZE');
+  const latestPlan = (db.prepare('EXPLAIN QUERY PLAN SELECT id, health_pct, scanned_at FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1').all() as { detail: string }[])
+    .map((row) => row.detail).join('\n');
+  expect(latestPlan).toMatch(/USING (COVERING )?INDEX architecture_snapshots_scanned_at\b/);
+  expect(latestPlan).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
+
+  const rangePlan = (db.prepare('EXPLAIN QUERY PLAN SELECT id, trouble_count, scanned_at FROM architecture_snapshots WHERE scanned_at >= 500 ORDER BY scanned_at DESC, id DESC').all() as { detail: string }[])
+    .map((row) => row.detail).join('\n');
+  expect(rangePlan).toMatch(/USING (COVERING )?INDEX architecture_snapshots_scanned_at\b/);
+  expect(rangePlan).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
+  expect(db.prepare('SELECT id FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1').get()).toEqual({ id: 'snap-2' });
+  expect(db.prepare('SELECT kept_as_is FROM architecture_suppressions WHERE finding_key = ?').get('file:src/big.ts')).toEqual({ kept_as_is: 1 });
   db.close();
 });
 
