@@ -217,12 +217,18 @@ export interface EngineSessionOptions {
   readonly checkInFull?: boolean;
 }
 
-/** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`. */
+/** Whether a release row's extra JSON marks it deferred by the owner ("Not yet"). */
+const RELEASE_NOT_YET = `coalesce(CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.notYet') END, 0) = 1`;
+
+/** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`.
+ *  In-flight releases (`pending`, `running`) count as `active`; only releases waiting on the owner (`held`, or
+ *  non-`notYet` `awaiting_gate`) count as `releaseReady`. */
 const SUMMARY = `SELECT
-  (SELECT count(*) FROM slices WHERE state = 'active' AND hold_code IS NULL) AS active,
+  (SELECT count(*) FROM slices WHERE state = 'active' AND hold_code IS NULL)
+    + (SELECT count(*) FROM releases WHERE released_at IS NULL AND state IN ('pending', 'running')) AS active,
   (SELECT count(*) FROM slices WHERE state = 'queued') AS queued,
   (SELECT count(*) FROM slices WHERE ${OWNER_HELD}) AS needs,
-  (SELECT count(*) FROM releases WHERE released_at IS NULL) AS releaseReady`;
+  (SELECT count(*) FROM releases WHERE released_at IS NULL AND (state = 'held' OR (state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET})))) AS releaseReady`;
 
 export class EngineSession {
   readonly snapshots: Snapshots = { workflows: null, quota: null, config: null, secrets: {}, mcp: [] };
@@ -345,9 +351,11 @@ export class EngineSession {
     'lifecycle.shutdown': () => this.drain(),
     // Already awake; the host's token ledger is told of any finished turn it missed (after `recover()` closed stale running ones).
     // The host sends this before its quota snapshot, which names the providers the backfill's buckets carry: it waits for it.
+    // Reconcile `global.db`'s summary immediately in case a prior restart/crash left a stale count.
     'lifecycle.wake': ({ usageWatermark }) => {
       this.wakeWatermark = usageWatermark ?? null;
       if (this.snapshots.quota) this.backfillPending();
+      this.options.send({ type: 'sync.summary', summary: this.summary() });
     },
     'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.

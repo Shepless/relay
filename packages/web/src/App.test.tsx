@@ -368,3 +368,30 @@ test('direct load onto a known project screen seeds Home and Lead parents withou
   expect(window.location.hash).toBe('#/home');
   act(() => leadApp.root.unmount());
 });
+
+test('Releases unread dot marks only held or non-deferred awaiting_gate releases', async () => {
+  const app = renderApp('#/p/p1/lead');
+  await app.projects('p1');
+  await settle();
+  const dot = () => Array.from(document.querySelectorAll('nav button'))
+    .find((button) => button.textContent?.includes('Releases'))
+    ?.querySelector('[aria-label="Unread"]') ?? null;
+  const release = (id: string, state: string, notYet = false) => ({
+    releaseId: id, milestoneId: null, milestoneCode: null, milestoneTitle: id, version: null, state, notes: '',
+    notYet, notYetNote: notYet ? 'Later' : null, steps: [], commitId: null, releasedAt: state === 'released' ? 2 : null, updatedAt: 1,
+  });
+
+  await app.patch('releases', { releases: [release('r1', 'pending'), release('r2', 'running'), release('r3', 'released'), release('r4', 'awaiting_gate', true)] });
+  expect(dot()).toBeNull();
+
+  await app.patch('releases', { releases: [release('r4', 'awaiting_gate', false)] });
+  expect(dot()).not.toBeNull();
+
+  await app.patch('releases', { releases: [release('r4', 'awaiting_gate', true)] });
+  expect(dot()).toBeNull();
+
+  await app.patch('releases', { releases: [release('r5', 'held', false)] });
+  expect(dot()).not.toBeNull();
+
+  act(() => app.root.unmount());
+});

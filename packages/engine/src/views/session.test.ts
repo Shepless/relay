@@ -58,13 +58,33 @@ test('a wake\'s token backfill waits for the quota snapshot that names its provi
 test('a failed wake backfill sends no final chunk, so the host keeps holding live turns back', async () => {
   const { session, sent, conn } = engine();
   const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  const prepare = vi.spyOn(conn, 'prepare').mockImplementation(() => { throw new Error('disk I/O error'); });
   await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
+  const prepare = vi.spyOn(conn, 'prepare').mockImplementation(() => { throw new Error('disk I/O error'); });
   await session.receive({ type: 'snapshot.quota', quota: { subscriptions: [] } });
   prepare.mockRestore();
   expect(sent.filter((message) => message.type === 'usage.backfill')).toEqual([]);
   expect(logged).toHaveBeenCalledWith('relay-engine: backfilling token usage failed', expect.any(Error));
   logged.mockRestore();
+});
+
+test('lifecycle.wake immediately emits sync.summary counting pending/running releases as active and only held or non-notYet awaiting_gate as releaseReady', async () => {
+  const { session, conn, sent } = engine();
+  conn.db.exec(`INSERT INTO releases (id, idempotency_key, title, target, state, data_json, created_at, updated_at, released_at) VALUES
+    ('r-pending', 'k1', 'Pending', 'tag', 'pending', NULL, 1, 1, NULL),
+    ('r-running', 'k2', 'Running', 'tag', 'running', '{}', 1, 1, NULL),
+    ('r-gate-open', 'k3', 'Gate', 'tag', 'awaiting_gate', '{"notYet":false}', 1, 1, NULL),
+    ('r-gate-invalid', 'k4', 'GateBadJson', 'tag', 'awaiting_gate', 'not-json', 1, 1, NULL),
+    ('r-gate-null', 'k5', 'GateNull', 'tag', 'awaiting_gate', NULL, 1, 1, NULL),
+    ('r-gate-deferred', 'k6', 'Deferred', 'tag', 'awaiting_gate', '{"notYet":true,"notYetNote":"Later"}', 1, 1, NULL),
+    ('r-held', 'k7', 'Held', 'tag', 'held', NULL, 1, 1, NULL),
+    ('r-released', 'k8', 'Released', 'tag', 'released', NULL, 1, 1, 10),
+    ('r-closed-gate', 'k9', 'ClosedGate', 'tag', 'awaiting_gate', NULL, 1, 1, 10);`);
+
+  await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
+
+  expect(sent.filter((message) => message.type === 'sync.summary')).toEqual([
+    { type: 'sync.summary', summary: { title: '', active: 2, queued: 0, needs: 0, releaseReady: 4, updatedAt: 42 } },
+  ]);
 });
 
 test('files.* serve the project\'s files over IPC, and a deletion settles the chat card that asked for it', async () => {

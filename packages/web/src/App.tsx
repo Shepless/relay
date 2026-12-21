@@ -266,10 +266,10 @@ function TriggersUnread({ projectId, onChange }: UnreadWatchProps) {
   return <UnreadMark screen="triggers" unread={(triggers?.unreadCount ?? 0) > 0} onChange={onChange} />;
 }
 
-/** Says whether any release waits on the owner (`awaiting_gate`) or failed to publish (`held`), from the `releases` view the Releases screen shares. */
+/** Says whether any release waits on the owner (non-deferred `awaiting_gate`) or failed to publish (`held`), from the `releases` view the Releases screen shares. */
 function ReleasesUnread({ projectId, onChange }: UnreadWatchProps) {
   const releases = useLastReady(useView({ name: 'releases', projectId }));
-  return <UnreadMark screen="releases" unread={releases?.releases.some((release) => release.state === 'awaiting_gate' || release.state === 'held') ?? false} onChange={onChange} />;
+  return <UnreadMark screen="releases" unread={releases?.releases.some((release) => (release.state === 'awaiting_gate' && !release.notYet) || release.state === 'held') ?? false} onChange={onChange} />;
 }
 
 /** Reports one screen's unread flag to the app, and clears it when the watcher goes away. */
