@@ -108,7 +108,7 @@ export function EditorialMiniBar({ segments, className }: { readonly segments: r
 }
 
 /** 14px fused solid + `////` hatched proportional bar used inside editorial bar-tables. */
-export function EditorialBar({ segments, label, className }: {
+function EditorialBar({ segments, label, className }: {
   readonly segments: readonly BarSegment[];
   readonly label: string;
   readonly className?: string;

@@ -19,7 +19,7 @@ export const STEP_ROLE_ITEMS: readonly { readonly value: StepRoleFilter; readonl
   { value: 'thinking', label: 'Thinking' },
 ];
 
-export function matchesStepRole(row: RankingRow, role: StepRoleFilter): boolean {
+function matchesStepRole(row: RankingRow, role: StepRoleFilter): boolean {
   if (role === 'thinking') return row.workflowKind === 'thinking';
   if (role === 'all') return row.workflowKind === 'delivery';
   const name = row.stepName.toLowerCase();
@@ -69,7 +69,7 @@ export interface FrontierSummary {
 }
 
 /** Short human label for scatter plot annotations (e.g. `Astra`, `Neon`, `Fable`, `Opus`). */
-export function shortModelLabel(model: string): string {
+function shortModelLabel(model: string): string {
   const lower = model.toLowerCase();
   if (lower.includes('opus')) return 'Opus';
   if (lower.includes('sonnet')) return 'Sonnet';
