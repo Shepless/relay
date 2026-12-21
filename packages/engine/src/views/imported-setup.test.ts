@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { commit, sh, tempRepo } from '../git/fixture';
 import { plainConnection } from '../pipeline/fixture';
+import { ReminderEngine } from '../pipeline/reminders';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { composeTools } from '../tools/actions';
 import { HostBridge } from '../tools/preview';
@@ -73,6 +74,7 @@ function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testE
     queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: 'global.rules', output } }));
   });
   return composeTools(assembleLeadTools({
+    reminders: new ReminderEngine({ conn: engine.conn, blobs: engine.blobs, onMail: () => undefined, now: () => 42 }),
     conn: engine.conn, blobs: engine.blobs, repoDir: repo, recordsDir: join(engine.dir, 'records'),
     post: () => false, snapshots: () => engine.session.snapshots, now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => engine.session.answer(name, input) },

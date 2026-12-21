@@ -12,6 +12,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { tempRepo } from '../git/fixture';
+import { ReminderEngine } from '../pipeline/reminders';
 import type { Snapshots } from '../views/session';
 import { assembleLeadTools } from './lead-tools';
 import { HostBridge } from './preview';
@@ -268,6 +269,7 @@ function leadParity() {
   const blobs = new BlobStore(join(root, 'blobs'));
   const recordsDir = join(root, 'records');
   const assembled = assembleLeadTools({
+    reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
     conn, blobs, repoDir: repo, recordsDir, post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },

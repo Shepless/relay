@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { WakeScheduler } from '../acp/wakes';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { HostBridge } from '../tools/preview';
@@ -54,7 +54,7 @@ function fakeTimers() {
   };
 }
 
-function setup() {
+function setup(blobs?: Pick<BlobStore, 'put'>) {
   const conn = testProject();
   addSession(conn, LEAD, 'Lead');
   addSession(conn, CHAT, 'Chat');
@@ -62,7 +62,7 @@ function setup() {
   const clock = testClock(T0);
   const timers = fakeTimers();
   const mailed: string[] = [];
-  const engine = new ReminderEngine({ conn, onMail: (sessionId) => mailed.push(sessionId), now: clock.now, setTimer: timers.setTimer });
+  const engine = new ReminderEngine({ conn, ...(blobs && { blobs }), onMail: (sessionId) => mailed.push(sessionId), now: clock.now, setTimer: timers.setTimer });
   cleanups.push(() => {
     engine.close();
     conn.db.close();
@@ -142,6 +142,29 @@ test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes 
   expect(all.find((r) => r.reminderId === recurring.reminderId)).toMatchObject({ enabled: true, dueAt: T0 + 6 * HOUR, fireCount: 1, lastFiredAt: T0 + 5 * HOUR });
   // Next timer is capped at 60 s even though the next cron slot is an hour away.
   expect(timers.active()).toHaveLength(1);
+  expect(timers.active()[0]?.delay).toBe(MINUTE);
+});
+
+test('a failed blob write leaves only that reminder due and still wakes chats before and after it', () => {
+  const { conn, clock, timers, engine, mailed } = setup({ put: () => { throw new Error('disk full'); } });
+  engine.set(LEAD, { note: 'Before', afterSeconds: 1 });
+  const failed = engine.set(LEAD, { note: 'x'.repeat(4000), afterSeconds: 2 });
+  engine.set(CHAT, { note: 'After', afterSeconds: 3 });
+  engine.set(CHAT, { note: 'Later', afterSeconds: 5 });
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  cleanups.push(() => { errors.mockRestore(); });
+
+  clock.add(3000);
+  engine.start(conn);
+  expect(mailed).toEqual([LEAD, CHAT]);
+  expect(conn.prepare('SELECT body FROM agent_mail ORDER BY id').all()).toEqual([{ body: 'Before' }, { body: 'After' }]);
+  expect(engine.list(LEAD)).toEqual([failed]);
+  expect(timers.active()[0]?.delay).toBe(2000);
+
+  clock.add(2000);
+  timers.active()[0]!.run();
+  expect(mailed).toEqual([LEAD, CHAT, CHAT]);
+  expect(errors.mock.calls).toEqual([[`relay-engine: reminder ${failed.reminderId} did not fire: disk full`]]);
   expect(timers.active()[0]?.delay).toBe(MINUTE);
 });
 

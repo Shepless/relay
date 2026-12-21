@@ -15,6 +15,7 @@ import type { SessionRecords } from '../acp/records';
 import type { RunnerProcess } from '../acp/session';
 import { TurnStream, type RoadmapChange } from '../acp/stream';
 import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../index';
+import { ReminderEngine } from '../pipeline/reminders';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { addRevertSlice } from '../pipeline/revert';
 import { rpc } from '../views/fixture';
@@ -107,6 +108,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   });
   const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({
+    reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
     worktrees: { remove: () => Promise.resolve() },

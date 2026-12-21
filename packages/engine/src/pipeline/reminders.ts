@@ -76,8 +76,10 @@ const LIST_ACTIVE = `SELECT ${COLS} FROM chat_reminders WHERE enabled = 1 AND du
 const LIST_SESSION_ALL = `SELECT ${COLS} FROM chat_reminders WHERE session_id = ? ORDER BY enabled DESC, due_at IS NULL, due_at ASC, id ASC`;
 const LIST_SESSION_ACTIVE = `SELECT ${COLS} FROM chat_reminders WHERE session_id = ? AND enabled = 1 ORDER BY due_at ASC, id ASC`;
 // Predicates match `chat_reminders_due` exactly so due and next-schedule queries never scan.
-const DUE = 'SELECT id FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at ASC, id ASC';
-const NEXT_DUE = 'SELECT due_at AS dueAt FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL ORDER BY due_at ASC, id ASC LIMIT 1';
+const ACTIVE = 'FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL';
+const DUE = `SELECT id ${ACTIVE} AND due_at <= ? ORDER BY due_at ASC, id ASC`;
+const NEXT_DUE = `SELECT due_at AS dueAt ${ACTIVE} ORDER BY due_at ASC, id ASC LIMIT 1`;
+const NEXT_AFTER = `SELECT due_at AS dueAt ${ACTIVE} AND due_at > ? ORDER BY due_at ASC, id ASC LIMIT 1`;
 const ONE_WITH_SESSION = `SELECT r.id, r.session_id AS sessionId, r.note, r.cron_expr AS cronExpr, r.due_at AS dueAt, r.enabled,
   s.ended_at AS endedAt FROM chat_reminders r LEFT JOIN sessions s ON s.id = r.session_id WHERE r.id = ?`;
 const OWNER = 'SELECT session_id AS sessionId FROM chat_reminders WHERE id = ?';
@@ -217,21 +219,21 @@ export class ReminderEngine {
   /** Fires every currently due reminder atomically (catching up missed cron slots at most once) and re-arms the timer. */
   tick(): number {
     if (this.closed || !this.conn.db.isOpen) return 0;
+    const at = this.now();
     this.ticking = true;
     const notified = new Set<string>();
     let fired = 0;
     try {
-      const at = this.now();
       const due = this.conn.prepare(DUE).all(at) as { id: string }[];
       for (const { id } of due) {
-        const sessionId = this.fireOne(id, at);
+        const sessionId = this.attempt(id, at);
         if (sessionId === null) continue;
         notified.add(sessionId);
         fired += 1;
       }
     } finally {
       this.ticking = false;
-      this.arm();
+      this.arm(at);
     }
     for (const sessionId of notified) this.options.onMail(sessionId);
     return fired;
@@ -244,6 +246,21 @@ export class ReminderEngine {
     this.cancelTimer = null;
     this.stopChanges?.();
     this.stopChanges = null;
+  }
+
+  private attempt(id: string, at: number): string | null {
+    try {
+      const sessionId = this.fireOne(id, at);
+      this.logged.delete(id);
+      return sessionId;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (this.logged.get(id) !== reason) {
+        this.logged.set(id, reason);
+        console.error(`relay-engine: reminder ${id} did not fire: ${reason}`);
+      }
+      return null;
+    }
   }
 
   private fireOne(id: string, at: number): string | null {
@@ -268,10 +285,7 @@ export class ReminderEngine {
     if (!parsed.ok) {
       this.conn.prepare(DISABLE).run(row.id, at);
       this.conn.changed('chat_reminders', row.id);
-      if (this.logged.get(row.id) !== parsed.error) {
-        this.logged.set(row.id, parsed.error);
-        console.error(`relay-engine: disabled reminder ${row.id} with invalid cron: ${parsed.error}`);
-      }
+      console.error(`relay-engine: disabled reminder ${row.id} with invalid cron: ${parsed.error}`);
       return null;
     }
     // Advance strictly past `at` (now), never `dueAt`, so offline missed slots catch up at most once.
@@ -282,13 +296,17 @@ export class ReminderEngine {
     return row.sessionId;
   }
 
-  private arm(): void {
+  private arm(attemptedThrough?: number): void {
     this.cancelTimer?.();
     this.cancelTimer = null;
     if (this.closed || !this.started || !this.conn.db.isOpen) return;
-    const next = this.nextScheduleAt();
+    // A failed transaction leaves its row due. Retry on the next scheduled tick or in 60s, never in a zero-delay loop.
+    const now = this.now();
+    const next = attemptedThrough !== undefined && this.logged.size > 0
+      ? (this.conn.prepare(NEXT_AFTER).get(attemptedThrough) as { dueAt: number } | undefined)?.dueAt ?? now + MAX_TIMER_MS
+      : this.nextScheduleAt();
     if (next === null) return;
-    const delay = Math.max(0, Math.min(MAX_TIMER_MS, next - this.now()));
+    const delay = Math.max(0, Math.min(MAX_TIMER_MS, next - now));
     this.cancelTimer = (this.options.setTimer ?? timeoutSet)(() => {
       this.cancelTimer = null;
       this.tick();
