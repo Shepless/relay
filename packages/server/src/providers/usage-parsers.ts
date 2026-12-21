@@ -5,6 +5,196 @@ import { asObject, type Json } from './json';
 import type { UsageReadResult } from './types';
 
 type Window = UsageReadResult['windows'][number];
+type SubscriptionAccount = NonNullable<UsageReadResult['account']>;
+
+const nonEmptyText = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
+
+const PLAN_EXACT: Readonly<Record<string, string>> = {
+  max: 'Max',
+  claude_max: 'Max',
+  pro: 'Pro',
+  claude_pro: 'Pro',
+  prolite: 'Pro',
+  pro_lite: 'Pro',
+  proplus: 'Pro+',
+  pro_plus: 'Pro+',
+  'pro+': 'Pro+',
+  plus: 'Plus',
+  chatgpt_plus: 'Plus',
+  team: 'Team',
+  business: 'Business',
+  enterprise: 'Enterprise',
+  edu: 'Edu',
+  education: 'Edu',
+  free: 'Free',
+  api: 'API',
+  api_key: 'API',
+  console: 'API',
+  ultra: 'Ultra',
+  individual: 'Pro',
+  individual_pro: 'Pro+',
+  individual_max: 'Max',
+  individual_edu: 'EDU',
+};
+
+const PLAN_TOKENS: readonly (readonly [RegExp, string])[] = [
+  [/\benterprise\b/, 'Enterprise'],
+  [/\bteam\b/, 'Team'],
+  [/\bbusiness\b/, 'Business'],
+  [/\bultra\b/, 'Ultra'],
+  [/\bmax\b/, 'Max'],
+  [/\bprolite\b|\bpro\b/, 'Pro'],
+  [/\bplus\b/, 'Plus'],
+  [/\bedu(?:cation)?\b/, 'Edu'],
+  [/\bfree\b/, 'Free'],
+  [/\bapi(?:_key)?\b|\bconsole\b/, 'API'],
+];
+
+/** Normalizes a provider's raw plan slug to a human-readable tier label, or null when unrecognized. */
+export function normalizePlanTier(raw: unknown): string | null {
+  const text = nonEmptyText(raw);
+  if (text === null) return null;
+  const slug = text.toLowerCase().replace(/[\s-]+/g, '_');
+  if (Object.hasOwn(PLAN_EXACT, slug)) return PLAN_EXACT[slug]!;
+  const spaced = slug.replace(/_/g, ' ');
+  return PLAN_TOKENS.find(([pattern]) => pattern.test(spaced))?.[1] ?? null;
+}
+
+const buildAccount = (label: string | null, email: string | null, plan: string | null): SubscriptionAccount | null =>
+  label === null && email === null && plan === null ? null : { label, email, plan };
+
+const isApiKeyAuthMethod = (method: unknown): boolean => method === 'api_key' || method === 'console';
+
+function claudeStatusFields(statusJson: unknown): { loggedOut: boolean; label: string | null; email: string | null; plan: string | null } {
+  const status = asObject(statusJson);
+  if (!status) return { loggedOut: false, label: null, email: null, plan: null };
+  if (status['loggedIn'] === false) return { loggedOut: true, label: null, email: null, plan: null };
+  const plan = normalizePlanTier(status['subscriptionType']) ?? (isApiKeyAuthMethod(status['authMethod']) ? 'API' : null);
+  return {
+    loggedOut: false,
+    label: nonEmptyText(status['orgName']) ?? nonEmptyText(status['displayName']),
+    email: nonEmptyText(status['email']),
+    plan,
+  };
+}
+
+function claudeOauthFields(configJson: unknown): { label: string | null; email: string | null; plan: string | null } {
+  const oauth = asObject(asObject(configJson)?.['oauthAccount']);
+  if (!oauth) return { label: null, email: null, plan: null };
+  return {
+    label: nonEmptyText(oauth['organizationName']) ?? nonEmptyText(oauth['displayName']),
+    email: nonEmptyText(oauth['emailAddress']) ?? nonEmptyText(oauth['email']),
+    plan: normalizePlanTier(oauth['subscriptionType'] ?? oauth['plan'] ?? oauth['planType']),
+  };
+}
+
+/** Extracts Claude account/plan metadata from `claude auth status` JSON, `~/.claude.json` `oauthAccount`, and API-key env fallback. */
+export function parseClaudeAccount(
+  statusJson: unknown,
+  configJson?: unknown,
+  env?: Readonly<Record<string, string>>,
+): SubscriptionAccount | null {
+  const status = claudeStatusFields(statusJson);
+  const apiFallback = nonEmptyText(env?.['ANTHROPIC_API_KEY']) !== null && nonEmptyText(env?.['CLAUDE_CODE_OAUTH_TOKEN']) === null;
+  if (status.loggedOut) return apiFallback ? { label: null, email: null, plan: 'API' } : null;
+  const oauth = claudeOauthFields(configJson);
+  const plan = status.plan ?? oauth.plan ?? (apiFallback ? 'API' : null);
+  return buildAccount(status.label ?? oauth.label, status.email ?? oauth.email, plan);
+}
+
+/** Decodes the JSON payload of a local JWT without signature verification; null on any malformed input. */
+function decodeJwtPayload(token: unknown): Json | null {
+  if (typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length < 2 || !parts[1]) return null;
+  try {
+    return asObject(JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')));
+  } catch {
+    return null;
+  }
+}
+
+function rateLimitsPlan(result: unknown): string | null {
+  const root = asObject(result);
+  const direct = normalizePlanTier(asObject(root?.['rateLimits'])?.['planType']);
+  if (direct !== null) return direct;
+  const byId = asObject(root?.['rateLimitsByLimitId']);
+  if (!byId) return null;
+  for (const bucket of Object.values(byId)) {
+    const plan = normalizePlanTier(asObject(bucket)?.['planType']);
+    if (plan !== null) return plan;
+  }
+  return null;
+}
+
+function codexApiKeyConfigured(acct: Json | null, auth: Json | null, env?: Readonly<Record<string, string>>): boolean {
+  return (
+    acct?.['type'] === 'apiKey' ||
+    auth?.['auth_mode'] === 'apikey' ||
+    (nonEmptyText(auth?.['OPENAI_API_KEY']) !== null && asObject(auth?.['tokens']) === null) ||
+    nonEmptyText(env?.['OPENAI_API_KEY']) !== null
+  );
+}
+
+const firstText = (...values: readonly unknown[]): string | null => values.map(nonEmptyText).find((value) => value !== null) ?? null;
+
+function codexAccountFields(accountResult: unknown): { acct: Json | null; label: string | null; email: string | null; plan: string | null } {
+  const acctRoot = asObject(accountResult);
+  const acct = asObject(acctRoot?.['account']) ?? acctRoot;
+  if (!acct) return { acct: null, label: null, email: null, plan: null };
+  return {
+    acct,
+    label: firstText(acct['name'], acct['organizationName']),
+    email: nonEmptyText(acct['email']),
+    plan: normalizePlanTier(acct['planType'] ?? acct['plan']),
+  };
+}
+
+function codexAuthClaims(authJson: unknown): { auth: Json | null; label: string | null; email: string | null; plan: string | null } {
+  const auth = asObject(authJson);
+  const claims = decodeJwtPayload(asObject(auth?.['tokens'])?.['id_token']);
+  const openaiAuth = asObject(claims?.['https://api.openai.com/auth']);
+  return {
+    auth,
+    label: nonEmptyText(claims?.['name']),
+    email: nonEmptyText(claims?.['email']),
+    plan: normalizePlanTier(openaiAuth?.['chatgpt_plan_type'] ?? claims?.['chatgpt_plan_type']),
+  };
+}
+
+/** Extracts Codex account/plan metadata from `account/rateLimits/read`, `account/read`, `CODEX_HOME/auth.json` JWT claims, and API-key fallback. */
+export function parseCodexAccount(
+  rateLimitsResult: unknown,
+  accountResult?: unknown,
+  authJson?: unknown,
+  env?: Readonly<Record<string, string>>,
+): SubscriptionAccount | null {
+  const live = codexAccountFields(accountResult);
+  const stored = codexAuthClaims(authJson);
+  const fallbackPlan = codexApiKeyConfigured(live.acct, stored.auth, env) ? 'API' : null;
+  const plan = rateLimitsPlan(rateLimitsResult) ?? live.plan ?? stored.plan ?? fallbackPlan;
+  return buildAccount(live.label ?? stored.label, live.email ?? stored.email, plan);
+}
+
+const AGY_PLAN_LINE = /^(?:current\s+)?(?:plan|tier|subscription)\s*(?::|\t|\s{2,})\s*(.+)$/i;
+const AGY_EMAIL_LINE = /^(?:account|email|user)\s*(?::|\t|\s{2,})\s*(\S+@\S+)$/i;
+const AGY_SIGNED_IN_AS = /\bsigned\s+in\s+as\s+(\S+@\S+)/i;
+
+/** Extracts optional plan/tier/account metadata from `agy -p /usage` text or `GEMINI_API_KEY` env fallback. */
+export function parseAntigravityAccount(text: string, env?: Readonly<Record<string, string>>): SubscriptionAccount | null {
+  let plan: string | null = null;
+  let email: string | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === '') continue;
+    const planMatch = AGY_PLAN_LINE.exec(line);
+    if (planMatch && plan === null) plan = normalizePlanTier(planMatch[1]);
+    const emailMatch = AGY_EMAIL_LINE.exec(line) ?? AGY_SIGNED_IN_AS.exec(line);
+    if (emailMatch && email === null) email = nonEmptyText(emailMatch[1]);
+  }
+  if (plan === null && nonEmptyText(env?.['GEMINI_API_KEY']) !== null) plan = 'API';
+  return buildAccount(null, email, plan);
+}
 
 const PERCENT_USED = /(\d+(?:\.\d+)?)\s*%\s*used/i;
 const RESETS = /^resets?\b/i;
@@ -275,6 +465,13 @@ function copilotCappedWindow(base: Window, snapshot: Json): Window[] {
   if (entitlement === null || entitlement <= 0 || remaining === null) return [];
   const used = Math.max(0, entitlement - remaining);
   return [{ ...base, usedPercent: Math.min(100, (used / entitlement) * 100), usedValue: used, limitValue: entitlement, unlimited: false }];
+}
+
+/** Extracts GitHub Copilot account metadata (`label`: login, `plan`: normalized tier) from `copilot_internal/user`. */
+export function parseCopilotAccount(body: unknown): SubscriptionAccount | null {
+  const user = asObject(body);
+  if (!user) return null;
+  return buildAccount(nonEmptyText(user['login']), null, parseCopilotPlan(user));
 }
 
 /**

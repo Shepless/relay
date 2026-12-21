@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { COPILOT_PACKAGE as PACKAGE, type Subscription } from '@relay-v3/contract';
 import { cliUpdateCheck, packageUpdateCheck, preferInstalled } from './acp';
 import { findBinaryOnPath } from './launch';
-import { parseCopilotUserUsage } from './usage-parsers';
+import { parseCopilotAccount, parseCopilotUserUsage } from './usage-parsers';
 import { HttpStatusError, type ProviderPlugin, type ProviderTools, type UsageReadResult } from './types';
 
 const USER_URL = 'https://api.github.com/copilot_internal/user';
@@ -49,7 +49,8 @@ export function copilotPlugin(tools: ProviderTools): ProviderPlugin {
       if (token === null) return { supported: false, windows: [] };
       try {
         const body = await tools.fetchJson(USER_URL, USAGE_TIMEOUT_MS, { ...CLIENT_HEADERS, authorization: `Bearer ${token}` });
-        return { supported: true, signedIn: true, windows: parseCopilotUserUsage(body) };
+        const account = parseCopilotAccount(body);
+        return { supported: true, signedIn: true, windows: parseCopilotUserUsage(body), ...(account === null ? {} : { account }) };
       } catch (error) {
         if (error instanceof HttpStatusError && (error.status === 401 || error.status === 403)) return signedOut;
         // an outage or a changed shape leaves the quota unknown, not wrong

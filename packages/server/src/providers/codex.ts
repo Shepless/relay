@@ -1,11 +1,11 @@
 // The built-in `codex` plugin: Codex's ACP adapter, preferred from PATH, and its usage read from what `codex app-server`
 // answers (no model call), else from the rate-limit events Codex writes to its newest session file.
 import type { Subscription } from '@relay-v3/contract';
-import { open, readdir } from 'node:fs/promises';
+import { open, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ADAPTER_PACKAGES, cliUpdateCheck, packageUpdateCheck, preferInstalled, runsProgram } from './acp';
 import type { ProviderPlugin, ProviderTools, UsageReadResult } from './types';
-import { parseCodexAppServerRateLimits, parseCodexRateLimits } from './usage-parsers';
+import { parseCodexAccount, parseCodexAppServerRateLimits, parseCodexRateLimits } from './usage-parsers';
 
 const ADAPTER_PACKAGE = ADAPTER_PACKAGES['codex-acp']!;
 /** How much of a session file's end is read first: its last rate-limit event is near the end. */
@@ -66,16 +66,56 @@ const codexHome = (tools: ProviderTools, subscription: Subscription, env?: Reado
   env?.['CODEX_HOME'] ?? subscription.launch.env['CODEX_HOME'] ?? join(tools.homeDir, '.codex');
 
 /**
- * The live windows `codex app-server` reports, which cost no model call; [] when it cannot say: an older Codex without
- * it, an API-key-only account (no subscription limits to read), a hang. That is no sign of a lost sign-in, so the
- * session files are read instead.
+ * The live `account/rateLimits/read` answer `codex app-server` reports (no model call); null when it cannot answer: an
+ * older Codex without it, an API-key-only account, or a hang.
  */
-async function liveWindows(tools: ProviderTools, env: Readonly<Record<string, string>>): Promise<UsageReadResult['windows']> {
-  if (!tools.rpc) return [];
+async function liveRateLimits(tools: ProviderTools, env: Readonly<Record<string, string>>): Promise<unknown> {
+  if (!tools.rpc) return null;
   try {
-    return parseCodexAppServerRateLimits(await tools.rpc('codex', ['app-server'], 'account/rateLimits/read', APP_SERVER_TIMEOUT_MS, env));
+    return await tools.rpc('codex', ['app-server'], 'account/rateLimits/read', APP_SERVER_TIMEOUT_MS, env);
   } catch {
-    return [];
+    return null;
+  }
+}
+
+async function liveAccount(tools: ProviderTools, env: Readonly<Record<string, string>>): Promise<unknown> {
+  if (!tools.rpc) return null;
+  try {
+    return await tools.rpc('codex', ['app-server'], 'account/read', APP_SERVER_TIMEOUT_MS, env);
+  } catch {
+    return null;
+  }
+}
+
+async function readAuthJson(home: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(join(home, 'auth.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function readCodexAccount(
+  tools: ProviderTools,
+  home: string,
+  env: Readonly<Record<string, string>>,
+  rateLimitsResult: unknown,
+): Promise<UsageReadResult['account'] | undefined> {
+  const authJson = await readAuthJson(home);
+  const initial = parseCodexAccount(rateLimitsResult, undefined, authJson, env);
+  if (initial?.plan != null || rateLimitsResult === null) return initial ?? undefined;
+  const accountResult = await liveAccount(tools, env);
+  return parseCodexAccount(rateLimitsResult, accountResult, authJson, env) ?? undefined;
+}
+
+async function codexLoginStatus(tools: ProviderTools, env: Readonly<Record<string, string>>): Promise<boolean | undefined> {
+  try {
+    const status = await tools.run('codex', ['login', 'status'], LOGIN_STATUS_TIMEOUT_MS, env);
+    if (status.code === 0) return true;
+    return CODEX_AUTH_LOSS.test(`${status.stdout}\n${status.stderr ?? ''}`) ? false : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+    return undefined;
   }
 }
 
@@ -87,23 +127,19 @@ export function codexPlugin(tools: ProviderTools): ProviderPlugin {
     signInCommand: ({ auth }) => auth.signInCommand ?? 'codex login',
     readUsage: async (subscription, env) => {
       const effectiveEnv = env ?? subscription.launch.env;
-      let signedIn: boolean | undefined;
-      try {
-        const status = await tools.run('codex', ['login', 'status'], LOGIN_STATUS_TIMEOUT_MS, effectiveEnv);
-        if (status.code === 0) {
-          signedIn = true;
-        } else if (CODEX_AUTH_LOSS.test(`${status.stdout}\n${status.stderr ?? ''}`)) {
-          return { supported: true, signedIn: false, windows: [] };
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
-      }
-      const live = await liveWindows(tools, effectiveEnv);
-      if (live.length > 0) return { supported: true, signedIn: true, windows: live };
-      const file = await newestSession(join(codexHome(tools, subscription, effectiveEnv), 'sessions'));
+      const signedIn = await codexLoginStatus(tools, effectiveEnv);
+      if (signedIn === false) return { supported: true, signedIn: false, windows: [] };
+      const home = codexHome(tools, subscription, effectiveEnv);
+      const rateLimitsResult = await liveRateLimits(tools, effectiveEnv);
+      const live = rateLimitsResult === null ? [] : parseCodexAppServerRateLimits(rateLimitsResult);
+      const account = await readCodexAccount(tools, home, effectiveEnv, rateLimitsResult);
+      const withAccount = account === undefined ? {} : { account };
+      if (live.length > 0) return { supported: true, signedIn: true, windows: live, ...withAccount };
+      const file = await newestSession(join(home, 'sessions'));
       const windows = file === null ? [] : await lastRateLimits(file);
       // no session, or a new one with no rate-limit event yet, says nothing: the windows recorded are kept
-      return windows.length === 0 ? { supported: false, windows: [] } : { supported: true, ...(signedIn === undefined ? {} : { signedIn }), windows };
+      if (windows.length === 0) return { supported: false, windows: [], ...withAccount };
+      return { supported: true, ...(signedIn === undefined ? {} : { signedIn }), windows, ...withAccount };
     },
     checkUpdate: (subscription, listed) =>
       runsProgram(subscription, 'codex') ? cliUpdateCheck(tools, subscription.launch.command, '@openai/codex') : packageUpdateCheck(tools, subscription, listed),

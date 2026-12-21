@@ -128,6 +128,7 @@ test('desktop renders header Add project, host meta with update pill, flat rows 
     ['ChatGPT Pro · Weekly', '97', 'destructive'],
   ]);
   expect(document.querySelector('[aria-label="Subscriptions"]')?.textContent).toContain('Signed out');
+  expect(document.querySelector('[aria-label="Subscriptions"]')?.textContent).toContain('Personal · Max · signed in');
 
   click('Update to v3.71.0');
   expect(window.location.hash).toContain('settings=server.updates');

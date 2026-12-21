@@ -11,7 +11,17 @@ import { rpcRequest } from './rpc';
 import { sanitizeEnv } from './launch';
 import { ProviderRegistry } from './registry';
 import { HttpStatusError } from './types';
-import { parseAntigravityUsage, parseClaudeUsage, parseCodexAppServerRateLimits, parseCopilotUserUsage } from './usage-parsers';
+import {
+  normalizePlanTier,
+  parseAntigravityAccount,
+  parseAntigravityUsage,
+  parseClaudeAccount,
+  parseClaudeUsage,
+  parseCodexAccount,
+  parseCodexAppServerRateLimits,
+  parseCopilotAccount,
+  parseCopilotUserUsage,
+} from './usage-parsers';
 
 // Counts the bytes read through any file handle, so a test can prove how much of a session file was read.
 const bytesRead = vi.hoisted(() => ({ total: 0 }));
@@ -401,7 +411,12 @@ test('the copilot plugin prefers the installed CLI, reads usage with the gh toke
   expect(registry.serving(subscription('acp', npx)).key).toBe('copilot');
   expect(registry.serving(subscription('acp', { command: 'opencode', args: [], env: {} })).key).toBe('acp');
 
-  await expect(registry.serving(copilot).readUsage(copilot)).resolves.toMatchObject({ supported: true, signedIn: true, windows: [{ unlimited: true, usedValue: 70_429, unit: 'credits' }] });
+  await expect(registry.serving(copilot).readUsage(copilot)).resolves.toMatchObject({
+    supported: true,
+    signedIn: true,
+    windows: [{ unlimited: true, usedValue: 70_429, unit: 'credits' }],
+    account: { label: null, email: null, plan: 'Business' },
+  });
   expect(fetchJson).toHaveBeenCalledWith('https://api.github.com/copilot_internal/user', expect.any(Number), expect.objectContaining({ authorization: 'Bearer gho_token', 'x-github-api-version': '2025-04-01' }));
   // a token in the environment is used without asking gh
   tools.run.mockClear();
@@ -482,7 +497,10 @@ test('codex usage is read live from app-server with the effective env after the 
 
   tools.rpc.mockResolvedValueOnce(APP_SERVER_ZERO_USE);
   await expect(codex.readUsage(sub)).resolves.toEqual({
-    supported: true, signedIn: true, windows: [{ id: 'primary', label: '7-day limit', scope: null, usedPercent: 0, resetsAt: 1798103860_000, status: null }],
+    supported: true,
+    signedIn: true,
+    windows: [{ id: 'primary', label: '7-day limit', scope: null, usedPercent: 0, resetsAt: 1798103860_000, status: null }],
+    account: { label: null, email: null, plan: 'Pro' },
   });
   expect(tools.rpc).toHaveBeenLastCalledWith('codex', ['app-server'], 'account/rateLimits/read', 10_000, { BASE: '1' });
 
@@ -530,4 +548,58 @@ test('codex session fallback reads at most the last 1 MiB, finding an event insi
   bytesRead.total = 0;
   await expect(codex.readUsage(sub)).resolves.toEqual({ supported: false, windows: [] });
   expect(bytesRead.total).toBe(MIB);
+});
+
+const jwtWith = (payload: Record<string, unknown>): string =>
+  `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.sig`;
+
+test('account/plan parsers normalize tiers across Claude, Codex, Antigravity, and Copilot and fall back gracefully', () => {
+  expect(['max', 'claude_max_5x', 'prolite', 'chatgpt_plus', 'team', 'enterprise', 'edu', 'free', 'api_key', 'stripe_subscription'].map(normalizePlanTier))
+    .toEqual(['Max', 'Max', 'Pro', 'Plus', 'Team', 'Enterprise', 'Edu', 'Free', 'API', null]);
+
+  expect(parseClaudeAccount({ loggedIn: true, email: 'a@example.test', orgName: 'Acme', subscriptionType: 'max' }))
+    .toEqual({ label: 'Acme', email: 'a@example.test', plan: 'Max' });
+  expect(parseClaudeAccount(null, { oauthAccount: { emailAddress: 'b@example.test', displayName: 'Bea', subscriptionType: 'team' } }))
+    .toEqual({ label: 'Bea', email: 'b@example.test', plan: 'Team' });
+  expect(parseClaudeAccount({ loggedIn: false }, null, { ANTHROPIC_API_KEY: 'sk-ant-1' }))
+    .toEqual({ label: null, email: null, plan: 'API' });
+  expect(parseClaudeAccount({ loggedIn: false })).toBeNull();
+
+  const authJson = { tokens: { id_token: jwtWith({ email: 'c@example.test', name: 'Cod', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } }) } };
+  expect(parseCodexAccount(null, null, authJson)).toEqual({ label: 'Cod', email: 'c@example.test', plan: 'Plus' });
+  expect(parseCodexAccount(APP_SERVER_ZERO_USE, { account: { email: 'live@example.test', planType: 'team' } }, authJson))
+    .toEqual({ label: 'Cod', email: 'live@example.test', plan: 'Pro' });
+  expect(parseCodexAccount(null, null, { tokens: { id_token: 'not-a-jwt' } }, { OPENAI_API_KEY: 'sk-1' }))
+    .toEqual({ label: null, email: null, plan: 'API' });
+  expect(parseCodexAccount(null, { account: { type: 'apiKey' } })).toEqual({ label: null, email: null, plan: 'API' });
+  expect(parseCodexAccount(null, null, { auth_mode: 'apikey' })).toEqual({ label: null, email: null, plan: 'API' });
+
+  expect(parseAntigravityAccount(`${AGY_USAGE}\nPlan: Google AI Pro\nAccount: g@example.test\n`))
+    .toEqual({ label: null, email: 'g@example.test', plan: 'Pro' });
+  expect(parseAntigravityAccount(AGY_USAGE)).toBeNull();
+  expect(parseAntigravityAccount(AGY_USAGE, { GEMINI_API_KEY: 'AIza-1' })).toEqual({ label: null, email: null, plan: 'API' });
+
+  expect(parseCopilotAccount({ ...FREE_USER, login: 'octocat' })).toEqual({ label: 'octocat', email: null, plan: 'Free' });
+  expect(parseCopilotAccount({})).toBeNull();
+});
+
+test('claudePlugin and codexPlugin wire account metadata without failing usage reads when unavailable', async () => {
+  const home = join(dir, 'home-acct');
+  mkdirSync(join(home, '.codex'), { recursive: true });
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'cl@example.test', subscriptionType: 'pro' } }));
+  writeFileSync(join(home, '.codex', 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-file' }));
+
+  const tools = fakeTools({ homeDir: home });
+  tools.probe.mockResolvedValue(probeAnswer([], { transcript: '**Current session** — **10%** · Resets 3pm (Europe/London)' }));
+  tools.run.mockResolvedValueOnce({ code: 1, stdout: '', stderr: 'status unsupported' });
+  const registry = new ProviderRegistry(tools);
+
+  await expect(registry.get('claude').readUsage(subscription('claude', { command: 'claude-agent-acp', args: [], env: {} }))).resolves.toMatchObject({
+    supported: true, signedIn: true, account: { label: null, email: 'cl@example.test', plan: 'Pro' },
+  });
+
+  // Codex with API key and no windows still returns account so the service can persist plan: 'API'.
+  await expect(registry.get('codex').readUsage(subscription('codex', { command: 'codex-acp', args: [], env: {} }))).resolves.toEqual({
+    supported: false, windows: [], account: { label: null, email: null, plan: 'API' },
+  });
 });

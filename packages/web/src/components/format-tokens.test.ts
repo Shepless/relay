@@ -1,6 +1,6 @@
 import type { QuotaWindow } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { formatQuotaWindow, resetNote } from './format-tokens';
+import { formatAccountParts, formatPlanLabel, formatQuotaWindow, resetNote } from './format-tokens';
 
 const NOW = 1_000_000;
 const credits: QuotaWindow = { id: 'w', label: 'AI Credits', scope: null, usedPercent: 0, resetsAt: NOW + 60_000, status: null, polledAt: 0, unit: 'credits', usedValue: 62_056, limitValue: null };
@@ -16,4 +16,12 @@ test('a window whose reset has passed counts nothing used, and no longer repeats
   expect(resetNote(stale, NOW)).toBeNull();
   expect(resetNote({ ...stale, resetsAt: NOW + 1 }, NOW)).toMatch(/^resets /);
   expect(resetNote({ ...stale, resetsAt: null }, NOW)).toBe('exhausted');
+});
+
+test('formatPlanLabel normalizes slugs without leaking raw lowercase strings, and formatAccountParts deduplicates matching label/plan', () => {
+  expect(['prolite', 'api_key', 'team', 'EDU', 'Max', 'custom_beta_slug', null].map(formatPlanLabel))
+    .toEqual(['Pro', 'API', 'Team', 'EDU', 'Max', null, null]);
+  expect(formatAccountParts({ label: 'Personal', email: 'me@example.test', plan: 'Max' })).toEqual(['Personal', 'Max']);
+  expect(formatAccountParts({ label: 'Personal', email: 'me@example.test', plan: 'prolite' }, true)).toEqual(['Personal', 'me@example.test', 'Pro']);
+  expect(formatAccountParts({ label: 'Pro', email: null, plan: 'pro' })).toEqual(['Pro']);
 });

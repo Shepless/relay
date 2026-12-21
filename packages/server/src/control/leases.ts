@@ -108,6 +108,15 @@ export class LeaseArbiter {
     for (const [key, past] of this.decayed) if (decay(past, now) < 1) this.decayed.delete(key);
   }
 
+  /** Whether any unexpired `agent` or `chat` lease is currently held or queued on the host. */
+  hasActiveAgentOrChatWork(): boolean {
+    this.expire(this.options.now());
+    for (const lease of this.held.values()) {
+      if (lease.kind === 'agent' || lease.kind === 'chat') return true;
+    }
+    return this.waiters.agent.length > 0 || this.waiters.chat.length > 0;
+  }
+
   /**
    * Re-partitions the host's cores live. Held leases are never revoked (a kind over its new cap just grants nothing
    * until enough end); a kind whose cap grew grants its waiters at once.

@@ -2,7 +2,7 @@ import { effectiveUsagePercent, quotaWindowsFor, type QuotaWindow, type Subscrip
 import { useState, type ComponentProps } from 'react';
 import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
-import { formatQuotaWindow, resetNote } from './format-tokens';
+import { formatAccountParts, formatQuotaWindow, resetNote } from './format-tokens';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Button } from './relay/Button';
@@ -141,9 +141,7 @@ function modelSummary(subscription: Subscription): string {
 
 function metaText(subscription: Subscription): string {
   const { id, auth, version, toolBridge } = subscription;
-  const accountParts = auth.signedIn
-    ? [auth.account?.label, auth.account?.email, auth.account?.plan].filter((part): part is string => typeof part === 'string' && part !== '')
-    : ['Signed out'];
+  const accountParts = auth.signedIn ? formatAccountParts(auth.account, true) : ['Signed out'];
   const ver = version.current === null ? 'Connector version unknown' : versionText(version.current);
   const trying = version.trying === null ? null : `trying ${versionText(version.trying)}…`;
   return [

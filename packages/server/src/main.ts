@@ -434,7 +434,7 @@ previewSweep.unref();
 
 let notifySubscriptions = (): void => undefined;
 const authFlows = new AuthFlowManager({ now: Date.now, onChange: () => notifySubscriptions() });
-const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets, authFlows);
+const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets, authFlows, () => !leases.hasActiveAgentOrChatWork());
 /** One shared, cached scan of the host's tools: the `host` view, `global.server.status` and `global.host.environment` all read it. */
 const probeRun = commandRunner(probeEnvOf(process.env));
 const hostProbe = new HostProbe({

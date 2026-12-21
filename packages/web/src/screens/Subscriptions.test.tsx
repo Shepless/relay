@@ -94,6 +94,7 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
     }),
   ]);
   const claude = card('Claude Code');
+  expect(claude.textContent).toContain('owner@example.test · Max');
   expect(Array.from(claude.querySelectorAll('[role="progressbar"]')).map((meter) => [meter.getAttribute('aria-valuenow'), meter.getAttribute('data-tone')])).toEqual([['0', 'primary'], ['40', 'primary']]);
   expect(() => buttonIn(claude, 'Carry on')).toThrow();
   const work = card('OpenCode Work');

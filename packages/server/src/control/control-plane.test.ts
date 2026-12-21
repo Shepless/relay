@@ -1283,3 +1283,110 @@ test('host.mcp.resolve answers the calling engine\'s own project only, and pushM
     { type: 'snapshot.mcp', servers: [{ id: 'both', slug: 'both', scope: 'all_agents' }, { id: 'only-b', slug: 'only-b', scope: 'all_agents' }] },
   ]);
 });
+
+test('usage reads persist account metadata (even when windows are unsupported) and logout clears account_json', async () => {
+  const clock = { now: 1_000 };
+  const tools = fakeTools({
+    rpc: vi.fn(async () => {
+      throw new Error('rate limits unavailable');
+    }),
+    run: vi.fn(async () => ({ code: 0, stdout: '' })),
+  });
+  const store = controlStore(clock);
+  const service = new SubscriptionService(store, fakeEngines([]), tools, () => clock.now);
+  service.add({ op: 'add', id: 'codex', providerKey: 'codex', label: 'Codex', launch: { command: 'codex-acp', args: [], env: { OPENAI_API_KEY: 'sk-test' } } });
+  const existing = { id: 'primary', label: '5-hour limit', scope: null, usedPercent: 12, resetsAt: clock.now + 3_600_000, status: null };
+  store.subscriptions.replaceQuotaWindows('codex', [existing], clock.now, true);
+
+  await service.refreshUsage('codex', true);
+  expect(store.subscriptions.get('codex')).toMatchObject({
+    auth: { signedIn: true, account: { label: null, email: null, plan: 'API' } },
+    quotaWindows: [{ id: 'primary', usedPercent: 12 }],
+  });
+
+  await service.signIn({ op: 'logout', id: 'codex' });
+  expect(store.subscriptions.get('codex')?.auth.account).toBeNull();
+});
+
+test('refreshIdleUsage throttles registry checks hourly and silently auto-updates only when idle, never retrying failed or undone versions', async () => {
+  const clock = { now: 1_000 };
+  let idle = false;
+  let registryVersion = '1.1.0';
+  let probeShouldFail = false;
+  const fetchJson = vi.fn(async () => ({
+    agents: [{ id: 'oc', version: registryVersion, distribution: { npx: { package: `opencode-ai@${registryVersion}` } } }],
+  }));
+  const probe = vi.fn<ProviderTools['probe']>(async (launch) => {
+    if (probeShouldFail && launch.args.some((arg) => arg.includes(registryVersion))) throw new Error('bad release');
+    const matched = /opencode-ai@([0-9.]+)/.exec(launch.args.join(' '))?.[1] ?? '1.0.0';
+    return probeAnswer(['opus'], { agentVersion: matched });
+  });
+  const tools = fakeTools({ fetchJson, probe });
+  const store = controlStore(clock);
+  const authFlows = new AuthFlowManager({
+    now: () => clock.now,
+    drivers: new Map([
+      ['acp', {
+        key: 'acp',
+        start: async (_ctx, hooks) => {
+          hooks.setWaiting({ kind: 'device_code', url: 'https://auth.example.test', code: 'ABCD-1234', prompt: 'Sign in', expiresAt: null });
+          return {};
+        },
+      }],
+    ]),
+  });
+  const service = new SubscriptionService(store, fakeEngines([]), tools, () => clock.now, undefined, authFlows, () => idle);
+  service.add({ op: 'add', id: 'oc', providerKey: 'acp', label: 'OpenCode', launch: { command: 'npx', args: ['-y', 'opencode-ai@1.0.0', 'acp'], env: {} } });
+  service.add({ op: 'add', id: 'own', providerKey: 'acp', label: 'Own', launch: { command: '/opt/own/agent', args: [], env: {} } });
+  store.subscriptions.recordVersion('own', { current: '1.0.0', available: '2.0.0', packageName: null, updateKind: 'own', trying: null, note: null });
+
+  // Busy host: neither registry check nor auto-update runs.
+  await service.refreshIdleUsage();
+  expect(fetchJson).not.toHaveBeenCalled();
+  expect(store.subscriptions.get('oc')?.launch.args).toEqual(['-y', 'opencode-ai@1.0.0', 'acp']);
+
+  // Active auth flow skips that subscription even while host is idle.
+  idle = true;
+  await authFlows.start({
+    subscription: store.subscriptions.get('oc')!,
+    env: {},
+    runProgram: tools.run,
+    probeAcp: () => probeAnswer(['opus']) as never,
+    signInCommand: 'opencode',
+  });
+  await service.refreshIdleUsage();
+  expect(fetchJson).toHaveBeenCalledTimes(1);
+  expect(store.subscriptions.get('oc')?.launch.args).toEqual(['-y', 'opencode-ai@1.0.0', 'acp']);
+  expect(store.subscriptions.get('own')?.version.current).toBe('1.0.0');
+  await authFlows.cancel('oc');
+
+  // Within the same hour, registry check is throttled; already-known available version auto-applies when idle.
+  clock.now += 15 * 60_000;
+  await service.refreshIdleUsage();
+  expect(fetchJson).toHaveBeenCalledTimes(1);
+  expect(store.subscriptions.get('oc')).toMatchObject({
+    launch: { args: ['-y', 'opencode-ai@1.1.0', 'acp'] },
+    version: { current: '1.1.0', available: null, note: { bad: false, undo: '1.0.0' } },
+  });
+
+  // Owner rolls back via Undo to 1.0.0: next hourly check finds 1.1.0 again, but auto-update skips it.
+  await service.update('oc', '1.0.0');
+  expect(store.subscriptions.get('oc')?.version.current).toBe('1.0.0');
+  clock.now += 60 * 60_000;
+  await service.refreshIdleUsage();
+  expect(fetchJson).toHaveBeenCalledTimes(2);
+  expect(store.subscriptions.get('oc')?.version.available).toBe('1.1.0');
+  expect(store.subscriptions.get('oc')?.launch.args).toEqual(['-y', 'opencode-ai@1.0.0', 'acp']);
+
+  // A newer candidate 1.2.0 is tried; when it fails probe-before-switch, it is never retried on later idle ticks.
+  registryVersion = '1.2.0';
+  probeShouldFail = true;
+  clock.now += 60 * 60_000;
+  await service.refreshIdleUsage();
+  expect(store.subscriptions.get('oc')?.version.note?.bad).toBe(true);
+  const attemptsAfterFailure = probe.mock.calls.filter(([launch]) => launch.args.some((arg) => arg.includes('1.2.0'))).length;
+  expect(attemptsAfterFailure).toBe(1);
+  clock.now += 60 * 60_000;
+  await service.refreshIdleUsage();
+  expect(probe.mock.calls.filter(([launch]) => launch.args.some((arg) => arg.includes('1.2.0'))).length).toBe(1);
+});

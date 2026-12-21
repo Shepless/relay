@@ -59,6 +59,8 @@ export interface UsageReadResult {
   readonly supported: boolean;
   readonly signedIn?: boolean;
   readonly windows: readonly Omit<QuotaWindow, 'polledAt'>[];
+  /** Account/plan metadata discovered without a model call; `undefined` preserves what is stored. */
+  readonly account?: Subscription['auth']['account'];
 }
 
 export type UpdateCheckResult = Pick<SubscriptionVersion, 'current' | 'available' | 'packageName' | 'updateKind'>;

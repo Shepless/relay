@@ -2,7 +2,7 @@
 // updates itself in place with the static `agy update`.
 import { cliUpdateCheck, runsProgram } from './acp';
 import type { ProviderPlugin, ProviderTools } from './types';
-import { parseAntigravityUsage } from './usage-parsers';
+import { parseAntigravityAccount, parseAntigravityUsage } from './usage-parsers';
 
 const USAGE_TIMEOUT_MS = 60_000;
 const AUTH_LOSS_PATTERN = /not logged in|unauthenticated|auth(?:entication)?\s+(?:required|failed|expired)|login\s+required|token\s+expired|401/i;
@@ -14,12 +14,14 @@ export function agyPlugin(tools: ProviderTools): ProviderPlugin {
     resolveLaunch: (subscription) => subscription.launch,
     signInCommand: ({ auth }) => auth.signInCommand ?? 'agy',
     readUsage: async (subscription, env) => {
-      const { code, stdout, stderr } = await tools.run(subscription.launch.command, ['-p', '/usage'], USAGE_TIMEOUT_MS, env ?? subscription.launch.env);
+      const effectiveEnv = env ?? subscription.launch.env;
+      const { code, stdout, stderr } = await tools.run(subscription.launch.command, ['-p', '/usage'], USAGE_TIMEOUT_MS, effectiveEnv);
       if (code !== 0) {
         if (AUTH_LOSS_PATTERN.test(`${stdout}\n${stderr ?? ''}`)) return { supported: true, signedIn: false, windows: [] };
         throw new Error(`${subscription.label} could not print its usage (exit ${code})`);
       }
-      return { supported: true, signedIn: true, windows: parseAntigravityUsage(stdout) };
+      const account = parseAntigravityAccount(stdout, effectiveEnv);
+      return { supported: true, signedIn: true, windows: parseAntigravityUsage(stdout), ...(account === null ? {} : { account }) };
     },
     checkUpdate: async (subscription, listed) => {
       const checked = await cliUpdateCheck(tools, subscription.launch.command, null);

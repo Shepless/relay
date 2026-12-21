@@ -338,3 +338,26 @@ test('with no capacity at the present pressure, a queue is not weighed nor any l
   expect(answers().length).toBeGreaterThan(0);
   expect(acquire).toHaveBeenCalled();
 });
+
+test('hasActiveAgentOrChatWork tracks unexpired agent/chat leases and waiters, ignoring test leases', () => {
+  const { clock, leases, answers, ask, release } = arbiter({ vars: { RELAY_AGENT_CAP: '1', RELAY_CHAT_CAP: '1' } });
+  expect(leases.hasActiveAgentOrChatWork()).toBe(false);
+
+  ask('p-a', 't1', 'test');
+  const [testGrant] = answers();
+  expect(leases.hasActiveAgentOrChatWork()).toBe(false);
+  release('p-a', leaseOf(testGrant));
+
+  ask('p-a', 'a1', 'agent');
+  const [agentGrant] = answers();
+  expect(leases.hasActiveAgentOrChatWork()).toBe(true);
+  clock.now += 60_001; // expires the lease
+  expect(leases.hasActiveAgentOrChatWork()).toBe(false);
+
+  ask('p-a', 'c1', 'chat');
+  const [chatGrant] = answers();
+  expect(leases.hasActiveAgentOrChatWork()).toBe(true);
+  release('p-a', leaseOf(chatGrant));
+  expect(leases.hasActiveAgentOrChatWork()).toBe(false);
+  void agentGrant;
+});

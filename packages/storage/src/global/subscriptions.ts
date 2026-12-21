@@ -404,16 +404,30 @@ export class SubscriptionsStore {
   }
 
   /**
-   * Puts `windows` (those its provider counts) in place of every window the subscription had, and its sign-in when given, in one transaction with
-   * one change. False (and nothing written) when there is no such subscription.
+   * Puts `windows` (those its provider counts) in place of every window the subscription had, and its sign-in and
+   * account metadata when given (`undefined` keeps the stored account; `null` clears it), in one transaction with one
+   * change. False (and nothing written) when there is no such subscription.
    */
-  replaceQuotaWindows(id: string, windows: readonly QuotaWindowInput[], polledAt: number, signedIn?: boolean): boolean {
+  replaceQuotaWindows(
+    id: string,
+    windows: readonly QuotaWindowInput[],
+    polledAt: number,
+    signedIn?: boolean,
+    account?: Subscription['auth']['account'],
+  ): boolean {
     return this.conn.transaction(() => {
       const touched = this.conn
         .prepare(`UPDATE subscriptions SET signed_in = COALESCE(?1, signed_in),
           status = CASE WHEN ?1 = 0 THEN 'auth_required' WHEN ?1 = 1 AND status = 'auth_required' THEN 'ready' ELSE status END,
-          updated_at = ?2 WHERE id = ?3 RETURNING provider_key AS providerKey`)
-        .get(signedIn === undefined ? null : flag(signedIn), this.now(), id) as { providerKey: string } | undefined;
+          account_json = CASE WHEN ?2 = 1 THEN ?3 ELSE account_json END,
+          updated_at = ?4 WHERE id = ?5 RETURNING provider_key AS providerKey`)
+        .get(
+          signedIn === undefined ? null : flag(signedIn),
+          flag(account !== undefined),
+          account === undefined || account === null ? null : JSON.stringify(account),
+          this.now(),
+          id,
+        ) as { providerKey: string } | undefined;
       if (!touched) return false;
       this.conn.prepare('DELETE FROM subscription_quota_windows WHERE subscription_id = ?').run(id);
       const insert = this.conn.prepare(INSERT_WINDOW);
@@ -421,6 +435,19 @@ export class SubscriptionsStore {
       this.conn.changed(TABLE, id);
       return true;
     });
+  }
+
+  /** Updates only the stored account metadata for `id` without touching quota windows or status; false when absent. */
+  setAccount(id: string, account: Subscription['auth']['account']): boolean {
+    return writeOne(
+      this.conn,
+      TABLE,
+      id,
+      'UPDATE subscriptions SET account_json = ?, updated_at = ? WHERE id = ?',
+      account === null ? null : JSON.stringify(account),
+      this.now(),
+      id,
+    );
   }
 
   /** Adds or refreshes one window (a reading the tool pushed by itself); false when there is no such subscription. */

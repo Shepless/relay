@@ -1,7 +1,7 @@
 import { effectiveUsagePercent, quotaWindowsFor, type QuotaWindow, type Subscription } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { AddProjectModal } from '../components/AddProjectModal';
-import { formatQuotaWindow, resetNote } from '../components/format-tokens';
+import { formatAccountParts, formatQuotaWindow, resetNote } from '../components/format-tokens';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { Monogram } from '../components/relay/Badge';
 import { BrandIcon } from '../components/relay/BrandIcon';
@@ -382,7 +382,8 @@ function SubscriptionsSkeleton() {
 function SubscriptionRow({ subscription, now }: { readonly subscription: Subscription; readonly now: number }) {
   const { label, auth, providerKey, quotaWindows } = subscription;
   const windows = quotaWindowsFor(providerKey, quotaWindows);
-  const account = auth.account?.label ?? auth.account?.plan ?? null;
+  const accountParts = formatAccountParts(auth.account);
+  const account = accountParts.length > 0 ? accountParts.join(' · ') : null;
   const subtitle = auth.signedIn ? (account ? `${account} · signed in` : 'Signed in') : account;
   return (
     <FlatListRow className={cn(TILE_DIVIDER, 'hover:bg-transparent focus-within:bg-transparent')}>

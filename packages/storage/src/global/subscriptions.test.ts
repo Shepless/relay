@@ -170,6 +170,20 @@ test('subscription secrets store sealed blobs, project masked hints only, reject
   expect(store.subscriptions.replaceQuotaWindows('codex', [window('5h', 20, null)], 2_300, true)).toBe(true);
   expect(store.subscriptions.get('codex')).toMatchObject({ status: 'error', auth: { signedIn: true } });
 
+  // `replaceQuotaWindows` persists `account` when given, preserves it when undefined, and clears it on null;
+  // `setAccount` updates account metadata without touching quota windows or status.
+  const acct = { label: 'Personal', email: 'me@example.test', plan: 'Pro' };
+  expect(store.subscriptions.replaceQuotaWindows('codex', [window('5h', 25, null)], 2_400, true, acct)).toBe(true);
+  expect(store.subscriptions.get('codex')?.auth.account).toEqual(acct);
+  expect(store.subscriptions.replaceQuotaWindows('codex', [window('5h', 30, null)], 2_500, true)).toBe(true);
+  expect(store.subscriptions.get('codex')?.auth.account).toEqual(acct);
+  const updated = { label: null, email: 'me@example.test', plan: 'Team' };
+  expect(store.subscriptions.setAccount('codex', updated)).toBe(true);
+  expect(store.subscriptions.setAccount('missing', updated)).toBe(false);
+  expect(store.subscriptions.get('codex')).toMatchObject({ status: 'error', auth: { account: updated }, quotaWindows: [{ usedPercent: 30 }] });
+  expect(store.subscriptions.replaceQuotaWindows('codex', [], 2_600, false, null)).toBe(true);
+  expect(store.subscriptions.get('codex')?.auth.account).toBeNull();
+
   expect(announced.filter(([table]) => table === 'subscriptions').length).toBeGreaterThan(0);
 });
 

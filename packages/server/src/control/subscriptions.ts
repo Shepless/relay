@@ -27,6 +27,10 @@ const MAX_SECRET_VALUE = 4_096;
 /** Grace window after a fresh sign-in during which stale worker auth-failure reports are ignored. */
 const FRESH_AUTH_GRACE_MS = 10_000;
 const MAX_AUTH_FAILURE_REASON = 300;
+/** Minimum spacing between registry version checks run during background idle maintenance. */
+const AUTO_UPDATE_CHECK_INTERVAL_MS = 60 * 60_000;
+/** Cap on remembered failed/undone auto-update target versions per subscription. */
+const MAX_SKIPPED_AUTO_UPDATES = 32;
 
 type Change<Op extends string> = Extract<RpcInput<'global.subscriptions.change'>, { op: Op }>;
 type BuiltIn = ReturnType<GlobalStore['subscriptions']['builtIn']>;
@@ -83,6 +87,9 @@ function exhausted(subscription: Subscription, now: number): boolean {
   return blocked.some((window) => window.scope === null) || (windows.length > 0 && blocked.length === windows.length);
 }
 
+const isActiveAuthPhase = (flow: Subscription['auth']['authFlow']): boolean =>
+  flow != null && (flow.phase === 'starting' || flow.phase === 'waiting' || flow.phase === 'verifying');
+
 /** Whether `latest` still runs the tool `probed` was: the same provider and launch. */
 const sameTool = (probed: Subscription, latest: Subscription): boolean =>
   probed.providerKey === latest.providerKey && JSON.stringify(probed.launch) === JSON.stringify(latest.launch);
@@ -112,6 +119,10 @@ export class SubscriptionService {
   private idleRefresh: Promise<void> | null = null;
   /** Timestamp of the last fresh sign-in verification per subscription, for the 10s stale-report grace window. */
   private readonly recentlyAuthedAt = new Map<string, number>();
+  /** Last time background idle maintenance checked registries for connector updates. */
+  private lastUpdateCheckAt: number | null = null;
+  /** Target versions per subscription that already failed auto-update or were rolled back via Undo. */
+  private readonly skippedAutoUpdates = new Map<string, Set<string>>();
   /** The catalog engines were last given, so workflows are pushed again only when it changed. */
   private publishedCatalog: string;
 
@@ -122,6 +133,7 @@ export class SubscriptionService {
     private readonly now: () => number = Date.now,
     private readonly secrets?: SecretBox,
     private readonly authFlows: AuthFlowManager = new AuthFlowManager({ now }),
+    private readonly isIdle: () => boolean = () => false,
   ) {
     // a probe or update the last run was in the middle of when it stopped will never finish: settle it before anyone reads it
     store.subscriptions.resetTransientStates();
@@ -197,7 +209,10 @@ export class SubscriptionService {
     const newTool = !sameTool(existing, { ...existing, providerKey, launch });
     const version = newTool ? { version: versionFor(launch, this.store.subscriptions.builtIn(providerKey)) } : {};
     this.store.subscriptions.save({ id: existing.id, label: input.label ?? existing.label, providerKey, launch, ...version, ...bridgeOf(input) });
-    if (newTool) this.reading.delete(existing.id); // a read of the old tool says nothing of the new one
+    if (newTool) {
+      this.reading.delete(existing.id); // a read of the old tool says nothing of the new one
+      this.skippedAutoUpdates.delete(existing.id);
+    }
     this.publish();
     // what the old tool offered says nothing of the new one: it is asked at once, after any probe of the old one
     if (!newTool) return;
@@ -210,6 +225,7 @@ export class SubscriptionService {
     const hadSecrets = this.secrets !== undefined && this.store.subscriptions.listSecretRows(id).length > 0;
     if (!this.store.subscriptions.remove(id)) throw new Error(`No subscription ${id}`);
     this.recentlyAuthedAt.delete(id);
+    this.skippedAutoUpdates.delete(id);
     this.reading.delete(id); // a read finishing later must not write over an account added under this id
     void this.authFlows.cancel(id);
     if (hadSecrets) pushSecrets(this.resolveAllSecrets(), this.engines);
@@ -243,22 +259,80 @@ export class SubscriptionService {
 
   /**
    * Reads the usage of every subscription that is neither updating nor signing in, unless one full window keeps it
-   * exhausted. A run still under way is joined, so a slow tool never piles up reads. A failure is logged, never thrown.
+   * exhausted, then checks and silently applies eligible connector updates while the host is idle (`isIdle()`).
+   * A run still under way is joined, so a slow tool never piles up reads. A failure is logged, never thrown.
    */
   refreshIdleUsage(): Promise<void> {
     this.idleRefresh ??= (async () => {
       const now = this.now();
-      const targets = this.store.subscriptions.list().filter((subscription) => !exhausted(subscription, now) && !this.updating.has(subscription.id) && this.authFlows.get(subscription.id) === null);
+      const targets = this.store.subscriptions.list().filter((subscription) => !exhausted(subscription, now) && !this.updating.has(subscription.id) && !isActiveAuthPhase(this.authFlows.get(subscription.id)));
       try {
         await settleAll(targets.map((subscription) => this.readUsage(subscription)), 'usage reads');
       } catch (error) {
         console.error(`relay-server: periodic usage read: ${messageOf(error)}`);
+      }
+      try {
+        await this.autoUpdateIdle(this.now());
+      } catch (error) {
+        console.error(`relay-server: idle connector auto-update: ${messageOf(error)}`);
       } finally {
         this.idleRefresh = null;
         this.publish();
       }
     })();
     return this.idleRefresh;
+  }
+
+  /** Hourly checks for connector updates while idle, then silently applies eligible `available` targets. */
+  private async autoUpdateIdle(now: number): Promise<void> {
+    if (!this.isIdle()) return;
+    if (this.lastUpdateCheckAt === null || now - this.lastUpdateCheckAt >= AUTO_UPDATE_CHECK_INTERVAL_MS) {
+      this.lastUpdateCheckAt = now;
+      try {
+        await this.checkUpdates();
+      } catch (error) {
+        console.error(`relay-server: idle update check: ${messageOf(error)}`);
+      }
+    }
+    for (const subscription of this.store.subscriptions.list()) {
+      if (!this.isIdle()) return;
+      const target = this.autoUpdateCandidate(subscription);
+      if (target === null) continue;
+      // Record before attempting so a failed, hung, or version-unchanged candidate is never retried automatically.
+      this.recordSkippedAutoUpdate(subscription.id, target);
+      try {
+        await this.update(subscription.id, target);
+      } catch (error) {
+        console.error(`relay-server: auto-update of ${subscription.id} to ${target}: ${messageOf(error)}`);
+      }
+    }
+  }
+
+  private autoUpdateCandidate(subscription: Subscription): string | null {
+    const available = subscription.version.available;
+    if (
+      subscription.version.updateKind === 'own' ||
+      available === null ||
+      available === subscription.version.current ||
+      subscription.version.trying !== null ||
+      this.updating.has(subscription.id) ||
+      this.probing.has(subscription.id) ||
+      this.reading.has(subscription.id) ||
+      isActiveAuthPhase(this.authFlows.get(subscription.id)) ||
+      this.skippedAutoUpdates.get(subscription.id)?.has(available) === true
+    ) return null;
+    return available;
+  }
+
+  private recordSkippedAutoUpdate(id: string, version: string): void {
+    let seen = this.skippedAutoUpdates.get(id);
+    if (!seen) {
+      seen = new Set();
+      this.skippedAutoUpdates.set(id, seen);
+    }
+    seen.delete(version);
+    if (seen.size >= MAX_SKIPPED_AUTO_UPDATES) seen.delete(seen.values().next().value!);
+    seen.add(version);
   }
 
   async checkUpdates(id?: string): Promise<void> {
@@ -277,11 +351,20 @@ export class SubscriptionService {
    */
   async update(id: string, targetVersion?: string): Promise<void> {
     if (this.updating.has(id)) throw new Error(`${id} is already updating`);
-    this.require(id);
+    const before = this.require(id);
+    const undoFrom =
+      targetVersion !== undefined && before.version.note?.undo === targetVersion
+        ? [before.version.current, parsePackageSpec(before.launch)?.version].filter(
+            (version): version is string => typeof version === 'string' && version !== '' && version !== targetVersion,
+          )
+        : [];
     const priorProbe = this.probing.get(id); // taken now: a probe asked for later waits for this update instead
     const running = (async () => {
       await priorProbe;
       await this.updater.update(this.require(id), targetVersion, this.resolveSecrets(id));
+      if (undoFrom.length > 0 && this.store.subscriptions.get(id)?.version.note?.bad === false) {
+        for (const version of undoFrom) this.recordSkippedAutoUpdate(id, version);
+      }
     })().finally(() => this.updating.delete(id));
     this.updating.set(id, running);
     await running;
@@ -539,11 +622,20 @@ export class SubscriptionService {
     const launch = withSecretEnv(subscription.launch, secretEnv);
     const merged = launch === subscription.launch ? subscription : { ...subscription, launch };
     const usage = await this.providers.serving(subscription).readUsage(merged, merged.launch.env);
-    if (!usage.supported) return;
     // the store write below is synchronous: nothing can invalidate this read between the check and the write
     const latest = this.store.subscriptions.get(subscription.id);
     if (this.reading.get(subscription.id) !== read || !latest || !sameTool(subscription, latest)) return;
-    this.store.subscriptions.replaceQuotaWindows(subscription.id, quotaWindowsFor(subscription.providerKey, usage.windows), this.now(), usage.signedIn);
+    if (!usage.supported) {
+      if (usage.account !== undefined) this.store.subscriptions.setAccount(subscription.id, usage.account);
+      return;
+    }
+    this.store.subscriptions.replaceQuotaWindows(
+      subscription.id,
+      quotaWindowsFor(subscription.providerKey, usage.windows),
+      this.now(),
+      usage.signedIn,
+      usage.account,
+    );
   }
 
   /** Decrypted environment secrets for one subscription; unreadable rows are omitted and logged without throwing. */
