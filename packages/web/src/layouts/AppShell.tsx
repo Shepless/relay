@@ -136,10 +136,10 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onReload, 
     onNavigate();
     closeSettings(location);
   };
-  return (
+  const footer = (
     <footer className="pt-2 pb-3">
       <div data-settings-dock className={cn('mb-2', !touch && 'pointer-events-auto')}>
-        <SettingsDock activeSection={activeSection} touch={touch} offline={offline} updateAvailable={updateTo !== null} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
+        <SettingsDock activeSection={activeSection} touch={touch} offline={offline} onPick={(id) => (activeSection === id ? close() : go(settingsOverlayHref(location, id)))} />
       </div>
       {!offline && version !== null && onReload !== null ? (
         <button
@@ -156,18 +156,18 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onReload, 
             <span aria-hidden="true" className={cn('size-1.5 rounded-full', offline ? 'bg-muted-foreground' : 'bg-success')} />
             {offline ? 'Offline' : 'Connected'}
           </span>
-          {version !== null && <><span aria-hidden className="shrink-0">·</span><VersionLine version={version} updateTo={updateTo} offline={offline} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} /></>}
+          {version !== null && <><span aria-hidden className="shrink-0">·</span><VersionLine version={version} updateTo={updateTo} offline={offline} touch={touch} href={settingsOverlayHref(location, 'server', 'updates')} onOpen={go} /></>}
         </div>
       )}
     </footer>
   );
+  return touch ? footer : <TooltipProvider>{footer}</TooltipProvider>;
 }
 
 interface SettingsDockProps {
   readonly activeSection: SettingsSection | null;
   readonly touch: boolean;
   readonly offline: boolean;
-  readonly updateAvailable: boolean;
   readonly onPick: (id: SettingsSection) => void;
 }
 
@@ -179,12 +179,12 @@ const DOCK_SHORT_LABEL: Readonly<Record<SettingsSection, string>> = {
   server: 'Server',
 };
 
-const dockLabel = (id: SettingsSection, name: string, offline: boolean, updateAvailable: boolean): string =>
-  offline ? `${name}, unavailable while offline` : id === 'server' && updateAvailable ? `${name}, update available` : name;
+const dockLabel = (name: string, offline: boolean): string =>
+  offline ? `${name}, unavailable while offline` : name;
 
-/** One icon per System settings area, in `SETTINGS_NAV`'s order; Server & Updates is dotted while an update waits. Touch screens show short labels with no tooltips. */
-function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }: SettingsDockProps) {
-  const toolbar = (
+/** One icon per System settings area, in `SETTINGS_NAV`'s order. Touch screens show short labels with no tooltips. */
+function SettingsDock({ activeSection, touch, offline, onPick }: SettingsDockProps) {
+  return (
     <div role="toolbar" aria-label="System settings" className={touch ? 'grid grid-cols-5 gap-0.5' : 'flex justify-between'}>
       {SETTINGS_NAV.map((item) => {
         const active = activeSection === item.id;
@@ -193,7 +193,7 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
             type="button"
             aria-haspopup="dialog"
             aria-expanded={active}
-            aria-label={dockLabel(item.id, item.label, offline, updateAvailable)}
+            aria-label={dockLabel(item.label, offline)}
             data-settings-section={item.id}
             disabled={offline}
             onClick={() => onPick(item.id)}
@@ -205,7 +205,6 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
           >
             <Icon name={NAV_ICON[item.id]} size={18} />
             {touch && <span className="max-w-full truncate text-[10px] leading-3 font-medium">{DOCK_SHORT_LABEL[item.id]}</span>}
-            {item.id === 'server' && updateAvailable && !offline && <span aria-hidden="true" className="absolute top-1 left-[calc(50%+4px)] size-1.5 rounded-full bg-primary ring-2 ring-sidebar" />}
           </button>
         );
         return touch ? (
@@ -219,7 +218,6 @@ function SettingsDock({ activeSection, touch, offline, updateAvailable, onPick }
       })}
     </div>
   );
-  return touch ? toolbar : <TooltipProvider>{toolbar}</TooltipProvider>;
 }
 
 const LEADING_BTN = 'relative grid size-9 touch-target cursor-pointer shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary';
@@ -252,6 +250,7 @@ interface VersionLineProps {
   readonly version: string;
   readonly updateTo: string | null;
   readonly offline: boolean;
+  readonly touch: boolean;
   /** Server & Updates' Updates tab, over the page the owner is on. */
   readonly href: string;
   readonly onOpen: (href: string) => void;
@@ -260,20 +259,32 @@ interface VersionLineProps {
 /**
  * The running version and, when there is one, the update to take (not while offline, when settings cannot open).
  */
-function VersionLine({ version, updateTo, offline, href, onOpen }: VersionLineProps) {
+function VersionLine({ version, updateTo, offline, touch, href, onOpen }: VersionLineProps) {
   const pill = 'truncate whitespace-nowrap';
   const label = shownVersion(version);
   if (updateTo === null) return <span className={pill}>{label}</span>;
   const action = `Update to ${shownVersion(updateTo)}`;
   if (offline) return <span className={pill} aria-disabled="true" title={action}>{label}</span>;
-  return (
-    <a href={href} aria-label={`${label}, ${action}`} title={action}
-      className="inline-flex min-w-0 touch-target items-center justify-center rounded-md hover:text-foreground"
+  const link = (
+    <a
+      href={href}
+      aria-label={`${label}, ${action}`}
+      title={touch ? action : undefined}
+      className="inline-flex min-w-0 touch-target items-center justify-center gap-1.5 rounded-md hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
       onClick={(event) => {
         event.preventDefault();
         onOpen(href);
-      }}>
+      }}
+    >
       <span className={pill}>{label}</span>
+      <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
     </a>
+  );
+  if (touch) return link;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{link}</TooltipTrigger>
+      <TooltipContent side="top">{action}</TooltipContent>
+    </Tooltip>
   );
 }

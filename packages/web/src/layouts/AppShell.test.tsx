@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, useState, type ComponentProps, type ReactNode } from 'react';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
 import { DrillPage } from '../components/relay/Mobile';
 import { PageHeader } from '../components/relay/Shell';
 import { MasterDetail, Rail, RailItem } from '../components/relay/Templates';
@@ -63,6 +63,11 @@ const clickButton = (el: HTMLButtonElement | undefined) => {
   if (!el) throw new Error('Expected button to be mounted');
   act(() => el.click());
 };
+
+beforeAll(() => {
+  // jsdom has no layout: Radix tooltip only needs ResizeObserver to exist.
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+});
 
 beforeEach(() => {
   window.location.hash = '#/p/p1/work';
@@ -152,31 +157,34 @@ test('mobile MasterDetail inside AppShell swaps Open navigation for Back in TopB
 test('mobile NavDrawer hides ⌘K on quick switcher, keeps drawer close and search targets, and routes SettingsDock buttons', () => {
   let quickSwitcherCalls = 0;
   renderShell(<PageHeader title="Work" />, { updateTo: '3.41.0', onOpenQuickSwitcher: () => { quickSwitcherCalls += 1; } });
-  clickButton(buttonsByLabel('Open navigation', topBar())[0]);
+  const menuBtn = buttonsByLabel('Open navigation', topBar())[0]!;
+  expect(menuBtn.querySelector('[aria-label="Needs attention"]')).not.toBeNull();
+  clickButton(menuBtn);
 
-  const drawer = document.querySelector<HTMLElement>('[role="dialog"]');
+  const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(drawer).not.toBeNull();
 
-  const strip = drawer?.querySelector<HTMLElement>('[data-slot="context-switcher-strip"]');
+  const strip = drawer.querySelector<HTMLElement>('[data-slot="context-switcher-strip"]')!;
   expect(strip).not.toBeNull();
-  const quickSwitcher = strip?.querySelector<HTMLButtonElement>('button[aria-label="Quick switcher"]');
-  expect(quickSwitcher?.querySelector('svg.lucide-search')).not.toBeNull();
-  expect(quickSwitcher?.querySelector('kbd')).toBeNull();
-  expect(quickSwitcher?.getAttribute('aria-haspopup')).toBe('dialog');
-  expect(drawer?.querySelector('button[aria-label="Close navigation"]')).not.toBeNull();
+  const quickSwitcher = strip.querySelector<HTMLButtonElement>('button[aria-label="Quick switcher"]')!;
+  expect(quickSwitcher.querySelector('svg.lucide-search')).not.toBeNull();
+  expect(quickSwitcher.querySelector('kbd')).toBeNull();
+  expect(quickSwitcher.getAttribute('aria-haspopup')).toBe('dialog');
+  expect(drawer.querySelector('button[aria-label="Close navigation"]')).not.toBeNull();
 
-  const dock = drawer?.querySelector<HTMLElement>('[role="toolbar"][aria-label="System settings"]');
-  const dockButtons = Array.from(dock?.querySelectorAll<HTMLButtonElement>('button[data-settings-section]') ?? []);
+  const dock = drawer.querySelector<HTMLElement>('[role="toolbar"][aria-label="System settings"]')!;
+  const dockButtons = Array.from(dock.querySelectorAll<HTMLButtonElement>('button[data-settings-section]'));
   expect(dockButtons.map((btn) => btn.textContent?.trim())).toEqual(['General', 'Accounts', 'Connections', 'Workflows', 'Server']);
   expect(dockButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
     'General',
     'Subscriptions',
     'Connections',
     'Workflows',
-    'Server & Updates, update available',
+    'Server & Updates',
   ]);
+  expect(dockButtons[4]!.querySelector('span[aria-hidden="true"]')).toBeNull();
 
-  clickButton(quickSwitcher ?? undefined);
+  clickButton(quickSwitcher);
   expect(quickSwitcherCalls).toBe(1);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 
@@ -184,6 +192,61 @@ test('mobile NavDrawer hides ⌘K on quick switcher, keeps drawer close and sear
   clickButton(Array.from(document.querySelectorAll<HTMLButtonElement>('[role="toolbar"][aria-label="System settings"] button[data-settings-section]'))[1]);
   expect(window.location.hash).toBe('#/p/p1/work?settings=subscriptions');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+test('VersionLine puts the update dot and desktop tooltip on the version link without dotting the Server dock icon', async () => {
+  setPhone(false);
+  renderShell(<PageHeader title="Work" />, { updateTo: '3.41.0' });
+  const serverBtn = document.querySelector<HTMLButtonElement>('[data-settings-dock] button[data-settings-section="server"]')!;
+  expect(serverBtn.getAttribute('aria-label')).toBe('Server & Updates');
+  expect(serverBtn.querySelector('span[aria-hidden="true"]')).toBeNull();
+
+  const link = document.querySelector<HTMLAnchorElement>('footer a')!;
+  expect(link.textContent).toBe('v3.40.0');
+  expect(link.getAttribute('href')).toBe('#/p/p1/work?settings=server.updates');
+  expect(link.getAttribute('aria-label')).toBe('v3.40.0, Update to v3.41.0');
+  expect(link.hasAttribute('title')).toBe(false);
+  expect(link.querySelector('span[aria-hidden="true"].bg-primary')).not.toBeNull();
+
+  act(() => { link.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' })); });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  const tooltip = document.querySelector<HTMLElement>('[data-slot="tooltip-content"]')!;
+  expect(tooltip.textContent).toBe('Update to v3.41.0');
+  expect(tooltip.getAttribute('data-side')).toBe('top');
+
+  act(() => { link.click(); });
+  expect(window.location.hash).toBe('#/p/p1/work?settings=server.updates');
+});
+
+test('VersionLine omits the desktop tooltip on mobile and hides the update dot when current or offline', async () => {
+  window.location.hash = '#/p/p1/work';
+  setPhone(true);
+  renderShell(<PageHeader title="Work" />, { updateTo: '3.41.0' });
+  clickButton(buttonsByLabel('Open navigation', topBar())[0]);
+  const mobileLink = document.querySelector<HTMLAnchorElement>('footer a')!;
+  expect(mobileLink.textContent).toBe('v3.40.0');
+  expect(mobileLink.getAttribute('title')).toBe('Update to v3.41.0');
+  expect(mobileLink.querySelector('span[aria-hidden="true"].bg-primary')).not.toBeNull();
+  act(() => { mobileLink.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' })); });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
+  act(() => { mobileLink.click(); });
+  expect(window.location.hash).toBe('#/p/p1/work?settings=server.updates');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  unmountPages();
+  setPhone(false);
+  renderShell(<PageHeader title="Work" />, { updateTo: null });
+  expect(document.querySelector('footer a')).toBeNull();
+  expect(document.querySelector('footer .bg-primary')).toBeNull();
+
+  unmountPages();
+  renderShell(<PageHeader title="Work" />, { updateTo: '3.41.0', offline: true });
+  expect(document.querySelector('footer a')).toBeNull();
+  expect(document.querySelector('footer .bg-primary')).toBeNull();
+  const offlineVersion = document.querySelector<HTMLElement>('footer [aria-disabled="true"]')!;
+  expect(offlineVersion.textContent).toBe('v3.40.0');
+  expect(offlineVersion.getAttribute('title')).toBe('Update to v3.41.0');
 });
 
 test('sidebar footer renders a standalone single-line reload pill when online with onReload, and reverts to status · version otherwise', () => {
