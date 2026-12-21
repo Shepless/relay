@@ -15,7 +15,7 @@ interface AppShellProps {
   readonly sidebarHeader?: ReactNode;
   readonly projectChoices?: ComponentProps<typeof ContextSwitcher>['choices'];
   readonly projectTitle?: string | null;
-  readonly onOpenQuickSwitcher?: () => void;
+  readonly onOpenQuickSwitcher?: ComponentProps<typeof ContextSwitcher>['onOpenQuickSwitcher'];
   /** The project screens with news the owner has not read, each marked with a dot; given by the app, like the switcher. */
   readonly unreadScreens?: ReadonlySet<ProjectScreen>;
   /** The running Relay's version, once the `host` view has it. */
