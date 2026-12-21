@@ -13,13 +13,13 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events'],
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders'],
 ];
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 30 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 31 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -60,6 +60,7 @@ test('project.db migrates once, idempotently, into 30 strict tables and one FTS5
     { version: 28, name: 'dispatch_handoff_blob' },
     { version: 29, name: 'project_checks' },
     { version: 30, name: 'qa_jpg_attachments' },
+    { version: 31, name: 'chat_reminders' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -775,6 +776,41 @@ test('project_checks keeps an ordered list of checks, refuses a folder that leav
   expect(readProjectChecks(conn)).toEqual([{ cwd: 'a b', command: 'true' }]); // the refused write changed nothing
   const plan = (db.prepare('EXPLAIN QUERY PLAN SELECT cwd, command FROM project_checks ORDER BY position').all() as { detail: string }[]).map((row) => row.detail).join('\n');
   expect(plan).not.toMatch(/TEMP B-TREE/);
+  db.close();
+});
+
+test('031 creates STRICT chat_reminders with session FK cascade, checks, and indexed due and next-schedule lookups', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 30));
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 30);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+  db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('s-rem', 'Lead', 'claude', 'open', 1, 1)");
+  const add = db.prepare(`INSERT INTO chat_reminders (id, session_id, note, cron_expr, due_at, enabled, fire_count, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`);
+  add.run('rem-1', 's-rem', 'Check CI', null, 500, 1, 0);
+  add.run('rem-2', 's-rem', 'Daily check', '0 9 * * *', 1000, 1, 0);
+  add.run('rem-3', 's-rem', 'Already fired', null, null, 0, 1);
+
+  expect(() => add.run('rem-blank', 's-rem', '   ', null, 500, 1, 0)).toThrow(/CHECK/);
+  expect(() => add.run('rem-nodue', 's-rem', 'Missing due', null, null, 1, 0)).toThrow(/CHECK/);
+  expect(() => add.run('rem-negfire', 's-rem', 'Bad count', null, 500, 1, -1)).toThrow(/CHECK/);
+  expect(() => add.run('rem-badfk', 'missing', 'Orphan', null, 500, 1, 0)).toThrow(/FOREIGN KEY/);
+
+  db.exec('ANALYZE');
+  for (const [sql, index] of [
+    ['SELECT id, session_id, note, cron_expr, due_at FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL AND due_at <= 600 ORDER BY due_at, id', 'chat_reminders_due'],
+    ['SELECT due_at FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL ORDER BY due_at ASC, id ASC LIMIT 1', 'chat_reminders_due'],
+    ["SELECT id, note, enabled, due_at FROM chat_reminders WHERE session_id = 's-rem' AND enabled = 1 ORDER BY due_at, id", 'chat_reminders_session'],
+  ] as const) {
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+    expect(plan, sql).toMatch(new RegExp(`USING (COVERING )?INDEX ${index}\\b`));
+    expect(plan, sql).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
+  }
+
+  db.exec("DELETE FROM sessions WHERE id = 's-rem'");
+  expect(db.prepare('SELECT count(*) AS n FROM chat_reminders').get()).toEqual({ n: 0 });
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   db.close();
 });
 

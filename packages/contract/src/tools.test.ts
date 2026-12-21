@@ -156,6 +156,29 @@ test('workflow save_trigger takes an event kind or a cron, a name and a cooldown
   for (const action of ['remove_trigger', 'toggle_trigger', 'test_trigger', 'trigger_runs', 'mark_trigger_read']) expect(issues('workflow', { action, enabled: true })?.[0], action).toContain('triggerId');
 });
 
+test('reminder is lazy-loaded for lead and chat, non-open-world, and validates set, list and cancel', () => {
+  expect(authorizeTool('reminder', { role: 'lead' }).ok).toBe(true);
+  expect(authorizeTool('reminder', { role: 'chat' }).ok).toBe(true);
+  expect(authorizeTool('reminder', { role: 'worker' }).ok).toBe(false);
+  expect(alwaysLoads('reminder', { role: 'lead' })).toBe(false);
+  expect(alwaysLoads('reminder', { role: 'chat' })).toBe(false);
+  expect(TOOL_REGISTRY.reminder?.annotations.openWorldHint).toBe(false);
+
+  expect(issues('reminder', { action: 'set', note: 'Check deploy', afterSeconds: 300 })).toBeNull();
+  expect(issues('reminder', { action: 'set', note: 'Check deploy', at: '2026-12-21T15:00:00Z' })).toBeNull();
+  expect(issues('reminder', { action: 'set', note: 'Daily check', cron: '0 9 * * *' })).toBeNull();
+  expect(issues('reminder', { action: 'set', afterSeconds: 60 })?.[0]).toContain('action "set" with note');
+  expect(issues('reminder', { action: 'set', note: 'Bad', afterSeconds: 0 })).toEqual(['afterSeconds: expected 1 or more, got 0']);
+  expect(issues('reminder', { action: 'set', note: 'Bad', afterSeconds: 1.5 })).toEqual(['afterSeconds: expected integer, got number']);
+  expect(issues('reminder', { action: 'set', note: '', cron: '' })).toEqual(['note: expected at least 1 characters, got 0', 'cron: expected at least 1 characters, got 0']);
+  expect(issues('reminder', { action: 'list' })).toBeNull();
+  expect(issues('reminder', { action: 'list', includeFired: true })).toBeNull();
+  expect(issues('reminder', { action: 'cancel', reminderId: 'rem-1' })).toBeNull();
+  expect(issues('reminder', { action: 'cancel' })?.[0]).toContain('action "cancel" with reminderId');
+  expect(mcpInstructions({ role: 'lead' })).toContain('`reminder`');
+  expect(mcpInstructions({ role: 'chat' })).toContain('`reminder`');
+});
+
 test('workflow run takes an optional one-off model held to the step model\'s fields', () => {
   expect(issues('workflow', { action: 'run', slug: 'r', objective: 'Go', model: { runner: 'codex', model: 'gpt-5', effort: 'high' } })).toBeNull();
   expect(issues('workflow', { action: 'run', slug: 'r', objective: 'Go', model: { runner: 'codex', model: 'gpt-5', effort: 'ultra' } })).toEqual(['model.effort: expected one of default, low, medium, high, xhigh, max, got "ultra"']);

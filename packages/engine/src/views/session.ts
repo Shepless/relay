@@ -198,6 +198,8 @@ export interface EngineSessionOptions {
    * the drain, which sends their final summary.
    */
   readonly triggers?: Triggers;
+  /** Durable chat reminders: their earliest due time is merged into `sync.triggers` so hibernated engines wake on time. */
+  readonly reminders?: { nextScheduleAt(): number | null; close(): void };
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the project checks they started (after the chats' runners). */
@@ -310,16 +312,10 @@ export class EngineSession {
       ...(triggers ? triggerHandlers(triggers) : {}),
       ...options.handlers,
     };
-    this.stopChanges = conn.onChange((change) => {
-      if (change.table === 'slices' || change.table === 'releases') this.scheduleSync('sync.summary');
-      if (!triggers) return;
-      if (change.table === 'workflow_triggers') this.scheduleSync('sync.triggers');
-      // After the committer's own work: a trigger's run is its own transaction, and its failure is never the committer's.
-      if (change.table === 'baselines') queueMicrotask(() => this.fireOnBaseline(triggers, change.entityId));
-    });
+    this.stopChanges = conn.onChange((change) => this.onDbChange(change));
     options.runner?.onNotify((event) => send({ type: 'notify.event', ...event }));
     send({ type: 'lifecycle.ready', version: options.version });
-    if (triggers) send(this.triggersSync(triggers));
+    this.sendTriggersSync();
   }
 
   /** What each message from the server does; the compiler holds it to every message the contract names. */
@@ -461,9 +457,8 @@ export class EngineSession {
    * called even when a step fails (a closed IPC channel, a failed flush); `lifecycle.drained` is sent only on success.
    */
   private async close(): Promise<void> {
-    const { conn, send, triggers } = this.options;
-    this.options.wakes?.close();
-    triggers?.close(); // no schedule or event starts a run while the drain ends the rest
+    const { conn, send } = this.options;
+    this.closeSchedulers();
     const cleaning = this.autoCleanup?.close(); // its timers stop now; a sweep under way is awaited below, before the database closes
     clearTimeout(this.summaryTimer);
     this.summaryTimer = undefined;
@@ -486,7 +481,7 @@ export class EngineSession {
         this.hub.flush();
         conn.maintain();
         send({ type: 'sync.summary', summary: this.summary() });
-        if (triggers) send(this.triggersSync(triggers));
+        this.sendTriggersSync();
       } finally {
         this.hub.close();
         this.streams.close();
@@ -521,19 +516,43 @@ export class EngineSession {
     clearTimeout(this.summaryTimer);
     this.summaryTimer = setTimeout(() => {
       this.summaryTimer = undefined;
-      const { triggers, send, conn } = this.options;
+      const { send, conn } = this.options;
       if (!this.draining && conn.db.isOpen) {
         if (this.unsynced.has('sync.summary')) send({ type: 'sync.summary', summary: this.summary() });
-        if (this.unsynced.has('sync.triggers') && triggers) send(this.triggersSync(triggers));
+        if (this.unsynced.has('sync.triggers')) this.sendTriggersSync();
       }
       this.unsynced.clear();
     }, this.options.summaryDebounceMs ?? SUMMARY_DEBOUNCE_MS);
     this.summaryTimer.unref();
   }
 
-  /** What the host wakes this engine by once it hibernates: its next schedule and whether a preview crash fires anything. */
-  private triggersSync(triggers: Triggers): Extract<EngineToServer, { type: 'sync.triggers' }> {
-    return { type: 'sync.triggers', ...triggers.scheduleSummary() };
+  private onDbChange(change: { readonly table: string; readonly entityId: string | number }): void {
+    const { triggers, reminders } = this.options;
+    if (change.table === 'slices' || change.table === 'releases') this.scheduleSync('sync.summary');
+    if ((change.table === 'workflow_triggers' && triggers) || (change.table === 'chat_reminders' && reminders)) {
+      this.scheduleSync('sync.triggers');
+    }
+    // After the committer's own work: a trigger's run is its own transaction, and its failure is never the committer's.
+    if (triggers && change.table === 'baselines') queueMicrotask(() => this.fireOnBaseline(triggers, change.entityId));
+  }
+
+  private closeSchedulers(): void {
+    this.options.wakes?.close();
+    this.options.triggers?.close(); // no schedule or event starts a run while the drain ends the rest
+    this.options.reminders?.close(); // no reminder wakes a chat while the drain ends the rest
+  }
+
+  private sendTriggersSync(): void {
+    if (this.options.triggers || this.options.reminders) this.options.send(this.triggersSync());
+  }
+
+  /** What the host wakes this engine by once it hibernates: the earliest trigger or reminder schedule, and whether a preview crash fires anything. */
+  private triggersSync(): Extract<EngineToServer, { type: 'sync.triggers' }> {
+    const { triggers, reminders } = this.options;
+    const summary = triggers ? triggers.scheduleSummary() : { nextScheduleAt: null, hasPreviewTrigger: false };
+    const reminderAt = reminders?.nextScheduleAt() ?? null;
+    const nextScheduleAt = summary.nextScheduleAt === null ? reminderAt : reminderAt === null ? summary.nextScheduleAt : Math.min(summary.nextScheduleAt, reminderAt);
+    return { type: 'sync.triggers', nextScheduleAt, hasPreviewTrigger: summary.hasPreviewTrigger };
   }
 
   /** Fires the `baseline_failed` triggers when baseline `baselineId` was kept as failed. */

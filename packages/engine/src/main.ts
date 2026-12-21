@@ -19,6 +19,7 @@ import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
+import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { milestoneReleasedEvent } from './pipeline/notify-events';
 import { acquireProjectLock } from './pipeline/watchdog';
@@ -128,6 +129,8 @@ const playbooks = new PlaybookRunner({
 });
 // Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
 const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
+// Durable reminders: wake their owning chat via `agent_mail` and `WakeScheduler`, persisted in `chat_reminders`.
+const reminders = new ReminderEngine({ conn, blobs, onMail: (sessionId) => scheduler.notify(sessionId) });
 // A/B tests: a challenger replayed on completed slices in throwaway worktrees; `apply` saves the winner over the bridge.
 const abTests = new AbTestRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), recordsDir, assemble, leases, onAuthFailed, onTurnUsage,
@@ -156,7 +159,7 @@ const lead = assembleLeadTools({
   // A tool posts into a chat's turn, else a playbook step's (which keeps the report or design it names as the step's output).
   post: (sessionId, update): boolean => runner.post(sessionId, update) || playbooks.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
-  worktrees, leases,
+  worktrees, leases, reminders,
 });
 const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);
@@ -173,12 +176,15 @@ const session: EngineSession = new EngineSession({
   pipeline,
   wakes: scheduler,
   triggers,
+  reminders,
   handlers: pipeline.handlers,
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
-  // Start the trigger schedules (catching up a slot missed while cold) only after
-  // the server has pushed initial host snapshots (config, workflows, quota): a triggered run needs its workflow.
+  // Start the trigger schedules and reminders (catching up slots missed while cold) only after
+  // the server has pushed initial host snapshots (config, workflows, quota): a triggered run needs its workflow
+  // and a woken chat needs its runner subscriptions.
   onQuota: () => {
     triggers.start();
+    reminders.start();
   },
   repoDir,
   worktrees,

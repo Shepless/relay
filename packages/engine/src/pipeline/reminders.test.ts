@@ -1,0 +1,266 @@
+import type { EngineToServer, RunId } from '@relay-v3/contract';
+import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { WakeScheduler } from '../acp/wakes';
+import { assembleLeadTools } from '../tools/lead-tools';
+import { HostBridge } from '../tools/preview';
+import { ToolServer } from '../tools/server';
+import { EngineSession } from '../views/session';
+import { testClock, testProject, workflow } from './fixture';
+import { ReminderEngine } from './reminders';
+import { TriggerEngine } from './triggers';
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+const LEAD = '00000000-0000-4000-8000-000000000001';
+const CHAT = '00000000-0000-4000-8000-000000000002';
+const ENDED = '00000000-0000-4000-8000-000000000003';
+/** 2026-12-21T10:00:00Z. */
+const T0 = Date.UTC(2026, 11, 21, 10, 0);
+const MINUTE = 60_000;
+const HOUR = 3_600_000;
+
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+function addSession(conn: SqlConnection, id: string, name: string, endedAt: number | null = null): void {
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at) VALUES (?, ?, 'claude', 'open', 1, 1, ?)").run(id, name, endedAt);
+}
+
+function fakeTimers() {
+  const scheduled: { delay: number; run: () => void; cancelled: boolean; fired: boolean }[] = [];
+  const setTimer = (run: () => void, delay: number) => {
+    const entry = {
+      delay,
+      run: () => {
+        if (entry.cancelled) return;
+        entry.fired = true;
+        run();
+      },
+      cancelled: false,
+      fired: false,
+    };
+    scheduled.push(entry);
+    return () => { entry.cancelled = true; };
+  };
+  return {
+    setTimer,
+    scheduled,
+    active: () => scheduled.filter((entry) => !entry.cancelled && !entry.fired),
+  };
+}
+
+function setup() {
+  const conn = testProject();
+  addSession(conn, LEAD, 'Lead');
+  addSession(conn, CHAT, 'Chat');
+  addSession(conn, ENDED, 'Ended', T0 - HOUR);
+  const clock = testClock(T0);
+  const timers = fakeTimers();
+  const mailed: string[] = [];
+  const engine = new ReminderEngine({ conn, onMail: (sessionId) => mailed.push(sessionId), now: clock.now, setTimer: timers.setTimer });
+  cleanups.push(() => {
+    engine.close();
+    conn.db.close();
+  });
+  return { conn, clock, timers, mailed, engine };
+}
+
+test('set validates note, schedule exclusivity, ISO-8601 future timestamps, positive integers, cron and open sessions', () => {
+  const { engine } = setup();
+  expect(() => engine.set(LEAD, { note: '   ', afterSeconds: 30 })).toThrow('note must not be blank');
+  expect(() => engine.set(LEAD, { note: 'x'.repeat(4001), afterSeconds: 30 })).toThrow('note must be at most 4000 characters');
+  expect(() => engine.set(LEAD, { note: 'None' })).toThrow('exactly one of at, afterSeconds or cron');
+  expect(() => engine.set(LEAD, { note: 'Two', at: '2026-12-21T11:00:00Z', afterSeconds: 60 })).toThrow('exactly one of at, afterSeconds or cron');
+  expect(() => engine.set(LEAD, { note: 'Past', at: '2026-12-21T10:00:00Z' })).toThrow('must be in the future');
+  expect(() => engine.set(LEAD, { note: 'No tz', at: '2026-12-21T11:00:00' })).toThrow('Invalid ISO-8601');
+  expect(() => engine.set(LEAD, { note: 'Rollover', at: '2026-02-30T11:00:00Z' })).toThrow('Invalid ISO-8601');
+  expect(() => engine.set(LEAD, { note: 'Zero', afterSeconds: 0 })).toThrow('positive integer');
+  expect(() => engine.set(LEAD, { note: 'Frac', afterSeconds: 1.5 })).toThrow('positive integer');
+  expect(() => engine.set(LEAD, { note: 'Bad cron', cron: '0 0 31 2 *' })).toThrow('Invalid cron expression');
+  expect(() => engine.set(ENDED, { note: 'Closed', afterSeconds: 60 })).toThrow(`Session ${ENDED} is not open`);
+
+  const fromIso = engine.set(LEAD, { note: 'ISO check', at: '2026-12-21T12:30:00+02:00' });
+  expect(fromIso.dueAt).toBe(Date.UTC(2026, 11, 21, 10, 30));
+  expect(fromIso.cron).toBeNull();
+  const fromCron = engine.set(CHAT, { note: 'Hourly', cron: '0 * * * *' });
+  expect(fromCron.dueAt).toBe(T0 + HOUR);
+});
+
+test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes one-shots, catches up cron once, and disables ended sessions', async () => {
+  const { conn, clock, timers, engine } = setup();
+  const delivered: { sessionId: string; prompt: string }[] = [];
+  const wakes = new WakeScheduler(
+    conn,
+    {
+      busy: () => false,
+      deliver: (sessionId, prompt) => (delivered.push({ sessionId, prompt }), Promise.resolve('delivered')),
+    },
+    { read: () => '' },
+    (run) => run(),
+    clock.now,
+  );
+  cleanups.push(() => wakes.close());
+
+  const live = new ReminderEngine({
+    conn,
+    onMail: (sessionId) => wakes.notify(sessionId),
+    now: clock.now,
+    setTimer: timers.setTimer,
+  });
+  cleanups.push(() => live.close());
+
+  const oneShot = engine.set(LEAD, { note: 'Check release PR', afterSeconds: 120 });
+  const recurring = engine.set(LEAD, { note: 'Hourly status', cron: '0 * * * *' });
+  const orphan = engine.set(CHAT, { note: 'Chat went away', afterSeconds: 60 });
+  // Simulate the chat ending after scheduling its reminder.
+  conn.prepare('UPDATE sessions SET ended_at = ? WHERE id = ?').run(T0 + 10_000, CHAT);
+
+  // Move 5 hours ahead while engine was offline: one-shot fires once, cron catches up once (not 5 times), ended chat is disabled silently.
+  clock.add(5 * HOUR);
+  live.start();
+  await settle();
+
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0]?.sessionId).toBe(LEAD);
+  expect(delivered[0]?.prompt).toContain('[reminder from Relay] Check release PR');
+  expect(delivered[0]?.prompt).toContain('[reminder from Relay] Hourly status (recurring: 0 * * * * UTC)');
+
+  const mailRows = conn.prepare('SELECT recipient_session_id AS toId, kind, read_at AS readAt FROM agent_mail ORDER BY id').all() as { toId: string; kind: string; readAt: number | null }[];
+  expect(mailRows).toEqual([
+    { toId: LEAD, kind: 'reminder', readAt: T0 + 5 * HOUR },
+    { toId: LEAD, kind: 'reminder', readAt: T0 + 5 * HOUR },
+  ]);
+
+  const all = engine.list(null, { includeFired: true });
+  expect(all.find((r) => r.reminderId === oneShot.reminderId)).toMatchObject({ enabled: false, dueAt: null, fireCount: 1, lastFiredAt: T0 + 5 * HOUR });
+  expect(all.find((r) => r.reminderId === orphan.reminderId)).toMatchObject({ enabled: false, dueAt: null, fireCount: 0, lastFiredAt: null });
+  expect(all.find((r) => r.reminderId === recurring.reminderId)).toMatchObject({ enabled: true, dueAt: T0 + 6 * HOUR, fireCount: 1, lastFiredAt: T0 + 5 * HOUR });
+  // Next timer is capped at 60 s even though the next cron slot is an hour away.
+  expect(timers.active()).toHaveLength(1);
+  expect(timers.active()[0]?.delay).toBe(MINUTE);
+});
+
+test('conn.onChange re-arms the precise timer capped at 60s when reminders are added or cancelled', () => {
+  const { clock, timers, engine, mailed } = setup();
+  engine.start();
+  expect(timers.active()).toEqual([]);
+
+  const soon = engine.set(LEAD, { note: 'Soon', afterSeconds: 15 });
+  expect(timers.active()).toHaveLength(1);
+  expect(timers.active()[0]?.delay).toBe(15_000);
+
+  const cancelled = engine.set(LEAD, { note: 'Cancel me', afterSeconds: 5 });
+  expect(timers.active()).toHaveLength(1);
+  expect(timers.active()[0]?.delay).toBe(5_000);
+  engine.cancel(cancelled.reminderId, LEAD);
+  expect(timers.active()).toHaveLength(1);
+  expect(timers.active()[0]?.delay).toBe(15_000);
+
+  clock.add(15_000);
+  timers.active()[0]!.run();
+  expect(mailed).toEqual([LEAD]);
+  expect(timers.active()).toEqual([]);
+  expect(engine.list(LEAD)).toEqual([]);
+  expect(engine.list(LEAD, { includeFired: true })).toMatchObject([{ reminderId: soon.reminderId, enabled: false, fireCount: 1 }]);
+});
+
+test('reminder MCP tool enforces session scoping for non-Lead chats and allows Lead to manage all reminders', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-reminder-tool-'));
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  addSession(conn, LEAD, 'Lead');
+  addSession(conn, CHAT, 'Chat');
+  const clock = testClock(T0);
+  const reminders = new ReminderEngine({ conn, blobs, onMail: () => undefined, now: clock.now });
+  const bridge = new HostBridge(() => undefined);
+  const assembled = assembleLeadTools({
+    conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: () => false,
+    snapshots: () => ({ workflows: null, quota: null, config: null }), bridge, projectId: 'p1',
+    procedures: { answer: () => Promise.reject(new Error('unused')) }, worktrees: { remove: () => Promise.resolve() },
+    now: clock.now, reminders,
+  });
+  const server = new ToolServer(assembled.handlers);
+  const leadToken = server.grant({ role: 'lead', sessionId: LEAD, dispatchId: null });
+  const chatToken = server.grant({ role: 'chat', sessionId: CHAT, dispatchId: null });
+  const workerToken = server.grant({ role: 'worker', sessionId: 'w1', dispatchId: null });
+  cleanups.push(() => {
+    reminders.close();
+    bridge.close(new Error('done'));
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const leadSet = await server.call(leadToken, 'reminder', { action: 'set', note: 'Lead note', afterSeconds: 300 });
+  const chatSet = await server.call(chatToken, 'reminder', { action: 'set', note: 'Chat note', afterSeconds: 600 });
+  expect(leadSet.ok).toBe(true);
+  expect(chatSet.ok).toBe(true);
+  const leadId = (leadSet as { ok: true; value: { reminderId: string } }).value.reminderId;
+  const chatId = (chatSet as { ok: true; value: { reminderId: string } }).value.reminderId;
+
+  expect(await server.call(workerToken, 'reminder', { action: 'list' })).toMatchObject({ ok: false, unknownTool: true });
+
+  const chatList = await server.call(chatToken, 'reminder', { action: 'list' });
+  expect(chatList).toMatchObject({ ok: true, value: { reminders: [{ reminderId: chatId, sessionId: CHAT }] } });
+
+  const leadList = await server.call(leadToken, 'reminder', { action: 'list' });
+  expect(leadList).toMatchObject({ ok: true, value: { reminders: [{ reminderId: leadId }, { reminderId: chatId }] } });
+
+  expect(await server.call(chatToken, 'reminder', { action: 'cancel', reminderId: leadId })).toMatchObject({ ok: false, error: expect.stringContaining('belongs to another chat') });
+  expect(await server.call(chatToken, 'reminder', { action: 'cancel', reminderId: chatId })).toMatchObject({ ok: true, value: { reminderId: chatId, cancelled: true } });
+  expect(await server.call(leadToken, 'reminder', { action: 'cancel', reminderId: leadId })).toMatchObject({ ok: true, value: { reminderId: leadId, cancelled: true } });
+});
+
+test('EngineSession merges reminders.nextScheduleAt into sync.triggers on startup, chat_reminders changes, and drain', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-reminder-session-'));
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  addSession(conn, LEAD, 'Lead');
+  const sent: EngineToServer[] = [];
+  const clock = testClock(T0);
+  const triggers = new TriggerEngine({
+    conn,
+    playbooks: { runTriggered: () => ({ runId: randomUUID() as RunId }) },
+    workflows: () => [workflow('research')],
+    now: clock.now,
+    every: () => () => undefined,
+  });
+  const reminders = new ReminderEngine({ conn, onMail: () => undefined, now: clock.now, setTimer: fakeTimers().setTimer });
+  const session = new EngineSession({
+    conn, blobs: new BlobStore(join(dir, 'blobs')),
+    send: (message) => sent.push(message), triggers, reminders,
+    version: '3.0.0', onClosed: () => undefined, now: clock.now, summaryDebounceMs: 0,
+  });
+  cleanups.push(async () => {
+    await session.drain();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const syncs = () => sent.filter((message) => message.type === 'sync.triggers');
+  expect(syncs()).toEqual([{ type: 'sync.triggers', nextScheduleAt: null, hasPreviewTrigger: false }]);
+
+  // Trigger fires at T0 + 1h; earlier reminder at T0 + 10m wins.
+  triggers.save({ workflowSlug: 'research', objective: 'Hourly', cronExpr: '0 * * * *' });
+  await settle();
+  expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + HOUR, hasPreviewTrigger: false });
+
+  const rem = reminders.set(LEAD, { note: 'Check in 10m', afterSeconds: 600 });
+  await settle();
+  expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + 10 * MINUTE, hasPreviewTrigger: false });
+
+  // Cancelling the reminder falls back to the trigger's next slot.
+  reminders.cancel(rem.reminderId, LEAD);
+  await settle();
+  expect(syncs().at(-1)).toEqual({ type: 'sync.triggers', nextScheduleAt: T0 + HOUR, hasPreviewTrigger: false });
+
+  // Re-add an earlier reminder and verify drain sends the merged summary.
+  reminders.set(LEAD, { note: 'Before drain', afterSeconds: 120 });
+  await session.drain();
+  expect(sent.slice(-2)).toEqual([
+    { type: 'sync.triggers', nextScheduleAt: T0 + 2 * MINUTE, hasPreviewTrigger: false },
+    { type: 'lifecycle.drained' },
+  ]);
+});

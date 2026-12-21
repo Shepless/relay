@@ -16,6 +16,7 @@ import { settleCards, supersedeOpenQuestions } from '../views/chat-queue';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
+import { ReminderEngine } from '../pipeline/reminders';
 import { readActiveDispatches } from './active-dispatches';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
@@ -243,6 +244,24 @@ function filesTools(procedures: Pick<Procedures, FilesProcedure>): ToolParts {
   };
 }
 
+/** The `reminder` tool: durable one-shot and cron reminders, session-scoped for non-Lead chats. */
+function reminderTools(reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel'>): ToolParts {
+  return {
+    reminder: {
+      set: (args, caller) => reminders.set(caller.sessionId, {
+        note: text(args, 'note'),
+        ...(args.at === undefined ? {} : { at: String(args.at) }),
+        ...(args.afterSeconds === undefined ? {} : { afterSeconds: args.afterSeconds as number }),
+        ...(args.cron === undefined ? {} : { cron: String(args.cron) }),
+      }),
+      list: (args, caller) => ({
+        reminders: reminders.list(caller.role === 'lead' ? null : caller.sessionId, { includeFired: args.includeFired === true }),
+      }),
+      cancel: (args, caller) => reminders.cancel(text(args, 'reminderId'), caller.role === 'lead' ? null : caller.sessionId),
+    },
+  };
+}
+
 /** The `release` tool's actions that need no owner card (`decide` is `approvalTools`'): cutting a train, its notes, and landing a milestone branch, as the Releases screen does. */
 function releaseTools(procedures: Pick<Procedures, 'release.cut' | 'release.editNotes' | 'release.landMilestone'>): ToolParts {
   return {
@@ -462,6 +481,8 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly worktrees: Pick<Worktrees, 'remove'>;
   /** Global concurrency leases `tests_run` runs the project check under. */
   readonly leases?: LeaseClient;
+  /** Durable reminder store and scheduler (`reminder` tool); defaults to a storage-only instance when omitted. */
+  readonly reminders?: Pick<ReminderEngine, 'set' | 'list' | 'cancel'>;
 }
 
 /** Every Lead tool, the drain that ends the project checks they started, and the run of approved cards. */
@@ -479,9 +500,11 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
   const approvals = { conn, blobs, bridge, projectId, repoDir, recordsDir: places.recordsDir, pipeline: procedures, post: places.post, now };
   const testsJobs = new TestsJobs();
+  const reminders = places.reminders ?? new ReminderEngine({ conn, blobs, onMail: () => undefined, now });
   return {
     handlers: composeTools(
       leadTools(places, procedures),
+      reminderTools(reminders),
       releaseTools(procedures),
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
       opsTools({ conn, repoDir, worktrees, host, procedures, now }),

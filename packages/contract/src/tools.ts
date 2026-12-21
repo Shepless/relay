@@ -119,6 +119,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   files_read: look(ANY, ['files.list', 'files.readDoc', 'files.cleanup', 'files.settings'], { cleanup_preview: LEAD_ONLY }),
   files: destroy(ANY, ['files.saveDoc', 'files.delete', 'files.cleanup'], {}, { delete: LEAD_CARD, cleanup: LEAD_CARD }),
   chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
+  reminder: destroy(CHAT),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: look(LEAD, ['pipeline.runs', 'pipeline.dispatchHandoff']),
@@ -237,7 +238,7 @@ const CHAT_DETAIL = [
     + 'look at the running product with `preview_read`, and start, stop or restart it with `preview`.',
   'Show the owner a file, or keep longer findings as a report or a design, with `artifact`. '
     + '`files_read` lists the project\'s files and reads Living Docs (plain Markdown house knowledge), which `files` writes; '
-    + '`chat_history` searches past chats, `git_status` reads git, `efficiency_report` reads what runs cost.',
+    + '`chat_history` searches past chats, `reminder` schedules durable reminders that wake this chat, `git_status` reads git, `efficiency_report` reads what runs cost.',
 ];
 
 /**

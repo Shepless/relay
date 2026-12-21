@@ -1,0 +1,292 @@
+// Durable reminders (`chat_reminders`): one-shot (`at` / `afterSeconds`) and 5-field UTC `cron` reminders that wake
+// their owning chat via `agent_mail` (`kind: 'reminder'`) and `WakeScheduler`. Each firing commits the mail and the
+// one-shot completion (or cron advance to the next future slot strictly after `now`) in one transaction, so a crash
+// never drops or duplicates a delivery and offline cron slots catch up at most once. The timer is unref'd and capped
+// at 60 s; `conn.onChange` on `chat_reminders` re-arms it whenever reminders change.
+import { nextCronRun, parseCron } from '@relay-v3/contract';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { keepMail } from './mail';
+
+interface ReminderItem {
+  readonly reminderId: string;
+  readonly sessionId: string;
+  readonly note: string;
+  readonly cron: string | null;
+  readonly dueAt: number | null;
+  readonly enabled: boolean;
+  readonly fireCount: number;
+  readonly lastFiredAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+interface ReminderSetInput {
+  readonly note: string;
+  readonly at?: string;
+  readonly afterSeconds?: number;
+  readonly cron?: string;
+}
+
+interface ReminderEngineOptions {
+  readonly conn: SqlConnection;
+  readonly blobs?: Pick<BlobStore, 'put'>;
+  readonly onMail: (sessionId: string) => void;
+  readonly now?: () => number;
+  readonly setTimer?: (run: () => void, ms: number) => () => void;
+}
+
+interface Row {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly note: string;
+  readonly cronExpr: string | null;
+  readonly dueAt: number | null;
+  readonly enabled: number;
+  readonly fireCount: number;
+  readonly lastFiredAt: number | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+interface DueRow {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly note: string;
+  readonly cronExpr: string | null;
+  readonly dueAt: number | null;
+  readonly enabled: number;
+  readonly endedAt: number | null;
+}
+
+const MAX_NOTE_CHARS = 4_000;
+const MAX_TIMER_MS = 60_000;
+const ISO_WITH_OFFSET = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+const COLS = `id, session_id AS sessionId, note, cron_expr AS cronExpr, due_at AS dueAt, enabled,
+  fire_count AS fireCount, last_fired_at AS lastFiredAt, created_at AS createdAt, updated_at AS updatedAt`;
+const ONE_ITEM = `SELECT ${COLS} FROM chat_reminders WHERE id = ?`;
+const LIST_ALL = `SELECT ${COLS} FROM chat_reminders ORDER BY enabled DESC, due_at IS NULL, due_at ASC, id ASC`;
+const LIST_ACTIVE = `SELECT ${COLS} FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL ORDER BY due_at ASC, id ASC`;
+const LIST_SESSION_ALL = `SELECT ${COLS} FROM chat_reminders WHERE session_id = ? ORDER BY enabled DESC, due_at IS NULL, due_at ASC, id ASC`;
+const LIST_SESSION_ACTIVE = `SELECT ${COLS} FROM chat_reminders WHERE session_id = ? AND enabled = 1 ORDER BY due_at ASC, id ASC`;
+// Predicates match `chat_reminders_due` exactly so due and next-schedule queries never scan.
+const DUE = 'SELECT id FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at ASC, id ASC';
+const NEXT_DUE = 'SELECT due_at AS dueAt FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL ORDER BY due_at ASC, id ASC LIMIT 1';
+const ONE_WITH_SESSION = `SELECT r.id, r.session_id AS sessionId, r.note, r.cron_expr AS cronExpr, r.due_at AS dueAt, r.enabled,
+  s.ended_at AS endedAt FROM chat_reminders r LEFT JOIN sessions s ON s.id = r.session_id WHERE r.id = ?`;
+const OWNER = 'SELECT session_id AS sessionId FROM chat_reminders WHERE id = ?';
+const SESSION_OPEN = 'SELECT ended_at AS endedAt FROM sessions WHERE id = ?';
+const INSERT = `INSERT INTO chat_reminders (id, session_id, note, cron_expr, due_at, enabled, fire_count, created_at, updated_at)
+  VALUES (?1, ?2, ?3, ?4, ?5, 1, 0, ?6, ?6)`;
+const DISABLE = 'UPDATE chat_reminders SET enabled = 0, due_at = NULL, updated_at = ?2 WHERE id = ?1';
+const COMPLETE_ONE_SHOT = 'UPDATE chat_reminders SET enabled = 0, due_at = NULL, fire_count = fire_count + 1, last_fired_at = ?2, updated_at = ?2 WHERE id = ?1';
+const ADVANCE_CRON = 'UPDATE chat_reminders SET due_at = ?2, fire_count = fire_count + 1, last_fired_at = ?3, updated_at = ?3 WHERE id = ?1';
+const REMOVE = 'DELETE FROM chat_reminders WHERE id = ?';
+
+const itemOf = (row: Row): ReminderItem => ({
+  reminderId: row.id, sessionId: row.sessionId, note: row.note, cron: row.cronExpr, dueAt: row.dueAt,
+  enabled: row.enabled === 1, fireCount: row.fireCount, lastFiredAt: row.lastFiredAt, createdAt: row.createdAt, updatedAt: row.updatedAt,
+});
+
+function noteOf(raw: string): string {
+  const note = raw.trim();
+  if (note === '') throw new Error('note must not be blank');
+  if (note.length > MAX_NOTE_CHARS) throw new Error(`note must be at most ${MAX_NOTE_CHARS} characters`);
+  return note;
+}
+
+function validCalendarParts(match: RegExpExecArray): boolean {
+  const [year, month, day, hour, minute, second] = [match[1], match[2], match[3], match[4], match[5], match[6] ?? '0'].map(Number);
+  const probe = new Date(Date.UTC(year!, month! - 1, day!, hour!, minute!, second!));
+  const sameDate = probe.getUTCFullYear() === year && probe.getUTCMonth() === month! - 1 && probe.getUTCDate() === day;
+  const sameTime = probe.getUTCHours() === hour && probe.getUTCMinutes() === minute && probe.getUTCSeconds() === second;
+  if (!sameDate || !sameTime) return false;
+  if (match[7] === 'Z') return true;
+  return Number(match[9]) <= 23 && Number(match[10]) <= 59;
+}
+
+function parseIsoFuture(raw: string, now: number): number {
+  const trimmed = raw.trim();
+  const match = ISO_WITH_OFFSET.exec(trimmed);
+  if (!match || !validCalendarParts(match)) {
+    throw new Error(`Invalid ISO-8601 timestamp "${raw}": use a valid date-time with timezone offset (e.g. "2026-12-21T15:00:00Z")`);
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) throw new Error(`Invalid ISO-8601 timestamp "${raw}"`);
+  if (ms <= now) throw new Error(`Reminder time "${raw}" must be in the future`);
+  return ms;
+}
+
+function scheduleOf(input: ReminderSetInput, now: number): { dueAt: number; cronExpr: string | null } {
+  const given = [input.at, input.afterSeconds, input.cron].filter((value) => value !== undefined).length;
+  if (given !== 1) throw new Error('Give exactly one of at, afterSeconds or cron');
+  if (input.at !== undefined) return { dueAt: parseIsoFuture(input.at, now), cronExpr: null };
+  if (input.afterSeconds !== undefined) {
+    if (!Number.isInteger(input.afterSeconds) || input.afterSeconds < 1) throw new Error('afterSeconds must be a positive integer');
+    const dueAt = now + input.afterSeconds * 1_000;
+    if (!Number.isSafeInteger(dueAt) || !Number.isFinite(new Date(dueAt).getTime())) throw new Error('afterSeconds is too large');
+    return { dueAt, cronExpr: null };
+  }
+  const cronExpr = input.cron!.trim();
+  const parsed = parseCron(cronExpr);
+  if (!parsed.ok) throw new Error(`Invalid cron expression "${cronExpr}": ${parsed.error}`);
+  return { dueAt: nextCronRun(parsed.schedule, now), cronExpr };
+}
+
+const timeoutSet = (run: () => void, ms: number): (() => void) => {
+  const timer = setTimeout(run, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+};
+
+export class ReminderEngine {
+  private readonly conn: SqlConnection;
+  private readonly now: () => number;
+  private readonly logged = new Map<string, string>();
+  private cancelTimer: (() => void) | null = null;
+  private stopChanges: (() => void) | null = null;
+  private started = false;
+  private ticking = false;
+  private closed = false;
+
+  constructor(private readonly options: ReminderEngineOptions) {
+    this.conn = options.conn;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Creates a durable reminder for `sessionId` and returns immediately without waiting for `dueAt`. */
+  set(sessionId: string, input: ReminderSetInput): ReminderItem {
+    const at = this.now();
+    const note = noteOf(input.note);
+    const { dueAt, cronExpr } = scheduleOf(input, at);
+    const session = this.conn.prepare(SESSION_OPEN).get(sessionId) as { endedAt: number | null } | undefined;
+    if (!session || session.endedAt !== null) throw new Error(`Session ${sessionId} is not open`);
+    const id = randomUUID();
+    this.conn.transaction(() => {
+      this.conn.prepare(INSERT).run(id, sessionId, note, cronExpr, dueAt, at);
+      this.conn.changed('chat_reminders', id);
+    });
+    return itemOf(this.conn.prepare(ONE_ITEM).get(id) as unknown as Row);
+  }
+
+  /** Lists reminders for `sessionId` (or all sessions when `sessionId` is null, for Lead). */
+  list(sessionId: string | null, options: { includeFired?: boolean } = {}): ReminderItem[] {
+    const includeFired = options.includeFired === true;
+    const rows = sessionId === null
+      ? this.conn.prepare(includeFired ? LIST_ALL : LIST_ACTIVE).all()
+      : this.conn.prepare(includeFired ? LIST_SESSION_ALL : LIST_SESSION_ACTIVE).all(sessionId);
+    return (rows as unknown as Row[]).map(itemOf);
+  }
+
+  /** Cancels and deletes `reminderId`; non-null `sessionId` restricts deletion to that session's own reminders. */
+  cancel(reminderId: string, sessionId: string | null): { reminderId: string; cancelled: true } {
+    this.conn.transaction(() => {
+      const owner = this.conn.prepare(OWNER).get(reminderId) as { sessionId: string } | undefined;
+      if (!owner) throw new Error(`No reminder ${reminderId}`);
+      if (sessionId !== null && owner.sessionId !== sessionId) throw new Error(`Reminder ${reminderId} belongs to another chat`);
+      this.conn.prepare(REMOVE).run(reminderId);
+      this.conn.changed('chat_reminders', reminderId);
+    });
+    this.logged.delete(reminderId);
+    return { reminderId, cancelled: true };
+  }
+
+  /** Earliest active reminder due timestamp (epoch ms), or null when none are active. */
+  nextScheduleAt(): number | null {
+    if (!this.conn.db.isOpen) return null;
+    const row = this.conn.prepare(NEXT_DUE).get() as { dueAt: number } | undefined;
+    return row?.dueAt ?? null;
+  }
+
+  /** Starts watching `chat_reminders`, catches up any due reminders once, and arms the timer. */
+  start(): void {
+    if (this.closed || this.started) return;
+    this.started = true;
+    this.stopChanges = this.conn.onChange((change) => {
+      if (change.table === 'chat_reminders' && !this.ticking) this.arm();
+    });
+    this.tick();
+  }
+
+  /** Fires every currently due reminder atomically (catching up missed cron slots at most once) and re-arms the timer. */
+  tick(): number {
+    if (this.closed || !this.conn.db.isOpen) return 0;
+    this.ticking = true;
+    const notified = new Set<string>();
+    let fired = 0;
+    try {
+      const at = this.now();
+      const due = this.conn.prepare(DUE).all(at) as { id: string }[];
+      for (const { id } of due) {
+        const sessionId = this.fireOne(id, at);
+        if (sessionId === null) continue;
+        notified.add(sessionId);
+        fired += 1;
+      }
+    } finally {
+      this.ticking = false;
+      this.arm();
+    }
+    for (const sessionId of notified) this.options.onMail(sessionId);
+    return fired;
+  }
+
+  /** Stops the timer and change listener; reminders remain persisted in `chat_reminders`. */
+  close(): void {
+    this.closed = true;
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+    this.stopChanges?.();
+    this.stopChanges = null;
+  }
+
+  private fireOne(id: string, at: number): string | null {
+    return this.conn.transaction(() => {
+      const row = this.conn.prepare(ONE_WITH_SESSION).get(id) as unknown as DueRow | undefined;
+      if (!row || row.enabled !== 1 || row.dueAt === null || row.dueAt > at) return null;
+      if (row.endedAt !== null) {
+        this.conn.prepare(DISABLE).run(id, at);
+        this.conn.changed('chat_reminders', id);
+        return null;
+      }
+      if (row.cronExpr !== null) return this.fireCron(row, at);
+      keepMail(this.conn, { runId: null, from: null, to: row.sessionId, kind: 'reminder', body: row.note, at }, this.options.blobs);
+      this.conn.prepare(COMPLETE_ONE_SHOT).run(id, at);
+      this.conn.changed('chat_reminders', id);
+      return row.sessionId;
+    });
+  }
+
+  private fireCron(row: DueRow, at: number): string | null {
+    const parsed = parseCron(row.cronExpr ?? '');
+    if (!parsed.ok) {
+      this.conn.prepare(DISABLE).run(row.id, at);
+      this.conn.changed('chat_reminders', row.id);
+      if (this.logged.get(row.id) !== parsed.error) {
+        this.logged.set(row.id, parsed.error);
+        console.error(`relay-engine: disabled reminder ${row.id} with invalid cron: ${parsed.error}`);
+      }
+      return null;
+    }
+    // Advance strictly past `at` (now), never `dueAt`, so offline missed slots catch up at most once.
+    const nextDueAt = nextCronRun(parsed.schedule, at);
+    keepMail(this.conn, { runId: null, from: null, to: row.sessionId, kind: 'reminder', body: `${row.note} (recurring: ${row.cronExpr ?? ''} UTC)`, at }, this.options.blobs);
+    this.conn.prepare(ADVANCE_CRON).run(row.id, nextDueAt, at);
+    this.conn.changed('chat_reminders', row.id);
+    return row.sessionId;
+  }
+
+  private arm(): void {
+    this.cancelTimer?.();
+    this.cancelTimer = null;
+    if (this.closed || !this.started || !this.conn.db.isOpen) return;
+    const next = this.nextScheduleAt();
+    if (next === null) return;
+    const delay = Math.max(0, Math.min(MAX_TIMER_MS, next - this.now()));
+    this.cancelTimer = (this.options.setTimer ?? timeoutSet)(() => {
+      this.cancelTimer = null;
+      this.tick();
+    }, delay);
+  }
+}

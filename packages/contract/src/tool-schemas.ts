@@ -376,6 +376,21 @@ const ACTION_SETS = {
       delete: { does: 'Ask the owner to delete each chat permanently, with all it holds (never the Lead chat, a worker\'s, nor one replying).', needs: ['chatIds'] },
     },
   },
+  reminder: {
+    fields: {
+      note: text('What the reminder says when it wakes this chat ("set").'),
+      at: text('Future ISO-8601 timestamp with timezone offset (e.g. "2026-12-21T15:00:00Z"); give exactly one of at, afterSeconds or cron ("set").'),
+      afterSeconds: int('Positive number of whole seconds from now before firing once; give exactly one of at, afterSeconds or cron ("set").', 1),
+      cron: text('5-field UTC cron expression (minute hour day-of-month month day-of-week) for a recurring reminder; give exactly one of at, afterSeconds or cron ("set").'),
+      includeFired: bool('Also include already-fired and disabled reminders ("list"; default false).'),
+      reminderId: text('The reminder id ("cancel").'),
+    },
+    actions: {
+      set: { does: 'Schedule a durable one-shot (at or afterSeconds) or recurring (cron) reminder that returns at once and wakes this chat when due.', needs: ['note'], takes: ['at', 'afterSeconds', 'cron'] },
+      list: { does: 'List active reminders (or all, including fired and disabled ones, with includeFired: true); non-Lead chats see only their own.', takes: ['includeFired'] },
+      cancel: { does: 'Cancel and remove a reminder by id; non-Lead chats may cancel only their own.', needs: ['reminderId'] },
+    },
+  },
   preview_read: {
     fields: {
       includeTargets: bool('Also the branches and worktrees it can show (default true).'), service: str('Only this service.'),
@@ -666,6 +681,7 @@ export const TOOL_SCHEMAS = {
     before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
   }),
   chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, rename, archive or unarchive chats, or ask to delete them.', ACTION_SETS.chat),
+  reminder: actionTool('Reminder', 'Schedule durable one-shot or recurring reminders that persist across restarts and wake this chat when due, list them, or cancel one.', ACTION_SETS.reminder),
   files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases
