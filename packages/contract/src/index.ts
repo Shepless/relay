@@ -17,7 +17,7 @@ export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsF
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';
 export { ANNOTATE_LIMITS } from './rpc/preview';
-export { ARCHITECTURE_WINDOW_DAYS, type ArchitectureWindowDays } from './rpc/architecture';
+export type { ArchitectureWindowDays } from './rpc/architecture';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 export { CARD_BINDING_KINDS, type CardBinding } from './rpc/chat';
 export type { DispatchHandoffKind } from './rpc/pipeline';
