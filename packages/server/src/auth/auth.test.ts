@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { expect, test, vi } from 'vitest';
@@ -140,10 +140,28 @@ test('in token mode a browser without a session gets the sign-in page, an API ca
   const page = await run('GET', '/', { accept: 'text/html' });
   expect(page.status).toBe(401);
   expect(page.headers).toMatchObject({ 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-  expect(page.headers['content-security-policy']).toMatch(/default-src 'none'; style-src 'sha256-.*script-src 'sha256-/);
+  const styleMatch = /<style>([\s\S]*?)<\/style>/.exec(page.body);
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(page.body);
+  expect(styleMatch).not.toBeNull();
+  expect(scriptMatch).not.toBeNull();
+  const sha = (text: string): string => `'sha256-${createHash('sha256').update(text).digest('base64')}'`;
+  const csp = page.headers['content-security-policy'] ?? '';
+  expect(csp).toContain("default-src 'none'");
+  expect(csp).toContain(`style-src ${sha(styleMatch![1]!)}`);
+  expect(csp).toContain(`script-src ${sha(scriptMatch![1]!)}`);
   expect(page.body).toContain('Sign in to Relay');
   expect(page.body).toContain('<link rel="icon" href="/favicon.ico" />');
   expect(page.body).toContain('<link rel="icon" type="image/svg+xml" href="/favicon.svg" />');
+  for (const token of ['--background:#151515', '--card:#222222', '--foreground:#f0eff3', '--muted-foreground:#aaa9af', '--raised-edge:rgb(255 255 255 / 8%)', '--field-edge:rgb(255 255 255 / 9%)', '--hairline:#ffffff1f', '--primary:#9b85d0', '--destructive:#e48482', '--radius-lg:14px']) {
+    expect(styleMatch![1]).toContain(token);
+  }
+  expect(styleMatch![1]).toMatch(/@media \(max-width:767px\),\(pointer:coarse\)\{\.tok\{height:44px;[^}]*\}\.tok input\{font-size:16px\}/);
+  expect(page.body).toContain('aria-label="Relay"');
+  expect(page.body).toContain('aria-label="Show token"');
+  expect(scriptMatch![1]).toContain("'Hide token'");
+  expect(page.body).toContain('role="alert"');
+  expect(page.body).toContain('Settings → Server &amp; Updates → Access &amp; Network');
+  expect(page.body).toContain('relay auth token');
   expect((await run('GET', '/api/projects', { accept: 'text/html' })).body).toBe('{"error":"Not signed in"}');
   expect(JSON.parse((await run('GET', '/x.js', { accept: '*/*' })).body)).toEqual({ error: 'Not signed in' });
 
