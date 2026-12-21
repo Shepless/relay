@@ -2,7 +2,7 @@
 // their owning chat via `agent_mail` (`kind: 'reminder'`) and `WakeScheduler`. Each firing commits the mail and the
 // one-shot completion (or cron advance to the next future slot strictly after `now`) in one transaction, so a crash
 // never drops or duplicates a delivery and offline cron slots catch up at most once. The timer is unref'd and capped
-// at 60 s; `conn.onChange` on `chat_reminders` re-arms it whenever reminders change.
+// at 60 s; the connection's `onChange` feed on `chat_reminders` re-arms it whenever reminders change.
 import { nextCronRun, parseCron } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -26,6 +26,11 @@ interface ReminderSetInput {
   readonly at?: string;
   readonly afterSeconds?: number;
   readonly cron?: string;
+}
+
+/** The connection's committed-change feed (`Connection.onChange`); `SqlConnection` alone does not carry it. */
+interface ChangeBus {
+  onChange(listener: (change: { readonly table: string; readonly entityId: string | number }) => void): () => void;
 }
 
 interface ReminderEngineOptions {
@@ -199,11 +204,11 @@ export class ReminderEngine {
     return row?.dueAt ?? null;
   }
 
-  /** Starts watching `chat_reminders`, catches up any due reminders once, and arms the timer. */
-  start(): void {
+  /** Starts watching `chat_reminders` on `bus`, catches up any due reminders once, and arms the timer. */
+  start(bus: ChangeBus): void {
     if (this.closed || this.started) return;
     this.started = true;
-    this.stopChanges = this.conn.onChange((change) => {
+    this.stopChanges = bus.onChange((change) => {
       if (change.table === 'chat_reminders' && !this.ticking) this.arm();
     });
     this.tick();

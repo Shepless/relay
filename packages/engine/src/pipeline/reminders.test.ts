@@ -122,7 +122,7 @@ test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes 
 
   // Move 5 hours ahead while engine was offline: one-shot fires once, cron catches up once (not 5 times), ended chat is disabled silently.
   clock.add(5 * HOUR);
-  live.start();
+  live.start(conn);
   await settle();
 
   expect(delivered).toHaveLength(1);
@@ -146,8 +146,8 @@ test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes 
 });
 
 test('conn.onChange re-arms the precise timer capped at 60s when reminders are added or cancelled', () => {
-  const { clock, timers, engine, mailed } = setup();
-  engine.start();
+  const { conn, clock, timers, engine, mailed } = setup();
+  engine.start(conn);
   expect(timers.active()).toEqual([]);
 
   const soon = engine.set(LEAD, { note: 'Soon', afterSeconds: 15 });

@@ -184,7 +184,7 @@ const session: EngineSession = new EngineSession({
   // and a woken chat needs its runner subscriptions.
   onQuota: () => {
     triggers.start();
-    reminders.start();
+    reminders.start(conn);
   },
   repoDir,
   worktrees,
