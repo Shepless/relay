@@ -21,7 +21,7 @@ import {
   applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, moveWorkflowStep, removeWorkflowStep, stepTitle,
 } from '../components/workflow-canvas/workflow-model';
 import { messageOf } from '../transport/error';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { UndoToast } from '../ui/undo-toast';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
@@ -158,15 +158,6 @@ const scopeOption = (icon: 'globe' | 'folder', text: string) => (
     <span className="truncate">{text}</span>
   </span>
 );
-
-function useRetryView(ref: { readonly name: 'projects' } | { readonly name: 'workflows' } | { readonly name: 'projectWorkflows'; readonly projectId: string }) {
-  const socket = useTransport();
-  return useCallback(() => {
-    const id = socket.subscribeView(ref);
-    socket.retryView(id);
-    socket.unsubscribeView(id);
-  }, [socket, ref]);
-}
 
 export function Workflows({ projectId }: { readonly projectId: string | null }) {
   const location = useLocation();

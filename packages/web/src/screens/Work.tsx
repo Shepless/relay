@@ -14,7 +14,7 @@ import { PhoneWorkHeader, WorkScope, NO_FILTER, typesOf, type WorkFilter } from 
 import { WorkRoadmap } from '../components/WorkRoadmap';
 import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
@@ -70,14 +70,9 @@ export function Work({ projectId }: { readonly projectId: string }) {
 }
 
 function useWorkPlan(projectId: string) {
-  const socket = useTransport();
   const ref = { name: 'plan', projectId } as const;
   const entry = useView(ref);
-  const retry = () => {
-    const id = socket.subscribeView(ref);
-    socket.retryView(id);
-    socket.unsubscribeView(id);
-  };
+  const retry = useRetryView(ref);
   const plan = useLastReady(entry);
   return { plan, error: entry.status === 'error' ? entry.message : null, retry };
 }

@@ -41,6 +41,7 @@ function renderSettings(section: 'general' | 'server' = 'general', tab?: string)
   let rev = 0;
   return {
     showTab,
+    subscriptions: (name: string) => sent.filter((message) => message.type === 'view.sub' && message.view?.name === name),
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object, nth = -1) => say({ type: 'rpc.answer', callId: callId(name, nth), answer: { name, output } }),
     fail: (name: string, message: string, nth = -1) => say({ type: 'rpc.error', callId: callId(name, nth), error: { code: 'failed', message } }),
@@ -60,7 +61,7 @@ const click = (text: string, scope?: ParentNode) => act(() => button(text, scope
 const pick = (name: string) => act(() => Array.from(document.querySelectorAll('label')).find((label) => label.textContent?.startsWith(name) && label.querySelector('input[type="radio"]'))?.querySelector('input')?.click());
 const radios = (group: string) =>
   Array.from(document.querySelectorAll<HTMLInputElement>(`fieldset[aria-label="${group}"] input[type="radio"]`)).map((radio) => `${radio.closest('label')?.textContent}${radio.checked ? '*' : ''}`);
-/** The FlatGroup section whose accessible name matches `title`. */
+/** The settings section whose accessible name matches `title`. */
 const region = (title: string) => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
 /** A KPI or telemetry figure, by the label just before it. */
 const stat = (label: string) => Array.from(document.querySelectorAll('span')).find((each) => each.textContent === label)?.nextElementSibling?.textContent;
@@ -81,7 +82,7 @@ test('General opens on Appearance alone, as grey bars until the settings are rea
   expect(document.querySelector('[aria-busy="true"]')).toBeNull();
   expect(radios('Highlight')).toEqual(['Violet*', 'Amber', 'Sky', 'Emerald', 'Rose', 'Silver']);
   expect(radios('Surface tint')).toEqual(['OriginalNeutral*', 'ObsidianSoft black', 'ZincCool gray', 'SlateDeep navy', 'PitchNear black', 'AshWarm gray', 'PineDeep green']);
-  expect(['Appearance', 'Lead', 'Notifications', 'Global house rules', 'Host'].map((title) => region(title) !== null)).toEqual([true, false, false, false, false]);
+  expect(Array.from(document.querySelectorAll('section[aria-label]'), (section) => section.getAttribute('aria-label'))).toEqual(['Surface tint', 'Highlight']);
   expect(chrome() ?? '').toBe(''); // Appearance is not an auto-saved global.settings tab
   pick('Pitch');
   expect(radios('Surface tint')).toContain('PitchNear black*');
@@ -162,7 +163,7 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   await screen.fail('global.settings.set', 'too high', 2);
   await screen.fail('global.settings.set', 'no runner', 0);
   expect(percent.value).toBe('40');
-  expect(alerts(region('Lead'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
+  expect(alerts(region('Lead defaults'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
   screen.showTab('notifications'); // the failed saves stay with the settings, which live above the tabs
   expect(chrome()).toBe('Not saved');
   act(() => checkbox('Slice completed').click());
@@ -316,7 +317,9 @@ test('Host unreachable renders a retryable error EmptyState, and Resources rende
   await hostScreen.endView('server', 'socket closed');
   const alert = document.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain('Host status unavailable');
+  const beforeRetry = hostScreen.subscriptions('server').length;
   click('Retry', alert as HTMLElement);
+  expect(hostScreen.subscriptions('server')).toHaveLength(beforeRetry + 1);
   await hostScreen.show('server', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
     governor: {

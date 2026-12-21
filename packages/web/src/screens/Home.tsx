@@ -17,7 +17,7 @@ import { StatusDot, type StatusTone } from '../components/relay/Status';
 import { Page } from '../components/relay/Templates';
 import { shownVersion } from '../layouts/AppShell';
 import { homeHref, navigate, openSettings, projectHref } from '../layouts/nav';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useLastReady, useRetryView, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -47,17 +47,11 @@ const Count = ({ children }: { readonly children: ReactNode }) => <b className="
  * top bar and as the last flat group on a phone; either way only its own component subscribes to `server`.
  */
 export function Home() {
-  const socket = useTransport();
   const entry = useView(PROJECTS_VIEW);
+  const retryProjects = useRetryView(PROJECTS_VIEW);
   const projects = useLastReady(entry)?.projects ?? null;
   const phone = useMediaQuery(BELOW_MD);
   const [removing, setRemoving] = useState<RemoveTarget | null>(null);
-  // Resubscribe through the shared socket so Try again works even when AppShell also reads `projects`.
-  const retryProjects = () => {
-    const id = socket.subscribeView(PROJECTS_VIEW);
-    socket.retryView(id);
-    socket.unsubscribeView(id);
-  };
   return (
     <>
       <HomeHeader phone={phone} />

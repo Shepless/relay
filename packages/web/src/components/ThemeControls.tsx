@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { ACCENTS, TINTS, type Accent, type Theme, type Tint } from '../styles/theme';
 import { useStore } from '../transport/store';
 import { cn } from '../ui/cn';
+import { FlatGroup } from './relay/Panel';
 import type { ThemePreference } from './theme-preference';
 
 const TINT_META: Record<Tint, { readonly label: string; readonly hint: string }> = {
@@ -92,29 +93,23 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
   };
   const alert = error === null ? null : <span role="alert" className="text-destructive">{error}</span>;
   return (
-    <div className="flex min-w-0 flex-col divide-y divide-hairline">
-      <div className="flex min-w-0 flex-col gap-2.5 pt-2 pb-4">
-        <div className="flex min-w-0 flex-col">
-          <span className="label">Surface tint</span>
-          <span className="small text-muted-foreground">The ground, panels and lines of every screen</span>
-        </div>
-        <fieldset aria-label="Surface tint" className="m-0 grid min-w-0 grid-cols-2 gap-2.5 border-0 p-0 md:grid-cols-3">
+    <>
+      <FlatGroup label="Surface tint" className="pt-0 first:pt-0 max-md:-mx-4">
+        <p className="small mb-2.5 text-muted-foreground max-md:px-4">The ground, panels and lines of every screen</p>
+        <fieldset aria-label="Surface tint" className="m-0 grid min-w-0 grid-cols-2 gap-2.5 border-0 p-0 max-md:px-4 md:grid-cols-3">
           {TINTS.map((tint) => (
             <TintCard key={tint} tint={tint} checked={theme.tint === tint} onSelect={() => choose('tint', { ...theme, tint })} />
           ))}
         </fieldset>
-      </div>
-      <div className="flex min-w-0 flex-col gap-2.5 pt-3.5 pb-2">
-        <div className="flex min-w-0 flex-col">
-          <span className="label">Highlight</span>
-          <span className="small text-muted-foreground">{alert ?? 'Buttons, selection and focus'}</span>
-        </div>
-        <fieldset aria-label="Highlight" className="m-0 grid min-w-0 grid-cols-2 gap-1.5 border-0 p-0 md:grid-cols-3">
+      </FlatGroup>
+      <FlatGroup label="Highlight" className="max-md:-mx-4">
+        <p className="small mb-2.5 text-muted-foreground max-md:px-4">{alert ?? 'Buttons, selection and focus'}</p>
+        <fieldset aria-label="Highlight" className="m-0 grid min-w-0 grid-cols-2 gap-1.5 border-0 p-0 max-md:px-4 md:grid-cols-3">
           {ACCENTS.map((accent) => (
             <AccentChip key={accent} accent={accent} checked={theme.accent === accent} onSelect={() => choose('accent', { ...theme, accent })} />
           ))}
         </fieldset>
-      </div>
-    </div>
+      </FlatGroup>
+    </>
   );
 }

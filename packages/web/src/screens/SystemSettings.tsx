@@ -17,7 +17,7 @@ import type { ThemePreference } from '../components/theme-preference';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
 import { SETTINGS_TABS, useLocation } from '../layouts/nav';
 import { optimistic } from '../transport/rpc';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
 import { Slider } from '../ui/slider';
@@ -126,7 +126,7 @@ function CalmStatus({ tone, label }: { readonly tone: StatusTone | 'unavailable'
   );
 }
 
-/** Pure-flat hairline row inside a `FlatGroup` directly on `--background`. */
+/** Inset the hairline past the leading icon when present. */
 function FlatSettingRow({ icon, label, description, control }: {
   readonly icon?: IconName;
   readonly label: ReactNode;
@@ -238,19 +238,9 @@ function General({ tab, themePreference, settings }: { readonly tab: string; rea
   if (tab === 'lead') return <LeadPanel state={settings} />;
   if (tab === 'notifications') return <Notifications settings={settings} />;
   if (tab === 'rules') return <GlobalHouseRules />;
-  return <AppearancePanel themePreference={themePreference} settings={settings} />;
-}
-
-/** The theme controls, as grey bars until the settings are read (a failed read leaves the controls, which work without them). */
-function AppearancePanel({ themePreference, settings }: { readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
-  const reading = settings.settings === null && settings.loadError === null;
-  return (
-    <FlatGroup label="Appearance" className="pt-0 first:pt-0 max-md:-mx-4">
-      <div className="px-4 md:px-0">
-        {reading ? <Reading /> : <ThemeControls preference={themePreference} />}
-      </div>
-    </FlatGroup>
-  );
+  // Theme preferences still work if the settings read failed.
+  if (settings.settings === null && settings.loadError === null) return <Reading />;
+  return <ThemeControls preference={themePreference} />;
 }
 
 function LeadPanel({ state }: { readonly state: SettingsState }) {
@@ -266,20 +256,18 @@ function LeadPanel({ state }: { readonly state: SettingsState }) {
   };
   const watermark = state.settings?.spillWatermarkPercent;
   return (
-    <FlatGroup label="Lead" className="pt-0 first:pt-0 max-md:-mx-4">
-      <div className="flex min-w-0 flex-col px-4 md:px-0">
-        <FlatSettingRow
-          label="Default model"
-          description={described(undefined, errorFor(state, 'leadDefault'))}
-          control={state.settings === null ? <Pending /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
-        />
-        <FlatSettingRow
-          label="Spill watermark"
-          description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
-          control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
-        />
-      </div>
-    </FlatGroup>
+    <section aria-label="Lead defaults" className="flex min-w-0 flex-col">
+      <FlatSettingRow
+        label="Default model"
+        description={described(undefined, errorFor(state, 'leadDefault'))}
+        control={state.settings === null ? <Pending /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
+      />
+      <FlatSettingRow
+        label="Spill watermark"
+        description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
+        control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
+      />
+    </section>
   );
 }
 
@@ -290,38 +278,36 @@ function GlobalHouseRules() {
   const [content, setContent] = useDraft(rules.value?.content ?? '');
   const dirty = rules.value !== null && content !== rules.value.content;
   return (
-    <FlatGroup label="Global house rules" className="pt-0 first:pt-0 max-md:-mx-4">
-      <div className="flex min-w-0 flex-col gap-2.5 px-4 pt-1 md:px-0">
-        <p className="text-xs text-muted-foreground">Followed by every project&apos;s agents, on top of each project&apos;s own rules.</p>
-        {rules.value === null ? (rules.busy && <Pending />) : (
-          <Textarea
-            code
-            aria-label="Global house rules"
-            rows={9}
-            className="field-sizing-fixed min-h-48 resize-y rounded-md border-field-edge bg-composer px-3.5 py-3 leading-5 max-md:text-[16px] md:text-xs pointer-coarse:text-[16px]"
-            value={content}
-            onChange={(event) => setContent(event.currentTarget.value)}
-          />
+    <section aria-label="Global house rules" className="flex min-w-0 flex-col gap-2.5 pt-1">
+      <p className="text-xs text-muted-foreground">Followed by every project&apos;s agents, on top of each project&apos;s own rules.</p>
+      {rules.value === null ? (rules.busy && <Pending />) : (
+        <Textarea
+          code
+          aria-label="Global house rules"
+          rows={9}
+          className="field-sizing-fixed min-h-48 resize-y rounded-md border-field-edge bg-composer px-3.5 py-3 leading-5 max-md:text-[16px] md:text-xs pointer-coarse:text-[16px]"
+          value={content}
+          onChange={(event) => setContent(event.currentTarget.value)}
+        />
+      )}
+      {rules.error !== null && <p role="alert" className="small text-destructive">{rules.error}</p>}
+      <div className="flex items-center justify-end gap-2 pt-0.5">
+        {rules.value !== null && (
+          <span className="caption mr-auto text-muted-foreground tabular-nums">
+            {dirty ? `Edited · ${content.length.toLocaleString('en-US')} characters` : `${content.length.toLocaleString('en-US')} characters`}
+          </span>
         )}
-        {rules.error !== null && <p role="alert" className="small text-destructive">{rules.error}</p>}
-        <div className="flex items-center justify-end gap-2 pt-0.5">
-          {rules.value !== null && (
-            <span className="caption mr-auto text-muted-foreground tabular-nums">
-              {dirty ? `Edited · ${content.length.toLocaleString('en-US')} characters` : `${content.length.toLocaleString('en-US')} characters`}
-            </span>
-          )}
-          <Button
-            size="sm"
-            variant="primary"
-            loading={rules.busy}
-            disabled={!dirty}
-            onClick={() => void rules.run(() => socket.call('global.rules', { op: 'set', content }))}
-          >
-            Save
-          </Button>
-        </div>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={rules.busy}
+          disabled={!dirty}
+          onClick={() => void rules.run(() => socket.call('global.rules', { op: 'set', content }))}
+        >
+          Save
+        </Button>
       </div>
-    </FlatGroup>
+    </section>
   );
 }
 
@@ -536,13 +522,8 @@ const SERVER_VIEW = { name: 'server' } as const;
 
 /** The `server` view's reading; the last one stays while the view re-syncs, and only a view that never answered reads as unreachable. */
 function useServerStatus(): { readonly status: ServerStatus | 'loading' | 'unreachable'; readonly retry: () => void } {
-  const socket = useTransport();
   const view = useView(SERVER_VIEW);
-  const retry = useCallback(() => {
-    const id = socket.subscribeView(SERVER_VIEW);
-    socket.retryView(id);
-    socket.unsubscribeView(id);
-  }, [socket]);
+  const retry = useRetryView(SERVER_VIEW);
   const status = useLastReady(view) ?? (view.status === 'error' ? 'unreachable' : 'loading');
   return { status, retry };
 }
@@ -626,13 +607,7 @@ function HostUnreachable({ onRetry }: { readonly onRetry: () => void }) {
 /** The governor and the media tools as the server reports them; grey bars while the status is asked, an alert if it never answered. */
 function Resources({ status, settings, onRetry }: { readonly status: ServerStatus | 'loading' | 'unreachable'; readonly settings: SettingsState; readonly onRetry: () => void }) {
   if (status === 'unreachable') return <HostUnreachable onRetry={onRetry} />;
-  if (status === 'loading') {
-    return (
-      <FlatGroup label="Resources" className="pt-0 first:pt-0 max-md:-mx-4">
-        <div className="px-4 md:px-0"><Reading rows={3} /></div>
-      </FlatGroup>
-    );
-  }
+  if (status === 'loading') return <Reading rows={3} />;
   const { governor, mediaTools } = status;
   if (governor === undefined && mediaTools === undefined) return <EmptyState size="panel" icon="server" description="Resource telemetry is not reported by this server." />;
   return (
@@ -650,20 +625,18 @@ function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
 }) {
   const phone = useMediaQuery(BELOW_MD);
   return (
-    <FlatGroup label="Upkeep" className="pt-0 first:pt-0 max-md:-mx-4">
-      <div className="flex min-w-0 flex-col px-4 md:px-0">
-        <FlatSettingRow icon="archive" label="Backup" description="A snapshot of Relay's data" control={<Button size="sm" block={phone} loading={busy === 'backup'} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
-        <FlatSettingRow icon="package" label="Docker" description="Frees disk from unused containers, images and build cache" control={<Button size="sm" block={phone} disabled={!idle} onClick={() => onAsk('dockerPrune')}>Prune Docker</Button>} />
-        <FlatSettingRow icon="rotate-cw" label="Restart" description="Relay goes offline for a moment" control={<Button size="sm" block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
-        {outcome !== null && (
-          <div className="border-t border-hairline py-2.5">
-            <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
-              {outcome.text}
-            </p>
-          </div>
-        )}
-      </div>
-    </FlatGroup>
+    <section aria-label="Upkeep" className="flex min-w-0 flex-col">
+      <FlatSettingRow icon="archive" label="Backup" description="A snapshot of Relay's data" control={<Button size="sm" block={phone} loading={busy === 'backup'} disabled={!idle} onClick={onBackup}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>} />
+      <FlatSettingRow icon="package" label="Docker" description="Frees disk from unused containers, images and build cache" control={<Button size="sm" block={phone} disabled={!idle} onClick={() => onAsk('dockerPrune')}>Prune Docker</Button>} />
+      <FlatSettingRow icon="rotate-cw" label="Restart" description="Relay goes offline for a moment" control={<Button size="sm" block={phone} variant="danger" disabled={!idle} onClick={() => onAsk('restart')}>Restart server</Button>} />
+      {outcome !== null && (
+        <div className="border-t border-hairline py-2.5">
+          <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
+            {outcome.text}
+          </p>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -799,7 +772,7 @@ function GovernorPanel({ governor, settings: state }: { readonly governor: Gover
               return (
                 <div key={lease.kind} role="listitem" className="grid min-h-9 grid-cols-[4rem_minmax(0,1fr)] items-center gap-x-3 gap-y-0.5 py-2 md:grid-cols-[4rem_minmax(0,1fr)_auto]">
                   <span className="font-mono text-xs text-muted-foreground">{lease.kind}</span>
-                  <Progress value={ratio} tone={congested ? 'warning' : undefined} aria-label={`${lease.kind} leases`} className={cn('bg-track', !congested && '[&>div]:bg-muted-foreground')} />
+                  <Progress value={ratio} tone={congested ? 'warning' : 'neutral'} aria-label={`${lease.kind} leases`} className="bg-track" />
                   <span className="caption col-start-2 text-muted-foreground tabular-nums md:col-start-auto">
                     {`${lease.active}/${lease.cap} active · `}
                     <span className={lease.waiting > 0 ? 'text-warning' : undefined}>{`${lease.waiting} waiting`}</span>

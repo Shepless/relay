@@ -185,14 +185,14 @@ interface ProgressProps {
   readonly variant?: 'quiet' | 'meter';
   readonly warnAt?: number;
   readonly critAt?: number;
-  /** Forces the fill to a signal colour for a bar whose state, not its value, is the news (a slow or rolled-back update). */
-  readonly tone?: 'warning' | 'destructive' | undefined;
+  /** Override the fill when the bar's state determines its colour independently of the percentage. */
+  readonly tone?: keyof typeof TONE_FILL | undefined;
   readonly 'aria-label'?: string;
   readonly className?: string;
 }
 
-const TONE_FILL = { warning: 'bg-warning', destructive: 'bg-destructive' } as const;
-const METER_FILL = { primary: 'bg-primary', warning: 'bg-warning', destructive: 'bg-destructive' } as const;
+const TONE_FILL = { neutral: 'bg-muted-foreground', warning: 'bg-warning', destructive: 'bg-destructive' } as const;
+const METER_FILL = { primary: 'bg-primary', ...TONE_FILL } as const;
 
 export function Progress({ value, variant = 'quiet', warnAt = 80, critAt, tone, 'aria-label': ariaLabel, className }: ProgressProps) {
   const percent = Math.max(0, Math.min(100, value));

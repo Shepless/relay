@@ -40,6 +40,23 @@ export function useView<R extends ViewRef>(ref: R): TypedViewEntry<R['name']> {
   return useStore(socket.views, select) as TypedViewEntry<R['name']>;
 }
 
+/** Remounting a reader cannot restart a failed view when another reader shares its subscription. */
+export function useRetryView(ref: ViewRef): () => void {
+  const socket = useTransport();
+  return useCallback(() => {
+    if (socket.connection.get() === 'waiting') {
+      socket.wake();
+      return;
+    }
+    const id = socket.subscribeView(ref);
+    try {
+      socket.retryView(id);
+    } finally {
+      socket.unsubscribeView(id);
+    }
+  }, [socket, ref]);
+}
+
 /**
  * A view's last value read: a dropped connection marks every view `error`, then `loading` until its first patch, and
  * what the screen shows must not blank out meanwhile. Null until the view has been read once.

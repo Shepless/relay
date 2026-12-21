@@ -11,7 +11,7 @@ import { SubscriptionAuthSheet, type AuthSheetTab } from '../components/Subscrip
 import { SubscriptionCard, type SubscriptionAction } from '../components/SubscriptionCard';
 import { AddSubscriptionSheet, EditSubscriptionSheet } from '../components/SubscriptionDrawers';
 import { messageOf } from '../transport/error';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
@@ -83,6 +83,7 @@ export function Subscriptions({ tab }: SubscriptionsProps) {
   const open = useTab(tab);
   const phone = useMediaQuery(BELOW_MD);
   const entry = useView(SUBSCRIPTIONS);
+  const retry = useRetryView(SUBSCRIPTIONS);
   const subscriptions = useLastReady(entry)?.subscriptions ?? null;
   const { socket, busy, error, run } = useSubscriptionCalls();
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -90,12 +91,6 @@ export function Subscriptions({ tab }: SubscriptionsProps) {
   const count = subscriptions?.length;
   const counts = useMemo(() => ({ accounts: count }), [count]);
   const add = () => setSheet({ kind: 'add' });
-  // A second reader (Lead Chat) may share the view, so a remount would not resubscribe it; ask the socket to.
-  const retry = () => {
-    const id = socket.subscribeView(SUBSCRIPTIONS);
-    socket.retryView(id);
-    socket.unsubscribeView(id);
-  };
   const act = (subscription: Subscription) => (action: SubscriptionAction) => {
     if (action.op === 'edit') return setSheet({ kind: 'edit', id: subscription.id });
     if (action.op === 'auth') return setSheet({ kind: 'auth', id: subscription.id, tab: action.tab });

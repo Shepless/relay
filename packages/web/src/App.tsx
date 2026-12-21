@@ -12,9 +12,9 @@ import { homeHref, navigate, projectHref, settingsOverlayHref, useLocation, type
 import { SettingsModal } from './layouts/SettingsModal';
 // Not lazy: it shows while the server is going away, when no chunk can be fetched.
 import { UpdateSplash } from './components/UpdateSplash';
-import { TransportProvider, useLastReady, useTransport, useView, type TypedViewEntry } from './transport/react';
+import { TransportProvider, useLastReady, useRetryView, useView, type TypedViewEntry } from './transport/react';
 import { useStore } from './transport/store';
-import type { RelaySocket, ViewRef, ViewValue } from './transport/ws';
+import type { RelaySocket, ViewValue } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 
 // Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
@@ -106,17 +106,6 @@ function projectTitleOf(projects: { readonly projects: readonly { readonly proje
   return project === undefined ? null : project.summary.title || project.projectId;
 }
 
-/** Retries a failed view: wakes a waiting socket immediately, or resubscribes over the live wire. */
-function retryView(socket: RelaySocket, ref: ViewRef): void {
-  if (socket.connection.get() === 'waiting') {
-    socket.wake();
-    return;
-  }
-  const id = socket.subscribeView(ref);
-  socket.retryView(id);
-  socket.unsubscribeView(id);
-}
-
 /** Loading shimmer shared by the initial host wait and lazy page chunks. */
 function PageSkeleton() {
   return (
@@ -156,11 +145,11 @@ function HostPending({ entry, onRetry }: { readonly entry: TypedViewEntry<'host'
 
 /** The shell and its page, both read from the location hash alone. */
 function Workspace({ themePreference, offline, bundleVersion, reload }: { readonly themePreference: ThemePreference; readonly offline: boolean; readonly bundleVersion: string | null; readonly reload: () => void }) {
-  const socket = useTransport();
   const location = useLocation();
   const projectsView = useView(PROJECTS_VIEW);
   const projects = useLastReady(projectsView);
   const hostView = useView(HOST_VIEW);
+  const retryHost = useRetryView(HOST_VIEW);
   const host = useLastReady(hostView);
   const projectIds = projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
   const target = redirectOf(location, projectIds);
@@ -173,7 +162,7 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
   const [unreadScreens, markUnread] = useUnreadScreens();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Nothing of the app paints before the host answers: on a fresh install the first thing seen is the wizard, never Home.
-  if (host === null) return <HostPending entry={hostView} onRetry={() => retryView(socket, HOST_VIEW)} />;
+  if (host === null) return <HostPending entry={hostView} onRetry={retryHost} />;
   const updateTo = host.updateAvailable;
   const version = host.version;
   return (
