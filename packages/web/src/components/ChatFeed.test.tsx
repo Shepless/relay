@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { RelaySocket } from '../transport/ws';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
+import { AttachmentStore } from './attachments';
+import { CardDraftStore } from './card-draft-store';
 import { ChatFeed, type ChatActions } from './ChatFeed';
 import type { ChatItem, TurnMeta } from './chat-exchanges';
 import { useChatItems } from './lead-chat-state';
@@ -530,5 +532,67 @@ test("the owner's @ labels backed by mentions are pills titled in full: a slice 
   render(items, fakeActions(), root, { readOnly: true }); // a read-only transcript opens nothing
   expect(document.querySelectorAll('button[title^="Slice"]')).toHaveLength(0);
   expect(byText('@M36/01', 'span[title]').title).toBe('Slice · Slash commands');
+  act(() => root.unmount());
+});
+
+test('interactive card drafts and HandoffCard Wait choice survive VirtualList scroll unmounts and feed remounts via CardDraftScope', async () => {
+  const RUN = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+  const draftScope = { store: new CardDraftStore(), attachments: new AttachmentStore(), chatKey: 'p-a:c1', projectId: 'p-a' };
+  const actions = fakeActions();
+  const playbook = { stop: vi.fn(), resolveGate: vi.fn(() => Promise.resolve()), openStep: vi.fn() };
+  const gateNotice = (state: string): ChatItem => ({
+    kind: 'notice', id: 2, ordinal: 2, turnId: null, at: 0, streaming: false, noticeKind: 'playbook_run', state,
+    text: JSON.stringify({
+      runId: RUN, workflowSlug: 'research', title: 'Research', objective: 'Check caching', initiatedBy: 'owner', state, error: null,
+      steps: [
+        { name: 'research', type: 'agent', output: 'report', status: 'succeeded', artifacts: [], sessionId: null, startedAt: null, endedAt: null },
+        { name: 'approve', type: 'gate', output: 'none', status: state === 'awaiting_gate' ? 'waiting' : 'succeeded', artifacts: [], sessionId: null, startedAt: null, endedAt: null },
+      ],
+    }),
+  });
+  const handoffCard = card({ type: 'handoff', from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5.5' }, resetsAt: '15:00' });
+  const filler = Array.from({ length: 40 }, (_, index) => [
+    owner(10 + index * 2, `Filler ask ${index}`),
+    answer(11 + index * 2, `Filler reply ${index}`),
+  ]).flat();
+  const items: ChatItem[] = [
+    owner(1, 'Start'),
+    gateNotice('awaiting_gate'),
+    question(3, 'First?', ['A', 'B']),
+    question(4, 'Second?', ['C', 'D']),
+    ...filler,
+    answer(99, handoffCard),
+  ];
+
+  // Start at top and interact with PlaybookRunCard gate note + ApprovalCard step 2 draft
+  let root = render(items, actions, undefined, { draftScope, playbook });
+  scrollTop(0);
+  type(document.querySelector('textarea[aria-label="Note for the next steps"]'), 'Check latency too');
+  await click(document.querySelector('[role="group"][aria-label="First?"] button'));
+  await click(byText('Next'));
+  await click(byText('Other…'));
+  type(document.querySelector('textarea[aria-label="Your answer"]'), 'Custom second');
+
+  // Scroll to bottom so top cards unmount inside VirtualList; click Wait until on HandoffCard
+  scrollTop(scroller().scrollHeight - 600);
+  expect(document.querySelector('textarea[aria-label="Note for the next steps"]')).toBeNull();
+  await click(byText('Wait until 15:00'));
+  expect(document.body.textContent).toContain('You chose to wait for claude · opus');
+
+  // Unmount and remount entire ChatFeed with same draftScope
+  act(() => root.unmount());
+  root = render(items, actions, undefined, { draftScope, playbook });
+  scrollTop(scroller().scrollHeight - 600);
+  expect(document.body.textContent).toContain('You chose to wait for claude · opus');
+
+  scrollTop(0);
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note for the next steps"]')?.value).toBe('Check latency too');
+  expect(document.body.textContent).toContain('Question 2 of 2');
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your answer"]')?.value).toBe('Custom second');
+
+  // Settling the playbook run clears its stored gate note
+  const settledItems = items.map((entry) => (entry.id === 2 ? gateNotice('completed') : entry));
+  render(settledItems, actions, root, { draftScope, playbook });
+  expect(draftScope.store.getGateNote(`gate:p-a:${RUN}`)).toBe('');
   act(() => root.unmount());
 });

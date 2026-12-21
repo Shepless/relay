@@ -2,6 +2,8 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, test, vi } from 'vitest';
+import { AttachmentStore } from './attachments';
+import { CardDraftStore } from './card-draft-store';
 import { ApprovalCard } from './ApprovalCard';
 
 test('a wizard tracks answers and skips across Back and pauses for uploads without a spinner', async () => {
@@ -48,6 +50,131 @@ test('a wizard tracks answers and skips across Back and pauses for uploads witho
     await act(async () => finishUpload('uploads/notes.md'));
     expect(host.textContent).not.toContain('Uploading');
     expect(navigation()).toEqual([false, false, false]);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test('multi-step ApprovalCard shows warning header, clickable Question pills without leaking titles, footer remaining count, and persists drafts and per-step attachments until submit or settle', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const store = new CardDraftStore();
+  const attachments = new AttachmentStore();
+  const draftScope = { store, attachments, key: 'p-a:c1:q:1' };
+  const answer = vi.fn(() => Promise.resolve());
+  const onResolved = vi.fn();
+  const upload = vi.fn((file: File) => Promise.resolve(`uploads/${file.name}`));
+  const questions = [
+    { key: 'scope', title: 'Which scope?', options: [{ label: 'API', description: '' }, { label: 'Web', description: '' }] },
+    { key: 'checks', title: 'Which checks?', options: [{ label: 'Lint', description: '' }, { label: 'Tests', description: '' }], questionKind: 'multi' as const },
+    { key: 'why', title: 'Any context?', options: [] },
+  ];
+  let host = document.createElement('div');
+  let root = createRoot(host);
+  const render = (extra: { open?: boolean; settledExternally?: boolean; resolved?: string } = {}) => {
+    act(() => root.render(
+      <ApprovalCard
+        questions={questions}
+        open={extra.open ?? true}
+        settledExternally={extra.settledExternally ?? false}
+        resolved={extra.resolved}
+        onResolved={onResolved}
+        answer={answer}
+        upload={upload}
+        draftScope={draftScope}
+      />,
+    ));
+  };
+  const button = (label: string) => Array.from(host.querySelectorAll('button')).find((each) => each.textContent?.trim() === label)!;
+  const pill = (num: number) => Array.from(host.querySelectorAll<HTMLButtonElement>('nav[aria-label="Questions progress"] button'))[num - 1]!;
+  const type = (value: string) => {
+    const area = host.querySelector('textarea')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(area, value);
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const attach = async (name: string) => {
+    const picker = host.querySelector('input[type="file"]')!;
+    Object.defineProperty(picker, 'files', { value: [new File(['data'], name)], configurable: true });
+    await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+  };
+  try {
+    render();
+    const head = host.querySelector('[data-slot="card-head"]')!;
+    expect(head.getAttribute('data-tone')).toBe('warning');
+    expect(head.querySelector('[data-tone="needs_user"]')).not.toBeNull();
+    expect(head.textContent).toContain('Question 1 of 3');
+    expect(head.querySelector('[role="status"]')?.textContent).toContain('1 / 3');
+    expect(host.querySelector('[role="img"]')).toBeNull();
+
+    const pillsNav = host.querySelector('nav[aria-label="Questions progress"]')!;
+    expect(pillsNav.textContent).toContain('Question 1');
+    expect(pillsNav.textContent).toContain('Question 2');
+    expect(pillsNav.textContent).toContain('Question 3');
+    expect(pillsNav.textContent).not.toContain('Which checks?');
+    expect(pillsNav.textContent).not.toContain('Any context?');
+    expect(host.textContent).toContain('0 of 3 answered · 3 remaining');
+    expect(button('Back').textContent?.trim()).toBe('Back');
+    expect(button('Skip').textContent?.trim()).toBe('Skip');
+    expect(button('Next').textContent?.trim()).toBe('Next');
+
+    // Step 1: pick Other…, write draft, upload step-1 file, jump directly to Step 2 pill
+    act(() => button('Other…').click());
+    type('Shared contract');
+    await attach('step1.md');
+    act(() => pill(2).click());
+    expect(head.textContent).toContain('Question 2 of 3');
+    expect(pill(1).textContent).toContain('answered');
+    expect(pill(2).getAttribute('aria-pressed')).toBe('true');
+    expect(host.textContent).toContain('1 of 3 answered · 2 remaining');
+
+    // Step 2: tick Lint, open Other…, attach step-2 file (isolated from step 1)
+    act(() => Array.from(host.querySelectorAll('label')).find((el) => el.textContent?.includes('Lint'))!.querySelector<HTMLElement>('[role="checkbox"]')!.click());
+    act(() => button('Other…').click());
+    type('Knip');
+    await attach('step2.md');
+    expect(host.textContent).toContain('step2.md');
+    expect(host.textContent).not.toContain('step1.md');
+
+    // Unmount and remount on the same draftScope: exact step, answers, drafts, and per-step files restore
+    act(() => root.unmount());
+    host = document.createElement('div');
+    root = createRoot(host);
+    render();
+    expect(host.querySelector('[data-slot="card-head"]')?.textContent).toContain('Question 2 of 3');
+    expect(host.querySelector('textarea')?.value).toBe('Knip');
+    expect(host.textContent).toContain('step2.md');
+    expect(pill(1).textContent).toContain('answered');
+
+    // Jump back to Step 1 pill: its draft and uploaded file are still intact
+    act(() => pill(1).click());
+    expect(host.querySelector('textarea')?.value).toBe('Shared contract');
+    expect(host.textContent).toContain('step1.md');
+    expect(host.textContent).not.toContain('step2.md');
+
+    // Jump to Step 3 pill, write final answer, verify exact 'Answer' label and submit clears drafts & attachments
+    act(() => pill(3).click());
+    expect(button('Answer').textContent?.trim()).toBe('Answer');
+    expect(host.textContent).toContain('2 of 3 answered · 1 remaining');
+    type('Done');
+    await act(async () => button('Answer').click());
+    expect(answer).toHaveBeenCalledWith({
+      scope: 'Shared contract',
+      'scope.files': 'uploads/step1.md',
+      checks: '- Lint\n- Knip',
+      'checks.files': 'uploads/step2.md',
+      why: 'Done',
+    });
+    expect(store.getApproval(draftScope.key)).toBeUndefined();
+    expect(attachments.get(`${draftScope.key}:step:scope`)).toEqual([]);
+    expect(attachments.get(`${draftScope.key}:step:checks`)).toEqual([]);
+    expect(onResolved).toHaveBeenCalledOnce();
+
+    // External settle also clears stored draft and attachments
+    act(() => store.setApproval(draftScope.key, { step: 1, picks: { scope: 'API' }, drafts: {}, skipped: [] }));
+    render({ settledExternally: true, resolved: 'Cancelled' });
+    expect(store.getApproval(draftScope.key)).toBeUndefined();
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

@@ -14,7 +14,7 @@ import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
-import { attachmentStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
+import { attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail, type ChatJumpTarget } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
@@ -99,6 +99,10 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const attachmentScope = useMemo(
     () => ({ store: attachmentStore(socket), key: thread.known ? `${projectId}:${opened ?? 'new'}` : null }),
     [socket, projectId, thread.known, opened],
+  );
+  const draftScope = useMemo(
+    () => ({ store: cardDraftStore(socket), attachments: attachmentStore(socket), chatKey: `${projectId}:${opened ?? 'new'}`, projectId }),
+    [socket, projectId, opened],
   );
   const artifactActions = useArtifactActions(projectId);
   const releases = useReleaseActions(socket, projectId);
@@ -194,7 +198,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} />
         )}
       </WorkspaceSplit>
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />

@@ -1,8 +1,9 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
-import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
+import { AttachmentChips, AttachmentStore, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
+import { CardDraftStore, type ApprovalDraft, type StepDraft } from './card-draft-store';
 import type { DecisionOption } from './chat-text';
 import { CardActions, CardError, cardHead, InlineCard, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
@@ -28,6 +29,13 @@ export interface WizardQuestion {
   readonly questionKind?: QuestionKind | undefined;
 }
 
+/** Ties a wizard's draft and per-step attachments to socket-scoped stores across unmounts and chat switches. */
+export interface ApprovalDraftScope {
+  readonly store: CardDraftStore;
+  readonly attachments: AttachmentStore;
+  readonly key: string;
+}
+
 const kindOf = (question: WizardQuestion | undefined): QuestionKind =>
   question?.questionKind === 'approval' ? 'approval' : question?.options.length === 0 ? 'text' : (question?.questionKind ?? 'choice');
 
@@ -43,47 +51,118 @@ interface ApprovalCardProps {
   /** Sends the answers to Lead (`chat.send { kind: 'answer' }`). */
   readonly answer: (answers: Readonly<Record<string, string>>) => Promise<unknown>;
   readonly upload: Upload;
+  /** Persists step, answers, drafts, and per-step attachments across unmounts and chat switches. */
+  readonly draftScope?: ApprovalDraftScope;
   /** The chat settled these questions itself because their target changed elsewhere: `resolved` says how, as history, not a choice. */
   readonly settledExternally?: boolean;
 }
 
 /** How many options a number key picks. */
 const SHORTCUTS = 4;
+const LOCAL_WIZARD_KEY = '__local__';
+const EMPTY_APPROVAL: ApprovalDraft = { step: 0, picks: {}, drafts: {}, skipped: [] };
+const stepAttachmentKey = (wizardKey: string, questionKey: string) => `${wizardKey}:step:${questionKey}`;
 
-export function ApprovalCard({ questions, open, resolved, answers, onResolved, answer, upload, settledExternally = false }: ApprovalCardProps) {
-  const wizard = useWizard(questions, open, answer, onResolved, upload);
+export function ApprovalCard({ questions, open, resolved, answers, onResolved, answer, upload, draftScope, settledExternally = false }: ApprovalCardProps) {
+  const settled = settledExternally || resolved !== undefined || open === false;
+  const wizard = useWizard(questions, open, settled, answer, onResolved, upload, draftScope);
   const { question, step, kind } = wizard;
-  if (settledExternally || resolved !== undefined || open === false || !question) {
+  if (settled || !question) {
     return <Outcome questions={questions} resolved={resolved} answers={answers} external={settledExternally} />;
   }
   const lone = questions.length === 1;
   const approval = kind === 'approval';
-  const heading = lone ? headingOf(kind, question) : cardHead('secondary', 'Questions', <StepDots questions={questions} step={step} picks={wizard.picks} />);
+  const heading = lone
+    ? headingOf(kind, question)
+    : cardHead('warning', `Question ${step + 1} of ${questions.length}`, <StepDots questions={questions} step={step} picks={wizard.picks} skipped={wizard.skipped} />);
   return (
-    <InlineCard icon={<Icon name={approval ? 'shield' : 'message-square'} />} {...heading}>
-      <OpenStep wizard={wizard} question={question} lone={lone} />
+    <InlineCard icon={<Icon name={approval ? 'shield' : 'message-square'} className={lone ? undefined : 'text-warning'} />} {...heading}>
+      {!lone && (
+        <StepStrip
+          questions={questions}
+          step={step}
+          picks={wizard.picks}
+          skipped={wizard.skipped}
+          blocked={wizard.blocked}
+          onJump={wizard.jumpTo}
+        />
+      )}
+      <OpenStep wizard={wizard} question={question} questions={questions} lone={lone} />
       <CardError error={wizard.action.error} />
     </InlineCard>
   );
 }
 
-function StepDots({ questions, step, picks }: Pick<ApprovalCardProps, 'questions'> & Pick<Wizard, 'step' | 'picks'>) {
+function StepDots({ questions, step, picks, skipped }: Pick<ApprovalCardProps, 'questions'> & Pick<Wizard, 'step' | 'picks' | 'skipped'>) {
   return (
     <span role="status" className="inline-flex items-center gap-2">
       <span className="sr-only">Step {step + 1} of {questions.length}</span>
       <span className="flex flex-wrap items-center gap-1">
         {questions.map(({ key }, index) => {
-          const answered = index < step && picks[key] !== undefined;
+          const answered = index !== step && picks[key] !== undefined;
+          const wasSkipped = index !== step && !answered && skipped.includes(key);
           return (
             <span key={key} className={cn('h-1.5 rounded-full',
-              index === step ? 'w-4 bg-foreground' : answered ? 'w-1.5 bg-success' : 'w-1.5 bg-muted-foreground/40')}>
-              {index < step && <span className="sr-only">Step {index + 1} {answered ? 'answered' : 'skipped'}</span>}
+              index === step ? 'w-4 bg-warning' : answered ? 'w-1.5 bg-success' : wasSkipped ? 'w-1.5 bg-muted-foreground/25' : 'w-1.5 bg-muted-foreground/40')}>
+              {(answered || wasSkipped) && <span className="sr-only">Step {index + 1} {answered ? 'answered' : 'skipped'}</span>}
             </span>
           );
         })}
       </span>
-      <span aria-hidden="true" className="whitespace-nowrap">{step + 1} / {questions.length}</span>
+      <span aria-hidden="true" className="whitespace-nowrap tabular-nums">{step + 1} / {questions.length}</span>
     </span>
+  );
+}
+
+function pillClass(active: boolean, answered: boolean, wasSkipped: boolean): string {
+  if (active) return 'border-warning/60 bg-warning/15 text-warning';
+  if (answered) return 'border-success/40 bg-success/10 text-success hover:bg-success/15';
+  if (wasSkipped) return 'border-hairline bg-secondary/50 text-muted-foreground hover:bg-secondary';
+  return 'border-hairline bg-secondary/30 text-muted-foreground hover:bg-secondary hover:text-foreground';
+}
+
+function StepStrip({
+  questions,
+  step,
+  picks,
+  skipped,
+  blocked,
+  onJump,
+}: {
+  readonly questions: readonly WizardQuestion[];
+  readonly step: number;
+  readonly picks: Readonly<Record<string, string>>;
+  readonly skipped: readonly string[];
+  readonly blocked: boolean;
+  readonly onJump: (index: number) => void;
+}) {
+  return (
+    <nav aria-label="Questions progress" className="grid w-full grid-cols-[repeat(auto-fit,minmax(5.5rem,1fr))] gap-1.5">
+      {questions.map(({ key }, index) => {
+        const active = index === step;
+        const answered = picks[key] !== undefined;
+        const wasSkipped = !answered && skipped.includes(key);
+        const stateLabel = active ? 'current' : answered ? 'answered' : wasSkipped ? 'skipped' : 'pending';
+        return (
+          <button
+            key={key}
+            type="button"
+            disabled={blocked}
+            aria-pressed={active}
+            onClick={() => onJump(index)}
+            className={cn(
+              'caption flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md border px-2 py-1 font-medium tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 md:min-h-7',
+              pillClass(active, answered, wasSkipped),
+            )}
+          >
+            {answered && <Icon name="check" size={12} />}
+            {wasSkipped && <Icon name="minus" size={12} />}
+            <span className="truncate">Question {index + 1}</span>
+            <span className="sr-only"> ({stateLabel})</span>
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 
@@ -158,24 +237,68 @@ function AnswerText({ question, answer }: { readonly question: WizardQuestion; r
   );
 }
 
-/** What the owner has done on one step so far, kept across Back: its ticked options, written answer and whether Other is open. */
-interface StepDraft {
-  readonly choice: string;
-  readonly ticks: readonly string[];
-  readonly text: string;
-  readonly other: boolean;
-}
 const NO_DRAFT: StepDraft = { choice: '', ticks: [], text: '', other: false };
 
+function useWizardStores(draftScope: ApprovalDraftScope | undefined) {
+  const localDrafts = useRef<CardDraftStore | null>(null);
+  const localAttachments = useRef<AttachmentStore | null>(null);
+  const external = draftScope !== undefined;
+  if (!external && localDrafts.current === null) localDrafts.current = new CardDraftStore();
+  if (!external && localAttachments.current === null) localAttachments.current = new AttachmentStore();
+  const store = external ? draftScope.store : (localDrafts.current as CardDraftStore);
+  const attachStore = external ? draftScope.attachments : (localAttachments.current as AttachmentStore);
+  const wizardKey = external ? draftScope.key : LOCAL_WIZARD_KEY;
+  useEffect(() => () => {
+    if (!external) localAttachments.current?.disposeAll();
+  }, [external]);
+  return { store, attachStore, wizardKey };
+}
+
+/** Commits the current step's live answer (and uploaded files) into `picks`, or drops it when empty. */
+function withStepAnswer(
+  picks: Readonly<Record<string, string>>,
+  key: string,
+  live: string,
+  writing: boolean,
+  files: readonly string[],
+  ready: boolean,
+): Readonly<Record<string, string>> {
+  if (!ready) return without(picks, key);
+  const kept = writing && files.length === 0 && live === picks[key] ? (picks[`${key}.files`]?.split('\n') ?? []) : files;
+  return { ...without(picks, key), [key]: live, ...filesOf(key, kept) };
+}
+
+const withoutSkipped = (skipped: readonly string[], keys: readonly string[]) => skipped.filter((each) => !keys.includes(each));
+
 /** The wizard's state across its steps, and what each control on a step does. */
-function useWizard(questions: readonly WizardQuestion[], open: boolean | null, answer: ApprovalCardProps['answer'], onResolved: (summary: string) => void, upload: Upload) {
+function useWizard(
+  questions: readonly WizardQuestion[],
+  open: boolean | null,
+  settled: boolean,
+  answer: ApprovalCardProps['answer'],
+  onResolved: (summary: string) => void,
+  upload: Upload,
+  draftScope: ApprovalDraftScope | undefined,
+) {
   const action = useCardAction();
-  const attachments = useAttachments(upload);
-  const [step, setStep] = useState(0);
-  const [picks, setPicks] = useState<Readonly<Record<string, string>>>({});
-  const [drafts, setDrafts] = useState<Readonly<Record<string, StepDraft>>>({});
+  const { store, attachStore, wizardKey } = useWizardStores(draftScope);
+  const getState = useCallback(() => store.getApproval(wizardKey) ?? EMPTY_APPROVAL, [store, wizardKey]);
+  const state = useSyncExternalStore(store.subscribe, getState);
+  const step = Math.min(Math.max(0, state.step), Math.max(0, questions.length - 1));
   const question = questions[step];
   const key = question?.key ?? '';
+  const stepScope = useMemo(() => ({ store: attachStore, key: stepAttachmentKey(wizardKey, key) }), [attachStore, wizardKey, key]);
+  const attachments = useAttachments(upload, stepScope);
+  const questionKeys = useMemo(() => questions.map((item) => item.key), [questions]);
+  const clearAllDrafts = useCallback(() => {
+    store.clearApproval(wizardKey);
+    for (const qKey of questionKeys) attachStore.clear(stepAttachmentKey(wizardKey, qKey));
+  }, [store, attachStore, wizardKey, questionKeys]);
+  useEffect(() => {
+    if (settled) clearAllDrafts();
+  }, [settled, clearAllDrafts]);
+
+  const { picks, drafts, skipped } = state;
   const kind = kindOf(question);
   const draft = drafts[key] ?? NO_DRAFT;
   const writing = draft.other || kind === 'text';
@@ -185,14 +308,21 @@ function useWizard(questions: readonly WizardQuestion[], open: boolean | null, a
   const files = writing ? attachments.paths : [];
   const ready = live !== '' || files.length > 0;
 
-  const edit = (change: Partial<StepDraft>) => setDrafts({ ...drafts, [key]: { ...draft, ...change } });
-  const submit = (all: Readonly<Record<string, string>>) => action.run(() => answer(all), () => onResolved(summaryOf(questions, all)));
-  /** Moves to the next step (or sends, on the last); files attached on this step went with its answer. */
-  const advance = (all: Readonly<Record<string, string>>) => {
-    setPicks(all);
-    attachments.clear();
-    if (last) submit(all);
-    else setStep(step + 1);
+  const writeState = (next: ApprovalDraft) => store.setApproval(wizardKey, next);
+  const edit = (change: Partial<StepDraft>) => writeState({ ...state, step, drafts: { ...drafts, [key]: { ...draft, ...change } } });
+  const submit = (all: Readonly<Record<string, string>>) => action.run(() => answer(all), () => {
+    clearAllDrafts();
+    onResolved(summaryOf(questions, all));
+  });
+  const advance = (all: Readonly<Record<string, string>>, nextDrafts = drafts, nextSkipped = skipped) => {
+    const cleaned = withoutSkipped(nextSkipped, [key, ...(last ? [] : [questions[step + 1]?.key ?? ''])]);
+    const finalSkipped = nextSkipped.includes(key) ? [key, ...cleaned] : cleaned;
+    if (last) {
+      writeState({ step, picks: all, drafts: nextDrafts, skipped: finalSkipped });
+      submit(all);
+    } else {
+      writeState({ step: step + 1, picks: all, drafts: nextDrafts, skipped: finalSkipped });
+    }
   };
   const choose = (choice: string) => {
     if (question === undefined || blocked || kind === 'text') return;
@@ -206,8 +336,7 @@ function useWizard(questions: readonly WizardQuestion[], open: boolean | null, a
   /** Sends what the step shows; an answer left as it was keeps the files sent with it before Back. */
   const next = () => {
     if (question === undefined || blocked || !ready) return;
-    const kept = writing && files.length === 0 && live === picks[key] ? (picks[`${key}.files`]?.split('\n') ?? []) : files;
-    advance({ ...without(picks, key), [key]: live, ...filesOf(key, kept) });
+    advance(withStepAnswer(picks, key, live, writing, files, true), drafts, withoutSkipped(skipped, [key]));
   };
   /** Closing Other lets go of the files dropped beside it, so nothing hidden is sent. */
   const toggleOther = () => {
@@ -215,8 +344,16 @@ function useWizard(questions: readonly WizardQuestion[], open: boolean | null, a
     edit({ other: !draft.other });
   };
   const skip = () => {
-    setDrafts(without(drafts, key));
-    advance(without(picks, key));
+    attachments.clear();
+    const nextSkipped = skipped.includes(key) ? skipped : [...skipped, key];
+    advance(without(picks, key), without(drafts, key), nextSkipped);
+  };
+  const jumpTo = (target: number) => {
+    if (blocked || target === step || target < 0 || target >= questions.length) return;
+    const targetKey = questions[target]?.key ?? '';
+    const nextPicks = kind === 'approval' ? picks : withStepAnswer(picks, key, live, writing, files, ready);
+    const drop = kind !== 'approval' && ready ? [key, targetKey] : [targetKey];
+    writeState({ ...state, step: target, picks: nextPicks, skipped: withoutSkipped(skipped, drop) });
   };
   const onKeyDown = (event: KeyboardEvent) => {
     const option = shortcutOf(event, question);
@@ -226,11 +363,12 @@ function useWizard(questions: readonly WizardQuestion[], open: boolean | null, a
     else choose(option);
   };
   const back = () => {
-    attachments.clear();
-    setStep(step - 1);
+    if (blocked || step === 0) return;
+    const prevKey = questions[step - 1]?.key ?? '';
+    writeState({ ...state, step: step - 1, skipped: withoutSkipped(skipped, [prevKey]) });
   };
   const skippable = !last || Object.keys(picks).some((field) => field !== key && field !== `${key}.files`);
-  return { action, attachments, skippable, step, question, kind, draft, writing, picks, last, blocked, ready, edit, choose, tick, next, toggleOther, skip, onKeyDown, back };
+  return { action, attachments, skippable, step, question, kind, draft, writing, picks, skipped, last, blocked, ready, edit, choose, tick, next, toggleOther, skip, onKeyDown, back, jumpTo };
 }
 
 type Wizard = ReturnType<typeof useWizard>;
@@ -242,7 +380,7 @@ function liveAnswer(kind: QuestionKind, draft: StepDraft, writing: boolean): str
   return writing ? typed : draft.choice;
 }
 
-function OpenStep({ wizard, question, lone }: { readonly wizard: Wizard; readonly question: WizardQuestion; readonly lone: boolean }) {
+function OpenStep({ wizard, question, questions, lone }: { readonly wizard: Wizard; readonly question: WizardQuestion; readonly questions: readonly WizardQuestion[]; readonly lone: boolean }) {
   const { kind, draft, writing } = wizard;
   return (
     <div className="flex flex-col gap-2" onKeyDown={wizard.onKeyDown}>
@@ -250,7 +388,7 @@ function OpenStep({ wizard, question, lone }: { readonly wizard: Wizard; readonl
       {!lone && kind === 'multi' && <p className="caption text-muted-foreground">Select all that apply</p>}
       <Choices question={question} wizard={wizard} />
       {writing && <AnswerBox lone={lone} attachments={wizard.attachments} text={draft.text} onText={(text) => wizard.edit({ text })} />}
-      <WizardNav wizard={wizard} lone={lone} />
+      <WizardNav wizard={wizard} questions={questions} lone={lone} />
     </div>
   );
 }
@@ -365,19 +503,32 @@ function TickRow({ option, ticked, disabled, onTick }: { readonly option: Decisi
   );
 }
 
-function WizardNav({ wizard, lone }: { readonly wizard: Wizard; readonly lone: boolean }) {
-  const { kind, last, step, blocked, ready, skippable, next, back, skip } = wizard;
+const progressHint = (answered: number, total: number): string => {
+  const remaining = total - answered;
+  return remaining === 0 ? `All ${total} answered` : `${answered} of ${total} answered · ${remaining} remaining`;
+};
+
+function WizardNextButton({ wizard, lone }: { readonly wizard: Wizard; readonly lone: boolean }) {
+  const { last, blocked, ready, next, action } = wizard;
+  return (
+    <Button variant="primary" size="sm" disabled={blocked || !ready} loading={lone && action.pending} aria-busy={action.pending || undefined} onClick={next}>
+      {last ? 'Answer' : <>Next <Icon name="arrow-right" size={14} /></>}
+    </Button>
+  );
+}
+
+function WizardNav({ wizard, questions, lone }: { readonly wizard: Wizard; readonly questions: readonly WizardQuestion[]; readonly lone: boolean }) {
+  const { kind, step, blocked, skippable, picks, back, skip } = wizard;
   if (lone && kind === 'approval') return null;
+  const answeredTotal = questions.filter((item) => picks[item.key] !== undefined).length;
   return (
     <div className="flex flex-wrap items-center gap-2 max-md:flex-col max-md:items-stretch [&>button]:rounded-full">
       {!lone && <Button variant="ghost" size="sm" icon="arrow-left" disabled={step === 0 || blocked} onClick={back}>Back</Button>}
-      <div className="flex-1 max-md:hidden" />
+      <div className="flex flex-1 items-center justify-center max-md:order-first max-md:justify-start">
+        {!lone && <span className="caption tabular-nums text-muted-foreground">{progressHint(answeredTotal, questions.length)}</span>}
+      </div>
       {!lone && <Button variant="ghost" size="sm" disabled={blocked || !skippable} onClick={skip}>Skip</Button>}
-      {kind !== 'approval' && (
-        <Button variant="primary" size="sm" disabled={blocked || !ready} loading={lone && wizard.action.pending} aria-busy={wizard.action.pending || undefined} onClick={next}>
-          {last ? 'Answer' : <>Next <Icon name="arrow-right" size={14} /></>}
-        </Button>
-      )}
+      {kind !== 'approval' && <WizardNextButton wizard={wizard} lone={lone} />}
     </div>
   );
 }

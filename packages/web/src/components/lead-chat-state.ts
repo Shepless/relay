@@ -5,6 +5,7 @@ import { mayChange, opensExchange } from '../transport/chat-resume';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { AttachmentStore } from './attachments';
+import { CardDraftStore } from './card-draft-store';
 import { mergeItems, type ChatItem, type ModelSwitchItem, type TurnMeta } from './chat-exchanges';
 import { ChatTailCache, chatKey, tailOf, type ChatTail } from './chat-tail-cache';
 import type { FeedHistory, FeedReads } from './ChatFeed';
@@ -76,6 +77,14 @@ const attachmentStores = new WeakMap<RelaySocket, AttachmentStore>();
 export function attachmentStore(socket: RelaySocket): AttachmentStore {
   let store = attachmentStores.get(socket);
   if (store === undefined) attachmentStores.set(socket, (store = new AttachmentStore()));
+  return store;
+}
+
+/** Each connection's interactive chat card drafts, kept across chat switches, navigation, and virtualized unmounts. */
+const cardDraftStores = new WeakMap<RelaySocket, CardDraftStore>();
+export function cardDraftStore(socket: RelaySocket): CardDraftStore {
+  let store = cardDraftStores.get(socket);
+  if (store === undefined) cardDraftStores.set(socket, (store = new CardDraftStore()));
   return store;
 }
 
@@ -477,9 +486,10 @@ export function useLeadThread(projectId: string) {
   return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, select, startNew, leave };
 }
 
-/** Forgets deleted chat `sessionId`'s kept tail, so it never paints again. */
+/** Forgets deleted chat `sessionId`'s kept tail and card drafts, so they never paint again. */
 export function evictChatTail(socket: RelaySocket, projectId: string, sessionId: SessionId): void {
   tailCache(socket).evict(projectId, sessionId);
+  cardDraftStore(socket).clearChat(`${projectId}:${sessionId}`);
 }
 
 /** What still waits on the owner, from the `needs` view, and their ids (the decisions still open); null until it is first read. */

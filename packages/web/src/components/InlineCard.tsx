@@ -53,7 +53,7 @@ export function InlineCard(props: InlineCardProps | StripProps) {
     <div data-slot="card" className="min-w-0 [overflow-wrap:anywhere]">
       <div className={cn(chatSurface, 'shrink-0 overflow-hidden')}>
         <div className="flex min-w-0 flex-col text-[13px]">
-          <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2 border-b border-edge px-3 py-2">
+          <div data-slot="card-head" data-tone={tone} className={cn('flex min-w-0 flex-wrap items-center gap-2 border-b border-edge px-3 py-2', tone === 'warning' && 'border-warning/25 bg-warning/10')}>
             <span className="caption shrink-0 text-muted-foreground [&>svg]:size-4">{icon}</span>
             {badge}
           </div>

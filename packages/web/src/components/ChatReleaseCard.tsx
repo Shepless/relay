@@ -1,9 +1,10 @@
 import type { MilestoneId } from '@relay-v3/contract';
-import { useState, type ReactNode, type ComponentProps } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentProps } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { S1StepTrack } from './StepTrack';
 import { Badge } from './relay/Badge';
+import { CardDraftStore } from './card-draft-store';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CardActions, CardError, cardHead, InlineCard, pastOutcome, useCardAction, type CardTone } from './InlineCard';
 import { plainTitle } from './display-subject';
@@ -47,6 +48,8 @@ interface ChatReleaseCardProps {
   readonly onResolved?: (choice: string) => void;
   /** What the plain offer's Release button does. */
   readonly fallbackRelease?: (milestoneId: MilestoneId) => Promise<unknown>;
+  /** Persists the "Not yet" form state and note across chat switches, navigation, and virtualized unmounts. */
+  readonly draftStore?: CardDraftStore;
 }
 
 export function ChatReleaseCard({ releases, ...props }: ChatReleaseCardProps) {
@@ -83,16 +86,23 @@ function shownOf(releases: readonly Release[] | null, match: Match, sawOpen: boo
   return sawOpen || match.settledAnswer === 'Dismissed' ? { kind: 'dismissed' } : { kind: 'history' };
 }
 
-function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer, releases }: Omit<ChatReleaseCardProps, 'releases'> & { readonly releases: ReleaseActions }) {
+function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer, releases, draftStore }: Omit<ChatReleaseCardProps, 'releases'> & { readonly releases: ReleaseActions }) {
   const entry = useView({ name: 'releases', projectId: releases.projectId });
   const value = useLastReady(entry);
   // an open release seen and then gone without shipping was dismissed; remembered, as the view keeps no dismissed rows
   const [sawOpen, setSawOpen] = useState(false);
+  const lastReleaseId = useRef<string | null>(null);
   const shown = value === null && entry.status === 'error' ? { kind: 'error' as const, message: entry.message } : shownOf(value?.releases ?? null, { milestoneId, cardAt, settledAnswer }, sawOpen);
   if (shown.kind === 'open' && !sawOpen) setSawOpen(true);
+  if (shown.kind === 'open') lastReleaseId.current = shown.release.releaseId;
+  useEffect(() => {
+    if (draftStore === undefined || shown.kind === 'open' || shown.kind === 'loading' || lastReleaseId.current === null) return;
+    draftStore.clearReleaseDraft(`release:${releases.projectId}:${lastReleaseId.current}`);
+    lastReleaseId.current = null;
+  }, [shown.kind, draftStore, releases.projectId]);
   switch (shown.kind) {
     case 'open':
-      return <OpenRelease release={shown.release} actions={releases} />;
+      return <OpenRelease release={shown.release} actions={releases} draftStore={draftStore} />;
     case 'shipped':
       return <ShippedRelease projectId={releases.projectId} release={shown.release} openReleases={releases.openReleases} />;
     default:
@@ -119,7 +129,7 @@ function currentStage(release: Release): Stage {
 
 const LIVE_WORD = { Verify: 'Verifying', Draft: 'Drafting', Approval: 'Preparing approval', Publish: 'Publishing' };
 
-function OpenRelease({ release, actions }: { readonly release: Release; readonly actions: ReleaseActions }) {
+function OpenRelease({ release, actions, draftStore }: { readonly release: Release; readonly actions: ReleaseActions; readonly draftStore?: CardDraftStore | undefined }) {
   const status = releaseStatusOf(release);
   const stage = currentStage(release);
   const releasing = release.state === 'pending' || release.state === 'running';
@@ -142,7 +152,7 @@ function OpenRelease({ release, actions }: { readonly release: Release; readonly
       <ReleaseCaption release={release} stage={stage} />
       <Notes key={`notes-${release.state}`} notes={release.notes} preview={release.state === 'awaiting_gate' && !release.notYet} />
       <ReleasePublishPlan projectId={actions.projectId} release={release} />
-      {!releasing && <GateActions key={release.state} release={release} actions={actions} />}
+      {!releasing && <GateActions key={release.state} release={release} actions={actions} draftStore={draftStore} />}
     </InlineCard>
   );
 }
@@ -209,32 +219,49 @@ function stageSteps(release: Release, current: Stage): ComponentProps<typeof S1S
   });
 }
 
-function GateActions({ release, actions }: { readonly release: Release; readonly actions: ReleaseActions }) {
+function GateActions({ release, actions, draftStore }: { readonly release: Release; readonly actions: ReleaseActions; readonly draftStore?: CardDraftStore | undefined }) {
   const { busy, error, run } = useReleaseAction();
-  const [asking, setAsking] = useState(false);
+  const localStore = useRef<CardDraftStore | null>(null);
+  if (draftStore === undefined && localStore.current === null) localStore.current = new CardDraftStore();
+  const store = draftStore ?? (localStore.current as CardDraftStore);
+  const releaseKey = `release:${actions.projectId}:${release.releaseId}`;
+  const getDraft = useCallback(() => store.getReleaseDraft(releaseKey), [store, releaseKey]);
+  const draft = useSyncExternalStore(store.subscribe, getDraft);
+  const atGate = release.state === 'awaiting_gate';
+  useEffect(() => {
+    if (!atGate || release.notYet) store.clearReleaseDraft(releaseKey);
+  }, [atGate, release.notYet, store, releaseKey]);
   const { milestoneId } = release;
   // A train spans milestones: these cards answer one milestone's release only.
   if (milestoneId === null) return null;
+  const clearDraft = () => store.clearReleaseDraft(releaseKey);
   const decide = (decision: 'go' | 'notYet' | 'dismiss', note = '') => void run(() => actions.decide(milestoneId, decision, note === '' ? undefined : note));
-  const atGate = release.state === 'awaiting_gate';
   return (
     <>
       <CardActions>
         {atGate ? (
-          <Button variant="primary" size="sm" icon="rocket" loading={busy} onClick={() => decide('go')}>
+          <Button variant="primary" size="sm" icon="rocket" loading={busy} onClick={() => { clearDraft(); decide('go'); }}>
             Publish
           </Button>
         ) : (
-          <Button variant="primary" size="sm" icon="rotate-ccw" disabled={busy} onClick={() => void run(() => actions.retry(milestoneId))}>Retry</Button>
+          <Button variant="primary" size="sm" icon="rotate-ccw" disabled={busy} onClick={() => { clearDraft(); void run(() => actions.retry(milestoneId)); }}>Retry</Button>
         )}
-        {atGate && !release.notYet && <Button size="sm" disabled={busy || asking} onClick={() => setAsking(true)}>Not yet</Button>}
-        {!pastPublishPoint(release) && <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={() => decide('dismiss')}>Abort</Button>}
+        {atGate && !release.notYet && <Button size="sm" disabled={busy || draft.asking} onClick={() => store.setReleaseDraft(releaseKey, { asking: true, note: draft.note })}>Not yet</Button>}
+        {!pastPublishPoint(release) && <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={() => { clearDraft(); decide('dismiss'); }}>Abort</Button>}
       </CardActions>
-      {asking && (
-        <NoteForm confirm="Hold it back" prompt="Why not yet (optional)" optional busy={busy} onCancel={() => setAsking(false)} onSend={(note) => {
-          setAsking(false);
-          decide('notYet', note);
-        }} />
+      {draft.asking && (
+        <NoteForm
+          confirm="Hold it back"
+          prompt="Why not yet (optional)"
+          optional
+          busy={busy}
+          draft={{ value: draft.note, onChange: (note) => store.setReleaseDraft(releaseKey, { asking: true, note }) }}
+          onCancel={clearDraft}
+          onSend={(note) => {
+            clearDraft();
+            decide('notYet', note);
+          }}
+        />
       )}
       <CardError error={error} />
     </>

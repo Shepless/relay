@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
+import { cardDraftStore } from './lead-chat-state';
 import { GateBar, StopBar } from './PlaybookGateBar';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { S1StepTrack } from './StepTrack';
@@ -38,8 +39,14 @@ export function PlaybookSlideOver({ runId, ...body }: PlaybookSlideOverProps) {
 }
 
 function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlideOverProps, 'runId'> & { readonly runId: RunId }) {
+  const socket = useTransport();
+  const drafts = cardDraftStore(socket);
+  const gateKey = `gate:${projectId}:${runId}`;
   const rail = useLastReady(useView({ name: 'workRail', projectId }));
   const run = rail?.playbooks.find((each) => each.runId === runId) ?? null;
+  useEffect(() => {
+    if (run !== null && run.state !== 'awaiting_gate') drafts.clearGateNote(gateKey);
+  }, [run, drafts, gateKey]);
   const [tab, setTab] = useState('Overview');
   const [openedStep, setOpenedStep] = useState<Step | null>(null);
   const { title, body } = run === null ? { title: 'Playbook', body: '' } : playbookObjective(run.objective, workflowName(run));
@@ -67,7 +74,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
           ) : (
             <>
               <div hidden={tab !== 'Overview'}>
-                <Overview objective={body} run={run} details={details} actions={actions} />
+                <Overview objective={body} run={run} details={details} actions={actions} draftStore={drafts} draftKey={gateKey} />
               </div>
               {tab === 'Artifacts' && <Artifacts run={run} projectId={projectId} />}
               {tab === 'Transcript' && <Transcript projectId={projectId} run={run} details={details} onOpenStep={setOpenedStep} />}
@@ -171,9 +178,11 @@ function stepTime(step: Step, now: number) {
   return duration((step.endedAt ?? now) - step.startedAt);
 }
 
-function Overview({ run, details, objective, actions }: RunPanelProps & {
+function Overview({ run, details, objective, actions, draftStore, draftKey }: RunPanelProps & {
   readonly objective: string;
   readonly actions: PlaybookSlideOverProps['actions'];
+  readonly draftStore: ReturnType<typeof cardDraftStore>;
+  readonly draftKey: string;
 }) {
   const now = useNow(run.state === 'running');
   // A revision can leave the previous dispatch's summary on a reset step or gate.
@@ -185,7 +194,7 @@ function Overview({ run, details, objective, actions }: RunPanelProps & {
       {run.steps.length > 1 && <S1StepTrack steps={run.steps.map((step) => ({
         label: stepLabel(plainTitle(step.name)), state: TRACK_STATE[step.status], duration: stepTime(step, now),
       }))} />}
-      {run.state === 'awaiting_gate' && <GateBar runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
+      {run.state === 'awaiting_gate' && <GateBar runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} draftStore={draftStore} draftKey={draftKey} />}
       <RunFacts run={run} details={details} now={now} />
       {run.error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{run.error}</p>}
       {summary && <section><h3 className="mb-2 font-semibold">Summary</h3><p className="line-clamp-4 wrap-anywhere text-muted-foreground">{plainTitle(summary)}</p></section>}

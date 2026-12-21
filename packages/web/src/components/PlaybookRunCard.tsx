@@ -1,6 +1,7 @@
 import type { RpcOutput, RunId } from '@relay-v3/contract';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
+import { CardDraftStore } from './card-draft-store';
 import { formatElapsed } from './update-splash-state';
 import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack, StepNode } from './StepTrack';
@@ -38,6 +39,9 @@ interface PlaybookRunCardProps {
   readonly recordUrl?: ((path: string) => string) | undefined;
   /** Opens a kept report, design or screenshot in the viewer; null where records cannot be opened. */
   readonly openRecord: ((path: string) => void) | null;
+  /** Persists the human-gate note across chat switches, navigation, and virtualized unmounts. */
+  readonly draftStore?: CardDraftStore;
+  readonly draftKey?: string;
 }
 
 /** A run's state as a tone and word, shared by the chat card and the Triggers screen. */
@@ -142,9 +146,13 @@ function OpenAgent({ onOpen }: { readonly onOpen: () => void }) {
 }
 
 export function PlaybookRunCard(props: PlaybookRunCardProps) {
-  const { run, actions } = props;
+  const { run, actions, draftStore, draftKey } = props;
   const title = plainTitle(run.title) || run.workflowSlug;
   const waiting = run.state === 'awaiting_gate';
+  const gateKey = draftKey ?? `gate:${run.runId}`;
+  useEffect(() => {
+    if (!waiting && draftStore !== undefined) draftStore.clearGateNote(gateKey);
+  }, [waiting, draftStore, gateKey]);
   const style = RUN_STYLE[run.state];
   const count = run.steps.reduce((total, step) => total + step.artifacts.length, 0);
   const attachments = count ? ` · ${count} attachment${count === 1 ? '' : 's'}` : '';
@@ -168,7 +176,7 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
       }
     >
       <RunProgress {...props} attachments={attachments} />
-      {waiting && actions !== null && <GateControl compact runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} />}
+      {waiting && actions !== null && <GateControl compact runId={run.runId} steps={run.steps} resolveGate={actions.resolveGate} draftStore={draftStore} draftKey={gateKey} />}
     </InlineCard>
   );
 }
@@ -286,13 +294,37 @@ const redoStepOf = (steps: readonly { readonly name: string; readonly type: stri
   return gateAt < 0 ? null : (steps.slice(0, gateAt).findLast((step) => step.type !== 'gate')?.name ?? null);
 };
 
+function useGateNote(runId: RunId, draftStore: CardDraftStore | undefined, draftKey: string | undefined) {
+  const localStore = useRef<CardDraftStore | null>(null);
+  if (draftStore === undefined && localStore.current === null) localStore.current = new CardDraftStore();
+  const store = draftStore ?? (localStore.current as CardDraftStore);
+  const key = draftKey ?? `gate:${runId}`;
+  const getNote = useCallback(() => store.getGateNote(key), [store, key]);
+  const note = useSyncExternalStore(store.subscribe, getNote);
+  return { note, setNote: (value: string) => store.setGateNote(key, value) };
+}
+
 /**
  * What a run parked at its human gate asks of the owner: a note, then Approve & continue (the note steers the steps after the
  * gate), Redo the step before it (the note is the feedback, so it is required) or Stop. All are disabled while one answer is
  * out; a refused answer says why and can be sent again.
  */
-export function GateControl({ runId, steps, resolveGate, compact = false }: { readonly compact?: boolean; readonly runId: RunId; readonly steps: Parameters<typeof redoStepOf>[0]; readonly resolveGate: ResolveGate }) {
-  const [note, setNote] = useState('');
+export function GateControl({
+  runId,
+  steps,
+  resolveGate,
+  compact = false,
+  draftStore,
+  draftKey,
+}: {
+  readonly compact?: boolean;
+  readonly runId: RunId;
+  readonly steps: Parameters<typeof redoStepOf>[0];
+  readonly resolveGate: ResolveGate;
+  readonly draftStore?: CardDraftStore | undefined;
+  readonly draftKey?: string | undefined;
+}) {
+  const { note, setNote } = useGateNote(runId, draftStore, draftKey);
   const [needsNote, setNeedsNote] = useState(false);
   const { busy, error, ask } = useAsk();
   const redoStep = redoStepOf(steps);

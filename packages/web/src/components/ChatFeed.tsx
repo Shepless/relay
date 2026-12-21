@@ -1,12 +1,13 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import type { WorkTarget } from '../layouts/nav';
 import { cn } from '../ui/cn';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { AnnotationCard } from './AnnotationCard';
 import { parseAnnotation, type AnnotationView } from './annotation-card-parse';
-import { attachmentUrl, kindOfName, SentAttachments, type Upload } from './attachments';
+import { attachmentUrl, AttachmentStore, kindOfName, SentAttachments, type Upload } from './attachments';
+import { CardDraftStore, type CardDraftScope } from './card-draft-store';
 import { mentionSpans, type Mention } from './composer-trigger';
 import { groupExchanges, writingEntry, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
@@ -119,6 +120,8 @@ interface FeedProps {
   readonly history?: FeedHistory | null;
   /** Release cards follow the `releases` view and decide there; without it, a release card is the plain offer. */
   readonly releases?: ReleaseActions | null;
+  /** Persists interactive chat card state across chat switches, navigation, and virtualized unmounts. */
+  readonly draftScope?: CardDraftScope;
 }
 
 /** A feed the owner acts in, given what its cards do; or a read-only one, given only what they read, its cards all settled. */
@@ -138,6 +141,10 @@ interface FeedContext {
   readonly author: string;
   readonly resolved: Resolved;
   readonly onResolve: (key: string, choice: string) => void;
+  readonly draftStore: CardDraftStore;
+  readonly attachStore: AttachmentStore;
+  readonly chatKey: string;
+  readonly projectId: string | undefined;
   readonly actions: ChatActions;
   readonly files: FileLinks;
   /** Asks once which of `paths` exist, skipping any already asked: the answer lands in `files.existing`. */
@@ -178,6 +185,28 @@ function feedAccess(props: ChatFeedProps): FeedAccess {
   return { readOnly: false, writes: actions, turnActions, playbook, abTest };
 }
 
+const LOCAL_CHAT_KEY = '__local__';
+const gateDraftKey = (projectId: string | undefined, runId: string) => (projectId === undefined ? `gate:${runId}` : `gate:${projectId}:${runId}`);
+
+/** Provides the feed's draft and attachment stores, falling back to isolated per-feed stores when none are passed. */
+function useFeedDrafts(draftScope: CardDraftScope | undefined) {
+  const fallbackDrafts = useRef<CardDraftStore | null>(null);
+  const fallbackAttachments = useRef<AttachmentStore | null>(null);
+  const hasExternal = draftScope !== undefined;
+  if (!hasExternal && fallbackDrafts.current === null) fallbackDrafts.current = new CardDraftStore();
+  if (!hasExternal && fallbackAttachments.current === null) fallbackAttachments.current = new AttachmentStore();
+  const draftStore = draftScope?.store ?? (fallbackDrafts.current as CardDraftStore);
+  const attachStore = draftScope?.attachments ?? (fallbackAttachments.current as AttachmentStore);
+  const chatKey = draftScope?.chatKey ?? LOCAL_CHAT_KEY;
+  useEffect(() => () => {
+    if (!hasExternal) fallbackAttachments.current?.disposeAll();
+  }, [hasExternal]);
+  const getResolved = useCallback(() => draftStore.getResolved(chatKey), [draftStore, chatKey]);
+  const resolved = useSyncExternalStore(draftStore.subscribe, getResolved);
+  const onResolve = useCallback((key: string, choice: string) => draftStore.setResolved(chatKey, key, choice), [draftStore, chatKey]);
+  return { draftStore, attachStore, chatKey, projectId: draftScope?.projectId, resolved, onResolve };
+}
+
 /**
  * The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
@@ -192,8 +221,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const { readOnly, writes, turnActions, playbook, abTest } = feedAccess(props);
   const reads = props.actions;
   const actions = useMemo<ChatActions>(() => writes ?? { ...reads, ...UNOFFERED }, [writes, reads]);
-  const [resolved, setResolved] = useState<Resolved>({});
-  const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
+  const { draftStore, attachStore, chatKey, projectId, resolved, onResolve } = useFeedDrafts(props.draftScope);
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
   // the exchange holding Lead's newest answer: the only one whose release and handoff cards are offered
@@ -206,8 +234,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, releases: readOnly ? null : releaseActions }),
-    [openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, releaseActions],
+    () => ({ openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, releases: readOnly ? null : releaseActions }),
+    [openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, releaseActions],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
@@ -760,7 +788,14 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
     case 'playbook':
       return (
         <CardFrame>
-          <PlaybookRunCard run={entry.run} actions={context.playbook} recordUrl={context.recordUrl} openRecord={context.openRecord} />
+          <PlaybookRunCard
+            run={entry.run}
+            actions={context.playbook}
+            recordUrl={context.recordUrl}
+            openRecord={context.openRecord}
+            draftStore={context.draftStore}
+            draftKey={gateDraftKey(context.projectId, entry.run.runId)}
+          />
         </CardFrame>
       );
     case 'abtest':
@@ -829,6 +864,10 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
   const resolved = !open && answered !== '' ? answered : (context.resolved[resolveKey] ?? (open ? undefined : answered));
   // the engine settled every question because its target changed elsewhere: the card says how, as history
   const settledExternally = items.every((item) => item.state === 'settled');
+  const draftScope = useMemo(
+    () => ({ store: context.draftStore, attachments: context.attachStore, key: `${context.chatKey}:${resolveKey}` }),
+    [context.draftStore, context.attachStore, context.chatKey, resolveKey],
+  );
   return (
     <ApprovalCard
       questions={questions}
@@ -839,6 +878,7 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
       onResolved={(summary) => context.onResolve(resolveKey, summary)}
       answer={context.actions.answer}
       upload={context.actions.upload}
+      draftScope={draftScope}
     />
   );
 }
@@ -856,6 +896,7 @@ function ReleaseEntry({ item, milestoneId, resolveKey, context }: { readonly ite
       resolved={context.resolved[resolveKey]}
       onResolved={(choice) => context.onResolve(resolveKey, choice)}
       fallbackRelease={context.actions.release}
+      draftStore={context.draftStore}
     />
   );
 }
@@ -865,6 +906,10 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
   const live = newest && !readOnly;
   const resolved = context.resolved[resolveKey];
   const onResolved = (choice: string) => context.onResolve(resolveKey, choice);
+  const draftScope = useMemo(
+    () => ({ store: context.draftStore, attachments: context.attachStore, key: `${context.chatKey}:${resolveKey}` }),
+    [context.draftStore, context.attachStore, context.chatKey, resolveKey],
+  );
   switch (card.type) {
     case 'slice':
       return <SliceCard projectId={readOnly ? undefined : context.roadmap?.projectId} card={card} loadPlan={actions.loadSlicePlan} onOpen={context.roadmap?.openSlice} />;
@@ -877,6 +922,7 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
           onResolved={onResolved}
           answer={actions.answer}
           upload={actions.upload}
+          draftScope={draftScope}
         />
       );
     case 'replan':
@@ -891,6 +937,7 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
           resolved={resolved}
           onResolved={onResolved}
           fallbackRelease={actions.release}
+          draftStore={context.draftStore}
         />
       );
     case 'handoff':

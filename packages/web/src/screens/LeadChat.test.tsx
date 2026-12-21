@@ -1471,3 +1471,100 @@ test('attachments stay isolated per chat across switches and files picked before
   expect(document.querySelector('[aria-label="Remove pending.md"]')).not.toBeNull();
   expect(document.querySelector('[aria-label="Remove other.md"]')).toBeNull();
 });
+
+test('interactive card drafts (multi-step ApprovalCard, PlaybookRunCard gate note, ChatReleaseCard Not yet note, HandoffCard Wait choice) persist across chat switches and screen remounts', async ({ onTestFinished }) => {
+  const urls = stubObjectUrls();
+  const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
+  vi.stubGlobal('fetch', (url: string) =>
+    Promise.resolve(reply(url.endsWith('/init') ? { uploadId: 'uq1' } : url.endsWith('/chunk') ? {} : { path: 'uploads/uq1/spec.png' })),
+  );
+  const RUN = '99999999-8888-4777-8666-555555555555';
+  const otherSummary = { sessionId: FRESH, title: 'Side chat', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0 };
+  const gateNotice = (state: string) => ({
+    kind: 'notice', id: 2, ordinal: 2, turnId: 1, at: 0, streaming: false, noticeKind: 'playbook_run', state,
+    text: JSON.stringify({
+      runId: RUN, workflowSlug: 'research', title: 'Launch check', objective: 'Check readiness', initiatedBy: 'owner', state, error: null,
+      steps: [
+        { name: 'research', type: 'agent', output: 'report', status: 'succeeded', artifacts: [], sessionId: null, startedAt: null, endedAt: null },
+        { name: 'approve', type: 'gate', output: 'none', status: state === 'awaiting_gate' ? 'waiting' : 'succeeded', artifacts: [], sessionId: null, startedAt: null, endedAt: null },
+      ],
+    }),
+  });
+  const q1 = { kind: 'question', id: 3, ordinal: 3, turnId: 1, at: 0, streaming: false, title: 'Step one?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: 'o1', label: 'Alpha' }, { id: 'o2', label: 'Beta' }] };
+  const q2 = { kind: 'question', id: 4, ordinal: 4, turnId: 1, at: 0, streaming: false, title: 'Step two?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: 'o3', label: 'Gamma' }] };
+  const rel = { ...releaseApproval('open', null), id: 5, ordinal: 5, turnId: 1 };
+  const handoff = item(6, 'assistant_message', fenced({ type: 'handoff', from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5.5' }, resetsAt: '16:00' }));
+  const chatItems = [item(1, 'user_message', 'Review everything'), gateNotice('awaiting_gate'), q1, q2, rel, handoff];
+
+  const screen = renderLeadChat();
+  const pushChats = (rev: number) =>
+    screen.say({ type: 'view.patch', subId: screen.sent.findLast((m) => m.view?.name === 'chats')?.subId, rev, view: { name: 'chats', value: { chats: [summary('idle'), otherSummary], folders: [], more: false } } });
+  const pushReleases = (rev: number, rows: readonly object[]) =>
+    screen.say({ type: 'view.patch', subId: screen.sent.findLast((m) => m.view?.name === 'releases')?.subId, rev, view: { name: 'releases', value: { releases: rows } } });
+  const typeBox = (label: string, value: string) => {
+    const area = document.querySelector(`textarea[aria-label="${label}"]`) as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(area, value);
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  pushChats(1);
+  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 1, stream: { name: 'chat', chunk: { items: chatItems, more: false } } });
+  screen.flush();
+  pushReleases(1, [releaseRow()]);
+
+  // Interact with all four cards on CHAT
+  typeBox('Note for the next steps', 'Keep docs short');
+  act(() => textButton('Alpha').click());
+  act(() => textButton('Next').click());
+  act(() => textButton('Other…').click());
+  typeBox('Your answer', 'Wait for QA');
+  const qPicker = document.querySelector('[data-slot="card"] input[type="file"]') as HTMLInputElement;
+  Object.defineProperty(qPicker, 'files', { value: [new File(['spec'], 'spec.png', { type: 'image/png' })], configurable: true });
+  await act(async () => void qPicker.dispatchEvent(new Event('change', { bubbles: true })));
+  act(() => textButton('Not yet').click());
+  typeBox('Why not yet (optional)', 'Hold until Friday');
+  act(() => textButton('Wait until 16:00').click());
+
+  // Switch to FRESH
+  followChat(FRESH);
+  await screen.answer('chat.item', { chat: otherSummary, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  const freshSub = screen.sent.findLast((m) => m.type === 'stream.sub' && (m.stream as { sessionId?: string } | undefined)?.sessionId === FRESH)?.subId;
+  screen.say({ type: 'stream.delta', subId: freshSub, seq: 1, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Other chat'), item(2, 'assistant_message', 'Hello.')], more: false } } });
+  screen.flush();
+  expect(feedText()).not.toContain('Question 2 of 2');
+  expect(feedText()).not.toContain('Hold until Friday');
+
+  // Navigate away (unmount LeadChat) and return (remount on same socket), then switch back to CHAT
+  act(() => screen.root.unmount());
+  const again = screen.mount();
+  onTestFinished(() => { act(() => again.unmount()); });
+  pushChats(2);
+  followChat(CHAT);
+  const chatSubAgain = screen.sent.findLast((m) => m.type === 'stream.sub' && (m.stream as { sessionId?: string } | undefined)?.sessionId === CHAT)?.subId;
+  screen.say({ type: 'stream.delta', subId: chatSubAgain, seq: 1, stream: { name: 'chat', chunk: { items: chatItems, more: false } } });
+  screen.flush();
+  pushReleases(2, [releaseRow()]);
+
+  // All four cards restore their exact state
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note for the next steps"]')?.value).toBe('Keep docs short');
+  expect(feedText()).toContain('Question 2 of 2');
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your answer"]')?.value).toBe('Wait for QA');
+  expect(feedText()).toContain('spec.png');
+  expect(urls.revoked).toEqual([]);
+  expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Why not yet (optional)"]')?.value).toBe('Hold until Friday');
+  expect(feedText()).toContain('You chose to wait for claude · opus');
+
+  // Cancelling Not yet clears the release hold-back form; submitting ApprovalCard clears draft and attachments
+  act(() => textButton('Cancel').click());
+  expect(document.querySelector('textarea[aria-label="Why not yet (optional)"]')).toBeNull();
+  await act(async () => textButton('Answer').click());
+  expect(screen.callOf('chat.send')?.call?.input).toEqual({
+    kind: 'answer', sessionId: CHAT, answers: { 'Step one?': 'Alpha', 'Step two?': 'Wait for QA', 'Step two?.files': 'uploads/uq1/spec.png' },
+  });
+  await screen.answer('chat.send', { ok: true });
+  expect(urls.revoked).toEqual(['blob:shot-1']);
+  expect(feedText()).toContain('Answered· 2 questions');
+});
