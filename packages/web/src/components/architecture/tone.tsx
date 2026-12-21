@@ -92,7 +92,7 @@ export function roleIconOf(role: Pick<BlueprintRole, 'id' | 'name'>): IconName {
 }
 
 /** Chooses a Lucide glyph matching a part's id/name; falls back to `package`. */
-export function partIconOf(part: Pick<ArchitecturePart, 'id' | 'name'>): IconName {
+function partIconOf(part: Pick<ArchitecturePart, 'id' | 'name'>): IconName {
   const key = `${part.id} ${part.name}`;
   for (const [pattern, icon] of PART_ICON_MATCHES) {
     if (pattern.test(key)) return icon;
