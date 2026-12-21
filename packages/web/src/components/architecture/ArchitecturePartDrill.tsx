@@ -118,11 +118,10 @@ function collectLinkedPaths(view: ArchitectureView, partId: string): ReadonlySet
   return linked;
 }
 
-function filesForPart(view: ArchitectureView, part: ArchitecturePart): readonly FolderTile[] {
+function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles: ArchitectureView['files']): readonly FolderTile[] {
   const linkedPaths = collectLinkedPaths(view, part.id);
   const byPath = new Map<string, FolderTile>();
-  const metricFiles = view.files.filter((file) => file.partId === part.id);
-  for (const file of metricFiles.length > 0 ? metricFiles : part.topFiles) {
+  for (const file of ownedFiles) {
     byPath.set(file.path, {
       path: file.path, name: file.name, lines: file.lines, failedBuilds: file.failedBuilds,
       tone: file.tone, subtitle: file.subtitle || `${file.lines} lines`, linked: linkedPaths.has(file.path),
@@ -184,20 +183,23 @@ function deriveDisplaySteps(role: BlueprintRole, part: ArchitecturePart | null, 
 const pathMatchesRole = (filePath: string, rolePaths: readonly string[]): boolean =>
   rolePaths.some((raw) => {
     const base = cleanDir(raw);
-    return base !== '' && (base === '.' || filePath === base || filePath.startsWith(`${base}/`) || `${base}/`.endsWith(`/${filePath}/`));
+    return base !== '' && base !== '.' && (filePath === base || filePath.startsWith(`${base}/`));
   });
 
-function patternsForRole(role: BlueprintRole, patterns: readonly ArchitecturePattern[]): readonly ArchitecturePattern[] {
+function patternsForRole(role: BlueprintRole, patterns: readonly ArchitecturePattern[], rootFiles: ArchitectureView['files'] | null): readonly ArchitecturePattern[] {
   if (patterns.length === 0) return [];
   if (role.patternIds.length > 0) {
     const ids = new Set(role.patternIds);
     return patterns.filter((pattern) => ids.has(pattern.id));
   }
-  return role.paths.length === 0 ? [] : patterns.filter((p) => [...p.files, ...p.driftingFiles].some((f) => pathMatchesRole(f, role.paths)));
+  // The scanner assigns leftover files to ".". Its path alone cannot identify them.
+  const rootPaths = rootFiles && new Set(rootFiles.map((file) => file.path));
+  const matches = (path: string) => rootPaths?.has(path) ?? pathMatchesRole(path, role.paths);
+  return patterns.filter((p) => p.files.some(matches) || p.driftingFiles.some(matches));
 }
 
 const findingsForRole = (view: ArchitectureView, role: BlueprintRole, part: ArchitecturePart | null): readonly ArchitectureFinding[] =>
-  view.findings.filter((f) => (part !== null && f.partId === part.id) || (role.paths.length > 0 && pathMatchesRole(f.path, role.paths)));
+  view.findings.filter((f) => part !== null ? f.partId === part.id : pathMatchesRole(f.path, role.paths));
 
 function BoundaryColumn({ testId, icon, iconClass, heading, items }: {
   readonly testId: 'owns' | 'stays-out'; readonly icon: 'circle-check' | 'ban';
@@ -352,7 +354,9 @@ function RoleDrillBody({ projectId, view, role, part, busyAction, onKeepAsIs }: 
   readonly projectId: string; readonly view: ArchitectureView; readonly role: BlueprintRole;
   readonly part: ArchitecturePart | null; readonly busyAction: boolean; readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
 }) {
-  const groups = part ? folderGroupsOf(part, filesForPart(view, part)) : [];
+  const metrics = part ? view.files.filter((file) => file.partId === part.id) : [];
+  const ownedFiles = metrics.length > 0 ? metrics : part?.topFiles ?? [];
+  const groups = part ? folderGroupsOf(part, filesForPart(view, part, ownedFiles)) : [];
   const overview = role.overview?.trim() || part?.overview?.trim() || role.summary;
   const hasBounds = role.owns.length > 0 || role.staysOutOf.length > 0;
   return (
@@ -365,7 +369,7 @@ function RoleDrillBody({ projectId, view, role, part, busyAction, onKeepAsIs }: 
         </div>
       )}
       <FlowCards steps={deriveDisplaySteps(role, part, groups)} />
-      <ActivePatternsList patterns={patternsForRole(role, view.patterns ?? [])} />
+      <ActivePatternsList patterns={patternsForRole(role, view.patterns ?? [], part?.path === '.' ? ownedFiles : null)} />
       <FolderBentoGrid groups={groups} />
       <WorthFixingList projectId={projectId} findings={findingsForRole(view, role, part)} busyAction={busyAction} onKeepAsIs={onKeepAsIs} variant="drill" />
     </div>

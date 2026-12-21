@@ -486,6 +486,27 @@ test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out o
   expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('The Docker socket');
 });
 
+test('?role=root shows only findings and patterns belonging to Repo Tools', async () => {
+  setPhone(false);
+  window.location.hash = '#/p/p-a/architecture?role=root';
+  const screen = renderOnWire(<Architecture projectId="p-a" />);
+  const view = sampleView();
+  const path = 'scripts/release.ts';
+  await screen.answer('architecture.get', {
+    ...view,
+    parts: [...view.parts, { ...view.parts[1]!, id: 'root', name: 'Repo Tools', path: '.' }],
+    files: [{ path, name: 'release.ts', partId: 'root', folder: 'scripts/', lines: 706, complexity: 12, edits: 5, failedBuilds: 3, imports: [], importedByCount: 0, tone: 'trouble', subtitle: '706 lines' }],
+    findings: [...view.findings, { ...view.findings[0]!, key: 'release', subject: 'release.ts', path, partId: 'root' }],
+    patterns: [
+      { ...view.patterns![0]!, id: 'release-checks', files: [path] },
+      { ...view.patterns![1]!, files: ['packages/engine/src/runner.ts'], driftingFiles: ['packages/server/src/subscriptions.ts'] },
+    ],
+  });
+
+  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['release']);
+  expect(body('[data-role-pattern]').map((el) => el.dataset.rolePattern)).toEqual(['release-checks']);
+});
+
 test('renders first-run and disabled empty states with one-click enable and settings link', async () => {
   const firstRun = renderPage(false);
   await firstRun.answer('architecture.get', emptyView());
