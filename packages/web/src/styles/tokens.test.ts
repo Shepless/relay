@@ -316,6 +316,25 @@ test('modal motion tokens, keyframes and mobile sheet overrides are compositor-o
   expect(mobile).toMatch(/\.motion-modal\[data-state='closed'\]\[data-size\^='settings'\]\s*\{[^}]*animation-name:\s*sheet-out-bottom;[^}]*animation-timing-function:\s*var\(--ease-drawer-close\);/);
 });
 
+test('StepRunner and S1StepTrack motion keyframes are defined and zeroed under reduced motion', () => {
+  for (const name of ['runner-dock-in', 'runner-dock-out', 'track-check-in', 'track-loop-draw', 'track-loop-head-in', 'track-loop-flow']) {
+    const body = css.match(new RegExp(String.raw`@keyframes ${name}\s*\{((?:[^{}]|\{[^{}]*\})*)\}`))?.[1] ?? '';
+    expect(body, name).not.toBe('');
+    expect(body, name).not.toMatch(/filter|var\(/);
+  }
+  const reducedRoot = css.match(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*:root\s*\{([^}]*)\}/)?.[1] ?? '';
+  for (const name of [
+    'runner-in', 'runner-out', 'runner-delay', 'track-sweep-half', 'track-node',
+    'track-check', 'track-check-delay', 'track-loop-row', 'track-loop-row-close-delay',
+    'track-loop-draw', 'track-loop-draw-delay', 'track-loop-head', 'track-loop-head-fade', 'track-loop-head-delay',
+  ]) {
+    expect(reducedRoot, `--${name}`).toContain(`--${name}: 0ms;`);
+  }
+  const motionBlock = css.slice(css.indexOf('@keyframes runner-dock-in'));
+  expect(motionBlock).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.track-loop-flow\[data-active='true'\][\s\S]*?animation:\s*none;/);
+  expect(motionBlock).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.track-connector-fill,[\s\S]*?transition-duration:\s*0ms;[\s\S]*?transition-delay:\s*0ms;/);
+});
+
 /** Every shipped source file (tests excluded: they may name a retired class to prove it is gone), as `path` relative to `src/`. */
 const SRC = resolve(__dirname, '..');
 const sources = readdirSync(SRC, { recursive: true, encoding: 'utf8' })

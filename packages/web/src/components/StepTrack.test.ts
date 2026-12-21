@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { stepCellPosition } from './StepTrack';
+import { nodeTransition, stepCellPosition } from './StepTrack';
 
 const WEB_SRC = dirname(dirname(fileURLToPath(import.meta.url)));
 const COMPONENTS_DIR = dirname(fileURLToPath(import.meta.url));
@@ -153,6 +153,17 @@ describe('stepCellPosition geometry', () => {
         expect(next.leftConnector!.end - box.rightConnector!.start).toBeCloseTo(expectedConnectorLength, 6);
       }
     }
+  });
+});
+
+describe('nodeTransition guard', () => {
+  it('fires check-in only on non-done → done transitions after mount', () => {
+    expect(nodeTransition(undefined, 'done')).toBe('none');
+    expect(nodeTransition('done', 'done')).toBe('none');
+    expect(nodeTransition('active', 'done')).toBe('check-in');
+    expect(nodeTransition('pending', 'done')).toBe('check-in');
+    expect(nodeTransition('done', 'looped')).toBe('none');
+    expect(nodeTransition('active', 'failed')).toBe('none');
   });
 });
 

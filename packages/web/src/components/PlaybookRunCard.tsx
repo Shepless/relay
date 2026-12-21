@@ -10,7 +10,7 @@ import { CardStatus, CardActions, InlineCard } from './InlineCard';
 import { plainTitle, remainingMarkdown } from './display-subject';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { formatEffortName, ModelBadge } from './relay/StepRunner';
+import { formatEffortName, ModelBadge, StepRunner } from './relay/StepRunner';
 import type { StatusTone } from './relay/Status';
 import { RecordRow } from './TurnArtifactsCard';
 
@@ -174,11 +174,13 @@ export function PlaybookRunCard(props: PlaybookRunCardProps) {
 }
 
 function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string }) {
-  const { model, effort } = run.steps.find((step) => step.status === 'running') ?? {};
-  if (!model) return <span className="truncate">{run.workflowSlug}{attachments}</span>;
+  const active = run.steps.find((step) => step.status === 'running');
+  if (!active || (!active.model && active.type !== 'command' && active.type !== 'merge')) {
+    return <span className="truncate">{run.workflowSlug}{attachments}</span>;
+  }
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
-      <ModelBadge model={model} effort={effort} size={14} className="inline-flex min-w-0 items-center gap-1" />
+      <StepRunner stepType={active.type} model={active.model} runner={undefined} effort={active.effort} size={14} className="inline-flex min-w-0 items-center gap-1" />
       {attachments && <span className="shrink-0">{attachments}</span>}
     </span>
   );
