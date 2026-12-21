@@ -6,6 +6,7 @@ test("Lead's instructions carry Relay's operating rules and name neither the ret
   expect(LEAD_INSTRUCTIONS).toMatch(/video or audio file has no extracted frames or transcript[^]*say so plainly/);
   expect(LEAD_INSTRUCTIONS).toMatch(/never change the project's files yourself/);
   expect(LEAD_INSTRUCTIONS).toMatch(/slice_run "build"/);
+  expect(LEAD_INSTRUCTIONS).toMatch(/Never call your CLI's built-in timer, background-task, or delegation tools[^]*schedule[^]*invoke_subagent[^]*define_subagent[^]*run_workflow[^]*swarm[^]*hold this turn open inside the CLI and vanish on restart/);
   expect(LEAD_INSTRUCTIONS).toMatch(/Never recommend runner-specific CLI slash commands[^]*\/goal[^]*\/schedule/);
   expect(LEAD_INSTRUCTIONS).toMatch(/workflow "run"[^]*research, architecture, ui_design/);
   expect(LEAD_INSTRUCTIONS).not.toMatch(/\bagents?\b/i);

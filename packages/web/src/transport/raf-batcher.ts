@@ -4,9 +4,42 @@ export interface FrameScheduler {
   cancel(handle: number): void;
 }
 
+const FRAME_FALLBACK_MS = 100;
+
+interface PendingFrame {
+  raf: number | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+let nextHandle = 1;
+const pendingFrames = new Map<number, PendingFrame>();
+
+function settleFrame(handle: number): boolean {
+  const entry = pendingFrames.get(handle);
+  if (!entry) return false;
+  pendingFrames.delete(handle);
+  if (entry.raf !== null) cancelAnimationFrame(entry.raf);
+  if (entry.timer !== null) clearTimeout(entry.timer);
+  return true;
+}
+
+/** Pairs `requestAnimationFrame` with a 100ms timer so occluded or throttled tabs still drain streamed deltas. */
 export const animationFrames: FrameScheduler = {
-  request: (callback) => requestAnimationFrame(callback),
-  cancel: (handle) => cancelAnimationFrame(handle),
+  request: (callback) => {
+    const handle = nextHandle++;
+    const entry: PendingFrame = { raf: null, timer: null };
+    pendingFrames.set(handle, entry);
+    const fire = (): void => {
+      if (!settleFrame(handle)) return;
+      callback();
+    };
+    entry.timer = setTimeout(fire, FRAME_FALLBACK_MS);
+    entry.raf = requestAnimationFrame(fire);
+    return handle;
+  },
+  cancel: (handle) => {
+    settleFrame(handle);
+  },
 };
 
 /**

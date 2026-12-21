@@ -2,7 +2,7 @@ import { BlobStore, sweepOrphanBlobs } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { testClock, testProject } from '../pipeline/fixture';
 import { SessionRecords } from './records';
 import { TurnStream } from './stream';
@@ -34,4 +34,135 @@ test('a long reply streamed in many revisions is kept inline as it streams and w
   expect(JSON.parse(blobs.read(row.hash))).toEqual({ sessionUpdate: 'agent_message_chunk', text: words.join('') });
   expect(blobs.list()).toEqual([row.hash]);
   expect(sweepOrphanBlobs(conn, blobs)).toBe(0);
+});
+
+function setupStream() {
+  const conn = testProject();
+  const dir = mkdtempSync(join(tmpdir(), 'turn-stream-'));
+  dirs.push(dir);
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const clock = testClock();
+  const records = new SessionRecords(conn, blobs, { sessionId: 'chat', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, clock.now);
+  const turnId = records.startTurn('owner');
+  const timers: { callback: () => void; ms: number; cancelled: boolean }[] = [];
+  const schedule = (callback: () => void, ms: number): (() => void) => {
+    const entry = { callback, ms, cancelled: false };
+    timers.push(entry);
+    return () => {
+      entry.cancelled = true;
+    };
+  };
+  const writes: { text: string; streaming: boolean }[] = [];
+  vi.spyOn(records, 'textRun').mockImplementation((_t, _k, _kind, text, streaming) => {
+    writes.push({ text, streaming });
+  });
+  const stream = new TurnStream(records, turnId, clock.now, schedule);
+  const chunk = (text: string) => stream.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+  return { stream, clock, timers, writes, chunk };
+}
+
+test('trailing flush writes buffered text as streaming after 150ms and flush() performs the final non-streaming write', () => {
+  const { stream, clock, timers, writes, chunk } = setupStream();
+
+  chunk('hello');
+  expect(writes).toEqual([{ text: 'hello', streaming: true }]);
+  expect(timers).toEqual([]);
+
+  // Empty chunk past leading write does not schedule a timer.
+  clock.add(10);
+  chunk('');
+  expect(timers).toEqual([]);
+
+  clock.add(10);
+  chunk(' world');
+  clock.add(20);
+  chunk('!');
+  expect(writes).toEqual([{ text: 'hello', streaming: true }]);
+  expect(timers).toHaveLength(1);
+  expect(timers[0]?.ms).toBe(150);
+
+  timers[0]!.callback();
+  expect(writes).toEqual([
+    { text: 'hello', streaming: true },
+    { text: 'hello world!', streaming: true },
+  ]);
+
+  stream.flush();
+  expect(writes).toEqual([
+    { text: 'hello', streaming: true },
+    { text: 'hello world!', streaming: true },
+    { text: 'hello world!', streaming: false },
+  ]);
+});
+
+test('synchronous write and flush cancel pending trailing timers and stale callbacks never write after flush', () => {
+  const { stream, clock, timers, writes, chunk } = setupStream();
+
+  chunk('a');
+  clock.add(20);
+  chunk('b');
+  expect(timers).toHaveLength(1);
+
+  // Past 150ms since leading write: synchronous write cancels the pending timer.
+  clock.add(140);
+  chunk('c');
+  expect(timers[0]?.cancelled).toBe(true);
+  expect(writes).toEqual([
+    { text: 'a', streaming: true },
+    { text: 'abc', streaming: true },
+  ]);
+
+  // Queue another trailing flush, then flush() before it fires.
+  clock.add(20);
+  chunk('d');
+  expect(timers).toHaveLength(2);
+  stream.flush();
+  expect(timers[1]?.cancelled).toBe(true);
+  expect(writes).toHaveLength(3);
+  expect(writes[2]).toEqual({ text: 'abcd', streaming: false });
+
+  // Stale callbacks firing after flush must not write anything.
+  timers[0]!.callback();
+  timers[1]!.callback();
+  expect(writes).toHaveLength(3);
+});
+
+test('default scheduler uses an unrefd 150ms timeout and cancels cleanly on flush', () => {
+  vi.useFakeTimers();
+  try {
+    const conn = testProject();
+    const dir = mkdtempSync(join(tmpdir(), 'turn-stream-'));
+    dirs.push(dir);
+    const blobs = new BlobStore(join(dir, 'blobs'));
+    const clock = testClock();
+    const records = new SessionRecords(conn, blobs, { sessionId: 'chat', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, clock.now);
+    const turnId = records.startTurn('owner');
+    const writes: { text: string; streaming: boolean }[] = [];
+    vi.spyOn(records, 'textRun').mockImplementation((_t, _k, _kind, text, streaming) => void writes.push({ text, streaming }));
+    const stream = new TurnStream(records, turnId, clock.now);
+
+    stream.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'first' } });
+    clock.add(10);
+    stream.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' second' } });
+    expect(writes).toHaveLength(1);
+
+    clock.add(150);
+    vi.advanceTimersByTime(150);
+    expect(writes).toEqual([
+      { text: 'first', streaming: true },
+      { text: 'first second', streaming: true },
+    ]);
+
+    clock.add(10);
+    stream.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' third' } });
+    stream.flush();
+    vi.advanceTimersByTime(200);
+    expect(writes).toEqual([
+      { text: 'first', streaming: true },
+      { text: 'first second', streaming: true },
+      { text: 'first second third', streaming: false },
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

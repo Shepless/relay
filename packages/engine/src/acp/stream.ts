@@ -12,13 +12,22 @@ type Update = Readonly<Record<string, unknown>>;
 /** The most often a text run still streaming is rewritten: each rewrite stores the whole run so far. */
 const LIVE_EVERY_MS = 150;
 
-/** A run of like text chunks: its item key, the text so far, and when it was last written. */
+/** A run of like text chunks: its item key, the text so far, when it was last written, and how much was written. */
 interface TextRun {
   readonly kind: string;
   readonly key: string;
   text: string;
   writtenAt: number;
+  writtenLength: number;
 }
+
+type FlushSchedule = (callback: () => void, ms: number) => () => void;
+
+const defaultSchedule: FlushSchedule = (callback, ms) => {
+  const timer = setTimeout(callback, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
 
 interface Diff {
   readonly path: string;
@@ -71,6 +80,7 @@ function netOp(prior: RoadmapOp | undefined, next: RoadmapOp): RoadmapOp | null 
 
 export class TurnStream {
   private buffered: TextRun | null = null;
+  private cancelTrailing: (() => void) | null = null;
   private segments = 0;
   /** The latest diff per path of each tool call not yet ended, written as file changes only if it completes. */
   private readonly pending = new Map<string, Map<string, Diff>>();
@@ -79,7 +89,12 @@ export class TurnStream {
   /** The turn's roadmap changes so far, netted per milestone and slice id. */
   private readonly roadmap = { milestone: new Map<string, RoadmapChange>(), slice: new Map<string, RoadmapChange>() };
 
-  constructor(private readonly records: SessionRecords, private readonly turnId: number, private readonly now: () => number) {}
+  constructor(
+    private readonly records: SessionRecords,
+    private readonly turnId: number,
+    private readonly now: () => number,
+    private readonly schedule: FlushSchedule = defaultSchedule,
+  ) {}
 
   update(update: Update): void {
     const kind = String(update.sessionUpdate);
@@ -93,6 +108,7 @@ export class TurnStream {
 
   /** Ends the text run being joined with its last write, which holds it all; called when the turn ends. */
   flush(): void {
+    this.clearTrailing();
     const run = this.buffered;
     this.buffered = null;
     if (run) this.write(run, false);
@@ -103,15 +119,34 @@ export class TurnStream {
     const text = typeof content?.text === 'string' ? content.text : '';
     if (this.buffered?.kind !== kind) {
       this.flush();
-      this.buffered = { kind, key: `${kind}:${this.turnId}:${++this.segments}`, text: '', writtenAt: -Infinity };
+      this.buffered = { kind, key: `${kind}:${this.turnId}:${++this.segments}`, text: '', writtenAt: -Infinity, writtenLength: 0 };
     }
     const run = this.buffered;
     run.text += text;
     if (this.now() - run.writtenAt >= LIVE_EVERY_MS) this.write(run, true);
+    else if (this.cancelTrailing === null && run.text.length > run.writtenLength) this.scheduleTrailing(run);
+  }
+
+  private scheduleTrailing(run: TextRun): void {
+    // Runs while the turn is still open so the tail of a reply is not trapped in memory.
+    this.cancelTrailing = this.schedule(() => {
+      this.cancelTrailing = null;
+      if (this.buffered !== run || run.text.length === run.writtenLength) return;
+      this.write(run, true);
+    }, LIVE_EVERY_MS);
+  }
+
+  private clearTrailing(): void {
+    const cancel = this.cancelTrailing;
+    if (cancel === null) return;
+    this.cancelTrailing = null;
+    cancel();
   }
 
   private write(run: TextRun, streaming: boolean): void {
+    this.clearTrailing();
     run.writtenAt = this.now();
+    run.writtenLength = run.text.length;
     this.records.textRun(this.turnId, run.key, run.kind, run.text, streaming);
   }
 
