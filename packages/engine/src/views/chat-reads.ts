@@ -46,8 +46,10 @@ const SUMMARY_COLUMNS = `id AS sessionId, coalesce(nullif(title, ''), agent_name
   ended_at IS NOT NULL AS done, NULL AS folder, updated_at AS updatedAt, last_notify_ordinal > last_read_ordinal AS unread,
   archived_at AS archivedAt, is_primary_lead AS isPrimaryLead`;
 
-/** A chat is a session nobody dispatched and no other chat started. */
-const TOP = 'parent_session_id IS NULL AND dispatch_id IS NULL';
+/** Closed parent for background sessions, including in projects without a Lead chat. */
+export const BACKGROUND_OWNER = 'internal:background';
+
+const TOP = `parent_session_id IS NULL AND dispatch_id IS NULL AND id <> '${BACKGROUND_OWNER}'`;
 
 /**
  * Open chats come newest first through the open-sessions index. With done ones too, chats come newest first through

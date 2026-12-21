@@ -1,15 +1,32 @@
-import { openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { CAPTURED, mockRunner } from '../acp/fixture';
+import { testWorktrees } from '../git/fixture';
+import { MergeQueue } from '../git/merge-queue';
+import { PipelineCoordinator } from '../pipeline/coordinator';
+import { addSlice, scriptedAdapters, testProject } from '../pipeline/fixture';
+import { ChatReads } from '../views/chat-reads';
 import { assemblePrompt, promptAssembler } from '../files/prompt';
 import { parseReviewResponse, sanitizePlainEnglish } from './review';
 import { architecturePromptExcerpt, ArchitectureService } from './service';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
+
+function nextSnapshot(conn: ReturnType<typeof testProject>): Promise<void> {
+  return new Promise((resolve) => {
+    const off = conn.onChange(({ table }) => {
+      if (table !== 'architecture_snapshots') return;
+      off();
+      resolve();
+    });
+    cleanups.push(off);
+  });
+}
 
 function writeFiles(dir: string, files: Record<string, string>): void {
   for (const [rel, content] of Object.entries(files)) {
@@ -40,7 +57,7 @@ function makeFixture() {
   mkdirSync(recordsDir, { recursive: true });
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 
-  const conn = openProjectDatabase(join(root, 'project.db'), () => 1_000);
+  const conn = testProject(join(root, 'project.db'));
   cleanups.push(() => { if (conn.db.isOpen) conn.db.close(); });
 
   writeFiles(repoDir, {
@@ -124,9 +141,13 @@ test('ArchitectureService caches snapshots, builds sparkline history, persists k
 
   // Multiple debounced calls coalesce into one background scan.
   const beforeCount = (conn.prepare('SELECT count(*) AS n FROM architecture_snapshots').get() as { n: number }).n;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  cleanups.push(() => vi.useRealTimers());
+  const saved = nextSnapshot(conn);
   service.scheduleScan(30);
   service.scheduleScan(30);
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  vi.advanceTimersByTime(20);
+  await saved;
   const afterCount = (conn.prepare('SELECT count(*) AS n FROM architecture_snapshots').get() as { n: number }).n;
   expect(afterCount).toBe(beforeCount + 1);
 });
@@ -214,6 +235,153 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(prompts[1]).not.toContain('id="web"');
   // Prior web summary is preserved.
   expect(incremental.parts.find((p) => p.id === 'web')?.summary).toBe('Screens and live updates');
+});
+
+test('PipelineCoordinator schedules a scan on a merged slice without losing an in-flight review', async () => {
+  const { root, repoDir, conn, firstCommit } = makeFixture();
+  const worktrees = testWorktrees(conn, root, repoDir);
+  addSlice(conn, 'merged', 'completed');
+  addSlice(conn, 'pending', 'planned');
+  let tick = 1000;
+  const service = new ArchitectureService({
+    conn, repoDir, now: () => ++tick, debounceMs: 10,
+    analyzeRunner: async () => {
+      writeFiles(repoDir, { 'packages/server/src/new.ts': 'export const added = true;' });
+      git(repoDir, 'add', '.');
+      git(repoDir, 'commit', '-m', 'merged slice');
+      const saved = nextSnapshot(conn);
+      pipeline.pullRequestsMerged({ sliceIds: ['merged'], milestoneIds: [] });
+      vi.advanceTimersByTime(10);
+      await saved;
+      return { model: 'claude/sonnet', text: JSON.stringify({ systemSummary: 'Shows pages and checks logins.' }) };
+    },
+  });
+  const unused = async (): Promise<never> => { throw new Error('No release expected'); };
+  const pipeline = new PipelineCoordinator({
+    conn, worktrees, steps: scriptedAdapters().adapters,
+    mergeQueue: new MergeQueue({ conn, worktrees, retest: unused }),
+    release: { notes: unused, check: unused, publish: { publish: unused } },
+    settled: async () => {}, snapshots: () => ({ workflows: null, quota: null, config: null }),
+    onMerged: () => service.scheduleScan(),
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const result = await service.analyze();
+    expect(result.commitSha).toBe(git(repoDir, 'rev-parse', 'HEAD'));
+    expect(result.fileCount).toBe(3);
+    expect(result.reviewCommitId).toBe(firstCommit);
+    expect(result.changedPathsSinceReview).toEqual(['packages/server/src/new.ts']);
+    expect(architecturePromptExcerpt(conn)).toContain('Shows pages and checks logins.');
+    expect((await service.scan()).reviewCommitId).toBe(firstCommit);
+  } finally {
+    vi.useRealTimers();
+    await pipeline.close();
+    await service.close();
+  }
+});
+
+test('concurrent scans and reviews return only snapshots for their requested windows', async () => {
+  const { repoDir, conn } = makeFixture();
+  const service = new ArchitectureService({
+    conn, repoDir, analyzeRunner: async () => ({ model: null, text: '{"systemSummary":"Shows pages."}' }),
+  });
+  cleanups.push(() => { void service.close(); });
+  await Promise.all([service.scan(30), service.scan(7)]);
+  expect((await service.get(90)).hasSnapshot).toBe(false);
+  expect(conn.prepare('SELECT window_days FROM architecture_snapshots ORDER BY window_days').all())
+    .toEqual([{ window_days: 7 }, { window_days: 30 }]);
+  const views = await Promise.all([service.analyze(30), service.analyze(90)]);
+  expect(views.map((view) => view.windowDays)).toEqual([30, 90]);
+  expect(views[1]?.history).toHaveLength(1);
+});
+
+test('a missing Git baseline retries reviewed parts even when they have no findings', async () => {
+  const { repoDir, conn } = makeFixture();
+  const prompts: string[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir, analyzeRunner: async ({ prompt }) => {
+      prompts.push(prompt);
+      return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', parts: { web: { summary: 'Pages' }, server: { summary: 'Login' } } }) };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  await service.analyze();
+  conn.prepare("UPDATE architecture_snapshots SET snapshot_json = json_set(snapshot_json, '$.review.reviewCommitId', ?)").run('f'.repeat(40));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect((await service.get()).changedFilesSinceReview).toBe(2);
+    await service.analyze();
+    expect(prompts[1]).toContain('id="web"');
+    expect(prompts[1]).toContain('id="server"');
+    expect(warn).toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test('changed parts and findings omitted by the model are retried without redoing unchanged parts', async () => {
+  const { repoDir, conn } = makeFixture();
+  const path = 'packages/server/src/auth/login.ts';
+  const peer = 'packages/server/src/auth/session.ts';
+  const key = `cycle:${path},${peer}`;
+  const login = "import { session } from './session';\nexport const login = () => session;\n";
+  writeFiles(repoDir, { [path]: login, [peer]: "import { login } from './login';\nexport const session = () => login;" });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'link login and session');
+  const prompts: string[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir, analyzeRunner: async ({ prompt }) => {
+      prompts.push(prompt);
+      const review = { systemSummary: 'Shows pages.', parts: { web: { summary: 'Pages' }, server: { summary: 'Login' } },
+        findings: { [key]: 'Login checks are hard to follow.' } };
+      return { model: null, text: JSON.stringify(prompts.length === 2 ? { parts: {}, findings: {} } : review) };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  await service.analyze();
+  writeFiles(repoDir, { [path]: login + '// added check' });
+  git(repoDir, 'commit', '-am', 'change login');
+  await service.scan();
+  await service.analyze();
+  await service.analyze();
+  expect(prompts[2]).toContain('id="server"');
+  expect(prompts[2]).toContain(`key="${key}"`);
+  expect(prompts[2]).not.toContain('id="web"');
+});
+
+test('an ACP architecture review stays out of chat.list while running and after completion', async () => {
+  const { root, repoDir, conn } = makeFixture();
+  const blobs = new BlobStore(join(root, 'blobs'));
+  // Force the streamed reply through the same blob path as larger reviews.
+  conn.db.exec('UPDATE project_settings SET inline_payload_max_bytes = 32 WHERE id = 1');
+  const reads = new ChatReads(conn, (hash) => blobs.read(hash));
+  const list = () => [reads.list({}), reads.list({ includeDone: true, archived: 'all' })];
+  const before = list();
+  const roles: string[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir, blobs,
+    snapshots: () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null }),
+    onTurnUsage: ({ bucket }) => roles.push(bucket.role),
+    spawn: () => {
+      expect(list()).toEqual(before);
+      const runner = mockRunner(7001, {
+        notification: () => undefined,
+        request: (method) => {
+          if (method === 'session/new') return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
+          if (method !== 'session/prompt') return {};
+          runner.peer.notify('session/update', { sessionId: 'review', update: {
+            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"systemSummary":"Shows pages."}' },
+          } });
+          return CAPTURED.claude.promptResult;
+        },
+      });
+      return runner.child;
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  expect((await service.analyze()).systemSummary).toBe('Shows pages.');
+  expect(list()).toEqual(before);
+  expect(roles).toEqual(['other']);
 });
 
 test('ArchitectureService does not advance reviewCommitId when AI review fails or returns invalid JSON', async () => {

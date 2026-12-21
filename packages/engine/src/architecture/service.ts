@@ -2,7 +2,7 @@
 // suppressions, debounced post-merge auto-scans, incremental AI plain-English review under an `agent` lease,
 // live per-file checking progress, and compact cache-stable prompt excerpts for workers and Lead.
 import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput, StepSlotConfig, Subscription, Workflow } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { AcpSession, type AcpSessionOptions } from '../acp/session';
@@ -11,6 +11,8 @@ import { dialectFor } from '../dialects/registry';
 import { runGit } from '../git/git';
 import type { Leased } from '../pipeline/containment';
 import { defaultLeadRoute } from '../routing/router';
+import { messageOf } from '../views/chat-items';
+import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
   ARCH_PROMPT_MAX_CHARS,
   buildPartFlowSteps,
@@ -33,17 +35,11 @@ const MAX_CHECKING_FILES = 24;
 const ANALYZE_TIMEOUT_MS = 180_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 
-const LATEST_SNAPSHOT_BY_WINDOW = `SELECT id, commit_sha AS commitSha, window_days AS windowDays, file_count AS fileCount,
-  health_pct AS healthPct, watch_pct AS watchPct, trouble_pct AS troublePct, trouble_count AS troubleCount,
-  watch_count AS watchCount, cycle_count AS cycleCount, outdated_doc_count AS outdatedDocCount,
-  snapshot_json AS snapshotJson, scanned_at AS scannedAt
-  FROM architecture_snapshots WHERE window_days = ? ORDER BY scanned_at DESC, id DESC LIMIT 1`;
-
-const LATEST_SNAPSHOT_ANY = `SELECT id, commit_sha AS commitSha, window_days AS windowDays, file_count AS fileCount,
-  health_pct AS healthPct, watch_pct AS watchPct, trouble_pct AS troublePct, trouble_count AS troubleCount,
-  watch_count AS watchCount, cycle_count AS cycleCount, outdated_doc_count AS outdatedDocCount,
-  snapshot_json AS snapshotJson, scanned_at AS scannedAt
-  FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1`;
+const LATEST_ANY = 'FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1';
+const LATEST_BY_WINDOW = 'FROM architecture_snapshots WHERE window_days = ? ORDER BY scanned_at DESC, id DESC LIMIT 1';
+const SNAPSHOT_COLUMNS = 'id, window_days AS windowDays, snapshot_json AS snapshotJson';
+const LATEST_SNAPSHOT_BY_WINDOW = `SELECT ${SNAPSHOT_COLUMNS} ${LATEST_BY_WINDOW}`;
+const LATEST_SNAPSHOT_ANY = `SELECT ${SNAPSHOT_COLUMNS} ${LATEST_ANY}`;
 
 const HISTORY_QUERY = `SELECT scanned_at AS scannedAt, commit_sha AS commitSha, health_pct AS healthPct,
   watch_pct AS watchPct, trouble_pct AS troublePct, trouble_count AS troubleCount,
@@ -54,33 +50,29 @@ const INSERT_SNAPSHOT = `INSERT INTO architecture_snapshots
   (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
-const UPDATE_SNAPSHOT_JSON = 'UPDATE architecture_snapshots SET snapshot_json = ? WHERE id = ?';
+// A merge may have published a newer scan during the lease. Preserve its metrics and stamp
+// the reviewed commit on the original row, the current window and the shared prompt source.
+const UPDATE_REVIEW = `UPDATE architecture_snapshots SET snapshot_json = json_set(snapshot_json, '$.review', json(?))
+  WHERE id IN (?, (SELECT id ${LATEST_BY_WINDOW}), (SELECT id ${LATEST_ANY}))
+  RETURNING id`;
 
 const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
 const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?)
   ON CONFLICT(finding_key) DO UPDATE SET kept_as_is = excluded.kept_as_is, note = excluded.note, updated_at = excluded.updated_at`;
 
+const ENSURE_BACKGROUND_OWNER = `INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at)
+  VALUES (?, 'Background', 'internal', 'closed', ?, ?, ?) ON CONFLICT (id) DO NOTHING`;
 const ADD_REVIEW_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, parent_session_id, title, state, created_at, updated_at)
-  VALUES (?, 'Architecture', ?, ?, ?, NULL, 'Architecture review', 'open', ?, ?)`;
+  VALUES (?, 'Architecture', ?, ?, ?, ?, 'Architecture review', 'open', ?, ?)`;
 const CLOSE_REVIEW_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
-const LAST_ASSISTANT_TEXT = `SELECT json_extract(payload_json, '$.text') AS text FROM items
-  WHERE session_id = ? AND kind = 'assistant_message' ORDER BY ordinal DESC LIMIT 1`;
+const LAST_ASSISTANT_ITEM = `SELECT id FROM items
+  WHERE session_id = ? AND kind IN ('assistant_message', 'agent_message_chunk') ORDER BY ordinal DESC LIMIT 1`;
 
 interface SnapshotRow {
   readonly id: string;
-  readonly commitSha: string | null;
   readonly windowDays: number;
-  readonly fileCount: number;
-  readonly healthPct: number;
-  readonly watchPct: number;
-  readonly troublePct: number;
-  readonly troubleCount: number;
-  readonly watchCount: number;
-  readonly cycleCount: number;
-  readonly outdatedDocCount: number;
   readonly snapshotJson: string;
-  readonly scannedAt: number;
 }
 
 interface StoredSnapshot extends ArchitectureScanSnapshot {
@@ -161,12 +153,8 @@ function readSuppressions(conn: Pick<SqlConnection, 'prepare'>): Map<string, Sup
   return new Map(rows.map((row) => [row.key, { keptAsIs: row.keptAsIs === 1, note: row.note }]));
 }
 
-function latestSnapshotRow(conn: Pick<SqlConnection, 'prepare'>, windowDays?: ArchitectureWindowDays): SnapshotRow | undefined {
-  if (windowDays !== undefined) {
-    const exact = conn.prepare(LATEST_SNAPSHOT_BY_WINDOW).get(windowDays) as SnapshotRow | undefined;
-    if (exact) return exact;
-  }
-  return conn.prepare(LATEST_SNAPSHOT_ANY).get() as SnapshotRow | undefined;
+function latestSnapshotRow(conn: Pick<SqlConnection, 'prepare'>, windowDays: ArchitectureWindowDays): SnapshotRow | undefined {
+  return conn.prepare(LATEST_SNAPSHOT_BY_WINDOW).get(windowDays) as SnapshotRow | undefined;
 }
 
 function readLatestReview(conn: Pick<SqlConnection, 'prepare'>): ArchitectureReviewData | null {
@@ -235,13 +223,16 @@ async function computeChangedSinceReview(
   signal?: AbortSignal,
 ): Promise<string[]> {
   if (!reviewCommitId) return candidatePathsForInitialReview(stored, suppressions);
-  if (!COMMIT_SHA.test(reviewCommitId)) return candidatePathsForInitialReview(stored, suppressions);
-  if (stored.commitSha && stored.commitSha.toLowerCase() === reviewCommitId.toLowerCase()) return [];
   try {
+    if (!COMMIT_SHA.test(reviewCommitId)) throw new Error('Invalid architecture review commit');
+    if (stored.commitSha?.toLowerCase() === reviewCommitId.toLowerCase()) return [];
     const output = await runGit(repoDir, ['diff', '--name-only', `${reviewCommitId}..HEAD`], signal);
     return [...new Set(output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))].sort();
-  } catch {
-    return [];
+  } catch (error) {
+    signal?.throwIfAborted();
+    console.warn('relay-engine: architecture diff failed, reviewing all candidates', error);
+    // Parts without a finding still need review when the baseline is unreachable.
+    return [...new Set([...candidatePathsForInitialReview(stored, suppressions), ...stored.files.map((file) => file.path)])].sort();
   }
 }
 
@@ -387,9 +378,10 @@ function buildView(
   };
 }
 
-function saveSnapshotRow(conn: SqlConnection, payload: StoredSnapshot): string {
+function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot): void {
   const id = randomUUID();
   conn.transaction(() => {
+    const payload = { ...scan, review: readLatestReview(conn) };
     conn.prepare(INSERT_SNAPSHOT).run(
       id,
       payload.commitSha,
@@ -407,13 +399,12 @@ function saveSnapshotRow(conn: SqlConnection, payload: StoredSnapshot): string {
     );
     conn.changed('architecture_snapshots', id);
   });
-  return id;
 }
 
-function updateSnapshotReview(conn: SqlConnection, id: string, payload: StoredSnapshot): void {
+function updateSnapshotReview(conn: SqlConnection, id: string, windowDays: ArchitectureWindowDays, review: ArchitectureReviewData): void {
   conn.transaction(() => {
-    conn.prepare(UPDATE_SNAPSHOT_JSON).run(JSON.stringify(payload), id);
-    conn.changed('architecture_snapshots', id);
+    const rows = conn.prepare(UPDATE_REVIEW).all(JSON.stringify(review), id, windowDays) as { id: string }[];
+    for (const row of rows) conn.changed('architecture_snapshots', row.id);
   });
 }
 
@@ -448,10 +439,10 @@ export class ArchitectureService {
   private readonly now: () => number;
   private readonly debounceMs: number;
   private readonly abort = new AbortController();
-  private scanTimer: NodeJS.Timeout | undefined;
-  private activeScan: Promise<StoredSnapshot> | null = null;
-  private rescanPending = false;
-  private activeAnalyze: Promise<ArchitectureView> | null = null;
+  private readonly scanTimers = new Map<ArchitectureWindowDays, NodeJS.Timeout>();
+  private readonly scans = new Map<ArchitectureWindowDays, Promise<void>>();
+  private readonly rescanPending = new Set<ArchitectureWindowDays>();
+  private readonly analyses = new Map<ArchitectureWindowDays, Promise<ArchitectureView>>();
   private checking: CheckingProgress = idleChecking();
   private closed = false;
 
@@ -486,15 +477,20 @@ export class ArchitectureService {
 
   scheduleScan(windowDays: ArchitectureWindowDays = DEFAULT_WINDOW_DAYS): void {
     if (this.closed || !this.options.conn.db.isOpen) return;
-    clearTimeout(this.scanTimer);
-    this.scanTimer = setTimeout(() => {
-      this.scanTimer = undefined;
+    clearTimeout(this.scanTimers.get(windowDays));
+    const timer = setTimeout(() => {
+      this.scanTimers.delete(windowDays);
       if (this.closed || !this.options.conn.db.isOpen) return;
+      // A scan already running may have read HEAD before this merge.
+      if (this.scans.has(windowDays)) {
+        this.rescanPending.add(windowDays);
+        return;
+      }
       void this.runScan(windowDays).catch((error: unknown) => {
         if (!this.closed) console.error('relay-engine: architecture auto-scan failed', error);
       });
     }, this.debounceMs);
-    this.scanTimer.unref();
+    this.scanTimers.set(windowDays, timer.unref());
   }
 
   async keepAsIs(input: {
@@ -519,43 +515,42 @@ export class ArchitectureService {
 
   async analyze(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
-    if (this.activeAnalyze) return this.activeAnalyze;
-    const work = this.performAnalyze(windowDays).finally(() => {
-      this.activeAnalyze = null;
-    });
-    this.activeAnalyze = work;
+    const active = this.analyses.get(windowDays);
+    if (active) return active;
+    // The review and checking progress are shared. Serialize different windows and
+    // re-evaluate their targets after the preceding pass, even if it failed.
+    const work = Promise.allSettled(this.analyses.values()).then(() => {
+      this.abort.signal.throwIfAborted();
+      return this.performAnalyze(windowDays);
+    }).finally(() => this.analyses.delete(windowDays));
+    this.analyses.set(windowDays, work);
     return work;
   }
 
   async close(): Promise<void> {
     this.closed = true;
-    clearTimeout(this.scanTimer);
-    this.scanTimer = undefined;
+    for (const timer of this.scanTimers.values()) clearTimeout(timer);
+    this.scanTimers.clear();
     this.abort.abort();
-    await Promise.allSettled([this.activeScan, this.activeAnalyze].filter((p) => p !== null));
+    await Promise.allSettled([...this.scans.values(), ...this.analyses.values()]);
   }
 
   private snapshotChecking(): CheckingProgress {
     return { ...this.checking, files: this.checking.files.map((file) => ({ ...file })) };
   }
 
-  private runScan(windowDays: ArchitectureWindowDays): Promise<StoredSnapshot> {
-    if (this.activeScan) {
-      this.rescanPending = true;
-      return this.activeScan;
-    }
+  private runScan(windowDays: ArchitectureWindowDays): Promise<void> {
+    const active = this.scans.get(windowDays);
+    if (active) return active;
     const work = this.executeScan(windowDays).finally(() => {
-      this.activeScan = null;
-      if (this.rescanPending && !this.closed && this.options.conn.db.isOpen) {
-        this.rescanPending = false;
-        this.scheduleScan(windowDays);
-      }
+      this.scans.delete(windowDays);
+      if (this.rescanPending.delete(windowDays)) this.scheduleScan(windowDays);
     });
-    this.activeScan = work;
+    this.scans.set(windowDays, work);
     return work;
   }
 
-  private async executeScan(windowDays: ArchitectureWindowDays): Promise<StoredSnapshot> {
+  private async executeScan(windowDays: ArchitectureWindowDays): Promise<void> {
     const scan = await scanProjectArchitecture({
       repoDir: this.options.repoDir,
       ...(this.options.recordsDir ? { recordsDir: this.options.recordsDir } : {}),
@@ -566,10 +561,7 @@ export class ArchitectureService {
       ...(this.options.maxFiles === undefined ? {} : { maxFiles: this.options.maxFiles }),
       ...(this.options.maxCommits === undefined ? {} : { maxCommits: this.options.maxCommits }),
     });
-    const priorReview = readLatestReview(this.options.conn);
-    const payload: StoredSnapshot = priorReview ? { ...scan, review: priorReview } : { ...scan, review: null };
-    if (!this.closed && this.options.conn.db.isOpen) saveSnapshotRow(this.options.conn, payload);
-    return payload;
+    if (!this.closed && this.options.conn.db.isOpen) saveSnapshotRow(this.options.conn, scan);
   }
 
   private async ensureSnapshotRow(windowDays: ArchitectureWindowDays): Promise<{ rowId: string; stored: StoredSnapshot } | null> {
@@ -593,12 +585,16 @@ export class ArchitectureService {
     this.setAllFileStatuses('checking');
     const prompt = buildReviewPrompt({ repoParts: stored.parts, targetFiles: stored.files, links: stored.links, ...targets });
     const response = await this.invokeAnalyze({ prompt, files: files.map((file) => file.path), signal: this.abort.signal });
-    const validPartIds = new Set(stored.parts.map((part) => part.id));
-    const validFindingKeys = new Set(stored.findings.map((finding) => finding.key));
-    const parsed = parseReviewResponse(response.text, validPartIds, validFindingKeys);
+    const partIds = new Set(targets.targetParts.map((part) => part.id));
+    const findingKeys = new Set(targets.targetFindings.map((finding) => finding.key));
+    const parsed = parseReviewResponse(response.text, partIds, findingKeys);
     if (!parsed) throw new Error('Architecture review returned invalid JSON.');
-    const merged = mergeReviewData(priorReview, parsed, stored.commitSha, this.now(), response.model, validPartIds, validFindingKeys);
-    if (!this.closed && this.options.conn.db.isOpen) updateSnapshotReview(this.options.conn, rowId, { ...stored, review: merged });
+    // Carry only untouched entries. Omitted targets (including those past the prompt cap)
+    // must remain missing so the next pass requests them even at the same commit.
+    const unchangedParts = new Set(stored.parts.map((part) => part.id).filter((id) => !partIds.has(id)));
+    const unchangedFindings = new Set(stored.findings.map((finding) => finding.key).filter((key) => !findingKeys.has(key)));
+    const merged = mergeReviewData(priorReview, parsed, stored.commitSha, this.now(), response.model, unchangedParts, unchangedFindings);
+    if (!this.closed && this.options.conn.db.isOpen) updateSnapshotReview(this.options.conn, rowId, windowDays, merged);
     this.setAllFileStatuses('done');
     this.checking = { ...this.checking, active: false, done: this.checking.total, error: null };
     return this.get(windowDays);
@@ -652,7 +648,8 @@ export class ArchitectureService {
     const sessionId = randomUUID();
     const at = this.now();
     conn.transaction(() => {
-      conn.prepare(ADD_REVIEW_SESSION).run(sessionId, route.runner, route.model, route.effort ?? null, at, at);
+      conn.prepare(ENSURE_BACKGROUND_OWNER).run(BACKGROUND_OWNER, at, at, at);
+      conn.prepare(ADD_REVIEW_SESSION).run(sessionId, route.runner, route.model, route.effort ?? null, BACKGROUND_OWNER, at, at);
       conn.changed('sessions', sessionId);
     });
     const abort = new AbortController();
@@ -671,8 +668,9 @@ export class ArchitectureService {
       try {
         const end = await acp.prompt(request.prompt, 'system');
         if (end.state === 'failed') throw new Error(end.stopReason ?? 'Architecture review failed');
-        const row = conn.prepare(LAST_ASSISTANT_TEXT).get(sessionId) as { text: string | null } | undefined;
-        return { text: row?.text ?? '', model: `${route.runner}/${route.model}` };
+        const row = conn.prepare(LAST_ASSISTANT_ITEM).get(sessionId) as { id: number } | undefined;
+        const payload = row ? new ItemPayloads(conn, blobs).read(row.id) : null;
+        return { text: messageOf(payload).text, model: `${route.runner}/${route.model}` };
       } finally {
         acp.kill();
         await acp.exited;
