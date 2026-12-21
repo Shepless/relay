@@ -4,10 +4,11 @@
 // circular imports via Tarjan SCC, and checks Living Docs (`records/docs/*.md`) for freshness.
 // All user-facing labels stay in plain human English.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, extname, join, posix, relative } from 'node:path';
 import type { SqlConnection } from '@relay-v3/storage';
 import { loadLivingDocs } from '../files/docs';
-import { runGit } from '../git/git';
+import { gitStatus, runGit } from '../git/git';
 
 type ArchitectureTone = 'calm' | 'watch' | 'trouble';
 
@@ -114,6 +115,8 @@ export interface ArchitectureScanOptions {
 
 export interface ArchitectureScanSnapshot {
   readonly commitSha: string | null;
+  readonly historyUnavailable: boolean;
+  readonly truncated: boolean;
   readonly windowDays: number;
   readonly scannedAt: number;
   readonly fileCount: number;
@@ -139,6 +142,7 @@ const DEFAULT_WINDOW_DAYS = 30;
 const DEFAULT_MAX_FILES = 1500;
 const DEFAULT_MAX_COMMITS = 300;
 const MAX_FILE_BYTES = 512 * 1024;
+const SOURCE_BATCH_SIZE = 8;
 const MAX_COMMIT_FILES_FOR_COCHANGE = 30;
 const COCHANGE_MIN_COMMITS = 5;
 const COCHANGE_MIN_AFFINITY = 0.75;
@@ -178,38 +182,35 @@ const KNOWN_PART_SUMMARIES: Readonly<Record<string, string>> = {
 const toPosix = (p: string): string => p.replaceAll('\\', '/');
 
 function isIgnoredSourceFile(name: string): boolean {
-  if (name.endsWith('.d.ts') || name.endsWith('.min.js')) return true;
+  if (/\.d\.[mc]?ts$/.test(name) || name.endsWith('.min.js')) return true;
   if (/\.(?:test|spec|generated)\.[^.]+$/.test(name)) return true;
   return /_test\.(?:go|py)$/.test(name) || /^test_.*\.py$/.test(name) || /Test\.java$/.test(name);
 }
 
-function collectSourceFiles(repoDir: string, maxFiles: number): string[] {
-  const results: string[] = [];
+async function collectSourceFiles(repoDir: string, maxFiles: number, signal?: AbortSignal) {
+  const filePaths: string[] = [];
   const stack: string[] = [repoDir];
-  while (stack.length > 0 && results.length < maxFiles) {
+  while (stack.length > 0) {
+    signal?.throwIfAborted();
     const dir = stack.pop();
     if (!dir) break;
-    const entries = safeReadDir(dir);
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    const children: string[] = [];
     for (const entry of entries) {
-      if (results.length >= maxFiles) break;
       if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name)) stack.push(join(dir, entry.name));
+        if (!IGNORED_DIRS.has(entry.name)) children.push(join(dir, entry.name));
         continue;
       }
       if (entry.isFile() && isSupportedSource(entry.name)) {
-        results.push(toPosix(relative(repoDir, join(dir, entry.name))));
+        // Only an extra eligible file proves the inventory is incomplete.
+        if (filePaths.length >= maxFiles) return { filePaths: filePaths.sort(), truncated: true };
+        filePaths.push(toPosix(relative(repoDir, join(dir, entry.name))));
       }
     }
+    for (const child of children.reverse()) stack.push(child);
   }
-  return results.sort();
-}
-
-function safeReadDir(dir: string) {
-  try {
-    return readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-  } catch {
-    return [];
-  }
+  return { filePaths: filePaths.sort(), truncated: false };
 }
 
 function isSupportedSource(name: string): boolean {
@@ -289,19 +290,25 @@ function discoverSinglePackageParts(files: readonly string[]): DiscoveredPart[] 
   });
 }
 
-function discoverParts(repoDir: string, files: readonly string[]): DiscoveredPart[] {
+function discoverParts(repoDir: string, files: readonly string[]) {
   const monorepo = discoverMonorepoParts(repoDir, files);
-  if (monorepo.length > 0) return monorepo;
-  return discoverSinglePackageParts(files);
-}
-
-function assignPart(filePath: string, parts: readonly DiscoveredPart[]): DiscoveredPart {
-  // Match longest prefix first so `src/auth/login.ts` picks `src/auth` over `src`.
-  const sorted = [...parts].sort((a, b) => b.path.length - a.path.length);
-  for (const part of sorted) {
-    if (part.path === '.' || filePath.startsWith(`${part.path}/`)) return part;
+  const parts = monorepo.length > 0 ? monorepo : discoverSinglePackageParts(files);
+  const byDir = new Map(parts.map((part) => [part.path, part]));
+  const byFile = new Map<string, DiscoveredPart>();
+  for (const file of files) {
+    // The nearest ancestor owns the file, including nested parts under src.
+    let dir = posix.dirname(file);
+    while (dir !== '.' && dir !== '/' && !byDir.has(dir)) dir = posix.dirname(dir);
+    let part = byDir.get(dir);
+    if (!part) {
+      const id = parts.some((p) => p.id === 'root') ? '.' : 'root';
+      part = { id, path: '.', name: 'Repo Tools', packageName: null };
+      parts.push(part);
+      byDir.set('.', part);
+    }
+    byFile.set(file, part);
   }
-  return parts[0] ?? { id: 'app', path: '.', name: 'App', packageName: null };
+  return { parts, byFile };
 }
 
 function folderInsidePart(filePath: string, partPath: string): string {
@@ -626,14 +633,11 @@ function findCircularImports(graph: ReadonlyMap<string, readonly string[]>): str
 
 interface GitHistorySummary {
   readonly commitSha: string | null;
+  readonly historyUnavailable: boolean;
   readonly changedFiles: number;
   readonly editCounts: ReadonlyMap<string, number>;
   readonly lastCommitMs: ReadonlyMap<string, number>;
   readonly coChangeGroups: readonly ArchitectureCoChangeGroup[];
-}
-
-function emptyGitHistory(): GitHistorySummary {
-  return { commitSha: null, changedFiles: 0, editCounts: new Map(), lastCommitMs: new Map(), coChangeGroups: [] };
 }
 
 function parseGitLog(stdout: string, fileSet: ReadonlySet<string>): {
@@ -804,27 +808,28 @@ async function readGitHistory(
   repoDir: string,
   fileSet: ReadonlySet<string>,
   lineCounts: ReadonlyMap<string, number>,
-  windowDays: number,
+  sinceMs: number,
   maxCommits: number,
   signal?: AbortSignal,
 ): Promise<GitHistorySummary> {
-  let commitSha: string | null = null;
-  try {
-    commitSha = (await runGit(repoDir, ['rev-parse', '--verify', 'HEAD'], signal)).trim() || null;
-  } catch {
-    return emptyGitHistory();
-  }
-  const [logOut, statusOut] = await Promise.all([
-    runGit(repoDir, [
-      'log', '--no-merges', '--name-only', `--since=${windowDays}.days`, `--max-count=${maxCommits}`,
+  const timeout = AbortSignal.timeout(10_000);
+  const gitSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const head = await gitStatus(repoDir, ['rev-parse', '--verify', '--quiet', 'HEAD'], gitSignal);
+  // Exit 1 is normal before the first commit. Other failures leave history unknown.
+  const commitSha = head.code === 0 ? head.output.split('\n', 1)[0]?.trim() ?? null : null;
+  const [log, status] = await Promise.allSettled([
+    commitSha ? runGit(repoDir, [
+      'log', '--no-merges', '--name-only', `--since=@${Math.floor(sinceMs / 1000)}`, `--max-count=${maxCommits}`,
       `--pretty=format:${COMMIT_MARKER}%H|%ct`,
-    ], signal).catch(() => ''),
-    runGit(repoDir, ['status', '--porcelain'], signal).catch(() => ''),
+    ], gitSignal) : '',
+    runGit(repoDir, ['status', '--porcelain'], gitSignal),
   ]);
-  const parsed = parseGitLog(logOut, fileSet);
-  const changedFiles = statusOut.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
+  signal?.throwIfAborted();
+  const historyUnavailable = head.code > 1 || log.status === 'rejected' || status.status === 'rejected';
+  const parsed = parseGitLog(log.status === 'fulfilled' ? log.value : '', fileSet);
+  const changedFiles = status.status === 'fulfilled' ? status.value.split(/\r?\n/).filter((line) => line.trim().length > 0).length : 0;
   const coChangeGroups = buildCoChangeGroups(parsed.editCounts, parsed.pairCounts, lineCounts);
-  return { commitSha, changedFiles, editCounts: parsed.editCounts, lastCommitMs: parsed.lastCommitMs, coChangeGroups };
+  return { commitSha, historyUnavailable, changedFiles, editCounts: parsed.editCounts, lastCommitMs: parsed.lastCommitMs, coChangeGroups };
 }
 
 /** Correlates project.db slice/dispatch repair runs and failed checks to individual repo file paths. */
@@ -835,70 +840,41 @@ function readFailedBuilds(
 ): Map<string, number> {
   const counts = new Map<string, number>();
   if (!conn) return counts;
-  const fileEvents = new Map<string, Set<string>>();
-  const record = (path: string, eventId: string): void => {
-    const normalized = toPosix(path);
-    if (!fileSet.has(normalized)) return;
-    addEdge(fileEvents, normalized, eventId);
-  };
-
-  const directRows = conn.prepare(`
-    SELECT fc.path AS path, 'dispatch:' || d.id AS eventId
-    FROM file_changes AS fc
-    JOIN step_dispatches AS d ON d.id = fc.dispatch_id
-    WHERE fc.at >= ? AND (d.required_repair = 1 OR d.step_name LIKE '%repair%' OR d.verdict = 'changes_needed' OR d.outcome = 'failed')
-    UNION ALL
-    SELECT fc.path AS path, 'check:' || c.id AS eventId
-    FROM file_changes AS fc
-    JOIN check_runs AS c ON c.dispatch_id = fc.dispatch_id
-    WHERE fc.at >= ? AND (c.outcome <> 'passed' OR c.failed > 0)
-  `).all(sinceMs, sinceMs) as { path: string; eventId: string }[];
-  for (const row of directRows) record(row.path, row.eventId);
-
-  const sliceEvents = readSliceFailureEvents(conn, sinceMs);
-  for (const [sliceId, eventIds] of sliceEvents) {
-    const paths = readSlicePaths(conn, sliceId);
-    for (const path of paths) {
-      for (const eventId of eventIds) record(path, eventId);
-    }
-  }
-  for (const [path, events] of fileEvents) counts.set(path, events.size);
-  return counts;
-}
-
-function readSliceFailureEvents(conn: SqlConnection, sinceMs: number): Map<string, Set<string>> {
-  const sliceEvents = new Map<string, Set<string>>();
+  // Finished and active dispatches have separate partial indexes. CROSS JOIN
+  // keeps recent failures on the outside so SQLite never walks all file changes.
   const rows = conn.prepare(`
-    SELECT r.slice_id AS sliceId, 'dispatch:' || d.id AS eventId
-    FROM step_dispatches AS d
-    JOIN runs AS r ON r.id = d.run_id
-    WHERE r.slice_id IS NOT NULL AND d.created_at >= ?
-      AND (d.required_repair = 1 OR d.step_name LIKE '%repair%' OR d.verdict = 'changes_needed' OR d.outcome = 'failed')
-    UNION ALL
-    SELECT c.slice_id AS sliceId, 'check:' || c.id AS eventId
-    FROM check_runs AS c
-    WHERE c.slice_id IS NOT NULL AND c.created_at >= ? AND (c.outcome <> 'passed' OR c.failed > 0)
-  `).all(sinceMs, sinceMs) as { sliceId: string; eventId: string }[];
-  for (const row of rows) addEdge(sliceEvents, row.sliceId, row.eventId);
-  return sliceEvents;
-}
-
-function readSlicePaths(conn: SqlConnection, sliceId: string): string[] {
-  const paths = new Set<string>();
-  const changeRows = conn.prepare('SELECT DISTINCT path FROM file_changes WHERE slice_id = ?').all(sliceId) as { path: string }[];
-  for (const row of changeRows) paths.add(row.path);
-  const landedRow = conn.prepare('SELECT landed_paths_json AS json FROM slices WHERE id = ?').get(sliceId) as { json: string | null } | undefined;
-  if (landedRow?.json) {
-    try {
-      const parsed = JSON.parse(landedRow.json) as unknown;
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) if (typeof item === 'string') paths.add(item);
-      }
-    } catch {
-      /* ignore malformed legacy JSON */
-    }
+    WITH recent AS (
+      SELECT id, run_id, required_repair, step_name, verdict, outcome
+      FROM step_dispatches WHERE ended_at IS NOT NULL AND created_at >= :since
+      UNION ALL
+      SELECT id, run_id, required_repair, step_name, verdict, outcome
+      FROM step_dispatches INDEXED BY step_dispatches_active WHERE ended_at IS NULL AND created_at >= :since
+    ), failures(slice_id, dispatch_id, event_id) AS MATERIALIZED (
+      SELECT r.slice_id, d.id, 'dispatch:' || d.id
+      FROM recent AS d JOIN runs AS r ON r.id = d.run_id
+      WHERE d.required_repair = 1 OR d.step_name LIKE '%repair%' OR d.verdict = 'changes_needed' OR d.outcome = 'failed'
+      UNION ALL
+      SELECT slice_id, dispatch_id, 'check:' || id
+      FROM check_runs WHERE created_at >= :since AND (outcome <> 'passed' OR failed > 0)
+    ), paths(path, event_id) AS (
+      SELECT fc.path, f.event_id FROM failures AS f
+      CROSS JOIN file_changes AS fc ON fc.dispatch_id = f.dispatch_id
+      UNION ALL
+      SELECT fc.path, f.event_id FROM failures AS f
+      CROSS JOIN file_changes AS fc ON fc.slice_id = f.slice_id
+      UNION ALL
+      SELECT p.value, f.event_id FROM failures AS f
+      JOIN slices AS s ON s.id = f.slice_id
+      JOIN json_each(CASE WHEN json_valid(s.landed_paths_json) THEN s.landed_paths_json ELSE '[]' END) AS p
+      WHERE p.type = 'text' AND typeof(p.key) = 'integer'
+    )
+    SELECT replace(path, char(92), '/') AS normalized, count(DISTINCT event_id) AS failures
+    FROM paths GROUP BY normalized
+  `).all({ ':since': sinceMs }) as { normalized: string; failures: number }[];
+  for (const row of rows) {
+    if (fileSet.has(row.normalized)) counts.set(row.normalized, row.failures);
   }
-  return [...paths];
+  return counts;
 }
 
 function isTroubleFile(lines: number, complexity: number, edits: number, failedBuilds: number): boolean {
@@ -931,23 +907,23 @@ function classifyTone(params: {
   return isWatchFile(params) ? 'watch' : 'calm';
 }
 
-function fileSubtitle(metric: { lines: number; edits: number; failedBuilds: number; tone: ArchitectureTone }): string {
+function fileSubtitle(metric: { lines: number; edits: number; failedBuilds: number; tone: ArchitectureTone }, historyUnavailable: boolean): string {
   const parts = [`${metric.lines} lines`];
   if (metric.failedBuilds > 0) {
     parts.push(`${metric.failedBuilds} failed ${metric.failedBuilds === 1 ? 'build' : 'builds'}`);
   } else if (metric.edits >= 4) {
     parts.push(`${metric.edits} edits`);
   } else if (metric.tone === 'calm') {
-    parts.push('Stable');
+    parts.push(historyUnavailable ? 'History unavailable' : 'Stable');
   }
   return parts.join(' · ');
 }
 
-function buildLinks(files: readonly ArchitectureFileMetric[], pathToPart: ReadonlyMap<string, string>): ArchitectureLink[] {
+function buildLinks(files: readonly ArchitectureFileMetric[], byFile: ReadonlyMap<string, DiscoveredPart>): ArchitectureLink[] {
   const counts = new Map<string, number>();
   for (const file of files) {
     for (const target of file.imports) {
-      const toPart = pathToPart.get(target);
+      const toPart = byFile.get(target)?.id;
       if (!toPart || toPart === file.partId) continue;
       const key = `${file.partId}\0${toPart}`;
       counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -959,15 +935,16 @@ function buildLinks(files: readonly ArchitectureFileMetric[], pathToPart: Readon
   return [...counts.entries()]
     .map(([key, count]) => {
       const [from = '', to = ''] = key.split('\0');
-      return { from, to, count, busy: count >= 10 || count >= busyThreshold };
+      return { from, to, count, busy: count >= busyThreshold };
     })
     .sort((a, b) => b.count - a.count || a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
 }
 
+// Relay-specific freshness check for docs that cite our numbered storage migrations.
 function countMigrationFiles(repoDir: string, scope: 'global' | 'project'): number {
   const dir = join(repoDir, 'packages/storage/src/migrations', scope);
   if (!existsSync(dir)) return 0;
-  return safeReadDir(dir).filter((e) => e.isFile() && /^\d{3}_.*\.ts$/.test(e.name) && !e.name.endsWith('.test.ts')).length;
+  return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && /^\d{3}_.*\.ts$/.test(e.name) && !e.name.endsWith('.test.ts')).length;
 }
 
 function detectMigrationDrift(body: string, repoDir: string): string | null {
@@ -990,15 +967,15 @@ function detectMigrationDrift(body: string, repoDir: string): string | null {
 function detectDocPathDrift(
   body: string,
   docMtimeMs: number,
-  fileSet: ReadonlySet<string>,
+  repoDir: string,
   lastCommitMs: ReadonlyMap<string, number>,
 ): string | null {
   const refs = new Set<string>();
   for (const match of body.matchAll(/\b(?:packages|apps|services|src)\/[\w./-]+\.(?:ts|tsx|js|jsx|py|go|rs|java)\b/g)) {
-    if (match[0]) refs.add(toPosix(match[0]));
+    if (!match[0].split('/').includes('..')) refs.add(match[0]);
   }
   if (refs.size === 0) return null;
-  const missing = [...refs].filter((ref) => !fileSet.has(ref));
+  const missing = [...refs].filter((ref) => !existsSync(join(repoDir, ref)));
   if (missing.length > 0) {
     return `References ${missing.length} ${missing.length === 1 ? 'file' : 'files'} no longer in the code.`;
   }
@@ -1012,7 +989,6 @@ function detectDocPathDrift(
 async function detectOutdatedDocs(
   recordsDir: string | undefined,
   repoDir: string,
-  fileSet: ReadonlySet<string>,
   lastCommitMs: ReadonlyMap<string, number>,
   nowMs: number,
 ): Promise<ArchitectureOutdatedDoc[]> {
@@ -1026,7 +1002,7 @@ async function detectOutdatedDocs(
     } catch {
       continue;
     }
-    const reason = detectMigrationDrift(doc.body, repoDir) ?? detectDocPathDrift(doc.body, mtimeMs, fileSet, lastCommitMs);
+    const reason = detectMigrationDrift(doc.body, repoDir) ?? detectDocPathDrift(doc.body, mtimeMs, repoDir, lastCommitMs);
     if (!reason) continue;
     const daysOld = Math.max(0, Math.floor((nowMs - mtimeMs) / MS_PER_DAY));
     outdated.push({
@@ -1242,13 +1218,26 @@ function fileFinding(file: ArchitectureFileMetric, windowDays: number): Architec
   return null;
 }
 
-function readSourceFile(fullPath: string): string | null {
+async function readSourceFile(fullPath: string, signal?: AbortSignal): Promise<string | null> {
   try {
-    const info = statSync(fullPath);
+    const info = await stat(fullPath);
     if (!info.isFile() || info.size > MAX_FILE_BYTES) return null;
-    return readFileSync(fullPath, 'utf8');
-  } catch {
-    return null;
+    return await readFile(fullPath, { encoding: 'utf8', signal });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function* readSourceBatches(paths: readonly string[], { repoDir, signal }: ArchitectureScanOptions) {
+  for (let i = 0; i < paths.length; i += SOURCE_BATCH_SIZE) {
+    signal?.throwIfAborted();
+    const batch = paths.slice(i, i + SOURCE_BATCH_SIZE);
+    const sources = await Promise.all(batch.map(async (filePath) => ({
+      filePath, content: await readSourceFile(join(repoDir, filePath), signal),
+    })));
+    signal?.throwIfAborted();
+    yield* sources;
   }
 }
 
@@ -1275,9 +1264,8 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const nowMs = options.nowMs ?? Date.now();
   const sinceMs = nowMs - windowDays * MS_PER_DAY;
 
-  const filePaths = collectSourceFiles(options.repoDir, maxFiles);
-  const fileSet = new Set(filePaths);
-  const discoveredParts = discoverParts(options.repoDir, filePaths);
+  const { filePaths, truncated } = await collectSourceFiles(options.repoDir, maxFiles, options.signal);
+  const { parts: discoveredParts, byFile } = discoverParts(options.repoDir, filePaths);
   const resolver = buildResolverContext(options.repoDir, filePaths, discoveredParts);
 
   const lineCounts = new Map<string, number>();
@@ -1285,8 +1273,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const importGraph = new Map<string, string[]>();
   const importedByCounts = new Map<string, number>();
 
-  for (const filePath of filePaths) {
-    const content = readSourceFile(join(options.repoDir, filePath));
+  for await (const { filePath, content } of readSourceBatches(filePaths, options)) {
     if (content === null) continue;
     lineCounts.set(filePath, countLines(content));
     complexities.set(filePath, measureComplexity(content, extname(filePath)));
@@ -1299,15 +1286,13 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
 
   const cycles = findCircularImports(importGraph);
   const cycleFiles = new Set(cycles.flat());
-  const git = await readGitHistory(options.repoDir, fileSet, lineCounts, windowDays, maxCommits, options.signal);
+  const git = await readGitHistory(options.repoDir, resolver.fileSet, lineCounts, sinceMs, maxCommits, options.signal);
   const coChangeFiles = new Set(git.coChangeGroups.flatMap((g) => g.files));
-  const failedBuilds = readFailedBuilds(options.conn, fileSet, sinceMs);
-  const outdatedDocs = await detectOutdatedDocs(options.recordsDir, options.repoDir, fileSet, git.lastCommitMs, nowMs);
+  const failedBuilds = readFailedBuilds(options.conn, resolver.fileSet, sinceMs);
+  const outdatedDocs = await detectOutdatedDocs(options.recordsDir, options.repoDir, git.lastCommitMs, nowMs);
+  options.signal?.throwIfAborted();
 
-  const pathToPart = new Map<string, string>();
-  const files: ArchitectureFileMetric[] = filePaths.map((filePath) => {
-    const part = assignPart(filePath, discoveredParts);
-    pathToPart.set(filePath, part.id);
+  const files: ArchitectureFileMetric[] = Array.from(byFile, ([filePath, part]) => {
     const lines = lineCounts.get(filePath) ?? 0;
     const complexity = complexities.get(filePath) ?? 1;
     const edits = git.editCounts.get(filePath) ?? 0;
@@ -1332,12 +1317,12 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
       imports: importGraph.get(filePath) ?? [],
       importedByCount: importedByCounts.get(filePath) ?? 0,
       tone,
-      subtitle: fileSubtitle({ lines, edits, failedBuilds: builds, tone }),
+      subtitle: fileSubtitle({ lines, edits, failedBuilds: builds, tone }, git.historyUnavailable),
     };
   });
 
   const parts = buildParts(discoveredParts, files);
-  const links = buildLinks(files, pathToPart);
+  const links = buildLinks(files, byFile);
   const tiles = buildTiles(files, git.coChangeGroups);
   const findings = buildFindings({ files, groups: git.coChangeGroups, cycles, outdatedDocs, windowDays });
   const troubleCount = files.filter((f) => f.tone === 'trouble').length;
@@ -1346,6 +1331,8 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
 
   return {
     commitSha: git.commitSha,
+    historyUnavailable: git.historyUnavailable,
+    truncated: truncated || lineCounts.size < filePaths.length,
     windowDays,
     scannedAt: nowMs,
     fileCount: files.length,

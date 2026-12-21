@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openProjectDatabase } from '@relay-v3/storage';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { scanProjectArchitecture } from '../index';
 
 const BANNED_JARGON = /\b(?:cyclomatic|coupling|cohesion|afferent|efferent|tarjan|scc|strongly connected|fan-in|fan-out|blast radius|entropy|churn|god object|spaghetti|monolith|cognitive complexity|halstead)\b/i;
@@ -95,19 +95,47 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
   write(repo, 'packages/web/package.json', '{"name":"@demo/web"}');
   write(repo, 'packages/web/src/App.tsx', "import type { Id } from '@demo/contract';\nexport const App = (id: Id) => id;\n");
   write(repo, 'packages/web/src/App.test.tsx', "import { App } from './App';\n");
+  write(repo, 'scripts/x.mjs', "import '@demo/engine';\n");
+  for (const ext of ['ts', 'mts', 'cts']) write(repo, `scripts/x.d.${ext}`, 'export {};\n');
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
-  expect(snap.parts.map((p) => p.id)).toEqual(['contract', 'engine', 'web']);
-  expect(snap.fileCount).toBe(3); // excludes App.test.tsx
+  expect(snap.parts.map((p) => p.id)).toEqual(['contract', 'engine', 'web', 'root']);
+  expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1 });
+  expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'root', folder: 'scripts' });
+  expect(snap.fileCount).toBe(4);
   expect(snap.links).toEqual([
     { from: 'engine', to: 'contract', count: 1, busy: false },
+    { from: 'root', to: 'engine', count: 1, busy: false },
     { from: 'web', to: 'contract', count: 1, busy: false },
   ]);
   const runner = snap.files.find((f) => f.path === 'packages/engine/src/runner.ts');
   // Base 1 + 1 `if` + 1 `&&` = 3 (comment and string keywords excluded)
   expect(runner?.complexity).toBe(3);
   expectNoJargon(snap);
+});
+
+test('only marks unusually frequent links busy when several parts import the same package', async () => {
+  const repo = makeTemp('relay-arch-links-');
+  write(repo, 'src/core/index.ts', 'export {};');
+  for (let i = 0; i < 30; i++) {
+    write(repo, `src/api/file${i}.ts`, "import '../core';");
+    if (i < 10) write(repo, `src/web/file${i}.ts`, "import '../core';");
+  }
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.links).toEqual([
+    { from: 'api', to: 'core', count: 30, busy: true },
+    { from: 'web', to: 'core', count: 10, busy: false },
+  ]);
+});
+
+test('cancels a scan while collecting sources', async () => {
+  const repo = makeTemp('relay-arch-abort-');
+  write(repo, 'src/main.ts', 'export {};');
+  const controller = new AbortController();
+  const scan = scanProjectArchitecture({ repoDir: repo, signal: controller.signal });
+  controller.abort();
+  await expect(scan).rejects.toThrow(/abort/i);
 });
 
 test('discovers single-package folders and extracts imports across Python, Go, Rust, and Java', async () => {
@@ -199,6 +227,7 @@ test('groups high-affinity co-change files (>= 75% across >= 5 commits) and igno
 
 test('correlates project.db failedBuilds so large stable files stay calm while failing files turn watch/trouble', async () => {
   const repo = makeTemp('relay-arch-db-');
+  initRepo(repo);
   const nowMs = Date.parse('2026-12-21T12:00:00Z');
   const recent = nowMs - 2 * 86_400_000;
 
@@ -210,6 +239,8 @@ test('correlates project.db failedBuilds so large stable files stay calm while f
   write(repo, 'src/session.ts', 'export function start(ok: boolean) { if (ok) return 1; return 0; }\n');
   // Small file with 1 repair dispatch -> watch ("Mixed responsibilities")
   write(repo, 'src/helper.ts', 'export const h = 1;\n');
+  write(repo, 'src/direct.ts', 'export {};\n');
+  write(repo, 'src/shared.ts', 'export {};\n');
 
   const dbDir = makeTemp('relay-arch-sqlite-');
   const conn = openProjectDatabase(join(dbDir, 'project.db'));
@@ -230,13 +261,32 @@ test('correlates project.db failedBuilds so large stable files stay calm while f
       ('d4', 'r3', 'repair', 'agent', 'done', 1, 1, 'done', ${recent}, ${recent});
     INSERT INTO check_runs (slice_id, command, outcome, failed, created_at) VALUES
       ('s2', 'npm test', 'failed', 1, ${recent}),
-      ('s2', 'npm test', 'failed', 2, ${recent});
+      ('s2', 'npm test', 'failed', 2, ${recent}),
+      ('s3', 'npm test', 'failed', 1, 1);
+    UPDATE step_dispatches SET ended_at = ${recent} WHERE run_id = 'r1';
+    INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at)
+      VALUES ('w', 'Coder', 'codex', 'open', 1, 1);
+    INSERT INTO turns (id, session_id, dispatch_id, ordinal, source, state, created_at)
+      VALUES (1, 'w', 'd1', 1, 'agent', 'done', ${recent});
+    INSERT INTO file_changes (turn_id, dispatch_id, slice_id, path, at) VALUES
+      (1, 'd1', 's1', 'src/runner.ts', ${recent}),
+      (1, 'd1', NULL, 'src/direct.ts', ${recent}),
+      (1, NULL, 's1', 'src/shared.ts', ${recent});
   `);
 
+  const queries = vi.spyOn(conn, 'prepare');
   const snap = await scanProjectArchitecture({ repoDir: repo, conn, windowDays: 30, nowMs });
+  expect(queries.mock.calls).toHaveLength(1);
+  const plan = conn.db.prepare(`EXPLAIN QUERY PLAN ${queries.mock.calls[0]?.[0]}`).all().map((row) => row.detail).join('\n');
   conn.db.close();
+  expect(plan).toContain('SEARCH fc USING INDEX file_changes_dispatch');
+  expect(plan).toContain('SEARCH fc USING INDEX file_changes_slice');
+  expect(plan).not.toMatch(/SCAN fc\b/);
 
   const byPath = new Map(snap.files.map((f) => [f.path, f]));
+  expect(snap.historyUnavailable).toBe(false);
+  expect(byPath.get('src/direct.ts')?.failedBuilds).toBe(1);
+  expect(byPath.get('src/shared.ts')?.failedBuilds).toBe(3);
   expect(byPath.get('src/migrator.ts')).toMatchObject({ lines: 720, failedBuilds: 0, tone: 'calm', subtitle: '720 lines · Stable' });
   expect(byPath.get('src/runner.ts')).toMatchObject({ failedBuilds: 3, tone: 'trouble', subtitle: '640 lines · 3 failed builds' });
   expect(byPath.get('src/session.ts')).toMatchObject({ failedBuilds: 2, tone: 'trouble' });
@@ -248,6 +298,34 @@ test('correlates project.db failedBuilds so large stable files stay calm while f
   expect(snap.findings.find((f) => f.path === 'src/session.ts')?.label).toBe('Hard to change safely');
   expect(snap.findings.find((f) => f.path === 'src/helper.ts')?.label).toBe('Mixed responsibilities');
   expectNoJargon(snap);
+});
+
+test.each(['status', 'log'])('reports a failed git %s and preserves the other git results', async (command) => {
+  const repo = makeTemp('relay-arch-history-');
+  initRepo(repo);
+  write(repo, 'src/main.ts', 'export {};');
+  commitAll(repo, 'initial');
+  write(repo, 'src/main.ts', 'export const changed = true;');
+  if (command === 'status') write(repo, '.git/index', 'broken index');
+  else git(repo, 'config', 'log.showSignature', 'bad-value');
+  const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
+  expect(snap.historyUnavailable).toBe(true);
+  expect(snap.files[0]?.subtitle).toContain('History unavailable');
+  if (command === 'status') expect(snap.files[0]?.edits).toBe(1);
+  else expect(snap.changedFiles).toBe(1);
+});
+
+test('checks doc paths outside the source inventory and reports only actual truncation', async () => {
+  const repo = makeTemp('relay-arch-limit-');
+  const records = makeTemp('relay-arch-refs-');
+  write(repo, 'src/a.ts', 'export {};');
+  write(repo, 'src/z.ts', 'export {};');
+  write(repo, 'src/tokens.test.ts', 'export {};');
+  write(records, 'docs/refs.md', '---\ntitle: References\n---\nSee src/a.ts, src/z.ts and src/tokens.test.ts.');
+  const options = { repoDir: repo, recordsDir: records };
+  const partial = await scanProjectArchitecture({ ...options, maxFiles: 1 });
+  expect(partial).toMatchObject({ truncated: true, fileCount: 1, outdatedDocs: [] });
+  expect((await scanProjectArchitecture({ ...options, maxFiles: 2 })).truncated).toBe(false);
 });
 
 test('flags outdated Living Docs for migration count drift, missing paths, and stale modified references', async () => {
