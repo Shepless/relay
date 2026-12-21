@@ -258,10 +258,14 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
   const overlayRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<SheetDrag | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+  // True only while an exit glide is pending; a new pointerdown must not cancel it, or the modal would stay open
+  // fully translated with a transparent scrim, blocking all interaction.
+  const dismissingRef = useRef(false);
 
   const clearReset = useCallback(() => {
     cleanupRef.current?.();
     cleanupRef.current = null;
+    dismissingRef.current = false;
   }, []);
 
   // React nulls refs before useEffect cleanup on unmount, so clear inline styles and pending timers as the node detaches.
@@ -328,6 +332,8 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     }
     const finalize = () => {
       clearReset();
+      // Already closed another way mid-glide (Escape, parent): Radix owns the exit now; never close twice.
+      if (el.dataset.state !== 'open') return;
       // Suppress sheet-out-*/overlay-fade-out replay so Radix unmounts straight from the off-screen position.
       suppressCloseAnimation(el, overlay);
       onOpenChange?.(false);
@@ -363,11 +369,12 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
       window.clearTimeout(timer);
       el.removeEventListener('transitionend', onEnd);
     };
+    dismissingRef.current = true;
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
     const el = contentRef.current;
-    if (!edge || !el || dragRef.current !== null || event.button > 0) return;
+    if (!edge || !el || dragRef.current !== null || dismissingRef.current || event.button > 0) return;
     // React bubbles a portalled child sheet's pointerdown up through this sheet's handlers; only the sheet that really
     // contains the target in the DOM may start a drag, or it would steal the child's pointer capture.
     if (!(event.target instanceof Node) || !el.contains(event.target)) return;

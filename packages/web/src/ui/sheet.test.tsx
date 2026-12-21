@@ -197,6 +197,33 @@ test('bottom sheet release past 50% glides continuously from dragged offset to f
   expect(scrim.style.animation).toBe('');
 });
 
+test('a tap on sheet body mid-glide cannot cancel the pending dismiss', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" onOpenChange={onOpenChange} />);
+  stubRect(content(), 390, 400);
+  const body = content().querySelector('p')!;
+
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(200);
+    pointer(head(), 'pointermove', { clientY: 300 });
+    pointer(head(), 'pointerup', { clientY: 300 });
+  });
+  act(() => {
+    vi.advanceTimersByTime(40);
+    pointer(body, 'pointerdown', { clientY: 350 });
+    pointer(body, 'pointerup', { clientY: 350 });
+  });
+  expect(onOpenChange).not.toHaveBeenCalled();
+
+  act(() => vi.advanceTimersByTime(150));
+  expect(onOpenChange).toHaveBeenCalledTimes(1);
+  expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+});
+
 test('left drawer keeps responsive horizontal flick dismiss and glides from release offset to -width', () => {
   vi.useFakeTimers();
   setReducedMotion(false);
