@@ -350,7 +350,15 @@ test('changed parts and findings omitted by the model are retried without redoin
   expect(prompts[2]).not.toContain('id="web"');
 });
 
-test('an ACP architecture review stays out of chat.list while running and after completion', async () => {
+const architectSnapshots = () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null } as const);
+
+function runnerEntry() {
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  return { entered, started };
+}
+
+test('an ACP architecture review grants only one-time reads and stays out of chat.list', async () => {
   const { root, repoDir, conn } = makeFixture();
   const blobs = new BlobStore(join(root, 'blobs'));
   // Force the streamed reply through the same blob path as larger reviews.
@@ -359,17 +367,23 @@ test('an ACP architecture review stays out of chat.list while running and after 
   const list = () => [reads.list({}), reads.list({ includeDone: true, archived: 'all' })];
   const before = list();
   const roles: string[] = [];
+  const answers: unknown[] = [];
   const service = new ArchitectureService({
     conn, repoDir, blobs,
-    snapshots: () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null }),
+    snapshots: architectSnapshots,
     onTurnUsage: ({ bucket }) => roles.push(bucket.role),
     spawn: () => {
       expect(list()).toEqual(before);
       const runner = mockRunner(7001, {
         notification: () => undefined,
-        request: (method) => {
+        request: async (method) => {
           if (method === 'session/new') return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
           if (method !== 'session/prompt') return {};
+          const options = [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'always', kind: 'allow_always' }];
+          for (const kind of ['read', 'search', 'fetch', 'think', 'edit', 'delete', 'execute', 'other', undefined]) {
+            const toolCall = { toolCallId: String(answers.length), kind };
+            answers.push(await runner.peer.request('session/request_permission', { sessionId: 'review', toolCall, options }));
+          }
           runner.peer.notify('session/update', { sessionId: 'review', update: {
             sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"systemSummary":"Shows pages."}' },
           } });
@@ -381,6 +395,9 @@ test('an ACP architecture review stays out of chat.list while running and after 
   });
   cleanups.push(() => { void service.close(); });
   expect((await service.analyze()).systemSummary).toBe('Shows pages.');
+  const allowed = { outcome: { outcome: 'selected', optionId: 'once' } };
+  const denied = { outcome: { outcome: 'cancelled' } };
+  expect(answers).toEqual([allowed, allowed, allowed, allowed, denied, denied, denied, denied, denied]);
   expect(list()).toEqual(before);
   expect(roles).toEqual(['other']);
 });
@@ -573,11 +590,41 @@ test('ArchitectureService gates scheduleScan and architecturePromptExcerpt when 
   expect(architecturePromptExcerpt(conn)).toBe('');
 });
 
+test('cancel prevents a queued Architect launch and terminates a running ACP prompt', async () => {
+  const { root, repoDir, conn } = makeFixture();
+  const { entered, started } = runnerEntry();
+  const runner = mockRunner(7002, {
+    notification: () => undefined,
+    request: (method) => {
+      if (method === 'session/new') return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
+      if (method !== 'session/prompt') return {};
+      entered();
+      return new Promise<void>((resolve) => runner.child.once('exit', resolve));
+    },
+  });
+  const service = new ArchitectureService({
+    conn, repoDir, blobs: new BlobStore(join(root, 'blobs')), spawn: () => runner.child,
+    snapshots: architectSnapshots,
+  });
+  cleanups.push(() => { void service.close(); });
+  await service.scan();
+  const queued = service.analyze();
+  await service.cancel();
+  expect((await queued).review).toBeNull();
+  expect(conn.prepare('SELECT count(*) AS n FROM turns').get()).toEqual({ n: 0 });
+
+  const running = service.analyze();
+  await started;
+  await service.cancel();
+  expect(await running).toMatchObject({ review: null, fileCount: 2, checking: { active: false, error: null } });
+  expect(conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
+});
+
 test('setEnabled(true) auto-starts initial blueprint, streams checking steps, supports cancel, and keeps vital signs on quota failure', async () => {
   const { repoDir, recordsDir, conn } = makeFixture();
   conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
 
-  let resolveRun!: (v: { text: string; model: string | null }) => void;
+  const { entered, started } = runnerEntry();
   let aborted = false;
   let attempts = 0;
 
@@ -587,9 +634,9 @@ test('setEnabled(true) auto-starts initial blueprint, streams checking steps, su
       attempts += 1;
       onProgress?.({ label: 'Reading packages/web…', progressPct: 58, stage: 'reading' });
       if (attempts === 1) {
-        return new Promise((resolve, reject) => {
-          resolveRun = resolve;
+        return new Promise((_, reject) => {
           signal.addEventListener('abort', () => { aborted = true; reject(signal.reason); }, { once: true });
+          entered();
         });
       }
       return Promise.reject(new Error('Usage limit reached'));
@@ -602,8 +649,7 @@ test('setEnabled(true) auto-starts initial blueprint, streams checking steps, su
   expect(enabled.hasSnapshot).toBe(true);
   expect(enabled.tiers?.length).toBeGreaterThan(0);
 
-  // Wait a microtask so background auto-analyze enters analyzeRunner.
-  await new Promise((r) => setTimeout(r, 10));
+  await started;
   const running = await service.get(30);
   expect(running.checking.active).toBe(true);
   expect(running.checking.steps?.some((s) => s.id === 'read' && s.label === 'Reading packages/web…')).toBe(true);
@@ -613,7 +659,6 @@ test('setEnabled(true) auto-starts initial blueprint, streams checking steps, su
   expect(cancelled.checking.active).toBe(false);
   expect(cancelled.hasSnapshot).toBe(true);
   expect(cancelled.fileCount).toBe(2);
-  void resolveRun;
 
   await expect(service.analyze(30)).rejects.toThrow('Usage limit reached');
   const failed = await service.get(30);

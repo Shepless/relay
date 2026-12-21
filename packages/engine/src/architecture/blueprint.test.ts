@@ -40,7 +40,7 @@ function makeInventory() {
   writeFileSync(join(repoDir, 'packages/web/package.json'), '{}');
   writeFileSync(join(recordsDir, 'docs/rules.md'), '# Rules\n');
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  return { repoDir, inventory: buildRepoInventory(repoDir, SAMPLE_FILES, SAMPLE_PARTS, recordsDir) };
+  return { repoDir, recordsDir, inventory: buildRepoInventory(repoDir, SAMPLE_FILES, SAMPLE_PARTS, recordsDir) };
 }
 
 test('buildFallbackBlueprint synthesizes ordered tiers, roles, and boundary flows from static parts and links', () => {
@@ -58,9 +58,10 @@ test('buildFallbackBlueprint synthesizes ordered tiers, roles, and boundary flow
 });
 
 test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucinated files, and recomputes pattern drift', () => {
-  const { inventory, repoDir } = makeInventory();
+  const { inventory, repoDir, recordsDir } = makeInventory();
   expect(inventory.manifests).toContain('package.json');
-  expect(inventory.docs).toEqual(['docs/rules.md']);
+  expect(normalizeRepoPath('docs', inventory)).toBeNull();
+  expect(normalizeRepoPath('docs/rules.md', inventory)).toBeNull();
   expect(normalizeRepoPath('../etc/passwd', inventory)).toBeNull();
   expect(normalizeRepoPath('packages/web/src/App.tsx', inventory)).toBe('packages/web/src/App.tsx');
   expect(normalizeRepoPath('src/App.tsx', inventory)).toBe('packages/web/src/App.tsx');
@@ -71,7 +72,7 @@ test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucin
     existingRoleIds: [], existingPatternIds: [], isIncremental: false,
   });
   expect(prompt).toContain('strict read-only mode');
-  expect(prompt).toContain('docs/rules.md');
+  expect(prompt).toContain(join(recordsDir, 'docs', 'rules.md'));
   expect(prompt).toContain('packages/server/src/main.ts');
 
   const parsed = parseBlueprintResponse(JSON.stringify({
@@ -95,7 +96,7 @@ test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucin
     ],
     semanticFindings: [
       { key: 'ghost', kind: 'boundary_leak', label: 'Leak', severity: 'trouble', subject: 'Ghost', path: 'packages/ghost/x.ts', why: 'Should drop.' },
-      { key: 'leak-1', kind: 'boundary_leak', label: 'Boundary leak', severity: 'watch', subject: 'main.ts', path: 'packages/server/src/main.ts', why: 'Reads **high coupling** directly.', linkedFiles: ['packages/web/src/App.tsx', 'fake.ts'] },
+      { key: 'file:packages/web/src/App.tsx', kind: 'boundary_leak', label: 'Boundary leak', severity: 'watch', subject: 'main.ts', path: 'packages/server/src/main.ts', why: 'Reads **high coupling** directly.', linkedFiles: ['packages/web/src/App.tsx', 'fake.ts'] },
     ],
   }), new Set(['web', 'server', 'contract']), new Set(), inventory);
 
@@ -107,7 +108,7 @@ test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucin
   expect(parsed?.patterns[1]).toMatchObject({ status: 'drifting', driftCount: 1, rule: 'Avoid oversized files.' });
   expect(computePatternSummary(parsed!.patterns)).toEqual({ consistentCount: 1, totalCount: 2, driftingCount: 1 });
   expect(parsed?.semanticFindings).toEqual([
-    expect.objectContaining({ key: 'leak-1', kind: 'boundary_leak', path: 'packages/server/src/main.ts', linkedFiles: ['packages/web/src/App.tsx'], why: 'Reads tight links directly.' }),
+    expect.objectContaining({ key: 'architect:file:packages/web/src/App.tsx', kind: 'boundary_leak', path: 'packages/server/src/main.ts', linkedFiles: ['packages/web/src/App.tsx'], why: 'Reads tight links directly.' }),
   ]);
   expect(extractToolCallLabel({ title: `Read ${join(repoDir, 'packages/web/src/App.tsx')}` }, repoDir)).toBe('Reading packages/web/src/App.tsx…');
 });

@@ -3,7 +3,7 @@
 // incremental merge across unchanged roles/patterns/findings, and finding fusion preserving live vital signs.
 import type { RpcOutput } from '@relay-v3/contract';
 import { existsSync, readdirSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import {
   buildPartFlowSteps, extractJsonObject, parseReviewResponse, sanitizePlainEnglish,
   type ArchitectureFlow, type ArchitecturePartReview, type ArchitecturePattern,
@@ -95,8 +95,8 @@ export function buildRepoInventory(repoDir: string, files: readonly FileInput[],
     addParentDirs(rel, dirs);
     if (ENTRYPOINT_RE.test(rel) && entrypoints.length < 16) entrypoints.push(rel);
   }
-  const docs = recordsDir ? safeReaddir(join(recordsDir, 'docs')).filter((f) => f.endsWith('.md')).sort().slice(0, 12).map((f) => `docs/${f}`) : [];
-  for (const doc of docs) { fileSet.add(doc); dirs.add('docs'); }
+  const docsDir = recordsDir && resolve(recordsDir, 'docs');
+  const docs = docsDir ? safeReaddir(docsDir).filter((f) => f.endsWith('.md')).sort().slice(0, 12).map((f) => join(docsDir, f)) : [];
   return { files: fileSet, dirs, manifests: manifests.sort().slice(0, 12), entrypoints: entrypoints.sort(), docs };
 }
 
@@ -181,7 +181,7 @@ export function buildBlueprintPrompt(input: {
     'Step 1 — Inspect the actual code before writing JSON:',
     ...(input.inventory.manifests.length > 0 ? [`- Manifests: ${input.inventory.manifests.join(', ')}`] : []),
     ...(input.inventory.entrypoints.length > 0 ? [`- Entrypoints: ${input.inventory.entrypoints.slice(0, 10).join(', ')}`] : []),
-    ...(input.inventory.docs.length > 0 ? [`- Living Docs (under records/): ${input.inventory.docs.join(', ')}`] : []),
+    ...(input.inventory.docs.length > 0 ? [`- Living Docs (read for context only, exclude from repository citations): ${input.inventory.docs.join(', ')}`] : []),
     ...(hotspots.length > 0 ? [`- Key/complex modules: ${hotspots.map((f) => `${f.path} (${f.lines}L, ${f.importedByCount} callers, ${f.failedBuilds} failed)`).join(', ')}`] : []),
     ...(input.changedPaths.length > 0 ? [`- Changed files since last blueprint: ${input.changedPaths.slice(0, 16).join(', ')}`] : []),
     '',
@@ -317,8 +317,10 @@ function parsePatterns(raw: unknown, inventory: RepoInventory): ArchitecturePatt
   return out;
 }
 
-const semanticKey = (raw: unknown, kind: string, path: string): string =>
-  typeof raw === 'string' && slugifyId(raw.replaceAll(':', '-')) ? raw.trim().slice(0, 120) : `architect:${kind}:${path}`;
+function semanticKey(raw: unknown, kind: string, path: string): string {
+  const key = typeof raw === 'string' ? raw.trim().replace(/^architect:/, '').slice(0, 120) : '';
+  return `architect:${slugifyId(key) ? key : `${kind}:${path}`}`;
+}
 
 function parseSemanticEntry(item: unknown, inventory: RepoInventory): ArchitectureSemanticFinding | null {
   if (!item || typeof item !== 'object') return null;

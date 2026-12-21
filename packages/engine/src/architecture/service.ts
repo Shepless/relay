@@ -83,7 +83,6 @@ const idleChecking = (): CheckingProgress => ({
 });
 const normalizeWindowDays = (value: number | undefined): ArchitectureWindowDays =>
   value === 7 || value === 30 || value === 90 ? value : DEFAULT_WINDOW_DAYS;
-const isCancelError = (error: unknown): boolean => error instanceof Error && error.message === CANCEL_REASON;
 
 function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgress, enabled: boolean): ArchitectureView {
   return {
@@ -213,9 +212,8 @@ export class ArchitectureService {
   private readonly scanTimers = new Map<ArchitectureWindowDays, NodeJS.Timeout>();
   private readonly scans = new Map<ArchitectureWindowDays, Promise<void>>();
   private readonly rescanPending = new Set<ArchitectureWindowDays>();
-  private readonly analyses = new Map<ArchitectureWindowDays, Promise<ArchitectureView>>();
+  private readonly analyses = new Map<ArchitectureWindowDays, { work: Promise<ArchitectureView>; controller: AbortController }>();
   private readonly versionChecked = new Set<ArchitectureWindowDays>();
-  private analyzeAbort: AbortController | null = null;
   private checking: CheckingProgress = idleChecking();
   private closed = false;
 
@@ -288,14 +286,15 @@ export class ArchitectureService {
   async analyze(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     const active = this.analyses.get(windowDays);
-    if (active) return active;
-    const work = Promise.allSettled(this.analyses.values()).then(() => {
+    if (active && !active.controller.signal.aborted) return active.work;
+    const controller = new AbortController();
+    const work = Promise.allSettled(this.pendingAnalyses()).then(() => {
       this.abort.signal.throwIfAborted();
-      return this.performAnalyze(windowDays);
+      return this.performAnalyze(windowDays, controller.signal);
     }).finally(() => {
-      if (this.analyses.get(windowDays) === work) this.analyses.delete(windowDays);
+      if (this.analyses.get(windowDays)?.work === work) this.analyses.delete(windowDays);
     });
-    this.analyses.set(windowDays, work);
+    this.analyses.set(windowDays, { work, controller });
     return work;
   }
 
@@ -305,14 +304,16 @@ export class ArchitectureService {
     this.scanTimers.clear();
     this.abortActiveAnalysis();
     this.abort.abort();
-    await Promise.allSettled([...this.scans.values(), ...this.analyses.values()]);
+    await Promise.allSettled([...this.scans.values(), ...this.pendingAnalyses()]);
+  }
+
+  private pendingAnalyses(): Promise<ArchitectureView>[] {
+    return [...this.analyses.values()].map((pass) => pass.work);
   }
 
   private abortActiveAnalysis(): void {
-    if (!this.analyzeAbort) return;
-    this.analyzeAbort.abort(new Error(CANCEL_REASON));
-    this.analyzeAbort = null;
-    this.analyses.clear();
+    if (!this.analyses.size) return;
+    for (const pass of this.analyses.values()) pass.controller.abort(new Error(CANCEL_REASON));
     this.checking = { ...this.checking, active: false, error: null, files: this.checking.files.map((f) => ({ ...f, status: 'pending' })) };
   }
 
@@ -328,7 +329,7 @@ export class ArchitectureService {
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
     if (!stored || stored.review?.reviewCommitId || (stored.review?.roles?.length ?? 0) > 0) return;
     void this.analyze(windowDays).catch((error: unknown) => {
-      if (!this.closed && !isCancelError(error)) console.warn('relay-engine: initial architecture blueprint failed', error);
+      if (!this.closed) console.warn('relay-engine: initial architecture blueprint failed', error);
     });
   }
 
@@ -391,6 +392,7 @@ export class ArchitectureService {
     inventory: RepoInventory; files: readonly CheckingFile[]; windowDays: ArchitectureWindowDays; signal: AbortSignal;
   }): Promise<ArchitectureView> {
     const { rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal } = params;
+    signal.throwIfAborted();
     const readingLabel = targets.targetParts[0] ? `Reading ${targets.targetParts[0].path}…` : 'Reading codebase…';
     this.setAllFileStatuses('checking');
     this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', readingLabel, 50);
@@ -427,38 +429,32 @@ export class ArchitectureService {
     return this.get(windowDays);
   }
 
-  private handleAnalyzeError(error: unknown, passAbort: AbortController, fileCount: number, windowDays: ArchitectureWindowDays): boolean {
-    if (isCancelError(error) || (passAbort.signal.aborted && isCancelError(passAbort.signal.reason))) return true;
-    this.setAllFileStatuses('failed');
-    this.updateCheckingSteps(fileCount, windowDays, 'failed');
-    this.checking = { ...this.checking, active: false, error: error instanceof Error ? error.message : String(error) };
-    return false;
-  }
-
-  private async performAnalyze(windowDays: ArchitectureWindowDays): Promise<ArchitectureView> {
-    const target = await this.ensureSnapshotRow(windowDays);
-    if (!target) return emptyView(windowDays, this.snapshotChecking(), isArchitectureEnabled(this.options.conn));
-    const suppressions = readSuppressions(this.options.conn);
-    const priorReview = target.stored.review ?? null;
-    const changedPaths = await computeChangedSinceReview(this.options.repoDir, target.stored, priorReview?.reviewCommitId ?? null, suppressions, this.abort.signal);
-    const targets = pickReviewTargets(target.stored, priorReview, changedPaths, suppressions);
-    if (!targets.needSystemSummary && targets.targetParts.length === 0 && targets.targetFindings.length === 0) return this.get(windowDays);
-    const inventory = buildRepoInventory(this.options.repoDir, target.stored.files, target.stored.parts, this.options.recordsDir);
-    const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
-    const passAbort = new AbortController();
-    const onServiceAbort = (): void => passAbort.abort(this.abort.signal.reason);
-    this.abort.signal.addEventListener('abort', onServiceAbort, { once: true });
-    this.analyzeAbort = passAbort;
-    this.checking = { active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount: target.stored.fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
+  private async performAnalyze(windowDays: ArchitectureWindowDays, signal: AbortSignal): Promise<ArchitectureView> {
+    let fileCount = 0;
     try {
-      const execute = () => this.runAnalyzePass({ rowId: target.rowId, stored: target.stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal: passAbort.signal });
-      return this.options.lease ? await this.options.lease(execute, passAbort.signal) : await execute();
+      signal.throwIfAborted();
+      const target = await this.ensureSnapshotRow(windowDays);
+      signal.throwIfAborted();
+      if (!target) return emptyView(windowDays, this.snapshotChecking(), isArchitectureEnabled(this.options.conn));
+      const { rowId, stored } = target;
+      fileCount = stored.fileCount;
+      const suppressions = readSuppressions(this.options.conn);
+      const priorReview = stored.review ?? null;
+      const changedPaths = await computeChangedSinceReview(this.options.repoDir, stored, priorReview?.reviewCommitId ?? null, suppressions, signal);
+      signal.throwIfAborted();
+      const targets = pickReviewTargets(stored, priorReview, changedPaths, suppressions);
+      if (!targets.needSystemSummary && targets.targetParts.length === 0 && targets.targetFindings.length === 0) return this.get(windowDays);
+      const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
+      const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
+      this.checking = { active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
+      const execute = () => this.runAnalyzePass({ rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal });
+      return this.options.lease ? await this.options.lease(execute, signal) : await execute();
     } catch (error) {
-      if (this.handleAnalyzeError(error, passAbort, target.stored.fileCount, windowDays)) return this.get(windowDays);
+      if (signal.aborted) return this.get(windowDays);
+      this.setAllFileStatuses('failed');
+      this.updateCheckingSteps(fileCount, windowDays, 'failed');
+      this.checking = { ...this.checking, active: false, error: error instanceof Error ? error.message : String(error) };
       throw error;
-    } finally {
-      this.abort.signal.removeEventListener('abort', onServiceAbort);
-      if (this.analyzeAbort === passAbort) this.analyzeAbort = null;
     }
   }
 
@@ -510,17 +506,20 @@ export class ArchitectureService {
     try {
       const acp = await AcpSession.start({
         conn, blobs, spawn: this.options.spawn ?? spawnRunner, cwd: this.options.repoDir, route, now: this.now, resume: null, deferThreadSave: true,
-        env: launch.launch.env, dialect: dialectFor(launch.providerKey), agentName: 'Architecture',
+        env: launch.launch.env, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', permissions: 'read-only',
         command: [launch.launch.command, ...launch.launch.args], caller: { role: 'chat', sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
       }, abort.signal);
+      abort.signal.addEventListener('abort', acp.kill, { once: true });
       try {
+        abort.signal.throwIfAborted();
         const end = await acp.prompt(request.prompt, 'system');
+        abort.signal.throwIfAborted();
         if (end.state === 'failed') throw new Error(end.stopReason ?? 'Architecture review failed');
         const row = conn.prepare(LAST_ASSISTANT_ITEM).get(sessionId) as { id: number } | undefined;
         return { text: messageOf(row ? new ItemPayloads(conn, blobs).read(row.id) : null).text, model: `${route.runner}/${route.model}` };
-      } finally { acp.kill(); await acp.exited; }
+      } finally { abort.signal.removeEventListener('abort', acp.kill); acp.kill(); await acp.exited; }
     } finally {
       offItems();
       clearTimeout(timer);

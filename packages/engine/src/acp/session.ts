@@ -47,6 +47,8 @@ export interface AcpSessionOptions {
   /** The model, effort and speed the session runs with: locked for its life. */
   readonly route: StepSlotConfig;
   readonly agentName: string;
+  /** Restrict ACP approvals to individual read-only calls. Other sessions retain automatic approval. */
+  readonly permissions?: 'read-only';
   /** Who the session is to the ToolServer; `dispatchId` stamps every turn it runs. */
   readonly caller: ToolCaller;
   readonly cwd: string;
@@ -88,6 +90,7 @@ const HEARTBEAT_EVERY_MS = 5_000;
 /** How often a streaming session renews its lease: well inside any lease's life. */
 const RENEW_EVERY_MS = 30_000;
 const ACP_PROTOCOL_VERSION = 1;
+const READ_ONLY_KINDS = new Set(['read', 'search', 'fetch', 'think']);
 /** The ACP steering extension's request: a message taken into the turn that is running (claude-agent-acp, codex-acp). */
 const STEER_METHOD = '_session/steering';
 const AUTH_ERROR_PATTERN = /\b(auth(?:entication|orization)?\s+(?:required|failed|expired|invalid)|unauthorized|unauthenticated|invalid[_\s-]api[_\s-]key|token\s+(?:expired|revoked|invalid)|not\s+logged\s+in|login\s+required|401\b)/i;
@@ -506,8 +509,14 @@ export class AcpSession {
   private answer(method: string, params: unknown): unknown {
     this.alive();
     if (method !== 'session/request_permission') throw methodNotFound(method);
-    const { options = [] } = (params ?? {}) as { options?: { optionId: string; kind: string }[] };
-    const chosen = options.find((option) => option.kind === 'allow_always') ?? options.find((option) => option.kind === 'allow_once');
+    const { options = [], toolCall } = (params ?? {}) as {
+      options?: { optionId: string; kind: string }[]; toolCall?: { kind?: string };
+    };
+    const readOnly = this.options.permissions === 'read-only';
+    if (readOnly && !READ_ONLY_KINDS.has(toolCall?.kind ?? '')) return { outcome: { outcome: 'cancelled' } };
+    // A persistent grant could bypass the kind check on a later call.
+    const always = readOnly ? undefined : options.find((option) => option.kind === 'allow_always');
+    const chosen = always ?? options.find((option) => option.kind === 'allow_once');
     return { outcome: chosen ? { outcome: 'selected', optionId: chosen.optionId } : { outcome: 'cancelled' } };
   }
 
