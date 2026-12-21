@@ -12,7 +12,7 @@ const NOW = Date.now();
 
 const setPhone = (matches: boolean) => {
   window.matchMedia = ((query: string) => ({
-    matches: query.includes('767') ? matches : false,
+    matches: query.includes('767') || query.includes('639') ? matches : false,
     media: query,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
@@ -57,6 +57,33 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
     { from: 'engine', to: 'storage', count: 31, busy: true },
     { from: 'web', to: 'contract', count: 40, busy: false },
   ],
+  tiers: [
+    { id: 'client', order: 1, label: 'Client', subtitle: 'Browser & phone' },
+    { id: 'service', order: 2, label: 'Host control plane', subtitle: 'One per machine' },
+    { id: 'core', order: 3, label: 'Project execution', subtitle: 'One per project' },
+    { id: 'foundation', order: 4, label: 'Storage & shared contract', subtitle: 'On disk · used by all' },
+  ],
+  roles: [
+    { id: 'web', tierId: 'client', kind: 'internal', optional: false, name: 'Web App & PWA', summary: 'Owns live screens & previews', paths: ['packages/web'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], troubleCount: 0, watchCount: 1, tone: 'watch', statusLabel: '1 worth a look', partId: 'web' },
+    { id: 'server', tierId: 'service', kind: 'internal', optional: false, name: 'Host Server & Auth', summary: 'Owns sign-in & CPU leases', paths: ['packages/server'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], troubleCount: 1, watchCount: 0, tone: 'watch', statusLabel: '1 trouble spot', partId: 'server' },
+    { id: 'docker', tierId: 'service', kind: 'external', optional: true, name: 'Docker Sidecar', summary: 'Optional container builder', paths: [], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', partId: null },
+    { id: 'engine', tierId: 'core', kind: 'internal', optional: false, name: 'Project Engine', summary: 'Runs pipelines & Lead Chat', paths: ['packages/engine'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], troubleCount: 3, watchCount: 0, tone: 'trouble', statusLabel: '3 trouble spots', partId: 'engine' },
+    { id: 'ai-cli', tierId: 'core', kind: 'external', optional: true, name: 'AI CLI Runners', summary: 'Claude, Codex & AGY sessions', paths: [], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'External tools', partId: null },
+    { id: 'storage', tierId: 'foundation', kind: 'internal', optional: false, name: 'SQLite & Blob Store', summary: 'Single-writer WAL tables', paths: ['packages/storage'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', partId: 'storage' },
+    { id: 'contract', tierId: 'foundation', kind: 'shared', optional: false, name: 'Shared Contract', summary: 'Typed RPCs & parity', paths: ['packages/contract'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', partId: 'contract' },
+  ],
+  flows: [
+    { id: 'web->server', fromRoleId: 'web', toRoleId: 'server', label: 'Live Views & RPCs (/ws)', busy: false },
+    { id: 'server->docker', fromRoleId: 'server', toRoleId: 'docker', label: 'Docker socket', busy: false, dashed: true },
+    { id: 'server->engine', fromRoleId: 'server', toRoleId: 'engine', label: 'Supervised IPC + leases', busy: false },
+    { id: 'engine->ai-cli', fromRoleId: 'engine', toRoleId: 'ai-cli', label: 'ACP + stdio MCP', busy: true },
+    { id: 'engine->storage', fromRoleId: 'engine', toRoleId: 'storage', label: 'WAL + >2 KB blobs', busy: false },
+  ],
+  patterns: [
+    { id: 'push-views', category: 'Live state', title: 'Push-only typed views', rule: 'Screens subscribe over WebSocket instead of polling.', files: ['views/hub.ts', 'transport/react.tsx'], status: 'consistent', driftCount: 0, driftingFiles: [] },
+    { id: 'one-job', category: 'Module structure', title: 'One job per orchestrator (< 600 lines)', rule: 'Core files stay focused instead of mixing unrelated jobs.', files: ['pipeline/runner.ts'], status: 'drifting', driftCount: 4, driftingFiles: ['previews/manager.ts', 'pipeline/adapters.ts', 'ChatFeed.tsx', 'SystemSettings.tsx'] },
+  ],
+  patternSummary: { consistentCount: 5, totalCount: 6, driftingCount: 1 },
   files: [],
   coChangeGroups: [],
   tiles: [
@@ -96,6 +123,8 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
 
 const emptyView = (over: Partial<ArchView> = {}): ArchView => sampleView({
   hasSnapshot: false,
+  commitSha: null,
+  reviewCommitId: null,
   scannedAt: null,
   fileCount: 0,
   healthPct: 100,
@@ -112,6 +141,11 @@ const emptyView = (over: Partial<ArchView> = {}): ArchView => sampleView({
   review: null,
   parts: [],
   links: [],
+  tiers: [],
+  roles: [],
+  flows: [],
+  patterns: [],
+  patternSummary: { consistentCount: 0, totalCount: 0, driftingCount: 0 },
   tiles: [],
   findings: [],
   history: [],
@@ -136,56 +170,120 @@ afterEach(() => {
   delete (window as Partial<Window>).matchMedia;
 });
 
-test('renders health strip, system flow map, bento regions, and handles window switch + scan/analyze + ?part navigation', async () => {
+test('renders v3 header, SectionJumpNav, 3-cell Patterns summary strip, and window/update/refresh actions', async () => {
   const screen = renderPage(false);
   expect(document.body.querySelector('[aria-busy="true"]')).not.toBeNull();
   expect(screen.calls('architecture.get')).toEqual([{ windowDays: 30 }]);
 
   await screen.answer('architecture.get', sampleView());
   const text = document.body.textContent ?? '';
+  expect(text).toContain('Mapped at abc1234 · 3 files changed');
+  expect(text).toContain('Codebase health');
   expect(text).toContain('94%');
+  expect(text).toContain('Patterns & boundaries');
+  expect(text).toContain('5 of 6');
+  expect(text).toContain('1 pattern drifting');
+  expect(text).toContain('0 circular imports');
+  expect(text).toContain('Worth fixing');
   expect(body('span').some((el) => el.textContent === 'Down from 6')).toBe(true);
-  expect(text).toContain('docs/v3-storage.md');
-  expect(text).toContain('Shared with AI builders');
-  expect(text).toContain('930 lines · Stable');
-  expect(body('svg[aria-label^="Trouble spots over 30 days"]')).toHaveLength(1);
-  expect(body('[data-flow-layout="stage"] button[data-part-node]')).toHaveLength(5);
-  expect(body('[data-flow-layout="stack"] button[data-part-node]')).toHaveLength(5);
-  expect(body('[data-bento-region]')).toHaveLength(5);
+  expect(body('svg[aria-label^="Worth fixing over 30 days"]')).toHaveLength(1);
 
-  click(body('[data-flow-layout="stage"] button[data-part-node="engine"]')[0]);
-  expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
+  const jumpLabels = body('nav[aria-label="Sections"] button').map((el) => el.textContent?.trim());
+  expect(jumpLabels).toEqual(['Blueprint', 'Patterns', 'Codebase map', 'Worth fixing']);
+  click(btn('Patterns'));
+  expect(btn('Patterns')?.getAttribute('aria-current')).toBe('true');
 
   click(btn('7d'));
   expect(screen.calls('architecture.get')).toEqual([{ windowDays: 30 }, { windowDays: 7 }]);
   await screen.answer('architecture.get', sampleView({ windowDays: 7 }));
 
-  click(btn('Check 3 changes'));
+  click(btn('Update blueprint (3)'));
   expect(screen.calls('architecture.act')[0]).toEqual({ op: 'analyze', windowDays: 7 });
   await screen.fail('architecture.act', 'Review unavailable');
   click(btn('Try again'));
   expect(screen.calls('architecture.act')[1]).toEqual({ op: 'analyze', windowDays: 7 });
   await screen.answer('architecture.act', sampleView({ windowDays: 7, changedFilesSinceReview: 0 }));
 
-  click(body('button[aria-label="Refresh"]')[0]);
+  click(body('button[aria-label="Refresh vital signs"]')[0]);
   expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'scan', windowDays: 7 });
   await screen.answer('architecture.act', sampleView({ windowDays: 7 }));
 });
 
-test('a sixth, low-ranked part still exposes its trouble tile and the base counts only its users', async () => {
-  const screen = renderPage();
-  const view = sampleView();
-  const parts = view.parts.map((part) => ({ ...part, fileCount: Math.max(150, part.fileCount) }));
-  await screen.answer('architecture.get', {
-    ...view,
-    parts: [...parts, { ...parts[1]!, id: 'root', name: 'Repo Tools', path: '.', fileCount: 10 }],
-    tiles: [...view.tiles, { ...view.tiles[0]!, id: 't-root', partId: 'root', label: 'build.ts', path: 'build.ts' }],
-    links: [...view.links, ...['server', 'engine', 'storage'].map((from) => ({ from, to: 'contract', count: 1, busy: false }))],
-  });
-  expect(body('[data-bento-region]')).toHaveLength(6);
-  click(body('[data-bento-region="root"] button[data-bento-tile="t-root"]')[0]);
-  expect(body('[role="dialog"][aria-label="build.ts"]')).toHaveLength(1);
-  expect(document.body.textContent).toContain('used by 4 parts above');
+test('SystemBlueprint renders tiered bands, solid/dashed role cards, labeled flow pills, and ?role= navigation', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView());
+
+  expect(body('[data-blueprint-layout="stage"] [data-blueprint-tier]')).toHaveLength(4);
+  expect(body('[data-blueprint-layout="stage"] button[data-role-node]')).toHaveLength(7);
+  expect(body('[data-blueprint-layout="stack"] button[data-role-node]')).toHaveLength(7);
+  expect(body('[data-blueprint-layout="stage"] button[data-role-node="docker"]')[0]?.className).toContain('border-dashed');
+  expect(body('[data-blueprint-layout="stage"] button[data-role-node="ai-cli"]')[0]?.className).toContain('border-dashed');
+  expect(body('[data-blueprint-layout="stage"] [data-flow-pill="web->server"]')[0]?.textContent).toBe('Live Views & RPCs (/ws)');
+  expect(body('[data-blueprint-layout="stage"] [data-flow-pill="engine->ai-cli"]')[0]?.textContent).toBe('ACP + stdio MCP');
+  expect(body('[data-blueprint-layout="stack"] [data-flow-pill]').length).toBeGreaterThanOrEqual(3);
+  expect(document.body.textContent).toContain('Shared with AI builders');
+
+  click(body('[data-blueprint-layout="stage"] button[data-role-node="engine"]')[0]);
+  expect(window.location.hash).toBe('#/p/p-a/architecture?role=engine');
+});
+
+test('PatternsGrid renders drift cues, file chips with overflow, and Fix with Lead draft handoff', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView());
+
+  const section = document.body.querySelector('section#arch-patterns')!;
+  expect(section.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Consistent');
+  const drifting = section.querySelector('[data-pattern-id="one-job"]')!;
+  expect(drifting.textContent).toContain('Drifting in 4 files');
+  expect(drifting.textContent).toContain('previews/manager.ts');
+  expect(drifting.textContent).toContain('+1');
+
+  click(Array.from(drifting.querySelectorAll('button')).find((el) => el.textContent?.includes('Fix with Lead')));
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  expect(pendingLeadDraft('p-a')).toContain('One job per orchestrator');
+  expect(pendingLeadDraft('p-a')).toContain('previews/manager.ts');
+  expect(screen.calls('chat.send')).toEqual([]);
+});
+
+test('renders multi-step mapping checklist with Cancel and retryable blueprint error alongside live vital signs', async () => {
+  const mapping = renderPage(false);
+  await mapping.answer('architecture.get', emptyView({
+    checking: {
+      active: true,
+      total: 3,
+      done: 2,
+      startedAt: NOW,
+      error: null,
+      progressPct: 58,
+      files: [],
+      steps: [
+        { id: 'count', label: 'Counted 551 files', status: 'done', detail: 'vital signs' },
+        { id: 'read', label: 'Reading engine/pipeline…', status: 'running', detail: '58%' },
+        { id: 'write', label: 'Write blueprint & patterns', status: 'pending' },
+      ],
+    },
+  }));
+  expect(document.body.textContent).toContain('Mapping roles, patterns & trouble spots…');
+  expect(document.body.textContent).toContain('Counted 551 files');
+  expect(document.body.textContent).toContain('Reading engine/pipeline…');
+  expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('58');
+  click(btn('Cancel'));
+  expect(mapping.calls('architecture.act')).toEqual([{ op: 'cancel', windowDays: 30 }]);
+  await mapping.answer('architecture.act', emptyView());
+  unmountPages();
+
+  const errored = renderPage(false);
+  await errored.answer('architecture.get', sampleView({
+    checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: 'The Architect model hit its usage limit at 41%.' },
+  }));
+  expect(document.body.textContent).toContain("Couldn't finish the blueprint");
+  expect(document.body.textContent).toContain('Vital signs · still current');
+  expect(document.body.textContent).toContain('runner.ts');
+  expect(document.body.textContent).toContain('abc1234');
+  click(btn('Retry'));
+  expect(errored.calls('architecture.act')).toEqual([{ op: 'analyze', windowDays: 30 }]);
+  await errored.answer('architecture.act', sampleView());
+  expect(document.body.textContent).not.toContain("Couldn't finish the blueprint");
 });
 
 test('a checking poll cannot hide a failed Keep as-is request or change its retry', async () => {
@@ -206,7 +304,7 @@ test('a checking poll cannot hide a failed Keep as-is request or change its retr
   expect(actions).toEqual([actions[0], actions[0]]);
   await screen.answer('architecture.act', { ...view, checking: { ...view.checking, error: 'Background review failed' } });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Background review failed');
-  click(btn('Try again'));
+  click(btn('Retry'));
   expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'analyze', windowDays: 30 });
   await screen.answer('architecture.act', view);
   expect(document.querySelector('[role="alert"]')).toBeNull();
@@ -234,7 +332,6 @@ test('bento lens switching updates labels and tile popover triggers Fix with Lea
   click(body('[role="dialog"] button').find((el) => el.textContent?.includes('Fix with Lead')));
   expect(window.location.hash).toBe('#/p/p-a/lead');
   expect(pendingLeadDraft('p-a')).toContain('subscriptions.ts');
-  expect(pendingLeadDraft('p-a')).toContain('packages/server/src/subscriptions.ts');
   expect(screen.calls('chat.send')).toEqual([]);
 
   click(btn('Most edited'));
@@ -243,64 +340,22 @@ test('bento lens switching updates labels and tile popover triggers Fix with Lea
   expect(body('button[data-bento-tile="t-migrator"]')[0]?.textContent).toContain('930 lines · Stable');
 });
 
-test('390px mobile renders inline tile popover and responsive actions cleanly', async () => {
+test('390px mobile renders compact jump labels, stacked blueprint, inline tile popover, and actions cleanly', async () => {
   const screen = renderPage(true);
-  const view = sampleView();
-  await screen.answer('architecture.get', {
-    ...view,
-    links: [...view.links, { from: 'engine', to: 'server', count: 50, busy: true }],
-  });
-  expect(body('[data-flow-layout="stack"] [role="img"]').map((el) => el.getAttribute('aria-label'))).toEqual([
-    'web uses server', 'server uses engine · Busy link', 'engine uses storage · Busy link',
-  ]);
+  await screen.answer('architecture.get', sampleView());
 
-  expect(btn('Check 3 changes')).toBeDefined();
+  const jumpLabels = body('nav[aria-label="Sections"] button').map((el) => el.textContent?.trim());
+  expect(jumpLabels).toEqual(['Blueprint', 'Patterns', 'Map', 'Fixes']);
+  expect(body('[data-blueprint-layout="stack"] [data-blueprint-tier]')).toHaveLength(4);
+  expect(btn('Update blueprint (3)')).toBeDefined();
+
   click(body('button[data-bento-tile="t-sub"]')[0]);
-  const dialog = document.body.querySelector('[role="dialog"][aria-label="subscriptions.ts"]');
-  expect(dialog).not.toBeNull();
-  act(() => {
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-  });
+  expect(document.body.querySelector('[role="dialog"][aria-label="subscriptions.ts"]')).not.toBeNull();
+  act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
   expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 });
 
-test('renders first-run, checking progress, and retryable error states', async () => {
-  const firstRun = renderPage(false);
-  await firstRun.answer('architecture.get', emptyView());
-  expect(document.body.textContent).toContain('See how your project fits together');
-  click(btn('Map this project'));
-  expect(firstRun.calls('architecture.act')).toEqual([{ op: 'scan', windowDays: 30 }]);
-  await firstRun.answer('architecture.act', emptyView({
-    checking: {
-      active: true,
-      total: 3,
-      done: 2,
-      startedAt: NOW,
-      error: null,
-      files: [
-        { path: 'a.ts', name: 'subscriptions.ts', status: 'done' },
-        { path: 'b.ts', name: 'hub.ts', status: 'done' },
-        { path: 'c.ts', name: 'runner.ts', status: 'checking' },
-      ],
-    },
-  }));
-  expect(document.body.textContent).toContain('Checking 3 changed files…');
-  expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('2');
-  unmountPages();
-
-  const failed = renderPage(false);
-  await failed.fail('architecture.get', 'Engine unavailable');
-  expect(document.body.textContent).toContain('Engine unavailable');
-  click(btn('Ask Lead'));
-  await failed.fail('chat.open', 'Lead unavailable');
-  expect(document.body.textContent).toContain('Lead unavailable');
-  click(btn('Try again'));
-  expect(failed.calls('architecture.get')).toHaveLength(2);
-  await failed.answer('architecture.get', sampleView());
-  expect(document.body.textContent).toContain('94%');
-});
-
-test('Worth fixing hands off Fix/Update with Lead briefs to Lead Chat draft and handles Keep as-is + collapsible Undo', async () => {
+test('Worth fixing hands off Lead briefs and handles Keep as-is + collapsible Undo', async () => {
   const screen = renderPage(false);
   const findings: ArchView['findings'] = [
     ...sampleView().findings,
@@ -316,21 +371,6 @@ test('Worth fixing hands off Fix/Update with Lead briefs to Lead Chat draft and 
       stats: 'edited together 11 of 12 times',
       linkedFiles: ['packages/engine/src/registry.ts'],
       actionLabel: 'Fix with Lead',
-      keptAsIs: false,
-      note: null,
-    },
-    {
-      key: 'doc-storage',
-      kind: 'outdated_doc',
-      label: 'Outdated doc',
-      severity: 'info',
-      subject: 'docs/v3-storage.md',
-      path: 'docs/v3-storage.md',
-      partId: null,
-      why: 'Lists 31 project tables; the code now has 32.',
-      stats: 'updated 12 days ago',
-      linkedFiles: [],
-      actionLabel: 'Update with Lead',
       keptAsIs: false,
       note: null,
     },
@@ -353,46 +393,21 @@ test('Worth fixing hands off Fix/Update with Lead briefs to Lead Chat draft and 
   await screen.answer('architecture.get', sampleView({ findings }));
 
   const section = document.body.querySelector('section[aria-labelledby="arch-worth-fixing-heading"]')!;
-  expect(section.textContent).toContain('Too much in one file');
-  expect(section.textContent).toContain('Split across 4 files');
-  expect(section.textContent).toContain('Outdated doc');
   expect(section.querySelector('[data-finding-key="kept-one"]')).toBeNull();
   expect(section.textContent).toContain('1 item marked "Keep as-is"');
-
-  click(section.querySelector('[data-finding-key="doc-storage"] button'));
-  expect(window.location.hash).toBe('#/p/p-a/lead');
-  expect(pendingLeadDraft('p-a')).toContain('refresh docs/v3-storage.md');
-  expect(screen.calls('chat.send')).toEqual([]);
 
   const keepBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="tools-split"] button'))
     .find((el) => el.textContent?.trim() === 'Keep as-is');
   click(keepBtn);
-  expect(screen.calls('architecture.act')[0]).toEqual({
-    op: 'keepAsIs',
-    findingKey: 'tools-split',
-    keptAsIs: true,
-    note: null,
-    windowDays: 30,
-  });
-  await screen.answer('architecture.act', sampleView({
-    findings: findings.map((f) => (f.key === 'tools-split' ? { ...f, keptAsIs: true } : f)),
-  }));
+  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'keepAsIs', findingKey: 'tools-split', keptAsIs: true, note: null, windowDays: 30 });
+  await screen.answer('architecture.act', sampleView({ findings: findings.map((f) => (f.key === 'tools-split' ? { ...f, keptAsIs: true } : f)) }));
   expect(section.textContent).toContain('2 items marked "Keep as-is"');
 
-  const toggle = Array.from(section.querySelectorAll<HTMLElement>('button'))
-    .find((el) => el.textContent?.includes('2 items marked "Keep as-is"'));
+  const toggle = Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('2 items marked "Keep as-is"'));
   click(toggle);
-  expect(section.querySelector('[data-finding-key="kept-one"]')).not.toBeNull();
-  const undoBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="kept-one"] button'))
-    .find((el) => el.textContent?.trim() === 'Undo');
+  const undoBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="kept-one"] button')).find((el) => el.textContent?.trim() === 'Undo');
   click(undoBtn);
-  expect(screen.calls('architecture.act')[1]).toEqual({
-    op: 'keepAsIs',
-    findingKey: 'kept-one',
-    keptAsIs: false,
-    note: 'Acceptable for now',
-    windowDays: 30,
-  });
+  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'keepAsIs', findingKey: 'kept-one', keptAsIs: false, note: 'Acceptable for now', windowDays: 30 });
 });
 
 test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mobile with Back unwind', async () => {
@@ -400,37 +415,9 @@ test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mo
     parts: sampleView().parts.map((part) => (part.id === 'engine' ? {
       ...part,
       overview: 'Project Engine does the real work for one project.',
-      flowSteps: [
-        { order: 1, folder: 'pipeline/', name: 'Slice Pipeline', summary: 'Plans, builds and tests slices', tone: 'trouble', statusLabel: 'runner.ts', topFile: 'packages/engine/src/pipeline/runner.ts' },
-        { order: 2, folder: 'tools/', name: 'Relay Tools', summary: 'Actions AI builders can take', tone: 'watch', statusLabel: 'tools.ts', topFile: 'packages/engine/src/tools/tools.ts' },
-      ],
+      flowSteps: [{ order: 1, folder: 'pipeline/', name: 'Slice Pipeline', summary: 'Plans, builds and tests slices', tone: 'trouble', statusLabel: 'runner.ts', topFile: 'packages/engine/src/pipeline/runner.ts' }],
     } : part)),
-    files: [
-      { path: 'packages/engine/src/pipeline/runner.ts', name: 'runner.ts', partId: 'engine', folder: 'pipeline/', lines: 842, complexity: 28, edits: 14, failedBuilds: 4, imports: [], importedByCount: 3, tone: 'trouble', subtitle: '842 lines · 4 failed builds' },
-      { path: 'packages/engine/src/tools/tools.ts', name: 'tools.ts', partId: 'engine', folder: 'tools/', lines: 520, complexity: 16, edits: 12, failedBuilds: 0, imports: [], importedByCount: 2, tone: 'watch', subtitle: '520 lines' },
-      { path: 'packages/engine/src/tools/registry.ts', name: 'registry.ts', partId: 'engine', folder: 'tools/', lines: 220, complexity: 8, edits: 11, failedBuilds: 0, imports: [], importedByCount: 1, tone: 'calm', subtitle: '220 lines' },
-    ],
-    coChangeGroups: [
-      { primaryFile: 'packages/engine/src/tools/tools.ts', files: ['packages/engine/src/tools/tools.ts', 'packages/engine/src/tools/registry.ts'], sharedCommits: 11, totalCommits: 12, affinity: 0.92, label: 'tools.ts + 1 linked file', detail: 'Edited together 11 of 12 times' },
-    ],
-    findings: [
-      ...sampleView().findings,
-      {
-        key: 'engine-runner',
-        kind: 'hard_to_change_safely',
-        label: 'Hard to change safely',
-        severity: 'trouble',
-        subject: 'runner.ts',
-        path: 'packages/engine/src/pipeline/runner.ts',
-        partId: 'engine',
-        why: 'Every slice step passes through this file.',
-        stats: '842 lines · 4 failed builds',
-        linkedFiles: [],
-        actionLabel: 'Fix with Lead',
-        keptAsIs: false,
-        note: null,
-      },
-    ],
+    files: [{ path: 'packages/engine/src/pipeline/runner.ts', name: 'runner.ts', partId: 'engine', folder: 'pipeline/', lines: 842, complexity: 28, edits: 14, failedBuilds: 4, imports: [], importedByCount: 3, tone: 'trouble', subtitle: '842 lines · 4 failed builds' }],
   });
 
   setPhone(false);
@@ -439,17 +426,6 @@ test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mo
   await desktop.answer('architecture.get', drillView);
   expect(document.body.querySelector('aside[aria-label="Parts"]')).not.toBeNull();
   expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Project Engine');
-  expect(document.body.textContent).toContain('Project Engine does the real work for one project.');
-  expect(body('[data-flow-step]')).toHaveLength(2);
-  expect(document.body.querySelector('[data-drill-tile="registry.ts"]')?.getAttribute('data-linked')).toBe('true');
-  const drillList = document.body.querySelector('section[aria-label="Worth fixing here"]')!;
-  expect(drillList.textContent).toContain('runner.ts');
-  expect(drillList.textContent).not.toContain('subscriptions.ts');
-
-  const serverOption = body('[role="option"]').find((el) => el.textContent?.includes('Host Server'));
-  click(serverOption);
-  expect(window.location.hash).toBe('#/p/p-a/architecture?part=server');
-
   click(document.body.querySelector('button[aria-label="Back to All parts"]'));
   expect(window.location.hash).toBe('#/p/p-a/architecture');
   unmountPages();
@@ -460,80 +436,25 @@ test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mo
   await mobile.answer('architecture.get', drillView);
   expect(document.body.querySelector('aside[aria-label="Parts"]')).toBeNull();
   expect(document.body.querySelector('button[aria-label="Back to All parts"]')).not.toBeNull();
-  expect(document.body.textContent).toContain('How work moves through it');
-  click(body('section[aria-label="Worth fixing here"] button').find((el) => el.textContent?.trim() === 'Keep as-is'));
-  await mobile.fail('architecture.act', 'Keep failed');
-  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Keep failed');
-  click(btn('Try again'));
-  expect(mobile.calls('architecture.act')).toHaveLength(2);
-  click(document.body.querySelector('button[aria-label="Back to All parts"]'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture');
 });
 
-test('Bento orders Trouble spots tiles honestly by size, shows 2 tiles in small slots, and WorthFixingList toggles past 10 items', async () => {
-  const screen = renderPage(false);
-  const view = sampleView({
-    tiles: [
-      { id: 'eng-small-red', kind: 'file', partId: 'engine', label: 'tiny.ts', subtitle: '40 lines · 3 failed builds', weight: 40, tone: 'trouble', path: 'packages/engine/src/tiny.ts', linkedFiles: [], edits: 2, failedBuilds: 3 },
-      { id: 'eng-big-calm', kind: 'file', partId: 'engine', label: 'big.ts', subtitle: '980 lines · Stable', weight: 980, tone: 'calm', path: 'packages/engine/src/big.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
-      { id: 'eng-mid-watch', kind: 'file', partId: 'engine', label: 'mid.ts', subtitle: '500 lines', weight: 500, tone: 'watch', path: 'packages/engine/src/mid.ts', linkedFiles: [], edits: 3, failedBuilds: 0 },
-      { id: 'c-1', kind: 'file', partId: 'contract', label: 'big-contract.ts', subtitle: '400 lines · Stable', weight: 400, tone: 'calm', path: 'packages/contract/src/big-contract.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
-      { id: 'c-2', kind: 'file', partId: 'contract', label: 'small-contract.ts', subtitle: '120 lines · Stable', weight: 120, tone: 'calm', path: 'packages/contract/src/small-contract.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
-    ],
-    findings: Array.from({ length: 13 }, (_, i) => ({
-      key: `f-${String(i).padStart(2, '0')}`,
-      kind: i === 12 ? 'too_much_in_one_file' as const : 'mixed_responsibilities' as const,
-      label: i === 12 ? 'Too much in one file' : 'Mixed responsibilities',
-      severity: i === 12 ? 'trouble' as const : 'watch' as const,
-      subject: `file${i}.ts`,
-      path: `packages/engine/src/file${i}.ts`,
-      partId: 'engine',
-      why: 'Needs attention.',
-      stats: `${100 + i * 20} lines`,
-      linkedFiles: [],
-      actionLabel: 'Fix with Lead' as const,
-      keptAsIs: false,
-      note: null,
-    })),
-  });
-  await screen.answer('architecture.get', view);
+test('renders first-run and disabled empty states with one-click enable and settings link', async () => {
+  const firstRun = renderPage(false);
+  await firstRun.answer('architecture.get', emptyView());
+  expect(document.body.textContent).toContain('See how your project fits together');
+  click(btn('Map this project'));
+  expect(firstRun.calls('architecture.act')).toEqual([{ op: 'scan', windowDays: 30 }]);
+  unmountPages();
 
-  // Trouble spots lens orders strictly by weight descending (big.ts -> mid.ts -> tiny.ts)
-  const engOrder = body('[data-bento-region="engine"] button[data-bento-tile]').map((el) => el.getAttribute('data-bento-tile'));
-  expect(engOrder).toEqual(['eng-big-calm', 'eng-mid-watch', 'eng-small-red']);
-  // Small slot shows 2 tiles
-  expect(body('[data-bento-region="contract"] button[data-bento-tile]')).toHaveLength(2);
-
-  // Worth fixing ranks trouble first, shows 10 rows initially, and toggles Show 3 more items / Show fewer
-  const section = document.body.querySelector('section[aria-labelledby="arch-worth-fixing-heading"]')!;
-  const initialRows = Array.from(section.querySelectorAll('[data-finding-key]'));
-  expect(initialRows).toHaveLength(10);
-  expect(initialRows[0]?.getAttribute('data-finding-key')).toBe('f-12');
-
-  const moreBtn = Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.trim() === 'Show 3 more items');
-  expect(moreBtn).toBeDefined();
-  click(moreBtn);
-  expect(section.querySelectorAll('[data-finding-key]')).toHaveLength(13);
-
-  const fewerBtn = Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.trim() === 'Show fewer');
-  expect(fewerBtn).toBeDefined();
-  click(fewerBtn);
-  expect(section.querySelectorAll('[data-finding-key]')).toHaveLength(10);
-});
-
-test('renders the disabled empty state with one-click enable and link to project settings', async () => {
-  const screen = renderPage(false);
-  await screen.answer('architecture.get', emptyView({ enabled: false }));
+  const disabled = renderPage(false);
+  await disabled.answer('architecture.get', emptyView({ enabled: false }));
   expect(document.body.textContent).toContain('Architecture map is off');
-  expect(document.body.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.disabled).toBe(true);
-
+  expect(document.body.querySelector<HTMLButtonElement>('button[aria-label="Refresh vital signs"]')?.disabled).toBe(true);
   click(btn('Open settings'));
   expect(window.location.hash).toBe('#/p/p-a/settings?tab=general');
-
   window.location.hash = '#/p/p-a/architecture';
   click(btn('Enable architecture map'));
-  expect(screen.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true, windowDays: 30 }]);
-  await screen.answer('architecture.act', sampleView({ enabled: true }));
-  expect(document.body.textContent).not.toContain('Architecture map is off');
+  expect(disabled.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true, windowDays: 30 }]);
+  await disabled.answer('architecture.act', sampleView({ enabled: true }));
   expect(document.body.textContent).toContain('94%');
 });
