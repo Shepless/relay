@@ -159,7 +159,10 @@ test('the rankings keep walking their own index beside 015\'s step-time index, w
   expect(ranked).toMatch(/INDEX step_dispatches_efficiency_time\b/);
   // A mixed dispatch's reported share is read from its own turns, never a scan of them.
   expect(ranked).toMatch(/SEARCH t USING INDEX turns_dispatch \(dispatch_id=\?\)/);
+  // Post-repair rework and final-pass lookups seek step_dispatches_run_created with no scan or subquery temp B-tree.
+  expect(ranked).toMatch(/SEARCH r USING INDEX step_dispatches_run_created \(run_id=\? AND created_at>=?\?\)/);
   expect(ranked).not.toMatch(/^SCAN|AUTOMATIC/m);
+  expect(ranked.match(/USE TEMP B-TREE.*/g)).toEqual(['USE TEMP B-TREE FOR GROUP BY', 'USE TEMP B-TREE FOR ORDER BY']);
   expect(planOf(db, sql[1] ?? '', [WINDOW.since, WINDOW.until, 0])).toMatch(/INDEX step_dispatches_efficiency_workflow\b/);
 
   const stepTime = 'SELECT step_name, count(*) FROM step_dispatches WHERE ended_at IS NOT NULL AND created_at >= ? AND created_at < ? GROUP BY workflow_slug, step_name';

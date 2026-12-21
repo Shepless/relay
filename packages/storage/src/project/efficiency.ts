@@ -95,6 +95,41 @@ const FILTERS = [
 const FIRST_PASS = "CASE WHEN attempt = 1 AND outcome = 'succeeded' AND required_repair = 0 THEN 1 END";
 
 /**
+ * A first attempt that did not pass cleanly (`outcome` not succeeded or stamped `required_repair = 1`).
+ * Used to attribute subsequent repair and same-step retry dispatches in the same run through `step_dispatches_run_created`.
+ */
+const NEEDS_REWORK = "(d.attempt = 1 AND (coalesce(d.outcome, '') <> 'succeeded' OR d.required_repair = 1))";
+const REWORK_MATCH = `r.run_id = d.run_id AND r.created_at >= d.created_at AND r.ended_at IS NOT NULL
+  AND (r.created_at > d.created_at OR r.id <> d.id)
+  AND (r.step_type = 'repair' OR (r.step_name = d.step_name AND r.attempt > d.attempt))`;
+const REWORK_COST = `CASE WHEN ${NEEDS_REWORK}
+  THEN (SELECT total(r.cost_usd) FROM step_dispatches AS r INDEXED BY step_dispatches_run_created WHERE ${REWORK_MATCH})
+  ELSE 0 END`;
+const REWORK_ACTIVE_MS = `CASE WHEN ${NEEDS_REWORK}
+  THEN (SELECT coalesce(sum(r.active_ms), 0) FROM step_dispatches AS r INDEXED BY step_dispatches_run_created WHERE ${REWORK_MATCH})
+  ELSE 0 END`;
+/**
+ * Whether a first-attempt dispatch ultimately passed: cleanly on attempt 1, else by its latest finished retry of the
+ * same step, or (for non-review steps that enter repair without incrementing their own attempt) a succeeded repair.
+ * `ORDER BY r.created_at DESC LIMIT 1` walks `step_dispatches_run_created` backwards with no temp B-tree.
+ */
+const FINAL_PASS = `CASE
+  WHEN d.attempt = 1 AND d.outcome = 'succeeded' AND d.required_repair = 0 THEN 1
+  WHEN d.attempt = 1 THEN coalesce(
+    (SELECT CASE WHEN r.outcome = 'succeeded' AND r.required_repair = 0 THEN 1 ELSE 0 END
+      FROM step_dispatches AS r INDEXED BY step_dispatches_run_created
+      WHERE r.run_id = d.run_id AND r.created_at >= d.created_at AND r.ended_at IS NOT NULL
+        AND r.step_name = d.step_name AND r.attempt > d.attempt
+      ORDER BY r.created_at DESC LIMIT 1),
+    CASE WHEN d.step_type <> 'review' AND EXISTS (
+      SELECT 1 FROM step_dispatches AS r INDEXED BY step_dispatches_run_created
+      WHERE r.run_id = d.run_id AND r.created_at >= d.created_at AND r.ended_at IS NOT NULL
+        AND r.step_type = 'repair' AND r.outcome = 'succeeded'
+    ) THEN 1 ELSE 0 END)
+  END`;
+const HAS_COST = "(d.cost_source IN ('reported', 'estimated', 'mixed') OR (d.cost_source IS NULL AND d.cost_usd > 0))";
+
+/**
  * The first-pass rate is over first attempts only, so a model that ran a retry is not charged with the failure before
  * it, and a model that only ever ran retries has no rate (NULL), ranked after every model that has one. The cache hit rate counts dispatches whose runner
  * reported full telemetry or any cache reads, so a runner that leaves cache tokens out never reads as a 0% hit.
@@ -116,9 +151,15 @@ const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflo
   count(*) AS dispatches,
   count(${FIRST_PASS}) AS firstPassCount,
   CAST(count(${FIRST_PASS}) AS REAL) / nullif(count(CASE WHEN attempt = 1 THEN 1 END), 0) AS firstPassRate,
+  CAST(sum(CASE WHEN d.attempt = 1 THEN ${FINAL_PASS} END) AS REAL) / nullif(count(CASE WHEN d.attempt = 1 THEN 1 END), 0) AS finalPassRate,
   sum(required_repair) AS repairCount,
   CAST(sum(required_repair) AS REAL) / count(*) AS repairRate,
   total(cost_usd) AS totalCostUsd, total(cost_usd) / count(*) AS avgCostUsd, ${COST_SPLIT},
+  CASE WHEN count(CASE WHEN d.attempt = 1 AND ${HAS_COST} THEN 1 END) > 0
+    THEN total(CASE WHEN d.attempt = 1 THEN d.cost_usd + ${REWORK_COST} ELSE 0 END) / count(CASE WHEN d.attempt = 1 THEN 1 END)
+  END AS effectiveCostUsd,
+  total(${REWORK_COST}) AS reworkCostUsd,
+  CAST(coalesce(sum(${REWORK_ACTIVE_MS}), 0) AS INTEGER) AS reworkActiveMs,
   sum(active_ms) AS totalActiveMs, CAST(round(avg(active_ms)) AS INTEGER) AS avgActiveMs,
   sum(input_tokens) AS inputTokens, sum(output_tokens) AS outputTokens,
   sum(cache_read_tokens) AS cacheReadTokens, sum(cache_write_tokens) AS cacheWriteTokens,

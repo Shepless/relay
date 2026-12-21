@@ -15,6 +15,7 @@ interface Dispatch {
   run?: string;
   workflow?: [slug: string, kind: string];
   step?: string;
+  stepType?: 'agent' | 'review' | 'repair' | 'command' | 'merge';
   route?: [runner: string, model: string, effort: string | null];
   attempt?: number;
   outcome?: string;
@@ -33,7 +34,7 @@ interface Dispatch {
 }
 
 const FIRST_PASS_BUILD: Required<Omit<Dispatch, 'id' | 'run' | 'createdAt'>> = {
-  workflow: ['feature', 'delivery'], step: 'build', route: ['claude', 'opus', 'high'], attempt: 1, outcome: 'succeeded', repair: 0,
+  workflow: ['feature', 'delivery'], step: 'build', stepType: 'agent', route: ['claude', 'opus', 'high'], attempt: 1, outcome: 'succeeded', repair: 0,
   tokens: [0, 0, 0], telemetry: 'full', cost: 1, source: null, activeMs: 1000, ended: true, heartbeatAt: null,
 };
 
@@ -44,11 +45,11 @@ function projectWith(dispatches: Dispatch[]): DatabaseSync {
   const insert = db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, slice_kind,
       runner_kind, model_id, effort, outcome, required_repair, input_tokens, cache_read_tokens, cache_write_tokens, telemetry_quality,
       cost_usd, cost_source, active_ms, state, created_at, updated_at, ended_at, last_heartbeat_at)
-    VALUES (?, ?, ?, 'agent', ?, ?, ?, 'feature', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)`);
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'feature', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)`);
   dispatches.forEach((given, n) => {
     const d = { ...FIRST_PASS_BUILD, run: `run-${given.id}`, createdAt: NOW - DAY + n, ...given };
     addRun.run(d.run);
-    insert.run(d.id, d.run, d.step, d.attempt, ...d.workflow, ...d.route, d.outcome, d.repair, ...d.tokens, d.telemetry, d.cost, d.source,
+    insert.run(d.id, d.run, d.step, d.stepType, d.attempt, ...d.workflow, ...d.route, d.outcome, d.repair, ...d.tokens, d.telemetry, d.cost, d.source,
       d.activeMs, d.createdAt, d.createdAt, d.ended ? d.createdAt + 1 : null, d.heartbeatAt);
   });
   return db;
@@ -77,12 +78,13 @@ test('step rankings group by workflow, step, model and effort in one indexed que
   ]);
   expect(rows[0]).toEqual({
     workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
-    dispatches: 3, firstPassCount: 1, firstPassRate: 1 / 2, repairCount: 1, repairRate: 1 / 3,
-    totalCostUsd: 7, avgCostUsd: 7 / 3, reportedCostUsd: 5, estimatedCostUsd: 2, costSource: 'mixed', totalActiveMs: 4000, avgActiveMs: 1333,
+    dispatches: 3, firstPassCount: 1, firstPassRate: 1 / 2, finalPassRate: 1 / 2, repairCount: 1, repairRate: 1 / 3,
+    totalCostUsd: 7, avgCostUsd: 7 / 3, reportedCostUsd: 5, estimatedCostUsd: 2, costSource: 'mixed',
+    effectiveCostUsd: 3, reworkCostUsd: 0, reworkActiveMs: 0, totalActiveMs: 4000, avgActiveMs: 1333,
     inputTokens: 100, outputTokens: 0, cacheReadTokens: 5300, cacheWriteTokens: 100, cacheHitRate: 5300 / 5500,
   });
-  // Dollars costed before 017 stamped a source were the runner's own.
-  expect(rows[1]).toMatchObject({ effort: null, firstPassRate: null, cacheHitRate: null, reportedCostUsd: 1, estimatedCostUsd: 0, costSource: 'reported' });
+  // Dollars costed before 017 stamped a source were the runner's own; retry-only routes have no first-pass or effective rate.
+  expect(rows[1]).toMatchObject({ effort: null, firstPassRate: null, finalPassRate: null, effectiveCostUsd: null, reworkCostUsd: 0, reworkActiveMs: 0, cacheHitRate: null, reportedCostUsd: 1, estimatedCostUsd: 0, costSource: 'reported' });
 
   // Every filter, alone or together, stays one indexed query.
   expect((await rank(db, { workflowKind: 'thinking' })).map((row) => row.workflowSlug)).toEqual(['research']);
@@ -133,4 +135,35 @@ test('a dispatch costs each turn on its own: reported dollars stay, unreported t
   expect(mixed.costUsd).toBeCloseTo(3.5, 9);
   expect(await telemetry('unpriced')).toMatchObject({ turnCount: 1, costUsd: 0, costSource: null });
   expect(await telemetry('none')).toMatchObject({ turnCount: 0, costUsd: 0, costSource: null, telemetryQuality: null });
+});
+
+test('step rankings compute effectiveCostUsd, finalPassRate, reworkCostUsd and reworkActiveMs from run sequences', async () => {
+  const db = projectWith([
+    // Run 1: build passes first time ($1.00).
+    { id: 'r1-b1', run: 'r1', route: ['claude', 'opus', 'high'], cost: 1, source: 'reported', activeMs: 1000, createdAt: NOW - DAY + 1 },
+    // Run 2: build needs repair ($0.50), then repair runs ($0.40, 2000ms) and succeeds.
+    { id: 'r2-b1', run: 'r2', route: ['claude', 'opus', 'high'], repair: 1, cost: 0.5, source: 'reported', activeMs: 1000, createdAt: NOW - DAY + 10 },
+    { id: 'r2-fix', run: 'r2', step: 'repair', stepType: 'repair', route: ['codex', 'gpt-5', null], cost: 0.4, source: 'estimated', activeMs: 2000, createdAt: NOW - DAY + 20 },
+    // Run 3: review needs repair ($0.20), repair runs ($0.30, 1500ms), re-review succeeds ($0.25, 800ms).
+    { id: 'r3-rev1', run: 'r3', step: 'review', stepType: 'review', route: ['agy', 'gemini', null], repair: 1, cost: 0.2, source: 'estimated', activeMs: 500, createdAt: NOW - DAY + 30 },
+    { id: 'r3-fix', run: 'r3', step: 'repair', stepType: 'repair', route: ['codex', 'gpt-5', null], cost: 0.3, source: 'estimated', activeMs: 1500, createdAt: NOW - DAY + 30 },
+    { id: 'r3-rev2', run: 'r3', step: 'review', stepType: 'review', route: ['agy', 'gemini', null], attempt: 2, cost: 0.25, source: 'estimated', activeMs: 800, createdAt: NOW - DAY + 50 },
+    // Run 4: unpriced build failed with no repair.
+    { id: 'r4-b1', run: 'r4', route: ['codex', 'unpriced', null], outcome: 'failed', cost: 0, source: null, activeMs: 900, createdAt: NOW - DAY + 60 },
+  ]);
+
+  const rows = await rank(db);
+  const byKey = new Map(rows.map((r) => [`${r.stepName}:${r.model}`, r]));
+  expect(byKey.get('build:opus')).toMatchObject({
+    dispatches: 2, firstPassRate: 0.5, finalPassRate: 1, avgCostUsd: 0.75,
+    effectiveCostUsd: 0.95, reworkCostUsd: 0.4, reworkActiveMs: 2000,
+  });
+  expect(byKey.get('review:gemini')).toMatchObject({
+    dispatches: 2, firstPassRate: 0, finalPassRate: 1, avgCostUsd: 0.225,
+    effectiveCostUsd: 0.75, reworkCostUsd: 0.55, reworkActiveMs: 2300,
+  });
+  expect(byKey.get('build:unpriced')).toMatchObject({
+    dispatches: 1, firstPassRate: 0, finalPassRate: 0, effectiveCostUsd: null, reworkCostUsd: 0, reworkActiveMs: 0,
+  });
+  db.close();
 });

@@ -28,8 +28,9 @@ const MIN = 60_000;
 const SLICE = '11111111-1111-4111-8111-111111111111';
 const RANKING = {
   workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
-  dispatches: 4, firstPassCount: 3, firstPassRate: 0.75, repairCount: 1, repairRate: 0.25, totalCostUsd: 2.4, avgCostUsd: 0.6,
-  reportedCostUsd: 2.4, estimatedCostUsd: 0, costSource: 'reported', totalActiveMs: 480_000, avgActiveMs: 120_000, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 800, cacheWriteTokens: 100, cacheHitRate: null,
+  dispatches: 4, firstPassCount: 3, firstPassRate: 0.75, finalPassRate: 1, repairCount: 1, repairRate: 0.25, totalCostUsd: 2.4, avgCostUsd: 0.6,
+  reportedCostUsd: 2.4, estimatedCostUsd: 0, costSource: 'reported', effectiveCostUsd: 0.75, reworkCostUsd: 0.6, reworkActiveMs: 120_000,
+  totalActiveMs: 480_000, avgActiveMs: 120_000, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 800, cacheWriteTokens: 100, cacheHitRate: null,
 };
 const CHECK = {
   command: 'npm test', phase: 'initial', runs: 5, passed: 3, failed: 1, timedOut: 1, didNotRun: 0, totalDurationMs: 300_000, avgDurationMs: 60_000, maxDurationMs: 95_000,
@@ -96,7 +97,7 @@ test('compact 24h to 90d window selector reads again over the chosen window, sho
   onTestFinished(() => void vi.useRealTimers());
   const screen = renderPage();
   expect(panel('Key metrics')?.textContent).toContain('Total spend');
-  expect(panel('Key metrics')?.textContent).toContain('Cache hit rate');
+  expect(panel('Key metrics')?.textContent).toContain('Rework & wait tax');
   expect(group('Releases')?.querySelector('[role="list"]')).toBeTruthy();
   expect(document.querySelector('[data-slot="panel"]')).toBeNull();
   expect(body('[role="radio"]').map((node) => node.textContent)).toEqual(['24h', '7d', '30d', '90d']);
@@ -212,7 +213,7 @@ function listItems(label: string): Element[] {
   return Array.from(list!.querySelectorAll('[role="listitem"]'));
 }
 
-test('Quality & Models renders FlatGroup diagnostics with BrandIcon meters and ModelBadge step comparisons', async () => {
+test('Quality & Models renders FlatGroup diagnostics, 2D frontier plot + leaderboard, and fused Routes bar-table with low-sample toggle', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf({
     failures: [
@@ -248,55 +249,44 @@ test('Quality & Models renders FlatGroup diagnostics with BrandIcon meters and M
   expect(cacheB!.querySelector('[title="agy/gemini-4-argon"]')?.textContent).toBe('Gemini 4 Argon');
   expect(cacheB!.textContent).toContain('Not reported');
 
-  const [routeA, routeB] = listItems('feature · build');
-  expect(routeA!.querySelector('[data-provider-logo="claude"]')).toBeTruthy();
-  expect(routeA!.querySelector('[title="claude-opus-4-6"]')?.textContent).toBe('Claude Opus 4.6');
-  expect(routeA!.textContent).toContain('High');
-  expect(routeA!.textContent).toContain('n = 4');
-  expect(routeA!.textContent).not.toContain('Low sample');
-  expect(Array.from(routeA!.querySelectorAll('dt')).map((dt) => dt.textContent)).toEqual([
-    'First pass', 'Repair', 'Avg cost', 'Total', 'Avg time', 'Cache',
-  ]);
-  expect(routeB!.querySelector('[data-provider-logo="agy"]')).toBeTruthy();
-  expect(routeB!.textContent).toContain('n = 2 · Low sample');
-  expect(routeB!.textContent).toContain('Estimated');
+  const frontier = group('Cost vs. first-pass quality')!;
+  expect(frontier.querySelectorAll('svg[role="img"]')).toHaveLength(2);
+  expect(frontier.querySelector('ul[aria-label="Model leaderboard"]')?.textContent).toContain('Claude Opus 4.6');
+  expect(frontier.querySelector('ul[aria-label="Model leaderboard"]')?.textContent).toContain('Gemini 4 Argon');
+
+  const routesTable = frontier.querySelector('[role="table"]')!;
+  expect(routesTable.querySelectorAll('[role="row"]')).toHaveLength(2); // header + 1 primary (>= 3 dispatches)
+  const toggle = Array.from(frontier.querySelectorAll('button[aria-expanded]')).find((btn) => btn.textContent?.includes('low-sample'))!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(routesTable.querySelectorAll('[role="row"]')).toHaveLength(3); // header + 1 primary + 1 low-sample
+  expect(routesTable.textContent).toContain('Gemini 4 Argon');
 });
 
-test('every recommendation kind renders inside a FlatGroup list with a StatusIcon and navigates where it is fixed', async () => {
+test('Top savings & bottlenecks deduplicates and caps advisor findings at 5 rows with 1-click fix navigation', async () => {
   const screen = renderPage();
-  const kinds = {
-    cache_bleed: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows', 'review'],
-    over_provisioned: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows', 'review'],
-    false_economy: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows', 'review'],
-    bottleneck: ['Open Workflows', '#/p/p-a/efficiency?settings=workflows', 'needs_user'],
-    check_oversubscribed: ['Project settings', '#/p/p-a/settings', 'needs_user'],
-    check_contention: ['Resource governor', '#/p/p-a/efficiency?settings=server.resources', 'needs_user'],
-    check_high_memory: ['Project settings', '#/p/p-a/settings', 'needs_user'],
-    check_flaky_timeouts: ['Project settings', '#/p/p-a/settings', 'failed'],
-    check_slow: ['Project settings', '#/p/p-a/settings', 'needs_user'],
-    merge_retest_overhead: ['Project settings', '#/p/p-a/settings', 'needs_user'],
-    runner_abort_rate: ['Open Subscriptions', '#/p/p-a/efficiency?settings=subscriptions', 'failed'],
-  } as const;
-  const suggestions = Object.keys(kinds).map((kind) => ({
-    kind, workflowSlug: 'feature', stepName: 'build', route: null, instead: 'claude/sonnet@medium', command: kind === 'check_flaky_timeouts' ? 'npm test' : null, detail: `Detail for ${kind}`,
-  }));
+  const suggestions = [
+    { kind: 'false_economy', workflowSlug: 'feature', stepName: 'build', route: 'codex/gpt-5', instead: 'claude/fable-5-2', command: null, detail: 'about $9.80 saved over this window' },
+    { kind: 'merge_retest_overhead', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm run check', detail: '4 retests failed 2 and took 420s in all' },
+    { kind: 'cache_bleed', workflowSlug: 'feature', stepName: 'review', route: 'agy/gemini-4-neon', instead: null, command: null, detail: 'Only 25% of prompt tokens came from cache' },
+    { kind: 'check_contention', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm test', detail: 'Waits 45s on average' },
+    { kind: 'runner_abort_rate', workflowSlug: null, stepName: null, route: 'agy/gemini', instead: null, command: null, detail: 'Aborted 4 of 10 dispatches' },
+    { kind: 'check_slow', workflowSlug: null, stepName: null, route: null, instead: null, command: 'pytest', detail: 'Takes 320s on average' },
+    { kind: 'bottleneck', workflowSlug: 'feature', stepName: 'build', route: null, instead: null, command: null, detail: '60% of all step time' },
+  ];
   await screen.answer('efficiency.report', reportOf({ suggestions }));
   tab('Quality & Models');
-  const recs = group('Recommendations');
-  expect(recs?.querySelector('[role="list"]')?.querySelectorAll('[role="listitem"]')).toHaveLength(11);
-  const cards = Array.from(recs?.querySelectorAll('[role="article"]') ?? []);
-  expect(cards).toHaveLength(11);
-  cards.forEach((card, index) => {
-    const [kind, [label, hash, tone]] = Object.entries(kinds)[index]!;
-    expect(card.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe(tone);
-    expect(card.textContent).toContain(`Detail for ${kind}`);
-    expect(card.textContent).toContain('Instead: claude/sonnet@medium');
-    expect(card.querySelector('code')?.textContent).toBe('claude/sonnet@medium');
-    window.location.hash = '#/p/p-a/efficiency';
-    const action = Array.from(card.querySelectorAll('button')).find((node) => node.textContent === label);
-    expect(action, label).toBeTruthy();
-    click(action);
-    expect(window.location.hash).toBe(hash);
-  });
-  expect(cards[7]?.textContent).toContain('npm test');
+  const recs = group('Top savings & bottlenecks')!;
+  expect(recs.textContent).toContain('7 advisor checks grouped into 7 · top 5 by impact');
+  const cards = Array.from(recs.querySelectorAll('[role="article"]'));
+  expect(cards).toHaveLength(5);
+  expect(cards[0]?.textContent).toContain('Route build from GPT-5 to Fable 5.2');
+  const workflowBtn = Array.from(cards[0]!.querySelectorAll('button')).find((node) => node.textContent === 'Open Workflows');
+  click(workflowBtn);
+  expect(window.location.hash).toBe('#/p/p-a/efficiency?settings=workflows');
+  window.location.hash = '#/p/p-a/efficiency';
+  const settingsCard = cards.find((c) => c.getAttribute('aria-label') === 'Merge retest overhead');
+  click(Array.from(settingsCard!.querySelectorAll('button')).find((node) => node.textContent === 'Project settings'));
+  expect(window.location.hash).toBe('#/p/p-a/settings');
 });

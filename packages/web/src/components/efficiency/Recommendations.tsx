@@ -1,96 +1,78 @@
-import type { RpcOutput } from '@relay-v3/contract';
-import { navigate, openSettings, projectHref } from '../../layouts/nav';
 import { Button } from '../relay/Button';
-import { FlatGroup, FlatList, FlatListRow } from '../relay/Panel';
-import { StatusIcon, type StatusTone } from '../relay/Status';
+import { StatusIcon } from '../relay/Status';
+import { groupAndRankSuggestions, MAX_TOP_SAVINGS, type Suggestion } from './recommendations-rank';
 
-type Suggestion = NonNullable<RpcOutput<'efficiency.report'>['suggestions']>[number];
-
-/** Each advisor rule's title and calm icon tone: the bad-actor check rules warn, the route rules inform. */
-const SUGGESTION: Readonly<Record<Suggestion['kind'], { readonly title: string; readonly tone: StatusTone }>> = {
-  cache_bleed: { title: 'Cache bleed', tone: 'review' },
-  over_provisioned: { title: 'Over-provisioned', tone: 'review' },
-  false_economy: { title: 'False economy', tone: 'review' },
-  bottleneck: { title: 'Bottleneck', tone: 'needs_user' },
-  check_oversubscribed: { title: 'Check oversubscribed', tone: 'needs_user' },
-  check_contention: { title: 'Lease contention', tone: 'needs_user' },
-  check_flaky_timeouts: { title: 'Flaky timeouts', tone: 'failed' },
-  check_high_memory: { title: 'High memory', tone: 'needs_user' },
-  check_slow: { title: 'Slow check', tone: 'needs_user' },
-  merge_retest_overhead: { title: 'Merge retest overhead', tone: 'needs_user' },
-  runner_abort_rate: { title: 'Runner aborts', tone: 'failed' },
-};
-
-interface Action {
-  readonly label: string;
-  readonly open: (projectId: string) => void;
-}
-
-const OPEN_WORKFLOWS: Action = { label: 'Open Workflows', open: () => openSettings('workflows') };
-const OPEN_SUBSCRIPTIONS: Action = { label: 'Open Subscriptions', open: () => openSettings('subscriptions') };
-const PROJECT_SETTINGS: Action = { label: 'Project settings', open: (projectId) => navigate(projectHref(projectId, 'settings')) };
-const RESOURCE_GOVERNOR: Action = { label: 'Resource governor', open: () => openSettings('server', 'resources') };
-
-/** Where each rule's fix lives: route and step advice in the workflows' slot lists, check advice in the project's checks or the host's governor. */
-const ACTION: Readonly<Record<Suggestion['kind'], Action>> = {
-  cache_bleed: OPEN_WORKFLOWS,
-  over_provisioned: OPEN_WORKFLOWS,
-  false_economy: OPEN_WORKFLOWS,
-  bottleneck: OPEN_WORKFLOWS,
-  check_oversubscribed: PROJECT_SETTINGS,
-  check_contention: RESOURCE_GOVERNOR,
-  check_flaky_timeouts: PROJECT_SETTINGS,
-  check_high_memory: PROJECT_SETTINGS,
-  check_slow: PROJECT_SETTINGS,
-  merge_retest_overhead: PROJECT_SETTINGS,
-  runner_abort_rate: OPEN_SUBSCRIPTIONS,
-};
-
-const REC_ROW_DIVIDER = 'before:right-4 before:left-11 hover:bg-transparent focus-within:bg-transparent md:before:right-3 md:before:left-10';
-
-function Recommendation({ suggestion, projectId }: { readonly suggestion: Suggestion; readonly projectId: string }) {
-  const rule = SUGGESTION[suggestion.kind];
-  const action = ACTION[suggestion.kind];
-  const subject = suggestion.command ?? suggestion.route ?? ([suggestion.workflowSlug, suggestion.stepName].filter((part) => part !== null).join(' · ') || null);
-  return (
-    <FlatListRow className={REC_ROW_DIVIDER}>
-      <div
-        role="article"
-        aria-label={rule.title}
-        className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 md:flex-nowrap md:px-3"
-      >
-        <StatusIcon tone={rule.tone} size={16} className="mt-0.5" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-[13px] leading-[18px] font-medium">{rule.title}</span>
-          {subject !== null && (
-            <p className="m-0 max-w-full truncate font-mono text-xs leading-[18px] text-muted-foreground">{subject}</p>
-          )}
-          <p className="m-0 pt-0.5 text-[13px] leading-5">{suggestion.detail}</p>
-          {suggestion.instead !== null && (
-            <p className="m-0 pt-0.5 text-xs leading-[18px] text-muted-foreground">
-              Instead: <code className="font-mono text-foreground">{suggestion.instead}</code>
-            </p>
-          )}
-        </div>
-        <div className="basis-full pl-7 md:shrink-0 md:basis-auto md:self-center md:pl-0">
-          <Button size="sm" onClick={() => action.open(projectId)}>{action.label}</Button>
-        </div>
-      </div>
-    </FlatListRow>
-  );
-}
-
-/** The advisor's suggestions: calm icon-led rule rows with what to change, why, and where to fix it. */
+/**
+ * Deduplicated, impact-ranked **Top savings & bottlenecks** (capped at 5 rows) with calm icon-led rule rows,
+ * recoverable dollar/time figures, and 1-click fix navigation.
+ */
 export function Recommendations({ suggestions, projectId }: { readonly suggestions: readonly Suggestion[]; readonly projectId: string }) {
+  const { totalGroups, items } = groupAndRankSuggestions(suggestions, MAX_TOP_SAVINGS);
+  const summary = totalGroups === 0
+    ? null
+    : items.length < totalGroups
+      ? `${suggestions.length} advisor checks grouped into ${totalGroups} · top ${items.length} by impact`
+      : `${suggestions.length} advisor ${suggestions.length === 1 ? 'check' : 'checks'} grouped into ${totalGroups} · ranked by impact`;
+
   return (
-    <FlatGroup label="Recommendations" count={suggestions.length} className="max-md:-mx-4">
-      {suggestions.length === 0
-        ? <p role="status" className="caption m-0 px-4 py-2.5 text-muted-foreground md:px-0">No recommendations: nothing in this window stands out.</p>
-        : (
-          <FlatList aria-label="Recommendations">
-            {suggestions.map((suggestion, index) => <Recommendation key={`${suggestion.kind}-${index}`} suggestion={suggestion} projectId={projectId} />)}
-          </FlatList>
-        )}
-    </FlatGroup>
+    <section aria-label="Top savings & bottlenecks" className="flex flex-col pt-2 tabular-nums">
+      <div className="mb-1.5 flex flex-wrap items-end justify-between gap-x-5 gap-y-1">
+        <h2 className="m-0 text-[19px] leading-tight font-semibold tracking-[-0.01em] text-foreground">Top savings &amp; bottlenecks</h2>
+        {summary !== null && <span className="text-[12.5px] text-muted-foreground">{summary}</span>}
+      </div>
+      <p className="mt-0.5 mb-4 text-[13.5px] text-muted-foreground">
+        Each line is one change. <strong className="font-medium text-foreground">Biggest recoverable cost first.</strong>
+      </p>
+      {items.length === 0 ? (
+        <p role="status" className="caption m-0 py-2.5 text-muted-foreground">No recommendations: nothing in this window stands out.</p>
+      ) : (
+        <ol aria-label="Top savings & bottlenecks" className="m-0 list-none p-0">
+          {items.map((item, idx) => (
+            <li
+              key={item.key}
+              role="article"
+              aria-label={item.rule.title}
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3.5 gap-y-1 border-t border-edge py-3.5 last:border-b sm:grid-cols-[28px_minmax(0,1fr)_auto]"
+            >
+              <span aria-hidden="true" className="hidden font-mono text-xs leading-[22px] font-medium text-muted-foreground sm:block">
+                {String(idx + 1).padStart(2, '0')}
+              </span>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <StatusIcon tone={item.rule.tone} size={14} />
+                  <span className="font-mono text-[10.5px] leading-none font-medium tracking-[0.05em] text-muted-foreground uppercase">
+                    {item.rule.tag}
+                  </span>
+                  <span className="text-[14px] leading-[20px] font-medium text-foreground">{item.headline}</span>
+                  {item.mergedCount > 1 && (
+                    <span className="font-mono text-[11px] text-muted-foreground">×{item.mergedCount}</span>
+                  )}
+                </div>
+                {item.subject !== null && item.subject !== item.headline && (
+                  <p className="m-0 max-w-full truncate font-mono text-xs leading-[18px] text-muted-foreground">{item.subject}</p>
+                )}
+                <p className="m-0 pt-0.5 text-[13px] leading-[1.45] text-muted-foreground">{item.suggestion.detail}</p>
+                {item.suggestion.instead !== null && (
+                  <p className="m-0 pt-0.5 text-xs leading-[18px] text-muted-foreground">
+                    Instead: <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[12px] text-foreground">{item.suggestion.instead}</code>
+                  </p>
+                )}
+              </div>
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                {item.impactLabel !== null && (
+                  <div className="text-right">
+                    <span className="block text-[18px] leading-[1.15] font-semibold whitespace-nowrap text-foreground tabular-nums">{item.impactLabel}</span>
+                    {item.impactSub !== null && (
+                      <span className="block text-[11.5px] leading-tight text-muted-foreground">{item.impactSub}</span>
+                    )}
+                  </div>
+                )}
+                <Button size="sm" onClick={() => item.action.open(projectId)}>{item.action.label}</Button>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }

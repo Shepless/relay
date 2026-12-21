@@ -176,12 +176,11 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
     <>
       <OverviewHeader phone={phone} tab={tab} onTab={setTab} window={window} onWindow={setWindow} refresh={refresh} />
       <Page gap={4}>
-        {/* Reserve the cost badge and wrapped uncosted-turn note even while the period loads. */}
         {loaded.status !== 'failed' && (
           <section
             aria-label="Key metrics"
             aria-busy={loaded.status === 'loading'}
-            className="shrink-0 @container @max-3xl:[&>.grid]:grid-cols-2 [&_.caption]:min-h-16 @4xl:[&_.caption]:min-h-12"
+            className="shrink-0 border-b border-edge"
           >
             {loaded.status === 'loading' ? <KpiStripSkeleton /> : <KpiStrip report={loaded.report} />}
           </section>

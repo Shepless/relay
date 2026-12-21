@@ -25,6 +25,8 @@ const stepModelRanking = object({
   dispatches: count,
   firstPassCount: count,
   firstPassRate: rate,
+  /** Share of first-attempt runs starting on this route that ultimately passed after retries/repairs; null when no first attempt ran. */
+  finalPassRate: rate,
   repairCount: count,
   repairRate: rate,
   totalCostUsd: usd,
@@ -32,6 +34,12 @@ const stepModelRanking = object({
   estimatedCostUsd: usd,
   costSource,
   avgCostUsd: usd,
+  /** Average first-attempt cost plus rework/repair/re-review cost caused by this route; null when no first attempt was priced. */
+  effectiveCostUsd: nullable(usd),
+  /** Total rework/repair/re-review cost attributed to failed first attempts on this route. */
+  reworkCostUsd: usd,
+  /** Total active milliseconds spent in rework/repair/re-review dispatches attributed to failed first attempts on this route. */
+  reworkActiveMs: count,
   totalActiveMs: count,
   avgActiveMs: count,
   inputTokens: count,

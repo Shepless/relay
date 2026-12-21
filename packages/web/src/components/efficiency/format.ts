@@ -14,6 +14,27 @@ export function span(ms: number | null): string {
   return `${(ms / 60_000).toFixed(1)} min`;
 }
 
+/** Milliseconds in compact editorial clock form: `45s`, `3m 40s`, `38m`, `2h 14m`. */
+export function clockSpan(ms: number | null): string {
+  if (ms === null) return DASH;
+  const totalSec = Math.max(0, Math.round(ms / 1_000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (totalMin < 10 && sec > 0) return `${totalMin}m ${sec}s`;
+  if (totalMin < 60) return `${totalMin}m`;
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+}
+
+/** Hours formatted cleanly for headline figures (`9.4h`, `38m`, `45s`). */
+export function compactHours(ms: number | null): string {
+  if (ms === null) return DASH;
+  if (ms < 3_600_000) return clockSpan(ms);
+  return `${(ms / 3_600_000).toFixed(1)}h`;
+}
+
 /** A 0..1 rate as a whole percent. */
 export const percent = (rate: number | null): string => (rate === null ? DASH : `${Math.round(rate * 100)}%`);
 

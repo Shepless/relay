@@ -180,9 +180,10 @@ test('efficiency.report reads check stats by phase, runner aborts and every over
 type Ranking = Parameters<typeof adviseEfficiency>[0][number];
 const route = (model: string, avgCostUsd: number, firstPassRate: number, costSource: Ranking['costSource']): Ranking => ({
   workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model, effort: null, speed: null,
-  dispatches: 10, firstPassCount: firstPassRate * 10, firstPassRate, repairCount: 0, repairRate: 0,
+  dispatches: 10, firstPassCount: firstPassRate * 10, firstPassRate, finalPassRate: firstPassRate, repairCount: 0, repairRate: 0,
   totalCostUsd: avgCostUsd * 10, reportedCostUsd: avgCostUsd * 10, estimatedCostUsd: 0, costSource,
-  avgCostUsd, totalActiveMs: 0, avgActiveMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,
+  avgCostUsd, effectiveCostUsd: costSource === 'unknown' ? null : avgCostUsd, reworkCostUsd: 0, reworkActiveMs: 0,
+  totalActiveMs: 0, avgActiveMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,
 });
 
 test('an unmetered route that reads $0.00 is never recommended over, or blamed against, a priced one', () => {
