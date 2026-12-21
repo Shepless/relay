@@ -224,7 +224,7 @@ function MachineShimmer() {
       <FlatList aria-label="Checking this machine" className="max-md:-mx-4">
         {[['w-2/5', 'w-3/5'], ['w-1/3', 'w-1/2'], ['w-2/5', 'w-2/5']].map(([titleW, subW], index) => (
           <FlatListRow key={index} className={cn(WIZARD_TILE_DIVIDER, 'hover:bg-transparent focus-within:bg-transparent')}>
-            <div className="flex min-h-[52px] items-center gap-3 px-4 py-2 max-md:min-h-[60px] md:px-3">
+            <div className="flex min-h-[52px] items-center gap-3 px-4 py-2 max-md:py-3 md:px-3">
               <Skeleton className="size-7 rounded-md" />
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <Skeleton className={cn('h-2.5', titleW)} />
@@ -467,7 +467,7 @@ function ConnectionsStep({ onBack, onLead, onOpen, dockerInstalled }: Connection
             const subId = needsDocker ? 'wizard-docker-hint' : undefined;
             return (
               <FlatListRow key={teaser.name} className={WIZARD_TILE_DIVIDER}>
-                <div className="flex min-h-[52px] min-w-0 items-center gap-3 px-4 py-2 max-md:min-h-[60px] md:px-3">
+                <div className="flex min-h-[52px] min-w-0 items-center gap-3 px-4 py-2 max-md:py-3 md:px-3">
                   {'brand' in teaser
                     ? <BrandIcon name={teaser.brand} size={16} tile className="size-7 rounded-md" />
                     : <IconTile icon={teaser.icon} />}

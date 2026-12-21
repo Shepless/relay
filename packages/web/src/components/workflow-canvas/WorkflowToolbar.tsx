@@ -117,7 +117,7 @@ export function PhoneToolbar({ workflow, origin, scopeLabel, unsaved, onPolicy, 
         aria-haspopup="dialog"
         aria-label={`Workflow: ${workflow.title}`}
         iconRight="chevrons-up-down"
-        className="h-9 min-w-0 flex-1 justify-between px-3 pointer-coarse:h-9"
+        className="h-9 min-w-0 flex-1 justify-between px-3"
         onClick={onPick}
       >
         <span className="inline-flex min-w-0 items-center gap-1.5">

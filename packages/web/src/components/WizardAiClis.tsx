@@ -83,7 +83,7 @@ export function ToolRow({ leading, label, optional, hint, tool, onSignIn, signIn
   const { tone, word } = TONE[tool.state];
   return (
     <FlatListRow className={WIZARD_TILE_DIVIDER}>
-      <div className="flex min-h-[52px] min-w-0 items-center gap-3 px-4 py-2 max-md:min-h-[60px] md:px-3">
+      <div className="flex min-h-[52px] min-w-0 items-center gap-3 px-4 py-2 max-md:py-3 md:px-3">
         {leading}
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-baseline gap-1.5">
