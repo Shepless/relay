@@ -100,6 +100,7 @@ test('the advisor flags cache bleed, an over-provisioned model, a false-economy 
     { kind: 'bottleneck', stepName: 'build', route: null, instead: null },
     { kind: 'bottleneck', stepName: 'review', route: null, instead: null },
   ]);
+  expect(suggestions.map((s) => s.savingUsd)).toEqual([undefined, 4.5, undefined, undefined, undefined]);
   expect(suggestions[1]?.detail).toContain('about $4.50 saved');
 });
 
@@ -108,7 +109,8 @@ type Time = Parameters<typeof adviseEfficiency>[1][number];
 
 /** A judged ranking row on the `fix` step; `rate` is null when the route only ran retries. */
 const ranking = (model: string, speed: 'standard' | 'fast' | null, avgCostUsd: number, rate: number | null): Ranking => ({
-  workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'fix', runner: 'claude', model, effort: null, speed,
+  workflowSlug: 'feature', workflowKind: 'delivery', stepType: 'agent', stepName: 'fix', runner: 'claude', model, effort: null, speed,
+  firstAttemptCount: rate === null ? 0 : 20, firstAttemptCostUsd: rate === null ? 0 : avgCostUsd * 20, firstAttemptActiveMs: 0, firstAttemptTokens: 0, reworkTokens: 0,
   dispatches: 20, firstPassCount: rate === null ? 0 : Math.round(rate * 20), firstPassRate: rate, finalPassRate: rate, repairCount: 0, repairRate: rate === null ? null : 0,
   totalCostUsd: avgCostUsd * 20, reportedCostUsd: avgCostUsd * 20, estimatedCostUsd: 0, costSource: 'reported',
   avgCostUsd, effectiveCostUsd: rate === null ? null : avgCostUsd, reworkCostUsd: 0, reworkActiveMs: 0,

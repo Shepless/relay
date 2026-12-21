@@ -77,7 +77,8 @@ test('step rankings group by workflow, step, model and effort in one indexed que
     ['research', 'answer', 'claude', 'opus', 1],
   ]);
   expect(rows[0]).toEqual({
-    workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
+    workflowSlug: 'feature', workflowKind: 'delivery', stepType: 'agent', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
+    firstAttemptCount: 2, firstAttemptCostUsd: 6, firstAttemptActiveMs: 3000, firstAttemptTokens: 5500, reworkTokens: 0,
     dispatches: 3, firstPassCount: 1, firstPassRate: 1 / 2, finalPassRate: 1 / 2, repairCount: 1, repairRate: 1 / 3,
     totalCostUsd: 7, avgCostUsd: 7 / 3, reportedCostUsd: 5, estimatedCostUsd: 2, costSource: 'mixed',
     effectiveCostUsd: 3, reworkCostUsd: 0, reworkActiveMs: 0, totalActiveMs: 4000, avgActiveMs: 1333,
@@ -145,9 +146,9 @@ test('step rankings compute effectiveCostUsd, finalPassRate, reworkCostUsd and r
     { id: 'r2-b1', run: 'r2', route: ['claude', 'opus', 'high'], repair: 1, cost: 0.5, source: 'reported', activeMs: 1000, createdAt: NOW - DAY + 10 },
     { id: 'r2-fix', run: 'r2', step: 'repair', stepType: 'repair', route: ['codex', 'gpt-5', null], cost: 0.4, source: 'estimated', activeMs: 2000, createdAt: NOW - DAY + 20 },
     // Run 3: review needs repair ($0.20), repair runs ($0.30, 1500ms), re-review succeeds ($0.25, 800ms).
-    { id: 'r3-rev1', run: 'r3', step: 'review', stepType: 'review', route: ['agy', 'gemini', null], repair: 1, cost: 0.2, source: 'estimated', activeMs: 500, createdAt: NOW - DAY + 30 },
+    { id: 'r3-rev1', run: 'r3', step: 'review', stepType: 'review', route: ['agy', 'gemini', null], repair: 1, tokens: [10, 20, 1], cost: 0.2, source: 'estimated', activeMs: 500, createdAt: NOW - DAY + 30 },
     { id: 'r3-fix', run: 'r3', step: 'repair', stepType: 'repair', route: ['codex', 'gpt-5', null], cost: 0.3, source: 'estimated', activeMs: 1500, createdAt: NOW - DAY + 30 },
-    { id: 'r3-rev2', run: 'r3', step: 'review', stepType: 'review', route: ['agy', 'gemini', null], attempt: 2, cost: 0.25, source: 'estimated', activeMs: 800, createdAt: NOW - DAY + 50 },
+    { id: 'r3-rev2', run: 'r3', step: 'review', stepType: 'review', route: ['agy', 'gemini', null], attempt: 2, tokens: [12, 30, 2], cost: 0.25, source: 'estimated', activeMs: 800, createdAt: NOW - DAY + 50 },
     // Run 4: unpriced build failed with no repair.
     { id: 'r4-b1', run: 'r4', route: ['codex', 'unpriced', null], outcome: 'failed', cost: 0, source: null, activeMs: 900, createdAt: NOW - DAY + 60 },
   ]);
@@ -160,10 +161,29 @@ test('step rankings compute effectiveCostUsd, finalPassRate, reworkCostUsd and r
   });
   expect(byKey.get('review:gemini')).toMatchObject({
     dispatches: 2, firstPassRate: 0, finalPassRate: 1, avgCostUsd: 0.225,
+    firstAttemptCount: 1, firstAttemptCostUsd: 0.2, firstAttemptActiveMs: 500, firstAttemptTokens: 31, reworkTokens: 44,
     effectiveCostUsd: 0.75, reworkCostUsd: 0.55, reworkActiveMs: 2300,
   });
   expect(byKey.get('build:unpriced')).toMatchObject({
     dispatches: 1, firstPassRate: 0, finalPassRate: 0, effectiveCostUsd: null, reworkCostUsd: 0, reworkActiveMs: 0,
   });
+  db.close();
+});
+
+test('only the failing step owns its retry or repair, even with tied timestamps and later failures', async () => {
+  const db = projectWith([
+    { id: 'plan', run: 'r', step: 'plan', outcome: 'failed' },
+    { id: 'build', run: 'r', outcome: 'failed' },
+    { id: 'retry', run: 'r', attempt: 2, cost: 0.1, activeMs: 100 },
+    { id: 'review', run: 'r', step: 'review', stepType: 'review', repair: 1, createdAt: NOW - 1 },
+    { id: 'repair', run: 'r', step: 'repair', stepType: 'repair', cost: 0.4, activeMs: 400, createdAt: NOW - 1 },
+    { id: 'later', run: 'r', step: 'review', stepType: 'review', attempt: 2, createdAt: NOW },
+  ]);
+  const rows = await rank(db, { until: NOW });
+  const step = (name: string) => rows.find((row) => row.stepName === name);
+  expect(step('plan')).toMatchObject({ finalPassRate: 0, reworkCostUsd: 0 });
+  expect(step('build')).toMatchObject({ finalPassRate: 1, effectiveCostUsd: 1.1, reworkCostUsd: 0.1, reworkActiveMs: 100 });
+  expect(step('review')).toMatchObject({ finalPassRate: 0, effectiveCostUsd: 1.4, reworkCostUsd: 0.4, reworkActiveMs: 400 });
+  expect(rows.reduce((sum, row) => sum + row.reworkCostUsd, 0)).toBe(0.5);
   db.close();
 });

@@ -43,8 +43,8 @@ test('stepTimes ranks runner-less command and merge steps beside model steps, th
     WHERE ended_at IS NOT NULL AND workflow_slug IS NOT NULL AND created_at >= 0 AND created_at < 1000`).all() as { detail: string }[];
   expect(plan.map((row) => row.detail).join('\n')).toContain('step_dispatches_step_time');
 
-  const bottlenecks = adviseEfficiency([], steps).filter((s) => s.kind === 'bottleneck').map((s) => s.stepName);
-  expect(bottlenecks).toEqual(['check', 'merge', 'build']);
+  const bottlenecks = adviseEfficiency([], steps).map((s) => [s.stepName, s.impactMs]);
+  expect(bottlenecks).toEqual([['check', 30_000], ['merge', 0], ['build', 0]]);
 });
 
 test('each bad-actor rule fires on its own signal, with an actionable detail', () => {
@@ -68,6 +68,7 @@ test('each bad-actor rule fires on its own signal, with an actionable detail', (
     { kind: 'merge_retest_overhead', command: 'npm test', route: null },
     { kind: 'runner_abort_rate', command: null, route: 'agy/gemini' },
   ]);
+  expect(found.map((s) => s.impactMs)).toEqual([undefined, 450_000, undefined, undefined, 4_000_000, 100_000, undefined]);
   expect(found[0]?.detail).toContain('RELAY_CPU_BUDGET');
   expect(found[1]?.detail).toContain('45s');
   expect(found[2]?.detail).toContain('Timed out 3 of 10');
@@ -179,7 +180,8 @@ test('efficiency.report reads check stats by phase, runner aborts and every over
 
 type Ranking = Parameters<typeof adviseEfficiency>[0][number];
 const route = (model: string, avgCostUsd: number, firstPassRate: number, costSource: Ranking['costSource']): Ranking => ({
-  workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model, effort: null, speed: null,
+  workflowSlug: 'feature', workflowKind: 'delivery', stepType: 'agent', stepName: 'build', runner: 'claude', model, effort: null, speed: null,
+  firstAttemptCount: 10, firstAttemptCostUsd: avgCostUsd * 10, firstAttemptActiveMs: 0, firstAttemptTokens: 0, reworkTokens: 0,
   dispatches: 10, firstPassCount: firstPassRate * 10, firstPassRate, finalPassRate: firstPassRate, repairCount: 0, repairRate: 0,
   totalCostUsd: avgCostUsd * 10, reportedCostUsd: avgCostUsd * 10, estimatedCostUsd: 0, costSource,
   avgCostUsd, effectiveCostUsd: costSource === 'unknown' ? null : avgCostUsd, reworkCostUsd: 0, reworkActiveMs: 0,

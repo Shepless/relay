@@ -2,22 +2,23 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { navigate, openSettings, projectHref } from '../../layouts/nav';
 import { formatModelName } from '../relay/StepRunner';
 import type { StatusTone } from '../relay/Status';
+import { compactHours, dollars } from './format';
 
 export type Suggestion = NonNullable<RpcOutput<'efficiency.report'>['suggestions']>[number];
 
-export interface SuggestionRule {
+interface SuggestionRule {
   readonly title: string;
   readonly tag: string;
   readonly tone: StatusTone;
   readonly priority: number;
 }
 
-export interface SuggestionAction {
+interface SuggestionAction {
   readonly label: string;
   readonly open: (projectId: string) => void;
 }
 
-export const SUGGESTION_RULES: Readonly<Record<Suggestion['kind'], SuggestionRule>> = {
+const SUGGESTION_RULES: Readonly<Record<Suggestion['kind'], SuggestionRule>> = {
   false_economy: { title: 'False economy', tag: 'False economy', tone: 'review', priority: 100 },
   over_provisioned: { title: 'Over-provisioned', tag: 'Over-provisioned', tone: 'review', priority: 90 },
   cache_bleed: { title: 'Cache bleed', tag: 'Cache bleed', tone: 'review', priority: 85 },
@@ -36,7 +37,7 @@ const OPEN_SUBSCRIPTIONS: SuggestionAction = { label: 'Open Subscriptions', open
 const PROJECT_SETTINGS: SuggestionAction = { label: 'Project settings', open: (projectId) => navigate(projectHref(projectId, 'settings')) };
 const RESOURCE_GOVERNOR: SuggestionAction = { label: 'Resource governor', open: () => openSettings('server', 'resources') };
 
-export const SUGGESTION_ACTIONS: Readonly<Record<Suggestion['kind'], SuggestionAction>> = {
+const SUGGESTION_ACTIONS: Readonly<Record<Suggestion['kind'], SuggestionAction>> = {
   cache_bleed: OPEN_WORKFLOWS,
   over_provisioned: OPEN_WORKFLOWS,
   false_economy: OPEN_WORKFLOWS,
@@ -52,7 +53,7 @@ export const SUGGESTION_ACTIONS: Readonly<Record<Suggestion['kind'], SuggestionA
 
 export const MAX_TOP_SAVINGS = 5;
 
-export interface RankedRecommendation {
+interface RankedRecommendation {
   readonly key: string;
   readonly suggestion: Suggestion;
   readonly rule: SuggestionRule;
@@ -62,7 +63,6 @@ export interface RankedRecommendation {
   readonly mergedCount: number;
   readonly impactLabel: string | null;
   readonly impactSub: string | null;
-  readonly sortScore: number;
 }
 
 function dedupeKeyOf(suggestion: Suggestion): string {
@@ -94,92 +94,57 @@ function headlineOf(suggestion: Suggestion, rule: SuggestionRule): string {
   return [suggestion.workflowSlug, suggestion.stepName].filter(Boolean).join(' · ') || rule.title;
 }
 
-function extractImpact(detail: string): { readonly usd: number; readonly sec: number; readonly pct: number } {
-  const usdMatch = /\$([0-9]+(?:\.[0-9]+)?)\s*(?:saved|per week|\/wk)?/i.exec(detail);
-  const savedMatch = /saved\s*\$([0-9]+(?:\.[0-9]+)?)/i.exec(detail);
-  const usd = savedMatch ? Number(savedMatch[1]) : usdMatch && /saved|window|week|cost/i.test(detail) ? Number(usdMatch[1]) : 0;
-  const secMatch = /(\d+)\s*s\b/.exec(detail);
-  const minMatch = /(\d+(?:\.\d+)?)\s*m\b/.exec(detail);
-  const hrMatch = /(\d+(?:\.\d+)?)\s*h\b/.exec(detail);
-  const sec = hrMatch ? Number(hrMatch[1]) * 3600 : minMatch ? Number(minMatch[1]) * 60 : secMatch ? Number(secMatch[1]) : 0;
-  const pctMatch = /(\d+)%/.exec(detail);
-  const pct = pctMatch ? Number(pctMatch[1]) : 0;
-  return {
-    usd: Number.isFinite(usd) ? usd : 0,
-    sec: Number.isFinite(sec) ? sec : 0,
-    pct: Number.isFinite(pct) ? pct : 0,
-  };
+function compareImpact(a: Suggestion, b: Suggestion): number {
+  return (b.savingUsd ?? 0) - (a.savingUsd ?? 0)
+    || (b.impactMs ?? 0) - (a.impactMs ?? 0)
+    || SUGGESTION_RULES[b.kind].priority - SUGGESTION_RULES[a.kind].priority;
 }
 
-function formatImpact(impact: { readonly usd: number; readonly sec: number; readonly pct: number }): {
-  readonly label: string | null;
-  readonly sub: string | null;
-} {
-  if (impact.usd > 0) {
-    return { label: `$${impact.usd.toFixed(2)}`, sub: 'est. saving' };
+function formatImpact({ kind, savingUsd, impactMs }: Suggestion) {
+  if (savingUsd !== undefined && savingUsd > 0) return { impactLabel: dollars(savingUsd), impactSub: 'est. saving' };
+  if (!impactMs) return { impactLabel: null, impactSub: null };
+  const impactLabel = compactHours(impactMs);
+  switch (kind) {
+    case 'check_contention': return { impactLabel, impactSub: 'est. lease wait' };
+    case 'bottleneck': return { impactLabel, impactSub: 'waiting & held' };
+    case 'merge_retest_overhead': return { impactLabel, impactSub: 'retest time' };
+    default: return { impactLabel, impactSub: 'total runtime' };
   }
-  if (impact.sec >= 3600) {
-    return { label: `${(impact.sec / 3600).toFixed(1)}h`, sub: 'recoverable' };
-  }
-  if (impact.sec >= 60) {
-    return { label: `${Math.round(impact.sec / 60)}m`, sub: 'recoverable' };
-  }
-  if (impact.sec > 0) {
-    return { label: `${Math.round(impact.sec)}s`, sub: 'avg wait' };
-  }
-  if (impact.pct > 0) {
-    return { label: `${impact.pct}%`, sub: 'share' };
-  }
-  return { label: null, sub: null };
 }
 
-/**
- * Deduplicates overlapping advisor findings by subject/kind, ranks by recoverable dollar/time impact (with rule
- * priority tie-breakers), and caps the rendered list at `limit` (default 5).
- */
+/** Keep the strongest example of an overlapping finding so duplicates never inflate its impact. */
 export function groupAndRankSuggestions(
   suggestions: readonly Suggestion[],
   limit = MAX_TOP_SAVINGS,
 ): { readonly totalGroups: number; readonly items: readonly RankedRecommendation[] } {
-  const groups = new Map<string, { primary: Suggestion; mergedCount: number; score: number; impact: ReturnType<typeof extractImpact> }>();
+  const groups = new Map<string, { primary: Suggestion; mergedCount: number }>();
   for (const suggestion of suggestions) {
     const key = dedupeKeyOf(suggestion);
-    const impact = extractImpact(suggestion.detail);
-    const rule = SUGGESTION_RULES[suggestion.kind];
-    // Dollars lead, then hours/minutes of recoverable time, then rule priority.
-    const score = impact.usd * 1000 + impact.sec * 0.1 + impact.pct * 2 + rule.priority;
     const existing = groups.get(key);
     if (!existing) {
-      groups.set(key, { primary: suggestion, mergedCount: 1, score, impact });
+      groups.set(key, { primary: suggestion, mergedCount: 1 });
     } else {
       existing.mergedCount += 1;
-      if (score > existing.score) {
-        existing.primary = suggestion;
-        existing.score = score;
-        existing.impact = impact;
-      }
+      if (compareImpact(suggestion, existing.primary) < 0) existing.primary = suggestion;
     }
   }
-  const ranked = [...groups.entries()]
-    .map(([key, entry]): RankedRecommendation => {
-      const rule = SUGGESTION_RULES[entry.primary.kind];
-      const action = SUGGESTION_ACTIONS[entry.primary.kind];
-      const subject = entry.primary.command ?? entry.primary.route
-        ?? ([entry.primary.workflowSlug, entry.primary.stepName].filter((part) => part !== null).join(' · ') || null);
-      const { label: impactLabel, sub: impactSub } = formatImpact(entry.impact);
+  const items = [...groups.entries()]
+    .sort(([keyA, a], [keyB, b]) => compareImpact(a.primary, b.primary) || keyA.localeCompare(keyB))
+    .slice(0, limit)
+    .map(([key, { primary, mergedCount }]): RankedRecommendation => {
+      const rule = SUGGESTION_RULES[primary.kind];
+      const subject = primary.command ?? primary.route
+        ?? ([primary.workflowSlug, primary.stepName].filter((part) => part !== null).join(' · ') || null);
       return {
         key,
-        suggestion: entry.primary,
+        suggestion: primary,
         rule,
-        action,
-        headline: headlineOf(entry.primary, rule),
+        action: SUGGESTION_ACTIONS[primary.kind],
+        headline: headlineOf(primary, rule),
         subject,
-        mergedCount: entry.mergedCount,
-        impactLabel,
-        impactSub,
-        sortScore: entry.score,
+        mergedCount,
+        ...formatImpact(primary),
       };
-    })
-    .sort((a, b) => b.sortScore - a.sortScore || a.key.localeCompare(b.key));
-  return { totalGroups: ranked.length, items: ranked.slice(0, limit) };
+    });
+  return { totalGroups: groups.size, items };
 }

@@ -155,15 +155,22 @@ test('runnerAbortStats() reads only the window through step_dispatches_efficienc
 test('the rankings keep walking their own index beside 015\'s step-time index, which reads command steps too', () => {
   const db = bigProject();
   const { sql } = readAndPlan(db, (store) => [store.stepRankings(WINDOW), store.stepRankings({ ...WINDOW, workflowSlug: 'feature' })]);
-  const ranked = planOf(db, sql[0] ?? '', [WINDOW.since, WINDOW.until]);
+  const rankingPlan = (statement: string, ...filters: string[]) =>
+    (db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all({ $until: WINDOW.until }, WINDOW.since, ...filters) as { detail: string }[])
+      .map((row) => row.detail).join('\n');
+  const ranked = rankingPlan(sql[0] ?? '');
   expect(ranked).toMatch(/INDEX step_dispatches_efficiency_time\b/);
   // A mixed dispatch's reported share is read from its own turns, never a scan of them.
   expect(ranked).toMatch(/SEARCH t USING INDEX turns_dispatch \(dispatch_id=\?\)/);
   // Post-repair rework and final-pass lookups seek step_dispatches_run_created with no scan or subquery temp B-tree.
-  expect(ranked).toMatch(/SEARCH r USING INDEX step_dispatches_run_created \(run_id=\? AND created_at>=?\?\)/);
+  expect(ranked).toMatch(/SEARCH r USING INDEX step_dispatches_run_created \(run_id=\? AND created_at>\? AND created_at<\?\)/);
   expect(ranked).not.toMatch(/^SCAN|AUTOMATIC/m);
   expect(ranked.match(/USE TEMP B-TREE.*/g)).toEqual(['USE TEMP B-TREE FOR GROUP BY', 'USE TEMP B-TREE FOR ORDER BY']);
-  expect(planOf(db, sql[1] ?? '', [WINDOW.since, WINDOW.until, 0])).toMatch(/INDEX step_dispatches_efficiency_workflow\b/);
+  expect(ranked).toMatch(/SEARCH intervening USING INDEX step_dispatches_run_created/);
+  const pinned = rankingPlan(sql[1] ?? '', 'feature');
+  expect(pinned).toMatch(/INDEX step_dispatches_efficiency_workflow\b/);
+  expect(pinned).not.toMatch(/^SCAN|AUTOMATIC/m);
+  expect(pinned.match(/USE TEMP B-TREE.*/g)).toEqual(ranked.match(/USE TEMP B-TREE.*/g));
 
   const stepTime = 'SELECT step_name, count(*) FROM step_dispatches WHERE ended_at IS NOT NULL AND created_at >= ? AND created_at < ? GROUP BY workflow_slug, step_name';
   expect(planOf(db, stepTime, [WINDOW.since, WINDOW.until])).toMatch(/^SEARCH step_dispatches USING INDEX step_dispatches_step_time\b/);

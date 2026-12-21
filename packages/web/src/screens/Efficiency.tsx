@@ -8,7 +8,7 @@ import { Recommendations } from '../components/efficiency/Recommendations';
 import { ReleaseDrilldownSheet } from '../components/efficiency/ReleaseDrilldownSheet';
 import { ReleaseTrendsSection } from '../components/efficiency/ReleaseTrendsSection';
 import { SliceWaterfallSheet } from '../components/efficiency/SliceWaterfallSheet';
-import { StepComparisonSection } from '../components/efficiency/StepComparisonSection';
+import { ModelFrontierSection } from '../components/efficiency/ModelFrontierSection';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
@@ -290,7 +290,7 @@ function ReportView({ projectId, report, tab, window, onShowLonger, onSelectRele
       {tab === 'quality' && (
         <>
           <DiagnosticsSection failures={report.failures} verdicts={report.verdicts} cacheByModel={report.cacheByModel} />
-          <StepComparisonSection rows={report.rows} />
+          <ModelFrontierSection rows={report.rows} />
           <Recommendations suggestions={report.suggestions ?? []} projectId={projectId} />
         </>
       )}

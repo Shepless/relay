@@ -75,7 +75,7 @@ const DEFAULT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
  */
 const RANKED = `ended_at IS NOT NULL AND runner_kind IS NOT NULL
   AND workflow_slug IS NOT NULL AND workflow_kind IS NOT NULL AND model_id IS NOT NULL
-  AND created_at >= ? AND created_at < ?`;
+  AND created_at >= ? AND created_at < $until`;
 
 /**
  * Optional filters the caller may pin. `workflow_slug` and `step_name` narrow the search of the workflow index;
@@ -95,38 +95,37 @@ const FILTERS = [
 const FIRST_PASS = "CASE WHEN attempt = 1 AND outcome = 'succeeded' AND required_repair = 0 THEN 1 END";
 
 /**
- * A first attempt that did not pass cleanly (`outcome` not succeeded or stamped `required_repair = 1`).
- * Used to attribute subsequent repair and same-step retry dispatches in the same run through `step_dispatches_run_created`.
+ * One failed first attempt owns its retries and repairs until a clean retry or another step's failure.
+ * Repairs are continuations, never a second owner. The run index orders equal timestamps by rowid,
+ * including when the runner opens a repair in the same millisecond as the failed review.
  */
-const NEEDS_REWORK = "(d.attempt = 1 AND (coalesce(d.outcome, '') <> 'succeeded' OR d.required_repair = 1))";
-const REWORK_MATCH = `r.run_id = d.run_id AND r.created_at >= d.created_at AND r.ended_at IS NOT NULL
-  AND (r.created_at > d.created_at OR r.id <> d.id)
-  AND (r.step_type = 'repair' OR (r.step_name = d.step_name AND r.attempt > d.attempt))`;
-const REWORK_COST = `CASE WHEN ${NEEDS_REWORK}
-  THEN (SELECT total(r.cost_usd) FROM step_dispatches AS r INDEXED BY step_dispatches_run_created WHERE ${REWORK_MATCH})
-  ELSE 0 END`;
-const REWORK_ACTIVE_MS = `CASE WHEN ${NEEDS_REWORK}
-  THEN (SELECT coalesce(sum(r.active_ms), 0) FROM step_dispatches AS r INDEXED BY step_dispatches_run_created WHERE ${REWORK_MATCH})
-  ELSE 0 END`;
-/**
- * Whether a first-attempt dispatch ultimately passed: cleanly on attempt 1, else by its latest finished retry of the
- * same step, or (for non-review steps that enter repair without incrementing their own attempt) a succeeded repair.
- * `ORDER BY r.created_at DESC LIMIT 1` walks `step_dispatches_run_created` backwards with no temp B-tree.
- */
-const FINAL_PASS = `CASE
-  WHEN d.attempt = 1 AND d.outcome = 'succeeded' AND d.required_repair = 0 THEN 1
-  WHEN d.attempt = 1 THEN coalesce(
-    (SELECT CASE WHEN r.outcome = 'succeeded' AND r.required_repair = 0 THEN 1 ELSE 0 END
-      FROM step_dispatches AS r INDEXED BY step_dispatches_run_created
-      WHERE r.run_id = d.run_id AND r.created_at >= d.created_at AND r.ended_at IS NOT NULL
-        AND r.step_name = d.step_name AND r.attempt > d.attempt
-      ORDER BY r.created_at DESC LIMIT 1),
-    CASE WHEN d.step_type <> 'review' AND EXISTS (
-      SELECT 1 FROM step_dispatches AS r INDEXED BY step_dispatches_run_created
-      WHERE r.run_id = d.run_id AND r.created_at >= d.created_at AND r.ended_at IS NOT NULL
-        AND r.step_type = 'repair' AND r.outcome = 'succeeded'
-    ) THEN 1 ELSE 0 END)
-  END`;
+const REWORK = `FROM step_dispatches AS r INDEXED BY step_dispatches_run_created
+  WHERE r.run_id = d.run_id AND (r.created_at, r.rowid) > (d.created_at, d.rowid)
+    AND r.created_at < $until AND r.ended_at IS NOT NULL
+    AND (r.step_type = 'repair' OR (r.step_name = d.step_name AND r.attempt > d.attempt))
+    AND NOT EXISTS (
+      SELECT 1 FROM step_dispatches AS intervening INDEXED BY step_dispatches_run_created
+      WHERE intervening.run_id = d.run_id AND intervening.ended_at IS NOT NULL
+        AND (intervening.created_at, intervening.rowid) > (d.created_at, d.rowid)
+        AND (intervening.created_at, intervening.rowid) < (r.created_at, r.rowid)
+        AND intervening.step_type <> 'repair'
+        AND CASE WHEN intervening.step_name = d.step_name
+          THEN intervening.outcome = 'succeeded' AND intervening.required_repair = 0
+          ELSE intervening.outcome IS NOT 'succeeded' OR intervening.required_repair = 1 END
+    )`;
+const NEEDS_REWORK = `d.attempt = 1 AND d.step_type <> 'repair'
+  AND (d.outcome IS NOT 'succeeded' OR d.required_repair = 1)`;
+const reworkTotal = (measure: string) =>
+  `coalesce(sum(CASE WHEN ${NEEDS_REWORK} THEN (SELECT sum(${measure}) ${REWORK}) END), 0)`;
+// A review needs a passing re-review. A repair alone can settle other steps.
+const FINAL_PASS = `CASE WHEN d.outcome = 'succeeded' AND d.required_repair = 0 THEN 1
+  WHEN ${NEEDS_REWORK} THEN coalesce((
+    SELECT CASE WHEN r.outcome = 'succeeded' AND r.required_repair = 0 THEN 1 ELSE 0 END
+    ${REWORK} AND (d.step_type <> 'review' OR r.step_name = d.step_name)
+    ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1
+  ), 0) ELSE 0 END`;
+const routeTokens = (alias: string) =>
+  `${alias}.input_tokens + ${alias}.output_tokens + ${alias}.cache_read_tokens + ${alias}.cache_write_tokens`;
 const HAS_COST = "(d.cost_source IN ('reported', 'estimated', 'mixed') OR (d.cost_source IS NULL AND d.cost_usd > 0))";
 
 /**
@@ -146,20 +145,23 @@ const COST_SPLIT = `total(cost_usd) - total(${ESTIMATED_USD}) AS reportedCostUsd
   count(CASE WHEN cost_source = 'estimated' THEN 1 END) AS estimatedDispatches,
   count(CASE WHEN cost_source = 'mixed' THEN 1 END) AS mixedDispatches`;
 
-const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflowKind, step_name AS stepName,
+const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflowKind, step_name AS stepName, step_type AS stepType,
   runner_kind AS runner, model_id AS model, effort, speed,
   count(*) AS dispatches,
+  count(*) FILTER (WHERE d.attempt = 1) AS firstAttemptCount,
+  total(d.cost_usd) FILTER (WHERE d.attempt = 1) AS firstAttemptCostUsd,
+  coalesce(sum(d.active_ms) FILTER (WHERE d.attempt = 1), 0) AS firstAttemptActiveMs,
+  coalesce(sum(${routeTokens('d')}) FILTER (WHERE d.attempt = 1), 0) AS firstAttemptTokens,
   count(${FIRST_PASS}) AS firstPassCount,
   CAST(count(${FIRST_PASS}) AS REAL) / nullif(count(CASE WHEN attempt = 1 THEN 1 END), 0) AS firstPassRate,
   CAST(sum(CASE WHEN d.attempt = 1 THEN ${FINAL_PASS} END) AS REAL) / nullif(count(CASE WHEN d.attempt = 1 THEN 1 END), 0) AS finalPassRate,
   sum(required_repair) AS repairCount,
   CAST(sum(required_repair) AS REAL) / count(*) AS repairRate,
   total(cost_usd) AS totalCostUsd, total(cost_usd) / count(*) AS avgCostUsd, ${COST_SPLIT},
-  CASE WHEN count(CASE WHEN d.attempt = 1 AND ${HAS_COST} THEN 1 END) > 0
-    THEN total(CASE WHEN d.attempt = 1 THEN d.cost_usd + ${REWORK_COST} ELSE 0 END) / count(CASE WHEN d.attempt = 1 THEN 1 END)
-  END AS effectiveCostUsd,
-  total(${REWORK_COST}) AS reworkCostUsd,
-  CAST(coalesce(sum(${REWORK_ACTIVE_MS}), 0) AS INTEGER) AS reworkActiveMs,
+  count(*) FILTER (WHERE d.attempt = 1 AND ${HAS_COST}) AS pricedFirstAttempts,
+  ${reworkTotal('r.cost_usd')} AS reworkCostUsd,
+  ${reworkTotal('r.active_ms')} AS reworkActiveMs,
+  ${reworkTotal(routeTokens('r'))} AS reworkTokens,
   sum(active_ms) AS totalActiveMs, CAST(round(avg(active_ms)) AS INTEGER) AS avgActiveMs,
   sum(input_tokens) AS inputTokens, sum(output_tokens) AS outputTokens,
   sum(cache_read_tokens) AS cacheReadTokens, sum(cache_write_tokens) AS cacheWriteTokens,
@@ -167,7 +169,7 @@ const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflo
     / nullif(sum(CASE WHEN ${CACHE_REPORTED} THEN input_tokens + cache_read_tokens + cache_write_tokens END), 0)
     AS cacheHitRate`;
 
-const GROUPING = 'workflow_slug, workflow_kind, step_name, runner_kind, model_id, effort, speed';
+const GROUPING = 'workflow_slug, workflow_kind, step_name, step_type, runner_kind, model_id, effort, speed';
 
 /**
  * Since project.db 015 a second partial index leads with `created_at` (`step_dispatches_step_time`, every finished
@@ -177,7 +179,8 @@ const RANKED_BY_TIME = 'step_dispatches AS d INDEXED BY step_dispatches_efficien
 const RANKED_BY_WORKFLOW = 'step_dispatches AS d INDEXED BY step_dispatches_efficiency_workflow';
 
 /** A ranking row as selected, before its dispatch counts by cost source become one `costSource`. */
-type RankingRow = Omit<StepRanking, 'costSource'> & {
+type RankingRow = Omit<StepRanking, 'costSource' | 'effectiveCostUsd'> & {
+  readonly pricedFirstAttempts: number;
   readonly reportedDispatches: number;
   readonly estimatedDispatches: number;
   readonly mixedDispatches: number;
@@ -320,10 +323,13 @@ export class EfficiencyStore {
       WHERE ${RANKED}${pinned.map(([, column]) => ` AND ${column} = ?`).join('')}
       GROUP BY ${GROUPING}
       ORDER BY workflow_slug, step_name, firstPassRate DESC NULLS LAST, avgCostUsd, runner_kind, model_id, effort, speed`;
-    const values: SQLInputValue[] = [since, until, ...pinned.map(([key]) => filter[key] ?? null)];
-    const rows = this.conn.prepare(sql).all(...values) as unknown as RankingRow[];
-    return rows.map(({ reportedDispatches, estimatedDispatches, mixedDispatches, ...row }) =>
-      ({ ...row, costSource: costSourceOf(reportedDispatches, estimatedDispatches, mixedDispatches) }));
+    const values: SQLInputValue[] = [since, ...pinned.map(([key]) => filter[key] ?? null)];
+    const rows = this.conn.prepare(sql).all({ $until: until }, ...values) as unknown as RankingRow[];
+    return rows.map(({ reportedDispatches, estimatedDispatches, mixedDispatches, pricedFirstAttempts, ...row }) => ({
+      ...row,
+      effectiveCostUsd: pricedFirstAttempts > 0 ? (row.firstAttemptCostUsd + row.reworkCostUsd) / row.firstAttemptCount : null,
+      costSource: costSourceOf(reportedDispatches, estimatedDispatches, mixedDispatches),
+    }));
   }
 
   /** Each check command's runs created in `[since, until)`, one row per phase: outcomes, durations and resource measures, longest in all first. */

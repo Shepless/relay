@@ -180,7 +180,8 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     name: 'efficiency.stepRankings',
     input: { workflowKind: 'release', stepName: 'release_notes', since: 0 },
     output: { rows: [{
-      workflowSlug: 'release', workflowKind: 'release', stepName: 'release_notes', runner: 'claude', model: 'sonnet', effort: null, speed: 'fast',
+      workflowSlug: 'release', workflowKind: 'release', stepType: 'agent', stepName: 'release_notes', runner: 'claude', model: 'sonnet', effort: null, speed: 'fast',
+      firstAttemptCount: 4, firstAttemptCostUsd: 2, firstAttemptActiveMs: 400, firstAttemptTokens: 12, reworkTokens: 4,
       dispatches: 4, firstPassCount: 3, firstPassRate: 0.75, finalPassRate: 1, repairCount: 1, repairRate: 0.25, totalCostUsd: 2, avgCostUsd: 0.5,
       reportedCostUsd: 1.5, estimatedCostUsd: 0.5, costSource: 'mixed', effectiveCostUsd: 0.75, reworkCostUsd: 1, reworkActiveMs: 120,
       totalActiveMs: 400, avgActiveMs: 100, inputTokens: 9, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,

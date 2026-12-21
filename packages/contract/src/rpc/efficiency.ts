@@ -18,11 +18,16 @@ const stepModelRanking = object({
   workflowSlug: name,
   workflowKind,
   stepName: name,
+  stepType: name,
   runner,
   model: name,
   effort: nullable(effort),
   speed: nullable(speed),
   dispatches: count,
+  firstAttemptCount: count,
+  firstAttemptCostUsd: usd,
+  firstAttemptActiveMs: count,
+  firstAttemptTokens: count,
   firstPassCount: count,
   firstPassRate: rate,
   /** Share of first-attempt runs starting on this route that ultimately passed after retries/repairs; null when no first attempt ran. */
@@ -40,6 +45,7 @@ const stepModelRanking = object({
   reworkCostUsd: usd,
   /** Total active milliseconds spent in rework/repair/re-review dispatches attributed to failed first attempts on this route. */
   reworkActiveMs: count,
+  reworkTokens: count,
   totalActiveMs: count,
   avgActiveMs: count,
   inputTokens: count,
@@ -111,6 +117,10 @@ const suggestion = object({
   command: optional(nullable(string(1))),
   /** The folder `command` ran in when it is not the repository root. */
   cwd: optional(string(1)),
+  /** Estimated saving over the report window, only for a priced alternative. */
+  savingUsd: optional(usd),
+  /** Time affected over the window (wait, check runtime or retest overhead), not a guaranteed saving. */
+  impactMs: optional(count),
   detail: string(),
 });
 

@@ -110,6 +110,7 @@ function overProvisioned(steps: readonly StepRanking[][]): Suggestion[] {
     const saving = (row.avgCostUsd - cheaper.avgCostUsd) * row.dispatches;
     return [{
       kind: 'over_provisioned', workflowSlug: row.workflowSlug, stepName: row.stepName, route: routeOf(row), instead: routeOf(cheaper),
+      savingUsd: saving,
       detail: `${routeOf(cheaper)} passes first time as often for ${usd(cheaper.avgCostUsd)} a dispatch against ${usd(row.avgCostUsd)}: about ${usd(saving)} saved over this window`,
     }];
   }));
@@ -143,6 +144,7 @@ function bottlenecks(steps: readonly StepTime[]): Suggestion[] {
     .slice(0, TOP_BOTTLENECKS);
   return slowest.map((step) => ({
     kind: 'bottleneck', workflowSlug: step.workflowSlug, stepName: step.stepName, route: null, instead: null,
+    impactMs: step.waitMs + step.heldMs,
     detail: `${percent(spent(step) / total)} of all step time (active ${Math.round(step.activeMs / 1000)}s, waiting ${Math.round(step.waitMs / 1000)}s, held ${Math.round(step.heldMs / 1000)}s)`,
   }));
 }
@@ -154,11 +156,12 @@ const PHASE_LABEL: Readonly<Record<CheckStat['phase'], string>> = { initial: '',
 const subfolderOf = (check: CheckStat): string | undefined => (check.cwd === undefined || check.cwd === '.' ? undefined : check.cwd);
 
 /** A suggestion about one check command in one folder and phase, the detail led by the folder and phase unless it is the root's initial check. */
-const aboutCheck = (kind: Suggestion['kind'], check: CheckStat, detail: string): Suggestion => {
+const aboutCheck = (kind: Suggestion['kind'], check: CheckStat, detail: string, impactMs?: number): Suggestion => {
   const cwd = subfolderOf(check);
   const lead = [cwd, check.phase === 'initial' ? undefined : PHASE_LABEL[check.phase]].filter((part) => part !== undefined).join(' · ');
   return {
     kind, workflowSlug: null, stepName: null, route: null, instead: null, command: check.command,
+    ...(impactMs === undefined ? {} : { impactMs }),
     ...(cwd === undefined ? {} : { cwd }), detail: lead === '' ? detail : `${lead}: ${detail}`,
   };
 };
@@ -183,7 +186,8 @@ const checkContention = (checks: readonly CheckStat[]): Suggestion[] => worstChe
     && check.avgLeaseWaitMs >= check.avgDurationMs * CONTENTION_SHARE,
   (check) => check.avgLeaseWaitMs ?? 0,
   (check) => aboutCheck('check_contention', check,
-    `Waits ${seconds(check.avgLeaseWaitMs ?? 0)} on average (up to ${seconds(check.maxLeaseWaitMs ?? 0)}) for a test lease before a ${seconds(check.avgDurationMs)} run${check.maxHostLoadPeak === null ? '' : `, host load peaking at ${check.maxHostLoadPeak.toFixed(1)}`}: run fewer slices at once or move it to a cheaper, narrower check`));
+    `Waits ${seconds(check.avgLeaseWaitMs ?? 0)} on average (up to ${seconds(check.maxLeaseWaitMs ?? 0)}) for a test lease before a ${seconds(check.avgDurationMs)} run${check.maxHostLoadPeak === null ? '' : `, host load peaking at ${check.maxHostLoadPeak.toFixed(1)}`}: run fewer slices at once or move it to a cheaper, narrower check`,
+    (check.avgLeaseWaitMs ?? 0) * check.measuredRuns));
 
 const timeoutShare = (check: CheckStat): number => (check.runs > 0 ? check.timedOut / check.runs : 0);
 const checkFlakyTimeouts = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
@@ -202,7 +206,8 @@ const checkSlow = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(ch
   (check) => check.runs >= MIN_CHECK_RUNS && check.avgDurationMs >= SLOW_CHECK_MS,
   (check) => check.avgDurationMs,
   (check) => aboutCheck('check_slow', check,
-    `Takes ${seconds(check.avgDurationMs)} on average (longest ${seconds(check.maxDurationMs)}) over ${check.runs} runs, ${seconds(check.totalDurationMs)} in all: run only the affected tests on repair, or split the suite`));
+    `Takes ${seconds(check.avgDurationMs)} on average (longest ${seconds(check.maxDurationMs)}) over ${check.runs} runs, ${seconds(check.totalDurationMs)} in all: run only the affected tests on repair, or split the suite`,
+    check.totalDurationMs));
 
 const failShare = (check: CheckStat): number => (check.runs > 0 ? check.failed / check.runs : 0);
 /** Retests after merging main that often fail or take long: the slice waits on main and is checked twice. */
@@ -211,7 +216,8 @@ const mergeRetestOverhead = (checks: readonly CheckStat[]): Suggestion[] => wors
     && (failShare(check) >= RETEST_FAIL_SHARE || check.totalDurationMs >= RETEST_TOTAL_MS),
   (check) => check.totalDurationMs,
   (check) => aboutCheck('merge_retest_overhead', check,
-    `${check.runs} retests after merging main failed ${check.failed} (${percent(failShare(check))}) and took ${seconds(check.totalDurationMs)} in all: merge slices that touch the same files one after another, or keep slices smaller so main moves less under each`));
+    `${check.runs} retests after merging main failed ${check.failed} (${percent(failShare(check))}) and took ${seconds(check.totalDurationMs)} in all: merge slices that touch the same files one after another, or keep slices smaller so main moves less under each`,
+    check.totalDurationMs));
 
 function runnerAbortRate(aborts: readonly RunnerAbortStat[]): Suggestion[] {
   const label = (row: RunnerAbortStat): string => (row.model === null ? row.runner : `${row.runner}/${row.model}`);

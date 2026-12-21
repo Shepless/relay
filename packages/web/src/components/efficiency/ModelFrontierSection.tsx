@@ -234,7 +234,7 @@ function renderRouteRow(item: RouteBarItem, axisMax: number, mode: RoutesCountMo
       : `${dollars(item.solidValue)} first pass${mode === 'with_rework' ? `, ${dollars(item.reworkValue)} rework` : ''}`;
   const costVal = row.costSource === 'unknown'
     ? costText(null, row.costSource)
-    : `${item.estimated ? '~' : ''}${dollars(row.totalCostUsd + (mode === 'with_rework' ? row.reworkCostUsd : 0))}`;
+    : `${item.estimated ? '~' : ''}${dollars(item.totalCostUsd)}`;
   const subParts = [row.stepName, row.runner, row.effort, row.speed].filter((part) => part !== null);
   return (
     <EditorialBarRow
@@ -251,7 +251,7 @@ function renderRouteRow(item: RouteBarItem, axisMax: number, mode: RoutesCountMo
       cells={[
         { value: row.dispatches, mobileLabel: 'Runs' },
         { value: percent(row.firstPassRate), mobileLabel: '1st' },
-        { value: clockSpan(row.totalActiveMs + (mode === 'with_rework' ? row.reworkActiveMs : 0)), mobileLabel: 'Time' },
+        { value: clockSpan(item.totalActiveMs), mobileLabel: 'Time' },
         { value: costVal, lead: true, emphasized: true },
         { value: `${compactTokens(item.totalTokens)} · ${percent(row.cacheHitRate)}`, mobileLabel: 'Tok', dim: true },
       ]}
@@ -328,7 +328,7 @@ function FrontierPlotBlock({ frontier }: { readonly frontier: ReturnType<typeof 
 }
 
 const defaultRole = (counts: Readonly<Record<StepRoleFilter, number>>): StepRoleFilter =>
-  (counts.all > 0 ? 'all' : counts.thinking > 0 ? 'thinking' : 'all');
+  (counts.all > 0 ? 'all' : counts.repair > 0 ? 'repair' : counts.thinking > 0 ? 'thinking' : 'all');
 
 /**
  * Efficiency v2 `Cost vs. first-pass quality` frontier dumbbell plot, paired trajectory leaderboard,

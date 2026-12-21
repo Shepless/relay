@@ -21,11 +21,13 @@ export const STEP_ROLE_ITEMS: readonly { readonly value: StepRoleFilter; readonl
 
 function matchesStepRole(row: RankingRow, role: StepRoleFilter): boolean {
   if (role === 'thinking') return row.workflowKind === 'thinking';
-  if (role === 'all') return row.workflowKind === 'delivery';
+  if (row.workflowKind !== 'delivery') return false;
+  // The initiating route already includes the repair. Show its executor only in the repair breakdown.
+  if (row.stepType === 'repair') return role === 'repair';
+  if (role === 'all') return true;
   const name = row.stepName.toLowerCase();
-  if (role === 'build') return row.workflowKind === 'delivery' && (name === 'build' || name.includes('build') || name.includes('code') || name === 'fix');
-  if (role === 'review') return row.workflowKind === 'delivery' && name.includes('review');
-  return row.workflowKind === 'delivery' && name.includes('repair');
+  if (role === 'build') return name.includes('build') || name.includes('code') || name === 'fix';
+  return role === 'review' && (row.stepType === 'review' || name.includes('review'));
 }
 
 export function stepRoleCounts(rows: readonly RankingRow[]): Readonly<Record<StepRoleFilter, number>> {
@@ -47,7 +49,7 @@ export interface FrontierPoint {
   readonly shortLabel: string;
   readonly effort: string | null;
   readonly speed: string | null;
-  readonly dispatches: number;
+  readonly firstAttempts: number;
   readonly costSource: RankingRow['costSource'];
   readonly shape: ModelGlyphShape;
   readonly color: string;
@@ -95,56 +97,49 @@ export function buildFrontier(rows: readonly RankingRow[], role: StepRoleFilter)
     model: string;
     effort: string | null;
     speed: string | null;
-    dispatches: number;
+    firstAttempts: number;
     reported: boolean;
     estimated: boolean;
     fpCostSum: number;
     effCostSum: number;
     fpRateSum: number;
     finalRateSum: number;
-    rateWeight: number;
-    costWeight: number;
   }>();
 
   for (const row of filtered) {
-    if (row.firstPassRate === null || row.costSource === 'unknown') continue;
+    if (row.firstPassRate === null || row.effectiveCostUsd === null || row.firstAttemptCount === 0) continue;
     const key = routeOf(row);
-    const weight = Math.max(1, row.dispatches);
-    const eff = row.effectiveCostUsd ?? row.avgCostUsd;
+    const weight = row.firstAttemptCount;
     const finalRate = row.finalPassRate ?? row.firstPassRate;
     const bucket = buckets.get(key) ?? {
       runner: row.runner,
       model: row.model,
       effort: row.effort,
       speed: row.speed,
-      dispatches: 0,
+      firstAttempts: 0,
       reported: false,
       estimated: false,
       fpCostSum: 0,
       effCostSum: 0,
       fpRateSum: 0,
       finalRateSum: 0,
-      rateWeight: 0,
-      costWeight: 0,
     };
-    bucket.dispatches += row.dispatches;
+    bucket.firstAttempts += weight;
     bucket.reported = bucket.reported || row.costSource === 'reported' || row.costSource === 'mixed';
     bucket.estimated = bucket.estimated || row.costSource === 'estimated' || row.costSource === 'mixed';
-    bucket.fpCostSum += row.avgCostUsd * weight;
-    bucket.effCostSum += eff * weight;
+    bucket.fpCostSum += row.firstAttemptCostUsd;
+    bucket.effCostSum += row.effectiveCostUsd * weight;
     bucket.fpRateSum += row.firstPassRate * weight;
     bucket.finalRateSum += finalRate * weight;
-    bucket.costWeight += weight;
-    bucket.rateWeight += weight;
     buckets.set(key, bucket);
   }
 
   const points: FrontierPoint[] = [...buckets.entries()]
     .map(([key, b]) => {
-      const firstPassCostUsd = b.fpCostSum / b.costWeight;
-      const effectiveCostUsd = Math.max(firstPassCostUsd, b.effCostSum / b.costWeight);
-      const firstPassRate = b.fpRateSum / b.rateWeight;
-      const finalPassRate = Math.max(firstPassRate, b.finalRateSum / b.rateWeight);
+      const firstPassCostUsd = b.fpCostSum / b.firstAttempts;
+      const effectiveCostUsd = Math.max(firstPassCostUsd, b.effCostSum / b.firstAttempts);
+      const firstPassRate = b.fpRateSum / b.firstAttempts;
+      const finalPassRate = Math.max(firstPassRate, b.finalRateSum / b.firstAttempts);
       const visual = modelVisualOf(b.runner, b.model);
       const costSource: RankingRow['costSource'] = b.reported && b.estimated ? 'mixed' : b.estimated ? 'estimated' : 'reported';
       return {
@@ -154,7 +149,7 @@ export function buildFrontier(rows: readonly RankingRow[], role: StepRoleFilter)
         shortLabel: shortModelLabel(b.model),
         effort: b.effort,
         speed: b.speed,
-        dispatches: b.dispatches,
+        firstAttempts: b.firstAttempts,
         costSource,
         shape: visual.shape,
         color: visual.color,
@@ -168,12 +163,12 @@ export function buildFrontier(rows: readonly RankingRow[], role: StepRoleFilter)
     .sort((a, b) => a.effectiveCostUsd - b.effectiveCostUsd || b.finalPassRate - a.finalPassRate || a.key.localeCompare(b.key));
 
   if (points.length === 0) return { points, mean: null };
-  const totalWeight = points.reduce((sum, p) => sum + p.dispatches, 0);
+  const totalWeight = points.reduce((sum, p) => sum + p.firstAttempts, 0);
   const mean = {
-    firstPassCostUsd: points.reduce((sum, p) => sum + p.firstPassCostUsd * p.dispatches, 0) / totalWeight,
-    effectiveCostUsd: points.reduce((sum, p) => sum + p.effectiveCostUsd * p.dispatches, 0) / totalWeight,
-    firstPassRate: points.reduce((sum, p) => sum + p.firstPassRate * p.dispatches, 0) / totalWeight,
-    finalPassRate: points.reduce((sum, p) => sum + p.finalPassRate * p.dispatches, 0) / totalWeight,
+    firstPassCostUsd: points.reduce((sum, p) => sum + p.firstPassCostUsd * p.firstAttempts, 0) / totalWeight,
+    effectiveCostUsd: points.reduce((sum, p) => sum + p.effectiveCostUsd * p.firstAttempts, 0) / totalWeight,
+    firstPassRate: points.reduce((sum, p) => sum + p.firstPassRate * p.firstAttempts, 0) / totalWeight,
+    finalPassRate: points.reduce((sum, p) => sum + p.finalPassRate * p.firstAttempts, 0) / totalWeight,
   };
   return { points, mean };
 }
@@ -205,6 +200,8 @@ export interface RouteBarItem {
   readonly solidValue: number;
   readonly reworkValue: number;
   readonly totalValue: number;
+  readonly totalCostUsd: number;
+  readonly totalActiveMs: number;
   readonly totalTokens: number;
   readonly estimated: boolean;
 }
@@ -218,21 +215,16 @@ export interface RoutesTableData {
   readonly totalCostUsd: number;
 }
 
-const totalTokensOf = (row: RankingRow): number =>
-  row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens;
-
-function measureOf(row: RankingRow, mode: RoutesCountMode, measure: RoutesMeasure): { readonly solid: number; readonly rework: number } {
-  const includeRework = mode === 'with_rework';
-  if (measure === 'time') {
-    return { solid: row.totalActiveMs, rework: includeRework ? row.reworkActiveMs : 0 };
-  }
-  if (measure === 'tokens') {
-    const tokens = totalTokensOf(row);
-    const reworkShare = row.totalCostUsd > 0 && row.reworkCostUsd > 0 ? Math.min(1, row.reworkCostUsd / row.totalCostUsd) : 0;
-    const reworkTokens = includeRework ? Math.round(tokens * reworkShare) : 0;
-    return { solid: tokens, rework: reworkTokens };
-  }
-  return { solid: row.totalCostUsd, rework: includeRework ? row.reworkCostUsd : 0 };
+function routeMeasures(row: RankingRow, mode: RoutesCountMode) {
+  const split = (solid: number, extra: number) => {
+    const rework = mode === 'with_rework' ? extra : 0;
+    return { solid, rework, total: solid + rework };
+  };
+  return {
+    cost: split(row.firstAttemptCostUsd, row.reworkCostUsd),
+    time: split(row.firstAttemptActiveMs, row.reworkActiveMs),
+    tokens: split(row.firstAttemptTokens, row.reworkTokens),
+  };
 }
 
 function formatTick(value: number, measure: RoutesMeasure): string {
@@ -251,17 +243,20 @@ export function buildRoutesTable(
   const filtered = rows.filter((row) => matchesStepRole(row, role));
   const items: RouteBarItem[] = filtered
     .map((row) => {
-      const { solid, rework } = measureOf(row, mode, measure);
+      const measures = routeMeasures(row, mode);
+      const { solid, rework, total } = measures[measure];
       const visual = modelVisualOf(row.runner, row.model);
       return {
-        key: `${row.workflowSlug}:${row.stepName}:${routeOf(row)}`,
+        key: `${row.workflowSlug}:${row.stepName}:${row.stepType}:${routeOf(row)}`,
         row,
         shape: visual.shape,
         color: visual.color,
         solidValue: solid,
         reworkValue: rework,
-        totalValue: solid + rework,
-        totalTokens: totalTokensOf(row),
+        totalValue: total,
+        totalCostUsd: measures.cost.total,
+        totalActiveMs: measures.time.total,
+        totalTokens: measures.tokens.total,
         estimated: row.costSource === 'estimated' || row.costSource === 'mixed',
       };
     })
@@ -274,6 +269,6 @@ export function buildRoutesTable(
   const axisMax = niceAxisMax(rawMax > 0 ? rawMax : 1);
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => formatTick(axisMax * f, measure));
   const totalDispatches = filtered.reduce((sum, row) => sum + row.dispatches, 0);
-  const totalCostUsd = filtered.reduce((sum, row) => sum + row.totalCostUsd + (mode === 'with_rework' ? row.reworkCostUsd : 0), 0);
+  const totalCostUsd = items.reduce((sum, item) => sum + item.totalCostUsd, 0);
   return { primary, lowSample, axisMax, ticks, totalDispatches, totalCostUsd };
 }

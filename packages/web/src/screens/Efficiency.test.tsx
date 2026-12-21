@@ -27,7 +27,8 @@ const NOW = 100 * DAY;
 const MIN = 60_000;
 const SLICE = '11111111-1111-4111-8111-111111111111';
 const RANKING = {
-  workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
+  workflowSlug: 'feature', workflowKind: 'delivery', stepType: 'agent', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
+  firstAttemptCount: 4, firstAttemptCostUsd: 2.4, firstAttemptActiveMs: 480_000, firstAttemptTokens: 2400, reworkTokens: 600,
   dispatches: 4, firstPassCount: 3, firstPassRate: 0.75, finalPassRate: 1, repairCount: 1, repairRate: 0.25, totalCostUsd: 2.4, avgCostUsd: 0.6,
   reportedCostUsd: 2.4, estimatedCostUsd: 0, costSource: 'reported', effectiveCostUsd: 0.75, reworkCostUsd: 0.6, reworkActiveMs: 120_000,
   totalActiveMs: 480_000, avgActiveMs: 120_000, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 800, cacheWriteTokens: 100, cacheHitRate: null,
@@ -112,7 +113,11 @@ test('compact 24h to 90d window selector reads again over the chosen window, sho
   ]);
   await screen.answer('efficiency.report', reportOf(), 2);
   expect(document.querySelector('table')).toBeNull();
-  await screen.answer('efficiency.report', reportOf({ rows: [], checkStats: [], releases: [] }));
+  await screen.answer('efficiency.report', reportOf({ rows: [
+    { ...RANKING, dispatches: 6 },
+    { ...RANKING, stepType: 'repair', stepName: 'fix', firstPassCount: 4, firstPassRate: 1, reworkCostUsd: 0 },
+  ], checkStats: [], releases: [] }));
+  expect(panel('Key metrics')?.textContent).toContain('75%3 of 4 first attempts passed');
   tab('Spend & Time');
   expect(checkRows()).toEqual([]);
 });
@@ -264,29 +269,41 @@ test('Quality & Models renders FlatGroup diagnostics, 2D frontier plot + leaderb
   expect(routesTable.textContent).toContain('Gemini 4 Argon');
 });
 
-test('Top savings & bottlenecks deduplicates and caps advisor findings at 5 rows with 1-click fix navigation', async () => {
+test('Top savings merges the same route across workflows and caps the ranked result at five', async () => {
   const screen = renderPage();
+  const route = { kind: 'over_provisioned', workflowSlug: 'feature', stepName: 'build', route: 'claude/opus', instead: 'claude/sonnet', detail: '' };
   const suggestions = [
-    { kind: 'false_economy', workflowSlug: 'feature', stepName: 'build', route: 'codex/gpt-5', instead: 'claude/fable-5-2', command: null, detail: 'about $9.80 saved over this window' },
-    { kind: 'merge_retest_overhead', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm run check', detail: '4 retests failed 2 and took 420s in all' },
-    { kind: 'cache_bleed', workflowSlug: 'feature', stepName: 'review', route: 'agy/gemini-4-neon', instead: null, command: null, detail: 'Only 25% of prompt tokens came from cache' },
-    { kind: 'check_contention', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm test', detail: 'Waits 45s on average' },
-    { kind: 'runner_abort_rate', workflowSlug: null, stepName: null, route: 'agy/gemini', instead: null, command: null, detail: 'Aborted 4 of 10 dispatches' },
-    { kind: 'check_slow', workflowSlug: null, stepName: null, route: null, instead: null, command: 'pytest', detail: 'Takes 320s on average' },
-    { kind: 'bottleneck', workflowSlug: 'feature', stepName: 'build', route: null, instead: null, command: null, detail: '60% of all step time' },
+    { ...route, savingUsd: 1 },
+    { ...route, workflowSlug: 'bugfix', savingUsd: 3 },
+    ...['a', 'b', 'c', 'd', 'e'].map((command) => ({
+      kind: 'check_slow', workflowSlug: null, stepName: null, route: null, instead: null, command, impactMs: 1_000_000, detail: '',
+    })),
   ];
   await screen.answer('efficiency.report', reportOf({ suggestions }));
   tab('Quality & Models');
   const recs = group('Top savings & bottlenecks')!;
-  expect(recs.textContent).toContain('7 advisor checks grouped into 7 · top 5 by impact');
-  const cards = Array.from(recs.querySelectorAll('[role="article"]'));
+  expect(recs.textContent).toContain('7 advisor checks grouped into 6 · top 5 by impact');
+  const cards = recs.querySelectorAll('[role="article"]');
   expect(cards).toHaveLength(5);
-  expect(cards[0]?.textContent).toContain('Route build from GPT-5 to Fable 5.2');
-  const workflowBtn = Array.from(cards[0]!.querySelectorAll('button')).find((node) => node.textContent === 'Open Workflows');
-  click(workflowBtn);
-  expect(window.location.hash).toBe('#/p/p-a/efficiency?settings=workflows');
-  window.location.hash = '#/p/p-a/efficiency';
-  const settingsCard = cards.find((c) => c.getAttribute('aria-label') === 'Merge retest overhead');
-  click(Array.from(settingsCard!.querySelectorAll('button')).find((node) => node.textContent === 'Project settings'));
-  expect(window.location.hash).toBe('#/p/p-a/settings');
+  expect(cards[0]?.textContent).toContain('×2');
+  expect(cards[0]?.textContent).toContain('$3.00');
+});
+
+test.each([
+  [['cache_bleed', 'false_economy', 'over_provisioned', 'bottleneck'], '#/p/p-a/efficiency?settings=workflows'],
+  [['check_oversubscribed', 'check_flaky_timeouts', 'check_high_memory', 'check_slow', 'merge_retest_overhead'], '#/p/p-a/settings'],
+  [['check_contention'], '#/p/p-a/efficiency?settings=server.resources'],
+  [['runner_abort_rate'], '#/p/p-a/efficiency?settings=subscriptions'],
+] as const)('advisor actions for %j open their fix destination', async (kinds, destination) => {
+  const screen = renderPage();
+  const suggestions = kinds.map((kind) => ({ kind, workflowSlug: null, stepName: null, route: null, instead: null, detail: '' }));
+  await screen.answer('efficiency.report', reportOf({ suggestions }));
+  tab('Quality & Models');
+  const buttons = group('Top savings & bottlenecks')!.querySelectorAll('[role="article"] button');
+  expect(buttons).toHaveLength(kinds.length);
+  for (const action of Array.from(buttons)) {
+    window.location.hash = '#/p/p-a/efficiency';
+    click(action);
+    expect(window.location.hash).toBe(destination);
+  }
 });

@@ -162,13 +162,14 @@ function timeKpi(releases: readonly Release[], timeSplit: Report['timeSplit'] | 
 }
 
 function firstPassKpi(releases: readonly Release[], rows: readonly Report['rows'][number][], cacheByModel: Report['cacheByModel']) {
-  const totalDispatches = rows.reduce((sum, r) => sum + r.dispatches, 0);
-  const totalFirstPass = rows.reduce((sum, r) => sum + r.firstPassCount, 0);
+  const initialSteps = rows.filter((row) => row.stepType !== 'repair');
+  const firstAttempts = initialSteps.reduce((sum, r) => sum + r.firstAttemptCount, 0);
+  const totalFirstPass = initialSteps.reduce((sum, r) => sum + r.firstPassCount, 0);
   const releaseRate = weightedMean(releases, (r) => r.firstPassRate, (r) => r.sliceCount);
-  const rate = releaseRate ?? (totalDispatches > 0 ? totalFirstPass / totalDispatches : null);
+  const rate = releaseRate ?? (firstAttempts > 0 ? totalFirstPass / firstAttempts : null);
   const cacheHit = cacheHitRate(cacheByModel);
-  const countText = totalDispatches > 0
-    ? `${totalFirstPass} of ${totalDispatches} dispatches passed first time`
+  const countText = releaseRate === null && firstAttempts > 0
+    ? `${totalFirstPass} of ${firstAttempts} first attempts passed`
     : 'Slices that passed first time';
   return {
     value: percent(rate),
