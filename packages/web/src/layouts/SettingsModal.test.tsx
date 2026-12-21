@@ -93,7 +93,7 @@ test('opening Settings over a page is one Back entry and closing steps back over
   expect(modal()).toBeNull();
   // Back from here leaves the page rather than needing a second press
   expect(window.history.length).toBe(length + 1);
-  expect(window.history.state).toEqual({ relayTrail: 0 });
+  expect(window.history.state).toEqual({ relayTrail: 0, relayStack: ['#/p/p1/work?tab=board'] });
   window.history.replaceState(null, '', '#/p/p1/work?tab=board&settings=server');
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   click(buttonNamed('Close', modal() as HTMLElement));
@@ -104,11 +104,11 @@ test('the dock icon of the open section closes it the same way Back would', asyn
   renderAt('#/home');
   await settle();
   act(() => dockIcon('server').click());
-  expect(window.history.state).toEqual({ relayTrail: 1, relaySettingsPushed: true });
+  expect(window.history.state).toEqual({ relayTrail: 1, relayStack: ['#/home', '#/home?settings=server'], relaySettingsPushed: true });
   act(() => dockIcon('server').click());
   await settleBack();
   expect(window.location.hash).toBe('#/home');
-  expect(window.history.state).toEqual({ relayTrail: 0 }); // on the page's own entry, not a replaced copy of the overlay's
+  expect(window.history.state).toEqual({ relayTrail: 0, relayStack: ['#/home'] }); // on the page's own entry, not a replaced copy of the overlay's
   expect(modal()).toBeNull();
 });
 test('the modal keeps showing its screen and tab while it fades out', async () => {

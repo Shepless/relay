@@ -10,6 +10,7 @@ import { RelaySocket } from './transport/ws';
 // The pages are out of scope: each renders a marker, so only routing is under test.
 vi.mock('./screens/Home', () => ({ Home: () => <p>Home page</p> }));
 vi.mock('./screens/LeadChat', () => ({ LeadChat: ({ projectId }: { projectId: string }) => <p>Lead of {projectId}</p> }));
+vi.mock('./screens/Releases', () => ({ Releases: ({ projectId }: { projectId: string }) => <p>Releases of {projectId}</p> }));
 vi.mock('./screens/Efficiency', () => ({ Efficiency: () => null }));
 vi.mock('./screens/SystemSettings', () => ({ SystemSettings: () => <p>General page</p> }));
 // The Workflows chunk stays pending until the test lets it load, to watch the Settings modal meanwhile.
@@ -322,4 +323,48 @@ test('after one successful host read, a later error or loading status keeps show
   expect(document.querySelector('header')).not.toBeNull();
   expect(document.querySelector('[role="status"][aria-busy="true"]')).toBeNull();
   act(() => app.root.unmount());
+});
+
+test('direct load onto a known project screen seeds Home and Lead parents without triggering motion-screen', async () => {
+  const releasesApp = renderApp('#/p/p1/releases');
+  await releasesApp.projects('p1');
+  await settle();
+  const releases = Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Releases of p1')!;
+  expect(window.location.hash).toBe('#/p/p1/releases');
+  expect(releases.parentElement?.className).not.toContain('motion-screen');
+  expect(window.history.state).toEqual({
+    relayTrail: 2,
+    relayStack: ['#/home', '#/p/p1/lead', '#/p/p1/releases'],
+  });
+  await act(() => new Promise<void>((resolve) => {
+    window.addEventListener('popstate', () => resolve(), { once: true });
+    window.history.back();
+  }));
+  await settle();
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  await act(() => new Promise<void>((resolve) => {
+    window.addEventListener('popstate', () => resolve(), { once: true });
+    window.history.back();
+  }));
+  await settle();
+  expect(window.location.hash).toBe('#/home');
+  act(() => releasesApp.root.unmount());
+
+  const leadApp = renderApp('#/p/p1/lead');
+  await leadApp.projects('p1');
+  await settle();
+  const lead = Array.from(document.querySelectorAll('p')).find((each) => each.textContent === 'Lead of p1')!;
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  expect(lead.parentElement?.className).not.toContain('motion-screen');
+  expect(window.history.state).toEqual({
+    relayTrail: 1,
+    relayStack: ['#/home', '#/p/p1/lead'],
+  });
+  await act(() => new Promise<void>((resolve) => {
+    window.addEventListener('popstate', () => resolve(), { once: true });
+    window.history.back();
+  }));
+  await settle();
+  expect(window.location.hash).toBe('#/home');
+  act(() => leadApp.root.unmount());
 });

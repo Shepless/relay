@@ -241,11 +241,15 @@ function syncDrillState(hash: string): DrillDirection {
 
 const SETTINGS_PUSHED = 'relaySettingsPushed';
 const TRAIL_INDEX = 'relayTrail';
+const TRAIL_STACK = 'relayStack';
+
+type NavRank = 0 | 1 | 2 | 3 | 4;
 
 interface PendingHistoryOp {
   readonly kind: 'push' | 'replace';
   readonly href: string;
   readonly idx: number;
+  readonly stack: readonly string[];
   readonly opensSettings: boolean;
 }
 
@@ -254,11 +258,28 @@ interface PendingUnwind {
   ops: PendingHistoryOp[];
 }
 
+type SpineChange =
+  | { readonly kind: 'noop' }
+  | { readonly kind: 'unwind'; readonly idx: number; readonly href: string }
+  | { readonly kind: 'replace'; readonly cutIdx: number; readonly entries: readonly string[]; readonly startKind: 'replace' | 'push'; readonly opensSettings?: boolean };
+
 let trail: string[] = [];
 let trailCursor = -1;
 let pendingHref: string | null = null;
 let pendingUnwind: PendingUnwind | null = null;
 let windowListenersAttached = false;
+
+const navRankOf = (location: AppLocation): NavRank => {
+  if (location.kind !== 'project') return 0;
+  if (location.screen === 'lead') return 1;
+  return Math.min(4, 2 + navDepthOf(location)) as NavRank;
+};
+
+const isLeadOf = (location: AppLocation, projectId: string): boolean =>
+  location.kind === 'project' && location.projectId === projectId && location.screen === 'lead';
+
+const isBareLead = (location: AppLocation): location is Extract<AppLocation, { readonly kind: 'project' }> =>
+  location.kind === 'project' && location.screen === 'lead' && !hasParam(location.params, 'chat') && location.settings === null;
 
 const stateObj = (state: unknown): Record<string, unknown> | null =>
   state !== null && typeof state === 'object' ? (state as Record<string, unknown>) : null;
@@ -266,6 +287,12 @@ const stateObj = (state: unknown): Record<string, unknown> | null =>
 const trailIndexOf = (state: unknown): number | null => {
   const value = stateObj(state)?.[TRAIL_INDEX];
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+};
+
+const stackOf = (state: unknown, idx: number, currentCanon: string): string[] | null => {
+  const raw = stateObj(state)?.[TRAIL_STACK];
+  if (!Array.isArray(raw) || raw.length !== idx + 1 || raw[idx] !== currentCanon) return null;
+  return raw.every((entry): entry is string => typeof entry === 'string') ? [...raw] : null;
 };
 
 const canonicalHref = (href: string): string => {
@@ -279,23 +306,38 @@ const notify = (): void => {
 
 const applyHistoryOp = (op: PendingHistoryOp): void => {
   if (op.kind === 'replace') {
-    window.history.replaceState({ ...stateObj(window.history.state), [TRAIL_INDEX]: op.idx }, '', op.href);
+    const nextState: Record<string, unknown> = {
+      ...stateObj(window.history.state),
+      [TRAIL_INDEX]: op.idx,
+      [TRAIL_STACK]: op.stack,
+    };
+    if (parseHash(op.href).settings === null) delete nextState[SETTINGS_PUSHED];
+    window.history.replaceState(nextState, '', op.href);
     return;
   }
-  const nextState: Record<string, unknown> = { [TRAIL_INDEX]: op.idx };
+  const nextState: Record<string, unknown> = { [TRAIL_INDEX]: op.idx, [TRAIL_STACK]: op.stack };
   if (op.opensSettings) nextState[SETTINGS_PUSHED] = true;
   window.history.pushState(nextState, '', op.href);
 };
 
-const syncTrailFromBrowser = (): void => {
-  const idx = trailIndexOf(window.history.state);
-  const currentCanon = canonicalHref(window.location.hash);
+const restoreTrail = (idx: number | null, currentCanon: string): boolean => {
   if (idx !== null && idx < trail.length && trail[idx] === currentCanon) {
     trailCursor = idx;
-  } else {
-    trail = [];
-    trailCursor = -1;
+    return true;
   }
+  const restored = idx === null ? null : stackOf(window.history.state, idx, currentCanon);
+  if (restored !== null && idx !== null) {
+    trail = restored;
+    trailCursor = idx;
+    return true;
+  }
+  return false;
+};
+
+const syncTrailFromBrowser = (): void => {
+  if (restoreTrail(trailIndexOf(window.history.state), canonicalHref(window.location.hash))) return;
+  trail = [];
+  trailCursor = -1;
 };
 
 function handlePopState(): void {
@@ -338,28 +380,86 @@ function attachWindowListeners(): void {
 
 function ensureTrail(currentCanon: string): void {
   if (pendingUnwind !== null) return;
-  const idx = trailIndexOf(window.history.state);
-  if (idx !== null && idx < trail.length && trail[idx] === currentCanon) {
-    trailCursor = idx;
-    return;
-  }
+  if (restoreTrail(trailIndexOf(window.history.state), currentCanon)) return;
   trail = [currentCanon];
   trailCursor = 0;
-  window.history.replaceState({ ...stateObj(window.history.state), [TRAIL_INDEX]: 0 }, '', window.location.href);
+  window.history.replaceState(
+    { ...stateObj(window.history.state), [TRAIL_INDEX]: 0, [TRAIL_STACK]: [currentCanon] },
+    '',
+    window.location.href,
+  );
 }
 
-const isClimbingUp = (current: AppLocation, next: AppLocation): boolean =>
-  current.kind === 'project' && next.kind === 'project'
-  && screenKeyOf(current) === screenKeyOf(next)
-  && navDepthOf(next) < navDepthOf(current);
-
-function recordHistoryOp(op: PendingHistoryOp): void {
-  if (pendingUnwind !== null) {
-    pendingUnwind.ops.push(op);
-    pendingHref = op.href;
-    return;
+const findLastBareMatch = (projectId: string): number => {
+  for (let i = trailCursor; i >= 0; i -= 1) {
+    const entry = parseHash(trail[i] ?? '');
+    if (isLeadOf(entry, projectId) && entry.settings === null) return i;
   }
-  applyHistoryOp(op);
+  return -1;
+};
+
+const activeTrailProjectId = (): string | null => {
+  for (let i = trailCursor; i >= 0; i -= 1) {
+    const entry = parseHash(trail[i] ?? '');
+    if (entry.settings === null) return entry.kind === 'project' ? entry.projectId : null;
+  }
+  return null;
+};
+
+const firstMatchingIndex = (predicate: (entry: AppLocation) => boolean): number => {
+  for (let i = 0; i <= trailCursor; i += 1) {
+    if (predicate(parseHash(trail[i] ?? ''))) return i;
+  }
+  return -1;
+};
+
+const isSameProjectCut = (entry: AppLocation, nextLoc: Extract<AppLocation, { readonly kind: 'project' }>, nextRank: NavRank): boolean => {
+  if (entry.settings !== null) return true;
+  if (entry.kind !== 'project' || entry.projectId !== nextLoc.projectId) return false;
+  if (navRankOf(entry) >= nextRank) return true;
+  return nextRank >= 2 && entry.screen !== 'lead' && entry.screen !== nextLoc.screen;
+};
+
+function planProjectChange(nextLoc: Extract<AppLocation, { readonly kind: 'project' }>, nextCanon: string): SpineChange {
+  const nextRank = navRankOf(nextLoc);
+  if (activeTrailProjectId() === nextLoc.projectId) {
+    const cutIdx = firstMatchingIndex((entry) => isSameProjectCut(entry, nextLoc, nextRank));
+    return cutIdx >= 0
+      ? { kind: 'replace', cutIdx, entries: [nextCanon], startKind: 'replace' }
+      : { kind: 'replace', cutIdx: trailCursor + 1, entries: [nextCanon], startKind: 'push' };
+  }
+  const entries = nextRank === 1 ? [nextCanon] : [projectHref(nextLoc.projectId, 'lead'), nextCanon];
+  const anchorIdx = firstMatchingIndex((entry) => entry.settings !== null || entry.kind === 'project');
+  return anchorIdx >= 0
+    ? { kind: 'replace', cutIdx: anchorIdx, entries, startKind: 'replace' }
+    : { kind: 'replace', cutIdx: trailCursor + 1, entries, startKind: 'push' };
+}
+
+function planSettingsChange(currentLoc: AppLocation, nextLoc: AppLocation, nextCanon: string): SpineChange | null {
+  if (currentLoc.settings === null && nextLoc.settings !== null) {
+    return { kind: 'replace', cutIdx: trailCursor + 1, entries: [nextCanon], startKind: 'push', opensSettings: true };
+  }
+  if (currentLoc.settings !== null && nextLoc.settings !== null) {
+    return { kind: 'replace', cutIdx: trailCursor, entries: [nextCanon], startKind: 'replace' };
+  }
+  return null;
+}
+
+function planSpineChange(currentLoc: AppLocation, nextLoc: AppLocation, nextCanon: string): SpineChange {
+  const settingsChange = planSettingsChange(currentLoc, nextLoc, nextCanon);
+  if (settingsChange !== null) return settingsChange;
+  const rewindIdx = trailCursor > 0 ? trail.lastIndexOf(nextCanon, trailCursor - 1) : -1;
+  if (rewindIdx >= 0) return { kind: 'unwind', idx: rewindIdx, href: nextCanon };
+  if (isBareLead(nextLoc)) {
+    const leadIdx = findLastBareMatch(nextLoc.projectId);
+    if (leadIdx === trailCursor) return { kind: 'noop' };
+    if (leadIdx >= 0) return { kind: 'unwind', idx: leadIdx, href: trail[leadIdx] ?? nextCanon };
+  }
+  if (nextLoc.kind !== 'project') {
+    const homeIdx = firstMatchingIndex((entry) => entry.settings !== null || navRankOf(entry) === 0);
+    return { kind: 'replace', cutIdx: homeIdx >= 0 ? homeIdx : trailCursor, entries: [nextCanon], startKind: 'replace' };
+  }
+  return planProjectChange(nextLoc, nextCanon);
 }
 
 function unwindTo(rewindIdx: number, nextCanon: string): void {
@@ -384,6 +484,40 @@ function unwindTo(rewindIdx: number, nextCanon: string): void {
   window.history.go(delta);
 }
 
+function commitHistoryOps(cutIdx: number, entries: readonly string[], startKind: 'replace' | 'push', opensSettings = false): void {
+  trail = [...trail.slice(0, cutIdx), ...entries];
+  trailCursor = trail.length - 1;
+  const ops: PendingHistoryOp[] = entries.map((href, offset) => ({
+    kind: offset === 0 ? startKind : 'push',
+    href,
+    idx: cutIdx + offset,
+    stack: trail.slice(0, cutIdx + offset + 1),
+    opensSettings: opensSettings && offset === 0,
+  }));
+  const currentIdx = trailIndexOf(window.history.state) ?? cutIdx;
+  if (pendingUnwind === null && cutIdx >= currentIdx) {
+    for (const op of ops) applyHistoryOp(op);
+    pendingHref = null;
+    notify();
+    return;
+  }
+  pendingHref = entries[entries.length - 1] ?? null;
+  if (pendingUnwind !== null) {
+    if (cutIdx >= pendingUnwind.targetIdx) {
+      const keepCount = pendingUnwind.ops.findLastIndex((op) => op.idx < cutIdx);
+      pendingUnwind.ops = [...pendingUnwind.ops.slice(0, keepCount + 1), ...ops];
+    } else {
+      pendingUnwind.targetIdx = cutIdx;
+      pendingUnwind.ops = ops;
+    }
+    notify();
+    return;
+  }
+  pendingUnwind = { targetIdx: cutIdx, ops };
+  notify();
+  window.history.go(cutIdx - currentIdx);
+}
+
 function subscribe(listener: () => void): () => void {
   attachWindowListeners();
   listeners.add(listener);
@@ -394,9 +528,36 @@ function subscribe(listener: () => void): () => void {
 }
 
 /**
- * Goes to `href`: a new Back entry by default, or with `replace` in place of the current one (redirects, aliases,
- * clearing transient parameters). Revisiting an earlier trail entry unwinds browser history back to it so Back never
- * loops; climbing up a drill hierarchy from a direct deep link replaces in place so Back never returns to the closed child.
+ * Seeds missing `#/home` (and `#/p/<id>/lead` for non-Lead screens) beneath a directly loaded project entry so Browser
+ * Back follows `Screen → Lead → Home` without changing the active hash or firing navigation listeners.
+ */
+export function seedProjectHierarchy(location: AppLocation): void {
+  if (typeof window === 'undefined' || pendingUnwind !== null || location.kind !== 'project') return;
+  attachWindowListeners();
+  const currentCanon = canonicalHref(window.location.hash);
+  ensureTrail(currentCanon);
+  const idx = trailIndexOf(window.history.state);
+  if (idx !== null && idx > 0) return;
+  const parents = location.screen === 'lead'
+    ? [homeHref()]
+    : [homeHref(), projectHref(location.projectId, 'lead')];
+  const nextStack = [...parents, currentCanon];
+  const currentState = stateObj(window.history.state);
+  window.history.replaceState({ [TRAIL_INDEX]: 0, [TRAIL_STACK]: [parents[0]] }, '', parents[0]);
+  for (let i = 1; i < parents.length; i += 1) {
+    window.history.pushState({ [TRAIL_INDEX]: i, [TRAIL_STACK]: nextStack.slice(0, i + 1) }, '', parents[i]);
+  }
+  const top = nextStack.length - 1;
+  window.history.pushState({ ...currentState, [TRAIL_INDEX]: top, [TRAIL_STACK]: nextStack }, '', currentCanon);
+  trail = nextStack;
+  trailCursor = top;
+}
+
+/**
+ * Goes to `href` while enforcing the rank-based spine (`0: home`, `1: lead`, `2: sibling screen`, `3: drill-1`,
+ * `4: drill-2`, plus a 1-step `?settings=` overlay). `replace` swaps the current entry in place. Revisiting an earlier
+ * entry or bare `#/p/<id>/lead` unwinds back to it; sibling screens replace at rank 2 above Lead Chat; switching
+ * projects resets directly above Home.
  */
 export function navigate(href: string, options: { readonly replace?: boolean } = {}): void {
   const current = currentHash();
@@ -406,32 +567,17 @@ export function navigate(href: string, options: { readonly replace?: boolean } =
   const nextCanon = canonicalHref(href);
   ensureTrail(currentCanon);
 
-  const currentLoc = parseHash(current);
-  const nextLoc = parseHash(href);
   if (options.replace === true) {
-    trail[trailCursor] = nextCanon;
-    recordHistoryOp({ kind: 'replace', href, idx: trailCursor, opensSettings: false });
-    notify();
+    commitHistoryOps(trailCursor, [nextCanon], 'replace');
     return;
   }
-  const rewindIdx = trailCursor > 0 ? trail.lastIndexOf(nextCanon, trailCursor - 1) : -1;
-  if (rewindIdx >= 0) {
-    unwindTo(rewindIdx, nextCanon);
+  const plan = planSpineChange(parseHash(current), parseHash(href), nextCanon);
+  if (plan.kind === 'noop') return;
+  if (plan.kind === 'unwind') {
+    unwindTo(plan.idx, plan.href);
     return;
   }
-  if (isClimbingUp(currentLoc, nextLoc)) {
-    trail[trailCursor] = nextCanon;
-    recordHistoryOp({ kind: 'replace', href, idx: trailCursor, opensSettings: false });
-    notify();
-    return;
-  }
-  const opensSettings = currentLoc.settings === null && nextLoc.settings !== null;
-  trail = trail.slice(0, trailCursor + 1);
-  trail.push(nextCanon);
-  trailCursor = trail.length - 1;
-  // Remembered on the entry itself, so closing can step Back over it instead of stacking a copy of the page beneath.
-  recordHistoryOp({ kind: 'push', href, idx: trailCursor, opensSettings });
-  notify();
+  commitHistoryOps(plan.cutIdx, plan.entries, plan.startKind, plan.opensSettings);
 }
 
 /**

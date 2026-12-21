@@ -8,7 +8,7 @@ import { Skeleton } from './components/relay/Extras';
 import { EmptyState } from './components/relay/Panel';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
-import { homeHref, navigate, projectHref, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
+import { homeHref, navigate, projectHref, seedProjectHierarchy, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
 import { SettingsModal } from './layouts/SettingsModal';
 // Not lazy: it shows while the server is going away, when no chunk can be fetched.
 import { UpdateSplash } from './components/UpdateSplash';
@@ -159,6 +159,9 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
   // Only a project the host knows is opened: an unknown one is never subscribed to, so no engine wakes for it.
   const known = (projectId: string | null) => (projectId !== null && projectIds?.has(projectId) === true ? projectId : null);
   const projectId = known(location.kind === 'project' ? location.projectId : null);
+  useEffect(() => {
+    if (target === null && location.kind === 'project' && projectId !== null) seedProjectHierarchy(location);
+  }, [target, location, projectId]);
   const [unreadScreens, markUnread] = useUnreadScreens();
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Nothing of the app paints before the host answers: on a fresh install the first thing seen is the wizard, never Home.

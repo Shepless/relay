@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
-import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, projectHref, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useDrillDirection, useDrillTargetKey, useLocation, workHref, type AppLocation } from './nav';
+import { afterEach, expect, test, vi } from 'vitest';
+import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, projectHref, seedProjectHierarchy, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useDrillDirection, useDrillTargetKey, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -152,14 +152,18 @@ test('a Settings link followed by click is pushed like navigate, and closing twi
   act(() => root.render(createElement('a', { href: '#/home?settings=subscriptions', onClick: followLink }, 'Open Subscriptions')));
   const length = window.history.length;
   act(() => document.querySelector('a')?.click());
-  expect(window.history.state).toEqual({ relayTrail: 1, relaySettingsPushed: true });
+  expect(window.history.state).toEqual({
+    relayTrail: 1,
+    relayStack: ['#/home', '#/home?settings=subscriptions'],
+    relaySettingsPushed: true,
+  });
   expect(window.history.length).toBe(length + 1);
   const open = parseHash(window.location.hash);
   closeSettings(open);
   closeSettings(open);
   for (let task = 0; task < 3; task += 1) await nextTask();
   expect(window.location.hash).toBe('#/home');
-  expect(window.history.state).toEqual({ relayTrail: 0 });
+  expect(window.history.state).toEqual({ relayTrail: 0, relayStack: ['#/home'] });
   act(() => root.unmount());
 });
 
@@ -197,12 +201,12 @@ test('revisiting an earlier trail entry unwinds browser history synchronously on
     await act(() => fwdToM1);
     expect(window.location.hash).toBe('#/p/p1/work?milestone=m1');
 
-    // Branch from work drops forward entry m1
+    // Branch from work to a different milestone drops forward entry m1
     const backAgain = nextPopstate();
     window.history.back();
     await act(() => backAgain);
-    act(() => navigate('#/p/p1/releases'));
-    expect(window.location.hash).toBe('#/p/p1/releases');
+    act(() => navigate('#/p/p1/work?milestone=m2'));
+    expect(window.location.hash).toBe('#/p/p1/work?milestone=m2');
     const backFromBranch = nextPopstate();
     window.history.back();
     await act(() => backFromBranch);
@@ -322,4 +326,179 @@ test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirec
   await act(() => settled);
   expect(window.location.hash).toBe('#/home');
   act(() => root.unmount());
+});
+
+test('strict 5-level hierarchy: sibling screens stay at rank 2 above Lead, bare Lead preserves ?chat=, and project switches reset above Home', async () => {
+  // 1) Home -> Lead -> Work -> Releases -> Back -> Lead -> Back -> Home
+  window.history.replaceState(null, '', '#/home');
+  navigate('#/p/p1/lead');
+  navigate('#/p/p1/work');
+  const lenAtWork = window.history.length;
+  navigate('#/p/p1/releases');
+  expect(window.location.hash).toBe('#/p/p1/releases');
+  expect(window.history.length).toBe(lenAtWork);
+  expect(window.history.state).toEqual({
+    relayTrail: 2,
+    relayStack: ['#/home', '#/p/p1/lead', '#/p/p1/releases'],
+  });
+  let popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/home');
+
+  // 2) Home -> Lead?chat=c1 -> Work -> Milestone -> Slice -> Releases -> Back -> Lead?chat=c1 -> Back -> Home
+  navigate('#/p/p1/lead?chat=c1');
+  navigate('#/p/p1/work');
+  navigate('#/p/p1/work?milestone=m1');
+  navigate('#/p/p1/work?milestone=m1&slice=s1');
+  popped = nextPopstate();
+  navigate('#/p/p1/releases');
+  await popped;
+  expect(window.location.hash).toBe('#/p/p1/releases');
+  expect(window.history.state).toEqual({
+    relayTrail: 2,
+    relayStack: ['#/home', '#/p/p1/lead?chat=c1', '#/p/p1/releases'],
+  });
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/home');
+
+  // 3) Lead?chat=c1 -> Work -> bare Lead unwinds to existing Lead?chat=c1 -> Back -> Home
+  navigate('#/p/p1/lead?chat=c1');
+  navigate('#/p/p1/work');
+  popped = nextPopstate();
+  navigate('#/p/p1/lead');
+  await popped;
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
+  expect(window.history.state).toEqual({
+    relayTrail: 1,
+    relayStack: ['#/home', '#/p/p1/lead?chat=c1'],
+  });
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/home');
+
+  // 4) Switching projects (p1 -> p2/lead, and p1/work/m1 -> p2/releases) resets directly above Home
+  navigate('#/p/p1/lead');
+  navigate('#/p/p1/work');
+  popped = nextPopstate();
+  navigate('#/p/p2/lead');
+  await popped;
+  expect(window.location.hash).toBe('#/p/p2/lead');
+  expect(window.history.state).toEqual({
+    relayTrail: 1,
+    relayStack: ['#/home', '#/p/p2/lead'],
+  });
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/home');
+
+  // 5) Direct jump from Home to non-Lead screen inserts Lead beneath it
+  navigate('#/p/p1/releases');
+  expect(window.location.hash).toBe('#/p/p1/releases');
+  expect(window.history.state).toEqual({
+    relayTrail: 2,
+    relayStack: ['#/home', '#/p/p1/lead', '#/p/p1/releases'],
+  });
+  popped = nextPopstate();
+  navigate('#/p/p2/releases');
+  await popped;
+  expect(window.location.hash).toBe('#/p/p2/releases');
+  expect(window.history.state).toEqual({
+    relayTrail: 2,
+    relayStack: ['#/home', '#/p/p2/lead', '#/p/p2/releases'],
+  });
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/p/p2/lead');
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/home');
+
+  // 6) Cross-screen drill jump (Work -> Milestone -> Releases?release=r1) replaces at rank 2 above Lead
+  navigate('#/p/p1/lead');
+  navigate('#/p/p1/work');
+  navigate('#/p/p1/work?milestone=m1');
+  popped = nextPopstate();
+  navigate('#/p/p1/releases?release=r1');
+  await popped;
+  expect(window.location.hash).toBe('#/p/p1/releases?release=r1');
+  expect(window.history.state).toEqual({
+    relayTrail: 2,
+    relayStack: ['#/home', '#/p/p1/lead', '#/p/p1/releases?release=r1'],
+  });
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/p/p1/lead');
+});
+
+test('seedProjectHierarchy seeds missing parents on direct entry and is a no-op once relayStack starts at Home', async () => {
+  window.history.replaceState(null, '', '#/p/p1/releases');
+  seedProjectHierarchy(parseHash(window.location.hash));
+  expect(window.location.hash).toBe('#/p/p1/releases');
+  expect(window.history.state).toEqual({
+    relayTrail: 2,
+    relayStack: ['#/home', '#/p/p1/lead', '#/p/p1/releases'],
+  });
+
+  // Calling again does not push duplicate entries
+  const len = window.history.length;
+  seedProjectHierarchy(parseHash(window.location.hash));
+  expect(window.history.length).toBe(len);
+
+  // Back walks Releases -> Lead -> Home
+  let popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/home');
+
+  // Direct load of Lead seeds only Home beneath it
+  window.history.replaceState(null, '', '#/p/p1/lead?chat=c1');
+  seedProjectHierarchy(parseHash(window.location.hash));
+  expect(window.location.hash).toBe('#/p/p1/lead?chat=c1');
+  expect(window.history.state).toEqual({
+    relayTrail: 1,
+    relayStack: ['#/home', '#/p/p1/lead?chat=c1'],
+  });
+  popped = nextPopstate();
+  window.history.back();
+  await popped;
+  expect(window.location.hash).toBe('#/home');
+});
+
+test('relayStack in history.state restores hierarchy across simulated reloads', async () => {
+  // Simulate reloading on #/p/p1/work after Lead?chat=c1 -> Work, with a fresh nav module instance
+  window.history.replaceState(
+    { relayTrail: 2, relayStack: ['#/home', '#/p/p1/lead?chat=c1', '#/p/p1/work'] },
+    '',
+    '#/p/p1/work',
+  );
+  vi.resetModules();
+  const reloadedNav = await import('./nav');
+  const len = window.history.length;
+  reloadedNav.seedProjectHierarchy(reloadedNav.parseHash('#/p/p1/work'));
+  expect(window.history.length).toBe(len);
+  reloadedNav.navigate('#/p/p1/releases');
+  expect(window.history.state).toEqual({
+    relayTrail: 2,
+    relayStack: ['#/home', '#/p/p1/lead?chat=c1', '#/p/p1/releases'],
+  });
 });
