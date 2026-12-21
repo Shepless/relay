@@ -5,7 +5,7 @@ import { assertTransition, type Workflow, type WorkflowStep } from '@relay-v3/co
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { rollUpTurns } from '../pipeline/runtime';
-import { applyImageOverrides, type ImageOverrides, type PublishedImage, type PublishPlan } from './publish-plan';
+import { applyImageOverrides, validateImageOverrides, type ImageOverrides, type PublishedImage, type PublishPlan } from './publish-plan';
 
 /** Where a release stands, as its row shows it; which steps are done is read from its run's dispatches. */
 export type ReleaseState = 'pending' | 'running' | 'awaiting_gate' | 'held' | 'released';
@@ -164,11 +164,30 @@ const REFRESH_TARGETS = `UPDATE releases SET target = ?1, updated_at = ?2, data_
       WHERE o.key IN (SELECT json_extract(c.value, '$.id') FROM json_each(?1, '$.companions') AS c)), '{}')))
   WHERE ${SAFE_TO_REFRESH} AND target <> ?1 RETURNING id`;
 
+/**
+ * An open release whose publish has not started yet: the owner may choose companion images while `release_notes` or
+ * `verify` runs before the gate, or while waiting at the gate / held before `git` or `push`.
+ */
+const SAFE_FOR_OVERRIDES = `released_at IS NULL
+  AND coalesce(json_extract(${DATA}, '$.publishPhase'), '') NOT IN ('git', 'push')
+  AND (
+    state IN ('pending', 'awaiting_gate', 'held')
+    OR (
+      state = 'running'
+      AND json_extract(${DATA}, '$.publishPhase') IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM runs AS u JOIN step_dispatches AS d ON d.run_id = u.id
+        WHERE u.release_id = releases.id AND u.ended_at IS NULL
+          AND (d.step_name = 'publish' OR (d.step_type = 'gate' AND d.outcome = 'succeeded'))
+      )
+    )
+  )`;
+
 /** The plan of which images the release pushes, and the owner's choices over it, as stored. */
 const READ_PLAN = `SELECT CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishPlan' END AS plan,
     CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishOverrides' END AS overrides FROM releases WHERE id = ?`;
 const SAVE_PLAN = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishPlan', json(?1)), updated_at = ?2 WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
-const SAVE_OVERRIDES = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishOverrides', json(?1)), updated_at = ?2 WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+const SAVE_OVERRIDES = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishOverrides', json(?1)), updated_at = ?2 WHERE id = ?3 AND ${SAFE_FOR_OVERRIDES} RETURNING id`;
 const READ_PUBLISHED = "SELECT CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishedImages' END AS images FROM releases WHERE id = ?";
 /** Unlike the plan, written while the release publishes: an image's record must outlive a crash in the very push phase it is made in. */
 const SAVE_PUBLISHED = `UPDATE releases SET data_json = json_set(${DATA}, '$.publishedImages', json(?1)), updated_at = ?2 WHERE id = ?3 RETURNING id`;
@@ -176,6 +195,12 @@ const SAVE_PUBLISHED = `UPDATE releases SET data_json = json_set(${DATA}, '$.pub
 const MAY_HAVE_COMPANIONS = `SELECT CASE WHEN json_valid(target) THEN coalesce(json_array_length(target ->> '$.companions') > 0, 0) ELSE 1 END AS may FROM releases WHERE id = ?`;
 /** The commit of the newest shipped release: what the next one's changes are measured from. */
 const LAST_SHIPPED = 'SELECT commit_id AS commitId FROM releases WHERE released_at IS NOT NULL AND commit_id IS NOT NULL ORDER BY released_at DESC, id DESC LIMIT 1';
+/** Shipped releases newest-first with their published image statuses, for per-companion drift baselines. */
+const SHIPPED_IMAGES = `SELECT commit_id AS commitId,
+    CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishedImages' END AS images
+  FROM releases WHERE released_at IS NOT NULL AND commit_id IS NOT NULL ORDER BY released_at DESC, id DESC`;
+const SAVED_DEPLOYMENT = "SELECT config_json AS config FROM project_integrations WHERE area = 'deployment'";
+const LEGACY_DEPLOYMENT = 'SELECT release_target AS value FROM project_settings WHERE id = 1';
 /** Unpinning takes the plan with it: it was made for the recipe and head commit being let go, and is planned again before the release publishes. */
 const UNPIN = `UPDATE releases SET target = ?1, commit_id = NULL, data_json = json_remove(${DATA}, '$.publishPlan'), updated_at = ?2
   WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
@@ -194,6 +219,38 @@ const FINISHED_MILESTONES = `SELECT DISTINCT s.milestone_id AS id FROM slices AS
 
 const RELEASE_EVENTS = `INSERT INTO pipeline_events (slice_id, run_id, kind, from_state, to_state, at)
   SELECT value, ?2, 'released', 'completed', 'released', ?3 FROM json_each(?1)`;
+
+/** Companion ids declared in a stored target JSON object, or null when `raw` is not a JSON object. */
+function companionIdsOfJson(raw: string | null): string[] | null {
+  if (!raw?.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(raw) as { companions?: unknown };
+    if (!Array.isArray(parsed.companions)) return [];
+    return parsed.companions.flatMap((entry) =>
+      typeof entry === 'object' && entry !== null && typeof (entry as { id?: unknown }).id === 'string' ? [(entry as { id: string }).id] : []);
+  } catch {
+    return null;
+  }
+}
+
+/** Map of image id to recorded status from `$.publishedImages`, or null for a pre-companion release without an image list. */
+function publishedStatusMap(raw: string | null): Map<string, string> | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const map = new Map<string, string>();
+    for (const entry of parsed) {
+      if (typeof entry === 'object' && entry !== null) {
+        const { id, status } = entry as { id?: unknown; status?: unknown };
+        if (typeof id === 'string' && typeof status === 'string') map.set(id, status);
+      }
+    }
+    return map;
+  } catch {
+    return null;
+  }
+}
 
 export class ReleaseStore {
   constructor(private readonly conn: SqlConnection) {}
@@ -351,6 +408,39 @@ export class ReleaseStore {
     return (this.conn.prepare(LAST_SHIPPED).get() as { commitId: string } | undefined)?.commitId ?? null;
   }
 
+  /**
+   * For each companion id, the commit of the newest shipped release where that companion was actually pushed — walking
+   * backward past releases where it was `"skipped"` and stopping at a `"pushed"` entry or a pre-companion release without
+   * an entry for that id. Null when no such shipped release exists.
+   */
+  lastPushedCommits(companionIds: readonly string[]): Readonly<Record<string, string | null>> {
+    const result: Record<string, string | null> = {};
+    if (companionIds.length === 0) return result;
+    const remaining = new Set(companionIds);
+    for (const id of remaining) result[id] = null;
+    for (const row of this.conn.prepare(SHIPPED_IMAGES).iterate() as Iterable<{ commitId: string; images: string | null }>) {
+      const statusById = publishedStatusMap(row.images);
+      for (const id of remaining) {
+        const status = statusById?.get(id);
+        if (status === 'skipped') continue;
+        result[id] = row.commitId;
+        remaining.delete(id);
+      }
+      if (remaining.size === 0) break;
+    }
+    return result;
+  }
+
+  /** Companion ids from the release's pinned target, or from the project's saved deployment while unpinned. */
+  private companionIdsFor(releaseId: string): string[] | null {
+    const pinned = companionIdsOfJson(this.pinnedTarget(releaseId));
+    if (pinned !== null) return pinned;
+    const row = this.conn.prepare(SAVED_DEPLOYMENT).get() as { config: string } | undefined;
+    if (row) return companionIdsOfJson(row.config);
+    const legacy = (this.conn.prepare(LEGACY_DEPLOYMENT).get() as { value: string | null }).value;
+    return companionIdsOfJson(legacy);
+  }
+
   /** The images the release has pushed or left out so far (`$.publishedImages`), in the order they were recorded. */
   publishedImages(releaseId: string): readonly PublishedImage[] {
     const { images } = (this.conn.prepare(READ_PUBLISHED).get(releaseId) as { images: string | null } | undefined) ?? { images: null };
@@ -373,14 +463,23 @@ export class ReleaseStore {
 
   /**
    * The owner's choice of companion images for the open release `ref` (its id, or legacy its milestone's): merged over
-   * any earlier choices, laid over its plan, and both kept. An unknown companion, or the primary image left out, throws
-   * and changes nothing. Answers the release's id. Inside a transaction.
+   * any earlier choices, validated against the release's plan (or, pre-gate while `publishPlan` is null, against its
+   * pinned/saved deployment companions), and saved. Refuses `primary: false` and unknown ids, changing nothing.
+   * Answers the release's id. Inside a transaction.
    */
   applyImageOverrides(ref: string, overrides: ImageOverrides, at: number): string {
     const releaseId = this.openFor(ref);
-    const plan = releaseId === null ? null : this.publishPlan(releaseId);
-    if (releaseId === null || plan === null) throw new Error(`${ref} has no release with images to choose from`);
+    if (releaseId === null) throw new Error(`${ref} has no release with images to choose from`);
+    const plan = this.publishPlan(releaseId);
     const merged = { ...this.publishOverrides(releaseId), ...overrides };
+    if (plan === null) {
+      const companions = this.companionIdsFor(releaseId);
+      if (companions === null || companions.length === 0) throw new Error(`${ref} has no release with images to choose from`);
+      validateImageOverrides(['primary', ...companions], merged);
+      if (!this.conn.prepare(SAVE_OVERRIDES).get(JSON.stringify(merged), at, releaseId)) throw new Error(`Release ${releaseId} cannot have its images changed now`);
+      this.conn.changed('releases', releaseId);
+      return releaseId;
+    }
     const applied = applyImageOverrides(plan, merged);
     if (!this.conn.prepare(SAVE_OVERRIDES).get(JSON.stringify(merged), at, releaseId)) throw new Error(`Release ${releaseId} cannot have its images changed now`);
     this.savePublishPlan(releaseId, applied, at);

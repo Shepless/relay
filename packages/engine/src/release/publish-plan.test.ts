@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type CompanionImage, type DeploymentTarget } from '@relay-v3/contract';
 import { expect, test, vi } from 'vitest';
-import { applyImageOverrides, computePublishPlan, hasProbeErrors, type ImageOverrides, type PlanProbe, type PublishPlan } from './publish-plan';
+import { applyImageOverrides, computePublishPlan, hasOverwriteWarnings, hasProbeErrors, type ImageOverrides, type PlanProbe, type PublishPlan } from './publish-plan';
 
 const companion = (id: string, extra: Partial<CompanionImage> = {}): CompanionImage =>
   ({ id, label: id, image: `acme/${id}`, tagMode: 'release', publishPolicy: 'always', ...extra });
@@ -21,15 +21,32 @@ function registry(answers: Record<string, Answer>): { probe: PlanProbe; asked: {
   return { probe, asked };
 }
 
-interface Given { readHeadFile: (path: string) => Promise<string | null>; target: DeploymentTarget; answers: Record<string, Answer>; changed: string[]; base: string | null; overrides: ImageOverrides }
-async function plan(given: Partial<Given> & { target: DeploymentTarget }): Promise<{ plan: PublishPlan | null; asked: { id: string; image: string; tag: string }[][]; changedFiles: ReturnType<typeof vi.fn> }> {
+interface Given {
+  readHeadFile: (path: string) => Promise<string | null>;
+  target: DeploymentTarget;
+  answers: Record<string, Answer>;
+  changed: string[];
+  changedByBase: Record<string, string[]>;
+  base: string | null;
+  baseByCompanion: Record<string, string | null>;
+  overrides: ImageOverrides;
+}
+async function plan(given: Partial<Given> & { target: DeploymentTarget }): Promise<{
+  plan: PublishPlan | null;
+  asked: { id: string; image: string; tag: string }[][];
+  changedFiles: ReturnType<typeof vi.fn>;
+  changedFilesByBase: ReturnType<typeof vi.fn>;
+}> {
   const { probe, asked } = registry(given.answers ?? {});
   const changedFiles = vi.fn(() => Promise.resolve(given.changed ?? []));
+  const changedFilesByBase = vi.fn((base: string) => Promise.resolve(given.changedByBase?.[base] ?? given.changed ?? []));
   const computed = await computePublishPlan({
     target: given.target, version: '1.2.0', headCommitId: 'head', baseCommitId: given.base === undefined ? 'base' : given.base,
-    changedFiles, readHeadFile: given.readHeadFile ?? (() => Promise.resolve(null)), probe, overrides: given.overrides ?? {}, now: 7,
+    ...(given.baseByCompanion ? { baseCommitByCompanion: given.baseByCompanion } : {}),
+    changedFiles, ...(given.changedByBase ? { changedFilesByBase } : {}),
+    readHeadFile: given.readHeadFile ?? (() => Promise.resolve(null)), probe, overrides: given.overrides ?? {}, now: 7,
   });
-  return { plan: computed, asked, changedFiles };
+  return { plan: computed, asked, changedFiles, changedFilesByBase };
 }
 
 const verdict = (computed: PublishPlan | null, id: string): { included: boolean; reason: string; probeStatus: string } => {
@@ -66,7 +83,9 @@ test('always and manual are settled by the policy alone, with nothing diffed or 
 });
 
 test.each([
-  { name: 'watched path changed', changed: ['updater/main.go', 'README.md'], base: 'base', answers: {}, expected: { included: true, reason: 'watch_paths_changed', probeStatus: 'skipped' } },
+  { name: 'watched path changed and missing', changed: ['updater/main.go', 'README.md'], base: 'base', answers: {}, expected: { included: true, reason: 'watch_paths_changed', probeStatus: 'missing' } },
+  { name: 'watched path changed and tag exists', changed: ['updater/main.go'], base: 'base', answers: { u: 'exists' as const }, expected: { included: true, reason: 'watch_paths_changed', probeStatus: 'exists' } },
+  { name: 'watched path changed and probe errors', changed: ['updater/main.go'], base: 'base', answers: { u: { error: 'HTTP 503' } }, expected: { included: true, reason: 'watch_paths_changed', probeStatus: 'error' } },
   { name: 'unchanged and on the registry', changed: ['README.md'], base: 'base', answers: { u: 'exists' as const }, expected: { included: false, reason: 'unchanged', probeStatus: 'exists' } },
   { name: 'unchanged and missing from the registry', changed: [], base: 'base', answers: { u: 'missing' as const }, expected: { included: true, reason: 'missing_on_registry', probeStatus: 'missing' } },
   { name: 'unchanged and the registry cannot be asked', changed: [], base: 'base', answers: { u: { error: 'HTTP 503' } }, expected: { included: false, reason: 'probe_failed', probeStatus: 'error' } },
@@ -96,8 +115,41 @@ test('only the companions whose policy needs the registry are probed, in one bat
   });
   expect(changedFiles).toHaveBeenCalledTimes(1);
   expect(asked).toEqual([[
-    { id: 'miss', image: 'acme/miss', tag: 'latest' }, { id: 'signer', image: 'acme/signer', tag: '46.2.3' }, { id: 'once', image: 'acme/once', tag: '1.2.0' },
+    { id: 'hit', image: 'acme/hit', tag: '1.2.0' }, { id: 'miss', image: 'acme/miss', tag: 'latest' },
+    { id: 'signer', image: 'acme/signer', tag: '46.2.3' }, { id: 'once', image: 'acme/once', tag: '1.2.0' },
   ]]);
+});
+
+test('if_missing companions detect drift from watchPaths, Dockerfile COPY sources, or context fallback and flag overwrites even when excluded', async () => {
+  const { plan: computed, asked, changedFilesByBase } = await plan({
+    target: targetOf(
+      companion('watched', { tagMode: 'fixed', fixedTag: '1.0', publishPolicy: 'if_missing', watchPaths: ['watched/**'] }),
+      companion('docker', { tagMode: 'fixed', fixedTag: '2.0', publishPolicy: 'if_missing', dockerfile: 'deploy/docker/Dockerfile', context: 'svc' }),
+      companion('ctx', { tagMode: 'fixed', fixedTag: '3.0', publishPolicy: 'if_missing', dockerfile: 'deploy/ctx/Dockerfile', context: 'ctx' }),
+      companion('clean', { tagMode: 'fixed', fixedTag: '4.0', publishPolicy: 'if_missing', dockerfile: 'deploy/clean/Dockerfile', context: 'clean' }),
+    ),
+    base: 'v0170',
+    baseByCompanion: { watched: 'v0160', docker: 'v0160', ctx: 'v0170', clean: 'v0170' },
+    changedByBase: { v0160: ['watched/app.py', 'svc/lib.py'], v0170: ['ctx/main.go'] },
+    answers: { watched: 'exists', docker: 'exists', ctx: 'exists', clean: 'exists' },
+    readHeadFile: (path) => Promise.resolve(path === 'deploy/docker/Dockerfile' ? 'COPY lib.py /app/' : null),
+    overrides: { docker: false },
+  });
+  expect(changedFilesByBase.mock.calls.flat().sort()).toEqual(['v0160', 'v0170']);
+  expect(asked).toEqual([[
+    { id: 'watched', image: 'acme/watched', tag: '1.0' },
+    { id: 'docker', image: 'acme/docker', tag: '2.0' },
+    { id: 'ctx', image: 'acme/ctx', tag: '3.0' },
+    { id: 'clean', image: 'acme/clean', tag: '4.0' },
+  ]]);
+  expect(computed?.items.slice(1).map(({ id, included, defaultIncluded, reason, defaultReason, baseCommitId, overwritesExistingTag }) =>
+    ({ id, included, defaultIncluded, reason, defaultReason, baseCommitId, overwritesExistingTag }))).toEqual([
+    { id: 'watched', included: true, defaultIncluded: true, reason: 'watch_paths_changed', defaultReason: 'watch_paths_changed', baseCommitId: 'v0160', overwritesExistingTag: true },
+    { id: 'docker', included: false, defaultIncluded: true, reason: 'owner_override', defaultReason: 'watch_paths_changed', baseCommitId: 'v0160', overwritesExistingTag: true },
+    { id: 'ctx', included: true, defaultIncluded: true, reason: 'watch_paths_changed', defaultReason: 'watch_paths_changed', baseCommitId: 'v0170', overwritesExistingTag: true },
+    { id: 'clean', included: false, defaultIncluded: false, reason: 'already_published', defaultReason: 'already_published', baseCommitId: 'v0170', overwritesExistingTag: undefined },
+  ]);
+  expect(hasOverwriteWarnings(computed)).toBe(true);
 });
 
 test('a probe that throws marks every companion asked about, and a diff that cannot be read marks every on_change one, without throwing', async () => {

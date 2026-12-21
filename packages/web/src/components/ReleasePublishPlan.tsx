@@ -92,6 +92,19 @@ function ImageWarning({ message, children }: { readonly message: string; readonl
   );
 }
 
+function existingTagMessage(item: PlanItem, baseCommitId: string | null): string {
+  const tags = item.tags.length === 0 ? item.image : item.tags.map((tag) => `${item.image}:${tag}`).join(', ');
+  const since = baseCommitId ? ` since ${baseCommitId.slice(0, 7)}` : '';
+  return item.included
+    ? `${item.label} source changed${since} and ${tags} already exists on the registry; publishing will overwrite that tag.`
+    : `${item.label} source changed${since} and ${tags} already exists on the registry; skipping it will leave that tag stale.`;
+}
+
+function ExistingTagWarning({ item, planBaseCommitId }: { readonly item: PlanItem; readonly planBaseCommitId: string | null }) {
+  if (!item.overwritesExistingTag) return null;
+  return <ImageWarning message={existingTagMessage(item, item.baseCommitId ?? planBaseCommitId)} />;
+}
+
 function UnwatchedSourcesWarning({ item }: { readonly item: PlanItem | undefined }) {
   if (!item?.unwatchedSources?.length) return null;
   return <ImageWarning message={unwatchedSourcesWarning(item.label, item.unwatchedSources)} />;
@@ -139,6 +152,7 @@ function PlannedImages({ actions, release, plan, pushed }: { readonly actions: I
                 <PushedMark image={digests.get(item.id)} />
               </ImageLine>
             </div>
+            <ExistingTagWarning item={item} planBaseCommitId={plan.baseCommitId} />
             <UnwatchedSourcesWarning item={item} />
           </li>
         ))}

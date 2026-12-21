@@ -5,7 +5,7 @@ import type { Workflow } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
-import { hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
+import { hasOverwriteWarnings, hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
 import { mailReleaseHold } from './release-mail';
 
@@ -138,8 +138,11 @@ export class Releases {
 
   private byItself(releaseId: string): boolean {
     const row = this.conn.prepare(NOT_YET).get(releaseId) as { notYet: number | null } | undefined;
-    // A registry that could not be asked about some image, or companion images not planned at all, are the owner's to settle: an auto-release waits at its gate for them.
-    return row !== undefined && this.releasesByItself() && row.notYet !== 1 && !this.runner.needsProbe(releaseId) && !hasProbeErrors(this.store.publishPlan(releaseId));
+    const plan = this.store.publishPlan(releaseId);
+    // A registry that could not be asked about some image, companion images not planned at all, or a changed image that would
+    // overwrite an existing tag are the owner's to settle: an auto-release waits at its gate for them.
+    return row !== undefined && this.releasesByItself() && row.notYet !== 1 && !this.runner.needsProbe(releaseId)
+      && !hasProbeErrors(plan) && !hasOverwriteWarnings(plan);
   }
 
   private releasesByItself(): boolean {

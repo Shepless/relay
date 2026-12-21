@@ -140,3 +140,20 @@ test('a multi-image release shows its publish plan at the gate with companion to
   expect(warnings()).toEqual(planned);
   expect(document.querySelector('li[data-status="skipped"] [role="alert"]')?.textContent).toBe(planned[0]);
 });
+
+test('a changed companion whose tag already exists shows a gate alert both when overwriting and when excluded as stale', async () => {
+  const { show } = mount({ cardAt: CARD_AT });
+  const drifted = item({
+    id: 'signer', label: 'Signer', image: 'acme/signer', tags: ['46.2.3'], locked: false,
+    included: true, defaultIncluded: true, reason: 'watch_paths_changed', defaultReason: 'watch_paths_changed',
+    baseCommitId: 'c16abcdef', overwritesExistingTag: true, probeStatus: 'exists', probeError: null,
+  });
+  await show([release({ publishPlan: PLAN([item({}), drifted]) })]);
+  expect(document.querySelector('li [role="alert"]')?.textContent).toBe(
+    'Signer source changed since c16abcd and acme/signer:46.2.3 already exists on the registry; publishing will overwrite that tag.',
+  );
+  await show([release({ publishPlan: PLAN([item({}), { ...drifted, included: false, reason: 'owner_override' }]) })]);
+  expect(document.querySelector('li [role="alert"]')?.textContent).toBe(
+    'Signer source changed since c16abcd and acme/signer:46.2.3 already exists on the registry; skipping it will leave that tag stale.',
+  );
+});

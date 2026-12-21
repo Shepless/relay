@@ -8,7 +8,7 @@ import type { Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { PublishAdapter } from './publish';
-import { computePublishPlan, type GateFacts, type ImageOverrides, type PublishPlan } from './publish-plan';
+import { applyImageOverrides, computePublishPlan, type GateFacts, type ImageOverrides, type PublishPlan } from './publish-plan';
 import { ReleaseStore, type ReleasePatch, type ReleaseRow, type StepAttempt } from './store';
 
 /** What a release step adapter is given for one dispatch. */
@@ -307,7 +307,11 @@ export class ReleaseRunner {
     const facts = await prepareGate(release, baseCommitId);
     const basis = this.planBasis(release.id);
     if (facts === null) return { plan: null, basis };
-    const plan = await computePublishPlan({ ...facts, version: release.version, baseCommitId, overrides: this.store.publishOverrides(release.id), now: this.now() });
+    const companions = 'registry' in facts.target ? facts.target.companions ?? [] : [];
+    const baseCommitByCompanion = this.store.lastPushedCommits(companions.map(({ id }) => id));
+    const plan = await computePublishPlan({
+      ...facts, version: release.version, baseCommitId, baseCommitByCompanion, overrides: this.store.publishOverrides(release.id), now: this.now(),
+    });
     return { plan, basis };
   }
 
@@ -322,7 +326,12 @@ export class ReleaseRunner {
       const at = this.now();
       this.conn.transaction(() => {
         this.store.setState(release.id, 'awaiting_gate', at);
-        if (plan !== null) this.store.savePublishPlan(release.id, plan, at);
+        if (plan !== null) {
+          const latest = this.store.publishOverrides(release.id);
+          const known = new Set(plan.items.map((item) => item.id));
+          const kept = Object.fromEntries(Object.entries(latest).filter(([id]) => known.has(id)));
+          this.store.savePublishPlan(release.id, applyImageOverrides(plan, kept), at);
+        }
       });
       this.options.onStateChange?.(this.load(release.id), 'awaiting_gate', at);
       return { status: 'waiting' };

@@ -275,3 +275,83 @@ test('a held release retried once its registry answers again goes on without an 
   expect(published.at(-1)).toEqual(['primary', 'updater', 'signer']);
   expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'released' });
 });
+
+test('lastPushedCommits walks past skipped releases to the prior pushed or pre-companion commit, and v0.17.1 drift pauses byItself at the gate', async () => {
+  const conn = testProject();
+  addSlice(conn, 's1', 'completed');
+  const signer = { id: 'signer', label: 'Signer', image: 'acme/signer', tagMode: 'fixed' as const, fixedTag: '46.2.3', publishPolicy: 'if_missing' as const, watchPaths: ['signer/**'] };
+  const target: DeploymentTarget = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'acme/app', companions: [UPDATER, signer] };
+  conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(target, 1));
+  conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+  // v0.16.0: pre-companion (no publishedImages). v0.17.0: updater pushed, signer skipped.
+  conn.prepare(`INSERT INTO releases (id, idempotency_key, title, target, state, version, commit_id, data_json, released_at, created_at, updated_at) VALUES
+    ('r16', 't:16', 'v0.16.0', 'none', 'released', 'v0.16.0', 'c16', '{}', 100, 100, 100),
+    ('r17', 't:17', 'v0.17.0', 'none', 'released', 'v0.17.0', 'c17', ?, 200, 200, 200)`).run(JSON.stringify({
+    publishedImages: [
+      { id: 'primary', label: 'App', image: 'acme/app', tags: ['v0.17.0'], status: 'pushed', reason: 'primary', digest: null, verified: false },
+      { id: 'updater', label: 'Updater', image: 'acme/updater', tags: ['v0.17.0'], status: 'pushed', reason: 'always', digest: null, verified: false },
+      { id: 'signer', label: 'Signer', image: 'acme/signer', tags: ['46.2.3'], status: 'skipped', reason: 'already_published', digest: null, verified: false },
+    ],
+  }));
+  const store = new ReleaseStore(conn);
+  expect(store.lastPushedCommits(['updater', 'signer', 'brand_new'])).toEqual({ updater: 'c17', signer: 'c16', brand_new: 'c17' });
+
+  const told: string[] = [];
+  const releases = new Releases({
+    conn, now: testClock().now, onStateChange: (_r, state) => told.push(state), workflows: () => [workflow('release')], adapters: {
+      notes: () => Promise.resolve({ notes: 'v0.17.1', version: 'v0.17.1' }),
+      check: () => Promise.resolve(),
+      publish: { publish: ({ version }) => Promise.resolve({ version, commitId: 'c18' }) },
+      prepareGate: () => Promise.resolve({
+        target, headCommitId: 'c18',
+        changedFiles: () => Promise.resolve([]),
+        changedFilesByBase: (base) => Promise.resolve(base === 'c16' ? ['signer/sign.py'] : []),
+        probe: (asked) => Promise.resolve(asked.map(({ id }) => ({ id, status: 'exists' as const, error: null }))),
+      }),
+    },
+  });
+  const releaseId = releases.cutTrain('v0.17.1')!;
+  releases.prepare(releaseId);
+  await releases.advance(releaseId, () => true);
+
+  expect(conn.prepare('SELECT state FROM releases WHERE id = ?').get(releaseId)).toEqual({ state: 'awaiting_gate' });
+  expect(told).toEqual(['awaiting_gate']);
+  const signerItem = store.publishPlan(releaseId)?.items.find((item) => item.id === 'signer');
+  expect(signerItem).toMatchObject({
+    included: true, defaultIncluded: true, reason: 'watch_paths_changed', defaultReason: 'watch_paths_changed',
+    baseCommitId: 'c16', probeStatus: 'exists', overwritesExistingTag: true,
+  });
+});
+
+test('set_images succeeds pre-gate (pending, running pre-publish, and mid-probe) while refusing primary: false, unknown ids, and post-gate running', async () => {
+  const context = planned();
+  const { conn, releases, releaseId, store } = context;
+
+  // Pending, before publishPlan exists: validates against saved deployment companions and persists overrides.
+  expect(() => releases.setImages(releaseId, { primary: false })).toThrow('always published');
+  expect(() => releases.setImages(releaseId, { ghost: true })).toThrow('no companion image "ghost"');
+  releases.setImages(releaseId, { updater: false });
+  expect(store.publishPlan(releaseId)).toBeNull();
+  expect(store.publishOverrides(releaseId)).toEqual({ updater: false });
+
+  // Mid-probe during enterGate: override set while probe is in flight is re-applied when saving publishPlan.
+  let releaseProbe = (): void => undefined;
+  context.registry.wait = new Promise<void>((resolve) => { releaseProbe = resolve; });
+  const probed = new Promise<void>((resolve) => { context.registry.entered = resolve; });
+  const advancing = releases.advance(releaseId, () => true);
+  await probed;
+  expect(store.load(releaseId)?.state).toBe('running');
+  releases.setImages(releaseId, { signer: false });
+  releaseProbe();
+  await advancing;
+
+  expect(store.load(releaseId)?.state).toBe('awaiting_gate');
+  expect(includedIds(store, releaseId)).toEqual(['primary']);
+  expect(store.publishOverrides(releaseId)).toEqual({ updater: false, signer: false });
+
+  // Once the gate passes and publish starts (`running` with succeeded gate), set_images is refused.
+  releases.decide(releaseId, 'go');
+  expect(store.load(releaseId)?.state).toBe('running');
+  expect(() => releases.setImages(releaseId, { updater: true })).toThrow('cannot have its images changed now');
+  expect(conn.prepare('SELECT state FROM releases WHERE id = ?').get(releaseId)).toEqual({ state: 'running' });
+});

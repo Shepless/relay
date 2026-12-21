@@ -56,6 +56,10 @@ const publishPlanItem = object({
   hasVerify: boolean(),
   verifyCommand: optional(name),
   unwatchedSources: optional(array(string(1))),
+  /** Per-companion baseline commit (last shipped release where this companion was pushed, or pre-companion release). */
+  baseCommitId: optional(nullable(string())),
+  /** True when the companion's source changed since its last push and its target tag already exists on the registry. */
+  overwritesExistingTag: optional(boolean()),
   probeStatus: oneOf(['exists', 'missing', 'error', 'skipped']),
   probeError: nullable(string()),
 });

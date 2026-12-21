@@ -350,6 +350,7 @@ test('the live gate plans companion images by the files changed since the last r
   const facts = await adapters.release.prepareGate(new ReleaseStore(conn).load('r1')!, base);
   expect(facts).toMatchObject({ target: COMPANION_DEPLOYMENT, headCommitId: head });
   expect(await facts?.changedFiles()).toEqual(['updater/main.go']);
+  expect(await facts?.changedFilesByBase?.(base)).toEqual(['updater/main.go']);
   await facts?.probe([{ id: 'updater', image: 'acme/updater', tag: 'latest' }]);
   expect(asked).toEqual([{ registry: 'ghcr.io', connectionId: 'conn-1', targets: [{ id: 'updater', image: 'acme/updater', tag: 'latest' }] }]);
 
