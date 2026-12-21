@@ -18,7 +18,7 @@ import { HostProbe, probeEnvOf, serviceStateOf } from './control/host-probe';
 import { cliInstallerOf } from './control/cli-installer';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
-import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
+import { createPressureAlertWatch, HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
 import { answerHostCall, globalHandlers, hostAccessHandlers, hostEnvironmentHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
 import { McpServersService } from './control/mcp-servers';
 import { McpOAuth } from './mcp/oauth-flows';
@@ -333,7 +333,18 @@ const leases = new LeaseArbiter(store, {
   waiting: (anyone) => pressure.setDemand('waiters', anyone),
   now: Date.now,
 });
-pressure.onSample(() => leases.tick());
+const watchPressure = createPressureAlertWatch({
+  now: Date.now,
+  onAlert: (alert) => {
+    void notifications
+      .notifyHost('highLoad', alert.eventId, { title: alert.title, body: alert.body, tone: alert.level === 'critical' ? 'error' : 'warning' })
+      .catch(logNotifyFailure);
+  },
+});
+pressure.onSample(() => {
+  leases.tick();
+  watchPressure(pressure.current());
+});
 
 const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');
 const supervisor: EngineSupervisor = new EngineSupervisor({
@@ -578,7 +589,12 @@ conn.onChange((change) => {
 
 const vapid = await loadVapidKeys(home);
 const push = new WebPush(store, vapid, undefined, Date.now, env.vapidSubject);
-const notifications = new NotificationService({ settings: () => store.settings.get(), isWatched: (projectId, sessionId) => mux.isWatched(projectId, sessionId), push });
+const notifications = new NotificationService({
+  settings: () => store.settings.get(),
+  isWatched: (projectId, sessionId) => mux.isWatched(projectId, sessionId),
+  push,
+  onToast: (toast) => mux.broadcastToast(toast),
+});
 await recoverImports(home);
 /** Folder `name` of a known project's data folder; null for an unknown project. */
 const projectFolder = (projectId: string, name: string): string | null =>

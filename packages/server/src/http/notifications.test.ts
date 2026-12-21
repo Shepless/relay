@@ -1,4 +1,4 @@
-import type { EngineToServer, ViewPatch } from '@relay-v3/contract';
+import type { EngineToServer, ServerToast, ViewPatch } from '@relay-v3/contract';
 import { createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { controlStore } from '../control/fixture';
@@ -35,7 +35,17 @@ async function host() {
     readView: (name) => ({ name, value: {} }) as ViewPatch['view'],
     project: { rpcs: {}, views: {}, streams: {} },
   });
-  const notifications = new NotificationService({ settings: () => store.settings.get(), isWatched: (p, s) => mux.isWatched(p, s), push });
+  const toasts: ServerToast[] = [];
+  const notifications = new NotificationService({
+    settings: () => store.settings.get(),
+    isWatched: (p, s) => mux.isWatched(p, s),
+    push,
+    onToast: (toast) => {
+      toasts.push(toast);
+      mux.broadcastToast(toast);
+    },
+    now: () => 1_234,
+  });
   let sending: Promise<boolean> = Promise.resolve(false);
   let toLink: (raw: unknown) => void = () => undefined;
   const child = { connected: true, send: () => true, kill: () => true, on: (_event: string, listener: (raw: unknown) => void) => void (toLink = listener) } as unknown as EngineChild;
@@ -57,7 +67,7 @@ async function host() {
     const socket = mux.connect({ isLocal: true, send: () => undefined, close: () => undefined });
     return { watch: (projectId: string | null, sessionId: string | null) => socket.message(JSON.stringify({ type: 'client.watching', projectId, sessionId })), close: socket.closed };
   };
-  return { store, posted, engine, tab, notifications };
+  return { store, posted, toasts, engine, tab, notifications };
 }
 
 /** What a browser would read of an `aes128gcm` push body (RFC 8291). */
@@ -74,7 +84,7 @@ function decrypt(browser: ReturnType<typeof createECDH>, publicKey: Buffer, auth
 }
 
 test('a chat watched in a visible tab is not pushed; an unwatched one is pushed strictly once per event id', async () => {
-  const { posted, engine, tab } = await host();
+  const { posted, toasts, engine, tab } = await host();
   const a = tab();
   const b = tab();
   a.watch('p-a', CHAT);
@@ -90,6 +100,7 @@ test('a chat watched in a visible tab is not pushed; an unwatched one is pushed 
   expect(await engine('e3')).toBe(true);
   expect(await engine('e3')).toBe(false);
   expect(posted).toEqual([{ title: 'Lead', body: 'Replied', tag: 'e3', url: '/#/p/p-a/lead' }]);
+  expect(toasts).toEqual([{ type: 'server.toast', id: 'p-a:e3', event: 'leadReplied', tone: 'info', title: 'Lead', body: 'Replied', url: '/#/p/p-a/lead', at: 1_234 }]);
 
   // closing the socket ends its watch
   a.watch('p-a', CHAT);
@@ -105,39 +116,58 @@ test('an event with no chat behind it is pushed even while a tab watches a chat'
   expect(await engine('e1', 'sliceCompleted', null, { route: 'work' })).toBe(true);
 });
 
-test('the owner turning notifications off holds back every push, and each of the 9 event toggles holds back only its own', async () => {
+test('the owner turning notifications off holds back every push, and each of the 10 event toggles holds back only its own', async () => {
   const { store, engine, notifications } = await host();
   store.settings.set({ notify: false });
   expect(await engine('off', 'questions')).toBe(false);
   expect(await notifications.notifyHost('updateAvailable', 'off', { title: 'U', body: 'b' })).toBe(false);
   store.settings.set({ notify: true });
 
+  const HOST_EVENTS = ['updateAvailable', 'previewFailed', 'highLoad'] as const;
   /** Each kind's push, with that one toggle at `on` and every other kind's toggle the opposite. */
   const sent = async (on: boolean): Promise<boolean[]> => {
     const results: boolean[] = [];
     for (const event of ENGINE_EVENTS) {
-      store.settings.set({ notifyEvents: Object.fromEntries([...ENGINE_EVENTS, 'updateAvailable', 'previewFailed'].map((kind) => [kind, kind === event ? on : !on])) });
+      store.settings.set({ notifyEvents: Object.fromEntries([...ENGINE_EVENTS, ...HOST_EVENTS].map((kind) => [kind, kind === event ? on : !on])) });
       results.push(await engine(`${event}-${String(on)}`, event, null));
     }
-    for (const event of ['updateAvailable', 'previewFailed'] as const) {
-      store.settings.set({ notifyEvents: Object.fromEntries([...ENGINE_EVENTS, 'updateAvailable', 'previewFailed'].map((kind) => [kind, kind === event ? on : !on])) });
+    for (const event of HOST_EVENTS) {
+      store.settings.set({ notifyEvents: Object.fromEntries([...ENGINE_EVENTS, ...HOST_EVENTS].map((kind) => [kind, kind === event ? on : !on])) });
       results.push(await notifications.notifyHost(event, String(on), { title: 'H', body: 'b' }, 'p-a'));
     }
     return results;
   };
-  expect(await sent(false)).toEqual(Array(9).fill(false));
-  expect(await sent(true)).toEqual(Array(9).fill(true));
+  expect(await sent(false)).toEqual(Array(10).fill(false));
+  expect(await sent(true)).toEqual(Array(10).fill(true));
 });
 
-test('each notification opens its screen: Work with the slice, Releases, Lead; host events open Settings or the preview', async () => {
-  const { posted, engine, notifications } = await host();
+test('each notification opens its screen: Work with the slice, Releases, Lead; host events open Settings overlays or the preview', async () => {
+  const { posted, toasts, engine, notifications } = await host();
   const SLICE = '3b4c5d6e-7f8a-4b9c-8d0e-2f3a4b5c6d7e';
   await engine('w', 'questions', null, { route: 'work', sliceId: SLICE });
   await engine('r', 'questions', null, { route: 'releases' });
   await engine('l', 'leadReplied', null);
   await notifications.notifyHost('updateAvailable', 'v9', { title: 'Update', body: 'v9' });
   await notifications.notifyHost('previewFailed', 'x', { title: 'Preview', body: 'down' }, 'p-a');
-  expect(posted.map((message) => message['url'])).toEqual([`/#/p/p-a/work?slice=${SLICE}`, '/#/p/p-a/releases', '/#/p/p-a/lead', '/#/settings/server', '/#/p/p-a/preview']);
+  await notifications.notifyHost('highLoad', 'saturated:1', { title: 'High host load', body: 'CPU 95%' });
+  expect(posted.map((message) => message['url'])).toEqual([
+    `/#/p/p-a/work?slice=${SLICE}`,
+    '/#/p/p-a/releases',
+    '/#/p/p-a/lead',
+    '/#/?settings=server.updates',
+    '/#/p/p-a/preview',
+    '/#/?settings=server.resources',
+  ]);
+  expect(toasts.at(-1)).toEqual({
+    type: 'server.toast',
+    id: 'highLoad:saturated:1',
+    event: 'highLoad',
+    tone: 'warning',
+    title: 'High host load',
+    body: 'CPU 95%',
+    url: '/#/?settings=server.resources',
+    at: 1_234,
+  });
 });
 
 test('a host event is pushed once and held back by its own toggle', async () => {

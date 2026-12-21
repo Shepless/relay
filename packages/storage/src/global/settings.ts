@@ -22,6 +22,7 @@ const EVENT_COLUMN: Record<NotifyEvent, string> = {
   updateAvailable: 'notify_update_available',
   previewFailed: 'notify_preview_failed',
   leadReplied: 'notify_lead_replied',
+  highLoad: 'notify_high_load',
 };
 
 /** The settings row as its columns hold it. */

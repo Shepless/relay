@@ -355,6 +355,21 @@ test('server.lifecycle reaches every open tab, is replayed to one that connects 
   expect(late.got).toEqual([]);
 });
 
+test('broadcastToast delivers to every open tab, skips closed ones, and is not replayed to later arrivals', () => {
+  const h = host();
+  const open = h.tab();
+  const left = h.tab();
+  left.close();
+  const toast = { type: 'server.toast', id: 'highLoad:1', event: 'highLoad', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 1_000 } as const;
+
+  h.mux.broadcastToast(toast);
+  const later = h.tab();
+
+  expect(open.got).toEqual([toast]);
+  expect(left.got).toEqual([]);
+  expect(later.got).toEqual([]);
+});
+
 test('the server view is served without an engine, and a closed tab stops its reads', async () => {
   const timer = { stopped: false };
   let reads = 0;

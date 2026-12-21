@@ -6,6 +6,7 @@ import { QuickSwitcher } from './components/QuickSwitcher';
 import { Button } from './components/relay/Button';
 import { Skeleton } from './components/relay/Extras';
 import { EmptyState } from './components/relay/Panel';
+import { ToastRegion } from './components/relay/ToastRegion';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, seedProjectHierarchy, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
@@ -51,6 +52,8 @@ interface AppProps {
 export function App({ socket, themePreference, reload = reloadPage, bundleVersion = BUNDLE_VERSION }: AppProps) {
   const lifecycle = useStore(socket.lifecycle, whole);
   const connection = useStore(socket.connection, whole);
+  const toasts = useStore(socket.toasts, whole);
+  const dismissToast = useCallback((id: string) => socket.dismissToast(id), [socket]);
   // Latched: the first announcement holds the splash until the page reloads, whatever the socket does meanwhile.
   const [activeLifecycle, setActiveLifecycle] = useState<ServerLifecycle | null>(null);
   if (activeLifecycle === null && lifecycle !== null) setActiveLifecycle(lifecycle);
@@ -65,6 +68,7 @@ export function App({ socket, themePreference, reload = reloadPage, bundleVersio
     <TransportProvider socket={socket}>
       <TooltipProvider>
         <Workspace themePreference={themePreference} offline={connection !== 'open'} bundleVersion={bundleVersion} reload={reload} />
+        <ToastRegion toasts={toasts} onDismiss={dismissToast} />
       </TooltipProvider>
     </TransportProvider>
   );

@@ -447,3 +447,26 @@ test('server.lifecycle is kept in the lifecycle store, and a dropped wire does n
 
   expect(socket.lifecycle.get()).toEqual(event);
 });
+
+test('server.toast and local toasts are deduplicated by id, bounded to 4 newest, dismissible, and validate contract', () => {
+  const { socket, say, problems } = connect();
+  const base = { type: 'server.toast', event: 'highLoad', tone: 'warning', title: 'High load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 } as const;
+  say({ ...base, id: 't1', tone: 'bad' });
+  expect(socket.toasts.get()).toEqual([]);
+  expect(problems).toHaveLength(1);
+
+  say({ ...base, id: 't1' });
+  say({ ...base, id: 't1' });
+  expect(socket.toasts.get().map((toast) => toast.id)).toEqual(['t1']);
+
+  socket.pushToast({ tone: 'info', title: 'L2', body: 'b2' });
+  socket.pushToast({ tone: 'success', title: 'L3', body: 'b3' });
+  const t4 = socket.pushToast({ tone: 'error', title: 'L4', body: 'b4' });
+  say({ ...base, id: 't5' });
+  expect(socket.toasts.get().map((toast) => toast.id)).toEqual(['local-1', 'local-2', t4, 't5']);
+
+  socket.dismissToast(t4);
+  expect(socket.toasts.get().map((toast) => toast.id)).toEqual(['local-1', 'local-2', 't5']);
+  socket.dismissToast('missing');
+  expect(socket.toasts.get()).toHaveLength(3);
+});

@@ -211,7 +211,7 @@ const PROJECT_SETTINGS = [
   'inline_payload_max_bytes', 'theme', 'accent', 'notify', 'spillWatermarkPercent', 'leadDefault', 'governorReservedCores',
   'governorTestSlots', 'governorCoresPerTest', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
-  'notifyEvents.previewFailed', 'notifyEvents.leadReplied',
+  'notifyEvents.previewFailed', 'notifyEvents.leadReplied', 'notifyEvents.highLoad',
 ];
 /** What `project` `setup` does to the project's set-up items. */
 /** The record attached or detached, and what to take from it: the same two fields on the `milestone` and `slice` tools. */

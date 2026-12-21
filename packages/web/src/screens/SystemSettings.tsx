@@ -34,7 +34,7 @@ type Section = 'general' | 'server';
 /** Every event in `notifyEvents`, in its order; the `Record` keeps the list complete. */
 const EVENT_LABELS: Readonly<Record<EventKey, string>> = {
   questions: 'Questions for you', failures: 'Failures', usageLimit: 'Usage limit reached', releaseReady: 'Release ready', milestoneReleased: 'Milestone released',
-  sliceCompleted: 'Slice completed', updateAvailable: 'Update available', previewFailed: 'Preview failed', leadReplied: 'Lead replied',
+  sliceCompleted: 'Slice completed', updateAvailable: 'Update available', previewFailed: 'Preview failed', leadReplied: 'Lead replied', highLoad: 'High host load',
 };
 /** The actions that ask first: what the dialog says and the button that goes ahead. */
 const CONFIRM: Readonly<Record<Exclude<ServerAction, 'backup' | 'checkUpdates'>, { readonly title: string; readonly body: string; readonly go: string; readonly destructive: boolean }>> = {

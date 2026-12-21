@@ -11,7 +11,7 @@ Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its ch
 type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
 const SETTINGS = {
   theme: 'original', notify: true, leadDefault: null, spillWatermarkPercent: 80,
-  notifyEvents: { questions: true, failures: true, usageLimit: true, releaseReady: true, milestoneReleased: true, sliceCompleted: false, updateAvailable: true, previewFailed: true, leadReplied: false },
+  notifyEvents: { questions: true, failures: true, usageLimit: true, releaseReady: true, milestoneReleased: true, sliceCompleted: false, updateAvailable: true, previewFailed: true, leadReplied: false, highLoad: true },
 };
 
 /**
@@ -166,6 +166,7 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(alerts(region('Lead defaults'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
   screen.showTab('notifications'); // the failed saves stay with the settings, which live above the tabs
   expect(chrome()).toBe('Not saved');
+  expect(checkbox('High host load').getAttribute('aria-checked')).toBe('true');
   act(() => checkbox('Slice completed').click());
   click('Push notifications');
   expect(screen.calls('global.settings.set').slice(3)).toEqual([ { changes: { notifyEvents: { ...SETTINGS.notifyEvents, sliceCompleted: true } } }, { changes: { notify: false } }]);

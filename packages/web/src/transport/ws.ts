@@ -83,6 +83,19 @@ const retryWait = (attempt: number): number => Math.min(100 * 4 ** attempt, 10_0
 /** Streams that can pick up past what was shown (`after`); any other ends with the connection, for its subscriber to restart. */
 const RESUMABLE = new Set<StreamRef['name']>(['chat', 'pipeline']);
 
+/** A floating notification shown in the desktop `ToastRegion`, received over `/ws` (`server.toast`) or pushed locally. */
+export interface ToastItem {
+  readonly id: string;
+  readonly tone: 'info' | 'success' | 'warning' | 'error';
+  readonly title: string;
+  readonly body: string;
+  readonly url?: string;
+  readonly at: number;
+}
+
+/** At most this many desktop toasts are kept and shown at once; newer arrivals evict the oldest. */
+const TOAST_MAX = 4;
+
 /** How long a live view outlives its last reader, so a screen returned to within it shows live data at once. */
 const LINGER_MS = 30_000;
 /** At most this many views linger; the oldest is released as soon as one more would. */
@@ -112,6 +125,8 @@ export class RelaySocket {
   readonly lifecycle = new Store<ServerLifecycle | null>(null);
   /** The server closed `/ws` with `SIGNED_OUT_CLOSE` (access token rotated): the socket is closed for good and the page must reload into the unlock gate. */
   readonly signedOut = new Store<boolean>(false);
+  /** Gated server notifications (`server.toast`) and local toasts, bounded to the newest `TOAST_MAX`. */
+  readonly toasts = new Store<readonly ToastItem[]>([]);
   private readonly rpc: RpcClient;
   /** Each followed view by its ref's JSON, and the same by its subscription id. */
   private readonly viewsByRef = new Map<string, SharedView>();
@@ -124,6 +139,7 @@ export class RelaySocket {
   private readonly onProtocolError: (problem: string) => void;
   private readonly checkInFull: boolean;
   private nextSubId = 1;
+  private nextToastId = 1;
   /** The live connection; none while waiting to reconnect or once closed, so nothing is sent on a dead wire. */
   private wire: Wire | undefined;
   /** Counts connections, so the events of one already replaced are ignored. */
@@ -246,6 +262,33 @@ export class RelaySocket {
       this.streams.delete(subId);
       if (this.wire !== undefined) this.send({ type: 'stream.unsub', subId });
     };
+  }
+
+  /** Shows a toast (deduplicated by `id`, keeping at most `TOAST_MAX` newest entries) and answers its id. */
+  pushToast(toast: Omit<ToastItem, 'id' | 'at'> & { readonly id?: string; readonly at?: number }): string {
+    const id = toast.id ?? `local-${this.nextToastId++}`;
+    const entry: ToastItem = {
+      id,
+      tone: toast.tone,
+      title: toast.title,
+      body: toast.body,
+      ...(toast.url === undefined ? {} : { url: toast.url }),
+      at: toast.at ?? Date.now(),
+    };
+    this.toasts.update((current) => {
+      if (current.some((each) => each.id === id)) return current;
+      const next = [...current, entry];
+      return next.length > TOAST_MAX ? next.slice(-TOAST_MAX) : next;
+    });
+    return id;
+  }
+
+  /** Removes a toast by id; does nothing when it is no longer shown. */
+  dismissToast(id: string): void {
+    this.toasts.update((current) => {
+      if (!current.some((each) => each.id === id)) return current;
+      return current.filter((each) => each.id !== id);
+    });
   }
 
   /** Tells the server which chat this visible tab is viewing (`null` on another screen or when hidden), now and after each reconnect. */
@@ -385,6 +428,17 @@ export class RelaySocket {
     if (message.type === 'stream.delta') return this.delta(message);
     if (message.type === 'sub.error') return this.subscriptionEnded(message.subId, message.error.message);
     if (message.type === 'server.lifecycle') return this.lifecycle.update(() => message);
+    if (message.type === 'server.toast') {
+      this.pushToast({
+        id: message.id,
+        tone: message.tone,
+        title: message.title,
+        body: message.body,
+        ...(message.url === undefined ? {} : { url: message.url }),
+        at: message.at,
+      });
+      return;
+    }
     this.rpc.settle(message);
   }
 

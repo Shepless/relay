@@ -115,6 +115,7 @@ const settings = object({
       updateAvailable: notify,
       previewFailed: notify,
       leadReplied: notify,
+      highLoad: notify,
     }),
   ),
   leadDefault: optional(nullable(stepSlotConfig)),

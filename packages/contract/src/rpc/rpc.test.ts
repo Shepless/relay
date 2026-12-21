@@ -734,6 +734,10 @@ test('the engine sends notify events to the server, a browser says which chat it
   const slice = { ...event, event: 'sliceCompleted', eventId: 'slice-completed:s1', sessionId: null, route: 'work', sliceId: SLICE };
   expect(engineToServer.parse(slice)).toEqual(slice);
   expect(engineToServer.safeParse({ ...slice, route: 'settings' })).toMatchObject({ ok: false, issues: [{ path: '$.route' }] });
+  expect(RPC_CATALOG['global.settings.set'].input.parse({ changes: { notifyEvents: { highLoad: false } } })).toEqual({ changes: { notifyEvents: { highLoad: false } } });
+  const toast = { type: 'server.toast', id: 'highLoad:1', event: 'highLoad', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 };
+  expect(serverToClient.parse(toast)).toEqual(toast);
+  expect(serverToClient.safeParse({ ...toast, tone: 'urgent' })).toMatchObject({ ok: false, issues: [{ path: '$.tone' }] });
   expect(clientWatching.parse({ type: 'client.watching', projectId: null, sessionId: null })).toEqual({ type: 'client.watching', projectId: null, sessionId: null });
   expect(clientWatching.safeParse({ type: 'client.watching', projectId: 'p1', sessionId: 'S-1' })).toMatchObject({ ok: false, issues: [{ path: '$.sessionId' }] });
   expect(TOOL_REGISTRY.chat_history?.rpc).toContain('chat.search');

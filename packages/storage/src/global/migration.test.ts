@@ -50,6 +50,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 29, name: 'subscription_tool_bridge' },
     { version: 30, name: 'codex_acp_package' },
     { version: 31, name: 'mcp_oauth_granted_at' },
+    { version: 32, name: 'notify_high_load' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -599,10 +600,18 @@ test('migration 031 backfills granted_at from obtained_at on existing OAuth rows
   insert.run('a', 1234);
   insert.run('b', null);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 31))).toBe(1);
   expect(db.prepare('SELECT server_id AS id, granted_at AS grantedAt FROM mcp_oauth ORDER BY server_id').all()).toEqual([
     { id: 'a', grantedAt: 1234 },
     { id: 'b', grantedAt: null },
   ]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('migration 032 adds settings.notify_high_load defaulting to 1 with a boolean CHECK constraint', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 31));
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(db.prepare('SELECT notify_high_load AS highLoad FROM settings WHERE id = 1').get()).toEqual({ highLoad: 1 });
+  expect(() => db.prepare('UPDATE settings SET notify_high_load = 2 WHERE id = 1').run()).toThrow(/CHECK/);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

@@ -1,4 +1,4 @@
-import { SchemaError, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
+import { SchemaError, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToast, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
 import { CodedError, ProjectScope, type ProjectServices } from './project-served';
 import { parseClient, safeJson, WatchPresence, type ClientMessage } from './client';
 import type { Peer } from './socket';
@@ -119,6 +119,11 @@ export class Multiplexer {
   broadcastLifecycle(event: ServerLifecycle): void {
     this.lifecycle = { event, at: this.now() };
     for (const conn of this.connections) this.send(conn, event);
+  }
+
+  /** Sends a gated notification toast to every open tab (never replayed to tabs that connect later). */
+  broadcastToast(toast: ServerToast): void {
+    for (const conn of this.connections) this.send(conn, toast);
   }
 
   /** A committed `global.db` change to a served view: it is re-read once, after the current turn, and sent if it changed. */

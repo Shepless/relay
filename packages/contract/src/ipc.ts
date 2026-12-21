@@ -378,9 +378,24 @@ const serverLifecycle = object({
 });
 
 /**
+ * A gated notification toast pushed to every open desktop tab when an event passes `NotificationService`.
+ * `id` deduplicates identical events within a tab; `url` is an in-app hash route (`/#/…`) to open when clicked.
+ */
+const serverToast = object({
+  type: literal('server.toast'),
+  id: name,
+  event: oneOf(['leadReplied', 'questions', 'failures', 'usageLimit', 'releaseReady', 'milestoneReleased', 'sliceCompleted', 'updateAvailable', 'previewFailed', 'highLoad']),
+  tone: oneOf(['info', 'success', 'warning', 'error']),
+  title: string(),
+  body: string(),
+  url: optional(string()),
+  at: timestamp,
+});
+
+/**
  * Sent by the server to a browser on `/ws`: relayed RPC answers, view patches and stream deltas, `sub.error`, the
- * server's own word that a view or stream subscription has ended (it could not start, or its engine stopped), and
- * `server.lifecycle`, that the server itself is about to update or restart.
+ * server's own word that a view or stream subscription has ended (it could not start, or its engine stopped),
+ * `server.lifecycle`, that the server itself is about to update or restart, and `server.toast`, a gated notification.
  */
 export const serverToClient = discriminated(
   'type',
@@ -390,6 +405,7 @@ export const serverToClient = discriminated(
   streamDelta,
   object({ type: literal('sub.error'), subId: name, error: rpcError }),
   serverLifecycle,
+  serverToast,
 );
 
 /**
@@ -406,3 +422,4 @@ export type ServerToEngine = Infer<typeof serverToEngine>;
 export type EngineToServer = Infer<typeof engineToServer>;
 export type ServerToClient = Infer<typeof serverToClient>;
 export type ServerLifecycle = Extract<ServerToClient, { type: 'server.lifecycle' }>;
+export type ServerToast = Extract<ServerToClient, { type: 'server.toast' }>;

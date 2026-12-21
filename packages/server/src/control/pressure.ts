@@ -254,6 +254,58 @@ export function nodeHostReadings(home: string, usable: readonly number[]): HostR
   };
 }
 
+const SUSTAINED_HIGH_MS = 30_000;
+const HIGH_LOAD_COOLDOWN_MS = 15 * 60_000;
+
+export interface PressureAlert {
+  readonly level: 'saturated' | 'critical';
+  readonly escalated: boolean;
+  readonly eventId: string;
+  readonly title: string;
+  readonly body: string;
+}
+
+/**
+ * Watches sampled host pressure and emits an alert only after `sustainedMs` (default 30 s) of continuous
+ * `saturated` or `critical` readings, throttled by `cooldownMs` (default 15 m). Returning to `normal`/`elevated`
+ * re-arms the watcher; worsening from an already-alerted `saturated` state to `critical` escalates immediately.
+ */
+export function createPressureAlertWatch(options: {
+  readonly now: () => number;
+  readonly onAlert: (alert: PressureAlert) => void;
+  readonly sustainedMs?: number;
+  readonly cooldownMs?: number;
+}): (reading: PressureReading) => void {
+  const sustainedMs = options.sustainedMs ?? SUSTAINED_HIGH_MS;
+  const cooldownMs = options.cooldownMs ?? HIGH_LOAD_COOLDOWN_MS;
+  let highSince: number | null = null;
+  let lastAlertAt: number | null = null;
+  let lastAlertLevel: 'saturated' | 'critical' | null = null;
+  return (reading) => {
+    const now = options.now();
+    if (reading.level !== 'saturated' && reading.level !== 'critical') {
+      highSince = null;
+      lastAlertLevel = null;
+      lastAlertAt = null;
+      return;
+    }
+    if (highSince === null) {
+      highSince = now;
+      return;
+    }
+    const escalated = lastAlertLevel === 'saturated' && reading.level === 'critical';
+    if (!escalated && (now - highSince < sustainedMs || (lastAlertAt !== null && now - lastAlertAt < cooldownMs))) return;
+    lastAlertAt = now;
+    lastAlertLevel = reading.level;
+    const cpu = Math.round(reading.cpuPercent);
+    const memFreeGb = (reading.memAvailableBytes / 1024 ** 3).toFixed(1);
+    const diskFreeGb = (reading.diskFreeBytes / 1024 ** 3).toFixed(1);
+    const title = reading.level === 'critical' ? 'Critical host pressure' : 'High host load';
+    const body = `CPU ${cpu}% · load ${reading.load1m.toFixed(2)} · ${memFreeGb} GB RAM free · ${diskFreeGb} GB disk free`;
+    options.onAlert({ level: reading.level, escalated, eventId: `${reading.level}:${now}`, title, body });
+  };
+}
+
 function readOrEmpty(path: string): string {
   try {
     return readFileSync(path, 'utf8');
