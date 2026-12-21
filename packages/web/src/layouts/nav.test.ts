@@ -446,6 +446,35 @@ test('strict 5-level hierarchy: sibling screens stay at rank 2 above Lead, bare 
   expect(window.location.hash).toBe('#/p/p1/lead');
 });
 
+test('replacing a pending Preview link during a project switch keeps the new Lead underneath', async () => {
+  window.history.replaceState(null, '', '#/home');
+  navigate('#/p/p1/work?milestone=m1');
+  const switched = nextPopstate();
+  navigate('#/p/p2/preview?target=page');
+  navigate('#/p/p2/preview', { replace: true });
+  await switched;
+  expect(window.location.hash).toBe('#/p/p2/preview');
+
+  const back = nextPopstate();
+  window.history.back();
+  await back;
+  expect(window.location.hash).toBe('#/p/p2/lead');
+});
+
+test('Home replaces the root of an unseeded project trail so Back leaves the project', async () => {
+  window.history.replaceState(null, '', '#/before');
+  window.history.pushState(null, '', '#/p/p1/lead');
+  navigate('#/p/p1/work');
+  navigate('#/home');
+  if (window.location.hash !== '#/home') await nextPopstate();
+  expect(window.location.hash).toBe('#/home');
+
+  const back = nextPopstate();
+  window.history.back();
+  await back;
+  expect(window.location.hash).toBe('#/before');
+});
+
 test('seedProjectHierarchy seeds missing parents on direct entry and is a no-op once relayStack starts at Home', async () => {
   window.history.replaceState(null, '', '#/p/p1/releases');
   seedProjectHierarchy(parseHash(window.location.hash));

@@ -465,8 +465,7 @@ function planSpineChange(currentLoc: AppLocation, nextLoc: AppLocation, nextCano
     if (leadIdx >= 0) return { kind: 'unwind', idx: leadIdx, href: trail[leadIdx] ?? nextCanon };
   }
   if (nextLoc.kind !== 'project') {
-    const homeIdx = firstMatchingIndex((entry) => entry.settings !== null || navRankOf(entry) === 0);
-    return { kind: 'replace', cutIdx: homeIdx >= 0 ? homeIdx : trailCursor, entries: [nextCanon], startKind: 'replace' };
+    return { kind: 'replace', cutIdx: 0, entries: [nextCanon], startKind: 'replace' };
   }
   return planProjectChange(nextLoc, nextCanon);
 }
@@ -496,8 +495,10 @@ function unwindTo(rewindIdx: number, nextCanon: string): void {
 function commitHistoryOps(cutIdx: number, entries: readonly string[], startKind: 'replace' | 'push', opensSettings = false): void {
   trail = [...trail.slice(0, cutIdx), ...entries];
   trailCursor = trail.length - 1;
+  // Replacing a queued push must still create its browser entry when the unwind lands.
+  const firstKind = pendingUnwind?.ops.find((op) => op.idx === cutIdx)?.kind ?? startKind;
   const ops: PendingHistoryOp[] = entries.map((href, offset) => ({
-    kind: offset === 0 ? startKind : 'push',
+    kind: offset === 0 ? firstKind : 'push',
     href,
     idx: cutIdx + offset,
     stack: trail.slice(0, cutIdx + offset + 1),
@@ -552,6 +553,7 @@ export function seedProjectHierarchy(location: AppLocation): void {
     : [homeHref(), projectHref(location.projectId, 'lead')];
   const nextStack = [...parents, currentCanon];
   const currentState = stateObj(window.history.state);
+  // Workspace waits for target === null, so the hash is already canonical and only the restored top entry needs the original state.
   window.history.replaceState({ [TRAIL_INDEX]: 0, [TRAIL_STACK]: [parents[0]] }, '', parents[0]);
   for (let i = 1; i < parents.length; i += 1) {
     window.history.pushState({ [TRAIL_INDEX]: i, [TRAIL_STACK]: nextStack.slice(0, i + 1) }, '', parents[i]);
