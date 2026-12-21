@@ -60,6 +60,8 @@ export class LeaseArbiter {
   private readonly decayed = new Map<string, { score: number; at: number }>();
   private readonly window = new ProjectWindow();
   private anyoneWaited = false;
+  /** Open `holdIdleWork` holds: while any is open, `agent` and `chat` requests only wait. */
+  private idleHolds = 0;
 
   constructor(
     private readonly store: GlobalStore,
@@ -108,8 +110,25 @@ export class LeaseArbiter {
     for (const [key, past] of this.decayed) if (decay(past, now) < 1) this.decayed.delete(key);
   }
 
-  /** Whether any unexpired `agent` or `chat` lease is currently held or queued on the host. */
-  hasActiveAgentOrChatWork(): boolean {
+  /**
+   * Pauses new `agent` and `chat` grants while none is held or waiting, returning the release that resumes them; null
+   * while any such work exists. Requests made meanwhile wait in their queues, so maintenance that replaces a tool in
+   * place (a CLI's `npm install -g`) never races a worker starting it. The release is safe to call more than once.
+   */
+  holdIdleWork(): (() => void) | null {
+    if (this.hasAgentOrChatWork()) return null;
+    this.idleHolds += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.idleHolds -= 1;
+      this.grantWaiting('agent');
+      this.grantWaiting('chat');
+    };
+  }
+
+  private hasAgentOrChatWork(): boolean {
     this.expire(this.options.now());
     for (const lease of this.held.values()) {
       if (lease.kind === 'agent' || lease.kind === 'chat') return true;
@@ -199,7 +218,7 @@ export class LeaseArbiter {
    * A disk past its floor refuses everyone waiting; any other pressure, a memory floor included, only holds them.
    */
   private grantWaiting(kind: LeaseKind): void {
-    this.grantQueue(kind);
+    if (kind === 'test' || this.idleHolds === 0) this.grantQueue(kind);
     this.noteWaiting();
   }
 

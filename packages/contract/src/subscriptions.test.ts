@@ -8,6 +8,7 @@ import {
   earliestQuotaReset,
   effectiveUsagePercent,
   launchConfigProblems,
+  normalizePlanTier,
   subscriptionSecretKeyProblems,
   type QuotaWindow,
   type Subscription,
@@ -151,4 +152,10 @@ test('runner ids accept built-in and custom slugs only, and quota math ignores r
   expect(effectiveUsagePercent([uncapped], now)).toBeNull();
   expect(effectiveUsagePercent([uncapped, window('weekly', 60, 20_000)], now)).toBe(60);
   expect(earliestQuotaReset([uncapped], now)).toBeNull();
+});
+
+test('normalizePlanTier turns provider plan slugs into display tiers, is idempotent, and drops unknown ones', () => {
+  const tiers = ['max', 'claude_max_5x', 'prolite', 'chatgpt_plus', 'team', 'enterprise', 'edu', 'individual_edu', 'free', 'api_key', 'stripe_subscription', '', null].map(normalizePlanTier);
+  expect(tiers).toEqual(['Max', 'Max', 'Pro', 'Plus', 'Team', 'Enterprise', 'Edu', 'Edu', 'Free', 'API', null, null, null]);
+  expect(['Max', 'Pro+', 'Plus', 'Business', 'Ultra', 'API'].map(normalizePlanTier)).toEqual(['Max', 'Pro+', 'Plus', 'Business', 'Ultra', 'API']);
 });

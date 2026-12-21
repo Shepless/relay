@@ -12,7 +12,6 @@ import { sanitizeEnv } from './launch';
 import { ProviderRegistry } from './registry';
 import { HttpStatusError } from './types';
 import {
-  normalizePlanTier,
   parseAntigravityAccount,
   parseAntigravityUsage,
   parseClaudeAccount,
@@ -554,13 +553,14 @@ const jwtWith = (payload: Record<string, unknown>): string =>
   `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.sig`;
 
 test('account/plan parsers normalize tiers across Claude, Codex, Antigravity, and Copilot and fall back gracefully', () => {
-  expect(['max', 'claude_max_5x', 'prolite', 'chatgpt_plus', 'team', 'enterprise', 'edu', 'free', 'api_key', 'stripe_subscription'].map(normalizePlanTier))
-    .toEqual(['Max', 'Max', 'Pro', 'Plus', 'Team', 'Enterprise', 'Edu', 'Free', 'API', null]);
-
-  expect(parseClaudeAccount({ loggedIn: true, email: 'a@example.test', orgName: 'Acme', subscriptionType: 'max' }))
-    .toEqual({ label: 'Acme', email: 'a@example.test', plan: 'Max' });
-  expect(parseClaudeAccount(null, { oauthAccount: { emailAddress: 'b@example.test', displayName: 'Bea', subscriptionType: 'team' } }))
-    .toEqual({ label: 'Bea', email: 'b@example.test', plan: 'Team' });
+  // `claude auth status --json` and `~/.claude.json` `oauthAccount` as captured from Claude Code (identities replaced)
+  const status = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'a@example.test', orgId: 'org-1', orgName: 'Acme', subscriptionType: 'max', planTier: 'max_20x' };
+  expect(parseClaudeAccount(status)).toEqual({ label: 'Acme', email: 'a@example.test', plan: 'Max' });
+  const oauthAccount = {
+    billingType: 'stripe_subscription', displayName: 'Bea', emailAddress: 'b@example.test', organizationName: null, organizationRateLimitTier: 'default_claude_max_20x',
+    organizationRole: 'admin', organizationType: 'claude_max', planDisplayName: 'Ultra', seatTier: null, userRateLimitTier: null, workspaceRole: null,
+  };
+  expect(parseClaudeAccount(null, { oauthAccount })).toEqual({ label: 'Bea', email: 'b@example.test', plan: 'Max' });
   expect(parseClaudeAccount({ loggedIn: false }, null, { ANTHROPIC_API_KEY: 'sk-ant-1' }))
     .toEqual({ label: null, email: null, plan: 'API' });
   expect(parseClaudeAccount({ loggedIn: false })).toBeNull();
@@ -574,10 +574,8 @@ test('account/plan parsers normalize tiers across Claude, Codex, Antigravity, an
   expect(parseCodexAccount(null, { account: { type: 'apiKey' } })).toEqual({ label: null, email: null, plan: 'API' });
   expect(parseCodexAccount(null, null, { auth_mode: 'apikey' })).toEqual({ label: null, email: null, plan: 'API' });
 
-  expect(parseAntigravityAccount(`${AGY_USAGE}\nPlan: Google AI Pro\nAccount: g@example.test\n`))
-    .toEqual({ label: null, email: 'g@example.test', plan: 'Pro' });
-  expect(parseAntigravityAccount(AGY_USAGE)).toBeNull();
-  expect(parseAntigravityAccount(AGY_USAGE, { GEMINI_API_KEY: 'AIza-1' })).toEqual({ label: null, email: null, plan: 'API' });
+  expect(parseAntigravityAccount()).toBeNull();
+  expect(parseAntigravityAccount({ GEMINI_API_KEY: 'AIza-1' })).toEqual({ label: null, email: null, plan: 'API' });
 
   expect(parseCopilotAccount({ ...FREE_USER, login: 'octocat' })).toEqual({ label: 'octocat', email: null, plan: 'Free' });
   expect(parseCopilotAccount({})).toBeNull();
@@ -586,7 +584,7 @@ test('account/plan parsers normalize tiers across Claude, Codex, Antigravity, an
 test('claudePlugin and codexPlugin wire account metadata without failing usage reads when unavailable', async () => {
   const home = join(dir, 'home-acct');
   mkdirSync(join(home, '.codex'), { recursive: true });
-  writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'cl@example.test', subscriptionType: 'pro' } }));
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'cl@example.test', organizationType: 'claude_pro' } }));
   writeFileSync(join(home, '.codex', 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-file' }));
 
   const tools = fakeTools({ homeDir: home });

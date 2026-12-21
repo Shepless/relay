@@ -339,25 +339,23 @@ test('with no capacity at the present pressure, a queue is not weighed nor any l
   expect(acquire).toHaveBeenCalled();
 });
 
-test('hasActiveAgentOrChatWork tracks unexpired agent/chat leases and waiters, ignoring test leases', () => {
-  const { clock, leases, answers, ask, release } = arbiter({ vars: { RELAY_AGENT_CAP: '1', RELAY_CHAT_CAP: '1' } });
-  expect(leases.hasActiveAgentOrChatWork()).toBe(false);
-
-  ask('p-a', 't1', 'test');
-  const [testGrant] = answers();
-  expect(leases.hasActiveAgentOrChatWork()).toBe(false);
-  release('p-a', leaseOf(testGrant));
-
+test('holdIdleWork holds only while no agent or chat lease is held or waiting, and parks their requests until released', () => {
+  const { clock, leases, answers, ask } = arbiter({ vars: { RELAY_AGENT_CAP: '1', RELAY_CHAT_CAP: '1' } });
   ask('p-a', 'a1', 'agent');
-  const [agentGrant] = answers();
-  expect(leases.hasActiveAgentOrChatWork()).toBe(true);
-  clock.now += 60_001; // expires the lease
-  expect(leases.hasActiveAgentOrChatWork()).toBe(false);
+  answers();
+  expect(leases.holdIdleWork()).toBeNull();
+  clock.now += 60_001; // the agent lease lapses
 
-  ask('p-a', 'c1', 'chat');
-  const [chatGrant] = answers();
-  expect(leases.hasActiveAgentOrChatWork()).toBe(true);
-  release('p-a', leaseOf(chatGrant));
-  expect(leases.hasActiveAgentOrChatWork()).toBe(false);
-  void agentGrant;
+  const resume = leases.holdIdleWork()!;
+  expect(resume).not.toBeNull();
+  ask('p-a', 't1', 'test');
+  expect(answers()).toMatchObject([['p-a', { type: 'lease.grant', requestId: 't1' }]]);
+  ask('p-a', 'a2', 'agent');
+  ask('p-b', 'c1', 'chat');
+  expect(answers()).toEqual([]);
+  expect(leases.holdIdleWork()).toBeNull(); // parked requests are work
+
+  resume();
+  resume(); // a second release changes nothing
+  expect(answers()).toMatchObject([['p-a', { type: 'lease.grant', requestId: 'a2' }], ['p-b', { type: 'lease.grant', requestId: 'c1' }]]);
 });

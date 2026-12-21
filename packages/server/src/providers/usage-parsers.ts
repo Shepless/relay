@@ -1,6 +1,6 @@
 // Pure readers of what a tool says about its own usage: the `/usage` text Claude Code and Antigravity print, and the
 // rate-limit events Codex writes to its session files, and what `codex app-server` answers. No model call is ever needed to produce either.
-import { quotaWindowsFor, type QuotaUnit } from '@relay-v3/contract';
+import { normalizePlanTier, quotaWindowsFor, type QuotaUnit } from '@relay-v3/contract';
 import { asObject, type Json } from './json';
 import type { UsageReadResult } from './types';
 
@@ -8,57 +8,6 @@ type Window = UsageReadResult['windows'][number];
 type SubscriptionAccount = NonNullable<UsageReadResult['account']>;
 
 const nonEmptyText = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
-
-const PLAN_EXACT: Readonly<Record<string, string>> = {
-  max: 'Max',
-  claude_max: 'Max',
-  pro: 'Pro',
-  claude_pro: 'Pro',
-  prolite: 'Pro',
-  pro_lite: 'Pro',
-  proplus: 'Pro+',
-  pro_plus: 'Pro+',
-  'pro+': 'Pro+',
-  plus: 'Plus',
-  chatgpt_plus: 'Plus',
-  team: 'Team',
-  business: 'Business',
-  enterprise: 'Enterprise',
-  edu: 'Edu',
-  education: 'Edu',
-  free: 'Free',
-  api: 'API',
-  api_key: 'API',
-  console: 'API',
-  ultra: 'Ultra',
-  individual: 'Pro',
-  individual_pro: 'Pro+',
-  individual_max: 'Max',
-  individual_edu: 'EDU',
-};
-
-const PLAN_TOKENS: readonly (readonly [RegExp, string])[] = [
-  [/\benterprise\b/, 'Enterprise'],
-  [/\bteam\b/, 'Team'],
-  [/\bbusiness\b/, 'Business'],
-  [/\bultra\b/, 'Ultra'],
-  [/\bmax\b/, 'Max'],
-  [/\bprolite\b|\bpro\b/, 'Pro'],
-  [/\bplus\b/, 'Plus'],
-  [/\bedu(?:cation)?\b/, 'Edu'],
-  [/\bfree\b/, 'Free'],
-  [/\bapi(?:_key)?\b|\bconsole\b/, 'API'],
-];
-
-/** Normalizes a provider's raw plan slug to a human-readable tier label, or null when unrecognized. */
-export function normalizePlanTier(raw: unknown): string | null {
-  const text = nonEmptyText(raw);
-  if (text === null) return null;
-  const slug = text.toLowerCase().replace(/[\s-]+/g, '_');
-  if (Object.hasOwn(PLAN_EXACT, slug)) return PLAN_EXACT[slug]!;
-  const spaced = slug.replace(/_/g, ' ');
-  return PLAN_TOKENS.find(([pattern]) => pattern.test(spaced))?.[1] ?? null;
-}
 
 const buildAccount = (label: string | null, email: string | null, plan: string | null): SubscriptionAccount | null =>
   label === null && email === null && plan === null ? null : { label, email, plan };
@@ -84,7 +33,8 @@ function claudeOauthFields(configJson: unknown): { label: string | null; email: 
   return {
     label: nonEmptyText(oauth['organizationName']) ?? nonEmptyText(oauth['displayName']),
     email: nonEmptyText(oauth['emailAddress']) ?? nonEmptyText(oauth['email']),
-    plan: normalizePlanTier(oauth['subscriptionType'] ?? oauth['plan'] ?? oauth['planType']),
+    // `~/.claude.json` names the plan as the org's type (`claude_max`), not `subscriptionType` as `auth status` does
+    plan: normalizePlanTier(oauth['organizationType']),
   };
 }
 
@@ -176,24 +126,12 @@ export function parseCodexAccount(
   return buildAccount(live.label ?? stored.label, live.email ?? stored.email, plan);
 }
 
-const AGY_PLAN_LINE = /^(?:current\s+)?(?:plan|tier|subscription)\s*(?::|\t|\s{2,})\s*(.+)$/i;
-const AGY_EMAIL_LINE = /^(?:account|email|user)\s*(?::|\t|\s{2,})\s*(\S+@\S+)$/i;
-const AGY_SIGNED_IN_AS = /\bsigned\s+in\s+as\s+(\S+@\S+)/i;
-
-/** Extracts optional plan/tier/account metadata from `agy -p /usage` text or `GEMINI_API_KEY` env fallback. */
-export function parseAntigravityAccount(text: string, env?: Readonly<Record<string, string>>): SubscriptionAccount | null {
-  let plan: string | null = null;
-  let email: string | null = null;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line === '') continue;
-    const planMatch = AGY_PLAN_LINE.exec(line);
-    if (planMatch && plan === null) plan = normalizePlanTier(planMatch[1]);
-    const emailMatch = AGY_EMAIL_LINE.exec(line) ?? AGY_SIGNED_IN_AS.exec(line);
-    if (emailMatch && email === null) email = nonEmptyText(emailMatch[1]);
-  }
-  if (plan === null && nonEmptyText(env?.['GEMINI_API_KEY']) !== null) plan = 'API';
-  return buildAccount(null, email, plan);
+/**
+ * The plan of an Antigravity account: `agy -p /usage` prints only its limit rows (captured: `Gemini Models\tWeekly Limit
+ * Remaining\t83%\t2026-12-26T22:54:03Z`), never a plan or account, so only an API key in its env names one (`API`).
+ */
+export function parseAntigravityAccount(env?: Readonly<Record<string, string>>): SubscriptionAccount | null {
+  return nonEmptyText(env?.['GEMINI_API_KEY']) === null ? null : { label: null, email: null, plan: 'API' };
 }
 
 const PERCENT_USED = /(\d+(?:\.\d+)?)\s*%\s*used/i;

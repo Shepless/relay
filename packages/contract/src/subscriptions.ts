@@ -37,6 +37,60 @@ interface SubscriptionAccount {
   readonly plan: string | null;
 }
 
+const PLAN_EXACT: Readonly<Record<string, string>> = {
+  max: 'Max',
+  claude_max: 'Max',
+  pro: 'Pro',
+  claude_pro: 'Pro',
+  prolite: 'Pro',
+  pro_lite: 'Pro',
+  proplus: 'Pro+',
+  pro_plus: 'Pro+',
+  'pro+': 'Pro+',
+  plus: 'Plus',
+  chatgpt_plus: 'Plus',
+  team: 'Team',
+  business: 'Business',
+  enterprise: 'Enterprise',
+  edu: 'Edu',
+  education: 'Edu',
+  free: 'Free',
+  api: 'API',
+  api_key: 'API',
+  console: 'API',
+  ultra: 'Ultra',
+  individual: 'Pro',
+  individual_pro: 'Pro+',
+  individual_max: 'Max',
+  individual_edu: 'Edu',
+};
+
+const PLAN_TOKENS: readonly (readonly [RegExp, string])[] = [
+  [/\benterprise\b/, 'Enterprise'],
+  [/\bteam\b/, 'Team'],
+  [/\bbusiness\b/, 'Business'],
+  [/\bultra\b/, 'Ultra'],
+  [/\bmax\b/, 'Max'],
+  [/\bprolite\b|\bpro\b/, 'Pro'],
+  [/\bplus\b/, 'Plus'],
+  [/\bedu(?:cation)?\b/, 'Edu'],
+  [/\bfree\b/, 'Free'],
+  [/\bapi(?:_key)?\b|\bconsole\b/, 'API'],
+];
+
+/**
+ * A provider's raw plan slug (`claude_max`, `prolite`, `chatgpt_plus`, `api_key`…) as its display tier (`Max`, `Pro`,
+ * `Plus`, `API`…), or null when unrecognized. The server stores it normalized; the web normalizes again for accounts
+ * recorded raw (a sign-in flow's `subscriptionType`), so the rule lives here once.
+ */
+export function normalizePlanTier(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  const slug = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (Object.hasOwn(PLAN_EXACT, slug)) return PLAN_EXACT[slug]!;
+  const spaced = slug.replace(/_/g, ' ');
+  return PLAN_TOKENS.find(([pattern]) => pattern.test(spaced))?.[1] ?? null;
+}
+
 /** One way of signing in that the tool advertised in its ACP `initialize` answer. */
 export interface AcpAuthMethod {
   readonly id: string;

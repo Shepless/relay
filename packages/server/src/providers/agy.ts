@@ -20,7 +20,7 @@ export function agyPlugin(tools: ProviderTools): ProviderPlugin {
         if (AUTH_LOSS_PATTERN.test(`${stdout}\n${stderr ?? ''}`)) return { supported: true, signedIn: false, windows: [] };
         throw new Error(`${subscription.label} could not print its usage (exit ${code})`);
       }
-      const account = parseAntigravityAccount(stdout, effectiveEnv);
+      const account = parseAntigravityAccount(effectiveEnv);
       return { supported: true, signedIn: true, windows: parseAntigravityUsage(stdout), ...(account === null ? {} : { account }) };
     },
     checkUpdate: async (subscription, listed) => {

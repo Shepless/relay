@@ -90,6 +90,13 @@ function exhausted(subscription: Subscription, now: number): boolean {
 const isActiveAuthPhase = (flow: Subscription['auth']['authFlow']): boolean =>
   flow != null && (flow.phase === 'starting' || flow.phase === 'waiting' || flow.phase === 'verifying');
 
+/**
+ * Whether the persisted version note keeps `available` from being auto-applied, across restarts: the last update failed
+ * (held until the owner acts), or the owner undid from exactly that version. After an ordinary update `undo` is the
+ * older version, never a later one, so it holds nothing back.
+ */
+const heldBackByNote = ({ note }: Subscription['version'], available: string): boolean => note !== null && (note.bad || note.undo === available);
+
 /** Whether `latest` still runs the tool `probed` was: the same provider and launch. */
 const sameTool = (probed: Subscription, latest: Subscription): boolean =>
   probed.providerKey === latest.providerKey && JSON.stringify(probed.launch) === JSON.stringify(latest.launch);
@@ -121,7 +128,10 @@ export class SubscriptionService {
   private readonly recentlyAuthedAt = new Map<string, number>();
   /** Last time background idle maintenance checked registries for connector updates. */
   private lastUpdateCheckAt: number | null = null;
-  /** Target versions per subscription that already failed auto-update or were rolled back via Undo. */
+  /**
+   * Target versions per subscription this process already tried to auto-apply, so one that "succeeds" without reaching
+   * its target is not retried every hour. Failures and Undo are held back by the persisted version note instead.
+   */
   private readonly skippedAutoUpdates = new Map<string, Set<string>>();
   /** The catalog engines were last given, so workflows are pushed again only when it changed. */
   private publishedCatalog: string;
@@ -133,7 +143,8 @@ export class SubscriptionService {
     private readonly now: () => number = Date.now,
     private readonly secrets?: SecretBox,
     private readonly authFlows: AuthFlowManager = new AuthFlowManager({ now }),
-    private readonly isIdle: () => boolean = () => false,
+    /** Pauses new agent/chat work while none runs and returns its release; null while any runs (`LeaseArbiter.holdIdleWork`). */
+    private readonly holdIdleWork: () => (() => void) | null = () => null,
   ) {
     // a probe or update the last run was in the middle of when it stopped will never finish: settle it before anyone reads it
     store.subscriptions.resetTransientStates();
@@ -259,7 +270,7 @@ export class SubscriptionService {
 
   /**
    * Reads the usage of every subscription that is neither updating nor signing in, unless one full window keeps it
-   * exhausted, then checks and silently applies eligible connector updates while the host is idle (`isIdle()`).
+   * exhausted, then checks and silently applies eligible connector updates while no agent or chat work runs.
    * A run still under way is joined, so a slow tool never piles up reads. A failure is logged, never thrown.
    */
   refreshIdleUsage(): Promise<void> {
@@ -283,9 +294,14 @@ export class SubscriptionService {
     return this.idleRefresh;
   }
 
-  /** Hourly checks for connector updates while idle, then silently applies eligible `available` targets. */
+  /**
+   * Hourly checks for connector updates while idle, then silently applies eligible `available` targets. Each update
+   * holds new agent/chat work back until it ends, so an in-place CLI install never swaps a binary under a starting worker.
+   */
   private async autoUpdateIdle(now: number): Promise<void> {
-    if (!this.isIdle()) return;
+    const idle = this.holdIdleWork();
+    if (idle === null) return;
+    idle(); // the registry check replaces nothing: it needs an idle host, not a paused one
     if (this.lastUpdateCheckAt === null || now - this.lastUpdateCheckAt >= AUTO_UPDATE_CHECK_INTERVAL_MS) {
       this.lastUpdateCheckAt = now;
       try {
@@ -295,33 +311,27 @@ export class SubscriptionService {
       }
     }
     for (const subscription of this.store.subscriptions.list()) {
-      if (!this.isIdle()) return;
       const target = this.autoUpdateCandidate(subscription);
       if (target === null) continue;
-      // Record before attempting so a failed, hung, or version-unchanged candidate is never retried automatically.
+      const release = this.holdIdleWork();
+      if (release === null) return;
       this.recordSkippedAutoUpdate(subscription.id, target);
       try {
         await this.update(subscription.id, target);
       } catch (error) {
         console.error(`relay-server: auto-update of ${subscription.id} to ${target}: ${messageOf(error)}`);
+      } finally {
+        release();
       }
     }
   }
 
-  private autoUpdateCandidate(subscription: Subscription): string | null {
-    const available = subscription.version.available;
-    if (
-      subscription.version.updateKind === 'own' ||
-      available === null ||
-      available === subscription.version.current ||
-      subscription.version.trying !== null ||
-      this.updating.has(subscription.id) ||
-      this.probing.has(subscription.id) ||
-      this.reading.has(subscription.id) ||
-      isActiveAuthPhase(this.authFlows.get(subscription.id)) ||
-      this.skippedAutoUpdates.get(subscription.id)?.has(available) === true
-    ) return null;
-    return available;
+  private autoUpdateCandidate({ id, version }: Subscription): string | null {
+    const { available } = version;
+    if (version.updateKind === 'own' || available === null || available === version.current || version.trying !== null) return null;
+    if (heldBackByNote(version, available) || this.skippedAutoUpdates.get(id)?.has(available) === true) return null;
+    const busy = this.updating.has(id) || this.probing.has(id) || this.reading.has(id) || isActiveAuthPhase(this.authFlows.get(id));
+    return busy ? null : available;
   }
 
   private recordSkippedAutoUpdate(id: string, version: string): void {
@@ -351,20 +361,11 @@ export class SubscriptionService {
    */
   async update(id: string, targetVersion?: string): Promise<void> {
     if (this.updating.has(id)) throw new Error(`${id} is already updating`);
-    const before = this.require(id);
-    const undoFrom =
-      targetVersion !== undefined && before.version.note?.undo === targetVersion
-        ? [before.version.current, parsePackageSpec(before.launch)?.version].filter(
-            (version): version is string => typeof version === 'string' && version !== '' && version !== targetVersion,
-          )
-        : [];
+    this.require(id);
     const priorProbe = this.probing.get(id); // taken now: a probe asked for later waits for this update instead
     const running = (async () => {
       await priorProbe;
       await this.updater.update(this.require(id), targetVersion, this.resolveSecrets(id));
-      if (undoFrom.length > 0 && this.store.subscriptions.get(id)?.version.note?.bad === false) {
-        for (const version of undoFrom) this.recordSkippedAutoUpdate(id, version);
-      }
     })().finally(() => this.updating.delete(id));
     this.updating.set(id, running);
     await running;

@@ -1,4 +1,4 @@
-import type { QuotaWindow } from '@relay-v3/contract';
+import { normalizePlanTier, type QuotaWindow } from '@relay-v3/contract';
 
 const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
@@ -55,44 +55,6 @@ export function formatQuotaWindow(window: QuotaWindow, percent: number, now: num
   return { text: `${used} / ${meteredAmount(unit, window.limitValue)}${suffix} · ${rounded}%`, percent: rounded, detail };
 }
 
-const PLAN_LABELS: Readonly<Record<string, string>> = {
-  max: 'Max',
-  claude_max: 'Max',
-  pro: 'Pro',
-  claude_pro: 'Pro',
-  prolite: 'Pro',
-  pro_lite: 'Pro',
-  proplus: 'Pro+',
-  pro_plus: 'Pro+',
-  'pro+': 'Pro+',
-  plus: 'Plus',
-  chatgpt_plus: 'Plus',
-  team: 'Team',
-  business: 'Business',
-  enterprise: 'Enterprise',
-  edu: 'Edu',
-  education: 'Edu',
-  free: 'Free',
-  api: 'API',
-  api_key: 'API',
-  console: 'API',
-  ultra: 'Ultra',
-  individual: 'Pro',
-  individual_pro: 'Pro+',
-  individual_max: 'Max',
-  individual_edu: 'EDU',
-};
-
-/** Formats a subscription account's plan tier cleanly without leaking raw lowercase slugs. */
-export function formatPlanLabel(plan: string | null | undefined): string | null {
-  const trimmed = typeof plan === 'string' ? plan.trim() : '';
-  if (trimmed === '') return null;
-  if (trimmed === 'EDU') return 'EDU';
-  const slug = trimmed.toLowerCase().replace(/[\s-]+/g, '_');
-  if (Object.hasOwn(PLAN_LABELS, slug)) return PLAN_LABELS[slug]!;
-  return /[A-Z]/.test(trimmed) ? trimmed : null;
-}
-
 /** Calm middot-joined account parts (`label`, optional `email`, normalized `plan`), deduplicating matching label/plan. */
 export function formatAccountParts(
   account: { readonly label: string | null; readonly email: string | null; readonly plan: string | null } | null,
@@ -101,7 +63,7 @@ export function formatAccountParts(
   if (!account) return [];
   const label = account.label?.trim() || null;
   const email = includeEmail ? (account.email?.trim() || null) : null;
-  const plan = formatPlanLabel(account.plan);
+  const plan = normalizePlanTier(account.plan);
   const distinctPlan = plan !== null && plan.toLowerCase() !== label?.toLowerCase() ? plan : null;
   return [label, email, distinctPlan].filter((part): part is string => part !== null);
 }

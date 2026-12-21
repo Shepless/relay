@@ -1308,15 +1308,24 @@ test('usage reads persist account metadata (even when windows are unsupported) a
   expect(store.subscriptions.get('codex')?.auth.account).toBeNull();
 });
 
-test('refreshIdleUsage throttles registry checks hourly and silently auto-updates only when idle, never retrying failed or undone versions', async () => {
+test('refreshIdleUsage throttles registry checks hourly and silently auto-updates only when idle, never retrying failed or undone versions, even after a restart', async () => {
   const clock = { now: 1_000 };
   let idle = false;
+  let holds = 0;
+  let heldDuringProbe = false;
+  /** Stands in for `LeaseArbiter.holdIdleWork`: a hold only while idle, counted until released. */
+  const holdIdleWork = () => {
+    if (!idle) return null;
+    holds += 1;
+    return () => void (holds -= 1);
+  };
   let registryVersion = '1.1.0';
   let probeShouldFail = false;
   const fetchJson = vi.fn(async () => ({
     agents: [{ id: 'oc', version: registryVersion, distribution: { npx: { package: `opencode-ai@${registryVersion}` } } }],
   }));
   const probe = vi.fn<ProviderTools['probe']>(async (launch) => {
+    if (holds > 0) heldDuringProbe = true;
     if (probeShouldFail && launch.args.some((arg) => arg.includes(registryVersion))) throw new Error('bad release');
     const matched = /opencode-ai@([0-9.]+)/.exec(launch.args.join(' '))?.[1] ?? '1.0.0';
     return probeAnswer(['opus'], { agentVersion: matched });
@@ -1335,7 +1344,8 @@ test('refreshIdleUsage throttles registry checks hourly and silently auto-update
       }],
     ]),
   });
-  const service = new SubscriptionService(store, fakeEngines([]), tools, () => clock.now, undefined, authFlows, () => idle);
+  const service = new SubscriptionService(store, fakeEngines([]), tools, () => clock.now, undefined, authFlows, holdIdleWork);
+  const restart = () => new SubscriptionService(store, fakeEngines([]), tools, () => clock.now, undefined, undefined, holdIdleWork);
   service.add({ op: 'add', id: 'oc', providerKey: 'acp', label: 'OpenCode', launch: { command: 'npx', args: ['-y', 'opencode-ai@1.0.0', 'acp'], env: {} } });
   service.add({ op: 'add', id: 'own', providerKey: 'acp', label: 'Own', launch: { command: '/opt/own/agent', args: [], env: {} } });
   store.subscriptions.recordVersion('own', { current: '1.0.0', available: '2.0.0', packageName: null, updateKind: 'own', trying: null, note: null });
@@ -1360,10 +1370,12 @@ test('refreshIdleUsage throttles registry checks hourly and silently auto-update
   expect(store.subscriptions.get('own')?.version.current).toBe('1.0.0');
   await authFlows.cancel('oc');
 
-  // Within the same hour, registry check is throttled; already-known available version auto-applies when idle.
+  // Within the same hour, registry check is throttled; already-known available version auto-applies when idle,
+  // holding new agent/chat work back for the update and releasing it after.
   clock.now += 15 * 60_000;
   await service.refreshIdleUsage();
   expect(fetchJson).toHaveBeenCalledTimes(1);
+  expect([heldDuringProbe, holds]).toEqual([true, 0]);
   expect(store.subscriptions.get('oc')).toMatchObject({
     launch: { args: ['-y', 'opencode-ai@1.1.0', 'acp'] },
     version: { current: '1.1.0', available: null, note: { bad: false, undo: '1.0.0' } },
@@ -1377,6 +1389,10 @@ test('refreshIdleUsage throttles registry checks hourly and silently auto-update
   expect(fetchJson).toHaveBeenCalledTimes(2);
   expect(store.subscriptions.get('oc')?.version.available).toBe('1.1.0');
   expect(store.subscriptions.get('oc')?.launch.args).toEqual(['-y', 'opencode-ai@1.0.0', 'acp']);
+  // The persisted Undo note still holds 1.1.0 back after a restart, whose first idle tick checks the registry again.
+  await restart().refreshIdleUsage();
+  expect(fetchJson).toHaveBeenCalledTimes(3);
+  expect(store.subscriptions.get('oc')?.launch.args).toEqual(['-y', 'opencode-ai@1.0.0', 'acp']);
 
   // A newer candidate 1.2.0 is tried; when it fails probe-before-switch, it is never retried on later idle ticks.
   registryVersion = '1.2.0';
@@ -1388,5 +1404,7 @@ test('refreshIdleUsage throttles registry checks hourly and silently auto-update
   expect(attemptsAfterFailure).toBe(1);
   clock.now += 60 * 60_000;
   await service.refreshIdleUsage();
+  await restart().refreshIdleUsage();
   expect(probe.mock.calls.filter(([launch]) => launch.args.some((arg) => arg.includes('1.2.0'))).length).toBe(1);
+  expect(holds).toBe(0);
 });
