@@ -52,8 +52,9 @@ type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 
 /**
  * The server's front door: every request passes `auth` before it reaches `serve` (the HTTP routes), except
- * `GET /api/health` from this machine, so the container's own health probe needs no credential, and the one-time
- * probe of a running preview-route test. A provider that
+ * `GET /api/health` from this machine, so the container's own health probe needs no credential, the one-time
+ * probe of a running preview-route test, and exact public PWA manifest/icon paths needed before sign-in or by
+ * background OS notification/WebAPK fetches. A provider that
  * cannot decide answers 503. Health carries this process's `bootId` and is never cached, so a client polling it sees
  * a restart (or rollback) as a changed id rather than a stale answer.
  */
@@ -67,12 +68,12 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
     json(res, ok ? 200 : 503, { ok, version, bootId });
   };
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    // Pathname only: a cache-busting `?t=` must still reach health, not the (authenticated) routes
-    const path = (req.url ?? '').split('?', 1)[0] ?? '';
+    const path = requestPath(req);
     const isHealth = req.method === 'GET' && path === '/api/health';
     if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
     // a wildcard-route self-test's probe arrives from the internet, so it is answered ahead of sign-in, and only while one runs
     if (probed(req, res)) return;
+    if (isPublicPwaAsset(req, path)) return serve(req, res);
     const gate = authGate?.();
     if (gate && isSessionRoute(req, path)) return guardSession(gate, path, req, res);
     const admitted = await admit(auth, req);
@@ -81,6 +82,25 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
     await serve(req, res);
   };
 }
+
+/** Pathname only: a cache-busting `?t=` must still match health and public PWA paths, not the authenticated routes. */
+const requestPath = (req: IncomingMessage): string => (req.url ?? '').split('?', 1)[0] ?? '';
+
+/** Static brand/PWA assets needed by the unlock page, OS notification badges, and Android WebAPK minting. */
+const PUBLIC_PWA_PATHS = new Set([
+  '/manifest.json',
+  '/favicon.ico',
+  '/favicon.svg',
+  '/icons/favicon-32.png',
+  '/icons/apple-touch-icon.png',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-512-maskable.png',
+  '/icons/badge-96.png',
+]);
+
+const isPublicPwaAsset = (req: IncomingMessage, path: string): boolean =>
+  (req.method === 'GET' || req.method === 'HEAD') && PUBLIC_PWA_PATHS.has(path);
 
 const isSessionRoute = (req: IncomingMessage, path: string): boolean =>
   req.method === 'POST' && (path === '/api/auth/unlock' || path === '/api/auth/logout');
