@@ -1,12 +1,15 @@
 import { isValidRunnerId, type RegistryAgent, type RpcOutput, type Subscription } from '@relay-v3/contract';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { Badge } from './relay/Badge';
+import { cn } from '../ui/cn';
+import { BrandIcon } from './relay/BrandIcon';
+import { brandOfProvider } from './relay/brands';
 import { Button } from './relay/Button';
 import { Select } from './relay/Form';
-import { Column, Row, Text } from './relay/Layout';
-import { StatusBadge, type StatusTone } from './relay/Status';
+import { Column, Text } from './relay/Layout';
+import { FlatGroup, FlatList, FlatListRow } from './relay/Panel';
+import { StatusIcon, type StatusTone } from './relay/Status';
 import { SubscriptionAuthSheet } from './SubscriptionAuthSheet';
 
 type Capabilities = RpcOutput<'global.host.environment'>['capabilities'];
@@ -37,7 +40,27 @@ export const foundAiClis = (capabilities: Capabilities) =>
     return found?.installed === true ? [{ ...cli, tool: found }] : [];
   });
 
+/** Hairline inset past the 28px leading tile (`px-4 + size-7 + gap-3` mobile, `md:px-3 + size-7 + gap-3` desktop). */
+export const WIZARD_TILE_DIVIDER = 'before:left-14 md:before:left-13';
+
+/** Calm `StatusIcon` + sentence-case status word; phone keeps the glyph with `aria-label`. */
+export function ToolStatus({ tone, word }: { readonly tone: StatusTone; readonly word: string }) {
+  return (
+    <span
+      aria-label={word}
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1.5 text-xs leading-[18px] whitespace-nowrap',
+        tone === 'completed' ? 'text-foreground' : 'text-muted-foreground',
+      )}
+    >
+      <StatusIcon tone={tone} size={14} />
+      <span className="hidden md:inline">{word}</span>
+    </span>
+  );
+}
+
 interface ToolRowProps {
+  readonly leading: ReactNode;
   readonly label: string;
   readonly optional: boolean;
   readonly hint: string;
@@ -46,21 +69,37 @@ interface ToolRowProps {
   readonly signInBusy?: boolean;
 }
 
-export function ToolRow({ label, optional, hint, tool, onSignIn, signInBusy }: ToolRowProps) {
+function toolDetail(tool: Tool, hint: string): string {
+  if (tool.state === 'ready') {
+    if (tool.autoAdded === true) {
+      return tool.version ? `${tool.version} · added as a subscription automatically` : 'Added as a subscription automatically';
+    }
+    return tool.version ?? tool.detail ?? 'Ready';
+  }
+  return tool.detail ?? hint;
+}
+
+export function ToolRow({ leading, label, optional, hint, tool, onSignIn, signInBusy }: ToolRowProps) {
   const { tone, word } = TONE[tool.state];
-  const added = tool.autoAdded === true;
   return (
-    <div className="flex items-start gap-3 px-3 py-2.5">
-      <Column gap={0} className="min-w-0 flex-1">
-        <Row gap={2}>
-          <Text variant="label">{label}</Text>
-          {optional && <Badge variant="outline">Optional</Badge>}
-        </Row>
-        <Text variant="small" muted>{tool.state === 'ready' ? (added ? 'Added as a subscription automatically' : (tool.version ?? tool.detail ?? 'Ready')) : (tool.detail ?? hint)}</Text>
-      </Column>
-      {tool.state === 'needs_auth' && onSignIn !== undefined && <Button size="sm" loading={signInBusy === true} onClick={onSignIn}>Sign in</Button>}
-      <StatusBadge tone={tone}>{added ? 'Connected · auto-added' : word}</StatusBadge>
-    </div>
+    <FlatListRow className={WIZARD_TILE_DIVIDER}>
+      <div className="flex min-h-[52px] min-w-0 items-center gap-3 px-4 py-2 max-md:min-h-[60px] md:px-3">
+        {leading}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="truncate text-[13px] leading-[18px] font-medium text-foreground">{label}</span>
+            {optional && <span className="shrink-0 text-xs font-normal text-muted-foreground">Optional</span>}
+          </span>
+          <span className="truncate text-xs leading-[18px] tabular-nums text-muted-foreground">{toolDetail(tool, hint)}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2.5">
+          <ToolStatus tone={tone} word={word} />
+          {tool.state === 'needs_auth' && onSignIn !== undefined && (
+            <Button size="sm" loading={signInBusy === true} onClick={onSignIn}>Sign in</Button>
+          )}
+        </div>
+      </div>
+    </FlatListRow>
   );
 }
 
@@ -205,16 +244,37 @@ type InstallableCli = Extract<(typeof AI_CLIS)[number], { install: true }>;
 function AiCliRows({ capabilities, subscriptions, signIn }: { readonly capabilities: Capabilities; readonly subscriptions: readonly Subscription[] | null; readonly signIn: ReturnType<typeof useAuth> }) {
   const found = foundAiClis(capabilities);
   const added = addedOf(subscriptions);
-  if (found.length === 0 && added.length === 0) return null;
+  const count = found.length + added.length;
   return (
-    <div className="flex flex-col divide-y divide-border rounded-md border border-border">
-      {found.map((cli) => (
-        <ToolRow key={cli.key} label={cli.label} optional={false} hint="" tool={cli.tool} onSignIn={() => signIn.openBuiltIn(cli.key, cli.label)} signInBusy={signIn.pending === cli.key} />
-      ))}
-      {added.map((subscription) => (
-        <ToolRow key={subscription.id} label={subscription.label} optional={false} hint="" tool={toolOfSubscription(subscription)} onSignIn={() => signIn.open({ match: subscription.id, snapshot: subscription })} />
-      ))}
-    </div>
+    <FlatGroup label="AI CLIs" count={count > 0 ? count : undefined} className="max-md:-mx-4">
+      {count > 0 && (
+        <FlatList aria-label="AI CLIs">
+          {found.map((cli) => (
+            <ToolRow
+              key={cli.key}
+              leading={<BrandIcon name={brandOfProvider(cli.key)} size={16} tile className="size-7 rounded-md" />}
+              label={cli.label}
+              optional={false}
+              hint=""
+              tool={cli.tool}
+              onSignIn={() => signIn.openBuiltIn(cli.key, cli.label)}
+              signInBusy={signIn.pending === cli.key}
+            />
+          ))}
+          {added.map((subscription) => (
+            <ToolRow
+              key={subscription.id}
+              leading={<BrandIcon name={brandOfProvider(subscription.providerKey)} size={16} tile className="size-7 rounded-md" />}
+              label={subscription.label}
+              optional={false}
+              hint=""
+              tool={toolOfSubscription(subscription)}
+              onSignIn={() => signIn.open({ match: subscription.id, snapshot: subscription })}
+            />
+          ))}
+        </FlatList>
+      )}
+    </FlatGroup>
   );
 }
 
@@ -235,17 +295,17 @@ export function WizardAiClis({ capabilities, onResult, recheck }: Props) {
 
   return (
     <Column gap={2}>
-      <Text variant="overline">AI CLIs</Text>
       <AiCliRows capabilities={capabilities} subscriptions={signIn.subscriptions} signIn={signIn} />
       {options.length > 0 && (
-        <Row gap={2} wrap>
-          <Select className="min-w-48 flex-1" aria-label="AI CLI to install" value={choice} options={options} disabled={connect.busy} onValueChange={setChoice} />
+        <div className="mt-1 flex flex-col gap-2 rounded-md border border-edge bg-card p-2.5 md:flex-row md:items-center md:px-3">
+          <span className="hidden shrink-0 text-[13px] leading-[18px] text-muted-foreground md:inline">Add another AI CLI</span>
+          <Select className="w-full min-w-0 md:flex-1" aria-label="AI CLI to install" value={choice} options={options} disabled={connect.busy} onValueChange={setChoice} />
           {native ? (
-            <Button size="sm" variant="ghost" icon="rotate-cw" onClick={recheck}>Check again</Button>
+            <Button size="sm" variant="ghost" icon="rotate-cw" className="w-full md:w-auto" onClick={recheck}>Check again</Button>
           ) : (
-            <Button variant="primary" size="sm" icon="plus" loading={connect.busy} disabled={builtIn === undefined && agent === undefined} onClick={install}>{connect.busy ? 'Installing…' : 'Install & connect'}</Button>
+            <Button size="sm" icon="plus" loading={connect.busy} disabled={builtIn === undefined && agent === undefined} className="w-full md:w-auto" onClick={install}>{connect.busy ? 'Installing…' : 'Install & connect'}</Button>
           )}
-        </Row>
+        </div>
       )}
       {loading && <Text variant="small" muted>Loading more AI CLIs…</Text>}
       {native && <Text variant="small" muted>{builtIn.label} is installed from its own site, then Check again.</Text>}

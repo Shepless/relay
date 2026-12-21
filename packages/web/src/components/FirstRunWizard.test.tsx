@@ -80,7 +80,7 @@ test('walks the three steps: scan with auto-add, debounced folder inspection, th
   expect(window.location.hash).toBe('#/p/p1/work');
 });
 const NONE = { ...CAPABILITIES, claude: tool('missing'), agy: tool('missing') };
-const lines = () => Array.from(document.querySelectorAll('[class*="divide-y"] > div')).map((row) => row.textContent ?? '');
+const lines = () => Array.from(document.querySelectorAll('[data-slot="flat-list-row"]')).map((row) => row.textContent ?? '');
 const AGENT = { id: 'goose', name: 'Goose', description: '', website: null, launch: { command: 'goose', args: ['acp'], env: {} }, version: '1.0.0', packageName: null, updateKind: 'own' };
 const REGISTRY = { presets: [], registry: [AGENT, { ...AGENT, id: 'broken', name: 'Broken', launch: null }], fetchedAt: 1 };
 const subscription = (id: string, providerKey: string, label: string, status = 'auth_required') => ({ id, label, providerKey, launch: { command: id, args: [], env: {} }, status, lastError: null, lastProbedAt: null, auth: { signedIn: status === 'ready', account: null, signInCommand: null, authMethods: [], secretHints: [], authFlow: null }, capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [] });
@@ -199,7 +199,7 @@ const server = (name: string, url: string, extra: object = {}) => ({
 });
 const connect = (name: string) => act(() => {
   const target = Array.from(document.querySelectorAll('button')).find(button =>
-    /^(Connect|Configure)$/.test(button.textContent) && button.parentElement?.parentElement?.textContent?.includes(name));
+    /^(Connect|Configure)$/.test(button.textContent) && button.closest('[data-slot="flat-list-row"]')?.textContent?.includes(name));
   if (!target) throw new Error(`Missing connection action for ${name}`);
   target.click();
 });
