@@ -30,7 +30,7 @@ export interface CardDraftScope {
   readonly projectId?: string;
 }
 
-export const EMPTY_RELEASE_DRAFT: ReleaseNoteDraft = { asking: false, note: '' };
+const EMPTY_RELEASE_DRAFT: ReleaseNoteDraft = { asking: false, note: '' };
 const EMPTY_RESOLVED: Readonly<Record<string, string>> = {};
 
 /**
