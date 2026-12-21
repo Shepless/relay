@@ -275,8 +275,26 @@ test('phone keeps settings size, mounts one tablist outside sheet-head, and drag
   expect(card.style.transform).toBe('translate3d(0px, 120px, 0px)');
   expect(overlay.style.opacity).toBe('0.85');
   dispatchPointer('pointerup', card, 220);
-  expect(window.location.hash).toBe('#/p/p1/work');
-  expect(modal()).toBeNull();
+  // 120px is only 15% of 800px, so it snaps back instead of dismissing
+  expect(window.location.hash).toBe('#/p/p1/work?settings=general');
+  expect(modal()).toBe(card);
+  expect(card.style.transform).toBe('translate3d(0px, 0px, 0px)');
+
+  vi.useFakeTimers();
+  try {
+    dispatchPointer('pointerdown', head, 100);
+    dispatchPointer('pointermove', card, 520); // 420px = 52.5% of 800px
+    expect(card.style.transform).toBe('translate3d(0px, 420px, 0px)');
+    expect(overlay.style.opacity).toBe('0.475');
+    dispatchPointer('pointerup', card, 520);
+    expect(card.style.transform).toBe('translate3d(0px, 800px, 0px)');
+    expect(overlay.style.opacity).toBe('0');
+    act(() => vi.advanceTimersByTime(160));
+    expect(window.location.hash).toBe('#/p/p1/work');
+    expect(modal()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('phone: dragging a bottom sheet opened inside Settings moves only that sheet, never the Settings card beneath', async () => {

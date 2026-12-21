@@ -1,0 +1,331 @@
+// @vitest-environment jsdom
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, test, vi } from 'vitest';
+import { Sheet, SheetContent, SheetTitle, useSheetSwipe } from './sheet';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root | null = null;
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  document.body.innerHTML = '';
+  document.documentElement.style.removeProperty('--overlay-close');
+  delete (window as Partial<Window>).matchMedia;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function setReducedMotion(matches: boolean) {
+  window.matchMedia = ((query: string) => ({
+    matches: query === '(prefers-reduced-motion: reduce)' ? matches : false,
+    media: query,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  })) as unknown as typeof window.matchMedia;
+}
+
+function pointer(target: Element, type: string, { clientX = 0, clientY = 0 }: { clientX?: number; clientY?: number }) {
+  target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY }));
+}
+
+function stubRect(el: HTMLElement, width: number, height: number) {
+  vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+    x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}),
+  });
+}
+
+function stubAnimationFinish(el: HTMLElement) {
+  const finish = vi.fn();
+  Object.defineProperty(el, 'getAnimations', {
+    configurable: true,
+    value: () => [{ finish }],
+  });
+  return finish;
+}
+
+function SwipeSheet({
+  edge,
+  initialOpen = true,
+  refuseClose = false,
+  onOpenChange,
+}: {
+  readonly edge: 'bottom' | 'left';
+  readonly initialOpen?: boolean;
+  readonly refuseClose?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, setOpen] = useState(initialOpen);
+  const handleChange = (next: boolean) => {
+    onOpenChange?.(next);
+    if (!refuseClose) setOpen(next);
+  };
+  const swipe = useSheetSwipe(edge, handleChange);
+  return (
+    <Sheet open={open} onOpenChange={handleChange}>
+      <SheetContent ref={swipe.contentRef} {...swipe.dragProps} side={edge} aria-describedby={undefined}>
+        <div data-slot="sheet-head">
+          <SheetTitle>Panel</SheetTitle>
+        </div>
+        <p>Body</p>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function mount(node: React.ReactNode) {
+  root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root?.render(node));
+}
+
+const content = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]')!;
+const overlay = () => document.querySelector<HTMLElement>('[data-slot="sheet-overlay"]')!;
+const head = () => document.querySelector<HTMLElement>('[data-slot="sheet-head"]')!;
+
+test('bottom sheet requires >= 50% of rendered height (rejects fast short flicks) and falls back to 160px when height is 0', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" onOpenChange={onOpenChange} />);
+
+  stubRect(content(), 390, 400);
+
+  // Fast flick under 50% (30px in 20ms) snaps back instead of dismissing
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(20);
+    pointer(head(), 'pointermove', { clientY: 130 });
+    pointer(head(), 'pointerup', { clientY: 130 });
+  });
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+  expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
+
+  // 199px of 400px (just under 50%) snaps back
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(100);
+    pointer(head(), 'pointermove', { clientY: 299 });
+    pointer(head(), 'pointerup', { clientY: 299 });
+  });
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+
+  // Zero-height fallback uses FALLBACK_SHEET_EXTENT_PX * 0.5 = 160px
+  stubRect(content(), 0, 0);
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(100);
+    pointer(head(), 'pointermove', { clientY: 259 });
+    pointer(head(), 'pointerup', { clientY: 259 });
+  });
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(100);
+    pointer(head(), 'pointermove', { clientY: 260 });
+    pointer(head(), 'pointerup', { clientY: 260 });
+  });
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(content().style.transition).toBe('transform 110ms var(--ease-drawer-close)');
+  expect(content().style.transform).toBe('translate3d(0px, 320px, 0px)');
+  expect(overlay().style.transition).toBe('opacity 110ms var(--ease-drawer-close)');
+  expect(overlay().style.opacity).toBe('0');
+
+  act(() => vi.advanceTimersByTime(150));
+  expect(onOpenChange).toHaveBeenCalledTimes(1);
+  expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+});
+
+test('bottom sheet release past 50% glides continuously from dragged offset to full height without resetting to 0 and suppresses close keyframe replay', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  document.documentElement.style.setProperty('--overlay-close', '200ms');
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" onOpenChange={onOpenChange} />);
+
+  const el = content();
+  const scrim = overlay();
+  stubRect(el, 390, 400);
+
+  const transforms: string[] = [];
+  const rawSet = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'transform');
+  vi.spyOn(el.style, 'transform', 'set').mockImplementation((value: string) => {
+    transforms.push(value);
+    rawSet?.set?.call(el.style, value);
+  });
+
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(200);
+    pointer(head(), 'pointermove', { clientY: 340 }); // 240px = 60% of 400px -> 40% remaining = 80ms
+  });
+  transforms.length = 0;
+
+  act(() => {
+    pointer(head(), 'pointerup', { clientY: 340 });
+  });
+  // Never resets transform to 0px before transitioning to 400px (jsdom preserves shorthand `0` on set)
+  expect(transforms).toEqual(['translate3d(0, 240px, 0)', 'translate3d(0, 400px, 0)']);
+  expect(el.style.transition).toBe('transform 80ms var(--ease-drawer-close)');
+  expect(scrim.style.transition).toBe('opacity 80ms var(--ease-drawer-close)');
+  expect(scrim.style.opacity).toBe('0');
+  expect(onOpenChange).not.toHaveBeenCalled();
+
+  const animationsBeforeClose: string[] = [];
+  onOpenChange.mockImplementation(() => {
+    animationsBeforeClose.push(el.style.animation, scrim.style.animation);
+  });
+
+  // Completing via transitionend finalizes immediately and suppresses close keyframes before onOpenChange(false)
+  act(() => {
+    const ev = new Event('transitionend', { bubbles: true }) as TransitionEvent;
+    Object.defineProperty(ev, 'propertyName', { value: 'transform' });
+    el.dispatchEvent(ev);
+  });
+  expect(onOpenChange).toHaveBeenCalledTimes(1);
+  expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  expect(animationsBeforeClose).toEqual(['none', 'none']);
+  expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+  expect(el.style.transform).toBe('');
+  expect(el.style.animation).toBe('');
+  expect(scrim.style.opacity).toBe('');
+  expect(scrim.style.animation).toBe('');
+});
+
+test('left drawer keeps responsive horizontal flick dismiss and glides from release offset to -width', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="left" onOpenChange={onOpenChange} />);
+
+  const el = content();
+  const scrim = overlay();
+  stubRect(el, 320, 844);
+
+  act(() => {
+    pointer(el, 'pointerdown', { clientX: 200 });
+    vi.advanceTimersByTime(20);
+    pointer(el, 'pointermove', { clientX: 168 }); // 32px flick (10% of width) -> 90% remaining = 198ms
+    pointer(el, 'pointerup', { clientX: 168 });
+  });
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(el.style.transition).toBe('transform 198ms var(--ease-drawer-close)');
+  expect(el.style.transform).toBe('translate3d(-320px, 0px, 0px)');
+  expect(scrim.style.transition).toBe('opacity 198ms var(--ease-drawer-close)');
+  expect(scrim.style.opacity).toBe('0');
+
+  act(() => vi.advanceTimersByTime(238));
+  expect(onOpenChange).toHaveBeenCalledTimes(1);
+  expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+});
+
+test('controlled parent refusing close restores animations and snaps sheet and scrim back cleanly', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" refuseClose onOpenChange={onOpenChange} />);
+
+  const el = content();
+  const scrim = overlay();
+  stubRect(el, 390, 400);
+  const finishSheet = stubAnimationFinish(el);
+  const finishScrim = stubAnimationFinish(scrim);
+
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(200);
+    pointer(head(), 'pointermove', { clientY: 300 }); // 50% -> 110ms
+    pointer(head(), 'pointerup', { clientY: 300 });
+  });
+  act(() => vi.advanceTimersByTime(150));
+  expect(onOpenChange).toHaveBeenCalledTimes(1);
+  expect(el.style.animation).toBe('none');
+  expect(scrim.style.animation).toBe('none');
+
+  act(() => vi.advanceTimersToNextFrame());
+  expect(el.style.animation).toBe('');
+  expect(scrim.style.animation).toBe('');
+  expect(finishSheet).toHaveBeenCalled();
+  expect(finishScrim).toHaveBeenCalled();
+  expect(el.style.transform).toBe('translate3d(0px, 0px, 0px)');
+  expect(el.style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
+  expect(scrim.style.opacity).toBe('1');
+
+  act(() => vi.advanceTimersByTime(280));
+  expect(el.style.transform).toBe('');
+  expect(el.style.transition).toBe('');
+  expect(scrim.style.opacity).toBe('');
+  expect(scrim.style.transition).toBe('');
+});
+
+test('reduced motion (--overlay-close: 0ms and prefers-reduced-motion: reduce) closes immediately with zero lingering timers or stuck styles', () => {
+  vi.useFakeTimers();
+
+  // Case 1: prefers-reduced-motion: reduce
+  setReducedMotion(true);
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" onOpenChange={onOpenChange} />);
+  const el1 = content();
+  const scrim1 = overlay();
+  stubRect(el1, 390, 400);
+  const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+  const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
+  const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame');
+
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    pointer(head(), 'pointermove', { clientY: 300 });
+    pointer(head(), 'pointerup', { clientY: 300 });
+  });
+  expect(onOpenChange).toHaveBeenCalledTimes(1);
+  expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+  expect(el1.style.transform).toBe('');
+  expect(el1.style.transition).toBe('');
+  expect(el1.style.animation).toBe('');
+  expect(scrim1.style.opacity).toBe('');
+  expect(scrim1.style.transition).toBe('');
+  expect(scrim1.style.animation).toBe('');
+  // Only Radix's own 0ms focus-return timer may run; useSheetSwipe schedules no exit timer and cancels its guard rAF on unmount.
+  expect(setTimeoutSpy.mock.calls.filter(([, delay]) => (delay ?? 0) > 0)).toEqual([]);
+  for (const result of rafSpy.mock.results) {
+    expect(cancelRafSpy).toHaveBeenCalledWith(result.value);
+  }
+
+  // Case 2: --overlay-close: 0ms with matchMedia false, including parent refusal recovery without lingering timers
+  act(() => root?.unmount());
+  root = null;
+  document.body.innerHTML = '';
+  setReducedMotion(false);
+  setTimeoutSpy.mockClear();
+  rafSpy.mockClear();
+  document.documentElement.style.setProperty('--overlay-close', '0ms');
+  const refused = vi.fn();
+  mount(<SwipeSheet edge="bottom" refuseClose onOpenChange={refused} />);
+  const el2 = content();
+  const scrim2 = overlay();
+  stubRect(el2, 390, 400);
+  const timersBeforeRefusal = vi.getTimerCount();
+
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    pointer(head(), 'pointermove', { clientY: 300 });
+    pointer(head(), 'pointerup', { clientY: 300 });
+  });
+  expect(refused).toHaveBeenCalledTimes(1);
+  expect(setTimeoutSpy.mock.calls.filter(([, delay]) => (delay ?? 0) > 0)).toEqual([]);
+  act(() => vi.advanceTimersToNextFrame());
+  expect(el2.style.transform).toBe('');
+  expect(el2.style.transition).toBe('');
+  expect(el2.style.animation).toBe('');
+  expect(scrim2.style.opacity).toBe('');
+  expect(scrim2.style.transition).toBe('');
+  expect(scrim2.style.animation).toBe('');
+  expect(vi.getTimerCount()).toBeLessThanOrEqual(timersBeforeRefusal);
+});

@@ -14,7 +14,7 @@ const WORK_LOC: AppLocation = { kind: 'project', projectId: 'p1', screen: 'work'
 
 function setPhone(matches: boolean) {
   window.matchMedia = ((query: string) => ({
-    matches,
+    matches: query === '(prefers-reduced-motion: reduce)' ? false : matches,
     media: query,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
@@ -490,42 +490,47 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     expect(overlay().style.transition).toBe('');
     expect(overlay().style.animation).toBe('');
 
-    // Drag past 84px dismisses and keeps dragged offset/opacity so the from-less close keyframes glide on from there
+    // Drag past 50% (200px of 400px) slides continuously from release offset to full height before dismissing
     act(() => {
       dispatchPointer(handle(), 'pointerdown', 100);
       vi.advanceTimersByTime(500);
-      dispatchPointer(handle(), 'pointermove', 200);
+      dispatchPointer(handle(), 'pointermove', 300);
     });
-    expect(overlay().style.opacity).toBe('0.75');
+    expect(overlay().style.opacity).toBe('0.5');
     act(() => {
-      dispatchPointer(handle(), 'pointerup', 200);
+      dispatchPointer(handle(), 'pointerup', 300);
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(0px, 400px, 0px)');
+    expect(content().style.transition).toBe('transform 110ms var(--ease-drawer-close)');
+    expect(overlay().style.opacity).toBe('0');
+    act(() => {
+      vi.advanceTimersByTime(150);
     });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.transform).toBe('translate3d(0px, 100px, 0px)');
-    expect(content().style.animation).toBe('');
-    expect(overlay().style.transition).toBe('');
-    expect(overlay().style.opacity).toBe('0.75');
+    expect(content().style.animation).toBe('none');
+    expect(overlay().style.animation).toBe('none');
     onOpenChange.mockClear();
 
-    // The controlled parent kept `open`, so the next frame springs the sheet and scrim back instead of stranding them
+    // The controlled parent kept `open`, so the next frame restores animations and springs the sheet and scrim back
     act(() => {
       vi.advanceTimersToNextFrame();
     });
+    expect(content().style.animation).toBe('');
     expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
     expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
     expect(overlay().style.opacity).toBe('1');
 
-    // Fast short flick (>= 24px and >= 0.55 px/ms) also dismisses
+    // Fast short flick under 50% (30px in 20ms) snaps back on bottom sheets
     act(() => {
       dispatchPointer(handle(), 'pointerdown', 100);
       vi.advanceTimersByTime(20);
       dispatchPointer(handle(), 'pointermove', 130);
       dispatchPointer(handle(), 'pointerup', 130);
     });
-    expect(onOpenChange).toHaveBeenCalledTimes(1);
-    expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.transform).toBe('translate3d(0px, 30px, 0px)');
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
 
     // Unmount mid-snap-back clears inline styles on both sheet and overlay
     act(() => {
@@ -631,7 +636,7 @@ test('mobile bottom Sheet pulls to dismiss from non-header content only at scrol
     expect(content().style.transform).toBe('');
     expect(onOpenChange).not.toHaveBeenCalled();
 
-    // At scrollTop 0, downward pull past AXIS_LOCK_PX tracks 1:1, dims scrim, and dismisses past threshold
+    // At scrollTop 0, downward pull past AXIS_LOCK_PX tracks 1:1, dims scrim, and dismisses past 50% threshold
     nestedScroller().scrollTop = 0;
     act(() => {
       dispatchPointer(pickBtn(), 'pointerdown', 200);
@@ -641,19 +646,23 @@ test('mobile bottom Sheet pulls to dismiss from non-header content only at scrol
 
     act(() => {
       vi.advanceTimersByTime(500);
-      dispatchPointer(pickBtn(), 'pointermove', 300);
+      dispatchPointer(pickBtn(), 'pointermove', 400);
     });
-    expect(content().style.transform).toBe('translate3d(0px, 100px, 0px)');
-    expect(overlay().style.opacity).toBe('0.75');
+    expect(content().style.transform).toBe('translate3d(0px, 200px, 0px)');
+    expect(overlay().style.opacity).toBe('0.5');
 
     act(() => {
-      dispatchPointer(pickBtn(), 'pointerup', 300);
+      dispatchPointer(pickBtn(), 'pointerup', 400);
+    });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(0px, 400px, 0px)');
+    expect(overlay().style.opacity).toBe('0');
+    act(() => {
+      vi.advanceTimersByTime(150);
     });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
     expect(onPick).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(0px, 100px, 0px)');
-    expect(overlay().style.opacity).toBe('0.75');
   } finally {
     vi.useRealTimers();
   }
@@ -746,7 +755,7 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
     expect(overlay().style.transition).toBe('');
     expect(overlay().style.animation).toBe('');
 
-    // Swiping left from a nav row, the drawer's main touch surface, dismisses without selecting it and keeps the offset
+    // Swiping left from a nav row, the drawer's main touch surface, dismisses without selecting it and glides off-screen
     act(() => {
       dispatchPointer(navBtn, 'pointerdown', 120, 1, 200);
       vi.advanceTimersByTime(500);
@@ -757,23 +766,30 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
     act(() => {
       dispatchPointer(navBtn, 'pointerup', 120, 1, 104);
     });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(content().style.transform).toBe('translate3d(-320px, 0px, 0px)');
+    expect(overlay().style.opacity).toBe('0');
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(-96px, 0px, 0px)');
-    expect(overlay().style.opacity).toBe('0.7');
     onOpenChange.mockClear();
 
-    // Fast short left flick (>= 24px and >= 0.55 px/ms) dismisses
+    // Fast short left flick (>= 24px and >= 0.55 px/ms) dismisses and glides off-screen
     act(() => {
       dispatchPointer(nav(), 'pointerdown', 120, 1, 200);
       vi.advanceTimersByTime(20);
       dispatchPointer(nav(), 'pointermove', 120, 1, 170);
       dispatchPointer(nav(), 'pointerup', 120, 1, 170);
     });
+    expect(content().style.transform).toBe('translate3d(-320px, 0px, 0px)');
+    expect(overlay().style.opacity).toBe('0');
+    act(() => {
+      vi.advanceTimersByTime(240);
+    });
     expect(onOpenChange).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
-    expect(content().style.transform).toBe('translate3d(-30px, 0px, 0px)');
 
     // Unmount mid-snap-back clears inline styles
     act(() => {
