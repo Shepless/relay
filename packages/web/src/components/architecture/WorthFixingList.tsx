@@ -15,11 +15,34 @@ interface WorthFixingListProps {
   readonly variant?: 'section' | 'drill';
 }
 
+const INITIAL_VISIBLE_FINDINGS = 10;
+
 const SEVERITY_DOT: Readonly<Record<ArchitectureFinding['severity'], { readonly color: string; readonly label: string }>> = {
   trouble: { color: 'var(--destructive)', label: 'Slowing builds' },
   watch: { color: 'var(--warning)', label: 'Worth a look' },
   info: { color: 'var(--info)', label: 'Doc' },
 };
+
+const SEVERITY_RANK: Readonly<Record<ArchitectureFinding['severity'], number>> = {
+  trouble: 2,
+  watch: 1,
+  info: 0,
+};
+
+function statNumber(stats: string, pattern: RegExp): number {
+  const match = pattern.exec(stats);
+  return match?.[1] ? Number(match[1]) : 0;
+}
+
+function rankFindings(findings: readonly ArchitectureFinding[]): ArchitectureFinding[] {
+  return [...findings].sort((a, b) =>
+    SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]
+    || statNumber(b.stats, /(\d+)\s+failed\s+builds?/i) - statNumber(a.stats, /(\d+)\s+failed\s+builds?/i)
+    || statNumber(b.stats, /(\d+)\s+lines?/i) - statNumber(a.stats, /(\d+)\s+lines?/i)
+    || b.linkedFiles.length - a.linkedFiles.length
+    || a.key.localeCompare(b.key),
+  );
+}
 
 /** Builds a concise, plain-English brief handed to Lead Chat's composer without auto-sending. */
 function buildFindingBrief(finding: ArchitectureFinding): string {
@@ -150,10 +173,37 @@ function KeptAsIsDrawer({ projectId, kept, compact, busyAction, onKeepAsIs }: {
   );
 }
 
+function ShowMoreFindingsToggle({ hiddenCount, expanded, onToggle }: {
+  readonly hiddenCount: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}) {
+  if (hiddenCount <= 0) return null;
+  const label = expanded ? 'Show fewer' : `Show ${hiddenCount} more ${hiddenCount === 1 ? 'item' : 'items'}`;
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      onClick={onToggle}
+      className="flex min-h-9 w-full cursor-pointer items-center gap-1.5 border-t border-hairline px-2 py-2.5 text-left text-[12.5px] text-muted-foreground transition-colors touch-row hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+    >
+      <span>{label}</span>
+      <Icon
+        name="chevron-down"
+        size={14}
+        className={cn('shrink-0 transition-transform duration-150', expanded && 'rotate-180')}
+      />
+    </button>
+  );
+}
+
 /** Plain-English 2-line action list built on `FlatGroup` + `FlatList` with Lead Chat draft handoff and collapsible Keep as-is footer. */
 export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, variant = 'section' }: WorthFixingListProps) {
-  const active = findings.filter((finding) => !finding.keptAsIs);
+  const [showAll, setShowAll] = useState(false);
+  const active = rankFindings(findings.filter((finding) => !finding.keptAsIs));
   const kept = findings.filter((finding) => finding.keptAsIs);
+  const hiddenCount = Math.max(0, active.length - INITIAL_VISIBLE_FINDINGS);
+  const visible = showAll || hiddenCount === 0 ? active : active.slice(0, INITIAL_VISIBLE_FINDINGS);
 
   if (variant === 'drill') {
     return (
@@ -164,7 +214,7 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
           </p>
         ) : (
           <FlatList aria-label="Worth fixing here" className="border-t border-hairline md:mx-0">
-            {active.map((finding) => (
+            {visible.map((finding) => (
               <FindingRow
                 key={finding.key}
                 finding={finding}
@@ -176,6 +226,7 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
             ))}
           </FlatList>
         )}
+        <ShowMoreFindingsToggle hiddenCount={hiddenCount} expanded={showAll} onToggle={() => setShowAll((open) => !open)} />
         <KeptAsIsDrawer projectId={projectId} kept={kept} compact busyAction={busyAction} onKeepAsIs={onKeepAsIs} />
       </FlatGroup>
     );
@@ -198,7 +249,7 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
           </p>
         ) : (
           <FlatList aria-label="Worth fixing" className="border-t border-hairline md:mx-0">
-            {active.map((finding) => (
+            {visible.map((finding) => (
               <FindingRow
                 key={finding.key}
                 finding={finding}
@@ -210,6 +261,7 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
             ))}
           </FlatList>
         )}
+        <ShowMoreFindingsToggle hiddenCount={hiddenCount} expanded={showAll} onToggle={() => setShowAll((open) => !open)} />
         <KeptAsIsDrawer projectId={projectId} kept={kept} compact={false} busyAction={busyAction} onKeepAsIs={onKeepAsIs} />
       </div>
     </section>

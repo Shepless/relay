@@ -114,6 +114,7 @@ export interface ArchitectureScanOptions {
 }
 
 export interface ArchitectureScanSnapshot {
+  readonly scannerVersion: number;
   readonly commitSha: string | null;
   readonly historyUnavailable: boolean;
   readonly truncated: boolean;
@@ -138,9 +139,11 @@ export interface ArchitectureScanSnapshot {
   readonly changedFiles: number;
 }
 
+export const SCANNER_VERSION = 2;
+
 const DEFAULT_WINDOW_DAYS = 30;
 const DEFAULT_MAX_FILES = 1500;
-const DEFAULT_MAX_COMMITS = 300;
+const DEFAULT_MAX_COMMITS = 5000;
 const MAX_FILE_BYTES = 512 * 1024;
 const SOURCE_BATCH_SIZE = 8;
 const MAX_COMMIT_FILES_FOR_COCHANGE = 30;
@@ -183,7 +186,8 @@ const toPosix = (p: string): string => p.replaceAll('\\', '/');
 
 function isIgnoredSourceFile(name: string): boolean {
   if (/\.d\.[mc]?ts$/.test(name) || name.endsWith('.min.js')) return true;
-  if (/\.(?:test|spec|generated)\.[^.]+$/.test(name)) return true;
+  if (/\.(?:test|spec|generated|fixture)\.[^.]+$/.test(name)) return true;
+  if (/^(?:fixture|fake-wire)\.[^.]+$/.test(name) || /-fixture\.[^.]+$/.test(name)) return true;
   return /_test\.(?:go|py)$/.test(name) || /^test_.*\.py$/.test(name) || /Test\.java$/.test(name);
 }
 
@@ -832,11 +836,21 @@ async function readGitHistory(
   return { commitSha, historyUnavailable, changedFiles, editCounts: parsed.editCounts, lastCommitMs: parsed.lastCommitMs, coChangeGroups };
 }
 
-/** Correlates project.db slice/dispatch repair runs and failed checks to individual repo file paths. */
+const WORKTREE_RELATIVE_PATH = /^.+\/worktrees\/(?:build|look)\/[^/]+\/(.+)$/;
+
+function normalizeRepoPath(raw: string, repoPrefix: string): string {
+  const normalized = toPosix(raw).trim();
+  const withoutRepo = repoPrefix && normalized.startsWith(repoPrefix) ? normalized.slice(repoPrefix.length) : normalized;
+  const fromWorktree = WORKTREE_RELATIVE_PATH.exec(withoutRepo)?.[1];
+  return (fromWorktree ?? withoutRepo).replace(/^\.\//, '');
+}
+
+/** Correlates project.db failed slices to directly-repaired files (with a narrow <=3-file landed fallback). */
 function readFailedBuilds(
   conn: SqlConnection | undefined,
   fileSet: ReadonlySet<string>,
   sinceMs: number,
+  repoDir: string,
 ): Map<string, number> {
   const counts = new Map<string, number>();
   if (!conn) return counts;
@@ -844,67 +858,117 @@ function readFailedBuilds(
   // keeps recent failures on the outside so SQLite never walks all file changes.
   const rows = conn.prepare(`
     WITH recent AS (
-      SELECT id, run_id, required_repair, step_name, verdict, outcome
+      SELECT id, run_id, step_name, outcome
       FROM step_dispatches WHERE ended_at IS NOT NULL AND created_at >= :since
       UNION ALL
-      SELECT id, run_id, required_repair, step_name, verdict, outcome
+      SELECT id, run_id, step_name, outcome
       FROM step_dispatches INDEXED BY step_dispatches_active WHERE ended_at IS NULL AND created_at >= :since
-    ), failures(slice_id, dispatch_id, event_id) AS MATERIALIZED (
-      SELECT r.slice_id, d.id, 'dispatch:' || d.id
+    ), failed_slices(slice_id) AS MATERIALIZED (
+      SELECT DISTINCT r.slice_id
       FROM recent AS d JOIN runs AS r ON r.id = d.run_id
-      WHERE d.required_repair = 1 OR d.step_name LIKE '%repair%' OR d.verdict = 'changes_needed' OR d.outcome = 'failed'
-      UNION ALL
-      SELECT slice_id, dispatch_id, 'check:' || id
-      FROM check_runs WHERE created_at >= :since AND (outcome <> 'passed' OR failed > 0)
-    ), paths(path, event_id) AS (
-      SELECT fc.path, f.event_id FROM failures AS f
-      CROSS JOIN file_changes AS fc ON fc.dispatch_id = f.dispatch_id
-      UNION ALL
-      SELECT fc.path, f.event_id FROM failures AS f
-      CROSS JOIN file_changes AS fc ON fc.slice_id = f.slice_id
-      UNION ALL
-      SELECT p.value, f.event_id FROM failures AS f
-      JOIN slices AS s ON s.id = f.slice_id
-      JOIN json_each(CASE WHEN json_valid(s.landed_paths_json) THEN s.landed_paths_json ELSE '[]' END) AS p
-      WHERE p.type = 'text' AND typeof(p.key) = 'integer'
+      WHERE d.outcome = 'failed'
+      UNION
+      SELECT slice_id
+      FROM check_runs INDEXED BY check_runs_created WHERE created_at >= :since AND (outcome <> 'passed' OR failed > 0)
+    ), blame_dispatches(slice_id, dispatch_id) AS MATERIALIZED (
+      SELECT r.slice_id, d.id
+      FROM recent AS d
+      JOIN runs AS r ON r.id = d.run_id
+      JOIN failed_slices AS fs ON fs.slice_id = r.slice_id
+      WHERE d.outcome = 'failed' OR d.step_name LIKE '%repair%'
     )
-    SELECT replace(path, char(92), '/') AS normalized, count(DISTINCT event_id) AS failures
-    FROM paths GROUP BY normalized
-  `).all({ ':since': sinceMs }) as { normalized: string; failures: number }[];
+    SELECT slice_id AS sliceId, path, source
+    FROM (
+      SELECT bd.slice_id, fc.path, 'direct' AS source
+      FROM blame_dispatches AS bd
+      CROSS JOIN file_changes AS fc ON fc.dispatch_id = bd.dispatch_id
+      UNION ALL
+      SELECT fs.slice_id, p.value AS path, 'landed' AS source
+      FROM failed_slices AS fs
+      JOIN slices AS s ON s.id = fs.slice_id
+      JOIN json_each(CASE WHEN json_valid(s.landed_paths_json) THEN s.landed_paths_json ELSE '[]' END) AS p
+      WHERE NOT EXISTS (
+        SELECT 1 FROM file_changes AS fc WHERE fc.slice_id = fs.slice_id
+      )
+      AND json_valid(s.landed_paths_json)
+      AND json_type(s.landed_paths_json) = 'array'
+      AND json_array_length(s.landed_paths_json) BETWEEN 1 AND 3
+      AND p.type = 'text' AND typeof(p.key) = 'integer'
+    )
+  `).all({ ':since': sinceMs }) as { sliceId: string; path: string; source: 'direct' | 'landed' }[];
+  const cleanRepo = toPosix(repoDir).replace(/\/+$/, '');
+  const repoPrefix = cleanRepo ? `${cleanRepo}/` : '';
+  const directSlices = new Set<string>();
+  const slicesByPath = new Map<string, Set<string>>();
+  const record = (sliceId: string, rawPath: string): void => {
+    const normalized = normalizeRepoPath(rawPath, repoPrefix);
+    if (!fileSet.has(normalized)) return;
+    let set = slicesByPath.get(normalized);
+    if (!set) {
+      set = new Set();
+      slicesByPath.set(normalized, set);
+    }
+    set.add(sliceId);
+  };
   for (const row of rows) {
-    if (fileSet.has(row.normalized)) counts.set(row.normalized, row.failures);
+    if (row.source !== 'direct') continue;
+    directSlices.add(row.sliceId);
+    record(row.sliceId, row.path);
   }
+  for (const row of rows) {
+    if (row.source === 'landed' && !directSlices.has(row.sliceId)) record(row.sliceId, row.path);
+  }
+  for (const [path, slices] of slicesByPath) counts.set(path, slices.size);
   return counts;
 }
 
-function isTroubleFile(lines: number, complexity: number, edits: number, failedBuilds: number): boolean {
-  if (failedBuilds >= 2) return true;
-  return failedBuilds >= 1 && (complexity >= 25 || lines >= 400 || edits >= 6);
+interface ToneInput {
+  readonly lines: number;
+  readonly complexity: number;
+  readonly importCount: number;
+  readonly edits: number;
+  readonly failedBuilds: number;
+  readonly inCoChangeGroup: boolean;
+  readonly inCycle: boolean;
 }
 
-function isWatchFile(params: {
-  lines: number;
-  complexity: number;
-  edits: number;
-  failedBuilds: number;
-  inCoChangeGroup: boolean;
-  inCycle: boolean;
-}): boolean {
-  if (params.inCoChangeGroup || params.inCycle || params.failedBuilds === 1) return true;
-  if (params.edits >= 8 && params.complexity >= 20) return true;
-  return params.lines >= 600 && params.complexity >= 50 && params.edits >= 4;
+function isBuildBreaker(input: ToneInput, failRate: number): boolean {
+  return input.failedBuilds >= 3 && failRate >= 0.12
+    && (input.lines >= 250 || input.complexity >= 45 || failRate >= 0.25);
 }
 
-function classifyTone(params: {
-  lines: number;
-  complexity: number;
-  edits: number;
-  failedBuilds: number;
-  inCoChangeGroup: boolean;
-  inCycle: boolean;
-}): ArchitectureTone {
-  if (isTroubleFile(params.lines, params.complexity, params.edits, params.failedBuilds)) return 'trouble';
-  return isWatchFile(params) ? 'watch' : 'calm';
+function isTroubleFile(input: ToneInput, failRate: number): boolean {
+  const staticMonolith = input.lines >= 1000 && input.complexity >= 150;
+  const tangledWithFailures = input.lines >= 700 && input.complexity >= 130 && input.failedBuilds >= 2;
+  const uncommittedMultiFailure = input.edits === 0 && input.failedBuilds >= 2;
+  return staticMonolith || tangledWithFailures || isBuildBreaker(input, failRate) || uncommittedMultiFailure;
+}
+
+function isStaticWatchFile(input: ToneInput): boolean {
+  const oversized = input.lines >= 700 && (input.complexity >= 110 || input.importCount >= 25);
+  const wiringHub = input.lines >= 500 && input.importCount >= 35;
+  return oversized || wiringHub;
+}
+
+function isWatchFile(input: ToneInput, failRate: number): boolean {
+  if (input.inCycle || input.inCoChangeGroup || isStaticWatchFile(input)) return true;
+  const moderateFriction = input.failedBuilds >= 2 && failRate >= 0.10
+    && (input.lines >= 200 || input.complexity >= 30 || input.failedBuilds >= 3);
+  return moderateFriction || (input.edits === 0 && input.failedBuilds === 1);
+}
+
+function classifyTone(input: ToneInput): ArchitectureTone {
+  const failRate = input.edits > 0 ? input.failedBuilds / input.edits : 0;
+  if (isTroubleFile(input, failRate)) return 'trouble';
+  return isWatchFile(input, failRate) ? 'watch' : 'calm';
+}
+
+/** Density-based tone for a part or folder so isolated single files do not paint an entire region red. */
+export function groupTone(fileCount: number, troubleCount: number, watchCount: number): ArchitectureTone {
+  if (fileCount <= 0) return 'calm';
+  const troubleRatio = troubleCount / fileCount;
+  if ((troubleCount >= 3 && troubleRatio >= 0.04) || troubleRatio >= 0.15) return 'trouble';
+  return troubleCount > 0 || watchCount >= 2 ? 'watch' : 'calm';
 }
 
 function fileSubtitle(metric: { lines: number; edits: number; failedBuilds: number; tone: ArchitectureTone }, historyUnavailable: boolean): string {
@@ -1022,9 +1086,12 @@ function buildParts(discovered: readonly DiscoveredPart[], files: readonly Archi
     const totalLines = owned.reduce((sum, f) => sum + f.lines, 0);
     const troubleCount = owned.filter((f) => f.tone === 'trouble').length;
     const watchCount = owned.filter((f) => f.tone === 'watch').length;
-    const activeSpots = troubleCount + watchCount;
-    const tone: ArchitectureTone = troubleCount > 0 ? 'trouble' : watchCount > 0 ? 'watch' : 'calm';
-    const statusLabel = activeSpots === 0 ? 'Clean' : `${activeSpots} trouble ${activeSpots === 1 ? 'spot' : 'spots'}`;
+    const tone = groupTone(owned.length, troubleCount, watchCount);
+    const statusLabel = troubleCount > 0
+      ? `${troubleCount} trouble ${troubleCount === 1 ? 'spot' : 'spots'}`
+      : watchCount > 0
+        ? `${watchCount} worth a look`
+        : 'Clean';
     const topFiles = [...owned]
       .sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.lines - a.lines || a.path.localeCompare(b.path))
       .slice(0, 6);
@@ -1165,57 +1232,65 @@ function buildFindings(params: {
   return findings.sort((a, b) => sevRank(b.severity) - sevRank(a.severity) || a.key.localeCompare(b.key));
 }
 
-function fileFinding(file: ArchitectureFileMetric, windowDays: number): ArchitectureFinding | null {
-  if (file.tone === 'calm') return null;
-  if (file.tone === 'trouble' && file.lines >= 600) {
-    return {
-      key: `file:${file.path}`,
-      kind: 'too_much_in_one_file',
-      label: 'Too much in one file',
-      severity: 'trouble',
-      subject: file.name,
-      path: file.path,
-      partId: file.partId,
-      why: 'Several jobs share one large file, so small edits keep breaking builds.',
-      stats: file.subtitle,
-      linkedFiles: [],
-      actionLabel: 'Fix with Lead',
-    };
+function troubleFileWhy(file: ArchitectureFileMetric): string {
+  if (file.failedBuilds === 0) {
+    return file.lines >= 1000 && file.complexity >= 150
+      ? 'This file is very large and branches heavily, making future edits slow and risky.'
+      : 'Several jobs share one large file, making future changes harder to isolate.';
   }
-  if (file.tone === 'trouble') {
-    return {
-      key: `file:${file.path}`,
-      kind: 'hard_to_change_safely',
-      label: 'Hard to change safely',
-      severity: 'trouble',
-      subject: file.name,
-      path: file.path,
-      partId: file.partId,
-      why: 'Recent edits in this file failed builds or needed repairs.',
-      stats: file.subtitle,
-      linkedFiles: [],
-      actionLabel: 'Fix with Lead',
-    };
+  return file.lines >= 600
+    ? 'Several jobs share one large file, so small edits keep breaking builds.'
+    : 'Recent edits in this file failed builds or needed repairs.';
+}
+
+function watchFileWhy(file: ArchitectureFileMetric, windowDays: number): string | null {
+  if (file.lines >= 500 && file.imports.length >= 35) {
+    return `Connects ${file.imports.length} parts of the app in one file, making changes ripple widely.`;
   }
-  if (file.edits >= 4 || file.complexity >= 20 || file.failedBuilds === 1) {
-    const why = file.failedBuilds === 1
-      ? 'This file needed a repair after a recent edit.'
-      : `Changed ${file.edits} times in ${windowDays} days with several decision branches.`;
-    return {
-      key: `file:${file.path}`,
-      kind: 'mixed_responsibilities',
-      label: 'Mixed responsibilities',
-      severity: 'watch',
-      subject: file.name,
-      path: file.path,
-      partId: file.partId,
-      why,
-      stats: file.subtitle,
-      linkedFiles: [],
-      actionLabel: 'Fix with Lead',
-    };
+  if (file.lines >= 700 && (file.complexity >= 110 || file.imports.length >= 25)) {
+    return 'This large file handles many branches or connections, making safe changes harder.';
+  }
+  if (file.failedBuilds >= 2) return 'Recent edits in this file hit repeated build failures.';
+  if (file.failedBuilds === 1) return 'This file needed a repair after a recent edit.';
+  if (file.edits >= 4 || file.complexity >= 20) {
+    return `Changed ${file.edits} times in ${windowDays} days with several decision branches.`;
   }
   return null;
+}
+
+function fileFinding(file: ArchitectureFileMetric, windowDays: number): ArchitectureFinding | null {
+  if (file.tone === 'calm') return null;
+  if (file.tone === 'trouble') {
+    const large = file.lines >= 600;
+    return {
+      key: `file:${file.path}`,
+      kind: large ? 'too_much_in_one_file' : 'hard_to_change_safely',
+      label: large ? 'Too much in one file' : 'Hard to change safely',
+      severity: 'trouble',
+      subject: file.name,
+      path: file.path,
+      partId: file.partId,
+      why: troubleFileWhy(file),
+      stats: file.subtitle,
+      linkedFiles: [],
+      actionLabel: 'Fix with Lead',
+    };
+  }
+  const why = watchFileWhy(file, windowDays);
+  if (!why) return null;
+  return {
+    key: `file:${file.path}`,
+    kind: 'mixed_responsibilities',
+    label: 'Mixed responsibilities',
+    severity: 'watch',
+    subject: file.name,
+    path: file.path,
+    partId: file.partId,
+    why,
+    stats: file.subtitle,
+    linkedFiles: [],
+    actionLabel: 'Fix with Lead',
+  };
 }
 
 async function readSourceFile(fullPath: string, signal?: AbortSignal): Promise<string | null> {
@@ -1288,7 +1363,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const cycleFiles = new Set(cycles.flat());
   const git = await readGitHistory(options.repoDir, resolver.fileSet, lineCounts, sinceMs, maxCommits, options.signal);
   const coChangeFiles = new Set(git.coChangeGroups.flatMap((g) => g.files));
-  const failedBuilds = readFailedBuilds(options.conn, resolver.fileSet, sinceMs);
+  const failedBuilds = readFailedBuilds(options.conn, resolver.fileSet, sinceMs, options.repoDir);
   const outdatedDocs = await detectOutdatedDocs(options.recordsDir, options.repoDir, git.lastCommitMs, nowMs);
   options.signal?.throwIfAborted();
 
@@ -1297,9 +1372,11 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     const complexity = complexities.get(filePath) ?? 1;
     const edits = git.editCounts.get(filePath) ?? 0;
     const builds = failedBuilds.get(filePath) ?? 0;
+    const imports = importGraph.get(filePath) ?? [];
     const tone = classifyTone({
       lines,
       complexity,
+      importCount: imports.length,
       edits,
       failedBuilds: builds,
       inCoChangeGroup: coChangeFiles.has(filePath),
@@ -1314,7 +1391,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
       complexity,
       edits,
       failedBuilds: builds,
-      imports: importGraph.get(filePath) ?? [],
+      imports,
       importedByCount: importedByCounts.get(filePath) ?? 0,
       tone,
       subtitle: fileSubtitle({ lines, edits, failedBuilds: builds, tone }, git.historyUnavailable),
@@ -1330,6 +1407,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const pcts = computeHealthPcts(files.length, troubleCount, watchCount);
 
   return {
+    scannerVersion: SCANNER_VERSION,
     commitSha: git.commitSha,
     historyUnavailable: git.historyUnavailable,
     truncated: truncated || lineCounts.size < filePaths.length,

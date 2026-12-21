@@ -1,7 +1,7 @@
 // Pure helpers for incremental plain-English architecture review: prompt building, strict JSON parsing,
 // jargon/markdown sanitization, deterministic sub-folder flow steps, and bounded prompt excerpts for AI builders.
 import type { RpcOutput } from '@relay-v3/contract';
-import type { ArchitectureScanSnapshot } from './scanner';
+import { groupTone, type ArchitectureScanSnapshot } from './scanner';
 
 type ArchitectureTone = 'calm' | 'watch' | 'trouble';
 type PartInput = ArchitectureScanSnapshot['parts'][number];
@@ -115,12 +115,6 @@ function folderLabel(folder: string): string {
   return !folder || folder === '.' ? 'root' : folder.endsWith('/') ? folder : `${folder}/`;
 }
 
-function highestTone(files: readonly FileInput[]): ArchitectureTone {
-  let worst: ArchitectureTone = 'calm';
-  for (const file of files) if (toneRank(file.tone) > toneRank(worst)) worst = file.tone;
-  return worst;
-}
-
 /** Deterministic sub-folder flow steps for a part's drill-down, enriched by AI text when available. */
 export function buildPartFlowSteps(
   part: PartInput,
@@ -143,7 +137,9 @@ export function buildPartFlowSteps(
 
   return sorted.map(([folder, files], index) => {
     const ai = aiByFolder.get(folder);
-    const tone = highestTone(files);
+    const troubleCount = files.filter((file) => file.tone === 'trouble').length;
+    const watchCount = files.filter((file) => file.tone === 'watch').length;
+    const tone = groupTone(files.length, troubleCount, watchCount);
     const top = [...files].sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.lines - a.lines)[0] ?? null;
     const statusLabel = tone === 'calm' ? 'Clean' : top ? top.name : `${files.length} files`;
     const fallbackSummary = `${files.length} ${files.length === 1 ? 'file' : 'files'} inside ${folder}`;

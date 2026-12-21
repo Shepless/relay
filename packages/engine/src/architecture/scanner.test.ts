@@ -95,11 +95,16 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
   write(repo, 'packages/web/package.json', '{"name":"@demo/web"}');
   write(repo, 'packages/web/src/App.tsx', "import type { Id } from '@demo/contract';\nexport const App = (id: Id) => id;\n");
   write(repo, 'packages/web/src/App.test.tsx', "import { App } from './App';\n");
+  write(repo, 'packages/web/src/App.fixture.tsx', 'export const f = 1;\n');
+  write(repo, 'packages/web/src/fixture.ts', 'export const f = 1;\n');
+  write(repo, 'packages/web/src/db-fixture.ts', 'export const f = 1;\n');
+  write(repo, 'packages/web/src/fake-wire.ts', 'export const f = 1;\n');
   write(repo, 'scripts/x.mjs', "import '@demo/engine';\n");
   for (const ext of ['ts', 'mts', 'cts']) write(repo, `scripts/x.d.${ext}`, 'export {};\n');
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
+  expect(snap.scannerVersion).toBe(2);
   expect(snap.parts.map((p) => p.id)).toEqual(['contract', 'engine', 'web', 'root']);
   expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1 });
   expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'root', folder: 'scripts' });
@@ -225,7 +230,7 @@ test('groups high-affinity co-change files (>= 75% across >= 5 commits) and igno
   expectNoJargon(snap);
 });
 
-test('correlates project.db failedBuilds so large stable files stay calm while failing files turn watch/trouble', async () => {
+test('correlates project.db failed slices with worktree path normalization, bystander protection, and deduplication', async () => {
   const repo = makeTemp('relay-arch-db-');
   initRepo(repo);
   const nowMs = Date.parse('2026-12-21T12:00:00Z');
@@ -233,45 +238,60 @@ test('correlates project.db failedBuilds so large stable files stay calm while f
 
   // 720-line stable file with 0 failures -> must stay calm
   write(repo, 'src/migrator.ts', Array.from({ length: 720 }, (_, i) => `export const line${i} = ${i};`).join('\n'));
-  // 640-line file with 3 failed builds -> trouble ("Too much in one file")
+  // Modified across 2 failed slices (one via worktree path, one relative) -> trouble ("Too much in one file")
   write(repo, 'src/runner.ts', Array.from({ length: 640 }, (_, i) => `export const r${i} = ${i};`).join('\n'));
-  // Small file with 2 failed checks -> trouble ("Hard to change safely")
+  // Narrow <=3-file failed slice with no file_changes -> 1 failure via landed_paths_json (watch)
   write(repo, 'src/session.ts', 'export function start(ok: boolean) { if (ok) return 1; return 0; }\n');
-  // Small file with 1 repair dispatch -> watch ("Mixed responsibilities")
-  write(repo, 'src/helper.ts', 'export const h = 1;\n');
+  // Passing approve_with_fixes review only -> 0 failures
+  write(repo, 'src/reviewed.ts', 'export const ok = true;\n');
+  // Direct failed-dispatch edit with absolute repo prefix and slice_id = NULL -> 1 failure
   write(repo, 'src/direct.ts', 'export {};\n');
-  write(repo, 'src/shared.ts', 'export {};\n');
+  // Build-dispatch bystander in a failed slice that has a repair dispatch -> 0 failures
+  write(repo, 'src/bystander.ts', 'export {};\n');
+  // Wide 4-file failed slice with no file_changes -> 0 failures (no landed fallback)
+  for (let i = 1; i <= 4; i += 1) write(repo, `src/wide${i}.ts`, 'export {};\n');
 
   const dbDir = makeTemp('relay-arch-sqlite-');
   const conn = openProjectDatabase(join(dbDir, 'project.db'));
   conn.db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'M1', 1, ${recent}, ${recent});
     INSERT INTO slices (id, milestone_id, title, position, state, landed_paths_json, created_at, updated_at) VALUES
-      ('s1', 'm1', 'Runner', 1, 'completed', '["src/runner.ts"]', ${recent}, ${recent}),
+      ('s1', 'm1', 'Runner A', 1, 'completed', '["src/runner.ts","src/bystander.ts"]', ${recent}, ${recent}),
       ('s2', 'm1', 'Session', 2, 'completed', '["src/session.ts"]', ${recent}, ${recent}),
-      ('s3', 'm1', 'Helper', 3, 'completed', '["src/helper.ts"]', ${recent}, ${recent});
+      ('s3', 'm1', 'Reviewed', 3, 'completed', '["src/reviewed.ts"]', ${recent}, ${recent}),
+      ('s4', 'm1', 'Runner B', 4, 'completed', '["src/runner.ts"]', ${recent}, ${recent}),
+      ('s5', 'm1', 'Wide', 5, 'completed', '["src/wide1.ts","src/wide2.ts","src/wide3.ts","src/wide4.ts"]', ${recent}, ${recent});
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES
       ('r1', 's1', 'Run', '[]', 'done', ${recent}, ${recent}),
       ('r2', 's2', 'Run', '[]', 'done', ${recent}, ${recent}),
-      ('r3', 's3', 'Run', '[]', 'done', ${recent}, ${recent});
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, attempt, required_repair, outcome, created_at, updated_at) VALUES
-      ('d1', 'r1', 'repair', 'agent', 'done', 1, 1, 'failed', ${recent}, ${recent}),
-      ('d2', 'r1', 'repair', 'agent', 'done', 2, 1, 'failed', ${recent}, ${recent}),
-      ('d3', 'r1', 'review', 'agent', 'done', 1, 1, 'done', ${recent}, ${recent}),
-      ('d4', 'r3', 'repair', 'agent', 'done', 1, 1, 'done', ${recent}, ${recent});
+      ('r3', 's3', 'Run', '[]', 'done', ${recent}, ${recent}),
+      ('r4', 's4', 'Run', '[]', 'done', ${recent}, ${recent}),
+      ('r5', 's5', 'Run', '[]', 'done', ${recent}, ${recent});
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, attempt, required_repair, verdict, outcome, created_at, updated_at) VALUES
+      ('d-build', 'r1', 'build', 'agent', 'done', 1, 0, NULL, 'succeeded', ${recent}, ${recent}),
+      ('d1', 'r1', 'repair', 'agent', 'done', 1, 1, NULL, 'failed', ${recent}, ${recent}),
+      ('d2', 'r1', 'repair', 'agent', 'done', 2, 1, NULL, 'failed', ${recent}, ${recent}),
+      ('d3', 'r3', 'review', 'agent', 'done', 1, 1, 'approve_with_fixes', 'succeeded', ${recent}, ${recent}),
+      ('d4', 'r4', 'repair', 'agent', 'done', 1, 0, NULL, 'succeeded', ${recent}, ${recent});
     INSERT INTO check_runs (slice_id, command, outcome, failed, created_at) VALUES
       ('s2', 'npm test', 'failed', 1, ${recent}),
       ('s2', 'npm test', 'failed', 2, ${recent}),
+      ('s4', 'npm test', 'failed', 1, ${recent}),
+      ('s5', 'npm test', 'failed', 1, ${recent}),
+      ('s3', 'npm test', 'passed', 0, ${recent}),
       ('s3', 'npm test', 'failed', 1, 1);
-    UPDATE step_dispatches SET ended_at = ${recent} WHERE run_id = 'r1';
+    UPDATE step_dispatches SET ended_at = ${recent} WHERE id IN ('d-build', 'd1', 'd2', 'd3', 'd4');
     INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at)
       VALUES ('w', 'Coder', 'codex', 'open', 1, 1);
     INSERT INTO turns (id, session_id, dispatch_id, ordinal, source, state, created_at)
       VALUES (1, 'w', 'd1', 1, 'agent', 'done', ${recent});
     INSERT INTO file_changes (turn_id, dispatch_id, slice_id, path, at) VALUES
-      (1, 'd1', 's1', 'src/runner.ts', ${recent}),
-      (1, 'd1', NULL, 'src/direct.ts', ${recent}),
-      (1, NULL, 's1', 'src/shared.ts', ${recent});
+      (1, 'd-build', 's1', 'src/bystander.ts', ${recent}),
+      (1, 'd1', 's1', '/abs/project/worktrees/build/slice-1/src/runner.ts', ${recent}),
+      (1, 'd2', 's1', 'src/runner.ts', ${recent}),
+      (1, 'd1', NULL, '${repo.replaceAll('\\', '/')}/src/direct.ts', ${recent}),
+      (1, 'd4', 's4', '/abs/project/worktrees/build/slice-4/src/runner.ts', ${recent}),
+      (1, 'd3', 's3', 'src/reviewed.ts', ${recent});
   `);
 
   const queries = vi.spyOn(conn, 'prepare');
@@ -280,23 +300,78 @@ test('correlates project.db failedBuilds so large stable files stay calm while f
   const plan = conn.db.prepare(`EXPLAIN QUERY PLAN ${queries.mock.calls[0]?.[0]}`).all().map((row) => row.detail).join('\n');
   conn.db.close();
   expect(plan).toContain('SEARCH fc USING INDEX file_changes_dispatch');
-  expect(plan).toContain('SEARCH fc USING INDEX file_changes_slice');
+  expect(plan).toMatch(/SEARCH fc USING (?:COVERING )?INDEX file_changes_slice/);
   expect(plan).not.toMatch(/SCAN fc\b/);
+  expect(plan).toContain('SEARCH check_runs USING INDEX check_runs_created');
 
   const byPath = new Map(snap.files.map((f) => [f.path, f]));
   expect(snap.historyUnavailable).toBe(false);
-  expect(byPath.get('src/direct.ts')?.failedBuilds).toBe(1);
-  expect(byPath.get('src/shared.ts')?.failedBuilds).toBe(3);
   expect(byPath.get('src/migrator.ts')).toMatchObject({ lines: 720, failedBuilds: 0, tone: 'calm', subtitle: '720 lines · Stable' });
-  expect(byPath.get('src/runner.ts')).toMatchObject({ failedBuilds: 3, tone: 'trouble', subtitle: '640 lines · 3 failed builds' });
-  expect(byPath.get('src/session.ts')).toMatchObject({ failedBuilds: 2, tone: 'trouble' });
-  expect(byPath.get('src/helper.ts')).toMatchObject({ failedBuilds: 1, tone: 'watch' });
+  expect(byPath.get('src/runner.ts')).toMatchObject({ failedBuilds: 2, tone: 'trouble', subtitle: '640 lines · 2 failed builds' });
+  expect(byPath.get('src/session.ts')).toMatchObject({ failedBuilds: 1, tone: 'watch' });
+  expect(byPath.get('src/direct.ts')).toMatchObject({ failedBuilds: 1, tone: 'watch' });
+  expect(byPath.get('src/reviewed.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
+  expect(byPath.get('src/bystander.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
+  expect(byPath.get('src/wide1.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
 
   expect(snap.healthPct + snap.watchPct + snap.troublePct).toBe(100);
   expect(snap.findings.find((f) => f.path === 'src/migrator.ts')).toBeUndefined();
   expect(snap.findings.find((f) => f.path === 'src/runner.ts')?.label).toBe('Too much in one file');
-  expect(snap.findings.find((f) => f.path === 'src/session.ts')?.label).toBe('Hard to change safely');
-  expect(snap.findings.find((f) => f.path === 'src/helper.ts')?.label).toBe('Mixed responsibilities');
+  expect(snap.findings.find((f) => f.path === 'src/session.ts')?.label).toBe('Mixed responsibilities');
+  expectNoJargon(snap);
+});
+
+test('flags zero-failure static monoliths, oversized tangled files, and high-import hubs with density-based part tones', async () => {
+  const repo = makeTemp('relay-arch-static-');
+  // Create 35 small leaf modules for imports
+  for (let i = 0; i < 35; i += 1) {
+    write(repo, `packages/big/src/leaf${i}.ts`, `export const l${i} = ${i};\n`);
+  }
+  // 1000+ line, 150+ complexity file with 0 failures -> trouble
+  write(
+    repo,
+    'packages/big/src/big-engine.ts',
+    Array.from({ length: 1010 }, (_, i) => (i < 160 ? `export const b${i} = (x: number) => (x > ${i} ? x : 0);` : `export const c${i} = ${i};`)).join('\n'),
+  );
+  // 500+ line file with 35 imports and 0 failures -> watch
+  const hubImports = Array.from({ length: 35 }, (_, i) => `import { l${i} } from './leaf${i}';`);
+  const hubBody = Array.from({ length: 480 }, (_, i) => `export const h${i} = ${i};`);
+  write(repo, 'packages/big/src/hub.ts', [...hubImports, 'export const all = [l0, l1];', ...hubBody].join('\n'));
+  // 710-line, 115-complexity file with 0 failures -> watch
+  write(
+    repo,
+    'packages/small/src/tangled.ts',
+    Array.from({ length: 710 }, (_, i) => (i < 115 ? `export const t${i} = (x: number) => (x > ${i} ? x : 0);` : `export const d${i} = ${i};`)).join('\n'),
+  );
+
+  const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
+  const byPath = new Map(snap.files.map((f) => [f.path, f]));
+
+  expect(byPath.get('packages/big/src/big-engine.ts')).toMatchObject({ failedBuilds: 0, tone: 'trouble' });
+  expect(byPath.get('packages/big/src/hub.ts')).toMatchObject({ failedBuilds: 0, tone: 'watch' });
+  expect(byPath.get('packages/small/src/tangled.ts')).toMatchObject({ failedBuilds: 0, tone: 'watch' });
+
+  // 1 trouble in 37 files (2.7% < 4%) -> part tone is watch, statusLabel strictly counts troubleCount
+  expect(snap.parts.find((p) => p.id === 'big')).toMatchObject({
+    troubleCount: 1,
+    watchCount: 1,
+    tone: 'watch',
+    statusLabel: '1 trouble spot',
+  });
+  // 0 trouble, 1 watch -> statusLabel is "1 worth a look"
+  expect(snap.parts.find((p) => p.id === 'small')).toMatchObject({
+    troubleCount: 0,
+    watchCount: 1,
+    tone: 'calm',
+    statusLabel: '1 worth a look',
+  });
+
+  expect(snap.findings.find((f) => f.path === 'packages/big/src/big-engine.ts')?.label).toBe('Too much in one file');
+  expect(snap.findings.find((f) => f.path === 'packages/big/src/hub.ts')).toMatchObject({
+    label: 'Mixed responsibilities',
+    why: expect.stringContaining('35 parts'),
+  });
+  expect(snap.findings.find((f) => f.path === 'packages/small/src/tangled.ts')?.label).toBe('Mixed responsibilities');
   expectNoJargon(snap);
 });
 

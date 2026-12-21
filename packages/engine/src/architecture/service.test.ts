@@ -11,7 +11,7 @@ import { PipelineCoordinator } from '../pipeline/coordinator';
 import { addSlice, scriptedAdapters, testProject } from '../pipeline/fixture';
 import { ChatReads } from '../views/chat-reads';
 import { assemblePrompt, promptAssembler } from '../files/prompt';
-import { parseReviewResponse, sanitizePlainEnglish } from './review';
+import { buildPartFlowSteps, parseReviewResponse, sanitizePlainEnglish } from './review';
 import { architecturePromptExcerpt, ArchitectureService } from './service';
 
 const cleanups: (() => void)[] = [];
@@ -452,4 +452,82 @@ test('promptAssembler appends a compact, cache-stable # Project architecture exc
   expect(p1).toContain('Screens and previews');
   // Prefix before # Task is byte-identical across tasks (prompt cache preserved).
   expect(p1.slice(0, p1.indexOf('# Task'))).toBe(p2.slice(0, p2.indexOf('# Task')));
+});
+
+test('ArchitectureService purges pre-v2 snapshots, auto-rescans on get(), and preserves paid AI review', async () => {
+  const { repoDir, recordsDir, conn, firstCommit } = makeFixture();
+  const legacyPayload = {
+    commitSha: firstCommit,
+    historyUnavailable: false,
+    truncated: false,
+    windowDays: 30,
+    scannedAt: 500,
+    fileCount: 2,
+    healthPct: 50,
+    watchPct: 0,
+    troublePct: 50,
+    troubleCount: 1,
+    watchCount: 0,
+    cycleCount: 0,
+    cycles: [],
+    outdatedDocCount: 0,
+    outdatedDocs: [],
+    changedFiles: 0,
+    parts: [],
+    links: [],
+    files: [],
+    coChangeGroups: [],
+    tiles: [],
+    findings: [],
+    review: {
+      reviewCommitId: firstCommit,
+      reviewedAt: 500,
+      model: 'claude/sonnet',
+      systemSummary: 'Preserved summary across v2 rescan.',
+      parts: { web: { summary: 'Preserved web summary', overview: 'UI screens.', flowSteps: [] } },
+      findings: {},
+    },
+  };
+  conn.prepare(`INSERT INTO architecture_snapshots
+    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+    VALUES ('legacy-1', ?, 30, 2, 50, 0, 50, 1, 0, 0, 0, ?, 500)`).run(firstCommit, JSON.stringify(legacyPayload));
+
+  const service = new ArchitectureService({ conn, repoDir, recordsDir, now: () => 2_000 });
+  cleanups.push(() => { void service.close(); });
+
+  const healed = await service.get(30);
+  expect(healed.hasSnapshot).toBe(true);
+  expect(healed.scannedAt).toBe(2_000);
+  expect(healed.systemSummary).toBe('Preserved summary across v2 rescan.');
+  expect(healed.reviewCommitId).toBe(firstCommit);
+  expect(healed.parts.find((p) => p.id === 'web')?.summary).toBe('Preserved web summary');
+
+  const ids = conn.prepare('SELECT id, json_extract(snapshot_json, \'$.scannerVersion\') AS v FROM architecture_snapshots').all();
+  expect(ids).toHaveLength(1);
+  expect((ids[0] as { id: string; v: number }).id).not.toBe('legacy-1');
+  expect((ids[0] as { id: string; v: number }).v).toBe(2);
+});
+
+test('buildPartFlowSteps uses density-based folder tone', () => {
+  const part = {
+    id: 'engine', name: 'Project Engine', path: 'packages/engine', fileCount: 30, totalLines: 3000,
+    troubleCount: 1, watchCount: 0, tone: 'watch' as const, statusLabel: '1 trouble spot', summary: '', topFiles: [],
+  };
+  const files = Array.from({ length: 30 }, (_, i) => ({
+    path: `packages/engine/src/pipeline/f${i}.ts`,
+    name: `f${i}.ts`,
+    partId: 'engine',
+    folder: 'pipeline',
+    lines: 100,
+    complexity: 5,
+    edits: 1,
+    failedBuilds: i === 0 ? 2 : 0,
+    imports: [],
+    importedByCount: 0,
+    tone: (i === 0 ? 'trouble' : 'calm') as 'trouble' | 'calm',
+    subtitle: '',
+  }));
+  const steps = buildPartFlowSteps(part, files);
+  expect(steps[0]?.tone).toBe('watch');
+  expect(steps[0]?.statusLabel).toBe('f0.ts');
 });

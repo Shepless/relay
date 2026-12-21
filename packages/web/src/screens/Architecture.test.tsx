@@ -468,3 +468,54 @@ test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mo
   click(document.body.querySelector('button[aria-label="Back to All parts"]'));
   expect(window.location.hash).toBe('#/p/p-a/architecture');
 });
+
+test('Bento orders Trouble spots tiles honestly by size, shows 2 tiles in small slots, and WorthFixingList toggles past 10 items', async () => {
+  const screen = renderPage(false);
+  const view = sampleView({
+    tiles: [
+      { id: 'eng-small-red', kind: 'file', partId: 'engine', label: 'tiny.ts', subtitle: '40 lines · 3 failed builds', weight: 40, tone: 'trouble', path: 'packages/engine/src/tiny.ts', linkedFiles: [], edits: 2, failedBuilds: 3 },
+      { id: 'eng-big-calm', kind: 'file', partId: 'engine', label: 'big.ts', subtitle: '980 lines · Stable', weight: 980, tone: 'calm', path: 'packages/engine/src/big.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
+      { id: 'eng-mid-watch', kind: 'file', partId: 'engine', label: 'mid.ts', subtitle: '500 lines', weight: 500, tone: 'watch', path: 'packages/engine/src/mid.ts', linkedFiles: [], edits: 3, failedBuilds: 0 },
+      { id: 'c-1', kind: 'file', partId: 'contract', label: 'big-contract.ts', subtitle: '400 lines · Stable', weight: 400, tone: 'calm', path: 'packages/contract/src/big-contract.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
+      { id: 'c-2', kind: 'file', partId: 'contract', label: 'small-contract.ts', subtitle: '120 lines · Stable', weight: 120, tone: 'calm', path: 'packages/contract/src/small-contract.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
+    ],
+    findings: Array.from({ length: 13 }, (_, i) => ({
+      key: `f-${String(i).padStart(2, '0')}`,
+      kind: i === 12 ? 'too_much_in_one_file' as const : 'mixed_responsibilities' as const,
+      label: i === 12 ? 'Too much in one file' : 'Mixed responsibilities',
+      severity: i === 12 ? 'trouble' as const : 'watch' as const,
+      subject: `file${i}.ts`,
+      path: `packages/engine/src/file${i}.ts`,
+      partId: 'engine',
+      why: 'Needs attention.',
+      stats: `${100 + i * 20} lines`,
+      linkedFiles: [],
+      actionLabel: 'Fix with Lead' as const,
+      keptAsIs: false,
+      note: null,
+    })),
+  });
+  await screen.answer('architecture.get', view);
+
+  // Trouble spots lens orders strictly by weight descending (big.ts -> mid.ts -> tiny.ts)
+  const engOrder = body('[data-bento-region="engine"] button[data-bento-tile]').map((el) => el.getAttribute('data-bento-tile'));
+  expect(engOrder).toEqual(['eng-big-calm', 'eng-mid-watch', 'eng-small-red']);
+  // Small slot shows 2 tiles
+  expect(body('[data-bento-region="contract"] button[data-bento-tile]')).toHaveLength(2);
+
+  // Worth fixing ranks trouble first, shows 10 rows initially, and toggles Show 3 more items / Show fewer
+  const section = document.body.querySelector('section[aria-labelledby="arch-worth-fixing-heading"]')!;
+  const initialRows = Array.from(section.querySelectorAll('[data-finding-key]'));
+  expect(initialRows).toHaveLength(10);
+  expect(initialRows[0]?.getAttribute('data-finding-key')).toBe('f-12');
+
+  const moreBtn = Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.trim() === 'Show 3 more items');
+  expect(moreBtn).toBeDefined();
+  click(moreBtn);
+  expect(section.querySelectorAll('[data-finding-key]')).toHaveLength(13);
+
+  const fewerBtn = Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.trim() === 'Show fewer');
+  expect(fewerBtn).toBeDefined();
+  click(fewerBtn);
+  expect(section.querySelectorAll('[data-finding-key]')).toHaveLength(10);
+});

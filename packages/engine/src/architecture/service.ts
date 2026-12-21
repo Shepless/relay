@@ -22,7 +22,7 @@ import {
   type ArchitecturePartReview,
   type ArchitectureReviewData,
 } from './review';
-import { scanProjectArchitecture, type ArchitectureScanSnapshot } from './scanner';
+import { scanProjectArchitecture, SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
 
 type ArchitectureView = RpcOutput<'architecture.get'>;
 type CheckingProgress = ArchitectureView['checking'];
@@ -56,6 +56,10 @@ const UPDATE_REVIEW = `UPDATE architecture_snapshots SET snapshot_json = json_se
   WHERE id IN (?, (SELECT id ${LATEST_BY_WINDOW}), (SELECT id ${LATEST_ANY}))
   RETURNING id`;
 
+const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
+  WHERE coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ?
+  RETURNING id`;
+
 const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
 const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?)
@@ -75,7 +79,8 @@ interface SnapshotRow {
   readonly snapshotJson: string;
 }
 
-interface StoredSnapshot extends ArchitectureScanSnapshot {
+interface StoredSnapshot extends Omit<ArchitectureScanSnapshot, 'scannerVersion'> {
+  readonly scannerVersion?: number;
   readonly review?: ArchitectureReviewData | null;
 }
 
@@ -378,10 +383,10 @@ function buildView(
   };
 }
 
-function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot): void {
+function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot, fallbackReview: ArchitectureReviewData | null = null): void {
   const id = randomUUID();
   conn.transaction(() => {
-    const payload = { ...scan, review: readLatestReview(conn) };
+    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn) ?? fallbackReview };
     conn.prepare(INSERT_SNAPSHOT).run(
       id,
       payload.commitSha,
@@ -443,6 +448,7 @@ export class ArchitectureService {
   private readonly scans = new Map<ArchitectureWindowDays, Promise<void>>();
   private readonly rescanPending = new Set<ArchitectureWindowDays>();
   private readonly analyses = new Map<ArchitectureWindowDays, Promise<ArchitectureView>>();
+  private preservedReview: ArchitectureReviewData | null = null;
   private checking: CheckingProgress = idleChecking();
   private closed = false;
 
@@ -453,6 +459,12 @@ export class ArchitectureService {
 
   async get(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
+    const purged = this.purgeLegacySnapshots();
+    if (purged) await this.runScan(windowDays);
+    else {
+      const inFlight = this.scans.get(windowDays);
+      if (inFlight && !latestSnapshotRow(this.options.conn, windowDays)) await inFlight;
+    }
     const row = latestSnapshotRow(this.options.conn, windowDays);
     if (!row) return emptyView(windowDays, this.snapshotChecking());
     const stored = parseStoredSnapshot(row.snapshotJson);
@@ -550,6 +562,20 @@ export class ArchitectureService {
     return work;
   }
 
+  private purgeLegacySnapshots(): boolean {
+    if (this.closed || !this.options.conn.db.isOpen) return false;
+    let purged = false;
+    this.options.conn.transaction(() => {
+      const review = readLatestReview(this.options.conn);
+      const deleted = this.options.conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(SCANNER_VERSION) as { id: string }[];
+      if (deleted.length === 0) return;
+      if (review) this.preservedReview = review;
+      for (const row of deleted) this.options.conn.changed('architecture_snapshots', row.id);
+      purged = true;
+    });
+    return purged;
+  }
+
   private async executeScan(windowDays: ArchitectureWindowDays): Promise<void> {
     const scan = await scanProjectArchitecture({
       repoDir: this.options.repoDir,
@@ -561,10 +587,15 @@ export class ArchitectureService {
       ...(this.options.maxFiles === undefined ? {} : { maxFiles: this.options.maxFiles }),
       ...(this.options.maxCommits === undefined ? {} : { maxCommits: this.options.maxCommits }),
     });
-    if (!this.closed && this.options.conn.db.isOpen) saveSnapshotRow(this.options.conn, scan);
+    if (!this.closed && this.options.conn.db.isOpen) {
+      this.purgeLegacySnapshots();
+      saveSnapshotRow(this.options.conn, scan, this.preservedReview);
+      this.preservedReview = null;
+    }
   }
 
   private async ensureSnapshotRow(windowDays: ArchitectureWindowDays): Promise<{ rowId: string; stored: StoredSnapshot } | null> {
+    if (this.purgeLegacySnapshots()) await this.runScan(windowDays);
     let targetRow = latestSnapshotRow(this.options.conn, windowDays);
     if (!targetRow) {
       await this.runScan(windowDays);

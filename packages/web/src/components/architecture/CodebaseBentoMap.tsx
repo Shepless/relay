@@ -31,8 +31,6 @@ const LENS_ITEMS = [
   { value: 'size', label: 'Size' },
 ] as const;
 
-const REGION_LIMITS = [7, 5, 4, 2, 2] as const;
-
 function tileToneForLens(tile: ArchitectureTile, lens: BentoLens, maxEdits: number, maxWeight: number): ArchitectureTone {
   if (lens === 'trouble') return tile.tone;
   if (lens === 'edits') {
@@ -106,7 +104,7 @@ function popoverReason(tile: ArchitectureTile, tone: ArchitectureTone, finding: 
 }
 
 const REGION_SHOW_LIMIT: Readonly<Record<'eng' | 'srv' | 'web' | 'small' | 'auto', number>> = {
-  eng: 6, srv: 4, web: 4, small: 1, auto: 5,
+  eng: 6, srv: 4, web: 4, small: 2, auto: 5,
 };
 
 function regionBadgeText(slot: 'eng' | 'srv' | 'web' | 'small' | 'auto', part: ArchitecturePart): string | null {
@@ -119,7 +117,7 @@ function gridClassFor(slot: 'eng' | 'srv' | 'web' | 'small' | 'auto'): string {
   if (slot === 'eng') return 'grid-cols-2 md:grid-cols-6 md:grid-rows-4';
   if (slot === 'srv') return 'grid-cols-2 md:grid-cols-3 md:grid-rows-4';
   if (slot === 'web') return 'grid-cols-2 md:grid-cols-2 md:grid-rows-3';
-  if (slot === 'small') return 'grid-cols-2 md:grid-cols-1 md:grid-rows-[2fr_1fr]';
+  if (slot === 'small') return 'grid-cols-2 md:grid-cols-1 md:grid-rows-[minmax(0,1fr)_minmax(0,1fr)]';
   return 'grid-cols-2 md:grid-cols-3 md:auto-rows-[minmax(68px,1fr)]';
 }
 
@@ -314,7 +312,8 @@ function RegionCard({ part, tiles, lens, maxEdits, maxWeight, slot, findings, se
         {remaining > 0 && (
           <div
             className={cn(
-              'flex min-h-[60px] min-w-0 items-center justify-center rounded-[8px] border border-dashed border-edge px-[9px] py-[7px] text-center',
+              'flex min-w-0 items-center justify-center rounded-[8px] border border-dashed border-edge px-[9px] text-center',
+              slot === 'small' ? 'min-h-[28px] py-1' : 'min-h-[60px] py-[7px]',
               slot === 'eng' && 'md:col-span-2',
             )}
           >
@@ -334,7 +333,7 @@ function orderedTilesForPart(partId: string, tiles: readonly ArchitectureTile[],
     if (lens === 'edits') return b.edits - a.edits || b.weight - a.weight;
     if (lens === 'size') return b.weight - a.weight || b.failedBuilds - a.failedBuilds;
     const rank = (tone: ArchitectureTone) => (tone === 'trouble' ? 2 : tone === 'watch' ? 1 : 0);
-    return rank(b.tone) - rank(a.tone) || b.failedBuilds - a.failedBuilds || b.weight - a.weight;
+    return b.weight - a.weight || rank(b.tone) - rank(a.tone) || b.failedBuilds - a.failedBuilds;
   });
 }
 
@@ -389,7 +388,7 @@ export function CodebaseBentoMap({ parts, tiles, findings, busyAction, onFixWith
 
   const regionProps = (part: ArchitecturePart, index: number, className?: string) => ({
     part,
-    tiles: orderedTilesForPart(part.id, tiles, lens).slice(0, REGION_LIMITS[index] ?? 4),
+    tiles: orderedTilesForPart(part.id, tiles, lens),
     lens,
     maxEdits,
     maxWeight,
