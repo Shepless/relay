@@ -345,7 +345,7 @@ function Backups({ projectId }: { readonly projectId: string }) {
                     size="sm"
                     variant="ghost"
                     disabled={backups.busy}
-                    className="transition-opacity md:opacity-0 md:group-hover/backup:opacity-100 md:group-focus-within/backup:opacity-100"
+                    className="transition-opacity pointer-fine:opacity-0 pointer-fine:group-hover/backup:opacity-100 pointer-fine:group-focus-within/backup:opacity-100"
                     onClick={() => setRestoring(backup)}
                   >
                     Restore

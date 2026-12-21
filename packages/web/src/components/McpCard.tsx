@@ -34,7 +34,8 @@ export function ConnectionStatus({ tone, label, suffix }: { readonly tone: Statu
   );
 }
 
-function ServerMark({ server }: { readonly server: McpServer }) {
+/** The server's 36px leading tile — GitHub brand when it matches the preset, else its transport glyph — on every connection row. */
+export function ServerMark({ server }: { readonly server: McpServer }) {
   if (GITHUB_PRESET !== undefined && presetServers(GITHUB_PRESET, [server]).length > 0) {
     return <BrandIcon name="github" size={20} tile />;
   }
@@ -45,17 +46,20 @@ function ServerMark({ server }: { readonly server: McpServer }) {
   );
 }
 
+/** Meta-line wording shared by every connection row: `HTTP`/`stdio`, and `N tool(s)` once probed (null before). */
+export const transportOf = (server: McpServer): string => (server.transport === 'http' ? 'HTTP' : 'stdio');
+export const toolCountOf = ({ toolCount }: McpServer): string | null => (toolCount === null ? null : `${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`);
+
 /** One quiet meta line: transport, auth mode (or stdio spawn note), probed tool count, project count, and test age when not errored. */
 function metaLineOf(server: McpServer, showTested: boolean): string {
-  const parts: string[] = [server.transport === 'http' ? 'HTTP' : 'stdio'];
+  const parts: string[] = [transportOf(server)];
   if (server.transport === 'http') {
     parts.push(server.authMode === 'oauth' ? 'OAuth' : server.authMode === 'headers' ? 'Headers' : 'No auth');
   } else {
     parts.push('Spawns per session');
   }
-  if (server.toolCount !== null) {
-    parts.push(`${server.toolCount} ${server.toolCount === 1 ? 'tool' : 'tools'}`);
-  }
+  const tools = toolCountOf(server);
+  if (tools !== null) parts.push(tools);
   parts.push(`Used by ${server.usedByProjects} ${server.usedByProjects === 1 ? 'project' : 'projects'}`);
   if (showTested) {
     parts.push(server.lastTestedAt === null ? 'not tested yet' : `tested ${ago(server.lastTestedAt)}`);

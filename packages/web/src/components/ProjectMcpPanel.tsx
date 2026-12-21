@@ -7,19 +7,16 @@ import { followLink, openSettings, settingsOverlayHref, useLocation } from '../l
 import { messageOf } from '../transport/error';
 import { cn } from '../ui/cn';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { MCP_PRESETS, presetServers } from './mcp-presets';
-import { ConnectionStatus } from './McpCard';
-import { BrandIcon } from './relay/BrandIcon';
+import { CONNECTION_TILE_DIVIDER, ConnectionStatus, ServerMark, toolCountOf, transportOf } from './McpCard';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Switch } from './relay/Form';
-import { EmptyState, FlatList, FlatListRow, IconTile } from './relay/Panel';
+import { EmptyState, FlatList, FlatListRow } from './relay/Panel';
 import { PipelineStage, StageRow } from './PipelineStage';
 import { SegmentedControl } from './relay/SegmentedControl';
 
 type Bound = ReadonlyMap<string, McpRoleScope>;
 
-const GITHUB_PRESET = MCP_PRESETS.find((preset) => preset.id === 'github');
 const SCOPE_LABEL: Readonly<Record<McpRoleScope, string>> = { lead_and_playbooks: 'Lead & Playbooks', all_agents: 'All agents' };
 const SCOPE_ITEMS = MCP_ROLE_SCOPES.map((value) => ({ value, label: SCOPE_LABEL[value] }));
 const isScope = (value: string): value is McpRoleScope => MCP_ROLE_SCOPES.some((scope) => scope === value);
@@ -42,27 +39,13 @@ function offNote(server: McpServer, attachable: boolean): string {
 }
 
 function metaOf(server: McpServer, on: boolean, attachable: boolean): string {
-  const parts = [server.transport === 'http' ? 'HTTP' : 'stdio'];
-  if (server.toolCount !== null) parts.push(`${server.toolCount} ${server.toolCount === 1 ? 'tool' : 'tools'}`);
-  if (!on) parts.push(offNote(server, attachable));
-  return parts.join(' · ');
+  return [transportOf(server), toolCountOf(server), on ? null : offNote(server, attachable)].filter((part) => part !== null).join(' · ');
 }
 
 function BlockedStatus({ server }: { readonly server: McpServer }) {
   const status = mcpCardStatus(server);
   if (status !== 'error' && status !== 'auth_required') return null;
   return <ConnectionStatus tone={BLOCKED_TONE[status]} label={status === 'error' ? 'Error' : 'Sign-in needed'} />;
-}
-
-function ServerMark({ server }: { readonly server: McpServer }) {
-  if (GITHUB_PRESET !== undefined && presetServers(GITHUB_PRESET, [server]).length > 0) {
-    return (
-      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-secondary text-foreground">
-        <BrandIcon name="github" size={16} />
-      </span>
-    );
-  }
-  return <IconTile icon={server.transport === 'http' ? 'globe' : 'terminal'} size="md" />;
 }
 
 function ServerRow({ server, scope, busy, onToggle, onScope }: {
@@ -79,8 +62,8 @@ function ServerRow({ server, scope, busy, onToggle, onScope }: {
   // the server's in-flight change, whose rollback would then restore the other's unconfirmed state
   const scopeItems = busy || !attachable ? SCOPE_ITEMS.map((item) => ({ ...item, disabled: true })) : SCOPE_ITEMS;
   return (
-    <FlatListRow className="before:left-14 md:before:left-13">
-      <div className="grid min-h-12 min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-2.5 md:flex md:px-3 md:py-2">
+    <FlatListRow className={CONNECTION_TILE_DIVIDER}>
+      <div className="grid min-h-12 min-w-0 grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-2.5 md:flex md:px-3 md:py-2">
         <ServerMark server={server} />
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
