@@ -12,8 +12,14 @@ const findingKind = oneOf([
   'mixed_responsibilities',
   'circular_imports',
   'outdated_doc',
+  'pattern_drift',
+  'duplicated_logic',
+  'boundary_leak',
 ]);
 const findingSeverity = oneOf(['trouble', 'watch', 'info']);
+const findingSource = oneOf(['static', 'architect']);
+const roleKind = oneOf(['internal', 'external', 'shared']);
+const patternStatus = oneOf(['consistent', 'drifting']);
 
 const architectureFileMetric = object({
   path: string(1),
@@ -109,6 +115,74 @@ const architectureFinding = object({
   actionLabel: oneOf(['Fix with Lead', 'Update with Lead']),
   keptAsIs: boolean(),
   note: optional(nullable(string())),
+  source: optional(findingSource),
+});
+
+const architectureTier = object({
+  id: string(1),
+  order: count,
+  label: string(1),
+  subtitle: string(),
+});
+
+const architectureRoleBound = object({
+  label: string(1),
+  detail: optional(nullable(string())),
+});
+
+const architectureRoleFlowStep = object({
+  order: count,
+  title: string(1),
+  summary: string(),
+  file: nullable(string(1)),
+  tone: optional(tone),
+});
+
+const architectureRole = object({
+  id: string(1),
+  tierId: string(1),
+  kind: roleKind,
+  optional: boolean(),
+  name: string(1),
+  summary: string(),
+  overview: optional(string()),
+  paths: array(string(1)),
+  owns: array(architectureRoleBound),
+  staysOutOf: array(architectureRoleBound),
+  flowSteps: array(architectureRoleFlowStep),
+  patternIds: array(string(1)),
+  troubleCount: count,
+  watchCount: count,
+  tone,
+  statusLabel: string(),
+  partId: optional(nullable(string(1))),
+});
+
+const architectureFlow = object({
+  id: string(1),
+  fromRoleId: string(1),
+  toRoleId: string(1),
+  label: string(1),
+  busy: boolean(),
+  dashed: optional(boolean()),
+  count: optional(count),
+});
+
+const architecturePattern = object({
+  id: string(1),
+  category: string(1),
+  title: string(1),
+  rule: string(),
+  files: array(string(1)),
+  status: patternStatus,
+  driftCount: count,
+  driftingFiles: array(string(1)),
+});
+
+const architecturePatternSummary = object({
+  consistentCount: count,
+  totalCount: count,
+  driftingCount: count,
 });
 
 const architectureHistoryPoint = object({
@@ -128,6 +202,13 @@ const architectureCheckingFile = object({
   status: oneOf(['pending', 'checking', 'done', 'failed']),
 });
 
+const architectureCheckingStep = object({
+  id: string(1),
+  label: string(1),
+  status: oneOf(['pending', 'running', 'done', 'failed']),
+  detail: optional(nullable(string())),
+});
+
 const architectureCheckingProgress = object({
   active: boolean(),
   total: count,
@@ -135,6 +216,8 @@ const architectureCheckingProgress = object({
   files: array(architectureCheckingFile),
   startedAt: nullable(timestamp),
   error: nullable(string()),
+  steps: optional(array(architectureCheckingStep)),
+  progressPct: optional(number({ integer: true, min: 0, max: 100 })),
 });
 
 const architectureReviewMeta = object({
@@ -170,6 +253,11 @@ const architectureView = object({
   review: nullable(architectureReviewMeta),
   parts: array(architecturePart),
   links: array(architectureLink),
+  tiers: optional(array(architectureTier)),
+  roles: optional(array(architectureRole)),
+  flows: optional(array(architectureFlow)),
+  patterns: optional(array(architecturePattern)),
+  patternSummary: optional(architecturePatternSummary),
   files: array(architectureFileMetric),
   coChangeGroups: array(architectureCoChangeGroup),
   tiles: array(architectureBentoTile),
@@ -189,6 +277,7 @@ export const ARCHITECTURE_PROCEDURES = {
       'op',
       object({ op: literal('scan'), windowDays: optional(windowDays) }),
       object({ op: literal('analyze'), windowDays: optional(windowDays) }),
+      object({ op: literal('cancel'), windowDays: optional(windowDays) }),
       object({ op: literal('keepAsIs'), findingKey: string(1), keptAsIs: boolean(), note: optional(nullable(string())), windowDays: optional(windowDays) }),
       object({ op: literal('setEnabled'), enabled: boolean(), windowDays: optional(windowDays) }),
     ),

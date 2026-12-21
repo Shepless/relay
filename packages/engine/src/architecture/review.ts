@@ -8,6 +8,37 @@ type PartInput = ArchitectureScanSnapshot['parts'][number];
 type FileInput = ArchitectureScanSnapshot['files'][number];
 type FindingInput = ArchitectureScanSnapshot['findings'][number];
 type FlowStepOutput = NonNullable<RpcOutput<'architecture.get'>['parts'][number]['flowSteps']>[number];
+export type ArchitectureTier = NonNullable<RpcOutput<'architecture.get'>['tiers']>[number];
+export type ArchitectureRole = NonNullable<RpcOutput<'architecture.get'>['roles']>[number];
+export type ArchitectureFlow = NonNullable<RpcOutput<'architecture.get'>['flows']>[number];
+export type ArchitecturePattern = NonNullable<RpcOutput<'architecture.get'>['patterns']>[number];
+
+export interface ArchitectureSemanticFinding {
+  readonly key: string;
+  readonly kind: 'pattern_drift' | 'duplicated_logic' | 'boundary_leak' | 'mixed_responsibilities';
+  readonly label: string;
+  readonly severity: 'trouble' | 'watch' | 'info';
+  readonly subject: string;
+  readonly path: string;
+  readonly why: string;
+  readonly linkedFiles: readonly string[];
+}
+
+export interface StoredBlueprintRole {
+  readonly id: string;
+  readonly tierId: string;
+  readonly kind: ArchitectureRole['kind'];
+  readonly optional: boolean;
+  readonly name: string;
+  readonly summary: string;
+  readonly overview?: string;
+  readonly paths: readonly string[];
+  readonly owns: ArchitectureRole['owns'];
+  readonly staysOutOf: ArchitectureRole['staysOutOf'];
+  readonly flowSteps: ArchitectureRole['flowSteps'];
+  readonly patternIds: readonly string[];
+  readonly partId?: string | null;
+}
 
 interface ArchitectureFlowStepReview {
   readonly order: number;
@@ -29,6 +60,12 @@ export interface ArchitectureReviewData {
   readonly systemSummary: string;
   readonly parts: Readonly<Record<string, ArchitecturePartReview>>;
   readonly findings: Readonly<Record<string, string>>;
+  readonly blueprintVersion?: number;
+  readonly tiers?: readonly ArchitectureTier[];
+  readonly roles?: readonly StoredBlueprintRole[];
+  readonly flows?: readonly ArchitectureFlow[];
+  readonly patterns?: readonly ArchitecturePattern[];
+  readonly semanticFindings?: readonly ArchitectureSemanticFinding[];
 }
 
 interface ReviewPromptInput {
@@ -53,7 +90,10 @@ const JARGON_REPLACEMENTS: readonly (readonly [RegExp, string])[] = [
   [/\b(?:SCC|Tarjan)\b/g, 'import loop'],
   [/\bAST\b/g, 'code structure'],
   [/\bhigh coupling\b/gi, 'tight links'],
+  [/\btightly coupled\b/gi, 'closely linked'],
   [/\blow cohesion\b/gi, 'mixed jobs'],
+  [/\bcoupling\b/gi, 'links'],
+  [/\bcohesion\b/gi, 'focus'],
   [/\bmonolithic\b/gi, 'oversized'],
   [/\bfan-in\b/gi, 'callers'],
   [/\bfan-out\b/gi, 'dependencies'],
@@ -207,7 +247,8 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
   return lines.join('\n');
 }
 
-function extractJsonObject(raw: string): Record<string, unknown> | null {
+/** Extracts the first JSON object from raw or fenced model output. */
+export function extractJsonObject(raw: string): Record<string, unknown> | null {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
   const candidate = (fenced?.[1] ?? raw).trim();
   const start = candidate.indexOf('{');
@@ -278,6 +319,50 @@ export function parseReviewResponse(
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
+function formatRoleExcerptLine(role: Pick<StoredBlueprintRole, 'name' | 'paths' | 'summary' | 'owns' | 'staysOutOf'>): string {
+  const pathTag = role.paths[0] ? ` (${role.paths[0]})` : '';
+  const owns = role.owns.slice(0, 2).map((b) => sanitizePlainEnglish(b.label, 42, 1)).filter(Boolean);
+  const avoids = role.staysOutOf.slice(0, 1).map((b) => sanitizePlainEnglish(b.label, 36, 1)).filter(Boolean);
+  const detail = owns.length > 0
+    ? `owns ${owns.join(', ')}${avoids.length > 0 ? `; not ${avoids[0]}` : ''}`
+    : sanitizePlainEnglish(role.summary, MAX_PART_SUMMARY_CHARS, 1);
+  return `- ${sanitizePlainEnglish(role.name, 40, 1)}${pathTag}: ${detail}`;
+}
+
+function formatPatternExcerptLine(pattern: ArchitecturePattern): string {
+  const tag = pattern.status === 'drifting' && pattern.driftingFiles.length > 0
+    ? `drifting: ${pattern.driftingFiles.slice(0, 2).join(', ')}`
+    : pattern.status;
+  return `- [${tag}] ${sanitizePlainEnglish(pattern.title, 48, 1)}: ${sanitizePlainEnglish(pattern.rule, 96, 1)}`;
+}
+
+function buildExcerptSections(
+  snapshot: Pick<ArchitectureScanSnapshot, 'healthPct' | 'troubleCount' | 'cycleCount' | 'outdatedDocCount' | 'parts' | 'findings'>,
+  systemSummary: string | null,
+  suppressedKeys: ReadonlySet<string>,
+  partSummaries: Readonly<Record<string, string>>,
+  findingReasons: Readonly<Record<string, string>>,
+  roles: readonly Pick<StoredBlueprintRole, 'name' | 'paths' | 'summary' | 'owns' | 'staysOutOf'>[],
+  patterns: readonly ArchitecturePattern[],
+): string[] {
+  const health = `Health: ${snapshot.healthPct}% clean · ${plural(snapshot.troubleCount, 'trouble spot', 'trouble spots')} · ${plural(snapshot.cycleCount, 'circular import', 'circular imports')} · ${plural(snapshot.outdatedDocCount, 'outdated doc', 'outdated docs')}`;
+  const partLines = roles.length > 0
+    ? roles.slice(0, 6).map(formatRoleExcerptLine)
+    : snapshot.parts.slice(0, 8).map((part) => `- ${part.name} (${part.id}): ${sanitizePlainEnglish(partSummaries[part.id] || part.summary, MAX_PART_SUMMARY_CHARS, 1)} — ${part.statusLabel}`);
+  const patternLines = patterns.slice(0, 6).map(formatPatternExcerptLine);
+  const findingLines = snapshot.findings
+    .filter((f) => !suppressedKeys.has(f.key) && f.severity !== 'info')
+    .slice(0, 5)
+    .map((f) => `- ${f.path}: ${sanitizePlainEnglish(findingReasons[f.key] || f.why, MAX_FINDING_WHY_CHARS, 1)}`);
+  return [
+    health,
+    ...(systemSummary ? [sanitizePlainEnglish(systemSummary, MAX_SYSTEM_SUMMARY_CHARS, 2)] : []),
+    ...(partLines.length > 0 ? [roles.length > 0 ? 'Roles & boundaries:' : 'Parts:', ...partLines] : []),
+    ...(patternLines.length > 0 ? ['Patterns:', ...patternLines] : []),
+    ...(findingLines.length > 0 ? ['Active trouble spots:', ...findingLines] : []),
+  ];
+}
+
 /** Builds a compact, deterministic, cache-stable Markdown excerpt of the latest snapshot for worker and Lead prompts. */
 export function formatArchitecturePromptExcerpt(
   snapshot: Pick<ArchitectureScanSnapshot, 'healthPct' | 'troubleCount' | 'cycleCount' | 'outdatedDocCount' | 'parts' | 'findings'>,
@@ -286,20 +371,14 @@ export function formatArchitecturePromptExcerpt(
   partSummaries: Readonly<Record<string, string>>,
   findingReasons: Readonly<Record<string, string>>,
   maxChars = ARCH_PROMPT_MAX_CHARS,
+  blueprint?: {
+    readonly roles?: readonly Pick<StoredBlueprintRole, 'name' | 'paths' | 'summary' | 'owns' | 'staysOutOf'>[];
+    readonly patterns?: readonly ArchitecturePattern[];
+  },
 ): string {
-  if (snapshot.parts.length === 0 && !systemSummary) return '';
-  const health = `Health: ${snapshot.healthPct}% clean · ${plural(snapshot.troubleCount, 'trouble spot', 'trouble spots')} · ${plural(snapshot.cycleCount, 'circular import', 'circular imports')} · ${plural(snapshot.outdatedDocCount, 'outdated doc', 'outdated docs')}`;
-  const partLines = snapshot.parts.slice(0, 8).map((part) => `- ${part.name} (${part.id}): ${sanitizePlainEnglish(partSummaries[part.id] || part.summary, MAX_PART_SUMMARY_CHARS, 1)} — ${part.statusLabel}`);
-  const findingLines = snapshot.findings
-    .filter((f) => !suppressedKeys.has(f.key) && f.severity !== 'info')
-    .slice(0, 5)
-    .map((f) => `- ${f.path}: ${sanitizePlainEnglish(findingReasons[f.key] || f.why, MAX_FINDING_WHY_CHARS, 1)}`);
-  const lines = [
-    health,
-    ...(systemSummary ? [sanitizePlainEnglish(systemSummary, MAX_SYSTEM_SUMMARY_CHARS, 2)] : []),
-    ...(partLines.length > 0 ? ['Parts:', ...partLines] : []),
-    ...(findingLines.length > 0 ? ['Active trouble spots:', ...findingLines] : []),
-  ];
-  const text = lines.join('\n');
+  const roles = blueprint?.roles ?? [];
+  const patterns = blueprint?.patterns ?? [];
+  if (snapshot.parts.length === 0 && roles.length === 0 && patterns.length === 0 && !systemSummary) return '';
+  const text = buildExcerptSections(snapshot, systemSummary, suppressedKeys, partSummaries, findingReasons, roles, patterns).join('\n');
   return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1).replace(/\n[^\n]*$/, '').trim()}…`;
 }

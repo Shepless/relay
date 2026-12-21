@@ -1,0 +1,136 @@
+// SQLite persistence helpers for architecture snapshots, sparkline history, "Keep as-is" suppressions,
+// opt-in settings, and bounded review session lifecycle rows.
+import type { ArchitectureWindowDays, RpcOutput } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import type { ArchitectureReviewData } from './review';
+import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
+
+type HistoryPoint = RpcOutput<'architecture.get'>['history'][number];
+
+const HISTORY_LIMIT = 12;
+
+const LATEST_ANY = 'FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1';
+const LATEST_BY_WINDOW = 'FROM architecture_snapshots WHERE window_days = ? ORDER BY scanned_at DESC, id DESC LIMIT 1';
+const SNAPSHOT_COLS = 'id, window_days AS windowDays, snapshot_json AS snapshotJson';
+const LATEST_SNAPSHOT_BY_WINDOW = `SELECT ${SNAPSHOT_COLS} ${LATEST_BY_WINDOW}`;
+const LATEST_SNAPSHOT_ANY = `SELECT ${SNAPSHOT_COLS} ${LATEST_ANY}`;
+const HISTORY_QUERY = `SELECT scanned_at AS scannedAt, commit_sha AS commitSha, health_pct AS healthPct,
+  watch_pct AS watchPct, trouble_pct AS troublePct, trouble_count AS troubleCount,
+  watch_count AS watchCount, file_count AS fileCount
+  FROM architecture_snapshots WHERE window_days = ? ORDER BY scanned_at DESC, id DESC LIMIT ${HISTORY_LIMIT}`;
+const INSERT_SNAPSHOT = `INSERT INTO architecture_snapshots
+  (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const UPDATE_REVIEW = `UPDATE architecture_snapshots SET snapshot_json = json_set(snapshot_json, '$.review', json(?))
+  WHERE id IN (?, (SELECT id ${LATEST_BY_WINDOW}), (SELECT id ${LATEST_ANY})) RETURNING id`;
+const LATEST_VERSION_BY_WINDOW = `SELECT coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) AS version ${LATEST_BY_WINDOW}`;
+const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
+  WHERE window_days = ? AND coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ? RETURNING id`;
+const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
+const ARCH_ENABLED_QUERY = 'SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1';
+const SET_ARCH_ENABLED = 'UPDATE project_settings SET architecture_enabled = ? WHERE id = 1';
+const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?) ON CONFLICT(finding_key) DO UPDATE SET kept_as_is = excluded.kept_as_is, note = excluded.note, updated_at = excluded.updated_at`;
+
+export const ENSURE_BACKGROUND_OWNER = `INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at)
+  VALUES (?, 'Background', 'internal', 'closed', ?, ?, ?) ON CONFLICT (id) DO NOTHING`;
+export const ADD_REVIEW_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, parent_session_id, title, state, created_at, updated_at)
+  VALUES (?, 'Architecture', ?, ?, ?, ?, 'Architecture review', 'open', ?, ?)`;
+export const CLOSE_REVIEW_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
+export const LAST_ASSISTANT_ITEM = `SELECT id FROM items WHERE session_id = ? AND kind IN ('assistant_message', 'agent_message_chunk') ORDER BY ordinal DESC LIMIT 1`;
+export const LAST_TOOL_CALL_ITEM = `SELECT id FROM items WHERE session_id = ? AND kind = 'tool_call' ORDER BY ordinal DESC LIMIT 1`;
+
+export interface SnapshotRow {
+  readonly id: string;
+  readonly windowDays: number;
+  readonly snapshotJson: string;
+}
+
+export interface StoredSnapshot extends Omit<ArchitectureScanSnapshot, 'scannerVersion'> {
+  readonly scannerVersion?: number;
+  readonly review?: ArchitectureReviewData | null;
+}
+
+export interface SuppressionEntry {
+  readonly keptAsIs: boolean;
+  readonly note: string | null;
+}
+
+export const parseStoredSnapshot = (raw: string): StoredSnapshot | null => {
+  try { return JSON.parse(raw) as StoredSnapshot; } catch { return null; }
+};
+
+export const readSuppressions = (conn: Pick<SqlConnection, 'prepare'>): Map<string, SuppressionEntry> => {
+  const rows = conn.prepare(SUPPRESSIONS_QUERY).all() as { key: string; keptAsIs: number; note: string | null }[];
+  return new Map(rows.map((row) => [row.key, { keptAsIs: row.keptAsIs === 1, note: row.note }]));
+};
+
+export const latestSnapshotRow = (conn: Pick<SqlConnection, 'prepare'>, windowDays: ArchitectureWindowDays) =>
+  conn.prepare(LATEST_SNAPSHOT_BY_WINDOW).get(windowDays) as SnapshotRow | undefined;
+
+export const latestAnySnapshotRow = (conn: Pick<SqlConnection, 'prepare'>) =>
+  conn.prepare(LATEST_SNAPSHOT_ANY).get() as SnapshotRow | undefined;
+
+export const readLatestReview = (conn: Pick<SqlConnection, 'prepare'>): ArchitectureReviewData | null => {
+  const row = latestAnySnapshotRow(conn);
+  return row ? (parseStoredSnapshot(row.snapshotJson)?.review ?? null) : null;
+};
+
+export const readHistory = (conn: Pick<SqlConnection, 'prepare'>, windowDays: number): HistoryPoint[] =>
+  [...(conn.prepare(HISTORY_QUERY).all(windowDays) as unknown as HistoryPoint[])].reverse();
+
+export const isArchitectureEnabled = (conn: Pick<SqlConnection, 'prepare'>): boolean =>
+  (conn.prepare(ARCH_ENABLED_QUERY).get() as { enabled: number } | undefined)?.enabled === 1;
+
+export const setArchitectureEnabled = (conn: SqlConnection, enabled: boolean): void => {
+  conn.transaction(() => {
+    conn.prepare(SET_ARCH_ENABLED).run(enabled ? 1 : 0);
+    conn.changed('project_settings', 1);
+  });
+};
+
+export const upsertSuppression = (
+  conn: SqlConnection,
+  input: { readonly findingKey: string; readonly keptAsIs: boolean; readonly note?: string | null | undefined },
+  at: number,
+): void => {
+  conn.transaction(() => {
+    conn.prepare(UPSERT_SUPPRESSION).run(input.findingKey, input.keptAsIs ? 1 : 0, input.note ?? null, at, at);
+    conn.changed('architecture_suppressions', input.findingKey);
+  });
+};
+
+export const latestScannerVersion = (conn: Pick<SqlConnection, 'prepare'>, windowDays: number): number | null =>
+  (conn.prepare(LATEST_VERSION_BY_WINDOW).get(windowDays) as { version: number } | undefined)?.version ?? null;
+
+export function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot): void {
+  const id = randomUUID();
+  conn.transaction(() => {
+    const previousVersion = latestScannerVersion(conn, scan.windowDays);
+    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn) };
+    conn.prepare(INSERT_SNAPSHOT).run(
+      id, payload.commitSha, payload.windowDays, payload.fileCount, payload.healthPct, payload.watchPct,
+      payload.troublePct, payload.troubleCount, payload.watchCount, payload.cycleCount, payload.outdatedDocCount,
+      JSON.stringify(payload), payload.scannedAt,
+    );
+    conn.changed('architecture_snapshots', id);
+    if (previousVersion === null || previousVersion >= SCANNER_VERSION) return;
+    for (const row of conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(scan.windowDays, SCANNER_VERSION) as { id: string }[]) {
+      conn.changed('architecture_snapshots', row.id);
+    }
+  });
+}
+
+export function updateSnapshotReview(
+  conn: SqlConnection,
+  id: string,
+  windowDays: ArchitectureWindowDays,
+  review: ArchitectureReviewData,
+): void {
+  conn.transaction(() => {
+    for (const row of conn.prepare(UPDATE_REVIEW).all(JSON.stringify(review), id, windowDays) as { id: string }[]) {
+      conn.changed('architecture_snapshots', row.id);
+    }
+  });
+}

@@ -572,3 +572,53 @@ test('ArchitectureService gates scheduleScan and architecturePromptExcerpt when 
   expect(disabled.enabled).toBe(false);
   expect(architecturePromptExcerpt(conn)).toBe('');
 });
+
+test('setEnabled(true) auto-starts initial blueprint, streams checking steps, supports cancel, and keeps vital signs on quota failure', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
+
+  let resolveRun!: (v: { text: string; model: string | null }) => void;
+  let aborted = false;
+  let attempts = 0;
+
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir,
+    analyzeRunner: ({ signal, onProgress }) => {
+      attempts += 1;
+      onProgress?.({ label: 'Reading packages/web…', progressPct: 58, stage: 'reading' });
+      if (attempts === 1) {
+        return new Promise((resolve, reject) => {
+          resolveRun = resolve;
+          signal.addEventListener('abort', () => { aborted = true; reject(signal.reason); }, { once: true });
+        });
+      }
+      return Promise.reject(new Error('Usage limit reached'));
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+
+  const enabled = await service.setEnabled(true, 30);
+  expect(enabled.enabled).toBe(true);
+  expect(enabled.hasSnapshot).toBe(true);
+  expect(enabled.tiers?.length).toBeGreaterThan(0);
+
+  // Wait a microtask so background auto-analyze enters analyzeRunner.
+  await new Promise((r) => setTimeout(r, 10));
+  const running = await service.get(30);
+  expect(running.checking.active).toBe(true);
+  expect(running.checking.steps?.some((s) => s.id === 'read' && s.label === 'Reading packages/web…')).toBe(true);
+
+  const cancelled = await service.cancel(30);
+  expect(aborted).toBe(true);
+  expect(cancelled.checking.active).toBe(false);
+  expect(cancelled.hasSnapshot).toBe(true);
+  expect(cancelled.fileCount).toBe(2);
+  void resolveRun;
+
+  await expect(service.analyze(30)).rejects.toThrow('Usage limit reached');
+  const failed = await service.get(30);
+  expect(failed.checking.active).toBe(false);
+  expect(failed.checking.error).toContain('Usage limit reached');
+  expect(failed.fileCount).toBe(2);
+  expect(failed.roles?.length).toBeGreaterThan(0);
+});

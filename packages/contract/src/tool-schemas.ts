@@ -651,9 +651,10 @@ const ACTION_SETS = {
       note: strOrNull('Optional note explaining why this finding is kept as-is ("keep_as_is").'),
     },
     actions: {
-      set_enabled: { does: 'Turn the Architecture map on or off for this project; turning it on runs an immediate scan.', needs: ['enabled'], takes: ['windowDays'] },
+      set_enabled: { does: 'Turn the Architecture map on or off for this project; turning it on runs an immediate scan and starts the initial blueprint pass when unreviewed.', needs: ['enabled'], takes: ['windowDays'] },
       scan: { does: 'Run a zero-token codebase architecture scan and save a fresh snapshot.', takes: ['windowDays'] },
-      analyze: { does: 'Run incremental plain-English AI review on parts and trouble spots changed since the last review.', takes: ['windowDays'] },
+      analyze: { does: 'Run an incremental code-reading AI Architect pass to update tiered roles, boundary flows, patterns, and semantic findings.', takes: ['windowDays'] },
+      cancel: { does: 'Cancel an active AI Architect blueprint pass, keeping the latest vital signs and previous blueprint intact.', takes: ['windowDays'] },
       keep_as_is: { does: 'Mark or unmark a finding as "Keep as-is".', needs: ['findingKey', 'keptAsIs'], takes: ['note', 'windowDays'] },
     },
   },
@@ -745,7 +746,7 @@ export const TOOL_SCHEMAS = {
     runId: str('With `sliceId`: the run whose steps to show (default the newest).'),
     limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
-  architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map: health summary, parts and links, Bento tiles, plain-English findings, trend history, and changes since the last AI review.', {}, {
+  architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map: health summary, tiered roles and boundary flows, patterns and drift, Bento tiles, plain-English findings, trend history, and changes since the last AI blueprint.', {}, {
     windowDays: int('Time window in days: 7, 30 (default), or 90.', 7, 90),
   }),
   architecture: actionTool('Architecture', 'Enable or disable the Architecture map, scan the codebase (zero tokens), run incremental plain-English AI review on changed parts, or toggle "Keep as-is" on a finding.', ACTION_SETS.architecture),

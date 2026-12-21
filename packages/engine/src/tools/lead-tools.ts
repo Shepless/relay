@@ -271,6 +271,7 @@ function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'ar
       set_enabled: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setEnabled', ...args })),
       scan: (args) => procedures['architecture.act'](input('architecture.act', { op: 'scan', ...args })),
       analyze: (args) => procedures['architecture.act'](input('architecture.act', { op: 'analyze', ...args })),
+      cancel: (args) => procedures['architecture.act'](input('architecture.act', { op: 'cancel', ...args })),
       keep_as_is: (args) => procedures['architecture.act'](input('architecture.act', { op: 'keepAsIs', ...args })),
     },
   };

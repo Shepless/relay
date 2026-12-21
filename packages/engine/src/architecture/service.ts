@@ -1,6 +1,6 @@
-// ArchitectureService: manages cached zero-token architecture snapshots, sparkline history, "Keep as-is"
-// suppressions, debounced post-merge auto-scans, incremental AI plain-English review under an `agent` lease,
-// live per-file checking progress, and compact cache-stable prompt excerpts for workers and Lead.
+// ArchitectureService: cached zero-token snapshots, sparkline history, "Keep as-is" suppressions,
+// debounced post-merge scans, incremental code-reading AI Architect passes under an `agent` lease,
+// live multi-stage checking progress, cancel support, and cache-stable prompt excerpts.
 import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput, StepSlotConfig, Subscription, Workflow } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -14,15 +14,17 @@ import { defaultLeadRoute } from '../routing/router';
 import { messageOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
-  ARCH_PROMPT_MAX_CHARS,
-  buildPartFlowSteps,
-  buildReviewPrompt,
-  formatArchitecturePromptExcerpt,
-  parseReviewResponse,
-  type ArchitecturePartReview,
-  type ArchitectureReviewData,
-} from './review';
-import { scanProjectArchitecture, SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
+  buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
+  fuseFindings, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
+} from './blueprint';
+import { ARCH_PROMPT_MAX_CHARS, buildPartFlowSteps, formatArchitecturePromptExcerpt, type ArchitectureReviewData } from './review';
+import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
+import {
+  ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM,
+  isArchitectureEnabled, latestAnySnapshotRow, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
+  readHistory, readSuppressions, saveSnapshotRow, setArchitectureEnabled, updateSnapshotReview, upsertSuppression,
+  type StoredSnapshot, type SuppressionEntry,
+} from './store';
 
 type ArchitectureView = RpcOutput<'architecture.get'>;
 type CheckingProgress = ArchitectureView['checking'];
@@ -30,96 +32,37 @@ type CheckingFile = CheckingProgress['files'][number];
 
 const DEFAULT_WINDOW_DAYS: ArchitectureWindowDays = 30;
 const DEFAULT_DEBOUNCE_MS = 250;
-const HISTORY_LIMIT = 12;
 const MAX_CHECKING_FILES = 24;
 const ANALYZE_TIMEOUT_MS = 180_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
-
-const LATEST_ANY = 'FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1';
-const LATEST_BY_WINDOW = 'FROM architecture_snapshots WHERE window_days = ? ORDER BY scanned_at DESC, id DESC LIMIT 1';
-const SNAPSHOT_COLUMNS = 'id, window_days AS windowDays, snapshot_json AS snapshotJson';
-const LATEST_SNAPSHOT_BY_WINDOW = `SELECT ${SNAPSHOT_COLUMNS} ${LATEST_BY_WINDOW}`;
-const LATEST_SNAPSHOT_ANY = `SELECT ${SNAPSHOT_COLUMNS} ${LATEST_ANY}`;
-
-const HISTORY_QUERY = `SELECT scanned_at AS scannedAt, commit_sha AS commitSha, health_pct AS healthPct,
-  watch_pct AS watchPct, trouble_pct AS troublePct, trouble_count AS troubleCount,
-  watch_count AS watchCount, file_count AS fileCount
-  FROM architecture_snapshots WHERE window_days = ? ORDER BY scanned_at DESC, id DESC LIMIT ${HISTORY_LIMIT}`;
-
-const INSERT_SNAPSHOT = `INSERT INTO architecture_snapshots
-  (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-
-// A merge may have published a newer scan during the lease. Preserve its metrics and stamp
-// the reviewed commit on the original row, the current window and the shared prompt source.
-const UPDATE_REVIEW = `UPDATE architecture_snapshots SET snapshot_json = json_set(snapshot_json, '$.review', json(?))
-  WHERE id IN (?, (SELECT id ${LATEST_BY_WINDOW}), (SELECT id ${LATEST_ANY}))
-  RETURNING id`;
-
-const LATEST_VERSION_BY_WINDOW = `SELECT coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) AS version ${LATEST_BY_WINDOW}`;
-// Runs at most once per window (only while its latest row predates SCANNER_VERSION), so the full window scan is a one-off migration cost.
-const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
-  WHERE window_days = ? AND coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ?
-  RETURNING id`;
-
-const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
-const ARCH_ENABLED_QUERY = 'SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1';
-const SET_ARCH_ENABLED = 'UPDATE project_settings SET architecture_enabled = ? WHERE id = 1';
-const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
-  VALUES (?, ?, ?, ?, ?)
-  ON CONFLICT(finding_key) DO UPDATE SET kept_as_is = excluded.kept_as_is, note = excluded.note, updated_at = excluded.updated_at`;
-
-const ENSURE_BACKGROUND_OWNER = `INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at)
-  VALUES (?, 'Background', 'internal', 'closed', ?, ?, ?) ON CONFLICT (id) DO NOTHING`;
-const ADD_REVIEW_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, parent_session_id, title, state, created_at, updated_at)
-  VALUES (?, 'Architecture', ?, ?, ?, ?, 'Architecture review', 'open', ?, ?)`;
-const CLOSE_REVIEW_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
-const LAST_ASSISTANT_ITEM = `SELECT id FROM items
-  WHERE session_id = ? AND kind IN ('assistant_message', 'agent_message_chunk') ORDER BY ordinal DESC LIMIT 1`;
-
-interface SnapshotRow {
-  readonly id: string;
-  readonly windowDays: number;
-  readonly snapshotJson: string;
-}
-
-interface StoredSnapshot extends Omit<ArchitectureScanSnapshot, 'scannerVersion'> {
-  readonly scannerVersion?: number;
-  readonly review?: ArchitectureReviewData | null;
-}
-
-interface SuppressionEntry {
-  readonly keptAsIs: boolean;
-  readonly note: string | null;
-}
+const CANCEL_REASON = 'Blueprint update cancelled.';
 
 interface AnalyzeSnapshots {
   readonly config: { readonly settings: { readonly leadDefault?: StepSlotConfig | null | undefined } } | null;
   readonly workflows: {
     readonly workflows: readonly Workflow[];
     readonly catalog: Parameters<typeof defaultLeadRoute>[0]['workflows'] extends infer W
-      ? W extends { readonly catalog: infer C } ? C : never
-      : never;
+      ? W extends { readonly catalog: infer C } ? C : never : never;
   } | null;
   readonly quota: { readonly subscriptions: readonly Subscription[] } | null;
   readonly secrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
-
+interface AnalyzeProgressUpdate { readonly label?: string; readonly progressPct?: number; readonly stage?: 'reading' | 'writing' }
 interface AnalyzePromptRequest {
   readonly prompt: string;
   readonly files: readonly string[];
   readonly signal: AbortSignal;
+  readonly onProgress?: (update: AnalyzeProgressUpdate) => void;
 }
-
-interface AnalyzePromptResult {
-  readonly text: string;
-  readonly model: string | null;
-}
-
+interface AnalyzePromptResult { readonly text: string; readonly model: string | null }
 type ArchitectureAnalyzeRunner = (request: AnalyzePromptRequest) => Promise<AnalyzePromptResult>;
 
+type ChangeBusConn = SqlConnection & {
+  onChange?(listener: (change: { readonly table: string; readonly entityId: string | number }) => void): () => void;
+};
+
 interface ArchitectureServiceOptions {
-  readonly conn: SqlConnection;
+  readonly conn: ChangeBusConn;
   readonly repoDir: string;
   readonly recordsDir?: string;
   readonly blobs?: BlobStore;
@@ -136,91 +79,24 @@ interface ArchitectureServiceOptions {
 }
 
 const idleChecking = (): CheckingProgress => ({
-  active: false,
-  total: 0,
-  done: 0,
-  files: [],
-  startedAt: null,
-  error: null,
+  active: false, total: 0, done: 0, files: [], startedAt: null, error: null, steps: [], progressPct: 0,
 });
-
-function parseStoredSnapshot(raw: string): StoredSnapshot | null {
-  try {
-    return JSON.parse(raw) as StoredSnapshot;
-  } catch {
-    return null;
-  }
-}
-
-function normalizeWindowDays(value: number | undefined): ArchitectureWindowDays {
-  if (value === 7 || value === 30 || value === 90) return value;
-  return DEFAULT_WINDOW_DAYS;
-}
-
-function readSuppressions(conn: Pick<SqlConnection, 'prepare'>): Map<string, SuppressionEntry> {
-  const rows = conn.prepare(SUPPRESSIONS_QUERY).all() as { key: string; keptAsIs: number; note: string | null }[];
-  return new Map(rows.map((row) => [row.key, { keptAsIs: row.keptAsIs === 1, note: row.note }]));
-}
-
-function latestSnapshotRow(conn: Pick<SqlConnection, 'prepare'>, windowDays: ArchitectureWindowDays): SnapshotRow | undefined {
-  return conn.prepare(LATEST_SNAPSHOT_BY_WINDOW).get(windowDays) as SnapshotRow | undefined;
-}
-
-function readLatestReview(conn: Pick<SqlConnection, 'prepare'>): ArchitectureReviewData | null {
-  const row = conn.prepare(LATEST_SNAPSHOT_ANY).get() as SnapshotRow | undefined;
-  return row ? (parseStoredSnapshot(row.snapshotJson)?.review ?? null) : null;
-}
-
-function readHistory(conn: Pick<SqlConnection, 'prepare'>, windowDays: number): ArchitectureView['history'] {
-  const rows = conn.prepare(HISTORY_QUERY).all(windowDays) as unknown as ArchitectureView['history'];
-  return [...rows].reverse();
-}
-
-function isArchitectureEnabled(conn: Pick<SqlConnection, 'prepare'>): boolean {
-  const row = conn.prepare(ARCH_ENABLED_QUERY).get() as { enabled: number } | undefined;
-  return row?.enabled === 1;
-}
+const normalizeWindowDays = (value: number | undefined): ArchitectureWindowDays =>
+  value === 7 || value === 30 || value === 90 ? value : DEFAULT_WINDOW_DAYS;
+const isCancelError = (error: unknown): boolean => error instanceof Error && error.message === CANCEL_REASON;
 
 function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgress, enabled: boolean): ArchitectureView {
   return {
-    enabled,
-    hasSnapshot: false,
-    commitSha: null,
-    reviewCommitId: null,
-    historyUnavailable: false,
-    truncated: false,
-    windowDays,
-    scannedAt: null,
-    fileCount: 0,
-    healthPct: 100,
-    watchPct: 0,
-    troublePct: 0,
-    troubleCount: 0,
-    watchCount: 0,
-    cycleCount: 0,
-    cycles: [],
-    outdatedDocCount: 0,
-    outdatedDocs: [],
-    changedFiles: 0,
-    changedFilesSinceReview: 0,
-    changedPathsSinceReview: [],
-    systemSummary: null,
-    review: null,
-    parts: [],
-    links: [],
-    files: [],
-    coChangeGroups: [],
-    tiles: [],
-    findings: [],
-    history: [],
-    checking,
+    enabled, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    windowDays, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0, watchCount: 0,
+    cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
+    changedPathsSinceReview: [], systemSummary: null, review: null, parts: [], links: [], tiers: [], roles: [], flows: [],
+    patterns: [], patternSummary: { consistentCount: 0, totalCount: 0, driftingCount: 0 },
+    files: [], coChangeGroups: [], tiles: [], findings: [], history: [], checking,
   };
 }
 
-function candidatePathsForInitialReview(
-  stored: StoredSnapshot,
-  suppressions: ReadonlyMap<string, SuppressionEntry>,
-): string[] {
+function candidatePathsForInitialReview(stored: StoredSnapshot, suppressions: ReadonlyMap<string, SuppressionEntry>): string[] {
   const paths = new Set<string>();
   for (const finding of stored.findings) {
     if (suppressions.get(finding.key)?.keptAsIs) continue;
@@ -231,11 +107,8 @@ function candidatePathsForInitialReview(
 }
 
 async function computeChangedSinceReview(
-  repoDir: string,
-  stored: StoredSnapshot,
-  reviewCommitId: string | null,
-  suppressions: ReadonlyMap<string, SuppressionEntry>,
-  signal?: AbortSignal,
+  repoDir: string, stored: StoredSnapshot, reviewCommitId: string | null,
+  suppressions: ReadonlyMap<string, SuppressionEntry>, signal?: AbortSignal,
 ): Promise<string[]> {
   if (!reviewCommitId) return candidatePathsForInitialReview(stored, suppressions);
   try {
@@ -246,39 +119,27 @@ async function computeChangedSinceReview(
   } catch (error) {
     signal?.throwIfAborted();
     console.warn('relay-engine: architecture diff failed, reviewing all candidates', error);
-    // Parts without a finding still need review when the baseline is unreachable.
     return [...new Set([...candidatePathsForInitialReview(stored, suppressions), ...stored.files.map((file) => file.path)])].sort();
   }
 }
 
-function intersectPaths(partPath: string, changedPaths: readonly string[]): boolean {
+const intersectPaths = (partPath: string, changedPaths: readonly string[]): boolean => {
   if (partPath === '.') return changedPaths.length > 0;
   const prefix = partPath.endsWith('/') ? partPath : `${partPath}/`;
   return changedPaths.some((file) => file === partPath || file.startsWith(prefix));
-}
+};
 
 function pickReviewTargets(
-  stored: StoredSnapshot,
-  review: ArchitectureReviewData | null,
-  changedPaths: readonly string[],
-  suppressions: ReadonlyMap<string, SuppressionEntry>,
-): {
-  targetParts: StoredSnapshot['parts'][number][];
-  targetFindings: StoredSnapshot['findings'][number][];
-  needSystemSummary: boolean;
-} {
+  stored: StoredSnapshot, review: ArchitectureReviewData | null,
+  changedPaths: readonly string[], suppressions: ReadonlyMap<string, SuppressionEntry>,
+) {
   const changedSet = new Set(changedPaths);
-  const needSystemSummary = !review?.systemSummary;
-  const targetParts = stored.parts.filter((part) => {
-    if (!review?.parts[part.id]) return true;
-    return intersectPaths(part.path, changedPaths);
-  });
+  const targetParts = stored.parts.filter((part) => !review?.parts[part.id] || intersectPaths(part.path, changedPaths));
   const targetFindings = stored.findings.filter((finding) => {
     if (suppressions.get(finding.key)?.keptAsIs) return false;
-    if (!review?.findings[finding.key]) return true;
-    return changedSet.has(finding.path) || finding.linkedFiles.some((file) => changedSet.has(file));
+    return !review?.findings[finding.key] || changedSet.has(finding.path) || finding.linkedFiles.some((file) => changedSet.has(file));
   });
-  return { targetParts, targetFindings, needSystemSummary };
+  return { targetParts, targetFindings, needSystemSummary: !review?.systemSummary };
 }
 
 function collectCheckingFiles(
@@ -287,156 +148,39 @@ function collectCheckingFiles(
   changedPaths: readonly string[],
 ): CheckingFile[] {
   const seen = new Set<string>();
-  const add = (path: string): void => {
-    if (path && !seen.has(path) && seen.size < MAX_CHECKING_FILES) seen.add(path);
-  };
+  const add = (path: string): void => { if (path && !seen.has(path) && seen.size < MAX_CHECKING_FILES) seen.add(path); };
   for (const finding of targetFindings) add(finding.path);
   for (const path of changedPaths) add(path);
-  for (const part of targetParts) {
-    for (const file of part.topFiles.slice(0, 2)) add(file.path);
-  }
+  for (const part of targetParts) for (const file of part.topFiles.slice(0, 2)) add(file.path);
   return [...seen].map((path) => ({ path, name: basename(path), status: 'pending' }));
 }
 
-function mergeRecord<T>(
-  prior: Readonly<Record<string, T>> | undefined,
-  next: Readonly<Record<string, T>>,
-  validKeys: ReadonlySet<string>,
-): Record<string, T> {
-  const merged: Record<string, T> = {};
-  for (const [key, value] of Object.entries(prior ?? {})) if (validKeys.has(key)) merged[key] = value;
-  return { ...merged, ...next };
-}
-
-function mergeReviewData(
-  prior: ArchitectureReviewData | null,
-  parsed: { systemSummary: string; parts: Record<string, ArchitecturePartReview>; findings: Record<string, string> },
-  nextCommitSha: string | null,
-  reviewedAt: number,
-  model: string | null,
-  validPartIds: ReadonlySet<string>,
-  validFindingKeys: ReadonlySet<string>,
-): ArchitectureReviewData {
-  return {
-    reviewCommitId: nextCommitSha ?? prior?.reviewCommitId ?? null,
-    reviewedAt,
-    model: model ?? prior?.model ?? null,
-    systemSummary: parsed.systemSummary || prior?.systemSummary || '',
-    parts: mergeRecord(prior?.parts, parsed.parts, validPartIds),
-    findings: mergeRecord(prior?.findings, parsed.findings, validFindingKeys),
-  };
-}
-
 function buildView(
-  stored: StoredSnapshot,
-  windowDays: ArchitectureWindowDays,
-  suppressions: ReadonlyMap<string, SuppressionEntry>,
-  changedPathsSinceReview: readonly string[],
-  history: ArchitectureView['history'],
-  checking: CheckingProgress,
-  enabled: boolean,
+  stored: StoredSnapshot, windowDays: ArchitectureWindowDays, suppressions: ReadonlyMap<string, SuppressionEntry>,
+  changedPathsSinceReview: readonly string[], history: ArchitectureView['history'], checking: CheckingProgress, enabled: boolean,
 ): ArchitectureView {
   const review = stored.review ?? null;
   const parts = stored.parts.map((part) => {
     const ai = review?.parts[part.id];
-    const flowSteps = buildPartFlowSteps(part, stored.files, ai?.flowSteps);
     return {
-      ...part,
-      summary: ai?.summary || part.summary,
-      ...(ai?.overview ? { overview: ai.overview } : {}),
-      flowSteps,
+      ...part, summary: ai?.summary || part.summary, ...(ai?.overview ? { overview: ai.overview } : {}),
+      flowSteps: buildPartFlowSteps(part, stored.files, ai?.flowSteps),
     };
   });
-  const findings = stored.findings.map((finding) => {
-    const sup = suppressions.get(finding.key);
-    const aiWhy = review?.findings[finding.key];
-    return {
-      ...finding,
-      why: aiWhy || finding.why,
-      keptAsIs: sup?.keptAsIs ?? false,
-      note: sup?.note ?? null,
-    };
-  });
-  const systemSummary = review?.systemSummary || null;
+  const findings = fuseFindings(stored.findings, review?.semanticFindings ?? [], stored.files, suppressions, review?.findings ?? {});
+  const blueprint = resolveBlueprintView(stored, review, findings);
   return {
-    enabled,
-    hasSnapshot: true,
-    commitSha: stored.commitSha,
-    reviewCommitId: review?.reviewCommitId ?? null,
-    historyUnavailable: stored.historyUnavailable,
-    truncated: stored.truncated,
-    windowDays,
-    scannedAt: stored.scannedAt,
-    fileCount: stored.fileCount,
-    healthPct: stored.healthPct,
-    watchPct: stored.watchPct,
-    troublePct: stored.troublePct,
-    troubleCount: stored.troubleCount,
-    watchCount: stored.watchCount,
-    cycleCount: stored.cycleCount,
-    cycles: stored.cycles,
-    outdatedDocCount: stored.outdatedDocCount,
-    outdatedDocs: stored.outdatedDocs,
-    changedFiles: stored.changedFiles,
-    changedFilesSinceReview: changedPathsSinceReview.length,
-    changedPathsSinceReview: [...changedPathsSinceReview],
-    systemSummary,
-    review: review
-      ? { reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary }
-      : null,
-    parts,
-    links: stored.links,
-    files: stored.files,
-    coChangeGroups: stored.coChangeGroups,
-    tiles: stored.tiles,
-    findings,
-    history,
-    checking,
+    enabled, hasSnapshot: true, commitSha: stored.commitSha, reviewCommitId: review?.reviewCommitId ?? null,
+    historyUnavailable: stored.historyUnavailable, truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
+    fileCount: stored.fileCount, healthPct: stored.healthPct, watchPct: stored.watchPct, troublePct: stored.troublePct,
+    troubleCount: stored.troubleCount, watchCount: stored.watchCount, cycleCount: stored.cycleCount, cycles: stored.cycles,
+    outdatedDocCount: stored.outdatedDocCount, outdatedDocs: stored.outdatedDocs, changedFiles: stored.changedFiles,
+    changedFilesSinceReview: changedPathsSinceReview.length, changedPathsSinceReview: [...changedPathsSinceReview],
+    systemSummary: review?.systemSummary || null,
+    review: review ? { reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary } : null,
+    parts, links: stored.links, ...blueprint, files: stored.files, coChangeGroups: stored.coChangeGroups,
+    tiles: stored.tiles, findings, history, checking,
   };
-}
-
-function latestScannerVersion(conn: Pick<SqlConnection, 'prepare'>, windowDays: number): number | null {
-  const row = conn.prepare(LATEST_VERSION_BY_WINDOW).get(windowDays) as { version: number } | undefined;
-  return row ? row.version : null;
-}
-
-/**
- * Inserts the scan and, when the window's previous latest row predates the current scanner, deletes that
- * window's legacy rows in the same transaction. The paid AI review is copied from the latest row before the
- * delete, so it is never held only in memory and survives a failed or aborted rescan untouched.
- */
-function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot): void {
-  const id = randomUUID();
-  conn.transaction(() => {
-    const previousVersion = latestScannerVersion(conn, scan.windowDays);
-    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn) };
-    conn.prepare(INSERT_SNAPSHOT).run(
-      id,
-      payload.commitSha,
-      payload.windowDays,
-      payload.fileCount,
-      payload.healthPct,
-      payload.watchPct,
-      payload.troublePct,
-      payload.troubleCount,
-      payload.watchCount,
-      payload.cycleCount,
-      payload.outdatedDocCount,
-      JSON.stringify(payload),
-      payload.scannedAt,
-    );
-    conn.changed('architecture_snapshots', id);
-    if (previousVersion === null || previousVersion >= SCANNER_VERSION) return;
-    const deleted = conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(scan.windowDays, SCANNER_VERSION) as { id: string }[];
-    for (const row of deleted) conn.changed('architecture_snapshots', row.id);
-  });
-}
-
-function updateSnapshotReview(conn: SqlConnection, id: string, windowDays: ArchitectureWindowDays, review: ArchitectureReviewData): void {
-  conn.transaction(() => {
-    const rows = conn.prepare(UPDATE_REVIEW).all(JSON.stringify(review), id, windowDays) as { id: string }[];
-    for (const row of rows) conn.changed('architecture_snapshots', row.id);
-  });
 }
 
 function extractPartSummaries(review: ArchitectureReviewData | null): Record<string, string> {
@@ -445,28 +189,23 @@ function extractPartSummaries(review: ArchitectureReviewData | null): Record<str
   return result;
 }
 
-/**
- * Reads the latest `architecture_snapshots` row and formats a compact, cache-stable plain-English excerpt
- * for worker and Lead prompts. Returns `''` when disabled or when no snapshot has been recorded yet.
- */
+const blueprintExcerptOf = (review: ArchitectureReviewData | null) =>
+  review ? { roles: review.roles ?? [], patterns: review.patterns ?? [] } : undefined;
+
+/** Reads the latest snapshot and formats a compact, cache-stable excerpt for worker and Lead prompts. */
 export function architecturePromptExcerpt(conn: Pick<SqlConnection, 'prepare'>, maxChars = ARCH_PROMPT_MAX_CHARS): string {
   if (!isArchitectureEnabled(conn)) return '';
-  const row = conn.prepare(LATEST_SNAPSHOT_ANY).get() as SnapshotRow | undefined;
+  const row = latestAnySnapshotRow(conn);
   const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
   if (!stored) return '';
   const suppressedKeys = new Set([...readSuppressions(conn)].filter(([, entry]) => entry.keptAsIs).map(([key]) => key));
   const review = stored.review ?? null;
   return formatArchitecturePromptExcerpt(
-    stored,
-    review?.systemSummary || null,
-    suppressedKeys,
-    extractPartSummaries(review),
-    review?.findings ?? {},
-    maxChars,
+    stored, review?.systemSummary || null, suppressedKeys, extractPartSummaries(review), review?.findings ?? {}, maxChars, blueprintExcerptOf(review),
   );
 }
 
-/** Manages codebase architecture snapshots, post-merge auto-scans, suppressions, and incremental AI plain-English review. */
+/** Manages architecture snapshots, post-merge auto-scans, suppressions, and code-reading AI Architect passes. */
 export class ArchitectureService {
   private readonly now: () => number;
   private readonly debounceMs: number;
@@ -475,9 +214,8 @@ export class ArchitectureService {
   private readonly scans = new Map<ArchitectureWindowDays, Promise<void>>();
   private readonly rescanPending = new Set<ArchitectureWindowDays>();
   private readonly analyses = new Map<ArchitectureWindowDays, Promise<ArchitectureView>>();
-  // Windows already version-checked this instance: only older engines write legacy rows, and a failed
-  // heal scan is not retried on every get() (the legacy row, review included, keeps serving instead).
   private readonly versionChecked = new Set<ArchitectureWindowDays>();
+  private analyzeAbort: AbortController | null = null;
   private checking: CheckingProgress = idleChecking();
   private closed = false;
 
@@ -493,35 +231,25 @@ export class ArchitectureService {
     const inFlight = this.scans.get(windowDays);
     if (enabled && inFlight && !latestSnapshotRow(this.options.conn, windowDays)) await inFlight;
     const row = latestSnapshotRow(this.options.conn, windowDays);
-    if (!row) return emptyView(windowDays, this.snapshotChecking(), enabled);
-    const stored = parseStoredSnapshot(row.snapshotJson);
-    if (!stored) return emptyView(windowDays, this.snapshotChecking(), enabled);
+    const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
+    if (!row || !stored) return emptyView(windowDays, this.snapshotChecking(), enabled);
     const suppressions = readSuppressions(this.options.conn);
-    const changedPaths = await computeChangedSinceReview(
-      this.options.repoDir,
-      stored,
-      stored.review?.reviewCommitId ?? null,
-      suppressions,
-      this.abort.signal,
-    );
-    const history = readHistory(this.options.conn, row.windowDays);
-    return buildView(stored, windowDays, suppressions, changedPaths, history, this.snapshotChecking(), enabled);
+    const changedPaths = await computeChangedSinceReview(this.options.repoDir, stored, stored.review?.reviewCommitId ?? null, suppressions, this.abort.signal);
+    return buildView(stored, windowDays, suppressions, changedPaths, readHistory(this.options.conn, row.windowDays), this.snapshotChecking(), enabled);
   }
 
   async setEnabled(enabled: boolean, requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     const wasEnabled = isArchitectureEnabled(this.options.conn);
-    this.options.conn.transaction(() => {
-      this.options.conn.prepare(SET_ARCH_ENABLED).run(enabled ? 1 : 0);
-      this.options.conn.changed('project_settings', 1);
-    });
+    setArchitectureEnabled(this.options.conn, enabled);
     if (!enabled) {
       for (const timer of this.scanTimers.values()) clearTimeout(timer);
       this.scanTimers.clear();
       this.rescanPending.clear();
+      this.abortActiveAnalysis();
       return this.get(windowDays);
     }
-    if (!wasEnabled) await this.runScan(windowDays);
+    if (!wasEnabled) { await this.runScan(windowDays); this.maybeAutoAnalyze(windowDays); }
     return this.get(windowDays);
   }
 
@@ -537,48 +265,36 @@ export class ArchitectureService {
     const timer = setTimeout(() => {
       this.scanTimers.delete(windowDays);
       if (this.closed || !this.options.conn.db.isOpen || !isArchitectureEnabled(this.options.conn)) return;
-      // A scan already running may have read HEAD before this merge.
-      if (this.scans.has(windowDays)) {
-        this.rescanPending.add(windowDays);
-        return;
-      }
-      void this.runScan(windowDays).catch((error: unknown) => {
-        if (!this.closed) console.error('relay-engine: architecture auto-scan failed', error);
-      });
+      if (this.scans.has(windowDays)) { this.rescanPending.add(windowDays); return; }
+      void this.runScan(windowDays).catch((error: unknown) => { if (!this.closed) console.error('relay-engine: architecture auto-scan failed', error); });
     }, this.debounceMs);
     this.scanTimers.set(windowDays, timer.unref());
   }
 
   async keepAsIs(input: {
-    readonly findingKey: string;
-    readonly keptAsIs: boolean;
-    readonly note?: string | null | undefined;
-    readonly windowDays?: ArchitectureWindowDays | undefined;
+    readonly findingKey: string; readonly keptAsIs: boolean;
+    readonly note?: string | null | undefined; readonly windowDays?: ArchitectureWindowDays | undefined;
   }): Promise<ArchitectureView> {
-    const at = this.now();
-    this.options.conn.transaction(() => {
-      this.options.conn.prepare(UPSERT_SUPPRESSION).run(
-        input.findingKey,
-        input.keptAsIs ? 1 : 0,
-        input.note ?? null,
-        at,
-        at,
-      );
-      this.options.conn.changed('architecture_suppressions', input.findingKey);
-    });
+    upsertSuppression(this.options.conn, input, this.now());
     return this.get(input.windowDays);
+  }
+
+  async cancel(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
+    const windowDays = normalizeWindowDays(requestedWindow);
+    this.abortActiveAnalysis();
+    return this.get(windowDays);
   }
 
   async analyze(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     const active = this.analyses.get(windowDays);
     if (active) return active;
-    // The review and checking progress are shared. Serialize different windows and
-    // re-evaluate their targets after the preceding pass, even if it failed.
     const work = Promise.allSettled(this.analyses.values()).then(() => {
       this.abort.signal.throwIfAborted();
       return this.performAnalyze(windowDays);
-    }).finally(() => this.analyses.delete(windowDays));
+    }).finally(() => {
+      if (this.analyses.get(windowDays) === work) this.analyses.delete(windowDays);
+    });
     this.analyses.set(windowDays, work);
     return work;
   }
@@ -587,12 +303,50 @@ export class ArchitectureService {
     this.closed = true;
     for (const timer of this.scanTimers.values()) clearTimeout(timer);
     this.scanTimers.clear();
+    this.abortActiveAnalysis();
     this.abort.abort();
     await Promise.allSettled([...this.scans.values(), ...this.analyses.values()]);
   }
 
+  private abortActiveAnalysis(): void {
+    if (!this.analyzeAbort) return;
+    this.analyzeAbort.abort(new Error(CANCEL_REASON));
+    this.analyzeAbort = null;
+    this.analyses.clear();
+    this.checking = { ...this.checking, active: false, error: null, files: this.checking.files.map((f) => ({ ...f, status: 'pending' })) };
+  }
+
+  private canAutoAnalyze(): boolean {
+    if (this.options.analyzeRunner) return true;
+    if (!this.options.blobs || !this.options.snapshots) return false;
+    return defaultLeadRoute(this.options.snapshots()) !== null;
+  }
+
+  private maybeAutoAnalyze(windowDays: ArchitectureWindowDays): void {
+    if (this.closed || !this.canAutoAnalyze()) return;
+    const row = latestSnapshotRow(this.options.conn, windowDays);
+    const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
+    if (!stored || stored.review?.reviewCommitId || (stored.review?.roles?.length ?? 0) > 0) return;
+    void this.analyze(windowDays).catch((error: unknown) => {
+      if (!this.closed && !isCancelError(error)) console.warn('relay-engine: initial architecture blueprint failed', error);
+    });
+  }
+
   private snapshotChecking(): CheckingProgress {
-    return { ...this.checking, files: this.checking.files.map((file) => ({ ...file })) };
+    return {
+      ...this.checking,
+      files: this.checking.files.map((file) => ({ ...file })),
+      ...(this.checking.steps ? { steps: this.checking.steps.map((step) => ({ ...step })) } : {}),
+    };
+  }
+
+  private updateCheckingSteps(fileCount: number, windowDays: number, stage: 'reading' | 'writing' | 'done' | 'failed', readingLabel?: string, readingPct?: number): void {
+    const { steps, progressPct } = buildCheckingSteps({
+      fileCount, windowDays, stage,
+      ...(readingLabel ? { readingLabel } : {}),
+      ...(readingPct === undefined ? {} : { readingPct }),
+    });
+    this.checking = { ...this.checking, steps, progressPct };
   }
 
   private runScan(windowDays: ArchitectureWindowDays): Promise<void> {
@@ -606,7 +360,6 @@ export class ArchitectureService {
     return work;
   }
 
-  /** Rescans once per window when its latest row predates the current scanner; the save then purges the legacy rows. */
   private async healLegacySnapshot(windowDays: ArchitectureWindowDays): Promise<void> {
     if (this.versionChecked.has(windowDays) || this.closed || !this.options.conn.db.isOpen) return;
     this.versionChecked.add(windowDays);
@@ -616,12 +369,8 @@ export class ArchitectureService {
 
   private async executeScan(windowDays: ArchitectureWindowDays): Promise<void> {
     const scan = await scanProjectArchitecture({
-      repoDir: this.options.repoDir,
-      ...(this.options.recordsDir ? { recordsDir: this.options.recordsDir } : {}),
-      conn: this.options.conn,
-      windowDays,
-      nowMs: this.now(),
-      signal: this.abort.signal,
+      repoDir: this.options.repoDir, ...(this.options.recordsDir ? { recordsDir: this.options.recordsDir } : {}),
+      conn: this.options.conn, windowDays, nowMs: this.now(), signal: this.abort.signal,
       ...(this.options.maxFiles === undefined ? {} : { maxFiles: this.options.maxFiles }),
       ...(this.options.maxCommits === undefined ? {} : { maxCommits: this.options.maxCommits }),
     });
@@ -631,38 +380,59 @@ export class ArchitectureService {
   private async ensureSnapshotRow(windowDays: ArchitectureWindowDays): Promise<{ rowId: string; stored: StoredSnapshot } | null> {
     await this.healLegacySnapshot(windowDays);
     let targetRow = latestSnapshotRow(this.options.conn, windowDays);
-    if (!targetRow) {
-      await this.runScan(windowDays);
-      targetRow = latestSnapshotRow(this.options.conn, windowDays);
-    }
+    if (!targetRow) { await this.runScan(windowDays); targetRow = latestSnapshotRow(this.options.conn, windowDays); }
     const stored = targetRow ? parseStoredSnapshot(targetRow.snapshotJson) : null;
     return targetRow && stored ? { rowId: targetRow.id, stored } : null;
   }
 
-  private async runAnalyzePass(
-    rowId: string,
-    stored: StoredSnapshot,
-    priorReview: ArchitectureReviewData | null,
-    targets: ReturnType<typeof pickReviewTargets>,
-    files: readonly CheckingFile[],
-    windowDays: ArchitectureWindowDays,
-  ): Promise<ArchitectureView> {
+  private async runAnalyzePass(params: {
+    rowId: string; stored: StoredSnapshot; priorReview: ArchitectureReviewData | null;
+    targets: ReturnType<typeof pickReviewTargets>; changedPaths: readonly string[];
+    inventory: RepoInventory; files: readonly CheckingFile[]; windowDays: ArchitectureWindowDays; signal: AbortSignal;
+  }): Promise<ArchitectureView> {
+    const { rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal } = params;
+    const readingLabel = targets.targetParts[0] ? `Reading ${targets.targetParts[0].path}…` : 'Reading codebase…';
     this.setAllFileStatuses('checking');
-    const prompt = buildReviewPrompt({ repoParts: stored.parts, targetFiles: stored.files, links: stored.links, ...targets });
-    const response = await this.invokeAnalyze({ prompt, files: files.map((file) => file.path), signal: this.abort.signal });
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', readingLabel, 50);
+    const prompt = buildBlueprintPrompt({
+      inventory, repoParts: stored.parts, targetFiles: stored.files, links: stored.links, changedPaths,
+      existingRoleIds: (priorReview?.roles ?? []).map((r) => r.id),
+      existingPatternIds: (priorReview?.patterns ?? []).map((p) => p.id),
+      isIncremental: Boolean(priorReview?.reviewCommitId),
+      targetParts: targets.targetParts, targetFindings: targets.targetFindings,
+    });
+    const response = await this.invokeAnalyze({
+      prompt, files: files.map((file) => file.path), signal,
+      onProgress: (update) => {
+        if (!this.checking.active || signal.aborted) return;
+        this.updateCheckingSteps(stored.fileCount, windowDays, update.stage ?? 'reading', update.label ?? readingLabel, update.progressPct ?? 58);
+      },
+    });
+    signal.throwIfAborted();
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', readingLabel, 88);
     const partIds = new Set(targets.targetParts.map((part) => part.id));
     const findingKeys = new Set(targets.targetFindings.map((finding) => finding.key));
-    const parsed = parseReviewResponse(response.text, partIds, findingKeys);
+    const parsed = parseBlueprintResponse(response.text, partIds, findingKeys, inventory);
     if (!parsed) throw new Error('Architecture review returned invalid JSON.');
-    // Carry only untouched entries. Omitted targets (including those past the prompt cap)
-    // must remain missing so the next pass requests them even at the same commit.
     const unchangedParts = new Set(stored.parts.map((part) => part.id).filter((id) => !partIds.has(id)));
     const unchangedFindings = new Set(stored.findings.map((finding) => finding.key).filter((key) => !findingKeys.has(key)));
-    const merged = mergeReviewData(priorReview, parsed, stored.commitSha, this.now(), response.model, unchangedParts, unchangedFindings);
+    const merged = mergeBlueprintData({
+      prior: priorReview, parsed, nextCommitSha: stored.commitSha, reviewedAt: this.now(), model: response.model,
+      unchangedPartIds: unchangedParts, unchangedFindingKeys: unchangedFindings, changedPaths, inventory,
+    });
     if (!this.closed && this.options.conn.db.isOpen) updateSnapshotReview(this.options.conn, rowId, windowDays, merged);
     this.setAllFileStatuses('done');
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'done', readingLabel, 100);
     this.checking = { ...this.checking, active: false, done: this.checking.total, error: null };
     return this.get(windowDays);
+  }
+
+  private handleAnalyzeError(error: unknown, passAbort: AbortController, fileCount: number, windowDays: ArchitectureWindowDays): boolean {
+    if (isCancelError(error) || (passAbort.signal.aborted && isCancelError(passAbort.signal.reason))) return true;
+    this.setAllFileStatuses('failed');
+    this.updateCheckingSteps(fileCount, windowDays, 'failed');
+    this.checking = { ...this.checking, active: false, error: error instanceof Error ? error.message : String(error) };
+    return false;
   }
 
   private async performAnalyze(windowDays: ArchitectureWindowDays): Promise<ArchitectureView> {
@@ -673,31 +443,35 @@ export class ArchitectureService {
     const changedPaths = await computeChangedSinceReview(this.options.repoDir, target.stored, priorReview?.reviewCommitId ?? null, suppressions, this.abort.signal);
     const targets = pickReviewTargets(target.stored, priorReview, changedPaths, suppressions);
     if (!targets.needSystemSummary && targets.targetParts.length === 0 && targets.targetFindings.length === 0) return this.get(windowDays);
-
+    const inventory = buildRepoInventory(this.options.repoDir, target.stored.files, target.stored.parts, this.options.recordsDir);
     const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
-    this.checking = { active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null };
+    const passAbort = new AbortController();
+    const onServiceAbort = (): void => passAbort.abort(this.abort.signal.reason);
+    this.abort.signal.addEventListener('abort', onServiceAbort, { once: true });
+    this.analyzeAbort = passAbort;
+    this.checking = { active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount: target.stored.fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
     try {
-      const execute = () => this.runAnalyzePass(target.rowId, target.stored, priorReview, targets, files, windowDays);
-      return this.options.lease ? await this.options.lease(execute, this.abort.signal) : await execute();
+      const execute = () => this.runAnalyzePass({ rowId: target.rowId, stored: target.stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal: passAbort.signal });
+      return this.options.lease ? await this.options.lease(execute, passAbort.signal) : await execute();
     } catch (error) {
-      this.setAllFileStatuses('failed');
-      this.checking = { ...this.checking, active: false, error: error instanceof Error ? error.message : String(error) };
+      if (this.handleAnalyzeError(error, passAbort, target.stored.fileCount, windowDays)) return this.get(windowDays);
       throw error;
+    } finally {
+      this.abort.signal.removeEventListener('abort', onServiceAbort);
+      if (this.analyzeAbort === passAbort) this.analyzeAbort = null;
     }
   }
 
   private setAllFileStatuses(status: CheckingFile['status']): void {
     const files = this.checking.files.map((file) => ({ ...file, status }));
-    const done = status === 'done' ? files.length : 0;
-    this.checking = { ...this.checking, files, done };
+    this.checking = { ...this.checking, files, done: status === 'done' ? files.length : 0 };
   }
 
-  private async invokeAnalyze(request: AnalyzePromptRequest): Promise<AnalyzePromptResult> {
-    if (this.options.analyzeRunner) return this.options.analyzeRunner(request);
-    return this.runWithAcp(request);
+  private invokeAnalyze(request: AnalyzePromptRequest): Promise<AnalyzePromptResult> {
+    return this.options.analyzeRunner ? this.options.analyzeRunner(request) : this.runWithAcp(request);
   }
 
-  private resolveAnalyzeLaunch(): { route: StepSlotConfig; launch: Exclude<ReturnType<typeof runnerLaunch>, string>; conn: SqlConnection; blobs: BlobStore } {
+  private resolveAnalyzeLaunch() {
     const { conn, blobs, snapshots } = this.options;
     if (!blobs || !snapshots) throw new Error('Architecture AI review is not configured on this engine.');
     const snap = snapshots();
@@ -722,6 +496,17 @@ export class ArchitectureService {
     request.signal.addEventListener('abort', onCallerAbort, { once: true });
     const timer = setTimeout(() => abort.abort(new Error('Architecture review timed out')), ANALYZE_TIMEOUT_MS);
     timer.unref();
+    let seenCalls = 0;
+    let lastCallId: number | null = null;
+    const offItems = conn.onChange?.(({ table }) => {
+      if (table !== 'items' || !request.onProgress) return;
+      const callRow = conn.prepare(LAST_TOOL_CALL_ITEM).get(sessionId) as { id: number } | undefined;
+      if (!callRow || callRow.id === lastCallId) return;
+      lastCallId = callRow.id;
+      seenCalls = Math.min(seenCalls + 1, 8);
+      const label = extractToolCallLabel(new ItemPayloads(conn, blobs).read(callRow.id), this.options.repoDir);
+      if (label) request.onProgress({ label, progressPct: 35 + seenCalls * 6, stage: 'reading' });
+    }) ?? (() => undefined);
     try {
       const acp = await AcpSession.start({
         conn, blobs, spawn: this.options.spawn ?? spawnRunner, cwd: this.options.repoDir, route, now: this.now, resume: null, deferThreadSave: true,
@@ -734,19 +519,13 @@ export class ArchitectureService {
         const end = await acp.prompt(request.prompt, 'system');
         if (end.state === 'failed') throw new Error(end.stopReason ?? 'Architecture review failed');
         const row = conn.prepare(LAST_ASSISTANT_ITEM).get(sessionId) as { id: number } | undefined;
-        const payload = row ? new ItemPayloads(conn, blobs).read(row.id) : null;
-        return { text: messageOf(payload).text, model: `${route.runner}/${route.model}` };
-      } finally {
-        acp.kill();
-        await acp.exited;
-      }
+        return { text: messageOf(row ? new ItemPayloads(conn, blobs).read(row.id) : null).text, model: `${route.runner}/${route.model}` };
+      } finally { acp.kill(); await acp.exited; }
     } finally {
+      offItems();
       clearTimeout(timer);
       request.signal.removeEventListener('abort', onCallerAbort);
-      conn.transaction(() => {
-        conn.prepare(CLOSE_REVIEW_SESSION).run(this.now(), sessionId);
-        conn.changed('sessions', sessionId);
-      });
+      conn.transaction(() => { conn.prepare(CLOSE_REVIEW_SESSION).run(this.now(), sessionId); conn.changed('sessions', sessionId); });
     }
   }
 }
@@ -754,13 +533,14 @@ export class ArchitectureService {
 type ArchitectureHandlers = Pick<RpcHandlerMap, 'architecture.get' | 'architecture.act'>;
 
 /** Registers `architecture.get` and `architecture.act` on `EngineSession`. */
-export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'keepAsIs' | 'setEnabled'>): ArchitectureHandlers {
+export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled'>): ArchitectureHandlers {
   return {
     'architecture.get': ({ windowDays }) => service.get(windowDays),
     'architecture.act': (input) => {
       if (input.op === 'setEnabled') return service.setEnabled(input.enabled, input.windowDays);
       if (input.op === 'scan') return service.scan(input.windowDays);
       if (input.op === 'analyze') return service.analyze(input.windowDays);
+      if (input.op === 'cancel') return service.cancel(input.windowDays);
       return service.keepAsIs(input);
     },
   };
