@@ -53,13 +53,14 @@ type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
 /**
  * The server's front door: every request passes `auth` before it reaches `serve` (the HTTP routes), except
  * `GET /api/health` from this machine, so the container's own health probe needs no credential, the one-time
- * probe of a running preview-route test, and exact public PWA manifest/icon paths needed before sign-in or by
- * background OS notification/WebAPK fetches. A provider that
+ * probe of a running preview-route test, and `GET`/`HEAD` of Relay's exact public PWA manifest/icon paths, needed before
+ * sign-in and by background OS notification/WebAPK fetches. Those go straight to `publicAssets.serve` (Relay's own built
+ * files, never the preview proxy in front of `serve`), and never on a preview host, whose paths are its private app's. A provider that
  * cannot decide answers 503. Health carries this process's `bootId` and is never cached, so a client polling it sees
  * a restart (or rollback) as a changed id rather than a stale answer.
  */
-export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve: Serve; authGate?: () => TokenGate | undefined; routeProber?: Pick<PreviewRouteProber, 'answer'> }) {
-  const { db, auth, version, serve, authGate, routeProber } = options;
+export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; bootId?: string; serve: Serve; authGate?: () => TokenGate | undefined; routeProber?: Pick<PreviewRouteProber, 'answer'>; publicAssets?: PublicAssets }) {
+  const { db, auth, version, serve, authGate, routeProber, publicAssets } = options;
   const bootId = options.bootId ?? randomUUID();
   const probed = (req: IncomingMessage, res: ServerResponse): boolean => routeProber?.answer(req, res) === true;
   const answerHealth = (res: ServerResponse): void => {
@@ -73,7 +74,7 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
     if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
     // a wildcard-route self-test's probe arrives from the internet, so it is answered ahead of sign-in, and only while one runs
     if (probed(req, res)) return;
-    if (isPublicPwaAsset(req, path)) return serve(req, res);
+    if (publicAssets && isPublicPwaAsset(publicAssets, req, path)) return publicAssets.serve(req, res);
     const gate = authGate?.();
     if (gate && isSessionRoute(req, path)) return guardSession(gate, path, req, res);
     const admitted = await admit(auth, req);
@@ -81,6 +82,12 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
     if (isHealth) return answerHealth(res);
     await serve(req, res);
   };
+}
+
+/** Relay's own static files (bypassing the preview proxy), and which hosts are previews' rather than Relay's. */
+interface PublicAssets {
+  serve: Serve;
+  isPreviewHost: (host: string | undefined) => boolean;
 }
 
 /** Pathname only: a cache-busting `?t=` must still match health and public PWA paths, not the authenticated routes. */
@@ -99,8 +106,8 @@ const PUBLIC_PWA_PATHS = new Set([
   '/icons/badge-96.png',
 ]);
 
-const isPublicPwaAsset = (req: IncomingMessage, path: string): boolean =>
-  (req.method === 'GET' || req.method === 'HEAD') && PUBLIC_PWA_PATHS.has(path);
+const isPublicPwaAsset = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
+  (req.method === 'GET' || req.method === 'HEAD') && PUBLIC_PWA_PATHS.has(path) && !assets.isPreviewHost(req.headers.host);
 
 const isSessionRoute = (req: IncomingMessage, path: string): boolean =>
   req.method === 'POST' && (path === '/api/auth/unlock' || path === '/api/auth/logout');

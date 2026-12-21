@@ -627,7 +627,11 @@ const routes = router(
 
 const auth = new MutableAuthProvider();
 const routeProber = new PreviewRouteProber();
-const handle = guardedHandler({ db: conn.db, auth, authGate: auth.gate, routeProber, version: env.version, bootId, serve: previews.serve(routes) });
+const handle = guardedHandler({
+  db: conn.db, auth, authGate: auth.gate, routeProber, version: env.version, bootId,
+  serve: previews.serve(routes),
+  publicAssets: { serve: routes, isPreviewHost: (host) => previews.isPreviewHost(host) },
+});
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)), previews.upgrades);
 const server = new LiveHttpServer((req, res) => void handle(req, res), (req, socket, head) => void upgrade(req, socket, head));
 const access: HostAccessService = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, live: server, previews, mux, routeProber });

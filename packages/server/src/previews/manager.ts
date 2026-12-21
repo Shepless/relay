@@ -469,6 +469,11 @@ export class PreviewManager {
     };
   }
 
+  /** Whether `host` is a `preview-<label>.<domain>` host, whose every path belongs to the (private) preview app. */
+  isPreviewHost(host: string | undefined): boolean {
+    return this.projectOfHost(host) !== null;
+  }
+
   /** The `/preview/:id/*` route: the path fallback for a host without a preview domain. */
   readonly pathRoute = (ctx: RouteContext): Promise<void> =>
     this.proxy(ctx.id, ctx.req, ctx.res, pathRouteOf(ctx.req.url ?? '/')?.path ?? '/', `${PATH_PREFIX}${encodeURIComponent(ctx.id)}`, relayOriginsOf(ctx.req, null));
