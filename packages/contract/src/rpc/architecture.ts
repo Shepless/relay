@@ -145,6 +145,7 @@ const architectureReviewMeta = object({
 });
 
 const architectureView = object({
+  enabled: boolean(),
   hasSnapshot: boolean(),
   commitSha: nullable(string()),
   reviewCommitId: nullable(string()),
@@ -189,6 +190,7 @@ export const ARCHITECTURE_PROCEDURES = {
       object({ op: literal('scan'), windowDays: optional(windowDays) }),
       object({ op: literal('analyze'), windowDays: optional(windowDays) }),
       object({ op: literal('keepAsIs'), findingKey: string(1), keptAsIs: boolean(), note: optional(nullable(string())), windowDays: optional(windowDays) }),
+      object({ op: literal('setEnabled'), enabled: boolean(), windowDays: optional(windowDays) }),
     ),
     architectureView,
   ),

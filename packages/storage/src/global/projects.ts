@@ -14,12 +14,15 @@ interface Project {
   readonly summary: ProjectSummary;
 }
 
-type ProjectRow = Omit<Project, 'summary'> & ProjectSummary;
+type ProjectRow = Omit<Project, 'summary'> & Omit<ProjectSummary, 'architectureEnabled'> & { readonly architectureEnabled: number };
 
 const COLUMNS = `id, name, path, position, created_at AS createdAt, title, active_count AS active, queued_count AS queued,
-  needs_count AS needs, release_ready_count AS releaseReady, updated_at AS updatedAt`;
+  needs_count AS needs, release_ready_count AS releaseReady, updated_at AS updatedAt, architecture_enabled AS architectureEnabled`;
 
-const toProject = ({ id, name, path, position, createdAt, ...summary }: ProjectRow): Project => ({ id, name, path, position, createdAt, summary });
+const toProject = ({ id, name, path, position, createdAt, architectureEnabled, ...summary }: ProjectRow): Project => ({
+  id, name, path, position, createdAt,
+  summary: architectureEnabled === 1 ? { ...summary, architectureEnabled: true } : summary,
+});
 
 /** The `projects` table: the projects this host manages, in the owner's order. */
 export class Projects {
@@ -66,7 +69,7 @@ export class Projects {
       this.conn,
       'projects',
       id,
-      `UPDATE projects SET title = ?, active_count = ?, queued_count = ?, needs_count = ?, release_ready_count = ?, updated_at = ?
+      `UPDATE projects SET title = ?, active_count = ?, queued_count = ?, needs_count = ?, release_ready_count = ?, updated_at = ?, architecture_enabled = ?
         WHERE id = ?`,
       summary.title,
       summary.active,
@@ -74,6 +77,7 @@ export class Projects {
       summary.needs,
       summary.releaseReady,
       summary.updatedAt,
+      summary.architectureEnabled ? 1 : 0,
       id,
     );
   }

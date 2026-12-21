@@ -31,6 +31,7 @@ import subscriptionToolBridge from './029_subscription_tool_bridge';
 import codexAcpPackage from './030_codex_acp_package';
 import mcpOauthGrantedAt from './031_mcp_oauth_granted_at';
 import notifyHighLoad from './032_notify_high_load';
+import projectArchitectureEnabled from './033_project_architecture_enabled';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -66,4 +67,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 30, name: 'codex_acp_package', sql: codexAcpPackage },
   { version: 31, name: 'mcp_oauth_granted_at', sql: mcpOauthGrantedAt },
   { version: 32, name: 'notify_high_load', sql: notifyHighLoad },
+  { version: 33, name: 'project_architecture_enabled', sql: projectArchitectureEnabled },
 ];

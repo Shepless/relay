@@ -63,6 +63,8 @@ const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
   RETURNING id`;
 
 const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
+const ARCH_ENABLED_QUERY = 'SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1';
+const SET_ARCH_ENABLED = 'UPDATE project_settings SET architecture_enabled = ? WHERE id = 1';
 const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?)
   ON CONFLICT(finding_key) DO UPDATE SET kept_as_is = excluded.kept_as_is, note = excluded.note, updated_at = excluded.updated_at`;
@@ -174,8 +176,14 @@ function readHistory(conn: Pick<SqlConnection, 'prepare'>, windowDays: number): 
   return [...rows].reverse();
 }
 
-function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgress): ArchitectureView {
+function isArchitectureEnabled(conn: Pick<SqlConnection, 'prepare'>): boolean {
+  const row = conn.prepare(ARCH_ENABLED_QUERY).get() as { enabled: number } | undefined;
+  return row?.enabled === 1;
+}
+
+function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgress, enabled: boolean): ArchitectureView {
   return {
+    enabled,
     hasSnapshot: false,
     commitSha: null,
     reviewCommitId: null,
@@ -326,6 +334,7 @@ function buildView(
   changedPathsSinceReview: readonly string[],
   history: ArchitectureView['history'],
   checking: CheckingProgress,
+  enabled: boolean,
 ): ArchitectureView {
   const review = stored.review ?? null;
   const parts = stored.parts.map((part) => {
@@ -350,6 +359,7 @@ function buildView(
   });
   const systemSummary = review?.systemSummary || null;
   return {
+    enabled,
     hasSnapshot: true,
     commitSha: stored.commitSha,
     reviewCommitId: review?.reviewCommitId ?? null,
@@ -437,9 +447,10 @@ function extractPartSummaries(review: ArchitectureReviewData | null): Record<str
 
 /**
  * Reads the latest `architecture_snapshots` row and formats a compact, cache-stable plain-English excerpt
- * for worker and Lead prompts. Returns `''` when no snapshot has been recorded yet.
+ * for worker and Lead prompts. Returns `''` when disabled or when no snapshot has been recorded yet.
  */
 export function architecturePromptExcerpt(conn: Pick<SqlConnection, 'prepare'>, maxChars = ARCH_PROMPT_MAX_CHARS): string {
+  if (!isArchitectureEnabled(conn)) return '';
   const row = conn.prepare(LATEST_SNAPSHOT_ANY).get() as SnapshotRow | undefined;
   const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
   if (!stored) return '';
@@ -477,13 +488,14 @@ export class ArchitectureService {
 
   async get(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
-    await this.healLegacySnapshot(windowDays);
+    const enabled = isArchitectureEnabled(this.options.conn);
+    if (enabled) await this.healLegacySnapshot(windowDays);
     const inFlight = this.scans.get(windowDays);
-    if (inFlight && !latestSnapshotRow(this.options.conn, windowDays)) await inFlight;
+    if (enabled && inFlight && !latestSnapshotRow(this.options.conn, windowDays)) await inFlight;
     const row = latestSnapshotRow(this.options.conn, windowDays);
-    if (!row) return emptyView(windowDays, this.snapshotChecking());
+    if (!row) return emptyView(windowDays, this.snapshotChecking(), enabled);
     const stored = parseStoredSnapshot(row.snapshotJson);
-    if (!stored) return emptyView(windowDays, this.snapshotChecking());
+    if (!stored) return emptyView(windowDays, this.snapshotChecking(), enabled);
     const suppressions = readSuppressions(this.options.conn);
     const changedPaths = await computeChangedSinceReview(
       this.options.repoDir,
@@ -493,7 +505,24 @@ export class ArchitectureService {
       this.abort.signal,
     );
     const history = readHistory(this.options.conn, row.windowDays);
-    return buildView(stored, windowDays, suppressions, changedPaths, history, this.snapshotChecking());
+    return buildView(stored, windowDays, suppressions, changedPaths, history, this.snapshotChecking(), enabled);
+  }
+
+  async setEnabled(enabled: boolean, requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
+    const windowDays = normalizeWindowDays(requestedWindow);
+    const wasEnabled = isArchitectureEnabled(this.options.conn);
+    this.options.conn.transaction(() => {
+      this.options.conn.prepare(SET_ARCH_ENABLED).run(enabled ? 1 : 0);
+      this.options.conn.changed('project_settings', 1);
+    });
+    if (!enabled) {
+      for (const timer of this.scanTimers.values()) clearTimeout(timer);
+      this.scanTimers.clear();
+      this.rescanPending.clear();
+      return this.get(windowDays);
+    }
+    if (!wasEnabled) await this.runScan(windowDays);
+    return this.get(windowDays);
   }
 
   async scan(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
@@ -503,11 +532,11 @@ export class ArchitectureService {
   }
 
   scheduleScan(windowDays: ArchitectureWindowDays = DEFAULT_WINDOW_DAYS): void {
-    if (this.closed || !this.options.conn.db.isOpen) return;
+    if (this.closed || !this.options.conn.db.isOpen || !isArchitectureEnabled(this.options.conn)) return;
     clearTimeout(this.scanTimers.get(windowDays));
     const timer = setTimeout(() => {
       this.scanTimers.delete(windowDays);
-      if (this.closed || !this.options.conn.db.isOpen) return;
+      if (this.closed || !this.options.conn.db.isOpen || !isArchitectureEnabled(this.options.conn)) return;
       // A scan already running may have read HEAD before this merge.
       if (this.scans.has(windowDays)) {
         this.rescanPending.add(windowDays);
@@ -638,7 +667,7 @@ export class ArchitectureService {
 
   private async performAnalyze(windowDays: ArchitectureWindowDays): Promise<ArchitectureView> {
     const target = await this.ensureSnapshotRow(windowDays);
-    if (!target) return emptyView(windowDays, this.snapshotChecking());
+    if (!target) return emptyView(windowDays, this.snapshotChecking(), isArchitectureEnabled(this.options.conn));
     const suppressions = readSuppressions(this.options.conn);
     const priorReview = target.stored.review ?? null;
     const changedPaths = await computeChangedSinceReview(this.options.repoDir, target.stored, priorReview?.reviewCommitId ?? null, suppressions, this.abort.signal);
@@ -725,10 +754,11 @@ export class ArchitectureService {
 type ArchitectureHandlers = Pick<RpcHandlerMap, 'architecture.get' | 'architecture.act'>;
 
 /** Registers `architecture.get` and `architecture.act` on `EngineSession`. */
-export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'keepAsIs'>): ArchitectureHandlers {
+export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'keepAsIs' | 'setEnabled'>): ArchitectureHandlers {
   return {
     'architecture.get': ({ windowDays }) => service.get(windowDays),
     'architecture.act': (input) => {
+      if (input.op === 'setEnabled') return service.setEnabled(input.enabled, input.windowDays);
       if (input.op === 'scan') return service.scan(input.windowDays);
       if (input.op === 'analyze') return service.analyze(input.windowDays);
       return service.keepAsIs(input);

@@ -263,6 +263,33 @@ test('EngineSession emits a debounced sync.summary on slice and release changes'
   }
 });
 
+test('EngineSession emits architectureEnabled: true on sync.summary only when enabled and re-syncs on project_settings changes', async () => {
+  vi.useFakeTimers();
+  try {
+    const { conn, sent } = engine();
+    conn.transaction(() => {
+      conn.db.exec('UPDATE project_settings SET architecture_enabled = 1 WHERE id = 1');
+      conn.changed('project_settings', 1);
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toEqual({
+      type: 'sync.summary',
+      summary: { title: '', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 42, architectureEnabled: true },
+    });
+    conn.transaction(() => {
+      conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
+      conn.changed('project_settings', 1);
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toEqual({
+      type: 'sync.summary',
+      summary: { title: '', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 42 },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('withLease hands its work the lease, the budget granted with it and how long it waited; without a client, none', async () => {
   const { session, sent } = engine();
   const budget = { cpuCores: 2, cpuSet: '0-1', nice: 5, ioniceClass: 'idle', hostLoad1m: 1, hostCpuPercent: 20, pressure: 'normal' } as const;

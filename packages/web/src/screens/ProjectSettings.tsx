@@ -4,7 +4,7 @@ import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { Button, IconButton } from '../components/relay/Button';
-import { Input } from '../components/relay/Form';
+import { Input, Switch } from '../components/relay/Form';
 import { Icon, type IconName } from '../components/relay/Icon';
 import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
@@ -97,7 +97,30 @@ function FlatSettingRow({ icon, iconClassName, label, description, control, stac
   );
 }
 
-/** General's three single-row defaults unified into one pure-flat hairline group. */
+function ArchitectureDefaultRow({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const architecture = useRemote(() => socket.call('architecture.get', {}, projectId));
+  return (
+    <FlatSettingRow
+      icon="network"
+      label="Architecture map"
+      description="Maps roles, patterns & trouble spots, updates after merges, and shares context with AI builders"
+      control={architecture.value === null
+        ? (architecture.busy ? <Skeleton className="h-5 w-9 rounded-full" /> : null)
+        : (
+          <Switch
+            aria-label="Architecture map"
+            checked={architecture.value.enabled}
+            disabled={architecture.busy}
+            onCheckedChange={(enabled) => void architecture.run(() => socket.call('architecture.act', { op: 'setEnabled', enabled }, projectId))}
+          />
+        )}
+      note={architecture.error !== null ? <p role="alert" className="small px-4 pb-2.5 text-destructive md:px-3">{architecture.error}</p> : null}
+    />
+  );
+}
+
+/** General's single-row defaults unified into one pure-flat hairline group. */
 function ProjectDefaults({ projectId }: { readonly projectId: string }) {
   const view = useView({ name: 'projectWorkflows', projectId });
   const rows = useLastReady(view)?.workflows;
@@ -136,6 +159,7 @@ function ProjectDefaults({ projectId }: { readonly projectId: string }) {
             : <RetentionSelect projectId={projectId} days={retention.value.retentionDays} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
           note={retention.error !== null ? <p role="alert" className="small px-4 pb-2.5 text-destructive md:px-3">{retention.error}</p> : null}
         />
+        <ArchitectureDefaultRow projectId={projectId} />
       </FlatList>
     </FlatGroup>
   );

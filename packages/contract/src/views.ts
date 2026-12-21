@@ -15,7 +15,10 @@ import { array, boolean, discriminated, literal, nullable, object, oneOf, option
 const engineState = oneOf(['cold', 'starting', 'active', 'draining']);
 
 /** What `/all` shows of one project, kept by the server from the engine's `sync.summary` so no engine is woken to show it. */
-export const projectSummary = object({ title: string(), active: count, queued: count, needs: count, releaseReady: count, updatedAt: timestamp });
+export const projectSummary = object({
+  title: string(), active: count, queued: count, needs: count, releaseReady: count, updatedAt: timestamp,
+  architectureEnabled: optional(boolean()),
+});
 
 const projects = object({ projects: array(object({ projectId: name, path: optional(name), engine: engineState, summary: projectSummary })) });
 

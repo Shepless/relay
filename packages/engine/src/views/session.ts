@@ -202,7 +202,7 @@ export interface EngineSessionOptions {
   /** Durable chat reminders: their earliest due time is merged into `sync.triggers` so hibernated engines wake on time. */
   readonly reminders?: { nextScheduleAt(): number | null; close(): void };
   /** Codebase architecture scanner & incremental AI review service; closed with the drain. */
-  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'keepAsIs' | 'close'>;
+  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'keepAsIs' | 'setEnabled' | 'close'>;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the project checks they started (after the chats' runners). */
@@ -233,7 +233,8 @@ const SUMMARY = `SELECT
     + (SELECT count(*) FROM releases WHERE released_at IS NULL AND state IN ('pending', 'running')) AS active,
   (SELECT count(*) FROM slices WHERE state = 'queued') AS queued,
   (SELECT count(*) FROM slices WHERE ${OWNER_HELD}) AS needs,
-  (SELECT count(*) FROM releases WHERE released_at IS NULL AND (state = 'held' OR (state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET})))) AS releaseReady`;
+  (SELECT count(*) FROM releases WHERE released_at IS NULL AND (state = 'held' OR (state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET})))) AS releaseReady,
+  coalesce((SELECT architecture_enabled FROM project_settings WHERE id = 1), 0) AS architectureEnabled`;
 
 export class EngineSession {
   readonly snapshots: Snapshots = { workflows: null, quota: null, config: null, secrets: {}, mcp: [] };
@@ -533,7 +534,7 @@ export class EngineSession {
 
   private onDbChange(change: { readonly table: string; readonly entityId: string | number }): void {
     const { triggers, reminders } = this.options;
-    if (change.table === 'slices' || change.table === 'releases') this.scheduleSync('sync.summary');
+    if (change.table === 'slices' || change.table === 'releases' || change.table === 'project_settings') this.scheduleSync('sync.summary');
     if ((change.table === 'workflow_triggers' && triggers) || (change.table === 'chat_reminders' && reminders)) {
       this.scheduleSync('sync.triggers');
     }
@@ -572,9 +573,11 @@ export class EngineSession {
   }
 
   private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {
-    const counts = this.options.conn.prepare(SUMMARY).get() as { active: number; queued: number; needs: number; releaseReady: number };
+    const { architectureEnabled, ...counts } = this.options.conn.prepare(SUMMARY).get() as {
+      active: number; queued: number; needs: number; releaseReady: number; architectureEnabled: number;
+    };
     // The project's title is the server's to keep (in `global.db`); the engine reports only what `project.db` holds.
-    return { title: '', ...counts, updatedAt: this.now() };
+    return { title: '', ...counts, updatedAt: this.now(), ...(architectureEnabled === 1 ? { architectureEnabled: true } : {}) };
   }
 
   private subscribe(subId: string, view: Extract<ServerToEngine, { type: 'view.sub' }>['view']): void {

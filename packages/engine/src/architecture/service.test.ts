@@ -58,6 +58,7 @@ function makeFixture() {
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 
   const conn = testProject(join(root, 'project.db'));
+  conn.db.exec('UPDATE project_settings SET architecture_enabled = 1 WHERE id = 1');
   cleanups.push(() => { if (conn.db.isOpen) conn.db.close(); });
 
   writeFiles(repoDir, {
@@ -542,4 +543,31 @@ test('buildPartFlowSteps uses density-based folder tone', () => {
   const steps = buildPartFlowSteps(part, files);
   expect(steps[0]?.tone).toBe('watch');
   expect(steps[0]?.statusLabel).toBe('f0.ts');
+});
+
+test('ArchitectureService gates scheduleScan and architecturePromptExcerpt when disabled and scans immediately when turned on', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
+  const service = new ArchitectureService({ conn, repoDir, recordsDir, debounceMs: 10 });
+  cleanups.push(() => { void service.close(); });
+
+  expect((await service.get(30)).enabled).toBe(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    service.scheduleScan(30);
+    vi.advanceTimersByTime(30);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(conn.prepare('SELECT count(*) AS n FROM architecture_snapshots').get()).toEqual({ n: 0 });
+  expect(architecturePromptExcerpt(conn)).toBe('');
+
+  const enabled = await service.setEnabled(true, 30);
+  expect(enabled.enabled).toBe(true);
+  expect(enabled.hasSnapshot).toBe(true);
+  expect(architecturePromptExcerpt(conn)).not.toBe('');
+
+  const disabled = await service.setEnabled(false, 30);
+  expect(disabled.enabled).toBe(false);
+  expect(architecturePromptExcerpt(conn)).toBe('');
 });

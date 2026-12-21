@@ -51,6 +51,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 30, name: 'codex_acp_package' },
     { version: 31, name: 'mcp_oauth_granted_at' },
     { version: 32, name: 'notify_high_load' },
+    { version: 33, name: 'project_architecture_enabled' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -65,6 +66,13 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     ].map((name) => ({ name, strict: 1 })),
   );
   expect(db.prepare('SELECT count(*) AS rows FROM settings').get()).toEqual({ rows: 1 });
+
+  db.exec("INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p-arch', 'Arch', '/tmp/arch', 0, 1, 'Arch', 1)");
+  expect(db.prepare("SELECT architecture_enabled AS enabled FROM projects WHERE id = 'p-arch'").get()).toEqual({ enabled: 0 });
+  expect(() => db.exec("UPDATE projects SET architecture_enabled = 2 WHERE id = 'p-arch'")).toThrow(/CHECK/);
+  db.exec("UPDATE projects SET architecture_enabled = 1 WHERE id = 'p-arch'");
+  expect(db.prepare("SELECT architecture_enabled AS enabled FROM projects WHERE id = 'p-arch'").get()).toEqual({ enabled: 1 });
+  db.exec("DELETE FROM projects WHERE id = 'p-arch'");
 
   // Every foreign key leads a non-partial index (or is the primary key), so a parent's delete never scans its children.
   const unindexed = db
@@ -610,7 +618,7 @@ test('migration 031 backfills granted_at from obtained_at on existing OAuth rows
 
 test('migration 032 adds settings.notify_high_load defaulting to 1 with a boolean CHECK constraint', () => {
   const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 31));
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(GLOBAL_MIGRATIONS.length - 31);
   expect(db.prepare('SELECT notify_high_load AS highLoad FROM settings WHERE id = 1').get()).toEqual({ highLoad: 1 });
   expect(() => db.prepare('UPDATE settings SET notify_high_load = 2 WHERE id = 1').run()).toThrow(/CHECK/);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

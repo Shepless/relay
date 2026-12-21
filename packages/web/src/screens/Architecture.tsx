@@ -34,6 +34,7 @@ type Loaded =
   | { readonly status: 'failed'; readonly error: string };
 
 type ArchitectureAction = RpcInput<'architecture.act'>;
+type BusyAction = 'scan' | 'analyze' | 'keep' | 'enable';
 type ActionFailure = { readonly message: string; readonly payload: ArchitectureAction };
 type LeadState =
   | { readonly phase: 'idle' | 'sending' | 'sent' }
@@ -153,9 +154,16 @@ function formatCheckLabel(changedCount: number): string {
   return `Check ${changedCount} ${changedCount === 1 ? 'change' : 'changes'}`;
 }
 
-function ArchitectureHeader({ phone, windowDays, activeView, scanningBusy, checkingBusy, onWindow, onAnalyze, onScan }: HeaderProps) {
+function headerFlags(activeView: ArchitectureView | null, scanningBusy: boolean, checkingBusy: boolean) {
+  const enabled = activeView?.enabled === true;
+  const hasSnapshot = enabled && activeView?.hasSnapshot === true;
   const changedCount = activeView?.changedFilesSinceReview ?? 0;
-  const hasSnapshot = activeView?.hasSnapshot === true;
+  const disabled = checkingBusy || scanningBusy || !enabled;
+  return { hasSnapshot, changedCount, disabled, checkDisabled: disabled || !hasSnapshot || changedCount === 0 };
+}
+
+function ArchitectureHeader({ phone, windowDays, activeView, scanningBusy, checkingBusy, onWindow, onAnalyze, onScan }: HeaderProps) {
+  const { hasSnapshot, changedCount, disabled, checkDisabled } = headerFlags(activeView, scanningBusy, checkingBusy);
   const range = (
     <SegmentedControl
       size="sm"
@@ -168,41 +176,44 @@ function ArchitectureHeader({ phone, windowDays, activeView, scanningBusy, check
     />
   );
   const checkButton = (
-    <Button
-      size="sm"
-      icon="scan"
-      loading={checkingBusy}
-      disabled={checkingBusy || scanningBusy || !hasSnapshot || changedCount === 0}
-      onClick={onAnalyze}
-    >
+    <Button size="sm" icon="scan" loading={checkingBusy} disabled={checkDisabled} onClick={onAnalyze}>
       {formatCheckLabel(changedCount)}
     </Button>
   );
-  const refreshButton = (
-    <IconButton
-      icon="refresh-cw"
-      label="Refresh"
-      variant="ghost"
-      size="sm"
-      disabled={scanningBusy || checkingBusy}
-      onClick={onScan}
-    />
-  );
+  const refreshButton = <IconButton icon="refresh-cw" label="Refresh" variant="ghost" size="sm" disabled={disabled} onClick={onScan} />;
   const meta = hasSnapshot ? <HeaderMeta view={activeView} /> : undefined;
-  if (!phone) {
-    return <PageHeader title="Architecture" meta={meta} actions={<ButtonGroup>{range}{checkButton}{refreshButton}</ButtonGroup>} />;
-  }
-  return (
+  return phone ? (
     <>
       <PageHeader title="Architecture" actions={refreshButton} />
       <div className="flex shrink-0 flex-col gap-2 border-b border-hairline px-4 py-2.5">
         {meta && <div className="flex items-center gap-1.5 text-xs text-muted-foreground">{meta}</div>}
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">{range}</div>
-          {checkButton}
-        </div>
+        <div className="flex items-center gap-2"><div className="min-w-0 flex-1">{range}</div>{checkButton}</div>
       </div>
     </>
+  ) : <PageHeader title="Architecture" meta={meta} actions={<ButtonGroup>{range}{checkButton}{refreshButton}</ButtonGroup>} />;
+}
+
+function DisabledArchitectureView({ projectId, enabling, onEnable }: {
+  readonly projectId: string;
+  readonly enabling: boolean;
+  readonly onEnable: () => void;
+}) {
+  return (
+    <EmptyState
+      icon="network"
+      title="Architecture map is off"
+      description="Turn it on to map roles, patterns and trouble spots. The first map reads the whole codebase once; later updates read only changed files."
+      action={(
+        <ButtonGroup>
+          <Button variant="primary" icon="network" loading={enabling} onClick={onEnable}>
+            Enable architecture map
+          </Button>
+          <Button variant="ghost" onClick={() => navigate(projectHref(projectId, 'settings', { tab: 'general' }))}>
+            Open settings
+          </Button>
+        </ButtonGroup>
+      )}
+    />
   );
 }
 
@@ -231,15 +242,16 @@ interface BodyProps {
   readonly loaded: Loaded;
   readonly activeView: ArchitectureView | null;
   readonly selectedPartId: string | null;
-  readonly busyAction: 'scan' | 'analyze' | 'keep' | null;
+  readonly busyAction: BusyAction | null;
   readonly onRetryLoad: () => void;
+  readonly onEnable: () => void;
   readonly onScan: () => void;
   readonly onAskLead: (text: string) => void;
   readonly onFixWithLead: (tile: ArchitectureTile, finding: ArchitectureFinding | null) => void;
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
 }
 
-function ArchitectureBody({ projectId, loaded, activeView, selectedPartId, busyAction, onRetryLoad, onScan, onAskLead, onFixWithLead, onKeepAsIs }: BodyProps) {
+function ArchitectureBody({ projectId, loaded, activeView, selectedPartId, busyAction, onRetryLoad, onEnable, onScan, onAskLead, onFixWithLead, onKeepAsIs }: BodyProps) {
   if (loaded.status === 'loading') return <ArchitectureLoading />;
   if (loaded.status === 'failed') {
     return (
@@ -258,6 +270,9 @@ function ArchitectureBody({ projectId, loaded, activeView, selectedPartId, busyA
     );
   }
   if (activeView === null) return <ArchitectureLoading />;
+  if (!activeView.enabled) {
+    return <DisabledArchitectureView projectId={projectId} enabling={busyAction === 'enable'} onEnable={onEnable} />;
+  }
   if (!activeView.hasSnapshot) {
     return <EmptySnapshotView view={activeView} scanning={busyAction === 'scan'} onScan={onScan} />;
   }
@@ -328,7 +343,7 @@ function ArchitectureNotices({ projectId, actionError, checkingError, lead, runA
 }
 
 function findDrilledPart(view: ArchitectureView | null, partId: string | null): ArchitecturePart | null {
-  if (view === null || !view.hasSnapshot || partId === null) return null;
+  if (view === null || !view.enabled || !view.hasSnapshot || partId === null) return null;
   return view.parts.find((part) => part.id === partId) ?? null;
 }
 
@@ -338,7 +353,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const selectedPartId = useLocation().params.get('part');
   const [windowDays, setWindowDays] = useState<ArchitectureWindowDays>(30);
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
-  const [busyAction, setBusyAction] = useState<'scan' | 'analyze' | 'keep' | null>(null);
+  const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [actionError, setActionError] = useState<ActionFailure | null>(null);
   const [lead, setLead] = useState<LeadState>({ phase: 'idle' });
   const requestSeq = useRef(0);
@@ -367,7 +382,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   }, [isChecking, loadView, windowDays]);
 
   const runAct = useCallback((payload: ArchitectureAction) => {
-    setBusyAction(payload.op === 'keepAsIs' ? 'keep' : payload.op);
+    setBusyAction(payload.op === 'keepAsIs' ? 'keep' : payload.op === 'setEnabled' ? 'enable' : payload.op);
     setActionError(null);
     const seq = ++requestSeq.current;
     socket.call('architecture.act', { ...payload, windowDays }, projectId).then(
@@ -447,7 +462,7 @@ interface DesktopShellProps {
   readonly activeView: ArchitectureView | null;
   readonly drilledPart: ArchitecturePart | null;
   readonly selectedPartId: string | null;
-  readonly busyAction: 'scan' | 'analyze' | 'keep' | null;
+  readonly busyAction: BusyAction | null;
   readonly isChecking: boolean;
   readonly notices: ReactNode;
   readonly onWindow: (days: ArchitectureWindowDays) => void;
@@ -465,7 +480,7 @@ function DesktopArchitectureShell(props: DesktopShellProps) {
         phone={props.phone}
         windowDays={props.windowDays}
         activeView={activeView}
-        scanningBusy={busyAction === 'scan' || busyAction === 'keep' || loaded.status === 'loading'}
+        scanningBusy={busyAction === 'scan' || busyAction === 'keep' || busyAction === 'enable' || loaded.status === 'loading'}
         checkingBusy={isChecking || busyAction === 'analyze'}
         onWindow={props.onWindow}
         onAnalyze={() => onRunAct({ op: 'analyze' })}
@@ -491,6 +506,7 @@ function DesktopArchitectureShell(props: DesktopShellProps) {
             selectedPartId={props.selectedPartId}
             busyAction={busyAction}
             onRetryLoad={props.onRetryLoad}
+            onEnable={() => onRunAct({ op: 'setEnabled', enabled: true })}
             onScan={() => onRunAct({ op: 'scan' })}
             onAskLead={props.onAskLead}
             onFixWithLead={(tile, finding) => enqueueLeadDraftHandoff(props.projectId, buildTileBrief(tile, finding))}

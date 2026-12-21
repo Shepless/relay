@@ -31,6 +31,7 @@ import projectChecks from './029_project_checks';
 import qaJpgAttachments from './030_qa_jpg_attachments';
 import chatReminders from './031_chat_reminders';
 import projectArchitecture from './032_project_architecture';
+import architectureOptIn from './033_architecture_opt_in';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -66,4 +67,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 30, name: 'qa_jpg_attachments', sql: qaJpgAttachments },
   { version: 31, name: 'chat_reminders', sql: chatReminders },
   { version: 32, name: 'project_architecture', sql: projectArchitecture },
+  { version: 33, name: 'architecture_opt_in', sql: architectureOptIn },
 ];

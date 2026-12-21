@@ -20,6 +20,7 @@ const setPhone = (matches: boolean) => {
 };
 
 const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
+  enabled: true,
   hasSnapshot: true,
   commitSha: 'abc1234',
   reviewCommitId: 'abc1234',
@@ -518,4 +519,21 @@ test('Bento orders Trouble spots tiles honestly by size, shows 2 tiles in small 
   expect(fewerBtn).toBeDefined();
   click(fewerBtn);
   expect(section.querySelectorAll('[data-finding-key]')).toHaveLength(10);
+});
+
+test('renders the disabled empty state with one-click enable and link to project settings', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', emptyView({ enabled: false }));
+  expect(document.body.textContent).toContain('Architecture map is off');
+  expect(document.body.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.disabled).toBe(true);
+
+  click(btn('Open settings'));
+  expect(window.location.hash).toBe('#/p/p-a/settings?tab=general');
+
+  window.location.hash = '#/p/p-a/architecture';
+  click(btn('Enable architecture map'));
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true, windowDays: 30 }]);
+  await screen.answer('architecture.act', sampleView({ enabled: true }));
+  expect(document.body.textContent).not.toContain('Architecture map is off');
+  expect(document.body.textContent).toContain('94%');
 });

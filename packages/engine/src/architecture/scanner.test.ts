@@ -446,3 +446,150 @@ test('flags outdated Living Docs for migration count drift, missing paths, and s
   expect(snap.findings.filter((f) => f.kind === 'outdated_doc' && f.label === 'Outdated doc')).toHaveLength(3);
   expectNoJargon(snap);
 });
+
+test('resolves tsconfig/jsconfig path aliases (@/*, ~/*, #*, extends, JSONC) and package.json subpath imports', async () => {
+  const repo = makeTemp('relay-arch-tsconfig-');
+  write(
+    repo,
+    'tsconfig.base.json',
+    '{\n  // base config\n  "compilerOptions": {\n    "baseUrl": ".",\n    "paths": {\n      "~/*": ["src/*"],\n    },\n  },\n}\n',
+  );
+  write(
+    repo,
+    'tsconfig.json',
+    '{\n  /* extends base */\n  "extends": "./tsconfig.base",\n  "compilerOptions": {\n    "paths": {\n      "@/*": ["./src/*"],\n      "#alias/*": ["./src/alias/*"],\n    },\n  },\n}\n',
+  );
+  write(repo, 'package.json', '{"name":"demo","imports":{"#*":"./src/*"}}\n');
+  write(repo, 'src/util/math.ts', 'export const add = (a: number, b: number) => a + b;\n');
+  write(repo, 'src/shared/fmt.ts', 'export const fmt = (v: number) => String(v);\n');
+  write(repo, 'src/alias/cfg.ts', 'export const cfg = true;\n');
+  write(repo, 'src/internal/tok.ts', 'export const tok = "ok";\n');
+  write(
+    repo,
+    'src/app/main.ts',
+    [
+      "import { add } from '@/util/math';",
+      "import { fmt } from '~/shared/fmt';",
+      "import { cfg } from '#alias/cfg';",
+      "import { tok } from '#internal/tok';",
+      'export const run = () => fmt(add(cfg ? 1 : 0, tok.length));',
+    ].join('\n'),
+  );
+
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  const main = snap.files.find((f) => f.path === 'src/app/main.ts');
+  expect([...(main?.imports ?? [])].sort()).toEqual([
+    'src/alias/cfg.ts',
+    'src/internal/tok.ts',
+    'src/shared/fmt.ts',
+    'src/util/math.ts',
+  ]);
+});
+
+test('supports 18+ languages, SFC scripts, expanded workspace roots, and language-specific test exclusions', async () => {
+  const repo = makeTemp('relay-arch-polyglot-');
+  // Workspace roots: crates/*, modules/*, libs/*, Sources/*, Go cmd/internal/pkg
+  write(repo, 'crates/core/Cargo.toml', '[package]\nname = "my-core"\n');
+  write(repo, 'crates/core/src/lib.rs', 'pub fn ok() {}\n');
+  write(repo, 'crates/app/Cargo.toml', '[package]\nname = "my-app"\n');
+  write(repo, 'crates/app/src/main.rs', 'use my_core::ok;\nfn main() { ok(); }\n');
+  write(repo, 'crates/app/src/main_test.rs', 'fn t() {}\n');
+
+  write(repo, 'go.mod', 'module example.com/poly\n');
+  write(repo, 'internal/auth/auth.go', 'package auth\nfunc Check() bool { return true }\n');
+  write(repo, 'pkg/util/util.go', 'package util\nfunc Ok() {}\n');
+  write(repo, 'cmd/server/main.go', 'package main\nimport (\n\t"example.com/poly/internal/auth"\n\t"example.com/poly/pkg/util"\n)\nfunc main() { auth.Check(); util.Ok() }\n');
+
+  write(repo, 'modules/web/src/helper.ts', 'export const h = 1;\n');
+  write(repo, 'modules/web/src/Card.vue', '<template><div/></template>\n<script setup lang="ts">\nimport { h } from "./helper";\nif (h > 0) console.log(h);\n</script>\n');
+  write(repo, 'modules/web/src/Widget.svelte', '<script lang="ts">\nimport { h } from "./helper";\n</script>\n<p>{h}</p>\n');
+  write(repo, 'modules/web/src/Page.astro', '---\nimport { h } from "./helper";\n---\n<div>{h}</div>\n');
+
+  write(repo, 'libs/jvm/src/demo/Core.kt', 'package demo\nclass Core\n');
+  write(repo, 'libs/jvm/src/demo/App.kt', 'package demo\nimport demo.Core\nclass App\n');
+  write(repo, 'libs/jvm/src/demo/AppTest.kt', 'class AppTest\n');
+  write(repo, 'libs/jvm/src/demo/Helper.scala', 'package demo\nobject Helper\n');
+  write(repo, 'libs/jvm/src/demo/Main.scala', 'package demo\nimport demo.Helper\nobject Main\n');
+  write(repo, 'libs/jvm/src/demo/MainSpec.scala', 'class MainSpec\n');
+
+  write(repo, 'libs/native/include/math.h', 'int add(int a, int b);\n');
+  write(repo, 'libs/native/src/main.cpp', '#include "math.h"\nint main() { return 0; }\n');
+  write(repo, 'libs/native/src/main_test.cpp', 'int t() {}\n');
+
+  write(repo, 'libs/dotnet/Auth.cs', 'namespace Acme.Auth;\npublic class Auth {}\n');
+  write(repo, 'libs/dotnet/Program.cs', 'using Acme.Auth;\npublic class Program {}\n');
+  write(repo, 'libs/dotnet/ProgramTests.cs', 'public class ProgramTests {}\n');
+
+  write(repo, 'Sources/Kit/Kit.swift', 'public struct Kit {}\n');
+  write(repo, 'Sources/App/Main.swift', 'import Kit\nlet k = Kit()\n');
+  write(repo, 'Sources/App/MainTests.swift', 'let t = 1\n');
+
+  write(repo, 'pubspec.yaml', 'name: my_dart_app\n');
+  write(repo, 'lib/core.dart', 'int x = 1;\n');
+  write(repo, 'lib/main.dart', "import 'package:my_dart_app/core.dart';\nvoid main() {}\n");
+  write(repo, 'lib/main_test.dart', 'void main() {}\n');
+
+  write(repo, 'libs/rb/helper.rb', 'def hi; end\n');
+  write(repo, 'libs/rb/app.rb', "require_relative 'helper'\n# if a and b\nif true\n  hi\nend\n");
+  write(repo, 'libs/rb/app_spec.rb', 'def t; end\n');
+
+  write(repo, 'composer.json', '{"autoload":{"psr-4":{"Acme\\\\":"libs/php/"}}}\n');
+  write(repo, 'libs/php/Helper.php', '<?php\nnamespace Acme;\nclass Helper {}\n');
+  write(repo, 'libs/php/App.php', '<?php\nuse Acme\\Helper;\nclass App {}\n');
+  write(repo, 'libs/php/AppTest.php', '<?php\nclass AppTest {}\n');
+
+  write(repo, 'libs/ex/core.ex', 'defmodule MyApp.Core do\nend\n');
+  write(repo, 'libs/ex/app.ex', 'defmodule MyApp.App do\n  alias MyApp.Core\nend\n');
+  write(repo, 'libs/ex/app_test.exs', 'defmodule MyApp.AppTest do\nend\n');
+
+  write(repo, 'libs/lua/util.lua', 'return {}\n');
+  write(repo, 'libs/lua/main.lua', '-- if then end\nlocal u = require("libs.lua.util")\nif u then return u end\n');
+  write(repo, 'libs/lua/main_spec.lua', 'return {}\n');
+
+  write(repo, 'libs/sh/common.sh', '# helper\necho ok\n');
+  write(repo, 'libs/sh/run.sh', '# if then fi\nsource ./common.sh\nif true; then echo hi; fi\n');
+  write(repo, 'libs/sh/run_test.sh', 'echo t\n');
+
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  const byPath = new Map(snap.files.map((f) => [f.path, f]));
+  const partIds = new Set(snap.parts.map((p) => p.id));
+
+  // Workspace parts discovered
+  for (const id of ['core', 'app', 'auth', 'util', 'server', 'web', 'jvm', 'native', 'dotnet', 'Kit', 'App', 'rb', 'php', 'ex', 'lua', 'sh']) {
+    expect(partIds.has(id), `expected part ${id}`).toBe(true);
+  }
+  // Test files excluded
+  for (const excluded of [
+    'crates/app/src/main_test.rs', 'libs/jvm/src/demo/AppTest.kt', 'libs/jvm/src/demo/MainSpec.scala',
+    'libs/native/src/main_test.cpp', 'libs/dotnet/ProgramTests.cs', 'Sources/App/MainTests.swift',
+    'lib/main_test.dart', 'libs/rb/app_spec.rb', 'libs/php/AppTest.php', 'libs/ex/app_test.exs',
+    'libs/lua/main_spec.lua', 'libs/sh/run_test.sh',
+  ]) {
+    expect(byPath.has(excluded), `expected test file excluded: ${excluded}`).toBe(false);
+  }
+  // Import extraction across all families
+  const importsOf = (p: string) => byPath.get(p)?.imports ?? [];
+  const complexityOf = (p: string) => byPath.get(p)?.complexity;
+  const expectedImports: readonly (readonly [string, readonly string[]])[] = [
+    ['crates/app/src/main.rs', ['crates/core/src/lib.rs']],
+    ['modules/web/src/Card.vue', ['modules/web/src/helper.ts']],
+    ['modules/web/src/Widget.svelte', ['modules/web/src/helper.ts']],
+    ['modules/web/src/Page.astro', ['modules/web/src/helper.ts']],
+    ['libs/jvm/src/demo/App.kt', ['libs/jvm/src/demo/Core.kt']],
+    ['libs/jvm/src/demo/Main.scala', ['libs/jvm/src/demo/Helper.scala']],
+    ['libs/native/src/main.cpp', ['libs/native/include/math.h']],
+    ['libs/dotnet/Program.cs', ['libs/dotnet/Auth.cs']],
+    ['Sources/App/Main.swift', ['Sources/Kit/Kit.swift']],
+    ['lib/main.dart', ['lib/core.dart']],
+    ['libs/rb/app.rb', ['libs/rb/helper.rb']],
+    ['libs/php/App.php', ['libs/php/Helper.php']],
+    ['libs/ex/app.ex', ['libs/ex/core.ex']],
+    ['libs/lua/main.lua', ['libs/lua/util.lua']],
+    ['libs/sh/run.sh', ['libs/sh/common.sh']],
+  ];
+  expect([...importsOf('cmd/server/main.go')].sort()).toEqual(['internal/auth/auth.go', 'pkg/util/util.go']);
+  for (const [file, deps] of expectedImports) expect(importsOf(file), file).toEqual(deps);
+  for (const file of ['modules/web/src/Card.vue', 'libs/rb/app.rb', 'libs/lua/main.lua', 'libs/sh/run.sh']) {
+    expect(complexityOf(file), file).toBe(2);
+  }
+});

@@ -27,8 +27,18 @@ test('items: Home and projects always, screens only inside a project, update onl
   expect(outside.filter((label) => label.startsWith('System settings'))).toHaveLength(5);
   expect(outside.some((label) => label.startsWith('Update'))).toBe(false);
   const inside = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', location: LEAD, updateTo: '3.21.0' });
-  expect(inside.filter((item) => item.group === 'This project')).toHaveLength(9);
+  expect(inside.filter((item) => item.group === 'This project')).toHaveLength(8);
   expect(inside.filter((item) => item.group === 'This project').map((item) => item.label)).toEqual([
+    'Lead', 'Work', 'Releases', 'Preview', 'Triggers', 'Documents', 'Efficiency', 'Project settings',
+  ]);
+  const withArch = buildQuickSwitcherItems({
+    projects: [{ projectId: 'p1', summary: { title: 'Alpha', needs: 2, architectureEnabled: true } }, PROJECTS[1]!],
+    projectId: 'p1',
+    location: LEAD,
+    updateTo: '3.21.0',
+  });
+  expect(withArch.filter((item) => item.group === 'This project')).toHaveLength(9);
+  expect(withArch.filter((item) => item.group === 'This project').map((item) => item.label)).toEqual([
     'Lead', 'Work', 'Releases', 'Preview', 'Triggers', 'Documents', 'Architecture', 'Efficiency', 'Project settings',
   ]);
   expect(inside.find((item) => item.id === 'update')).toMatchObject({ label: 'Update to v3.21.0', href: '#/p/p1/lead?chat=c1&settings=server.updates' });

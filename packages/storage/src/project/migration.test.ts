@@ -93,3 +93,23 @@ test('a foreign-key-disabling migration that leaves a dangling reference rolls b
   expect(db.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
   db.close();
 });
+
+test('033 makes architecture opt-in: defaults to 0 without snapshots, backfills 1 when snapshots exist, and checks 0/1', () => {
+  const empty = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 32));
+  expect(migrate(plainConnection(empty), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 32);
+  expect(empty.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(empty.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(empty.prepare('SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1').get()).toEqual({ enabled: 0 });
+  expect(() => empty.exec('UPDATE project_settings SET architecture_enabled = 2 WHERE id = 1')).toThrow(/CHECK/);
+  empty.close();
+
+  const existing = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 32));
+  existing.prepare(`INSERT INTO architecture_snapshots
+    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+    VALUES ('snap-1', 'abc1234', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{}', 1)`).run();
+  expect(migrate(plainConnection(existing), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 32);
+  expect(existing.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(existing.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(existing.prepare('SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1').get()).toEqual({ enabled: 1 });
+  existing.close();
+});

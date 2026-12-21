@@ -29,6 +29,7 @@ interface ShellOptions {
   onReload?: (() => void) | null;
   offline?: boolean;
   version?: string | null;
+  architectureEnabled?: boolean;
 }
 
 function renderShell(children: ReactNode, extra: ShellOptions = {}) {
@@ -48,6 +49,7 @@ function renderShell(children: ReactNode, extra: ShellOptions = {}) {
         updateTo={extra.updateTo ?? null}
         onReload={extra.onReload ?? null}
         offline={extra.offline ?? false}
+        architectureEnabled={extra.architectureEnabled ?? false}
       >
         {children}
       </AppShell>,
@@ -414,4 +416,15 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
   const alert = errorMenu.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain("Couldn't load projects");
   expect(alert?.textContent).toContain('Server unreachable');
+});
+
+test('sidebar hides Architecture unless architectureEnabled is true', () => {
+  setPhone(false);
+  renderShell(<PageHeader title="Work" />);
+  const navLabels = () => Array.from(document.querySelectorAll('nav button, nav a')).map((el) => el.textContent?.trim());
+  expect(navLabels()).not.toContain('Architecture');
+
+  unmountPages();
+  renderShell(<PageHeader title="Work" />, { architectureEnabled: true });
+  expect(navLabels()).toContain('Architecture');
 });

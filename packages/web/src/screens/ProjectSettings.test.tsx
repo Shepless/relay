@@ -87,6 +87,25 @@ test('General keeps the auto-clean window in Project defaults: Off or days, save
   await screen.answer('files.settings', { retentionDays: 14 });
   expect(screen.calls('files.settings')).toEqual([{ op: 'get' }, { op: 'set', retentionDays: 14 }]);
 });
+test('General renders the Architecture map switch and toggles architecture.act setEnabled', async () => {
+  const screen = renderSettings();
+  const archView = (enabled: boolean) => ({
+    enabled, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
+    troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
+    changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
+    parts: [], links: [], files: [], coChangeGroups: [], tiles: [], findings: [], history: [],
+    checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+  });
+  await screen.answer('architecture.get', archView(false));
+  const defaults = region('Project defaults') as HTMLElement;
+  const toggle = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Architecture map"]')!;
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  act(() => toggle.click());
+  await screen.answer('architecture.act', archView(true));
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }]);
+});
 test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
   renderSettings(`${SETTINGS}?tab=engine`);
   expect(tabs()).toEqual(['General', 'Pipeline', 'Backups & Engine*']);
