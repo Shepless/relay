@@ -104,14 +104,14 @@ export function FirstRunWizard({ initialPath, projectsDir, dockerInstalled, onCl
         data-state={phone ? undefined : 'open'}
         className="motion-modal flex min-h-full w-full flex-col bg-background md:m-auto md:min-h-0 md:w-sheet-lg md:max-w-sheet-lg md:overflow-hidden md:rounded-lg md:border md:border-raised-edge md:shadow-window"
       >
-        <header className="sticky top-0 z-10 flex flex-col gap-3 border-b border-hairline bg-background px-4 py-3 md:static md:gap-4 md:border-b-0 md:px-6 md:pt-5 md:pb-0">
+        <div className="sticky top-0 z-10 flex flex-col gap-3 border-b border-hairline bg-background px-4 py-3 md:static md:gap-4 md:border-b-0 md:px-6 md:pt-5 md:pb-0">
           <Row gap={3}>
             <RelayLogo className="size-7 shrink-0" />
             <Text as="h1" variant="heading" className="min-w-0 flex-1 truncate">Welcome to Relay</Text>
             <Button variant="ghost" size="sm" onClick={() => finish()}>Skip setup</Button>
           </Row>
           <Stepper step={step} />
-        </header>
+        </div>
         {failure !== null && (
           <div className="px-4 pt-4 md:px-6">
             <Callout tone="attention" icon="triangle-alert" title="Relay could not save your choice" description={failure} />
