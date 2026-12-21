@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { AddProjectModal } from '../components/AddProjectModal';
 import { formatAccountParts, formatQuotaWindow, resetNote } from '../components/format-tokens';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
-import { Monogram } from '../components/relay/Badge';
+import { Monogram, PlanBadge } from '../components/relay/Badge';
 import { BrandIcon } from '../components/relay/BrandIcon';
 import { brandOfProvider } from '../components/relay/brands';
 import { Button, IconButton } from '../components/relay/Button';
@@ -365,7 +365,7 @@ function SubscriptionsSkeleton() {
     <div role="status" aria-busy="true" aria-label="Loading subscription usage">
       <FlatList aria-label="Loading subscription usage">
         <FlatListRow className={cn(TILE_DIVIDER, 'hover:bg-transparent focus-within:bg-transparent')}>
-          <div className="grid min-h-13 grid-cols-[2.25rem_minmax(0,1fr)] items-center gap-3 px-4 py-2.5 md:grid-cols-[2.25rem_minmax(0,12.5rem)_minmax(0,1fr)] md:px-3">
+          <div className="grid min-h-13 grid-cols-[2.25rem_minmax(0,1fr)] items-center gap-3 px-4 py-2.5 md:grid-cols-[2.25rem_minmax(0,14rem)_minmax(0,1fr)] md:px-3">
             <Skeleton className="size-9 rounded-md" />
             <div className="flex min-w-0 flex-col gap-1.5">
               <Skeleton className="h-2.5 w-2/5" />
@@ -382,15 +382,18 @@ function SubscriptionsSkeleton() {
 function SubscriptionRow({ subscription, now }: { readonly subscription: Subscription; readonly now: number }) {
   const { label, auth, providerKey, quotaWindows } = subscription;
   const windows = quotaWindowsFor(providerKey, quotaWindows);
-  const accountParts = formatAccountParts(auth.account);
+  const accountParts = formatAccountParts(auth.account, false, !auth.signedIn);
   const account = accountParts.length > 0 ? accountParts.join(' · ') : null;
   const subtitle = auth.signedIn ? (account ? `${account} · signed in` : 'Signed in') : account;
   return (
     <FlatListRow className={cn(TILE_DIVIDER, 'hover:bg-transparent focus-within:bg-transparent')}>
-      <div className="grid grid-cols-[2.25rem_minmax(0,1fr)] items-start gap-x-3 gap-y-2 px-4 py-2.5 tabular-nums md:grid-cols-[2.25rem_minmax(0,12.5rem)_minmax(0,1fr)] md:gap-y-0 md:px-3">
+      <div className="grid grid-cols-[2.25rem_minmax(0,1fr)] items-start gap-x-3 gap-y-2 px-4 py-2.5 tabular-nums md:grid-cols-[2.25rem_minmax(0,14rem)_minmax(0,1fr)] md:gap-y-0 md:px-3">
         <BrandIcon name={brandOfProvider(providerKey)} size={18} tile />
         <Column gap={0} className="min-w-0">
-          <span className="truncate text-[13px] leading-[18px] font-medium">{label}</span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate text-[13px] leading-[18px] font-medium">{label}</span>
+            {auth.signedIn && <PlanBadge plan={auth.account?.plan} />}
+          </div>
           {subtitle !== null && <span className="truncate text-xs leading-[18px] text-muted-foreground">{subtitle}</span>}
         </Column>
         <div className="col-span-full flex min-w-0 flex-col gap-2 md:col-span-1">

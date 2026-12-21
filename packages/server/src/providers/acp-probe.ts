@@ -1,7 +1,7 @@
 // The one ACP stdio prober every tool shares: it starts the tool (never through a shell) in an empty temporary folder,
 // sends `initialize`, an optional `authenticate`, `session/new` and an optional prompt, reads what the answers say,
 // then stops the tool's whole process group and removes the folder, whether it answered, failed or hung.
-import { parseAcpAgentVersion, parseAcpAuthMethods, parseAcpCapabilities, parseAcpOptions, type LaunchConfig } from '@relay-v3/contract';
+import { parseAcpAgentVersion, parseAcpAuthMethods, parseAcpCapabilities, parseAcpOptions, parseAcpPlanTier, type LaunchConfig } from '@relay-v3/contract';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -36,6 +36,7 @@ function probeOf(answers: Answers, signedIn: boolean, transcript: string | null)
     capabilities: parseAcpCapabilities(init),
     options: signedIn ? parseAcpOptions(answers['session/new']) : [],
     agentVersion: parseAcpAgentVersion(init),
+    planTier: signedIn ? parseAcpPlanTier(answers['session/new']) : null,
     transcript,
   };
 }

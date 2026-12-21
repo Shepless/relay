@@ -87,6 +87,7 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
     subscription('codex', 'ChatGPT Pro', { status: 'auth_required', auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }),
     subscription('claude', 'Claude Code', {
       providerKey: 'claude',
+      auth: { signedIn: true, account: { label: "owner@example.test's Organization", email: 'owner@example.test', plan: 'default_claude_max_20x' }, signInCommand: null, authMethods: [] },
       quotaWindows: [
         { ...window5h, usedPercent: 100, resetsAt: Date.now() - 60_000 },
         { ...window5h, id: 'week', label: 'Weekly limit', usedPercent: 40, resetsAt: null, status: 'Resets Mon 9am' },
@@ -94,7 +95,11 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
     }),
   ]);
   const claude = card('Claude Code');
-  expect(claude.textContent).toContain('owner@example.test · Max');
+  expect(claude.querySelector('h2')?.parentElement?.querySelector('[data-plan-badge]')?.textContent).toBe('Max 20x');
+  expect(claude.textContent).toContain('claude · owner@example.test ·');
+  expect(claude.textContent).not.toContain("owner@example.test's Organization");
+  expect(claude.textContent).not.toContain('owner@example.test · Max');
+  expect(card('ChatGPT Pro').querySelector('[data-plan-badge]')).toBeNull();
   expect(Array.from(claude.querySelectorAll('[role="progressbar"]')).map((meter) => [meter.getAttribute('aria-valuenow'), meter.getAttribute('data-tone')])).toEqual([['0', 'primary'], ['40', 'primary']]);
   expect(() => buttonIn(claude, 'Carry on')).toThrow();
   const work = card('OpenCode Work');

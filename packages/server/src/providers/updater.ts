@@ -21,10 +21,15 @@ type ProbeRecord = Parameters<Subscriptions['recordProbe']>[1];
 
 /** What a probe found, as the subscription records it: signed in or waiting for sign-in, with its plugin's sign-in command. */
 export function probeRecord(subscription: Subscription, plugin: ProviderPlugin, probe: AcpProbe): ProbeRecord {
+  const existing = subscription.auth.account;
+  const planTier = probe.planTier ?? null;
+  const account = probe.signedIn && planTier !== null
+    ? { label: existing?.label ?? null, email: existing?.email ?? null, plan: planTier }
+    : existing;
   return {
     status: probe.signedIn ? 'ready' : 'auth_required',
     lastError: null,
-    auth: { signedIn: probe.signedIn, account: subscription.auth.account, signInCommand: plugin.signInCommand(subscription), authMethods: probe.authMethods },
+    auth: { signedIn: probe.signedIn, account, signInCommand: plugin.signInCommand(subscription), authMethods: probe.authMethods },
     capabilities: probe.capabilities,
     options: probe.options,
     versionCurrent: probe.agentVersion,

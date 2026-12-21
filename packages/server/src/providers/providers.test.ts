@@ -61,7 +61,7 @@ process.stdin.setEncoding('utf8').on('data', (chunk) => {
       authMethods: [{ id: 'login', name: 'Log in' }],
     } });
     else if (mode === 'auth') say({ id, error: { code: -32000, message: 'Authentication required' } });
-    else say({ id, result: { sessionId: 's', configOptions: [{ id: 'model', category: 'model', name: 'Model', currentValue: 'a', options: [{ value: 'a', name: 'Model A' }, { value: 'b' }] }] } });
+    else say({ id, result: { sessionId: 's', ...(mode === 'tier' ? { _meta: { antigravity: { tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' } } } } : {}), configOptions: [{ id: 'model', category: 'model', name: 'Model', currentValue: 'a', options: [{ value: 'a', name: 'Model A' }, { value: 'b' }] }] } });
   }
 });
 `;
@@ -91,6 +91,7 @@ test('a probe starts any ACP tool without a shell in an empty folder it removes,
       capabilities: { ...EMPTY_CAPABILITIES, loadSession: true, images: true },
       options: [{ id: 'model', category: 'model', label: 'Model', current: 'a', values: [{ id: 'a', label: 'Model A' }, { id: 'b', label: 'b' }] }],
       agentVersion: '1.2.3',
+      planTier: null,
       transcript: null,
     });
   } finally {
@@ -107,7 +108,10 @@ test('a probe starts any ACP tool without a shell in an empty folder it removes,
 
 test('a tool that needs sign-in probes as signed out with its methods; one that never answers is stopped at the timeout and its folder removed', async () => {
   const auth = await probeAcp(fakeLaunch('auth').launch);
-  expect(auth).toMatchObject({ signedIn: false, authMethods: [{ id: 'login' }], options: [], agentVersion: '1.2.3' });
+  expect(auth).toMatchObject({ signedIn: false, authMethods: [{ id: 'login' }], options: [], agentVersion: '1.2.3', planTier: null });
+
+  const tiered = await probeAcp(fakeLaunch('tier').launch);
+  expect(tiered).toMatchObject({ signedIn: true, planTier: 'Ultra' });
 
   const { launch, report } = fakeLaunch('hang');
   await expect(probeAcp(launch, { timeoutMs: 300 })).rejects.toThrow('no ACP answer within 300 ms');
@@ -267,7 +271,8 @@ test('a tool edited into Antigravity loses its Claude windows, and a full Claude
   store.subscriptions.replaceQuotaWindows('oc', [], 1_000);
   store.subscriptions.upsertQuotaWindow('oc', full('claude', 'Claude & GPT'), 1_000);
   await service.refreshUsage('oc');
-  expect(tools.run).toHaveBeenCalledTimes(1);
+  expect(tools.run).toHaveBeenCalledWith('agy', ['-p', '/usage'], expect.any(Number), {});
+  expect(tools.run).toHaveBeenCalledWith('agy', ['login', '--status'], expect.any(Number), {});
   expect(store.subscriptions.get('oc')!.quotaWindows.map((window) => window.scope)).toEqual(['Gemini', 'Gemini']);
 });
 
@@ -555,12 +560,19 @@ const jwtWith = (payload: Record<string, unknown>): string =>
 test('account/plan parsers normalize tiers across Claude, Codex, Antigravity, and Copilot and fall back gracefully', () => {
   // `claude auth status --json` and `~/.claude.json` `oauthAccount` as captured from Claude Code (identities replaced)
   const status = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'a@example.test', orgId: 'org-1', orgName: 'Acme', subscriptionType: 'max', planTier: 'max_20x' };
-  expect(parseClaudeAccount(status)).toEqual({ label: 'Acme', email: 'a@example.test', plan: 'Max' });
+  expect(parseClaudeAccount(status)).toEqual({ label: 'Acme', email: 'a@example.test', plan: 'Max 20x' });
+  expect(parseClaudeAccount({ loggedIn: true, email: 'a@example.test', subscriptionType: 'max', rateLimitTier: 'default_claude_max_5x' }))
+    .toEqual({ label: null, email: 'a@example.test', plan: 'Max 5x' });
   const oauthAccount = {
     billingType: 'stripe_subscription', displayName: 'Bea', emailAddress: 'b@example.test', organizationName: null, organizationRateLimitTier: 'default_claude_max_20x',
     organizationRole: 'admin', organizationType: 'claude_max', planDisplayName: 'Ultra', seatTier: null, userRateLimitTier: null, workspaceRole: null,
   };
-  expect(parseClaudeAccount(null, { oauthAccount })).toEqual({ label: 'Bea', email: 'b@example.test', plan: 'Max' });
+  expect(parseClaudeAccount(null, { oauthAccount })).toEqual({ label: 'Bea', email: 'b@example.test', plan: 'Max 20x' });
+  // Same-account enrichment promotes plain `max` to `Max 20x`; a different account's oauthAccount does not leak across
+  expect(parseClaudeAccount({ loggedIn: true, email: 'b@example.test', subscriptionType: 'max' }, { oauthAccount }))
+    .toEqual({ label: 'Bea', email: 'b@example.test', plan: 'Max 20x' });
+  expect(parseClaudeAccount({ loggedIn: true, email: 'other@example.test', subscriptionType: 'max' }, { oauthAccount }))
+    .toEqual({ label: null, email: 'other@example.test', plan: 'Max' });
   expect(parseClaudeAccount({ loggedIn: false }, null, { ANTHROPIC_API_KEY: 'sk-ant-1' }))
     .toEqual({ label: null, email: null, plan: 'API' });
   expect(parseClaudeAccount({ loggedIn: false })).toBeNull();
@@ -576,6 +588,10 @@ test('account/plan parsers normalize tiers across Claude, Codex, Antigravity, an
 
   expect(parseAntigravityAccount()).toBeNull();
   expect(parseAntigravityAccount({ GEMINI_API_KEY: 'AIza-1' })).toEqual({ label: null, email: null, plan: 'API' });
+  expect(parseAntigravityAccount({}, 'Signed in as owner@example.test.\n', { label: null, email: null, plan: 'Ultra' }))
+    .toEqual({ label: null, email: 'owner@example.test', plan: 'Ultra' });
+  expect(parseAntigravityAccount({}, 'Not signed in', { label: null, email: 'old@example.test', plan: 'Pro' }))
+    .toEqual({ label: null, email: 'old@example.test', plan: 'Pro' });
 
   expect(parseCopilotAccount({ ...FREE_USER, login: 'octocat' })).toEqual({ label: 'octocat', email: null, plan: 'Free' });
   expect(parseCopilotAccount({})).toBeNull();
@@ -599,5 +615,19 @@ test('claudePlugin and codexPlugin wire account metadata without failing usage r
   // Codex with API key and no windows still returns account so the service can persist plan: 'API'.
   await expect(registry.get('codex').readUsage(subscription('codex', { command: 'codex-acp', args: [], env: {} }))).resolves.toEqual({
     supported: false, windows: [], account: { label: null, email: null, plan: 'API' },
+  });
+
+  // Antigravity reads `login --status` email while preserving the probed plan tier, and survives unsupported `login --status`.
+  const agySub: Subscription = {
+    ...subscription('agy', { command: 'agy', args: ['acp'], env: {} }),
+    auth: { signedIn: true, account: { label: null, email: null, plan: 'Ultra' }, signInCommand: null, authMethods: [] },
+  };
+  tools.run.mockResolvedValueOnce({ code: 0, stdout: AGY_USAGE }).mockResolvedValueOnce({ code: 0, stdout: 'Signed in as owner@example.test\n' });
+  await expect(registry.get('agy').readUsage(agySub)).resolves.toMatchObject({
+    supported: true, signedIn: true, account: { label: null, email: 'owner@example.test', plan: 'Ultra' },
+  });
+  tools.run.mockResolvedValueOnce({ code: 0, stdout: AGY_USAGE }).mockRejectedValueOnce(new Error('unknown flag --status'));
+  await expect(registry.get('agy').readUsage(agySub)).resolves.toMatchObject({
+    supported: true, signedIn: true, account: { label: null, email: null, plan: 'Ultra' },
   });
 });

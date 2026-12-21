@@ -10,6 +10,8 @@ export interface AcpProbe {
   readonly capabilities: AcpCapabilities;
   readonly options: readonly AcpConfigOption[];
   readonly agentVersion: string | null;
+  /** The normalized plan tier reported in `session/new` `_meta` (e.g. Antigravity), or null when absent. */
+  readonly planTier?: string | null;
   /** The text the tool answered `prompt` with; null when no prompt was asked or it could not be answered. */
   readonly transcript: string | null;
 }

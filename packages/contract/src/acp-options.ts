@@ -6,6 +6,7 @@ import type { ResolvedMcpServer } from './mcp';
 import {
   ACP_OPTION_CATEGORIES,
   EMPTY_CAPABILITIES,
+  normalizePlanTier,
   type AcpAuthMethod,
   type AcpCapabilities,
   type AcpConfigOption,
@@ -96,6 +97,15 @@ export function parseAcpAuthMethods(initializeResponse: unknown): AcpAuthMethod[
 
 export function parseAcpAgentVersion(initializeResponse: unknown): string | null {
   return asText(asObject(asObject(initializeResponse)?.['agentInfo'])?.['version']);
+}
+
+/** The normalized plan tier from a `session/new` answer's `_meta.antigravity.tier` (`{ name, id }` or string), or null when absent or unrecognized. */
+export function parseAcpPlanTier(sessionResponse: unknown): string | null {
+  const tier = asObject(asObject(asObject(sessionResponse)?.['_meta'])?.['antigravity'])?.['tier'];
+  if (typeof tier === 'string') return normalizePlanTier(tier);
+  const obj = asObject(tier);
+  if (!obj) return null;
+  return normalizePlanTier(obj['name']) ?? normalizePlanTier(obj['id']);
 }
 
 /** An option's choices, flattening grouped ones (`{ group, options: [...] }`) into one list. */

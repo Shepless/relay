@@ -220,3 +220,15 @@ test('a self-update installs without the connector\'s decrypted secrets, which o
   expect(JSON.stringify(tools.run.mock.calls)).not.toContain('sk-ant-sentinel');
   expect(tools.probe).toHaveBeenLastCalledWith({ command: 'claude-agent-acp', args: [], env: { PLAIN: 'visible', ANTHROPIC_API_KEY: 'sk-ant-sentinel' } }, expect.anything());
 });
+
+test('a probe persists planTier onto auth.account while keeping existing email/label, and preserves account when planTier is absent', async () => {
+  const { store, service, tools } = updating();
+  store.subscriptions.setAccount('agy', { label: null, email: 'owner@example.test', plan: null });
+  tools.probe.mockResolvedValueOnce(probeAnswer(['gemini'], { planTier: 'Ultra' }));
+  await service.probe('agy', true);
+  expect(store.subscriptions.get('agy')!.auth.account).toEqual({ label: null, email: 'owner@example.test', plan: 'Ultra' });
+
+  tools.probe.mockResolvedValueOnce(probeAnswer(['gemini'], { planTier: null }));
+  await service.probe('agy', true);
+  expect(store.subscriptions.get('agy')!.auth.account).toEqual({ label: null, email: 'owner@example.test', plan: 'Ultra' });
+});

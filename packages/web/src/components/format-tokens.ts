@@ -55,15 +55,42 @@ export function formatQuotaWindow(window: QuotaWindow, percent: number, now: num
   return { text: `${used} / ${meteredAmount(unit, window.limitValue)}${suffix} · ${rounded}%`, percent: rounded, detail };
 }
 
-/** Calm middot-joined account parts (`label`, optional `email`, normalized `plan`), deduplicating matching label/plan. */
+const EMAIL_ORG_BOILERPLATE = /^[^\s@]+@[^\s@]+['’]s\s+organization$/i;
+
+function isRedundantLabel(label: string | null, email: string | null): boolean {
+  if (label === null) return true;
+  if (EMAIL_ORG_BOILERPLATE.test(label)) return true;
+  if (email === null) return false;
+  const lowerLabel = label.toLowerCase();
+  const lowerEmail = email.toLowerCase();
+  return lowerLabel === lowerEmail || lowerLabel === `${lowerEmail}'s organization` || lowerLabel === `${lowerEmail}’s organization`;
+}
+
+function cleanAccountLabel(
+  account: { readonly label: string | null; readonly email: string | null },
+  plan: string | null,
+  includePlan: boolean,
+): string | null {
+  const label = account.label?.trim() || null;
+  const email = account.email?.trim() || null;
+  if (isRedundantLabel(label, email)) return null;
+  if (!includePlan && plan !== null && label!.toLowerCase() === plan.toLowerCase()) return null;
+  return label;
+}
+
+/**
+ * Calm middot-joined account parts (`label`, optional `email`, optional normalized `plan`), dropping `<email>'s Organization`
+ * boilerplate, duplicate email labels, and matching label/plan pairs.
+ */
 export function formatAccountParts(
   account: { readonly label: string | null; readonly email: string | null; readonly plan: string | null } | null,
   includeEmail = false,
+  includePlan = true,
 ): string[] {
   if (!account) return [];
-  const label = account.label?.trim() || null;
-  const email = includeEmail ? (account.email?.trim() || null) : null;
   const plan = normalizePlanTier(account.plan);
-  const distinctPlan = plan !== null && plan.toLowerCase() !== label?.toLowerCase() ? plan : null;
+  const label = cleanAccountLabel(account, plan, includePlan);
+  const email = includeEmail ? (account.email?.trim() || null) : null;
+  const distinctPlan = includePlan && plan !== null && plan.toLowerCase() !== label?.toLowerCase() ? plan : null;
   return [label, email, distinctPlan].filter((part): part is string => part !== null);
 }

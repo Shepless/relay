@@ -1,3 +1,4 @@
+import { normalizePlanTier } from '@relay-v3/contract';
 import type { ComponentProps } from 'react';
 import { cn } from '../../ui/cn';
 
@@ -12,6 +13,20 @@ export function Badge({ variant = 'neutral', className, ...rest }: BadgeProps) {
       className={cn('inline-flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs font-medium tabular-nums whitespace-nowrap', variant === 'neutral' ? 'bg-secondary text-foreground' : 'text-muted-foreground border border-raised-edge', className)}
       {...rest}
     />
+  );
+}
+
+/** High-contrast plan tier pill (`Ultra`, `Max 20x`, `Pro`, `API`…) shown beside a signed-in subscription title. */
+export function PlanBadge({ plan, className }: { readonly plan: string | null | undefined; readonly className?: string }) {
+  const tier = normalizePlanTier(plan);
+  if (tier === null) return null;
+  return (
+    <Badge
+      data-plan-badge
+      className={cn('border border-edge font-semibold', className)}
+    >
+      {tier}
+    </Badge>
   );
 }
 

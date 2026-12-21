@@ -5,7 +5,17 @@ import type { ProviderPlugin, ProviderTools } from './types';
 import { parseAntigravityAccount, parseAntigravityUsage } from './usage-parsers';
 
 const USAGE_TIMEOUT_MS = 60_000;
+const LOGIN_STATUS_TIMEOUT_MS = 10_000;
 const AUTH_LOSS_PATTERN = /not logged in|unauthenticated|auth(?:entication)?\s+(?:required|failed|expired)|login\s+required|token\s+expired|401/i;
+
+async function readAgyLoginStatus(tools: ProviderTools, command: string, env: Readonly<Record<string, string>>): Promise<string | null> {
+  try {
+    const { code, stdout } = await tools.run(command, ['login', '--status'], LOGIN_STATUS_TIMEOUT_MS, env);
+    return code === 0 ? stdout : null;
+  } catch {
+    return null;
+  }
+}
 
 export function agyPlugin(tools: ProviderTools): ProviderPlugin {
   return {
@@ -20,7 +30,8 @@ export function agyPlugin(tools: ProviderTools): ProviderPlugin {
         if (AUTH_LOSS_PATTERN.test(`${stdout}\n${stderr ?? ''}`)) return { supported: true, signedIn: false, windows: [] };
         throw new Error(`${subscription.label} could not print its usage (exit ${code})`);
       }
-      const account = parseAntigravityAccount(effectiveEnv);
+      const loginStatus = await readAgyLoginStatus(tools, subscription.launch.command, effectiveEnv);
+      const account = parseAntigravityAccount(effectiveEnv, loginStatus, subscription.auth.account);
       return { supported: true, signedIn: true, windows: parseAntigravityUsage(stdout), ...(account === null ? {} : { account }) };
     },
     checkUpdate: async (subscription, listed) => {

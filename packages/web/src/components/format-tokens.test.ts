@@ -18,9 +18,13 @@ test('a window whose reset has passed counts nothing used, and no longer repeats
   expect(resetNote({ ...stale, resetsAt: null }, NOW)).toBe('exhausted');
 });
 
-test('formatAccountParts shows a raw plan slug as its tier, drops an unknown one, and deduplicates matching label/plan', () => {
+test('formatAccountParts shows a raw plan slug as its tier, drops unknown slugs and boilerplate org/email labels, and respects includePlan', () => {
   expect(formatAccountParts({ label: null, email: null, plan: 'custom_beta_slug' })).toEqual([]);
   expect(formatAccountParts({ label: 'Personal', email: 'me@example.test', plan: 'Max' })).toEqual(['Personal', 'Max']);
   expect(formatAccountParts({ label: 'Personal', email: 'me@example.test', plan: 'prolite' }, true)).toEqual(['Personal', 'me@example.test', 'Pro']);
   expect(formatAccountParts({ label: 'Pro', email: null, plan: 'pro' })).toEqual(['Pro']);
+  expect(formatAccountParts({ label: "me@example.test's Organization", email: 'me@example.test', plan: 'default_claude_max_20x' }, true, false)).toEqual(['me@example.test']);
+  expect(formatAccountParts({ label: "me@example.test’s Organization", email: 'me@example.test', plan: 'Max 20x' }, false, false)).toEqual([]);
+  expect(formatAccountParts({ label: 'me@example.test', email: 'me@example.test', plan: 'Ultra' }, true, false)).toEqual(['me@example.test']);
+  expect(formatAccountParts({ label: 'Pro', email: null, plan: 'Pro' }, false, false)).toEqual([]);
 });

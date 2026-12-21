@@ -14,11 +14,20 @@ const buildAccount = (label: string | null, email: string | null, plan: string |
 
 const isApiKeyAuthMethod = (method: unknown): boolean => method === 'api_key' || method === 'console';
 
+const sameEmail = (a: string | null, b: string | null): boolean =>
+  a === null || b === null || a.toLowerCase() === b.toLowerCase();
+
+function resolveClaudePlan(statusPlan: string | null, oauthPlan: string | null, apiFallback: boolean): string | null {
+  if (statusPlan === 'Max' && oauthPlan?.startsWith('Max ')) return oauthPlan;
+  return statusPlan ?? oauthPlan ?? (apiFallback ? 'API' : null);
+}
+
 function claudeStatusFields(statusJson: unknown): { loggedOut: boolean; label: string | null; email: string | null; plan: string | null } {
   const status = asObject(statusJson);
   if (!status) return { loggedOut: false, label: null, email: null, plan: null };
   if (status['loggedIn'] === false) return { loggedOut: true, label: null, email: null, plan: null };
-  const plan = normalizePlanTier(status['subscriptionType']) ?? (isApiKeyAuthMethod(status['authMethod']) ? 'API' : null);
+  const tier = normalizePlanTier(status['rateLimitTier']) ?? normalizePlanTier(status['planTier']);
+  const plan = tier ?? normalizePlanTier(status['subscriptionType']) ?? (isApiKeyAuthMethod(status['authMethod']) ? 'API' : null);
   return {
     loggedOut: false,
     label: nonEmptyText(status['orgName']) ?? nonEmptyText(status['displayName']),
@@ -30,15 +39,21 @@ function claudeStatusFields(statusJson: unknown): { loggedOut: boolean; label: s
 function claudeOauthFields(configJson: unknown): { label: string | null; email: string | null; plan: string | null } {
   const oauth = asObject(asObject(configJson)?.['oauthAccount']);
   if (!oauth) return { label: null, email: null, plan: null };
+  const tier = normalizePlanTier(oauth['organizationRateLimitTier']) ?? normalizePlanTier(oauth['userRateLimitTier']);
   return {
     label: nonEmptyText(oauth['organizationName']) ?? nonEmptyText(oauth['displayName']),
     email: nonEmptyText(oauth['emailAddress']) ?? nonEmptyText(oauth['email']),
-    // `~/.claude.json` names the plan as the org's type (`claude_max`), not `subscriptionType` as `auth status` does
-    plan: normalizePlanTier(oauth['organizationType']),
+    // Prefer rate-limit tier (preserves Max 5x / Max 20x) over plain organizationType (`claude_max`)
+    plan: tier ?? normalizePlanTier(oauth['organizationType']),
   };
 }
 
-/** Extracts Claude account/plan metadata from `claude auth status` JSON, `~/.claude.json` `oauthAccount`, and API-key env fallback. */
+const matchingClaudeOauth = (statusEmail: string | null, configJson: unknown) => {
+  const oauth = claudeOauthFields(configJson);
+  return sameEmail(statusEmail, oauth.email) ? oauth : { label: null, email: null, plan: null };
+};
+
+/** Extracts Claude account/plan metadata from `claude auth status` JSON, `~/.claude.json` `oauthAccount` (when matching the same email), and API-key env fallback. */
 export function parseClaudeAccount(
   statusJson: unknown,
   configJson?: unknown,
@@ -47,9 +62,8 @@ export function parseClaudeAccount(
   const status = claudeStatusFields(statusJson);
   const apiFallback = nonEmptyText(env?.['ANTHROPIC_API_KEY']) !== null && nonEmptyText(env?.['CLAUDE_CODE_OAUTH_TOKEN']) === null;
   if (status.loggedOut) return apiFallback ? { label: null, email: null, plan: 'API' } : null;
-  const oauth = claudeOauthFields(configJson);
-  const plan = status.plan ?? oauth.plan ?? (apiFallback ? 'API' : null);
-  return buildAccount(status.label ?? oauth.label, status.email ?? oauth.email, plan);
+  const oauth = matchingClaudeOauth(status.email, configJson);
+  return buildAccount(status.label ?? oauth.label, status.email ?? oauth.email, resolveClaudePlan(status.plan, oauth.plan, apiFallback));
 }
 
 /** Decodes the JSON payload of a local JWT without signature verification; null on any malformed input. */
@@ -126,12 +140,26 @@ export function parseCodexAccount(
   return buildAccount(live.label ?? stored.label, live.email ?? stored.email, plan);
 }
 
+const AGY_SIGNED_IN_EMAIL = /signed in as\s+([^\s<>]+@[^\s<>]+)/i;
+
+const parseAgyLoginEmail = (output?: string | null): string | null => {
+  const matched = output ? AGY_SIGNED_IN_EMAIL.exec(output)?.[1] : undefined;
+  return nonEmptyText(matched?.replace(/[.,;)]+$/, ''));
+};
+
 /**
- * The plan of an Antigravity account: `agy -p /usage` prints only its limit rows (captured: `Gemini Models\tWeekly Limit
- * Remaining\t83%\t2026-12-26T22:54:03Z`), never a plan or account, so only an API key in its env names one (`API`).
+ * Extracts Antigravity account metadata from `agy login --status` (`Signed in as <email>`), preserving any previously
+ * probed plan tier/label, and falling back to `API` when `GEMINI_API_KEY` is configured.
  */
-export function parseAntigravityAccount(env?: Readonly<Record<string, string>>): SubscriptionAccount | null {
-  return nonEmptyText(env?.['GEMINI_API_KEY']) === null ? null : { label: null, email: null, plan: 'API' };
+export function parseAntigravityAccount(
+  env?: Readonly<Record<string, string>>,
+  loginStatusOutput?: string | null,
+  existingAccount?: SubscriptionAccount | null,
+): SubscriptionAccount | null {
+  const email = parseAgyLoginEmail(loginStatusOutput) ?? existingAccount?.email ?? null;
+  const fallbackPlan = nonEmptyText(env?.['GEMINI_API_KEY']) === null ? null : 'API';
+  const plan = existingAccount?.plan ?? fallbackPlan;
+  return buildAccount(existingAccount?.label ?? null, email, plan);
 }
 
 const PERCENT_USED = /(\d+(?:\.\d+)?)\s*%\s*used/i;

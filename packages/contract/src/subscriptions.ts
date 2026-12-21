@@ -88,6 +88,8 @@ export function normalizePlanTier(raw: unknown): string | null {
   const slug = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (Object.hasOwn(PLAN_EXACT, slug)) return PLAN_EXACT[slug]!;
   const spaced = slug.replace(/_/g, ' ');
+  const maxMultiplier = /\bmax\s+([1-9]\d*)x\b/.exec(spaced);
+  if (maxMultiplier !== null) return `Max ${maxMultiplier[1]}x`;
   return PLAN_TOKENS.find(([pattern]) => pattern.test(spaced))?.[1] ?? null;
 }
 

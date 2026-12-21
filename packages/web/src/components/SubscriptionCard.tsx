@@ -3,6 +3,7 @@ import { useState, type ComponentProps } from 'react';
 import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
 import { formatAccountParts, formatQuotaWindow, resetNote } from './format-tokens';
+import { PlanBadge } from './relay/Badge';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Button } from './relay/Button';
@@ -71,6 +72,7 @@ export function SubscriptionCard({ subscription, busy, onAction }: SubscriptionC
         <div className="col-span-2 col-start-2 row-start-1 flex min-w-0 flex-col gap-0.5 md:col-span-1 md:col-start-auto md:row-start-auto">
           <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 max-md:pr-9">
             <Text variant="label" truncate as="h2">{subscription.label}</Text>
+            {subscription.auth.signedIn && <PlanBadge plan={subscription.auth.account?.plan} />}
             <span
               data-tone={status.tone}
               role={isLive ? 'status' : undefined}
@@ -141,7 +143,7 @@ function modelSummary(subscription: Subscription): string {
 
 function metaText(subscription: Subscription): string {
   const { id, auth, version, toolBridge } = subscription;
-  const accountParts = auth.signedIn ? formatAccountParts(auth.account, true) : ['Signed out'];
+  const accountParts = auth.signedIn ? formatAccountParts(auth.account, true, false) : ['Signed out'];
   const ver = version.current === null ? 'Connector version unknown' : versionText(version.current);
   const trying = version.trying === null ? null : `trying ${versionText(version.trying)}…`;
   return [

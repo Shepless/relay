@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { LEGACY_MODEL_OPTION_ID, modelsFromOptions, parseAcpAgentVersion, parseAcpAuthMethods, parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues } from './acp-options';
+import { LEGACY_MODEL_OPTION_ID, modelsFromOptions, parseAcpAgentVersion, parseAcpAuthMethods, parseAcpCapabilities, parseAcpOptions, parseAcpPlanTier, resolveAcpConfigValues } from './acp-options';
 import { DEFAULT_WORKFLOW_TEMPLATES, workflowProblems } from './pipeline';
 import { RPC_CATALOG } from './rpc/catalog';
 import {
@@ -155,7 +155,24 @@ test('runner ids accept built-in and custom slugs only, and quota math ignores r
 });
 
 test('normalizePlanTier turns provider plan slugs into display tiers, is idempotent, and drops unknown ones', () => {
-  const tiers = ['max', 'claude_max_5x', 'prolite', 'chatgpt_plus', 'team', 'enterprise', 'edu', 'individual_edu', 'free', 'api_key', 'stripe_subscription', '', null].map(normalizePlanTier);
-  expect(tiers).toEqual(['Max', 'Max', 'Pro', 'Plus', 'Team', 'Enterprise', 'Edu', 'Edu', 'Free', 'API', null, null, null]);
-  expect(['Max', 'Pro+', 'Plus', 'Business', 'Ultra', 'API'].map(normalizePlanTier)).toEqual(['Max', 'Pro+', 'Plus', 'Business', 'Ultra', 'API']);
+  const tiers = [
+    'max', 'claude_max_5x', 'default_claude_max_20x', 'max_20x', 'prolite', 'chatgpt_plus', 'Google AI Ultra',
+    'g1-ultra-tier', 'team', 'enterprise', 'edu', 'individual_edu', 'free', 'api_key', 'stripe_subscription', '', null,
+  ].map(normalizePlanTier);
+  expect(tiers).toEqual([
+    'Max', 'Max 5x', 'Max 20x', 'Max 20x', 'Pro', 'Plus', 'Ultra',
+    'Ultra', 'Team', 'Enterprise', 'Edu', 'Edu', 'Free', 'API', null, null, null,
+  ]);
+  expect(['Max', 'Max 5x', 'Max 20x', 'Pro+', 'Plus', 'Business', 'Ultra', 'API'].map(normalizePlanTier))
+    .toEqual(['Max', 'Max 5x', 'Max 20x', 'Pro+', 'Plus', 'Business', 'Ultra', 'API']);
+});
+
+test('parseAcpPlanTier reads _meta.antigravity.tier as object or string and falls back from name to id', () => {
+  expect(parseAcpPlanTier({ _meta: { antigravity: { tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' } } } })).toBe('Ultra');
+  expect(parseAcpPlanTier({ _meta: { antigravity: { tier: { id: 'g1-pro-tier', name: 'Custom Plan' } } } })).toBe('Pro');
+  expect(parseAcpPlanTier({ _meta: { antigravity: { tier: 'Google AI Plus' } } })).toBe('Plus');
+  expect(parseAcpPlanTier({ _meta: { antigravity: { tier: 'g1-ultra-tier' } } })).toBe('Ultra');
+  expect(parseAcpPlanTier({ _meta: { antigravity: { tier: { id: 'unknown' } } } })).toBeNull();
+  expect(parseAcpPlanTier({ _meta: {} })).toBeNull();
+  expect(parseAcpPlanTier(null)).toBeNull();
 });

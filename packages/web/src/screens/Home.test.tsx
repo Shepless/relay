@@ -127,8 +127,11 @@ test('desktop renders header Add project, host meta with update pill, flat rows 
     ['Claude Max · Weekly · all models', '82', 'warning'],
     ['ChatGPT Pro · Weekly', '97', 'destructive'],
   ]);
+  const subRows = Array.from(document.querySelectorAll('[aria-label="Subscriptions"] [role="listitem"]'));
+  expect(subRows.map((row) => row.querySelector('[data-plan-badge]')?.textContent ?? null)).toEqual(['Max', 'Max', null]);
   expect(document.querySelector('[aria-label="Subscriptions"]')?.textContent).toContain('Signed out');
-  expect(document.querySelector('[aria-label="Subscriptions"]')?.textContent).toContain('Personal · Max · signed in');
+  expect(subRows[0]?.textContent).toContain('Personal · signed in');
+  expect(subRows[0]?.textContent).not.toContain('Personal · Max');
 
   click('Update to v3.71.0');
   expect(window.location.hash).toContain('settings=server.updates');
