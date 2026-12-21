@@ -124,7 +124,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     if (text === null) return;
     slice.close();
     setRewound({ text });
-  }, [thread.known, opened, pendingDraft.draft, pendingDraft.consume, slice.close]);
+  }, [thread.known, pendingDraft.draft, pendingDraft.consume, slice.close]);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
   const shownRun = useShownRun();

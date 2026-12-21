@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Icon } from '../relay/Icon';
@@ -22,6 +22,8 @@ interface ArchitecturePartDrillProps {
   readonly view: ArchitectureView;
   readonly part: ArchitecturePart;
   readonly phone: boolean;
+  /** Failure/status notices; the phone drill replaces the page shell that shows them on desktop. */
+  readonly notices?: ReactNode;
   readonly busyAction: boolean;
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
 }
@@ -359,7 +361,7 @@ function PartRail({ projectId, parts, selectedId }: {
  * `?part=<id>` subsystem drill-down: 2-pane `MasterDetail` (240px parts rail + detail pane) on desktop,
  * and `[←] <Part>` `DrillPage` push screen on mobile (`<= 767px`).
  */
-export function ArchitecturePartDrill({ projectId, view, part, phone, busyAction, onKeepAsIs }: ArchitecturePartDrillProps) {
+export function ArchitecturePartDrill({ projectId, view, part, phone, notices, busyAction, onKeepAsIs }: ArchitecturePartDrillProps) {
   const backTo = projectHref(projectId, 'architecture');
   const folderChip = (
     <span className="rounded-[5px] border border-edge bg-foreground/5 px-1.5 font-mono text-[11px] leading-4 font-normal text-muted-foreground">
@@ -373,6 +375,7 @@ export function ArchitecturePartDrill({ projectId, view, part, phone, busyAction
         title={part.name}
         backLabel="All parts"
         backTo={backTo}
+        below={notices == null ? undefined : <div className="flex flex-col gap-2 px-4 pt-3">{notices}</div>}
         header={(
           <div className="flex items-center gap-2 border-b border-hairline px-4 py-2.5">
             {folderChip}
@@ -399,7 +402,6 @@ export function ArchitecturePartDrill({ projectId, view, part, phone, busyAction
           <DetailHeader
             className="px-0 pt-0 pb-0 md:px-0 md:pt-0"
             back={{ label: 'All parts', onBack: () => navigate(backTo) }}
-            breadcrumb={`All parts / ${part.name}`}
             title={(
               <span className="flex items-center gap-2.5">
                 <span>{part.name}</span>

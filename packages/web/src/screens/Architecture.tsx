@@ -1,5 +1,5 @@
 import type { ArchitectureWindowDays, RpcInput } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ArchitecturePartDrill } from '../components/architecture/ArchitecturePartDrill';
 import { CodebaseBentoMap } from '../components/architecture/CodebaseBentoMap';
 import { HealthStrip } from '../components/architecture/HealthStrip';
@@ -392,6 +392,18 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
     [runAct],
   );
 
+  // one notices element for both layouts, so a failed Keep as-is / Undo in the phone drill is never silent
+  const notices = (
+    <ArchitectureNotices
+      projectId={projectId}
+      actionError={actionError}
+      checkingError={busyAction === null ? activeView?.checking.error ?? null : null}
+      lead={lead}
+      runAct={activeView ? runAct : undefined}
+      retryLead={loaded.status === 'failed' ? undefined : askLead}
+    />
+  );
+
   if (phone && activeView !== null && drilledPart !== null) {
     return (
       <ArchitecturePartDrill
@@ -399,6 +411,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
         view={activeView}
         part={drilledPart}
         phone
+        notices={notices}
         busyAction={busyAction !== null}
         onKeepAsIs={handleKeepAsIs}
       />
@@ -416,8 +429,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
       selectedPartId={selectedPartId}
       busyAction={busyAction}
       isChecking={isChecking}
-      actionError={actionError}
-      lead={lead}
+      notices={notices}
       onWindow={setWindowDays}
       onRunAct={runAct}
       onRetryLoad={() => loadView(windowDays)}
@@ -437,8 +449,7 @@ interface DesktopShellProps {
   readonly selectedPartId: string | null;
   readonly busyAction: 'scan' | 'analyze' | 'keep' | null;
   readonly isChecking: boolean;
-  readonly actionError: ActionFailure | null;
-  readonly lead: LeadState;
+  readonly notices: ReactNode;
   readonly onWindow: (days: ArchitectureWindowDays) => void;
   readonly onRunAct: (payload: ArchitectureAction) => void;
   readonly onRetryLoad: () => void;
@@ -448,7 +459,6 @@ interface DesktopShellProps {
 
 function DesktopArchitectureShell(props: DesktopShellProps) {
   const { activeView, drilledPart, busyAction, loaded, isChecking, onRunAct } = props;
-  const checkingError = busyAction === null ? activeView?.checking.error ?? null : null;
   return (
     <>
       <ArchitectureHeader
@@ -463,14 +473,7 @@ function DesktopArchitectureShell(props: DesktopShellProps) {
       />
 
       <Page gap={6}>
-        <ArchitectureNotices
-          projectId={props.projectId}
-          actionError={props.actionError}
-          checkingError={checkingError}
-          lead={props.lead}
-          runAct={activeView ? onRunAct : undefined}
-          retryLead={loaded.status === 'failed' ? undefined : props.onAskLead}
-        />
+        {props.notices}
         {activeView !== null && drilledPart !== null ? (
           <ArchitecturePartDrill
             projectId={props.projectId}

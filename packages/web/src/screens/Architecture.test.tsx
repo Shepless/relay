@@ -437,7 +437,7 @@ test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mo
   const desktop = renderOnWire(<Architecture projectId="p-a" />);
   await desktop.answer('architecture.get', drillView);
   expect(document.body.querySelector('aside[aria-label="Parts"]')).not.toBeNull();
-  expect(document.body.textContent).toContain('All parts / Project Engine');
+  expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Project Engine');
   expect(document.body.textContent).toContain('Project Engine does the real work for one project.');
   expect(body('[data-flow-step]')).toHaveLength(2);
   expect(document.body.querySelector('[data-drill-tile="registry.ts"]')?.getAttribute('data-linked')).toBe('true');
@@ -460,6 +460,11 @@ test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mo
   expect(document.body.querySelector('aside[aria-label="Parts"]')).toBeNull();
   expect(document.body.querySelector('button[aria-label="Back to All parts"]')).not.toBeNull();
   expect(document.body.textContent).toContain('How work moves through it');
+  click(body('section[aria-label="Worth fixing here"] button').find((el) => el.textContent?.trim() === 'Keep as-is'));
+  await mobile.fail('architecture.act', 'Keep failed');
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('Keep failed');
+  click(btn('Try again'));
+  expect(mobile.calls('architecture.act')).toHaveLength(2);
   click(document.body.querySelector('button[aria-label="Back to All parts"]'));
   expect(window.location.hash).toBe('#/p/p-a/architecture');
 });
