@@ -2,7 +2,8 @@
 // Builds & Releases, Preview and Agent Tools. Stages 1–2 share one `release.settings` read; each stage owns its other data.
 import type { RpcOutput } from '@relay-v3/contract';
 import { useTransport } from '../transport/react';
-import { PipelineStage } from './PipelineStage';
+import { ConnectionStatus } from './McpCard';
+import { PipelineStage, StageRow, StageSettingRow } from './PipelineStage';
 import { PipelinePreviewStage } from './PipelinePreviewStage';
 import { PipelinePublishStage } from './PipelinePublishStage';
 import { ProjectMcpPanel } from './ProjectMcpPanel';
@@ -10,9 +11,8 @@ import { Button } from './relay/Button';
 import { Callout, Skeleton } from './relay/Extras';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Input } from './relay/Form';
-import { PanelRow, SettingRow } from './relay/Panel';
+import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
-import { StatusBadge } from './relay/Status';
 import { ghHint, useHostTools } from './host-tools';
 import { filled, useDraft, useRemote } from './SettingsPanel';
 
@@ -38,7 +38,7 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
         {answer === null ? <ReadingRow error={remote.error} onRetry={() => void remote.run(read, 'Could not read')} /> : (
           <CodeAndPrs answer={answer} target={target} busy={remote.busy} set={set} />
         )}
-        {answer !== null && remote.error !== null && <PanelRow><p role="alert" className="small break-words text-destructive">{remote.error}</p></PanelRow>}
+        {answer !== null && remote.error !== null && <StageRow><p role="alert" className="small break-words text-destructive">{remote.error}</p></StageRow>}
       </PipelineStage>
       <PipelinePublishStage projectId={projectId} target={target} policy={answer?.settings.releasePolicy ?? 'manual'} ready={answer !== null} busy={remote.busy} set={set} />
       <PipelinePreviewStage projectId={projectId} />
@@ -49,14 +49,15 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
 
 /** The release settings before they are read: a skeleton, or why they could not be and a way to retry. */
 function ReadingRow({ error, onRetry }: { readonly error: string | null; readonly onRetry: () => void }) {
-  if (error === null) return <PanelRow><Skeleton className="h-24 w-full" /></PanelRow>;
+  if (error === null) return <StageRow><Skeleton className="h-24 w-full" /></StageRow>;
   return (
-    <PanelRow top>
-      <div className="flex min-w-0 flex-col items-start gap-3">
-        <p role="alert" className="small break-words text-destructive">{error}</p>
-        <Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>
-      </div>
-    </PanelRow>
+    <EmptyState
+      size="panel"
+      tone="error"
+      icon="circle-alert"
+      description={error}
+      action={<Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>}
+    />
   );
 }
 
@@ -65,8 +66,8 @@ function CodeAndPrs({ answer: { settings, status }, target, busy, set }: { reado
     <>
       <TargetBranch saved={target} busy={busy} set={set} />
       {status !== undefined && !status.checkoutMatchesTarget && (
-        // a block wrapper, not a flex PanelRow: the Callout fills the width and a long branch name wraps instead of clipping
-        <div className="px-4 py-3">
+        // a block wrapper so the Callout fills the width and a long branch name wraps instead of clipping
+        <div className="py-3">
           <Callout tone="attention" icon="triangle-alert" title="Checkout is not on the target branch" description={<span className="break-words">{`HEAD is ${status.checkoutBranch ?? 'detached'}, but work lands on ${target}.`}</span>} />
         </div>
       )}
@@ -78,12 +79,12 @@ function CodeAndPrs({ answer: { settings, status }, target, busy, set }: { reado
 function TargetBranch({ saved, busy, set }: { readonly saved: string; readonly busy: boolean; readonly set: Save }) {
   const [branch, setBranch] = useDraft(saved);
   return (
-    <SettingRow
+    <StageSettingRow
       label="Target branch"
       description="Slices branch from and land on this branch."
       control={(
         <>
-          <Input code aria-label="Target branch" value={branch} onChange={(event) => setBranch(event.target.value)} />
+          <Input code icon="git-branch" aria-label="Target branch" className="min-w-0 flex-1 md:w-44 md:flex-none" value={branch} onChange={(event) => setBranch(event.target.value)} />
           <Button size="sm" variant="primary" disabled={busy || !filled(branch) || branch.trim() === saved} onClick={() => set({ targetBranch: branch.trim() })}>Save</Button>
         </>
       )}
@@ -99,31 +100,33 @@ function DeliveryMode({ settings, target, github, busy, set }: { readonly settin
   const mode = settings.deliveryMode ?? 'direct';
   return (
     <>
-      <ChoiceCards<Mode>
-        label="Delivery mode"
-        value={mode}
-        disabled={busy}
-        onChoose={(deliveryMode) => set({ deliveryMode })}
-        options={[
-          { value: 'direct', label: `Direct to ${target}`, description: `Completed slices merge straight onto ${target} through Relay’s merge queue.` },
-          {
-            value: 'pull_request', label: 'Pull request', disabled: !prReady, badge: <GithubBadge github={github} gh={gh} />,
-            // with a host hint, the hint says what to do and the description keeps saying what the option is
-            description: prReady || hint !== undefined ? 'One GitHub pull request per slice.' : 'Sign in to gh on the host to use pull requests.',
-            hint,
-          },
-          { value: 'milestone_branch', label: 'Milestone branch', description: 'Slices collect on a milestone branch that lands once, when the milestone is done.' },
-        ]}
-      />
+      <div className="-mx-4">
+        <ChoiceCards<Mode>
+          label="Delivery mode"
+          value={mode}
+          disabled={busy}
+          onChoose={(deliveryMode) => set({ deliveryMode })}
+          options={[
+            { value: 'direct', label: `Direct to ${target}`, description: `Completed slices merge straight onto ${target} through Relay’s merge queue.` },
+            {
+              value: 'pull_request', label: 'Pull request', disabled: !prReady, badge: <GithubStatus github={github} gh={gh} />,
+              // with a host hint, the hint says what to do and the description keeps saying what the option is
+              description: prReady || hint !== undefined ? 'One GitHub pull request per slice.' : 'Sign in to gh on the host to use pull requests.',
+              hint,
+            },
+            { value: 'milestone_branch', label: 'Milestone branch', description: 'Slices collect on a milestone branch that lands once, when the milestone is done.' },
+          ]}
+        />
+      </div>
       {mode === 'pull_request' && (
-        <SettingRow
+        <StageSettingRow
           label="Pull request merge"
           description="Auto-merge turns on GitHub auto-merge once reviews approve."
           control={<SegmentedControl size="sm" aria-label="Pull request merge" value={settings.prMergeMode ?? 'manual'} items={[{ value: 'manual', label: 'Manual', disabled: busy }, { value: 'auto', label: 'Auto-merge', disabled: busy }]} onValueChange={(next) => (next === 'manual' || next === 'auto') && set({ prMergeMode: next })} />}
         />
       )}
       {mode === 'milestone_branch' && (
-        <SettingRow
+        <StageSettingRow
           label="Milestone branch lands"
           description={`How the finished milestone reaches ${target}.`}
           control={<SegmentedControl size="sm" aria-label="Milestone branch lands" value={settings.milestoneMergeMode ?? 'direct'} items={[{ value: 'direct', label: 'Direct', disabled: busy }, { value: 'pull_request', label: 'Combined PR', disabled: busy || !prReady }]} onValueChange={(next) => (next === 'direct' || next === 'pull_request') && set({ milestoneMergeMode: next })} />}
@@ -134,9 +137,9 @@ function DeliveryMode({ settings, target, github, busy, set }: { readonly settin
 }
 
 /** The live `gh` sign-in that the pull-request choices depend on; the host's own `gh` check wins while it is not ready. */
-function GithubBadge({ github, gh }: { readonly github: Github | undefined; readonly gh: ReturnType<typeof useHostTools>['gh'] }) {
-  if (gh?.state === 'missing') return <StatusBadge tone="needs_user">gh not installed</StatusBadge>;
-  if (gh?.state === 'needs_auth') return <StatusBadge tone="needs_user">gh not signed in</StatusBadge>;
-  if (github?.connected) return <StatusBadge tone="completed">{github.repo === null ? 'Connected' : `Connected · ${github.repo}`}</StatusBadge>;
-  return <StatusBadge tone="needs_user">{github?.reason ?? 'gh not connected'}</StatusBadge>;
+function GithubStatus({ github, gh }: { readonly github: Github | undefined; readonly gh: ReturnType<typeof useHostTools>['gh'] }) {
+  if (gh?.state === 'missing') return <ConnectionStatus tone="needs_user" label="gh not installed" />;
+  if (gh?.state === 'needs_auth') return <ConnectionStatus tone="needs_user" label="gh not signed in" />;
+  if (github?.connected) return <ConnectionStatus tone="completed" label="Connected" suffix={github.repo} />;
+  return <ConnectionStatus tone="needs_user" label={github?.reason ?? 'gh not connected'} />;
 }

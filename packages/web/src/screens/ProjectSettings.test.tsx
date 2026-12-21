@@ -42,8 +42,8 @@ const click = (text: string, scope?: ParentNode) => act(() => button(text, scope
 const tabs = () => Array.from(document.querySelectorAll('[role="tab"]')).map((tab) => `${tab.textContent}${tab.getAttribute('aria-selected') === 'true' ? '*' : ''}`);
 // Radix tabs activate on mousedown, not click
 const openTab = (label: string) => act(() => void Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
-/** The panel whose header starts with `title`. */
-const region = (title: string) => Array.from(document.querySelectorAll('section')).find((panel) => panel.querySelector(':scope > header')?.firstChild?.textContent === title) ?? null;
+/** The FlatGroup whose `aria-label` matches `title`. */
+const region = (title: string) => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const field = (label: string) => document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[aria-label="${label}"], textarea[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement;
 const type = (label: string, text: string, at = 0) =>
@@ -58,7 +58,7 @@ test('General links house rules to Documents and saves the check command only on
   expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
   await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', detectedChecks: [] });
   expect(field('House rules')).toBeNull(); // edited once, in Documents
-  click('Edit in Documents', region('House rules') as HTMLElement);
+  click('Edit in Documents', region('Project defaults') as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/documents?tab=rules');
   expect(button('Save', region('Checks') as HTMLElement).disabled).toBe(true);
   type('Check command', '  npm run check ');
@@ -72,17 +72,17 @@ test('General links house rules to Documents and saves the check command only on
   expect(screen.projects()).toEqual(new Set(['p1']));
   openTab('Pipeline');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=pipeline`);
-  expect(region('House rules')).toBeNull();
+  expect(region('Project defaults')).toBeNull();
   expect(screen.calls('release.settings')).toEqual([{ op: 'get' }]);
   openTab('Backups & Engine');
   expect(window.location.hash).toBe(`${SETTINGS}?tab=engine`);
-  expect([region('Backups'), region('Engine'), region('Remove project')].map(Boolean)).toEqual([true, true, true]);
+  expect([region('Backups'), region('Engine & danger zone')].map(Boolean)).toEqual([true, true]);
 });
-test('General keeps the auto-clean window in File retention: Off or days, saved at once with no second read', async () => {
+test('General keeps the auto-clean window in Project defaults: Off or days, saved at once with no second read', async () => {
   const screen = renderSettings();
   await screen.answer('files.settings', { retentionDays: null });
-  const retention = region('File retention') as HTMLElement;
-  act(() => void (retention.querySelector('[aria-label="Auto-clean after"]') as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+  const defaults = region('Project defaults') as HTMLElement;
+  act(() => void (defaults.querySelector('[aria-label="Auto-clean after"]') as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
   act(() => (Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent === '14 days') as HTMLElement).click());
   await screen.answer('files.settings', { retentionDays: 14 });
   expect(screen.calls('files.settings')).toEqual([{ op: 'get' }, { op: 'set', retentionDays: 14 }]);
@@ -150,7 +150,7 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
   await screen.answer('global.projects.backups', { backups: [] });
   click('Backup now');
   await screen.answer('global.projects.backups', { backups: [{ id: 'old', at: 1_000, bytes: 2_000 }, { id: 'new', at: 9_000_000, bytes: 3_500_000 }] });
-  const rows = Array.from(region('Backups')?.querySelectorAll('li') ?? []);
+  const rows = Array.from(region('Backups')?.querySelectorAll('[role="listitem"]') ?? []);
   act(() => button('Restore', rows[1]).click());
   expect(dialog()?.textContent).toContain(new Date(1_000).toLocaleString());
   click('Cancel', dialog() as HTMLElement);

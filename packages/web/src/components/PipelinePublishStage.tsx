@@ -5,16 +5,16 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { openSettings } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../ui/select';
+import { ConnectionStatus } from './McpCard';
 import { PipelineCompanionsEditor } from './PipelineCompanionsEditor';
-import { PipelineStage } from './PipelineStage';
+import { PipelineStage, StageRow, StageSettingRow } from './PipelineStage';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Skeleton } from './relay/Extras';
 import { Field, Input } from './relay/Form';
 import { Icon } from './relay/Icon';
-import { PanelRow, SettingRow } from './relay/Panel';
-import { StatusBadge } from './relay/Status';
+import { EmptyState } from './relay/Panel';
 import { dockerHint, useHostTools } from './host-tools';
 import { filled, useDraft, useRemote, type Remote } from './SettingsPanel';
 
@@ -105,7 +105,7 @@ function connectionsOf(all: readonly IntegrationConnection[]) {
 function dockerCardOf(saved: Target, docker: Parameters<typeof dockerHint>[0]) {
   const hint = saved.integrationKey === 'relay' ? dockerHint(docker, 'Handled externally or Git tag') : undefined;
   if (hint === undefined) return {};
-  const badge = <StatusBadge tone="planned" icon={false}>{docker?.installed === false ? 'Docker not installed' : 'Docker not running'}</StatusBadge>;
+  const badge = <ConnectionStatus tone="planned" label={docker?.installed === false ? 'Docker not installed' : 'Docker not running'} />;
   return { disabled: true, hint, badge };
 }
 
@@ -128,13 +128,14 @@ export function PipelinePublishStage({ projectId, target, policy, ready, busy, s
   if (value === null) {
     return (
       <PipelineStage {...header}>
-        {bindings.error === null ? <PanelRow><Skeleton className="h-24 w-full" /></PanelRow> : (
-          <PanelRow top>
-            <div className="flex min-w-0 flex-col items-start gap-3">
-              <p role="alert" className="small break-words text-destructive">{bindings.error}</p>
-              <Button size="sm" icon="rotate-cw" onClick={() => void bindings.run(read, 'Could not read')}>Try again</Button>
-            </div>
-          </PanelRow>
+        {bindings.error === null ? <StageRow><Skeleton className="h-24 w-full" /></StageRow> : (
+          <EmptyState
+            size="panel"
+            tone="error"
+            icon="circle-alert"
+            description={bindings.error}
+            action={<Button size="sm" icon="rotate-cw" onClick={() => void bindings.run(read, 'Could not read')}>Try again</Button>}
+          />
         )}
       </PipelineStage>
     );
@@ -172,25 +173,27 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
   const reset = () => run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));
   return (
     <PipelineStage {...header} actions={suggested ? <Badge>Auto-detected</Badge> : null}>
-      <ChoiceCards<Kind>
-        label="Publisher"
-        layout="grid"
-        value={draft.kind}
-        onChoose={(kind) => setDraft({ ...draft, kind })}
-        options={[
-          { value: 'external', label: 'Handled externally', icon: 'send', description: 'TeamCity, GitHub Actions… Relay stops after code lands.' },
-          { value: 'tag', label: 'Git tag', icon: 'tag', description: `Relay tags each release vX.Y.Z on ${target} and pushes it.` },
-          { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.', ...dockerCardOf(saved, docker) },
-          { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
-        ]}
-      />
+      <div className="-mx-4">
+        <ChoiceCards<Kind>
+          label="Publisher"
+          layout="grid"
+          value={draft.kind}
+          onChoose={(kind) => setDraft({ ...draft, kind })}
+          options={[
+            { value: 'external', label: 'Handled externally', icon: 'send', description: 'TeamCity, GitHub Actions… Relay stops after code lands.' },
+            { value: 'tag', label: 'Git tag', icon: 'tag', description: `Relay tags each release vX.Y.Z on ${target} and pushes it.` },
+            { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.', ...dockerCardOf(saved, docker) },
+            { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
+          ]}
+        />
+      </div>
       <PublisherFields draft={draft} onChange={setDraft} connections={connections} missing={missing} target={target} />
       {draft.kind === 'docker' && <CompanionStage draft={draft} onChange={setDraft} suggested={deployment.suggestedCompanions ?? NONE} connected={draft.registry !== LOCAL && !missing} />}
       <PolicyRow external={draft.kind === 'external'} policy={policy} target={target} disabled={busy || !ready} set={set} />
-      <PanelRow className="justify-end">
+      <StageRow className="justify-end">
         {source === 'saved' && <Button size="sm" variant="ghost" disabled={bindings.busy} onClick={reset}>Reset to detected</Button>}
         <Button size="sm" variant="primary" loading={bindings.busy} disabled={!savable} onClick={save}>Save</Button>
-      </PanelRow>
+      </StageRow>
       <Problems problem={problem} edited={dirty} error={bindings.error} />
     </PipelineStage>
   );
@@ -203,7 +206,9 @@ function CompanionStage({ draft, onChange, suggested, connected }: {
   const checked = checkCompanions(draft);
   return (
     <>
-      <PipelineCompanionsEditor companions={draft.companions} suggested={suggested} problem={checked.ok ? null : checked.reason} onChange={(companions) => onChange({ ...draft, companions })} />
+      <div className="-mx-4">
+        <PipelineCompanionsEditor companions={draft.companions} suggested={suggested} problem={checked.ok ? null : checked.reason} onChange={(companions) => onChange({ ...draft, companions })} />
+      </div>
       {connected && <RegistryAccessTest registry={draft.registry} image={draft.image.trim()} companions={checked.ok ? checked.companions.map((each) => each.image) : null} />}
     </>
   );
@@ -231,12 +236,12 @@ function RegistryAccessTest({ registry, image, companions }: { readonly registry
   // an answer belongs to the images it was asked about: once they change it is no longer shown
   const outcome = run?.key === key ? run.outcome : null;
   return (
-    <PanelRow top>
+    <StageRow top>
       <div className="flex min-w-0 flex-1 flex-col items-start gap-2">
         <Button size="sm" icon="shield" loading={outcome?.kind === 'testing'} disabled={!filled(image) || companions === null} onClick={test}>Test registry access</Button>
         <TestOutcome outcome={outcome} />
       </div>
-    </PanelRow>
+    </StageRow>
   );
 }
 
@@ -250,7 +255,7 @@ function TestOutcome({ outcome }: { readonly outcome: Outcome | null }) {
       {repositories.length === 0 && <li className="small text-muted-foreground">{result.message}</li>}
       {repositories.map((each) => (
         <li key={each.image} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <StatusBadge tone={each.ok ? 'completed' : 'failed'}>{each.ok ? 'Can push' : 'Cannot push'}</StatusBadge>
+          <ConnectionStatus tone={each.ok ? 'completed' : 'failed'} label={each.ok ? 'Can push' : 'Cannot push'} />
           <span className="font-mono text-xs [overflow-wrap:anywhere]">{each.image}</span>
           {!each.ok && <span className="small min-w-0 [overflow-wrap:anywhere] text-muted-foreground">{each.message}</span>}
         </li>
@@ -263,9 +268,9 @@ function TestOutcome({ outcome }: { readonly outcome: Outcome | null }) {
 function Problems({ problem, edited, error }: { readonly problem: string | null; readonly edited: boolean; readonly error: string | null }) {
   return (
     <>
-      {problem !== null && <PanelRow><p role="alert" className="small text-destructive">{problem}</p></PanelRow>}
-      {problem !== null && !edited && <PanelRow><p className="text-xs text-muted-foreground">Save is off until the publisher is edited to fix this.</p></PanelRow>}
-      {error !== null && <PanelRow><p role="alert" className="small text-destructive">{error}</p></PanelRow>}
+      {problem !== null && <StageRow><p role="alert" className="small text-destructive">{problem}</p></StageRow>}
+      {problem !== null && !edited && <StageRow><p className="text-xs text-muted-foreground">Save is off until the publisher is edited to fix this.</p></StageRow>}
+      {error !== null && <StageRow><p role="alert" className="small text-destructive">{error}</p></StageRow>}
     </>
   );
 }
@@ -280,10 +285,10 @@ function PublisherFields({ draft, onChange, connections, missing, target }: {
       <Input code aria-label={label} placeholder={placeholder} value={draft[key]} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} />
     </Field>
   );
-  if (draft.kind === 'command') return <PanelRow top><div className="min-w-0 flex-1">{text('command', 'Release command', 'npm run release')}</div></PanelRow>;
+  if (draft.kind === 'command') return <StageRow top><div className="min-w-0 flex-1">{text('command', 'Release command', 'npm run release')}</div></StageRow>;
   const host = draft.registry === LOCAL ? draft.localRegistry.trim() : connections.find((each) => each.id === draft.registry)?.registry ?? '';
   return (
-    <PanelRow top>
+    <StageRow top>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         {missing && (
           <p role="alert" className="flex items-start gap-2 text-sm">
@@ -298,7 +303,7 @@ function PublisherFields({ draft, onChange, connections, missing, target }: {
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">Pushes <span className="font-mono text-foreground">{host}/{draft.image.trim()}:&lt;version&gt;</span> and <span className="font-mono">:latest</span>.</p>
         )}
       </div>
-    </PanelRow>
+    </StageRow>
   );
 }
 
@@ -315,7 +320,7 @@ function RegistrySelect({ draft, onChange, connections, invalid }: { readonly dr
           <SelectItem key={each.id} value={each.id}>
             <span className="truncate">{each.label}</span>
             <small className="caption text-muted-foreground">{each.registry}</small>
-            {each.failing && <StatusBadge tone="failed" icon={false}>Error</StatusBadge>}
+            {each.failing && <ConnectionStatus tone="failed" label="Error" />}
           </SelectItem>
         ))}
         <SelectSeparator />
@@ -327,27 +332,29 @@ function RegistrySelect({ draft, onChange, connections, invalid }: { readonly dr
 
 function Note({ children }: { readonly children: ReactNode }) {
   return (
-    <PanelRow top>
+    <StageRow top>
       <Icon name="circle-alert" className="mt-0.5 shrink-0 text-muted-foreground" />
       <p className="small grow text-muted-foreground">{children}</p>
-    </PanelRow>
+    </StageRow>
   );
 }
 
 function PolicyRow({ external, policy, target, disabled, set }: { readonly external: boolean; readonly policy: Policy; readonly target: string; readonly disabled: boolean; readonly set: Props['set'] }) {
-  if (external) return <SettingRow label="Release policy" description="Not used — your CI decides when to ship." control={null} />;
+  if (external) return <StageSettingRow label="Release policy" description="Not used — your CI decides when to ship." control={null} />;
   return (
-    <ChoiceCards<Policy>
-      label="Release policy"
-      layout="grid"
-      value={policy}
-      disabled={disabled}
-      onChoose={(releasePolicy) => set({ releasePolicy })}
-      options={[
-        { value: 'manual', label: 'Manual train', badge: <Badge variant="outline">Default</Badge>, description: `You decide when what is on ${target} ships.` },
-        { value: 'auto_on_milestone', label: 'Auto on milestone', description: 'Relay cuts and verifies when a milestone finishes; publishing still waits for you.' },
-      ]}
-    />
+    <div className="-mx-4">
+      <ChoiceCards<Policy>
+        label="Release policy"
+        layout="grid"
+        value={policy}
+        disabled={disabled}
+        onChoose={(releasePolicy) => set({ releasePolicy })}
+        options={[
+          { value: 'manual', label: 'Manual train', badge: <Badge variant="outline">Default</Badge>, description: `You decide when what is on ${target} ships.` },
+          { value: 'auto_on_milestone', label: 'Auto on milestone', description: 'Relay cuts and verifies when a milestone finishes; publishing still waits for you.' },
+        ]}
+      />
+    </div>
   );
 }
 

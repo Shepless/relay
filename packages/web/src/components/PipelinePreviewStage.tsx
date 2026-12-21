@@ -5,13 +5,13 @@ import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { PipelineStage } from './PipelineStage';
+import { ConnectionStatus } from './McpCard';
+import { PipelineStage, StageRow, StageSettingRow } from './PipelineStage';
 import { Button } from './relay/Button';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Skeleton, TextLink } from './relay/Extras';
 import { Field, Input, Switch } from './relay/Form';
-import { PanelRow, SettingRow } from './relay/Panel';
-import { StatusBadge } from './relay/Status';
+import { EmptyState } from './relay/Panel';
 import { dockerHint, useHostTools } from './host-tools';
 import { filled, useDraft } from './SettingsPanel';
 
@@ -76,12 +76,35 @@ function composeHintOf(saved: PreviewConfig | null, docker: Parameters<typeof do
 const HEADER = { step: 3, title: 'Preview', sub: 'How you open and try running changes.' } as const;
 
 export function PipelinePreviewStage({ projectId }: { readonly projectId: string }) {
+  const [attempt, setAttempt] = useState(0);
+  return <PreviewStageBody key={attempt} projectId={projectId} onRetry={() => setAttempt((count) => count + 1)} />;
+}
+
+function PreviewStageBody({ projectId, onRetry }: { readonly projectId: string; readonly onRetry: () => void }) {
   const view = useView({ name: 'preview', projectId });
   const preview = useLastReady(view);
   if (preview === null) {
     return (
       <PipelineStage {...HEADER}>
-        {view.status === 'error' ? <PanelRow><p role="alert" className="small text-destructive">Could not read the preview.</p></PanelRow> : <PanelRow><span role="status" className="small text-muted-foreground">Reading preview…</span><Skeleton className="h-6 w-32" /></PanelRow>}
+        {view.status === 'error' ? (
+          <EmptyState
+            size="panel"
+            tone="error"
+            icon="circle-alert"
+            description="Could not read the preview."
+            action={<Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>}
+          />
+        ) : (
+          <StageRow>
+            <div role="status" aria-busy="true" aria-label="Loading preview" className="flex min-w-0 flex-1 items-center gap-3">
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <Skeleton className="h-3 w-2/5" />
+                <Skeleton className="h-2.5 w-3/5" />
+              </div>
+              <Skeleton className="h-7 w-20 rounded-sm" />
+            </div>
+          </StageRow>
+        )}
       </PipelineStage>
     );
   }
@@ -99,7 +122,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   const composeNote = composeHintOf(saved, useHostTools().docker);
   const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
   if (seed === null) {
-    return <PipelineStage {...HEADER}><PanelRow><small className="caption text-muted-foreground">Set by Lead as a {saved?.kind} preview</small></PanelRow></PipelineStage>;
+    return <PipelineStage {...HEADER}><StageRow><small className="caption text-muted-foreground">Set by Lead as a {saved?.kind} preview</small></StageRow></PipelineStage>;
   }
   const next = configOf(draft, saved);
   const save = () => {
@@ -112,43 +135,47 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   };
   return (
     <PipelineStage {...HEADER}>
-      <ChoiceCards<Kind>
-        label="Preview"
-        layout="compact"
-        value={draft.kind}
-        onChoose={(kind) => setDraft({ ...draft, kind })}
-        options={[
-          { value: 'local', label: 'Local dev server', icon: 'monitor' },
-          { value: 'compose', label: 'Docker Compose', icon: 'layers', disabled: composeNote !== undefined, hint: composeNote },
-          { value: 'url', label: 'External URL', icon: 'link-2' },
-          // a saved preview cannot be cleared through `preview.configure`, so Off is only a place to stay while none is set up
-          { value: 'off', label: 'Off', icon: 'monitor-off', disabled: saved !== null },
-        ]}
-      />
+      <div className="-mx-4">
+        <ChoiceCards<Kind>
+          label="Preview"
+          layout="compact"
+          value={draft.kind}
+          onChoose={(kind) => setDraft({ ...draft, kind })}
+          options={[
+            { value: 'local', label: 'Local dev server', icon: 'monitor' },
+            { value: 'compose', label: 'Docker Compose', icon: 'layers', disabled: composeNote !== undefined, hint: composeNote },
+            { value: 'url', label: 'External URL', icon: 'link-2' },
+            // a saved preview cannot be cleared through `preview.configure`, so Off is only a place to stay while none is set up
+            { value: 'off', label: 'Off', icon: 'monitor-off', disabled: saved !== null },
+          ]}
+        />
+      </div>
       <PreviewFields draft={draft} onChange={setDraft} />
       {saved !== null && <Running preview={preview} onOpen={() => navigate(projectHref(projectId, 'preview'))} />}
       {draft.kind !== 'off' && (
         <>
-          <SettingRow label="Restart preview on save" control={<Switch aria-label="Restart preview on save" checked={startNew} disabled={state.busy} onCheckedChange={setStartNew} />} />
-          <PanelRow className="justify-end">
+          <StageSettingRow label="Restart preview on save" control={<Switch aria-label="Restart preview on save" checked={startNew} disabled={state.busy} onCheckedChange={setStartNew} />} />
+          <StageRow className="justify-end">
             <Button size="sm" variant="primary" loading={state.busy} disabled={next === null || sameDraft(draft, seed)} onClick={save}>Save</Button>
-          </PanelRow>
+          </StageRow>
         </>
       )}
-      {state.error !== null && <PanelRow><p role="alert" className="small text-destructive">{state.error}</p></PanelRow>}
+      {state.error !== null && <StageRow><p role="alert" className="small text-destructive">{state.error}</p></StageRow>}
     </PipelineStage>
   );
 }
 
 function Running({ preview, onOpen }: { readonly preview: Preview; readonly onOpen: () => void }) {
   const running = preview.state === 'running';
+  const tone = running ? 'completed' : preview.state === 'failed' ? 'failed' : preview.state === 'starting' ? 'building' : 'planned';
+  const label = preview.state === 'stopped' ? 'Stopped' : preview.state === 'starting' ? 'Starting' : running ? 'Running' : 'Failed';
   return (
-    <PanelRow className="flex-wrap">
-      <StatusBadge tone={running ? 'completed' : preview.state === 'failed' ? 'failed' : preview.state === 'starting' ? 'building' : 'planned'}>{preview.state === 'stopped' ? 'Stopped' : preview.state === 'starting' ? 'Starting' : running ? 'Running' : 'Failed'}</StatusBadge>
+    <StageRow className="flex-wrap">
+      <ConnectionStatus tone={tone} label={label} />
       {preview.url !== null && <a href={preview.url} target="_blank" rel="noreferrer" className="small min-w-0 truncate font-mono text-primary underline-offset-4 hover:underline">{preview.url}</a>}
       <span className="flex-1" />
       <TextLink arrow onClick={onOpen}>Open Preview</TextLink>
-    </PanelRow>
+    </StageRow>
   );
 }
 
@@ -156,8 +183,8 @@ function PreviewFields({ draft, onChange }: { readonly draft: Draft; readonly on
   const field = (key: 'command' | 'composeFile' | 'primaryService' | 'url', label: string, placeholder: string) => (
     <Field label={label}><Input code aria-label={label} placeholder={placeholder} value={draft[key]} onChange={(event) => onChange({ ...draft, [key]: event.currentTarget.value })} /></Field>
   );
-  if (draft.kind === 'local') return <PanelRow top><div className="min-w-0 flex-1">{field('command', 'Run command', 'npm run dev')}</div></PanelRow>;
-  if (draft.kind === 'compose') return <PanelRow top><div className="grid min-w-0 flex-1 gap-2 md:grid-cols-2">{field('composeFile', 'Compose file', DEFAULT_COMPOSE_FILE)}{field('primaryService', 'Primary service', 'web')}</div></PanelRow>;
-  if (draft.kind === 'url') return <PanelRow top><div className="min-w-0 flex-1">{field('url', 'Preview URL', 'https://staging.example.com')}</div></PanelRow>;
-  return <PanelRow><p className="small text-muted-foreground">No preview — the Preview screen stays empty for this project.</p></PanelRow>;
+  if (draft.kind === 'local') return <StageRow top><div className="min-w-0 flex-1">{field('command', 'Run command', 'npm run dev')}</div></StageRow>;
+  if (draft.kind === 'compose') return <StageRow top><div className="grid min-w-0 flex-1 gap-2 md:grid-cols-2">{field('composeFile', 'Compose file', DEFAULT_COMPOSE_FILE)}{field('primaryService', 'Primary service', 'web')}</div></StageRow>;
+  if (draft.kind === 'url') return <StageRow top><div className="min-w-0 flex-1">{field('url', 'Preview URL', 'https://staging.example.com')}</div></StageRow>;
+  return <StageRow><p className="small text-muted-foreground">No preview — the Preview screen stays empty for this project.</p></StageRow>;
 }

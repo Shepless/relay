@@ -7,18 +7,19 @@ import { followLink, openSettings, settingsOverlayHref, useLocation } from '../l
 import { messageOf } from '../transport/error';
 import { cn } from '../ui/cn';
 import { useLastReady, useTransport, useView } from '../transport/react';
-import { Badge } from './relay/Badge';
+import { MCP_PRESETS, presetServers } from './mcp-presets';
+import { ConnectionStatus } from './McpCard';
+import { BrandIcon } from './relay/BrandIcon';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Switch } from './relay/Form';
-import { Icon } from './relay/Icon';
-import { PanelRow } from './relay/Panel';
-import { PipelineStage } from './PipelineStage';
+import { EmptyState, FlatList, FlatListRow, IconTile } from './relay/Panel';
+import { PipelineStage, StageRow } from './PipelineStage';
 import { SegmentedControl } from './relay/SegmentedControl';
-import { StatusBadge } from './relay/Status';
 
 type Bound = ReadonlyMap<string, McpRoleScope>;
 
+const GITHUB_PRESET = MCP_PRESETS.find((preset) => preset.id === 'github');
 const SCOPE_LABEL: Readonly<Record<McpRoleScope, string>> = { lead_and_playbooks: 'Lead & Playbooks', all_agents: 'All agents' };
 const SCOPE_ITEMS = MCP_ROLE_SCOPES.map((value) => ({ value, label: SCOPE_LABEL[value] }));
 const isScope = (value: string): value is McpRoleScope => MCP_ROLE_SCOPES.some((scope) => scope === value);
@@ -40,22 +41,28 @@ function offNote(server: McpServer, attachable: boolean): string {
   return mcpIsLarge(server) ? 'Off — large toolset, best kept on Lead & Playbooks' : 'Off — agents in this project can’t see it';
 }
 
-function BlockedBadge({ server }: { readonly server: McpServer }) {
-  const status = mcpCardStatus(server);
-  if (status !== 'error' && status !== 'auth_required') return null;
-  return <StatusBadge tone={BLOCKED_TONE[status]}>{status === 'error' ? 'Error' : 'Sign-in needed'}</StatusBadge>;
+function metaOf(server: McpServer, on: boolean, attachable: boolean): string {
+  const parts = [server.transport === 'http' ? 'HTTP' : 'stdio'];
+  if (server.toolCount !== null) parts.push(`${server.toolCount} ${server.toolCount === 1 ? 'tool' : 'tools'}`);
+  if (!on) parts.push(offNote(server, attachable));
+  return parts.join(' · ');
 }
 
-function ServerTitle({ server, attachable, on }: { readonly server: McpServer; readonly attachable: boolean; readonly on: boolean }) {
-  const http = server.transport === 'http';
-  return (
-    <span className="flex min-w-0 flex-wrap items-center gap-2 gap-y-1">
-      <span className={attachable || on ? 'label truncate' : 'label truncate text-muted-foreground'}>{server.name}</span>
-      <Badge variant="outline">{http ? 'HTTP' : 'Command'}</Badge>
-      {server.toolCount !== null && <Badge>{server.toolCount} {server.toolCount === 1 ? 'tool' : 'tools'}</Badge>}
-      {!attachable && <BlockedBadge server={server} />}
-    </span>
-  );
+function BlockedStatus({ server }: { readonly server: McpServer }) {
+  const status = mcpCardStatus(server);
+  if (status !== 'error' && status !== 'auth_required') return null;
+  return <ConnectionStatus tone={BLOCKED_TONE[status]} label={status === 'error' ? 'Error' : 'Sign-in needed'} />;
+}
+
+function ServerMark({ server }: { readonly server: McpServer }) {
+  if (GITHUB_PRESET !== undefined && presetServers(GITHUB_PRESET, [server]).length > 0) {
+    return (
+      <span className="grid size-7 shrink-0 place-items-center rounded-md bg-secondary text-foreground">
+        <BrandIcon name="github" size={16} />
+      </span>
+    );
+  }
+  return <IconTile icon={server.transport === 'http' ? 'globe' : 'terminal'} size="md" />;
 }
 
 function ServerRow({ server, scope, busy, onToggle, onScope }: {
@@ -72,36 +79,49 @@ function ServerRow({ server, scope, busy, onToggle, onScope }: {
   // the server's in-flight change, whose rollback would then restore the other's unconfirmed state
   const scopeItems = busy || !attachable ? SCOPE_ITEMS.map((item) => ({ ...item, disabled: true })) : SCOPE_ITEMS;
   return (
-    <PanelRow className="flex-wrap md:flex-nowrap">
-      <span className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-muted-foreground"><Icon name={server.transport === 'http' ? 'globe' : 'terminal'} /></span>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <ServerTitle server={server} attachable={attachable} on={on} />
-        {!on && <span className="small truncate text-muted-foreground">{offNote(server, attachable)}</span>}
+    <FlatListRow className="before:left-14 md:before:left-13">
+      <div className="grid min-h-12 min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-2.5 md:flex md:px-3 md:py-2">
+        <ServerMark server={server} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className={attachable || on ? 'label truncate' : 'label truncate text-muted-foreground'}>{server.name}</span>
+            {!attachable && <BlockedStatus server={server} />}
+          </span>
+          <span className="small truncate tabular-nums text-muted-foreground">{metaOf(server, on, attachable)}</span>
+        </div>
+        <div className="col-start-3 row-start-1 flex shrink-0 items-center md:order-last">
+          <Switch aria-label={`Enable ${server.name} for this project`} checked={on} disabled={busy || (!on && !attachable)} onCheckedChange={onToggle} />
+        </div>
+        {on && (
+          <div className="col-span-2 col-start-2 flex min-w-0 md:col-auto">
+            <SegmentedControl size="sm" aria-label={`${server.name} role scope`} items={scopeItems} value={scope} onValueChange={(next) => isScope(next) && onScope(next)} />
+          </div>
+        )}
       </div>
-      {on && <SegmentedControl size="sm" aria-label={`${server.name} role scope`} items={scopeItems} value={scope} onValueChange={(next) => isScope(next) && onScope(next)} />}
-      <Switch aria-label={`Enable ${server.name} for this project`} checked={on} disabled={busy || (!on && !attachable)} onCheckedChange={onToggle} />
-    </PanelRow>
+    </FlatListRow>
   );
 }
 
 function Empty() {
   return (
-    <PanelRow className="flex-col justify-center py-6 text-center">
-      <Icon name="plug" className="text-muted-foreground" />
-      <p className="small text-muted-foreground">Add connections with tools in System Settings → Connections to enable them for this project.</p>
-      <Button size="sm" iconRight="external-link" onClick={() => openSettings('connections', 'tools')}>Open Connections</Button>
-    </PanelRow>
+    <EmptyState
+      size="panel"
+      icon="plug"
+      description="Add connections with tools in System Settings → Connections to enable them for this project."
+      action={<Button size="sm" iconRight="external-link" onClick={() => openSettings('connections', 'tools')}>Open Connections</Button>}
+    />
   );
 }
 
 function ReadError({ error, onRetry }: { readonly error: string; readonly onRetry: () => void }) {
   return (
-    <PanelRow top>
-      <div className="flex min-w-0 flex-col items-start gap-3">
-        <p role="alert" className="text-sm break-words text-destructive">{error}</p>
-        <Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>
-      </div>
-    </PanelRow>
+    <EmptyState
+      size="panel"
+      tone="error"
+      icon="circle-alert"
+      description={error}
+      action={<Button size="sm" icon="rotate-cw" onClick={onRetry}>Try again</Button>}
+    />
   );
 }
 
@@ -155,24 +175,27 @@ export function ProjectMcpPanel({ projectId }: { readonly projectId: string }) {
   const { bound, error, busy, read, change } = useMcpBindings(projectId);
   if (servers === null || bound === null) {
     return (
-      <PipelineStage {...HEADER}>
-        {error === null ? <PanelRow><Skeleton className="h-8 w-full" /></PanelRow> : bound === null && <ReadError error={error} onRetry={read} />}
+      <PipelineStage {...HEADER} flush>
+        {error === null ? <StageRow><Skeleton className="h-10 w-full" /></StageRow> : bound === null && <ReadError error={error} onRetry={read} />}
       </PipelineStage>
     );
   }
   return (
-    <PipelineStage {...HEADER} actions={actionsOf(servers, bound)}>
-      {servers.length === 0 && <Empty />}
-      {servers.map((server) => (
-        <ServerRow
-          key={server.id} server={server} scope={bound.get(server.id)} busy={busy.has(server.id)}
-          // switching on omits the scope, so the host keeps one it already has or takes the server's default
-          onToggle={(enabled) => change(server.id, enabled, undefined, enabled ? server.defaultScope : undefined)}
-          onScope={(scope) => change(server.id, true, scope, scope)}
-        />
-      ))}
-      {servers.length > 0 && <PanelRow className="md:hidden"><ManageLink /></PanelRow>}
-      {error !== null && <PanelRow><p role="alert" className="small text-destructive">{error}</p></PanelRow>}
+    <PipelineStage {...HEADER} flush actions={actionsOf(servers, bound)}>
+      {servers.length === 0 ? <Empty /> : (
+        <FlatList aria-label="Agent tools" className="max-md:-mx-4">
+          {servers.map((server) => (
+            <ServerRow
+              key={server.id} server={server} scope={bound.get(server.id)} busy={busy.has(server.id)}
+              // switching on omits the scope, so the host keeps one it already has or takes the server's default
+              onToggle={(enabled) => change(server.id, enabled, undefined, enabled ? server.defaultScope : undefined)}
+              onScope={(scope) => change(server.id, true, scope, scope)}
+            />
+          ))}
+        </FlatList>
+      )}
+      {servers.length > 0 && <StageRow className="md:hidden"><ManageLink /></StageRow>}
+      {error !== null && <StageRow><p role="alert" className="small text-destructive">{error}</p></StageRow>}
     </PipelineStage>
   );
 }

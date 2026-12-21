@@ -82,7 +82,7 @@ test('Code & PRs saves each choice through release.settings, badges gh, shows th
 test('a failed release.settings read offers another try, and without a status gh reads as not connected', async () => {
   const screen = render();
   await screen.fail('release.settings', 'engine asleep');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Could not read: engine asleep');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not read: engine asleep');
   act(() => button('Try again').click());
   await screen.answer('release.settings', { settings: {} });
   expect([radio('Delivery mode', 'Pull request').disabled, radio('Delivery mode', 'Pull request').textContent]).toEqual([true, expect.stringContaining('gh not connected')]);

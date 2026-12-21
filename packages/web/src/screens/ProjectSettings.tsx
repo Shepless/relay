@@ -1,13 +1,14 @@
 import { formatCheckLabel, MAX_PROJECT_CHECKS, type RpcOutput } from '@relay-v3/contract';
-import { Fragment, useState } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { Button, IconButton } from '../components/relay/Button';
 import { Input } from '../components/relay/Form';
-import { Panel, PanelRow, SettingRow } from '../components/relay/Panel';
+import { Icon, type IconName } from '../components/relay/Icon';
+import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
-import { StatusBadge } from '../components/relay/Status';
+import { StatusIcon } from '../components/relay/Status';
 import { Tabs } from '../components/relay/Tabs';
 import { Page } from '../components/relay/Templates';
 import { Skeleton, TextLink } from '../components/relay/Extras';
@@ -55,9 +56,9 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
       {phone && tabs}
       <Page width="narrow" gap={4}>
         {phone && <Text variant="small" muted>{scope}</Text>}
-        {tab === 'general' && <Fragment key={projectId}><WorkflowSummary projectId={projectId} /><HouseRulesLink projectId={projectId} /><FileRetention projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
+        {tab === 'general' && <Fragment key={projectId}><ProjectDefaults projectId={projectId} /><Checks projectId={projectId} /></Fragment>}
         {tab === 'pipeline' && <ProjectPipelinePanel key={projectId} projectId={projectId} />}
-        {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><Engine projectId={projectId} /></Fragment>}
+        {tab === 'engine' && <Fragment key={projectId}><Backups projectId={projectId} /><EngineAndDanger projectId={projectId} /></Fragment>}
       </Page>
     </>
   );
@@ -69,57 +70,74 @@ function useProjectScope(projectId: string): string {
   return `Applies to ${project === undefined ? 'this project' : project.summary.title || project.projectId} only`;
 }
 
-function WorkflowSummary({ projectId }: { readonly projectId: string }) {
+/** One static icon-led hairline row inside a `FlatList`: control sits inline on desktop and drops full-width below md when `stack`. */
+function FlatSettingRow({ icon, iconClassName, label, description, control, stack = false, note }: {
+  readonly icon: IconName;
+  readonly iconClassName?: string;
+  readonly label: string;
+  readonly description?: ReactNode;
+  readonly control: ReactNode;
+  readonly stack?: boolean;
+  readonly note?: ReactNode;
+}) {
+  return (
+    <FlatListRow className="hover:bg-transparent focus-within:bg-transparent">
+      <div className={cn('flex min-h-12 min-w-0 gap-3 px-4 py-3 md:flex-row md:items-center md:px-3 md:py-2', stack ? 'flex-col' : 'flex-wrap items-center')}>
+        <span className={cn('flex w-5 shrink-0 justify-center text-muted-foreground', stack && 'max-md:hidden', iconClassName)}>
+          <Icon name={icon} size={16} />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="label">{label}</span>
+          {description != null && <span className="small text-muted-foreground">{description}</span>}
+        </div>
+        <div className={cn('flex items-center gap-2', stack ? 'w-full md:w-auto md:shrink-0' : 'shrink-0')}>{control}</div>
+      </div>
+      {note}
+    </FlatListRow>
+  );
+}
+
+/** General's three single-row defaults unified into one pure-flat hairline group. */
+function ProjectDefaults({ projectId }: { readonly projectId: string }) {
   const view = useView({ name: 'projectWorkflows', projectId });
   const rows = useLastReady(view)?.workflows;
   const overrides = rows?.filter((row) => row.overridden).length;
   const inherited = rows?.filter((row) => row.scope === 'global').length;
   const location = useLocation();
+  const socket = useTransport();
+  const retention = useRemote(() => socket.call('files.settings', { op: 'get' }, projectId));
   const manage = () => navigate(projectHref(projectId, 'settings', {
     ...Object.fromEntries(location.params), workflowScope: 'project', settings: 'workflows',
   }));
   return (
-    <Panel title="Workflows">
-      <SettingRow
-        label="Project workflows"
-        description={view.status === 'error' ? <span role="alert">{view.message}</span> : rows === undefined
-          ? <Skeleton className="h-4 w-36" />
-          : <span className="tabular-nums">{overrides} {overrides === 1 ? 'override' : 'overrides'} · {inherited} inherited</span>}
-        control={<Button size="sm" onClick={manage}>Manage</Button>}
-      />
-    </Panel>
-  );
-}
-
-/** House rules are edited once, in Documents; this only points there. */
-function HouseRulesLink({ projectId }: { readonly projectId: string }) {
-  return (
-    <Panel title="House rules">
-      <SettingRow
-        label="Rules every agent follows"
-        description="They live under Documents → House rules."
-        control={<TextLink arrow onClick={() => navigate(projectHref(projectId, 'documents', { tab: 'rules' }))}>Edit in Documents</TextLink>}
-      />
-    </Panel>
-  );
-}
-
-/** How long unlinked screenshots and uploads are kept before the nightly clean-up deletes them (the same setting as the Clean up sheet's). */
-function FileRetention({ projectId }: { readonly projectId: string }) {
-  const socket = useTransport();
-  const read = () => socket.call('files.settings', { op: 'get' }, projectId);
-  const retention = useRemote(read);
-  return (
-    <Panel title="File retention">
-      {retention.value === null ? (retention.busy && <PanelRow><Skeleton className="h-6 w-32" /></PanelRow>) : (
-        <SettingRow
+    <FlatGroup label="Project defaults" className="max-md:-mx-4">
+      <FlatList aria-label="Project defaults">
+        <FlatSettingRow
+          icon="workflow"
+          label="Project workflows"
+          description={view.status === 'error' ? <span role="alert">{view.message}</span> : rows === undefined
+            ? <Skeleton className="h-4 w-36" />
+            : <span className="tabular-nums">{overrides} {overrides === 1 ? 'override' : 'overrides'} · {inherited} inherited</span>}
+          control={<Button size="sm" onClick={manage}>Manage</Button>}
+        />
+        <FlatSettingRow
+          icon="file-text"
+          label="House rules"
+          description="Rules every agent follows. They live under Documents → House rules."
+          control={<TextLink arrow onClick={() => navigate(projectHref(projectId, 'documents', { tab: 'rules' }))}>Edit in Documents</TextLink>}
+        />
+        <FlatSettingRow
+          icon="eraser"
+          stack
           label="Auto-clean unlinked screenshots & uploads after"
           description="Living Docs and files attached to active milestones or slices are never deleted."
-          control={<RetentionSelect projectId={projectId} days={retention.value.retentionDays} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
+          control={retention.value === null
+            ? (retention.busy ? <Skeleton className="h-8 w-36" /> : null)
+            : <RetentionSelect projectId={projectId} days={retention.value.retentionDays} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
+          note={retention.error !== null ? <p role="alert" className="small px-4 pb-2.5 text-destructive md:px-3">{retention.error}</p> : null}
         />
-      )}
-      {retention.error !== null && <PanelRow><p role="alert" className="small text-destructive">{retention.error}</p></PanelRow>}
-    </Panel>
+      </FlatList>
+    </FlatGroup>
   );
 }
 
@@ -135,23 +153,26 @@ const sameChecks = (a: readonly CheckRow[], b: readonly CheckRow[]) => a.length 
 /** What the repository suggests, offered as one click while it is not what is saved. */
 function DetectedChecks({ detected, busy, onUse }: { readonly detected: readonly CheckRow[]; readonly busy: boolean; readonly onUse: () => void }) {
   return (
-    <PanelRow top>
-      <span className="min-w-0 flex-1 text-xs break-words text-muted-foreground">
+    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-card px-3 py-2 text-xs leading-[18px] text-muted-foreground max-md:mx-4">
+      <Icon name="search" size={14} className="shrink-0" />
+      <span className="min-w-0 flex-1 break-words">
         Found in the repository: {detected.map((check, at) => <Fragment key={at}>{at > 0 && ', '}<code className="font-mono text-foreground">{formatCheckLabel(check)}</code></Fragment>)}
       </span>
       <Button size="sm" disabled={busy} onClick={onUse}>Use detected</Button>
-    </PanelRow>
+    </div>
   );
 }
 
 /** One check: the folder it runs in (blank is the repository root), its command, and its removal. */
 function CheckEditRow({ row, placeholder, onChange, onRemove }: { readonly row: CheckRow; readonly placeholder: string; readonly onChange: (row: CheckRow) => void; readonly onRemove: () => void }) {
   return (
-    <PanelRow className="flex-col items-stretch md:flex-row md:items-center">
-      <Input code aria-label="Check folder" placeholder={ROOT_CWD} className="w-full md:w-44" value={row.cwd} onChange={(event) => onChange({ ...row, cwd: event.currentTarget.value })} />
-      <Input code aria-label="Check command" placeholder={placeholder} className="min-w-0 flex-1" value={row.command} onChange={(event) => onChange({ ...row, command: event.currentTarget.value })} />
-      <IconButton icon="trash-2" label="Remove check" size="sm" className="self-end md:self-auto" onClick={onRemove} />
-    </PanelRow>
+    <FlatListRow className="before:left-4 hover:bg-transparent focus-within:bg-transparent md:before:left-3">
+      <div className="grid min-h-12 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-4 py-3 md:flex md:px-3 md:py-2">
+        <Input code icon="folder" aria-label="Check folder" placeholder={ROOT_CWD} className="col-span-full w-full md:w-44 md:shrink-0" value={row.cwd} onChange={(event) => onChange({ ...row, cwd: event.currentTarget.value })} />
+        <Input code aria-label="Check command" placeholder={placeholder} className="min-w-0 flex-1" value={row.command} onChange={(event) => onChange({ ...row, command: event.currentTarget.value })} />
+        <IconButton icon="trash-2" label="Remove check" size="sm" onClick={onRemove} />
+      </div>
+    </FlatListRow>
   );
 }
 
@@ -161,22 +182,27 @@ function CheckActions({ count, dirty, valid, busy, saving, onAdd, onCancel, onSa
   readonly onAdd: () => void; readonly onCancel: () => void; readonly onSave: () => void;
 }) {
   return (
-    <PanelRow top className="flex-wrap">
+    <div className="flex flex-wrap items-center gap-2 pt-2.5 max-md:px-4">
       <Button size="sm" variant="ghost" icon="plus" disabled={count >= MAX_PROJECT_CHECKS} onClick={onAdd}>Add check</Button>
       {count > 1 && <Text muted variant="small" className="min-w-0 flex-1 basis-full md:basis-0">Slice builds and merges run root checks and changed subfolder checks (or all checks if shared files changed).</Text>}
       <span className="flex-1" />
       {dirty && <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>}
       <Button size="sm" variant="primary" loading={saving} disabled={!dirty || !valid || busy} onClick={onSave}>Save</Button>
-    </PanelRow>
+    </div>
   );
 }
 
-/** The baseline badge and the button that runs every saved check. */
+/** The calm baseline glyph + word and the button that runs every saved check. */
 function CheckRun({ standing, count, disabled, running, onRun }: { readonly standing: ReturnType<typeof standingOf>; readonly count: number; readonly disabled: boolean; readonly running: boolean; readonly onRun: () => void }) {
   return (
     <>
-      {standing && <StatusBadge tone={standing.tone}>{standing.text}</StatusBadge>}
-      <Button size="sm" disabled={disabled} onClick={onRun}>{running ? 'Running…' : count > 1 ? 'Run all' : 'Run check'}</Button>
+      {standing && (
+        <span className={cn('inline-flex shrink-0 items-center gap-1.5 text-xs font-medium whitespace-nowrap', standing.tone === 'failed' ? 'text-destructive' : 'text-foreground')}>
+          <StatusIcon tone={standing.tone} size={14} />
+          <span>{standing.text}</span>
+        </span>
+      )}
+      <Button size="sm" icon="play" loading={running} disabled={disabled} onClick={onRun}>{running ? 'Running…' : count > 1 ? 'Run all' : 'Run check'}</Button>
     </>
   );
 }
@@ -210,17 +236,40 @@ function Checks({ projectId }: { readonly projectId: string }) {
   };
   const save = (checks: readonly CheckRow[]) => send('save', () => socket.call('pipeline.tests', { op: 'set', checks: checks.map(normalized) }, projectId));
   const standing = standingOf(tests.value);
+  const runAll = () => send('run', () => socket.call('pipeline.tests', { op: 'run' }, projectId), 'The check could not run');
   return (
-    <Panel
-      title="Checks"
-      actions={<CheckRun standing={standing} count={saved.length} disabled={saved.length === 0 || editor.dirty || tests.busy} running={mode === 'run'} onRun={() => send('run', () => socket.call('pipeline.tests', { op: 'run' }, projectId), 'The check could not run')} />}
+    <FlatGroup
+      label="Checks"
+      count={saved.length > 0 ? saved.length : undefined}
+      className="max-md:-mx-4"
+      actions={<CheckRun standing={standing} count={saved.length} disabled={saved.length === 0 || editor.dirty || tests.busy} running={mode === 'run'} onRun={runAll} />}
     >
-      {tests.value === null ? (tests.busy && <PanelRow><Skeleton className="h-6 w-32" /></PanelRow>) : (
-        <CheckList editor={editor} placeholder={tests.value.detectedCommand ?? 'npm run check'} busy={tests.busy} saving={mode === 'save'} onSave={() => save(editor.draft)} />
+      <ChecksBody tests={tests} editor={editor} saving={mode === 'save'} saved={saved} detected={detected} onSave={save} />
+    </FlatGroup>
+  );
+}
+
+/** Loading shimmer, check rows (or inline empty state), detected strip, and any error. */
+function ChecksBody({ tests, editor, saving, saved, detected, onSave }: {
+  readonly tests: ReturnType<typeof useRemote<Tests>>;
+  readonly editor: ReturnType<typeof useCheckDraft>;
+  readonly saving: boolean;
+  readonly saved: readonly CheckRow[];
+  readonly detected: readonly CheckRow[];
+  readonly onSave: (checks: readonly CheckRow[]) => void;
+}) {
+  return (
+    <>
+      {tests.value === null ? (tests.busy && (
+        <div role="status" aria-busy="true" aria-label="Loading checks" className="px-4 py-2 md:px-0">
+          <Skeleton className="h-9 w-full" />
+        </div>
+      )) : (
+        <CheckList editor={editor} placeholder={tests.value.detectedCommand ?? 'npm run check'} busy={tests.busy} saving={saving} onSave={() => onSave(editor.draft)} />
       )}
-      {detected.length > 0 && !sameChecks(detected, saved) && <DetectedChecks detected={detected} busy={tests.busy} onUse={() => save(detected)} />}
-      {tests.error !== null && <PanelRow><p role="alert" className="small text-destructive">{tests.error}</p></PanelRow>}
-    </Panel>
+      {detected.length > 0 && !sameChecks(detected, saved) && <DetectedChecks detected={detected} busy={tests.busy} onUse={() => onSave(detected)} />}
+      {tests.error !== null && <p role="alert" className="small mt-2 text-destructive max-md:px-4">{tests.error}</p>}
+    </>
   );
 }
 
@@ -228,10 +277,17 @@ function Checks({ projectId }: { readonly projectId: string }) {
 function CheckList({ editor, placeholder, busy, saving, onSave }: { readonly editor: ReturnType<typeof useCheckDraft>; readonly placeholder: string; readonly busy: boolean; readonly saving: boolean; readonly onSave: () => void }) {
   return (
     <>
-      {editor.draft.length === 0 && <PanelRow><Text muted variant="small">No checks configured. Add a check or use what Relay detected below.</Text></PanelRow>}
-      {editor.draft.map((row, at) => (
-        <CheckEditRow key={at} row={row} placeholder={placeholder} onChange={(next) => editor.change(at, next)} onRemove={() => editor.remove(at)} />
-      ))}
+      {editor.draft.length === 0 ? (
+        <div className="max-md:px-4">
+          <EmptyState size="inline" description="No checks configured. Add a check or use what Relay detected below." />
+        </div>
+      ) : (
+        <FlatList aria-label="Checks">
+          {editor.draft.map((row, at) => (
+            <CheckEditRow key={at} row={row} placeholder={placeholder} onChange={(next) => editor.change(at, next)} onRemove={() => editor.remove(at)} />
+          ))}
+        </FlatList>
+      )}
       <CheckActions count={editor.draft.length} dirty={editor.dirty} valid={editor.valid} busy={busy} saving={saving} onAdd={editor.add} onCancel={editor.cancel} onSave={onSave} />
     </>
   );
@@ -257,24 +313,50 @@ function Backups({ projectId }: { readonly projectId: string }) {
   const list = [...(backups.value?.backups ?? [])].sort((a, b) => b.at - a.at);
   return (
     <>
-      <Panel title="Backups" actions={<Button size="sm" disabled={backups.busy} onClick={create}>{creating ? 'Backing up…' : 'Backup now'}</Button>}>
-        {backups.value === null && backups.busy && <PanelRow><Skeleton className="h-6 w-32" /></PanelRow>}
-        {backups.value !== null && list.length === 0 && <PanelRow><span className="text-sm text-muted-foreground">No backups yet</span></PanelRow>}
-        {list.length > 0 && (
-          <ul className="divide-y divide-border">
-            {list.map((backup) => (
-              <li key={backup.id}>
-                <PanelRow>
-                  <span className="min-w-0 flex-1 truncate text-sm">{when(backup.at)}</span>
-                  <span className="caption text-muted-foreground">{size(backup.bytes)}</span>
-                  <Button size="sm" variant="ghost" disabled={backups.busy} onClick={() => setRestoring(backup)}>Restore</Button>
-                </PanelRow>
-              </li>
-            ))}
-          </ul>
+      <FlatGroup
+        label="Backups"
+        count={backups.value !== null ? list.length : undefined}
+        className="max-md:-mx-4"
+        actions={<Button size="sm" icon="archive" loading={creating} disabled={backups.busy} onClick={create}>{creating ? 'Backing up…' : 'Backup now'}</Button>}
+      >
+        {backups.value === null && backups.busy && (
+          <div role="status" aria-busy="true" aria-label="Loading backups" className="px-4 py-2 md:px-0">
+            <Skeleton className="h-12 w-full" />
+          </div>
         )}
-        {backups.error !== null && <PanelRow><p role="alert" className="small text-destructive">{backups.error}</p></PanelRow>}
-      </Panel>
+        {backups.value !== null && list.length === 0 && (
+          <div className="max-md:px-4">
+            <EmptyState size="inline" description="No backups yet" />
+          </div>
+        )}
+        {list.length > 0 && (
+          <FlatList aria-label="Backups">
+            {list.map((backup) => (
+              <FlatListRow key={backup.id} className="group/backup">
+                <div className="flex min-h-12 min-w-0 items-center gap-3 px-4 py-2 md:min-h-11 md:px-3">
+                  <span className="flex w-5 shrink-0 justify-center text-muted-foreground">
+                    <Icon name="archive" size={16} />
+                  </span>
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <span className="label truncate tabular-nums">{when(backup.at)}</span>
+                    <span className="caption tabular-nums text-muted-foreground">{size(backup.bytes)}</span>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={backups.busy}
+                    className="transition-opacity md:opacity-0 md:group-hover/backup:opacity-100 md:group-focus-within/backup:opacity-100"
+                    onClick={() => setRestoring(backup)}
+                  >
+                    Restore
+                  </Button>
+                </div>
+              </FlatListRow>
+            ))}
+          </FlatList>
+        )}
+        {backups.error !== null && <p role="alert" className="small mt-2 text-destructive max-md:px-4">{backups.error}</p>}
+      </FlatGroup>
       <ConfirmModal
         open={restoring !== null}
         title="Restore backup?"
@@ -288,7 +370,7 @@ function Backups({ projectId }: { readonly projectId: string }) {
 }
 
 /** Restarting the project's engine, and removing the project from Relay; once removed, the app's redirect replaces this page with Home. */
-function Engine({ projectId }: { readonly projectId: string }) {
+function EngineAndDanger({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const path = useLastReady(useView({ name: 'projects' }))?.projects.find((project) => project.projectId === projectId)?.path ?? null;
   const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
@@ -304,21 +386,26 @@ function Engine({ projectId }: { readonly projectId: string }) {
   };
   return (
     <>
-      <Panel title="Engine">
-        <SettingRow label="Restart engine" description="Running work resumes after the restart" control={<Button size="sm" disabled={restarting} onClick={restart}>{restarting ? 'Restarting…' : 'Restart'}</Button>} />
-        {outcome !== null && (
-          <PanelRow>
-            <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>{outcome.text}</p>
-          </PanelRow>
-        )}
-      </Panel>
-      <Panel title="Remove project">
-        <SettingRow
-          label="Remove this project from Relay"
-          description="You choose whether its files are deleted too"
-          control={<Button size="sm" variant="danger" disabled={restarting} onClick={() => setRemoving({ projectId, path })}>Remove</Button>}
-        />
-      </Panel>
+      <FlatGroup label="Engine & danger zone" className="max-md:-mx-4">
+        <FlatList aria-label="Engine & danger zone">
+          <FlatSettingRow
+            icon="refresh-cw"
+            label="Restart engine"
+            description="Running work resumes after the restart"
+            control={<Button size="sm" loading={restarting} disabled={restarting} onClick={restart}>{restarting ? 'Restarting…' : 'Restart'}</Button>}
+            note={outcome !== null ? (
+              <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('px-4 pb-2.5 text-sm md:px-3', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>{outcome.text}</p>
+            ) : null}
+          />
+          <FlatSettingRow
+            icon="trash-2"
+            iconClassName="text-destructive"
+            label="Remove this project from Relay"
+            description="You choose whether its files are deleted too"
+            control={<Button size="sm" variant="danger" disabled={restarting} onClick={() => setRemoving({ projectId, path })}>Remove</Button>}
+          />
+        </FlatList>
+      </FlatGroup>
       <RemoveProjectDialog target={removing} onClose={() => setRemoving(null)} />
     </>
   );
