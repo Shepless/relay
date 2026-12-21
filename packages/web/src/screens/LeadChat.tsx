@@ -30,6 +30,7 @@ import { StatusCard } from '../components/StatusCard';
 import { UsageCard } from '../components/UsageCard';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
 import { navigate, openSettings, projectHref, workHref } from '../layouts/nav';
+import { usePendingLeadDraft } from '../components/architecture/lead-draft-handoff';
 import { usePendingDiffComments } from '../components/diff/lead-handoff';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useStore } from '../transport/store';
@@ -111,10 +112,19 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const queue = useQueueActions(socket, projectId, opened, fail, clearError, setRewound);
   const slice = useSliceOpener(projectId);
   const pendingDiff = usePendingDiffComments(projectId);
+  const pendingDraft = usePendingLeadDraft(projectId);
   // comments handed over from a slice opened over this chat: close it so the chips show
   useEffect(() => {
     if (pendingDiff.chips.length > 0) slice.close();
   }, [pendingDiff.chips, slice.close]);
+  // wait until the Lead thread settles so useKeptDraft does not wipe a pre-filled handoff brief
+  useEffect(() => {
+    if (!thread.known || pendingDraft.draft === null) return;
+    const text = pendingDraft.consume();
+    if (text === null) return;
+    slice.close();
+    setRewound({ text });
+  }, [thread.known, opened, pendingDraft.draft, pendingDraft.consume, slice.close]);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
   const shownRun = useShownRun();

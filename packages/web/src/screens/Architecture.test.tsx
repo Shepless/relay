@@ -2,6 +2,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
+import { pendingLeadDraft, setPendingLeadDraft } from '../components/architecture/lead-draft-handoff';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { Architecture } from './Architecture';
 
@@ -129,6 +130,7 @@ const renderPage = (phone = false) => {
 afterEach(() => {
   unmountPages();
   vi.useRealTimers();
+  setPendingLeadDraft('p-a', null);
   window.location.hash = '';
   delete (window as Partial<Window>).matchMedia;
 });
@@ -229,15 +231,10 @@ test('bento lens switching updates labels and tile popover triggers Fix with Lea
 
   click(body('button[data-bento-tile="t-sub"]')[0]);
   click(body('[role="dialog"] button').find((el) => el.textContent?.includes('Fix with Lead')));
-  const leadId = '11111111-1111-4111-8111-111111111111';
-  await screen.answer('chat.open', { sessionId: leadId });
-  await screen.fail('chat.send', 'Send failed');
-  click(btn('Try again'));
-  await screen.answer('chat.open', { sessionId: leadId });
-  expect(screen.calls('chat.send')[1]).toEqual(screen.calls('chat.send')[0]);
-  await screen.answer('chat.send', { ok: true });
-  expect(screen.calls('chat.send')[0]).toMatchObject({ kind: 'message', sessionId: leadId });
-  expect(document.body.textContent).toContain('Sent to Lead');
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  expect(pendingLeadDraft('p-a')).toContain('subscriptions.ts');
+  expect(pendingLeadDraft('p-a')).toContain('packages/server/src/subscriptions.ts');
+  expect(screen.calls('chat.send')).toEqual([]);
 
   click(btn('Most edited'));
   expect(body('button[data-bento-tile="t-runner"]')[0]?.textContent).toContain('14 edits');
@@ -300,4 +297,169 @@ test('renders first-run, checking progress, and retryable error states', async (
   expect(failed.calls('architecture.get')).toHaveLength(2);
   await failed.answer('architecture.get', sampleView());
   expect(document.body.textContent).toContain('94%');
+});
+
+test('Worth fixing hands off Fix/Update with Lead briefs to Lead Chat draft and handles Keep as-is + collapsible Undo', async () => {
+  const screen = renderPage(false);
+  const findings: ArchView['findings'] = [
+    ...sampleView().findings,
+    {
+      key: 'tools-split',
+      kind: 'split_across_files',
+      label: 'Split across 4 files',
+      severity: 'watch',
+      subject: 'tools.ts + 3 linked files',
+      path: 'packages/engine/src/tools.ts',
+      partId: 'engine',
+      why: 'Adding one Lead tool means editing 4 files at once.',
+      stats: 'edited together 11 of 12 times',
+      linkedFiles: ['packages/engine/src/registry.ts'],
+      actionLabel: 'Fix with Lead',
+      keptAsIs: false,
+      note: null,
+    },
+    {
+      key: 'doc-storage',
+      kind: 'outdated_doc',
+      label: 'Outdated doc',
+      severity: 'info',
+      subject: 'docs/v3-storage.md',
+      path: 'docs/v3-storage.md',
+      partId: null,
+      why: 'Lists 31 project tables; the code now has 32.',
+      stats: 'updated 12 days ago',
+      linkedFiles: [],
+      actionLabel: 'Update with Lead',
+      keptAsIs: false,
+      note: null,
+    },
+    {
+      key: 'kept-one',
+      kind: 'mixed_responsibilities',
+      label: 'Mixed responsibilities',
+      severity: 'watch',
+      subject: 'session.ts',
+      path: 'packages/engine/src/acp/session.ts',
+      partId: 'engine',
+      why: 'Starts AI sessions and also tracks usage.',
+      stats: '575 lines · 2 failed builds',
+      linkedFiles: [],
+      actionLabel: 'Fix with Lead',
+      keptAsIs: true,
+      note: 'Acceptable for now',
+    },
+  ];
+  await screen.answer('architecture.get', sampleView({ findings }));
+
+  const section = document.body.querySelector('section[aria-labelledby="arch-worth-fixing-heading"]')!;
+  expect(section.textContent).toContain('Too much in one file');
+  expect(section.textContent).toContain('Split across 4 files');
+  expect(section.textContent).toContain('Outdated doc');
+  expect(section.querySelector('[data-finding-key="kept-one"]')).toBeNull();
+  expect(section.textContent).toContain('1 item marked "Keep as-is"');
+
+  click(section.querySelector('[data-finding-key="doc-storage"] button'));
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  expect(pendingLeadDraft('p-a')).toContain('refresh docs/v3-storage.md');
+  expect(screen.calls('chat.send')).toEqual([]);
+
+  const keepBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="tools-split"] button'))
+    .find((el) => el.textContent?.trim() === 'Keep as-is');
+  click(keepBtn);
+  expect(screen.calls('architecture.act')[0]).toEqual({
+    op: 'keepAsIs',
+    findingKey: 'tools-split',
+    keptAsIs: true,
+    note: null,
+    windowDays: 30,
+  });
+  await screen.answer('architecture.act', sampleView({
+    findings: findings.map((f) => (f.key === 'tools-split' ? { ...f, keptAsIs: true } : f)),
+  }));
+  expect(section.textContent).toContain('2 items marked "Keep as-is"');
+
+  const toggle = Array.from(section.querySelectorAll<HTMLElement>('button'))
+    .find((el) => el.textContent?.includes('2 items marked "Keep as-is"'));
+  click(toggle);
+  expect(section.querySelector('[data-finding-key="kept-one"]')).not.toBeNull();
+  const undoBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="kept-one"] button'))
+    .find((el) => el.textContent?.trim() === 'Undo');
+  click(undoBtn);
+  expect(screen.calls('architecture.act')[1]).toEqual({
+    op: 'keepAsIs',
+    findingKey: 'kept-one',
+    keptAsIs: false,
+    note: 'Acceptable for now',
+    windowDays: 30,
+  });
+});
+
+test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mobile with Back unwind', async () => {
+  const drillView = sampleView({
+    parts: sampleView().parts.map((part) => (part.id === 'engine' ? {
+      ...part,
+      overview: 'Project Engine does the real work for one project.',
+      flowSteps: [
+        { order: 1, folder: 'pipeline/', name: 'Slice Pipeline', summary: 'Plans, builds and tests slices', tone: 'trouble', statusLabel: 'runner.ts', topFile: 'packages/engine/src/pipeline/runner.ts' },
+        { order: 2, folder: 'tools/', name: 'Relay Tools', summary: 'Actions AI builders can take', tone: 'watch', statusLabel: 'tools.ts', topFile: 'packages/engine/src/tools/tools.ts' },
+      ],
+    } : part)),
+    files: [
+      { path: 'packages/engine/src/pipeline/runner.ts', name: 'runner.ts', partId: 'engine', folder: 'pipeline/', lines: 842, complexity: 28, edits: 14, failedBuilds: 4, imports: [], importedByCount: 3, tone: 'trouble', subtitle: '842 lines · 4 failed builds' },
+      { path: 'packages/engine/src/tools/tools.ts', name: 'tools.ts', partId: 'engine', folder: 'tools/', lines: 520, complexity: 16, edits: 12, failedBuilds: 0, imports: [], importedByCount: 2, tone: 'watch', subtitle: '520 lines' },
+      { path: 'packages/engine/src/tools/registry.ts', name: 'registry.ts', partId: 'engine', folder: 'tools/', lines: 220, complexity: 8, edits: 11, failedBuilds: 0, imports: [], importedByCount: 1, tone: 'calm', subtitle: '220 lines' },
+    ],
+    coChangeGroups: [
+      { primaryFile: 'packages/engine/src/tools/tools.ts', files: ['packages/engine/src/tools/tools.ts', 'packages/engine/src/tools/registry.ts'], sharedCommits: 11, totalCommits: 12, affinity: 0.92, label: 'tools.ts + 1 linked file', detail: 'Edited together 11 of 12 times' },
+    ],
+    findings: [
+      ...sampleView().findings,
+      {
+        key: 'engine-runner',
+        kind: 'hard_to_change_safely',
+        label: 'Hard to change safely',
+        severity: 'trouble',
+        subject: 'runner.ts',
+        path: 'packages/engine/src/pipeline/runner.ts',
+        partId: 'engine',
+        why: 'Every slice step passes through this file.',
+        stats: '842 lines · 4 failed builds',
+        linkedFiles: [],
+        actionLabel: 'Fix with Lead',
+        keptAsIs: false,
+        note: null,
+      },
+    ],
+  });
+
+  setPhone(false);
+  window.location.hash = '#/p/p-a/architecture?part=engine';
+  const desktop = renderOnWire(<Architecture projectId="p-a" />);
+  await desktop.answer('architecture.get', drillView);
+  expect(document.body.querySelector('aside[aria-label="Parts"]')).not.toBeNull();
+  expect(document.body.textContent).toContain('All parts / Project Engine');
+  expect(document.body.textContent).toContain('Project Engine does the real work for one project.');
+  expect(body('[data-flow-step]')).toHaveLength(2);
+  expect(document.body.querySelector('[data-drill-tile="registry.ts"]')?.getAttribute('data-linked')).toBe('true');
+  const drillList = document.body.querySelector('section[aria-label="Worth fixing here"]')!;
+  expect(drillList.textContent).toContain('runner.ts');
+  expect(drillList.textContent).not.toContain('subscriptions.ts');
+
+  const serverOption = body('[role="option"]').find((el) => el.textContent?.includes('Host Server'));
+  click(serverOption);
+  expect(window.location.hash).toBe('#/p/p-a/architecture?part=server');
+
+  click(document.body.querySelector('button[aria-label="Back to All parts"]'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture');
+  unmountPages();
+
+  setPhone(true);
+  window.location.hash = '#/p/p-a/architecture?part=engine';
+  const mobile = renderOnWire(<Architecture projectId="p-a" />);
+  await mobile.answer('architecture.get', drillView);
+  expect(document.body.querySelector('aside[aria-label="Parts"]')).toBeNull();
+  expect(document.body.querySelector('button[aria-label="Back to All parts"]')).not.toBeNull();
+  expect(document.body.textContent).toContain('How work moves through it');
+  click(document.body.querySelector('button[aria-label="Back to All parts"]'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture');
 });

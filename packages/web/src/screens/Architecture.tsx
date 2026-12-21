@@ -1,9 +1,12 @@
 import type { ArchitectureWindowDays, RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArchitecturePartDrill } from '../components/architecture/ArchitecturePartDrill';
 import { CodebaseBentoMap } from '../components/architecture/CodebaseBentoMap';
 import { HealthStrip } from '../components/architecture/HealthStrip';
+import { enqueueLeadDraftHandoff } from '../components/architecture/lead-draft-handoff';
 import { SystemFlowMap } from '../components/architecture/SystemFlowMap';
-import type { ArchitectureFinding, ArchitectureTile, ArchitectureView } from '../components/architecture/tone';
+import type { ArchitectureFinding, ArchitecturePart, ArchitectureTile, ArchitectureView } from '../components/architecture/tone';
+import { buildTileBrief, WorthFixingList } from '../components/architecture/WorthFixingList';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { Icon, Spinner } from '../components/relay/Icon';
@@ -44,7 +47,7 @@ function parseWindow(raw: string): ArchitectureWindowDays {
 
 /**
  * Architecture (`#/p/<id>/architecture`): plain-English codebase health strip, smooth Bezier
- * system flow map, proportional Bento Heatmap, and First-run / Checking / Shimmer / Error states.
+ * system flow map, proportional Bento Heatmap, plain-English Worth Fixing actions, and `?part=` drill-down.
  */
 export function Architecture({ projectId }: { readonly projectId: string }) {
   return <ProjectArchitecture key={projectId} projectId={projectId} />;
@@ -277,6 +280,12 @@ function ArchitectureBody({ projectId, loaded, activeView, selectedPartId, busyA
         onFixWithLead={onFixWithLead}
         onKeepAsIs={onKeepAsIs}
       />
+      <WorthFixingList
+        projectId={projectId}
+        findings={activeView.findings}
+        busyAction={busyAction !== null}
+        onKeepAsIs={onKeepAsIs}
+      />
     </div>
   );
 }
@@ -318,6 +327,11 @@ function ArchitectureNotices({ projectId, actionError, checkingError, lead, runA
   );
 }
 
+function findDrilledPart(view: ArchitectureView | null, partId: string | null): ArchitecturePart | null {
+  if (view === null || !view.hasSnapshot || partId === null) return null;
+  return view.parts.find((part) => part.id === partId) ?? null;
+}
+
 function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const phone = useMediaQuery(BELOW_MD);
@@ -344,6 +358,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
 
   const activeView = loaded.status === 'ready' && loaded.windowDays === windowDays ? loaded.view : null;
   const isChecking = activeView?.checking.active === true;
+  const drilledPart = findDrilledPart(activeView, selectedPartId);
 
   useEffect(() => {
     if (!isChecking) return;
@@ -372,40 +387,113 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
       .catch((error: unknown) => setLead({ phase: 'failed', message: messageOf(error), text }));
   }, [socket, projectId, lead.phase]);
 
+  const handleKeepAsIs = useCallback(
+    (finding: ArchitectureFinding) => runAct({ op: 'keepAsIs', findingKey: finding.key, keptAsIs: !finding.keptAsIs, note: finding.note ?? null }),
+    [runAct],
+  );
+
+  if (phone && activeView !== null && drilledPart !== null) {
+    return (
+      <ArchitecturePartDrill
+        projectId={projectId}
+        view={activeView}
+        part={drilledPart}
+        phone
+        busyAction={busyAction !== null}
+        onKeepAsIs={handleKeepAsIs}
+      />
+    );
+  }
+
+  return (
+    <DesktopArchitectureShell
+      projectId={projectId}
+      phone={phone}
+      windowDays={windowDays}
+      loaded={loaded}
+      activeView={activeView}
+      drilledPart={drilledPart}
+      selectedPartId={selectedPartId}
+      busyAction={busyAction}
+      isChecking={isChecking}
+      actionError={actionError}
+      lead={lead}
+      onWindow={setWindowDays}
+      onRunAct={runAct}
+      onRetryLoad={() => loadView(windowDays)}
+      onAskLead={askLead}
+      onKeepAsIs={handleKeepAsIs}
+    />
+  );
+}
+
+interface DesktopShellProps {
+  readonly projectId: string;
+  readonly phone: boolean;
+  readonly windowDays: ArchitectureWindowDays;
+  readonly loaded: Loaded;
+  readonly activeView: ArchitectureView | null;
+  readonly drilledPart: ArchitecturePart | null;
+  readonly selectedPartId: string | null;
+  readonly busyAction: 'scan' | 'analyze' | 'keep' | null;
+  readonly isChecking: boolean;
+  readonly actionError: ActionFailure | null;
+  readonly lead: LeadState;
+  readonly onWindow: (days: ArchitectureWindowDays) => void;
+  readonly onRunAct: (payload: ArchitectureAction) => void;
+  readonly onRetryLoad: () => void;
+  readonly onAskLead: (text: string) => void;
+  readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
+}
+
+function DesktopArchitectureShell(props: DesktopShellProps) {
+  const { activeView, drilledPart, busyAction, loaded, isChecking, onRunAct } = props;
+  const checkingError = busyAction === null ? activeView?.checking.error ?? null : null;
   return (
     <>
       <ArchitectureHeader
-        phone={phone}
-        windowDays={windowDays}
+        phone={props.phone}
+        windowDays={props.windowDays}
         activeView={activeView}
         scanningBusy={busyAction === 'scan' || busyAction === 'keep' || loaded.status === 'loading'}
         checkingBusy={isChecking || busyAction === 'analyze'}
-        onWindow={setWindowDays}
-        onAnalyze={() => runAct({ op: 'analyze' })}
-        onScan={() => runAct({ op: 'scan' })}
+        onWindow={props.onWindow}
+        onAnalyze={() => onRunAct({ op: 'analyze' })}
+        onScan={() => onRunAct({ op: 'scan' })}
       />
 
       <Page gap={6}>
         <ArchitectureNotices
-          projectId={projectId}
-          actionError={actionError}
-          checkingError={busyAction === null ? activeView?.checking.error ?? null : null}
-          lead={lead}
-          runAct={activeView ? runAct : undefined}
-          retryLead={loaded.status === 'failed' ? undefined : askLead}
+          projectId={props.projectId}
+          actionError={props.actionError}
+          checkingError={checkingError}
+          lead={props.lead}
+          runAct={activeView ? onRunAct : undefined}
+          retryLead={loaded.status === 'failed' ? undefined : props.onAskLead}
         />
-        <ArchitectureBody
-          projectId={projectId}
-          loaded={loaded}
-          activeView={activeView}
-          selectedPartId={selectedPartId}
-          busyAction={busyAction}
-          onRetryLoad={() => loadView(windowDays)}
-          onScan={() => runAct({ op: 'scan' })}
-          onAskLead={askLead}
-          onFixWithLead={(tile, finding) => askLead(`Please review ${tile.label} (${tile.path}) from the Architecture map and propose a small, safe cleanup slice.\n\nWhy it stands out: ${finding?.why ?? tile.subtitle}`)}
-          onKeepAsIs={(finding) => runAct({ op: 'keepAsIs', findingKey: finding.key, keptAsIs: !finding.keptAsIs, note: finding.note ?? null })}
-        />
+        {activeView !== null && drilledPart !== null ? (
+          <ArchitecturePartDrill
+            projectId={props.projectId}
+            view={activeView}
+            part={drilledPart}
+            phone={false}
+            busyAction={busyAction !== null}
+            onKeepAsIs={props.onKeepAsIs}
+          />
+        ) : (
+          <ArchitectureBody
+            projectId={props.projectId}
+            loaded={loaded}
+            activeView={activeView}
+            selectedPartId={props.selectedPartId}
+            busyAction={busyAction}
+            onRetryLoad={props.onRetryLoad}
+            onScan={() => onRunAct({ op: 'scan' })}
+            onAskLead={props.onAskLead}
+            onFixWithLead={(tile, finding) => enqueueLeadDraftHandoff(props.projectId, buildTileBrief(tile, finding))}
+            onKeepAsIs={props.onKeepAsIs}
+          />
+        )}
       </Page>
     </>
   );
