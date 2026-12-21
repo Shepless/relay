@@ -30,6 +30,7 @@ const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ d
 const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
 const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((module) => ({ default: module.ProjectSettings })));
 const Documents = lazy(() => import('./screens/Documents').then((module) => ({ default: module.Documents })));
+const Architecture = lazy(() => import('./screens/Architecture').then((module) => ({ default: module.Architecture })));
 const Triggers = lazy(() => import('./screens/Triggers').then((module) => ({ default: module.Triggers })));
 const Efficiency = lazy(() => import('./screens/Efficiency').then((module) => ({ default: module.Efficiency })));
 
@@ -336,6 +337,7 @@ const PROJECT_PAGES: Record<ProjectScreen, (props: ProjectPageProps) => ReactNod
   preview: ({ projectId }) => <Preview projectId={projectId} />,
   triggers: ({ projectId }) => <Triggers projectId={projectId} />,
   documents: ({ projectId }) => <Documents projectId={projectId} />,
+  architecture: ({ projectId }) => <Architecture projectId={projectId} />,
   efficiency: ({ projectId }) => <Efficiency projectId={projectId} />,
   settings: ({ projectId }) => <ProjectSettings projectId={projectId} />,
 };

@@ -34,7 +34,7 @@ type NavItem = ComponentProps<typeof NavRail>['groups'][number][number];
 const NONE: ReadonlySet<ProjectScreen> = new Set();
 
 export const NAV_ICON: Readonly<Record<ProjectScreen | SettingsSection, IconName>> = {
-  lead: 'message-square', work: 'square-kanban', releases: 'rocket', preview: 'app-window', triggers: 'zap', documents: 'file-text', efficiency: 'gauge', settings: 'sliders-horizontal',
+  lead: 'message-square', work: 'square-kanban', releases: 'rocket', preview: 'app-window', triggers: 'zap', documents: 'file-text', architecture: 'network', efficiency: 'gauge', settings: 'sliders-horizontal',
   general: 'settings', subscriptions: 'key-round', connections: 'plug', workflows: 'workflow', server: 'server',
 };
 

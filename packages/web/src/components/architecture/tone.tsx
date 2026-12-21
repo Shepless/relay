@@ -1,0 +1,98 @@
+import type { RpcOutput } from '@relay-v3/contract';
+import type { CSSProperties } from 'react';
+import type { IconName } from '../relay/Icon';
+
+export type ArchitectureView = RpcOutput<'architecture.get'>;
+export type ArchitecturePart = ArchitectureView['parts'][number];
+export type ArchitectureLink = ArchitectureView['links'][number];
+export type ArchitectureTile = ArchitectureView['tiles'][number];
+export type ArchitectureFinding = ArchitectureView['findings'][number];
+export type ArchitectureTone = ArchitecturePart['tone'];
+
+/** Shared semantic pill/border styles derived solely from CSS tokens so tones stay consistent across map and bento. */
+export const TONE_DOT: Readonly<Record<ArchitectureTone, string>> = {
+  calm: 'var(--success)',
+  watch: 'var(--warning)',
+  trouble: 'var(--destructive)',
+};
+
+export const PILL_STYLE: Readonly<Record<ArchitectureTone, CSSProperties>> = {
+  calm: {
+    backgroundColor: 'color-mix(in srgb, var(--foreground) 5%, transparent)',
+    color: 'var(--muted-foreground)',
+  },
+  watch: {
+    backgroundColor: 'color-mix(in srgb, var(--warning) 13%, transparent)',
+    color: 'var(--warning)',
+  },
+  trouble: {
+    backgroundColor: 'color-mix(in srgb, var(--destructive) 13%, transparent)',
+    color: 'var(--destructive)',
+  },
+};
+
+export const NODE_TONE_STYLE: Readonly<Record<ArchitectureTone, CSSProperties | undefined>> = {
+  calm: undefined,
+  watch: {
+    borderColor: 'color-mix(in srgb, var(--warning) 50%, transparent)',
+    boxShadow: '0 0 0 3px color-mix(in srgb, var(--warning) 9%, transparent), 0 8px 28px color-mix(in srgb, var(--warning) 12%, transparent)',
+  },
+  trouble: {
+    borderColor: 'color-mix(in srgb, var(--destructive) 55%, transparent)',
+    boxShadow: '0 0 0 3px color-mix(in srgb, var(--destructive) 9%, transparent), 0 8px 28px color-mix(in srgb, var(--destructive) 12%, transparent)',
+  },
+};
+
+export const TILE_TONE_STYLE: Readonly<Record<ArchitectureTone, CSSProperties | undefined>> = {
+  calm: undefined,
+  watch: {
+    backgroundColor: 'color-mix(in srgb, var(--warning) 13%, var(--card))',
+    borderColor: 'color-mix(in srgb, var(--warning) 50%, transparent)',
+    boxShadow: 'inset 0 0 24px color-mix(in srgb, var(--warning) 8%, transparent)',
+  },
+  trouble: {
+    backgroundColor: 'color-mix(in srgb, var(--destructive) 15%, var(--card))',
+    borderColor: 'color-mix(in srgb, var(--destructive) 55%, transparent)',
+    boxShadow: 'inset 0 0 24px color-mix(in srgb, var(--destructive) 10%, transparent)',
+  },
+};
+
+export const TILE_SUB_COLOR: Readonly<Record<ArchitectureTone, string | undefined>> = {
+  calm: undefined,
+  watch: 'color-mix(in srgb, var(--warning) 85%, var(--foreground))',
+  trouble: 'color-mix(in srgb, var(--destructive) 80%, var(--foreground))',
+};
+
+const PART_ICON_MATCHES: readonly (readonly [RegExp, IconName])[] = [
+  [/web|ui|front|client|app|dashboard|site/i, 'monitor'],
+  [/server|host|api|backend|gateway|http/i, 'server'],
+  [/engine|core|worker|runtime|pipeline/i, 'cpu'],
+  [/storage|db|data|sql|store|persist/i, 'database'],
+  [/contract|shared|types|schema|proto|common/i, 'braces'],
+  [/cli|bin|cmd|tool/i, 'terminal'],
+];
+
+/** Chooses a Lucide glyph matching a part's id/name; falls back to `package`. */
+export function partIconOf(part: Pick<ArchitecturePart, 'id' | 'name'>): IconName {
+  const key = `${part.id} ${part.name}`;
+  for (const [pattern, icon] of PART_ICON_MATCHES) {
+    if (pattern.test(key)) return icon;
+  }
+  return 'package';
+}
+
+export function StatusPill({ tone, label, className = '' }: {
+  readonly tone: ArchitectureTone;
+  readonly label: string;
+  readonly className?: string;
+}) {
+  return (
+    <span
+      className={`inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-[9px] text-[11.5px] font-medium whitespace-nowrap ${className}`}
+      style={PILL_STYLE[tone]}
+    >
+      <span aria-hidden="true" className="size-1.5 rounded-full" style={{ backgroundColor: TONE_DOT[tone] }} />
+      {label}
+    </span>
+  );
+}

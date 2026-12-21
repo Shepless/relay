@@ -8,7 +8,7 @@ import {
   Settings, Shield, Slash, SlidersHorizontal, Smartphone, SquarePlus, Sparkles, Square, SquareCheck, SquareKanban, SquareTerminal, Tablet, Terminal,
   Trash2, TriangleAlert, Undo2, Upload, Webhook, Workflow, Wrench, X, Zap,
   Binoculars, BriefcaseMedical, DraftingCompass, GitCommitHorizontal, Users,
-  BoxSelect, CornerDownLeft, Cpu, Link2, Maximize2, MousePointer, Pause, Send, Tag,
+  BoxSelect, Braces, CornerDownLeft, Cpu, Database, Link2, Map as MapIcon, Maximize2, MousePointer, Network, Pause, Send, Tag, TrendingDown,
 } from 'lucide-react';
 
 export const ICON_STROKE_WIDTH = 1.75;
@@ -27,6 +27,7 @@ export const ICONS = {
   'book-open': BookOpen,
   'bot': Bot,
   'box-select': BoxSelect,
+  'braces': Braces,
   'brain': Brain,
   'bug': Bug,
   'check': Check,
@@ -50,6 +51,7 @@ export const ICONS = {
   'copy': Copy,
   'corner-down-left': CornerDownLeft,
   'cpu': Cpu,
+  'database': Database,
   'download': Download,
   'ellipsis': Ellipsis,
   'eraser': Eraser,
@@ -85,6 +87,7 @@ export const ICONS = {
   'list-x': ListX,
   'loader-circle': LoaderCircle,
   mail: Mail,
+  'map': MapIcon,
   'maximize-2': Maximize2,
   'menu': Menu,
   'message-circle-question': MessageCircleQuestion,
@@ -97,6 +100,7 @@ export const ICONS = {
   'monitor-play': MonitorPlay,
   'mouse-pointer': MousePointer,
   'music': Music,
+  'network': Network,
   'octagon-x': OctagonX,
   'package': Package,
   'package-check': PackageCheck,
@@ -134,6 +138,7 @@ export const ICONS = {
   'tag': Tag,
   'terminal': Terminal,
   'trash-2': Trash2,
+  'trending-down': TrendingDown,
   'triangle-alert': TriangleAlert,
   'undo-2': Undo2,
   'upload': Upload,

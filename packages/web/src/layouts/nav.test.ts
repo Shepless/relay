@@ -187,7 +187,7 @@ test('revisiting an earlier trail entry unwinds browser history synchronously on
 
     const unwound = nextPopstate();
     act(() => navigate('#/p/p1/work?milestone=m1'));
-    expect(seen.at(-1)).toEqual({ hash: '#/p/p1/work?milestone=m1', dir: 'pop', key: 'm1||||' });
+    expect(seen.at(-1)).toEqual({ hash: '#/p/p1/work?milestone=m1', dir: 'pop', key: 'm1|||||' });
     await act(() => unwound);
     expect(window.location.hash).toBe('#/p/p1/work?milestone=m1');
 
@@ -264,10 +264,12 @@ test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirec
     '#/p/p1/triggers?trigger=&run=',
     '#/p/p1/triggers?run=r1',
     '#/p/p1/triggers?trigger=t1&run=r1',
+    '#/p/p1/architecture',
+    '#/p/p1/architecture?part=engine',
     '#/p/p1/work?slice=s1',
     '#/p/p1/work?milestone=m1&slice=s1',
     '#/p/p1/work?milestone=m1&release=r1&slice=s1',
-  ].map((hash) => navDepthOf(parseHash(hash)))).toEqual([0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 2, 1, 2, 2]);
+  ].map((hash) => navDepthOf(parseHash(hash)))).toEqual([0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 2, 0, 1, 1, 2, 2]);
 
   const seen: Array<{ readonly dir: 'push' | 'pop' | null; readonly key: string }> = [];
   const Probe = () => {
@@ -277,40 +279,48 @@ test('navDepthOf counts detail and slice/run depth per screen, and useDrillDirec
   window.history.replaceState(null, '', '#/p/p1/work');
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => root.render(createElement(Probe)));
-  expect(seen.at(-1)).toEqual({ dir: null, key: '||||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: '|||||' });
 
   act(() => navigate('#/p/p1/work?milestone=m1'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm1||||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm1|||||' });
   act(() => navigate('#/p/p1/work?milestone=m2'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2||||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|||||' });
   act(() => navigate('#/p/p1/work?milestone=m2&filter=open'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2||||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2|||||' });
   act(() => navigate('#/p/p1/work?milestone=m2&slice=s1'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s1|||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s1||||' });
   act(() => navigate('#/p/p1/work?milestone=m2&slice=s2'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s2|||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: 'm2|s2||||' });
   act(() => navigate('#/p/p1/work?milestone=m2&slice=s2&filter=closed'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2|s2|||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: 'm2|s2||||' });
   act(() => navigate('#/p/p1/work?milestone=m2'));
-  expect(seen.at(-1)).toEqual({ dir: 'pop', key: 'm2||||' });
+  expect(seen.at(-1)).toEqual({ dir: 'pop', key: 'm2|||||' });
   act(() => navigate('#/p/p1/releases?release=r1'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: '||r1||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: '||r1|||' });
   act(() => navigate('#/p/p1/releases?release=r2'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: '||r2||' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '||r2|||' });
   act(() => navigate('#/p/p1/triggers'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: '||||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: '|||||' });
   act(() => navigate('#/p/p1/triggers?trigger=t1'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1|' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1||' });
   act(() => navigate('#/p/p1/triggers?trigger=t1&run=r1'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1|r1' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1|r1|' });
   act(() => navigate('#/p/p1/triggers?trigger=t1&run=r2'));
-  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1|r2' });
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||t1|r2|' });
   act(() => navigate('#/p/p1/triggers?trigger=t1'));
-  expect(seen.at(-1)).toEqual({ dir: 'pop', key: '|||t1|' });
+  expect(seen.at(-1)).toEqual({ dir: 'pop', key: '|||t1||' });
   act(() => navigate('#/p/p1/triggers'));
-  expect(seen.at(-1)).toEqual({ dir: 'pop', key: '||||' });
+  expect(seen.at(-1)).toEqual({ dir: 'pop', key: '|||||' });
+  act(() => navigate('#/p/p1/architecture'));
+  expect(seen.at(-1)).toEqual({ dir: null, key: '|||||' });
+  act(() => navigate('#/p/p1/architecture?part=engine'));
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||||engine' });
+  act(() => navigate('#/p/p1/architecture?part=server'));
+  expect(seen.at(-1)).toEqual({ dir: 'push', key: '|||||server' });
+  act(() => navigate('#/p/p1/architecture'));
+  expect(seen.at(-1)).toEqual({ dir: 'pop', key: '|||||' });
   act(() => navigate('#/p/p1/work'));
-  expect(seen.at(-1)).toEqual({ dir: null, key: '||||' });
+  expect(seen.at(-1)).toEqual({ dir: null, key: '|||||' });
   const settled = new Promise<void>((resolve) => {
     const check = () => {
       if (window.location.hash !== '#/home') return;

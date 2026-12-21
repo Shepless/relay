@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+import type { RpcOutput } from '@relay-v3/contract';
+import { act } from 'react';
+import { afterEach, expect, test } from 'vitest';
+import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { Architecture } from './Architecture';
+
+type ArchView = RpcOutput<'architecture.get'>;
+
+const NOW = Date.now();
+
+const setPhone = (matches: boolean) => {
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('767') ? matches : false,
+    media: query,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  })) as unknown as typeof window.matchMedia;
+};
+
+const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
+  hasSnapshot: true,
+  commitSha: 'abc1234',
+  reviewCommitId: 'abc1234',
+  historyUnavailable: false,
+  truncated: false,
+  windowDays: 30,
+  scannedAt: NOW - 4 * 60_000,
+  fileCount: 515,
+  healthPct: 94,
+  watchPct: 4,
+  troublePct: 2,
+  troubleCount: 4,
+  watchCount: 2,
+  cycleCount: 0,
+  cycles: [],
+  outdatedDocCount: 1,
+  outdatedDocs: [{ path: 'docs/v3-storage.md', title: 'Storage', reason: 'stale', detail: 'Lists 31 tables', daysOld: 12 }],
+  changedFiles: 3,
+  changedFilesSinceReview: 3,
+  changedPathsSinceReview: ['runner.ts', 'subscriptions.ts', 'hub.ts'],
+  systemSummary: 'Web App talks to Host Server over one live connection. Each project runs in its own Project Engine.',
+  review: { reviewCommitId: 'abc1234', reviewedAt: NOW - 4 * 60_000, model: 'sonnet', systemSummary: 'Web App talks to Host Server.' },
+  parts: [
+    { id: 'web', name: 'Web App', path: 'packages/web', fileCount: 210, totalLines: 20_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'Screens, live updates & previews', topFiles: [] },
+    { id: 'server', name: 'Host Server', path: 'packages/server', fileCount: 64, totalLines: 9_000, troubleCount: 1, watchCount: 0, tone: 'trouble', statusLabel: '1 trouble spot', summary: 'Sign-in, AI accounts & web sockets', topFiles: [] },
+    { id: 'engine', name: 'Project Engine', path: 'packages/engine', fileCount: 142, totalLines: 18_000, troubleCount: 3, watchCount: 1, tone: 'watch', statusLabel: '3 trouble spots', summary: 'Builds slices, runs tests & chats', topFiles: [] },
+    { id: 'storage', name: 'Database & Files', path: 'packages/storage', fileCount: 58, totalLines: 7_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'SQLite tables & saved project files', topFiles: [] },
+    { id: 'contract', name: 'Shared Types', path: 'packages/contract', fileCount: 41, totalLines: 4_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'Data shapes shared by every part', topFiles: [] },
+  ],
+  links: [
+    { from: 'web', to: 'server', count: 12, busy: false },
+    { from: 'server', to: 'engine', count: 24, busy: true },
+    { from: 'server', to: 'storage', count: 9, busy: false },
+    { from: 'engine', to: 'storage', count: 31, busy: true },
+    { from: 'web', to: 'contract', count: 40, busy: false },
+  ],
+  files: [],
+  coChangeGroups: [],
+  tiles: [
+    { id: 't-runner', kind: 'file', partId: 'engine', label: 'runner.ts', subtitle: '842 lines · 4 failed builds', weight: 842, tone: 'trouble', path: 'packages/engine/src/runner.ts', linkedFiles: [], edits: 14, failedBuilds: 4 },
+    { id: 't-tools', kind: 'group', partId: 'engine', label: 'tools.ts + 3 linked files', subtitle: 'Edited together 11 of 12 times', weight: 520, tone: 'watch', path: 'packages/engine/src/tools.ts', linkedFiles: ['packages/engine/src/registry.ts'], edits: 12, failedBuilds: 0 },
+    { id: 't-router', kind: 'file', partId: 'engine', label: 'router.ts', subtitle: '480 lines · Stable', weight: 480, tone: 'calm', path: 'packages/engine/src/router.ts', linkedFiles: [], edits: 2, failedBuilds: 0 },
+    { id: 't-sub', kind: 'file', partId: 'server', label: 'subscriptions.ts', subtitle: '706 lines · 3 failed builds', weight: 706, tone: 'trouble', path: 'packages/server/src/subscriptions.ts', linkedFiles: [], edits: 9, failedBuilds: 3 },
+    { id: 't-work', kind: 'file', partId: 'web', label: 'Work.tsx', subtitle: '620 lines · Stable', weight: 620, tone: 'calm', path: 'packages/web/src/Work.tsx', linkedFiles: [], edits: 3, failedBuilds: 0 },
+    { id: 't-migrator', kind: 'file', partId: 'storage', label: 'migrator.ts', subtitle: '930 lines · Stable', weight: 930, tone: 'calm', path: 'packages/storage/src/migrator.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
+    { id: 't-life', kind: 'file', partId: 'contract', label: 'lifecycle.ts', subtitle: 'Stable', weight: 120, tone: 'calm', path: 'packages/contract/src/lifecycle.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
+  ],
+  findings: [
+    {
+      key: 'sub-trouble',
+      kind: 'too_much_in_one_file',
+      label: 'Too much in one file',
+      severity: 'trouble',
+      subject: 'subscriptions.ts',
+      path: 'packages/server/src/subscriptions.ts',
+      partId: 'server',
+      why: 'Sign-in, plan limits and billing checks all live in one file, so small edits keep breaking builds.',
+      stats: '706 lines · 3 failed builds',
+      linkedFiles: [],
+      actionLabel: 'Fix with Lead',
+      keptAsIs: false,
+      note: null,
+    },
+  ],
+  history: [
+    { scannedAt: NOW - 20 * 86_400_000, commitSha: '1111111', healthPct: 90, watchPct: 6, troublePct: 4, troubleCount: 6, watchCount: 3, fileCount: 500 },
+    { scannedAt: NOW - 10 * 86_400_000, commitSha: '2222222', healthPct: 92, watchPct: 5, troublePct: 3, troubleCount: 5, watchCount: 2, fileCount: 510 },
+    { scannedAt: NOW - 4 * 60_000, commitSha: 'abc1234', healthPct: 94, watchPct: 4, troublePct: 2, troubleCount: 4, watchCount: 2, fileCount: 515 },
+  ],
+  checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+  ...over,
+});
+
+const emptyView = (over: Partial<ArchView> = {}): ArchView => sampleView({
+  hasSnapshot: false,
+  scannedAt: null,
+  fileCount: 0,
+  healthPct: 100,
+  watchPct: 0,
+  troublePct: 0,
+  troubleCount: 0,
+  watchCount: 0,
+  outdatedDocCount: 0,
+  outdatedDocs: [],
+  changedFiles: 0,
+  changedFilesSinceReview: 0,
+  changedPathsSinceReview: [],
+  systemSummary: null,
+  review: null,
+  parts: [],
+  links: [],
+  tiles: [],
+  findings: [],
+  history: [],
+  ...over,
+});
+
+const body = (selector: string) => Array.from(document.body.querySelectorAll<HTMLElement>(selector));
+const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+const btn = (label: string) => body('button').find((el) => el.textContent?.trim() === label);
+
+const renderPage = (phone = false) => {
+  setPhone(phone);
+  window.location.hash = '#/p/p-a/architecture';
+  return renderOnWire(<Architecture projectId="p-a" />);
+};
+
+afterEach(() => {
+  unmountPages();
+  window.location.hash = '';
+  delete (window as Partial<Window>).matchMedia;
+});
+
+test('renders health strip, system flow map, bento regions, and handles window switch + scan/analyze + ?part navigation', async () => {
+  const screen = renderPage(false);
+  expect(document.body.querySelector('[aria-busy="true"]')).not.toBeNull();
+  expect(screen.calls('architecture.get')).toEqual([{ windowDays: 30 }]);
+
+  await screen.answer('architecture.get', sampleView());
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('94%');
+  expect(text).toContain('Down from 6 last month');
+  expect(text).toContain('docs/v3-storage.md');
+  expect(text).toContain('Shared with AI builders');
+  expect(text).toContain('930 lines · Stable');
+  expect(body('svg[aria-label^="Trouble spots over 30 days"]')).toHaveLength(1);
+  expect(body('[data-flow-layout="stage"] button[data-part-node]')).toHaveLength(5);
+  expect(body('[data-flow-layout="stack"] button[data-part-node]')).toHaveLength(5);
+  expect(body('[data-bento-region]')).toHaveLength(5);
+
+  click(body('[data-flow-layout="stage"] button[data-part-node="engine"]')[0]);
+  expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
+
+  click(btn('7d'));
+  expect(screen.calls('architecture.get')).toEqual([{ windowDays: 30 }, { windowDays: 7 }]);
+  await screen.answer('architecture.get', sampleView({ windowDays: 7 }));
+
+  click(btn('Check 3 changes'));
+  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'analyze', windowDays: 7 });
+  await screen.answer('architecture.act', sampleView({ windowDays: 7, changedFilesSinceReview: 0 }));
+
+  click(body('button[aria-label="Refresh"]')[0]);
+  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'scan', windowDays: 7 });
+  await screen.answer('architecture.act', sampleView({ windowDays: 7 }));
+});
+
+test('bento lens switching updates labels and tile popover triggers Fix with Lead and Keep as-is', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView());
+
+  click(body('button[data-bento-tile="t-sub"]')[0]);
+  const dialog = document.body.querySelector('[role="dialog"][aria-label="subscriptions.ts"]');
+  expect(dialog?.textContent).toContain('Sign-in, plan limits and billing checks');
+
+  click(body('[role="dialog"] button').find((el) => el.textContent?.includes('Keep as-is')));
+  expect(screen.calls('architecture.act')[0]).toEqual({
+    op: 'keepAsIs',
+    findingKey: 'sub-trouble',
+    keptAsIs: true,
+    note: null,
+    windowDays: 30,
+  });
+  await screen.answer('architecture.act', sampleView());
+
+  click(body('button[data-bento-tile="t-sub"]')[0]);
+  click(body('[role="dialog"] button').find((el) => el.textContent?.includes('Fix with Lead')));
+  const leadId = '11111111-1111-4111-8111-111111111111';
+  await screen.answer('chat.open', { sessionId: leadId });
+  await screen.answer('chat.send', { ok: true });
+  expect(screen.calls('chat.send')[0]).toMatchObject({ kind: 'message', sessionId: leadId });
+  expect(document.body.textContent).toContain('Sent to Lead');
+
+  click(btn('Most edited'));
+  expect(body('button[data-bento-tile="t-runner"]')[0]?.textContent).toContain('14 edits');
+  click(btn('Size'));
+  expect(body('button[data-bento-tile="t-migrator"]')[0]?.textContent).toContain('930 lines · Stable');
+});
+
+test('390px mobile renders inline tile popover and responsive actions cleanly', async () => {
+  const screen = renderPage(true);
+  await screen.answer('architecture.get', sampleView());
+
+  expect(btn('Check 3 changes')).toBeDefined();
+  click(body('button[data-bento-tile="t-sub"]')[0]);
+  const dialog = document.body.querySelector('[role="dialog"][aria-label="subscriptions.ts"]');
+  expect(dialog).not.toBeNull();
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  });
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+});
+
+test('renders first-run, checking progress, and retryable error states', async () => {
+  const firstRun = renderPage(false);
+  await firstRun.answer('architecture.get', emptyView());
+  expect(document.body.textContent).toContain('See how your project fits together');
+  click(btn('Map this project'));
+  expect(firstRun.calls('architecture.act')).toEqual([{ op: 'scan', windowDays: 30 }]);
+  await firstRun.answer('architecture.act', emptyView({
+    checking: {
+      active: true,
+      total: 3,
+      done: 2,
+      startedAt: NOW,
+      error: null,
+      files: [
+        { path: 'a.ts', name: 'subscriptions.ts', status: 'done' },
+        { path: 'b.ts', name: 'hub.ts', status: 'done' },
+        { path: 'c.ts', name: 'runner.ts', status: 'checking' },
+      ],
+    },
+  }));
+  expect(document.body.textContent).toContain('Checking 3 changed files…');
+  expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('2');
+  unmountPages();
+
+  const failed = renderPage(false);
+  await failed.fail('architecture.get', 'ENOENT');
+  expect(document.body.textContent).toContain("Couldn't read the code");
+  click(btn('Try again'));
+  expect(failed.calls('architecture.get')).toHaveLength(2);
+  await failed.answer('architecture.get', sampleView());
+  expect(document.body.textContent).toContain('94%');
+});
