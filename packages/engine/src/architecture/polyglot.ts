@@ -4,14 +4,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { extname, join, posix } from 'node:path';
 import { loadAliasConfigs, resolvePathAlias, type AliasConfig } from './tsconfig-paths';
 
-export const JS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
+const JS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
 const SFC_EXTENSIONS = new Set(['.vue', '.svelte', '.astro']);
 const JVM_EXTENSIONS = new Set(['.java', '.kt', '.kts', '.scala']);
 const C_EXTENSIONS = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hh', '.hxx']);
 const ELIXIR_EXTENSIONS = new Set(['.ex', '.exs']);
 const SHELL_EXTENSIONS = new Set(['.sh', '.bash']);
 
-export const SOURCE_EXTENSIONS = new Set<string>([
+const SOURCE_EXTENSIONS = new Set<string>([
   ...JS_EXTENSIONS, ...SFC_EXTENSIONS,
   '.py', '.go', '.rs',
   ...JVM_EXTENSIONS, ...C_EXTENSIONS,
@@ -39,7 +39,7 @@ const TEST_FILE_PATTERNS = [
   /_spec\.(?:rb|lua)$/, /(?:Tests?|Spec|Suite)\.(?:java|kt|scala|cs|swift|php)$/,
 ];
 
-export const isIgnoredSourceFile = (name: string): boolean => TEST_FILE_PATTERNS.some((p) => p.test(name));
+const isIgnoredSourceFile = (name: string): boolean => TEST_FILE_PATTERNS.some((p) => p.test(name));
 export const isSupportedSource = (name: string): boolean => SOURCE_EXTENSIONS.has(extname(name)) && !isIgnoredSourceFile(name);
 
 export interface DiscoveredPart {
@@ -132,7 +132,7 @@ export function discoverParts(repoDir: string, files: readonly string[]) {
 }
 
 /** Extracts `<script>` blocks (and Astro `--- ... ---` frontmatter) from SFC files. */
-export function extractScriptContent(code: string, ext: string): string {
+function extractScriptContent(code: string, ext: string): string {
   const blocks: string[] = [];
   if (ext === '.astro') {
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(code);

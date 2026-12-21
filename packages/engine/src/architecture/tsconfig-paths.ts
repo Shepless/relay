@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
-export interface PathAliasRule {
+interface PathAliasRule {
   readonly pattern: string;
   readonly targets: readonly string[];
   readonly baseDir: string;
@@ -41,7 +41,7 @@ function readStringToken(src: string, start: number): { text: string; next: numb
 }
 
 /** Strips `//` line comments, `/* ... *\/` block comments, and trailing commas while preserving string literals. */
-export function stripJsonComments(src: string): string {
+function stripJsonComments(src: string): string {
   let out = '';
   let i = 0;
   while (i < src.length) {
