@@ -16,7 +16,7 @@ export const TONE_DOT: Readonly<Record<ArchitectureTone, string>> = {
   trouble: 'var(--destructive)',
 };
 
-export const PILL_STYLE: Readonly<Record<ArchitectureTone, CSSProperties>> = {
+const PILL_STYLE: Readonly<Record<ArchitectureTone, CSSProperties>> = {
   calm: {
     backgroundColor: 'color-mix(in srgb, var(--foreground) 5%, transparent)',
     color: 'var(--muted-foreground)',
