@@ -454,13 +454,13 @@ test('promptAssembler appends a compact, cache-stable # Project architecture exc
   expect(p1.slice(0, p1.indexOf('# Task'))).toBe(p2.slice(0, p2.indexOf('# Task')));
 });
 
-test('ArchitectureService purges pre-v2 snapshots, auto-rescans on get(), and preserves paid AI review', async () => {
-  const { repoDir, recordsDir, conn, firstCommit } = makeFixture();
-  const legacyPayload = {
+test('ArchitectureService heals pre-v2 snapshots per window without ever dropping the paid AI review', async () => {
+  const { root, repoDir, recordsDir, conn, firstCommit } = makeFixture();
+  const legacyPayload = (windowDays: number) => ({
     commitSha: firstCommit,
     historyUnavailable: false,
     truncated: false,
-    windowDays: 30,
+    windowDays,
     scannedAt: 500,
     fileCount: 2,
     healthPct: 50,
@@ -487,10 +487,20 @@ test('ArchitectureService purges pre-v2 snapshots, auto-rescans on get(), and pr
       parts: { web: { summary: 'Preserved web summary', overview: 'UI screens.', flowSteps: [] } },
       findings: {},
     },
-  };
-  conn.prepare(`INSERT INTO architecture_snapshots
+  });
+  const insertLegacy = conn.prepare(`INSERT INTO architecture_snapshots
     (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
-    VALUES ('legacy-1', ?, 30, 2, 50, 0, 50, 1, 0, 0, 0, ?, 500)`).run(firstCommit, JSON.stringify(legacyPayload));
+    VALUES (?, ?, ?, 2, 50, 0, 50, 1, 0, 0, 0, ?, ?)`);
+  insertLegacy.run('legacy-30', firstCommit, 30, JSON.stringify(legacyPayload(30)), 500);
+  insertLegacy.run('legacy-7', firstCommit, 7, JSON.stringify(legacyPayload(7)), 400);
+  const rows = () => conn.prepare(`SELECT id, window_days AS windowDays, json_extract(snapshot_json, '$.scannerVersion') AS v,
+    json_extract(snapshot_json, '$.review.systemSummary') AS summary FROM architecture_snapshots ORDER BY window_days, id`).all();
+
+  // A rescan that fails leaves the legacy rows, and the review inside them, untouched on disk.
+  const broken = new ArchitectureService({ conn, repoDir: join(root, 'missing-repo'), recordsDir, now: () => 1_000 });
+  await expect(broken.get(30)).rejects.toThrow();
+  await broken.close();
+  expect(rows().map((row) => (row as { id: string }).id)).toEqual(['legacy-7', 'legacy-30']);
 
   const service = new ArchitectureService({ conn, repoDir, recordsDir, now: () => 2_000 });
   cleanups.push(() => { void service.close(); });
@@ -501,11 +511,13 @@ test('ArchitectureService purges pre-v2 snapshots, auto-rescans on get(), and pr
   expect(healed.systemSummary).toBe('Preserved summary across v2 rescan.');
   expect(healed.reviewCommitId).toBe(firstCommit);
   expect(healed.parts.find((p) => p.id === 'web')?.summary).toBe('Preserved web summary');
+  // Only the healed window's legacy rows are purged, in the same transaction as the v2 save.
+  const afterThirty = rows() as { id: string; windowDays: number; v: number | null; summary: string }[];
+  expect(afterThirty.map((row) => [row.windowDays, row.v])).toEqual([[7, null], [30, 2]]);
+  expect(afterThirty.every((row) => row.summary === 'Preserved summary across v2 rescan.')).toBe(true);
 
-  const ids = conn.prepare('SELECT id, json_extract(snapshot_json, \'$.scannerVersion\') AS v FROM architecture_snapshots').all();
-  expect(ids).toHaveLength(1);
-  expect((ids[0] as { id: string; v: number }).id).not.toBe('legacy-1');
-  expect((ids[0] as { id: string; v: number }).v).toBe(2);
+  expect((await service.get(7)).scannedAt).toBe(2_000);
+  expect((rows() as { windowDays: number; v: number }[]).map((row) => [row.windowDays, row.v])).toEqual([[7, 2], [30, 2]]);
 });
 
 test('buildPartFlowSteps uses density-based folder tone', () => {

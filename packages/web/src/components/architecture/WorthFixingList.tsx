@@ -29,19 +29,9 @@ const SEVERITY_RANK: Readonly<Record<ArchitectureFinding['severity'], number>> =
   info: 0,
 };
 
-function statNumber(stats: string, pattern: RegExp): number {
-  const match = pattern.exec(stats);
-  return match?.[1] ? Number(match[1]) : 0;
-}
-
+// The engine already ranks findings by impact; a stable severity sort keeps that order within each severity.
 function rankFindings(findings: readonly ArchitectureFinding[]): ArchitectureFinding[] {
-  return [...findings].sort((a, b) =>
-    SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]
-    || statNumber(b.stats, /(\d+)\s+failed\s+builds?/i) - statNumber(a.stats, /(\d+)\s+failed\s+builds?/i)
-    || statNumber(b.stats, /(\d+)\s+lines?/i) - statNumber(a.stats, /(\d+)\s+lines?/i)
-    || b.linkedFiles.length - a.linkedFiles.length
-    || a.key.localeCompare(b.key),
-  );
+  return [...findings].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
 }
 
 /** Builds a concise, plain-English brief handed to Lead Chat's composer without auto-sending. */

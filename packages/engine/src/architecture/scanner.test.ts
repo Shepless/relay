@@ -248,6 +248,8 @@ test('correlates project.db failed slices with worktree path normalization, byst
   write(repo, 'src/direct.ts', 'export {};\n');
   // Build-dispatch bystander in a failed slice that has a repair dispatch -> 0 failures
   write(repo, 'src/bystander.ts', 'export {};\n');
+  // Repo-relative path that merely contains a worktrees/look/<x>/ segment -> kept verbatim, 1 failure
+  write(repo, 'src/worktrees/look/tool/keep.ts', 'export {};\n');
   // Wide 4-file failed slice with no file_changes -> 0 failures (no landed fallback)
   for (let i = 1; i <= 4; i += 1) write(repo, `src/wide${i}.ts`, 'export {};\n');
 
@@ -289,6 +291,7 @@ test('correlates project.db failed slices with worktree path normalization, byst
       (1, 'd-build', 's1', 'src/bystander.ts', ${recent}),
       (1, 'd1', 's1', '/abs/project/worktrees/build/slice-1/src/runner.ts', ${recent}),
       (1, 'd2', 's1', 'src/runner.ts', ${recent}),
+      (1, 'd2', 's1', 'src/worktrees/look/tool/keep.ts', ${recent}),
       (1, 'd1', NULL, '${repo.replaceAll('\\', '/')}/src/direct.ts', ${recent}),
       (1, 'd4', 's4', '/abs/project/worktrees/build/slice-4/src/runner.ts', ${recent}),
       (1, 'd3', 's3', 'src/reviewed.ts', ${recent});
@@ -312,6 +315,7 @@ test('correlates project.db failed slices with worktree path normalization, byst
   expect(byPath.get('src/direct.ts')).toMatchObject({ failedBuilds: 1, tone: 'watch' });
   expect(byPath.get('src/reviewed.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
   expect(byPath.get('src/bystander.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
+  expect(byPath.get('src/worktrees/look/tool/keep.ts')).toMatchObject({ failedBuilds: 1 });
   expect(byPath.get('src/wide1.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
 
   expect(snap.healthPct + snap.watchPct + snap.troublePct).toBe(100);
@@ -372,6 +376,12 @@ test('flags zero-failure static monoliths, oversized tangled files, and high-imp
     why: expect.stringContaining('35 parts'),
   });
   expect(snap.findings.find((f) => f.path === 'packages/small/src/tangled.ts')?.label).toBe('Mixed responsibilities');
+  // Findings are ranked by impact: severity first, then size (710-line tangled.ts before the 516-line hub despite key order)
+  expect(snap.findings.map((f) => f.path)).toEqual([
+    'packages/big/src/big-engine.ts',
+    'packages/small/src/tangled.ts',
+    'packages/big/src/hub.ts',
+  ]);
   expectNoJargon(snap);
 });
 

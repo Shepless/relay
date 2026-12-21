@@ -56,8 +56,10 @@ const UPDATE_REVIEW = `UPDATE architecture_snapshots SET snapshot_json = json_se
   WHERE id IN (?, (SELECT id ${LATEST_BY_WINDOW}), (SELECT id ${LATEST_ANY}))
   RETURNING id`;
 
+const LATEST_VERSION_BY_WINDOW = `SELECT coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) AS version ${LATEST_BY_WINDOW}`;
+// Runs at most once per window (only while its latest row is still pre-v2), so the full window scan is a one-off migration cost.
 const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
-  WHERE coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ?
+  WHERE window_days = ? AND coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ?
   RETURNING id`;
 
 const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
@@ -383,10 +385,21 @@ function buildView(
   };
 }
 
-function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot, fallbackReview: ArchitectureReviewData | null = null): void {
+function latestScannerVersion(conn: Pick<SqlConnection, 'prepare'>, windowDays: number): number | null {
+  const row = conn.prepare(LATEST_VERSION_BY_WINDOW).get(windowDays) as { version: number } | undefined;
+  return row ? row.version : null;
+}
+
+/**
+ * Inserts the scan and, when the window's previous latest row predates the current scanner, deletes that
+ * window's legacy rows in the same transaction. The paid AI review is copied from the latest row before the
+ * delete, so it is never held only in memory and survives a failed or aborted rescan untouched.
+ */
+function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot): void {
   const id = randomUUID();
   conn.transaction(() => {
-    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn) ?? fallbackReview };
+    const previousVersion = latestScannerVersion(conn, scan.windowDays);
+    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn) };
     conn.prepare(INSERT_SNAPSHOT).run(
       id,
       payload.commitSha,
@@ -403,6 +416,9 @@ function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot, fa
       payload.scannedAt,
     );
     conn.changed('architecture_snapshots', id);
+    if (previousVersion === null || previousVersion >= SCANNER_VERSION) return;
+    const deleted = conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(scan.windowDays, SCANNER_VERSION) as { id: string }[];
+    for (const row of deleted) conn.changed('architecture_snapshots', row.id);
   });
 }
 
@@ -448,7 +464,9 @@ export class ArchitectureService {
   private readonly scans = new Map<ArchitectureWindowDays, Promise<void>>();
   private readonly rescanPending = new Set<ArchitectureWindowDays>();
   private readonly analyses = new Map<ArchitectureWindowDays, Promise<ArchitectureView>>();
-  private preservedReview: ArchitectureReviewData | null = null;
+  // Windows already version-checked this instance: only older engines write legacy rows, and a failed
+  // heal scan is not retried on every get() (the legacy row, review included, keeps serving instead).
+  private readonly versionChecked = new Set<ArchitectureWindowDays>();
   private checking: CheckingProgress = idleChecking();
   private closed = false;
 
@@ -459,12 +477,9 @@ export class ArchitectureService {
 
   async get(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
-    const purged = this.purgeLegacySnapshots();
-    if (purged) await this.runScan(windowDays);
-    else {
-      const inFlight = this.scans.get(windowDays);
-      if (inFlight && !latestSnapshotRow(this.options.conn, windowDays)) await inFlight;
-    }
+    await this.healLegacySnapshot(windowDays);
+    const inFlight = this.scans.get(windowDays);
+    if (inFlight && !latestSnapshotRow(this.options.conn, windowDays)) await inFlight;
     const row = latestSnapshotRow(this.options.conn, windowDays);
     if (!row) return emptyView(windowDays, this.snapshotChecking());
     const stored = parseStoredSnapshot(row.snapshotJson);
@@ -562,18 +577,12 @@ export class ArchitectureService {
     return work;
   }
 
-  private purgeLegacySnapshots(): boolean {
-    if (this.closed || !this.options.conn.db.isOpen) return false;
-    let purged = false;
-    this.options.conn.transaction(() => {
-      const review = readLatestReview(this.options.conn);
-      const deleted = this.options.conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(SCANNER_VERSION) as { id: string }[];
-      if (deleted.length === 0) return;
-      if (review) this.preservedReview = review;
-      for (const row of deleted) this.options.conn.changed('architecture_snapshots', row.id);
-      purged = true;
-    });
-    return purged;
+  /** Rescans once per window when its latest row predates the current scanner; the save then purges the legacy rows. */
+  private async healLegacySnapshot(windowDays: ArchitectureWindowDays): Promise<void> {
+    if (this.versionChecked.has(windowDays) || this.closed || !this.options.conn.db.isOpen) return;
+    this.versionChecked.add(windowDays);
+    const version = latestScannerVersion(this.options.conn, windowDays);
+    if (version !== null && version < SCANNER_VERSION) await this.runScan(windowDays);
   }
 
   private async executeScan(windowDays: ArchitectureWindowDays): Promise<void> {
@@ -587,15 +596,11 @@ export class ArchitectureService {
       ...(this.options.maxFiles === undefined ? {} : { maxFiles: this.options.maxFiles }),
       ...(this.options.maxCommits === undefined ? {} : { maxCommits: this.options.maxCommits }),
     });
-    if (!this.closed && this.options.conn.db.isOpen) {
-      this.purgeLegacySnapshots();
-      saveSnapshotRow(this.options.conn, scan, this.preservedReview);
-      this.preservedReview = null;
-    }
+    if (!this.closed && this.options.conn.db.isOpen) saveSnapshotRow(this.options.conn, scan);
   }
 
   private async ensureSnapshotRow(windowDays: ArchitectureWindowDays): Promise<{ rowId: string; stored: StoredSnapshot } | null> {
-    if (this.purgeLegacySnapshots()) await this.runScan(windowDays);
+    await this.healLegacySnapshot(windowDays);
     let targetRow = latestSnapshotRow(this.options.conn, windowDays);
     if (!targetRow) {
       await this.runScan(windowDays);

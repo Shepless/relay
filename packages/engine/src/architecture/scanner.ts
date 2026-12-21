@@ -836,7 +836,8 @@ async function readGitHistory(
   return { commitSha, historyUnavailable, changedFiles, editCounts: parsed.editCounts, lastCommitMs: parsed.lastCommitMs, coChangeGroups };
 }
 
-const WORKTREE_RELATIVE_PATH = /^.+\/worktrees\/(?:build|look)\/[^/]+\/(.+)$/;
+// Anchored to absolute (POSIX or drive-letter) paths so repo-relative files under a `worktrees/build/` folder stay intact.
+const WORKTREE_RELATIVE_PATH = /^(?:\/|[A-Za-z]:\/).*?\/worktrees\/(?:build|look)\/[^/]+\/(.+)$/;
 
 function normalizeRepoPath(raw: string, repoPrefix: string): string {
   const normalized = toPosix(raw).trim();
@@ -1229,7 +1230,20 @@ function buildFindings(params: {
   findings.push(...params.cycles.map((cycle) => cycleFinding(cycle, fileMap)));
   findings.push(...params.outdatedDocs.map(docFinding));
   const sevRank = (sev: ArchitectureFinding['severity']): number => (sev === 'trouble' ? 2 : sev === 'watch' ? 1 : 0);
-  return findings.sort((a, b) => sevRank(b.severity) - sevRank(a.severity) || a.key.localeCompare(b.key));
+  // Impact order (Worth Fixing keeps it): severity, then the main file's failed builds and size, then linked-file spread.
+  const impact = (finding: ArchitectureFinding): readonly [number, number] => {
+    const file = fileMap.get(finding.path);
+    return [file?.failedBuilds ?? 0, file?.lines ?? 0];
+  };
+  return findings.sort((a, b) => {
+    const [aFailed, aLines] = impact(a);
+    const [bFailed, bLines] = impact(b);
+    return sevRank(b.severity) - sevRank(a.severity)
+      || bFailed - aFailed
+      || bLines - aLines
+      || b.linkedFiles.length - a.linkedFiles.length
+      || a.key.localeCompare(b.key);
+  });
 }
 
 function troubleFileWhy(file: ArchitectureFileMetric): string {
