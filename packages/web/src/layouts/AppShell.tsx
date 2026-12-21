@@ -3,7 +3,6 @@ import { Fragment, useState, type ComponentProps, type ReactNode } from 'react';
 import { Icon, type IconName } from '../components/relay/Icon';
 import { NavDrawer, NavGroups, NavRail, TopBar } from '../components/relay/Shell';
 import { AppShell as ShellFrame } from '../components/relay/Templates';
-import { Button } from '../components/relay/Button';
 import { ContextSwitcher } from '../components/ContextSwitcher';
 import { cn } from '../ui/cn';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
@@ -66,13 +65,16 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
     id: item.id, label: item.label, icon: NAV_ICON[item.id], unread: unreadScreens.has(item.id),
   }));
   const sidebar = {
-    header: sidebarHeader ?? <div className="flex w-full items-center gap-1">
-      <ContextSwitcher choices={projectChoices} projectId={project?.projectId ?? null} title={project ? projectTitle ?? project.projectId : 'Home'} onNavigate={close} />
-      <Button variant="toolbar" size="sm" icon="search" aria-label="Quick switcher" aria-haspopup="dialog"
-        disabled={!onOpenQuickSwitcher} className="gap-1 px-2 text-xs" onClick={() => { close(); onOpenQuickSwitcher?.(); }}>
-        Search{!phone && <> <kbd className="font-sans text-muted-foreground">⌘K</kbd></>}
-      </Button>
-    </div>,
+    header: sidebarHeader ?? (
+      <ContextSwitcher
+        choices={projectChoices}
+        projectId={project?.projectId ?? null}
+        title={project ? projectTitle ?? project.projectId : 'Home'}
+        onNavigate={close}
+        onOpenQuickSwitcher={onOpenQuickSwitcher}
+        phone={phone}
+      />
+    ),
     groups: [],
     activeId: '',
     emptyBody: project && <NavGroups groups={[pages]} compact activeId={project.screen} touch={phone} onSelect={(value) => {

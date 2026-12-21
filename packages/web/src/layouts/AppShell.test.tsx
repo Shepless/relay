@@ -24,6 +24,7 @@ interface ShellOptions {
   location?: AppLocation;
   projectTitle?: string | null;
   projectChoices?: ComponentProps<typeof AppShell>['projectChoices'];
+  onOpenQuickSwitcher?: (() => void) | undefined;
   updateTo?: string | null;
   onReload?: (() => void) | null;
   offline?: boolean;
@@ -32,6 +33,7 @@ interface ShellOptions {
 
 function renderShell(children: ReactNode, extra: ShellOptions = {}) {
   const root = pageRoot();
+  const hasQuickSwitcher = Object.hasOwn(extra, 'onOpenQuickSwitcher');
   act(() => {
     root.render(
       <AppShell
@@ -41,7 +43,7 @@ function renderShell(children: ReactNode, extra: ShellOptions = {}) {
           projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }],
           error: null,
         }}
-        onOpenQuickSwitcher={() => undefined}
+        onOpenQuickSwitcher={hasQuickSwitcher ? extra.onOpenQuickSwitcher : () => undefined}
         version={extra.version === undefined ? '3.40.0' : extra.version}
         updateTo={extra.updateTo ?? null}
         onReload={extra.onReload ?? null}
@@ -147,16 +149,21 @@ test('mobile MasterDetail inside AppShell swaps Open navigation for Back in TopB
   expect(buttonsByLabel('Open navigation', topBar())).toHaveLength(1);
 });
 
-test('mobile NavDrawer hides ⌘K on quick switcher and shows short labeled SettingsDock buttons with full aria-labels and routing', () => {
-  renderShell(<PageHeader title="Work" />, { updateTo: '3.41.0' });
+test('mobile NavDrawer hides ⌘K on quick switcher, keeps drawer close and search targets, and routes SettingsDock buttons', () => {
+  let quickSwitcherCalls = 0;
+  renderShell(<PageHeader title="Work" />, { updateTo: '3.41.0', onOpenQuickSwitcher: () => { quickSwitcherCalls += 1; } });
   clickButton(buttonsByLabel('Open navigation', topBar())[0]);
 
   const drawer = document.querySelector<HTMLElement>('[role="dialog"]');
   expect(drawer).not.toBeNull();
 
-  const quickSwitcher = drawer?.querySelector<HTMLButtonElement>('button[aria-label="Quick switcher"]');
-  expect(quickSwitcher?.textContent?.trim()).toBe('Search');
+  const strip = drawer?.querySelector<HTMLElement>('[data-slot="context-switcher-strip"]');
+  expect(strip).not.toBeNull();
+  const quickSwitcher = strip?.querySelector<HTMLButtonElement>('button[aria-label="Quick switcher"]');
+  expect(quickSwitcher?.querySelector('svg.lucide-search')).not.toBeNull();
   expect(quickSwitcher?.querySelector('kbd')).toBeNull();
+  expect(quickSwitcher?.getAttribute('aria-haspopup')).toBe('dialog');
+  expect(drawer?.querySelector('button[aria-label="Close navigation"]')).not.toBeNull();
 
   const dock = drawer?.querySelector<HTMLElement>('[role="toolbar"][aria-label="System settings"]');
   const dockButtons = Array.from(dock?.querySelectorAll<HTMLButtonElement>('button[data-settings-section]') ?? []);
@@ -169,7 +176,12 @@ test('mobile NavDrawer hides ⌘K on quick switcher and shows short labeled Sett
     'Server & Updates, update available',
   ]);
 
-  clickButton(dockButtons[1]);
+  clickButton(quickSwitcher ?? undefined);
+  expect(quickSwitcherCalls).toBe(1);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  clickButton(buttonsByLabel('Open navigation', topBar())[0]);
+  clickButton(Array.from(document.querySelectorAll<HTMLButtonElement>('[role="toolbar"][aria-label="System settings"] button[data-settings-section]'))[1]);
   expect(window.location.hash).toBe('#/p/p1/work?settings=subscriptions');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
@@ -211,8 +223,9 @@ test('sidebar footer renders a standalone single-line reload pill when online wi
   expect(onlineFooter.querySelector('.break-all')).toBeNull();
 });
 
-test('ContextSwitcher marks the active project or Home, pairs counts with semantic status dots before the check, and shows a house tile on Home', () => {
+test('ContextSwitcher renders the desktop segmented strip, leading-check menu for active project or Home, and semantic status counts', () => {
   setPhone(false);
+  let quickSwitcherCalls = 0;
   const projectChoices = {
     projects: [
       { projectId: 'p1', engine: 'active' as const, summary: { title: 'Relay v3', active: 4, queued: 0, needs: 1, releaseReady: 2, updatedAt: 3 } },
@@ -222,27 +235,41 @@ test('ContextSwitcher marks the active project or Home, pairs counts with semant
     error: null,
   };
 
-  renderShell(<PageHeader title="Work" />, { projectChoices });
-  const trigger = buttonsByLabel('Switch project: Relay v3')[0];
-  expect(trigger?.querySelector('[aria-hidden]')?.textContent).toBe('R');
+  renderShell(<PageHeader title="Work" />, { projectChoices, onOpenQuickSwitcher: () => { quickSwitcherCalls += 1; } });
+  const strip = document.querySelector<HTMLElement>('[data-desktop-sidebar] [data-slot="context-switcher-strip"]')!;
+  expect(strip).not.toBeNull();
+
+  const trigger = strip.querySelector<HTMLButtonElement>('button[aria-label="Switch project: Relay v3"]')!;
+  expect(trigger.querySelector('[aria-hidden]')!.textContent).toBe('R');
+  expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+
+  const searchBtn = strip.querySelector<HTMLButtonElement>('button[aria-label="Quick switcher"]')!;
+  expect(searchBtn.querySelector('svg.lucide-search')).not.toBeNull();
+  expect(searchBtn.querySelector('kbd')!.textContent).toBe('⌘K');
+  expect(searchBtn.disabled).toBe(false);
+  clickButton(searchBtn);
+  expect(quickSwitcherCalls).toBe(1);
 
   clickButton(trigger);
-  const menu = document.querySelector<HTMLElement>('[aria-label="Projects"]');
+  const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
   expect(menu).not.toBeNull();
+  expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(2);
 
-  const rows = Array.from(menu!.querySelectorAll<HTMLButtonElement>('button'));
+  const rows = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
   expect(rows.map((row) => row.textContent?.trim())).toEqual(['Home', 'RRelay v33', 'DDocs Site2', 'IIdle App', 'Add project']);
   expect(rows.filter((row) => row.getAttribute('aria-current') === 'page')).toEqual([rows[1]]);
   expect(rows.filter((row) => row.hasAttribute('aria-current'))).toEqual([rows[1]]);
 
-  const waitingBadge = rows[1]!.querySelector('[aria-label="3 waiting"]');
-  expect(waitingBadge?.querySelector('[data-tone="needs_user"]')).not.toBeNull();
-  const activeCheck = rows[1]!.querySelector('svg.lucide-check');
+  const activeCheck = rows[1]!.querySelector('svg.lucide-check')!;
+  const activeTile = rows[1]!.querySelector('[aria-hidden]:not(svg)')!;
+  const waitingBadge = rows[1]!.querySelector('[aria-label="3 waiting"]')!;
   expect(activeCheck).not.toBeNull();
-  expect(waitingBadge!.compareDocumentPosition(activeCheck!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(waitingBadge.querySelector('[data-tone="needs_user"]')).not.toBeNull();
+  expect(activeCheck.compareDocumentPosition(activeTile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(activeCheck.compareDocumentPosition(waitingBadge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-  const activeBadge = rows[2]!.querySelector('[aria-label="2 active"]');
-  expect(activeBadge?.querySelector('[data-tone="building"]')).not.toBeNull();
+  const activeBadge = rows[2]!.querySelector('[aria-label="2 active"]')!;
+  expect(activeBadge.querySelector('[data-tone="building"]')).not.toBeNull();
   expect(rows[2]!.querySelector('svg.lucide-check')).toBeNull();
 
   expect(rows[3]!.querySelector('[data-tone]')).toBeNull();
@@ -253,18 +280,75 @@ test('ContextSwitcher marks the active project or Home, pairs counts with semant
   expect(document.querySelector('[aria-label="Projects"]')).toBeNull();
 
   clickButton(buttonsByLabel('Switch project: Relay v3')[0]);
-  clickButton(Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Projects"] button'))[0]);
+  clickButton(Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Projects"] [role="menuitem"]'))[0]);
   expect(window.location.hash).toBe('#/home');
 
   unmountPages();
   renderShell(<PageHeader title="Home" />, { location: HOME_LOC, projectTitle: null, projectChoices });
-  const homeTrigger = buttonsByLabel('Switch project: Home')[0];
-  expect(homeTrigger?.querySelector('[aria-hidden] svg.lucide-house')).not.toBeNull();
+  const homeTrigger = buttonsByLabel('Switch project: Home')[0]!;
+  expect(homeTrigger.querySelector('[aria-hidden] svg.lucide-house')).not.toBeNull();
 
   clickButton(homeTrigger);
-  const homeMenu = document.querySelector<HTMLElement>('[aria-label="Projects"]');
-  const homeRows = Array.from(homeMenu!.querySelectorAll<HTMLButtonElement>('button'));
+  const homeMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
+  const homeRows = Array.from(homeMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
   expect(homeRows.filter((row) => row.getAttribute('aria-current') === 'page')).toEqual([homeRows[0]]);
-  expect(homeRows[0]!.querySelector('svg.lucide-check')).not.toBeNull();
+  const homeCheck = homeRows[0]!.querySelector('svg.lucide-check')!;
+  const homeTile = homeRows[0]!.querySelector('[aria-hidden] svg.lucide-house')!;
+  expect(homeCheck).not.toBeNull();
+  expect(homeCheck.compareDocumentPosition(homeTile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(homeRows.slice(1).every((row) => !row.hasAttribute('aria-current'))).toBe(true);
+});
+
+test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables Search when unavailable, and renders loading/empty/error states', () => {
+  setPhone(false);
+  const projectChoices = {
+    projects: [
+      { projectId: 'p1', engine: 'active' as const, summary: { title: 'Relay v3', active: 1, queued: 0, needs: 0, releaseReady: 0, updatedAt: 2 } },
+      { projectId: 'p2', engine: 'cold' as const, summary: { title: 'Docs Site', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } },
+    ],
+    error: null,
+  };
+
+  renderShell(<PageHeader title="Work" />, { projectChoices, onOpenQuickSwitcher: undefined });
+  expect(document.querySelector<HTMLButtonElement>('button[aria-label="Quick switcher"]')?.disabled).toBe(true);
+
+  clickButton(buttonsByLabel('Switch project: Relay v3')[0]);
+  const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
+  const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+  expect(document.activeElement).toBe(items[1]);
+
+  const press = (key: string) => act(() => {
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  });
+  press('ArrowDown');
+  expect(document.activeElement).toBe(items[2]);
+  press('End');
+  expect(document.activeElement).toBe(items[3]);
+  press('ArrowDown');
+  expect(document.activeElement).toBe(items[0]);
+  press('ArrowUp');
+  expect(document.activeElement).toBe(items[3]);
+  press('Home');
+  expect(document.activeElement).toBe(items[0]);
+
+  unmountPages();
+  renderShell(<PageHeader title="Work" />, { projectChoices: { projects: null, error: null } });
+  clickButton(buttonsByLabel('Switch project: Relay v3')[0]);
+  const loadingMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
+  expect(loadingMenu.getAttribute('aria-busy')).toBe('true');
+  expect(loadingMenu.querySelector('[role="status"][aria-label="Loading projects"]')).not.toBeNull();
+
+  unmountPages();
+  renderShell(<PageHeader title="Home" />, { location: HOME_LOC, projectTitle: null, projectChoices: { projects: [], error: null } });
+  clickButton(buttonsByLabel('Switch project: Home')[0]);
+  const emptyMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
+  expect(emptyMenu.querySelector('[role="status"]')?.textContent).toContain('No projects yet');
+
+  unmountPages();
+  renderShell(<PageHeader title="Home" />, { location: HOME_LOC, projectTitle: null, projectChoices: { projects: null, error: 'Server unreachable' } });
+  clickButton(buttonsByLabel('Switch project: Home')[0]);
+  const errorMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
+  const alert = errorMenu.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain("Couldn't load projects");
+  expect(alert?.textContent).toContain('Server unreachable');
 });

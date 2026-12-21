@@ -88,7 +88,7 @@ interface NavRailProps extends Omit<NavBodyProps, 'touch'> {
 export function NavRail({ className, header, backAction, groups, headings, activeId, onSelect, label, emptyBody, footer }: NavRailProps) {
   return (
     <aside data-desktop-sidebar aria-label="Sidebar" className={cn('flex w-rail-nav shrink-0 flex-col', SURFACE, className)}>
-      {header ? <div className="flex h-13 shrink-0 items-center px-2">{header}</div> : null}
+      {header ? <div className="flex h-13 shrink-0 items-center border-b border-border px-2.5">{header}</div> : null}
       <nav aria-label={label ?? 'Navigation'} className={cn(PAGES, !headings && 'gap-4')}>
         {backAction}
         <NavGroups groups={groups} headings={headings} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} />
@@ -114,10 +114,10 @@ export function NavDrawer({ open, onOpenChange, header, groups, headings, active
       <SheetContent ref={swipe.contentRef} {...swipe.dragProps} side="left" aria-describedby={undefined} className={cn('flex-row gap-0 px-0 pt-0 touch-pan-y', SURFACE)}>
         <SheetTitle className="sr-only">Navigation</SheetTitle>
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-15 shrink-0 items-center gap-1 px-2.5">
+          <div className="flex h-15 shrink-0 items-center gap-1 border-b border-border px-2.5">
             <div className="min-w-0 flex-1">{header}</div>
             <SheetClose asChild>
-              <IconButton icon="x" label="Close navigation" size="md" />
+              <IconButton icon="x" label="Close navigation" size="md" className="h-11 w-11" />
             </SheetClose>
           </div>
           <nav aria-label="Navigation" className={cn(PAGES, !headings && 'gap-4')}>
