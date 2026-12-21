@@ -118,6 +118,12 @@ function collectLinkedPaths(view: ArchitectureView, partId: string): ReadonlySet
   return linked;
 }
 
+function ownedFilesForPart(view: ArchitectureView, part: ArchitecturePart | null): ArchitectureView['files'] {
+  if (!part) return [];
+  const metrics = view.files.filter((file) => file.partId === part.id);
+  return metrics.length > 0 ? metrics : part.topFiles;
+}
+
 function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles: ArchitectureView['files']): readonly FolderTile[] {
   const linkedPaths = collectLinkedPaths(view, part.id);
   const byPath = new Map<string, FolderTile>();
@@ -186,14 +192,12 @@ const pathMatchesRole = (filePath: string, rolePaths: readonly string[]): boolea
     return base !== '' && base !== '.' && (filePath === base || filePath.startsWith(`${base}/`));
   });
 
-function patternsForRole(role: BlueprintRole, patterns: readonly ArchitecturePattern[], rootFiles: ArchitectureView['files'] | null): readonly ArchitecturePattern[] {
-  if (patterns.length === 0) return [];
-  if (role.patternIds.length > 0) {
-    const ids = new Set(role.patternIds);
-    return patterns.filter((pattern) => ids.has(pattern.id));
-  }
+function patternsForRole(role: BlueprintRole, view: ArchitectureView, part: ArchitecturePart | null, ownedFiles: ArchitectureView['files']): readonly ArchitecturePattern[] {
+  const { patterns } = view;
+  if (!patterns?.length) return [];
+  if (role.patternIds.length > 0) { const ids = new Set(role.patternIds); return patterns.filter((pattern) => ids.has(pattern.id)); }
   // The scanner assigns leftover files to ".". Its path alone cannot identify them.
-  const rootPaths = rootFiles && new Set(rootFiles.map((file) => file.path));
+  const rootPaths = part?.path === '.' ? new Set(ownedFiles.map((file) => file.path)) : null;
   const matches = (path: string) => rootPaths?.has(path) ?? pathMatchesRole(path, role.paths);
   return patterns.filter((p) => p.files.some(matches) || p.driftingFiles.some(matches));
 }
@@ -350,12 +354,8 @@ function RoleRail({ projectId, roles, selectedId }: { readonly projectId: string
   );
 }
 
-function RoleDrillBody({ projectId, view, role, part, busyAction, onKeepAsIs }: {
-  readonly projectId: string; readonly view: ArchitectureView; readonly role: BlueprintRole;
-  readonly part: ArchitecturePart | null; readonly busyAction: boolean; readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
-}) {
-  const metrics = part ? view.files.filter((file) => file.partId === part.id) : [];
-  const ownedFiles = metrics.length > 0 ? metrics : part?.topFiles ?? [];
+function RoleDrillBody({ projectId, view, target: { role, part }, busyAction, onKeepAsIs }: Omit<ArchitectureRoleDrillProps, 'phone' | 'notices'>) {
+  const ownedFiles = ownedFilesForPart(view, part);
   const groups = part ? folderGroupsOf(part, filesForPart(view, part, ownedFiles)) : [];
   const overview = role.overview?.trim() || part?.overview?.trim() || role.summary;
   const hasBounds = role.owns.length > 0 || role.staysOutOf.length > 0;
@@ -369,7 +369,7 @@ function RoleDrillBody({ projectId, view, role, part, busyAction, onKeepAsIs }: 
         </div>
       )}
       <FlowCards steps={deriveDisplaySteps(role, part, groups)} />
-      <ActivePatternsList patterns={patternsForRole(role, view.patterns ?? [], part?.path === '.' ? ownedFiles : null)} />
+      <ActivePatternsList patterns={patternsForRole(role, view, part, ownedFiles)} />
       <FolderBentoGrid groups={groups} />
       <WorthFixingList projectId={projectId} findings={findingsForRole(view, role, part)} busyAction={busyAction} onKeepAsIs={onKeepAsIs} variant="drill" />
     </div>
@@ -378,7 +378,7 @@ function RoleDrillBody({ projectId, view, role, part, busyAction, onKeepAsIs }: 
 
 /** `?role=<id>` (legacy `?part=<id>`) role drill-down: 2-pane `MasterDetail` ROLES rail on desktop, `DrillPage` push on mobile. */
 export function ArchitectureRoleDrill({ projectId, view, target, phone, notices, busyAction, onKeepAsIs }: ArchitectureRoleDrillProps) {
-  const { role, part, roles } = target;
+  const { role, roles } = target;
   const backTo = projectHref(projectId, 'architecture');
   const pathText = role.paths[0] && role.kind !== 'external' ? role.paths[0] : null;
   const pathChip = pathText ? <span className="rounded-[5px] border border-edge bg-foreground/5 px-1.5 font-mono text-[11px] leading-4 font-normal text-muted-foreground">{pathText}</span> : null;
@@ -387,16 +387,14 @@ export function ArchitectureRoleDrill({ projectId, view, target, phone, notices,
       <span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/40" />{role.statusLabel}
     </span>
   ) : <StatusPill tone={role.tone} label={role.statusLabel} />;
-  const body = <RoleDrillBody projectId={projectId} view={view} role={role} part={part} busyAction={busyAction} onKeepAsIs={onKeepAsIs} />;
+  const body = <RoleDrillBody projectId={projectId} view={view} target={target} busyAction={busyAction} onKeepAsIs={onKeepAsIs} />;
   if (phone) {
     return (
       <DrillPage
         title={role.name} backLabel="Architecture" backTo={backTo}
         below={notices == null ? undefined : <div className="flex flex-col gap-2 px-4 pt-3">{notices}</div>}
         header={<div className="flex flex-wrap items-center gap-2 border-b border-hairline px-4 py-2.5">{pathChip}{statusPill}</div>}
-      >
-        {body}
-      </DrillPage>
+      >{body}</DrillPage>
     );
   }
   return (
