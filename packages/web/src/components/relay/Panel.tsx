@@ -87,8 +87,8 @@ interface StatusRowProps {
 }
 
 /** The state glyph, or the row's own icon, that leads a StatusRow or FlatGroup header. */
-function RowLead({ tone, icon, size = 16 }: { readonly tone?: StatusTone | undefined; readonly icon?: IconName | undefined; readonly size?: 14 | 16 }) {
-  if (tone) return <StatusIcon tone={tone} size={size} />;
+function RowLead({ tone, icon, size = 16, animate = true }: { readonly tone?: StatusTone | undefined; readonly icon?: IconName | undefined; readonly size?: 14 | 16; readonly animate?: boolean }) {
+  if (tone) return <StatusIcon tone={tone} size={size} animate={animate} />;
   return icon ? <Icon name={icon} size={size} className="text-muted-foreground" /> : null;
 }
 
@@ -211,7 +211,7 @@ interface FlatGroupProps {
 
 /** Accessible group of flat rows: optional 14px status/neutral icon or leading cue, overline label, muted tabular count, optional collapse toggle and trailing actions. */
 export function FlatGroup({ label, count, tone, icon, leading, expanded, onToggle, actions, className, children }: FlatGroupProps) {
-  const lead = leading ?? <RowLead tone={tone} icon={icon} size={14} />;
+  const lead = leading ?? <RowLead tone={tone} icon={icon} size={14} animate={false} />;
   const collapsible = onToggle !== undefined && expanded !== undefined;
   return (
     <section aria-label={label} className={cn('flex min-w-0 shrink-0 flex-col pt-3 first:pt-1', className)}>

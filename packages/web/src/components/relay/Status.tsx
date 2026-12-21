@@ -12,7 +12,7 @@ const STATUS: Readonly<Record<StatusTone, { readonly glyph: IconName; readonly t
   queued: { glyph: 'clock', text: 'text-muted-foreground', wash: 'bg-muted-foreground/12', dot: 'rounded-full bg-current' },
   held: { glyph: 'circle-pause', text: 'text-muted-foreground', wash: 'bg-muted-foreground/12', dot: 'rounded-[2px] bg-current' },
   archived: { glyph: 'archive', text: 'text-muted-foreground', wash: 'bg-muted-foreground/12', dot: 'rounded-[2px] border-[1.5px] border-current' },
-  building: { glyph: 'loader-circle', text: 'text-info', wash: 'bg-info/12', dot: 'rounded-full bg-current' },
+  building: { glyph: 'circle-play', text: 'text-info', wash: 'bg-info/12', dot: 'rounded-full bg-current' },
   retrying: { glyph: 'rotate-cw', text: 'text-info', wash: 'bg-info/12', dot: 'rounded-full border-[1.5px] border-current' },
   review: { glyph: 'eye', text: 'text-info', wash: 'bg-info/12', dot: 'rotate-45 rounded-[1px] border-[1.5px] border-current' },
   needs_user: { glyph: 'triangle-alert', text: 'text-warning', wash: 'bg-warning/12', dot: 'rotate-45 rounded-[1px] bg-current' },
@@ -64,9 +64,14 @@ export function StatusIcon({ tone, size = 16, animate = true, className }: Statu
   const status = STATUS[tone];
   return (
     <span data-tone={tone} className={cn('inline-flex shrink-0', status.text, className)}>
-      {tone === 'building' && animate
-        ? <Spinner size={size} className="[animation-duration:1.6s]" />
-        : <Icon name={status.glyph} size={size} />}
+      {tone === 'building' && animate ? (
+        <>
+          <Spinner size={size} className="[animation-duration:1.6s] motion-reduce:hidden" />
+          <Icon name={status.glyph} size={size} className="hidden motion-reduce:block" />
+        </>
+      ) : (
+        <Icon name={status.glyph} size={size} />
+      )}
     </span>
   );
 }

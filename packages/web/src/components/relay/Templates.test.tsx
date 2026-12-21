@@ -56,7 +56,10 @@ test('FlatGroup, FlatList and FlatListRow render accessible roles, count, select
   expect(group).not.toBeNull();
   const groupHeading = group.querySelector('h2') as HTMLElement;
   expect(groupHeading.textContent).toBe('In flight2');
-  expect(groupHeading.querySelector('[data-tone="building"]')).not.toBeNull();
+  const headingTone = groupHeading.querySelector('[data-tone="building"]') as HTMLElement;
+  expect(headingTone).not.toBeNull();
+  expect(headingTone.querySelector('.lucide-circle-play')).not.toBeNull();
+  expect(headingTone.querySelector('.lucide-loader-circle')).toBeNull();
 
   const list = group.querySelector('[role="list"][data-slot="flat-list"][aria-label="Active slices"]') as HTMLElement;
   expect(list).not.toBeNull();

@@ -1,6 +1,6 @@
 import {
   Activity, AppWindow, Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, AtSign, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
-  ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, ClipboardList, Clock, Code, Code2, Compass, Container,
+  ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, CirclePlay, ClipboardList, Clock, Code, Code2, Compass, Container,
   Copy, Download, Ellipsis, Eraser, ExternalLink, Eye, EyeOff, File, FileArchive, FileCode, FilePen, FileText, Film, Flag, FlaskConical, Folder, Gauge,
   GitBranch, GitMerge, Globe, GripVertical, Hand, House, Image, KeyRound, Layers, LayoutTemplate, Lightbulb, ListFilter, ListTree, ListX, LoaderCircle, Mail, Menu,
   MessageCircleQuestion, MessageSquare, MessagesSquare, Minimize2, Minus, Monitor, MonitorOff, MonitorPlay, Music, OctagonX, Package, PackageCheck, Palette,
@@ -40,6 +40,7 @@ export const ICONS = {
   'circle-check': CircleCheck,
   'circle-dashed': CircleDashed,
   'circle-pause': CirclePause,
+  'circle-play': CirclePlay,
   'clipboard-list': ClipboardList,
   'clock': Clock,
   'code': Code,

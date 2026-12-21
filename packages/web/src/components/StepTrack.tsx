@@ -7,7 +7,7 @@ import { Icon } from './relay/Icon';
 const WARNING_NODE = 'border border-warning/85 bg-warning/15 text-warning';
 const NODE_STYLE = {
   done: 'bg-success text-background',
-  active: 'border-2 border-foreground/20 border-t-foreground motion-safe:animate-spin',
+  active: 'motion-safe:border-2 motion-safe:border-foreground/20 motion-safe:border-t-foreground motion-safe:animate-spin motion-reduce:text-foreground',
   failed: 'border border-destructive/85 bg-destructive/15 text-destructive',
   needs_user: WARNING_NODE,
   looped: WARNING_NODE,
@@ -28,6 +28,7 @@ export function StepNode({ state, label }: Pick<Step, 'state'> & { readonly labe
     <span role={label ? 'img' : undefined} aria-label={label} data-tone={state}
       className={cn('grid size-4 shrink-0 place-items-center rounded-full', NODE_STYLE[state])}>
       {state === 'done' && <Icon name="check" className="size-[13px]" />}
+      {state === 'active' && <Icon name="circle-play" size={16} className="hidden motion-reduce:block" />}
       {state === 'looped' && <Icon name="rotate-ccw" size={12} />}
       {state === 'failed' && <Icon name="x" size={12} />}
       {state === 'needs_user' && <span className="size-[5px] rounded-full bg-warning" />}
