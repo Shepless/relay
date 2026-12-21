@@ -36,7 +36,8 @@ import { workerReadTool } from './worker-read';
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide', 'release.cut', 'release.editNotes', 'release.landMilestone',
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
-  'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff'] as const;
+  'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff',
+  'architecture.get', 'architecture.act'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.cleanup' | 'files.settings';
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
@@ -258,6 +259,18 @@ function reminderTools(reminders: LeadAssemblyPlaces['reminders']): ToolParts {
         reminders: reminders.list(caller.role === 'lead' ? null : caller.sessionId, { includeFired: args.includeFired === true }),
       }),
       cancel: (args, caller) => reminders.cancel(text(args, 'reminderId'), caller.role === 'lead' ? null : caller.sessionId),
+    },
+  };
+}
+
+/** The `architecture_read` and `architecture` tools: cached codebase health map, zero-token scan, incremental AI review, and "Keep as-is" toggles. */
+function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'architecture.act'>): ToolParts {
+  return {
+    architecture_read: (args) => procedures['architecture.get'](input('architecture.get', args)),
+    architecture: {
+      scan: (args) => procedures['architecture.act'](input('architecture.act', { op: 'scan', ...args })),
+      analyze: (args) => procedures['architecture.act'](input('architecture.act', { op: 'analyze', ...args })),
+      keep_as_is: (args) => procedures['architecture.act'](input('architecture.act', { op: 'keepAsIs', ...args })),
     },
   };
 }
@@ -502,6 +515,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   return {
     handlers: composeTools(
       leadTools(places, procedures),
+      architectureTools(procedures),
       reminderTools(places.reminders),
       releaseTools(procedures),
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),

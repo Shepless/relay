@@ -1,4 +1,5 @@
 import type { Infer } from '../schema';
+import { ARCHITECTURE_PROCEDURES } from './architecture';
 import { CHAT_PROCEDURES } from './chat';
 import { EFFICIENCY_PROCEDURES } from './efficiency';
 import { FILES_PROCEDURES } from './files';
@@ -26,6 +27,7 @@ export const RPC_CATALOG = {
   ...FILES_PROCEDURES,
   ...GIT_PROCEDURES,
   ...INTEGRATION_PROCEDURES,
+  ...ARCHITECTURE_PROCEDURES,
 } as const;
 
 type RpcCatalog = typeof RPC_CATALOG;

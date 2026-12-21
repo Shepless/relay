@@ -140,6 +140,8 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   git_tidy: destroy(LEAD),
   relay_health: change(CHAT, ['global.server.status', 'global.host.environment'], SAME),
   efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),
+  architecture_read: look(ANY, ['architecture.get']),
+  architecture: change(CHAT, ['architecture.act']),
   // A worker's own
   verdict: change(WORKER, [], SAME),
   task_done: change(WORKER, [], SAME),
@@ -238,7 +240,8 @@ const CHAT_DETAIL = [
     + 'look at the running product with `preview_read`, and start, stop or restart it with `preview`.',
   'Show the owner a file, or keep longer findings as a report or a design, with `artifact`. '
     + '`files_read` lists the project\'s files and reads Living Docs (plain Markdown house knowledge), which `files` writes; '
-    + '`chat_history` searches past chats, `reminder` schedules durable reminders that wake this chat, `git_status` reads git, `efficiency_report` reads what runs cost.',
+    + '`chat_history` searches past chats, `reminder` schedules durable reminders that wake this chat, `git_status` reads git, `efficiency_report` reads what runs cost, '
+    + '`architecture_read` reads the codebase map and `architecture` refreshes it.',
 ];
 
 /**
@@ -264,7 +267,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   worker: [
     'Relay tools for your step. Tick each of your slice plan\'s tasks with `task_done` as you finish it. On a review, give your verdict with `verdict`. '
       + 'Ask the owner with `ask_user` only for decisions that are theirs. Keep long findings with `artifact` (write_report); otherwise end with your reply.',
-    '`roadmap` reads a slice\'s plan; `files_read` reads the project\'s Living Docs; `tests_run` runs the project check; `git_status` reads git; '
+    '`roadmap` reads a slice\'s plan; `files_read` reads the project\'s Living Docs; `architecture_read` reads the codebase map; `tests_run` runs the project check; `git_status` reads git; '
       + '`preview_read` and `preview` (exec) reach the running product.',
   ].join('\n\n'),
 };

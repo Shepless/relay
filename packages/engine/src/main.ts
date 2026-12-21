@@ -10,6 +10,7 @@ import { BtwRunner } from './acp/btw-runner';
 import type { AcpSessionOptions } from './acp/session';
 import { migrateKnowledgePacksToDocs } from './files/migrate';
 import { promptAssembler } from './files/prompt';
+import { ArchitectureService } from './architecture/service';
 import { resolveTargetBranch } from './git/target-branch';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { externalMcp } from './acp/external-mcp';
@@ -82,6 +83,13 @@ const onAuthFailed = (subscriptionId: string, reason: string): void => {
 };
 // Fire-and-forget: a finished turn's usage for the host's ledger; `send` drops it once the server is gone (the next wake backfills it).
 const onTurnUsage: AcpSessionOptions['onTurnUsage'] = (event) => send({ type: 'usage.turn', ...event });
+const architecture = new ArchitectureService({
+  conn, blobs, repoDir, recordsDir,
+  snapshots: () => session.snapshots,
+  lease: leasedBy(leases, 'agent'),
+  onAuthFailed,
+  onTurnUsage,
+});
 const runner = new ChatRunner({
   conn, blobs, spawn: spawnRunner, cwd: repoDir,
   // Each chat's runner starts on its subscription's launch, as the host last pushed them.
@@ -142,6 +150,7 @@ const pipeline = new PipelineCoordinator({
   playbooks,
   abTests,
   onNotify: (event) => send({ type: 'notify.event', ...event }),
+  onMerged: () => architecture.scheduleScan(),
   onReleased: (release, milestoneIds) => {
     send({ type: 'notify.event', ...milestoneReleasedEvent(release) });
     triggers.onEvent('release_shipped', { releaseId: release.id, milestoneIds: milestoneIds.join(','), version: release.version });
@@ -177,6 +186,7 @@ const session: EngineSession = new EngineSession({
   wakes: scheduler,
   triggers,
   reminders,
+  architecture,
   handlers: pipeline.handlers,
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
   // Start the trigger schedules and reminders (catching up slots missed while cold) only after

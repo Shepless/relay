@@ -44,6 +44,8 @@ export interface CoordinatorOptions {
   readonly onReleased?: ReleaseRunnerOptions['onReleased'];
   /** Told of what the owner should hear of: slices held or completed, releases at their gate or held. */
   readonly onNotify?: (event: NotifyEvent) => void;
+  /** Told whenever a slice or milestone lands/completes, so background zero-token architecture scans stay fresh. */
+  readonly onMerged?: () => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
 }
@@ -737,6 +739,7 @@ export class PipelineCoordinator {
     const runId = this.runtime.load(sliceId)?.runId;
     if (runId) await this.options.worktrees.removeForRun(runId);
     if (releaseId) this.prepareRelease(releaseId);
+    this.options.onMerged?.();
   }
 
   /** Tells the owner of `sliceId`'s outcome (`onNotify`), and mails the Lead session that queued it a concise report, waking it via `onMail`. */
@@ -761,6 +764,7 @@ export class PipelineCoordinator {
       if (releaseId) this.prepareRelease(releaseId);
     }
     for (const milestoneId of milestoneIds) this.milestoneLanded(milestoneId);
+    if (sliceIds.length > 0 && milestoneIds.length === 0) this.options.onMerged?.();
   }
 
   /** Its slices now sit on the target branch: under `auto_on_milestone` the milestone's release is prepared, as a last slice's merge would. */
@@ -768,6 +772,7 @@ export class PipelineCoordinator {
     const row = this.conn.prepare(LANDED_UNPINNED).get(milestoneId) as { id: string } | undefined;
     const releaseId = row ? this.releases.sliceDone(row.id) : null;
     if (releaseId) this.prepareRelease(releaseId);
+    this.options.onMerged?.();
   }
 
   private prepareRelease(releaseId: string): void { if (this.releases.prepare(releaseId)) this.driveRelease(releaseId); }

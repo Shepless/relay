@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal', 'architecture'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -368,6 +368,34 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     output: { retentionDays: 30 },
     bad: { op: 'set', retentionDays: '30' },
     badPath: '$.retentionDays',
+  },
+  {
+    name: 'architecture.get',
+    input: { windowDays: 30 },
+    output: {
+      hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+      windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
+      troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
+      changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
+      parts: [], links: [], files: [], coChangeGroups: [], tiles: [], findings: [], history: [],
+      checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+    },
+    bad: { windowDays: 14 },
+    badPath: '$.windowDays',
+  },
+  {
+    name: 'architecture.act',
+    input: { op: 'keepAsIs', findingKey: 'file:src/a.ts', keptAsIs: true, note: 'Intentional' },
+    output: {
+      hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+      windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
+      troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
+      changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
+      parts: [], links: [], files: [], coChangeGroups: [], tiles: [], findings: [], history: [],
+      checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+    },
+    bad: { op: 'keepAsIs', findingKey: '', keptAsIs: true },
+    badPath: '$.findingKey',
   },
 ];
 
@@ -864,8 +892,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 102, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(102);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 104, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(104);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

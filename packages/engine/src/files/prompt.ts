@@ -5,6 +5,7 @@
 // so this module reaches neither the host nor the settings procedures itself.
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
+import { architecturePromptExcerpt } from '../architecture/service';
 import { loadLivingDocs, type LivingDoc } from './docs';
 
 /** The docs' share of the prompt, in estimated tokens: inside the 6–8k the spec allows. */
@@ -25,6 +26,8 @@ interface PromptInput {
   readonly docs: readonly LivingDoc[];
   /** Where the docs' paths are relative to, so an agent can read an indexed one. */
   readonly recordsDir: string;
+  /** Compact, cache-stable plain-English summary of the latest architecture snapshot. */
+  readonly architecture?: string;
   readonly task: string;
   readonly docBudgetTokens?: number;
 }
@@ -49,12 +52,14 @@ export function assemblePrompt(input: PromptInput): Prompt {
     } else indexed.push(doc);
   }
   const index = indexed.map((doc) => `- ${doc.path} — ${doc.summary}`);
+  const architecture = input.architecture?.trim() ?? '';
   const sections = [
     input.instructions.trim(),
     `# Rules for every project\n\n${input.globalRules.trim()}`,
     `# Rules for this project\n\n${input.projectRules.trim()}`,
     ...included.map(docSection),
     ...(index.length > 0 ? [`# Project docs (read from \`${input.recordsDir}/\` when relevant)\n\n${index.join('\n')}`] : []),
+    ...(architecture ? [`# Project architecture\n\n${architecture}`] : []),
     `# Task\n\n${input.task.trim()}`,
   ];
   return { text: sections.filter(Boolean).join('\n\n'), included };
@@ -90,7 +95,8 @@ export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transacti
   const now = sources.now ?? Date.now;
   return async ({ sessionId, instructions, task, onAssembled }) => {
     const [globalRules, projectRules, docs] = await Promise.all([sources.globalRules(), sources.projectRules(), loadLivingDocs(sources.recordsDir)]);
-    const prompt = assemblePrompt({ instructions, globalRules, projectRules, docs, recordsDir: sources.recordsDir, task });
+    const architecture = architecturePromptExcerpt(conn);
+    const prompt = assemblePrompt({ instructions, globalRules, projectRules, docs, recordsDir: sources.recordsDir, architecture, task });
     onAssembled?.([...(globalRules.trim() ? ['Global rules'] : []), ...(projectRules.trim() ? ['Project rules'] : []), ...prompt.included.map((doc) => doc.path)]);
     if (prompt.included.length === 0) return prompt.text;
     const at = now();

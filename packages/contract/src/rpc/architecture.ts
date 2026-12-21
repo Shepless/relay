@@ -1,0 +1,196 @@
+import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
+import { count, procedure, timestamp } from './common';
+
+export const ARCHITECTURE_WINDOW_DAYS = [7, 30, 90] as const;
+export type ArchitectureWindowDays = (typeof ARCHITECTURE_WINDOW_DAYS)[number];
+
+const windowDays = anyOf(literal(7), literal(30), literal(90));
+const tone = oneOf(['calm', 'watch', 'trouble']);
+const findingKind = oneOf([
+  'too_much_in_one_file',
+  'hard_to_change_safely',
+  'split_across_files',
+  'mixed_responsibilities',
+  'circular_imports',
+  'outdated_doc',
+]);
+const findingSeverity = oneOf(['trouble', 'watch', 'info']);
+
+const architectureFileMetric = object({
+  path: string(1),
+  name: string(1),
+  partId: string(1),
+  folder: string(),
+  lines: count,
+  complexity: count,
+  edits: count,
+  failedBuilds: count,
+  imports: array(string(1)),
+  importedByCount: count,
+  tone,
+  subtitle: string(),
+});
+
+const architectureFlowStep = object({
+  order: count,
+  folder: string(1),
+  name: string(1),
+  summary: string(),
+  tone,
+  statusLabel: string(),
+  topFile: nullable(string(1)),
+});
+
+const architecturePart = object({
+  id: string(1),
+  name: string(1),
+  path: string(1),
+  fileCount: count,
+  totalLines: count,
+  troubleCount: count,
+  watchCount: count,
+  tone,
+  statusLabel: string(),
+  summary: string(),
+  overview: optional(string()),
+  flowSteps: optional(array(architectureFlowStep)),
+  topFiles: array(architectureFileMetric),
+});
+
+const architectureLink = object({
+  from: string(1),
+  to: string(1),
+  count,
+  busy: boolean(),
+});
+
+const architectureCoChangeGroup = object({
+  primaryFile: string(1),
+  files: array(string(1)),
+  sharedCommits: count,
+  totalCommits: count,
+  affinity: number({ min: 0, max: 1 }),
+  label: string(),
+  detail: string(),
+});
+
+const architectureOutdatedDoc = object({
+  path: string(1),
+  title: string(),
+  reason: string(),
+  detail: string(),
+  daysOld: count,
+});
+
+const architectureBentoTile = object({
+  id: string(1),
+  kind: oneOf(['file', 'group']),
+  partId: string(1),
+  label: string(),
+  subtitle: string(),
+  weight: count,
+  tone,
+  path: string(1),
+  linkedFiles: array(string(1)),
+  edits: count,
+  failedBuilds: count,
+});
+
+const architectureFinding = object({
+  key: string(1),
+  kind: findingKind,
+  label: string(),
+  severity: findingSeverity,
+  subject: string(),
+  path: string(1),
+  partId: nullable(string(1)),
+  why: string(),
+  stats: string(),
+  linkedFiles: array(string(1)),
+  actionLabel: oneOf(['Fix with Lead', 'Update with Lead']),
+  keptAsIs: boolean(),
+  note: optional(nullable(string())),
+});
+
+const architectureHistoryPoint = object({
+  scannedAt: timestamp,
+  commitSha: nullable(string()),
+  healthPct: number({ integer: true, min: 0, max: 100 }),
+  watchPct: number({ integer: true, min: 0, max: 100 }),
+  troublePct: number({ integer: true, min: 0, max: 100 }),
+  troubleCount: count,
+  watchCount: count,
+  fileCount: count,
+});
+
+const architectureCheckingFile = object({
+  path: string(1),
+  name: string(1),
+  status: oneOf(['pending', 'checking', 'done', 'failed']),
+});
+
+const architectureCheckingProgress = object({
+  active: boolean(),
+  total: count,
+  done: count,
+  files: array(architectureCheckingFile),
+  startedAt: nullable(timestamp),
+  error: nullable(string()),
+});
+
+const architectureReviewMeta = object({
+  reviewCommitId: nullable(string()),
+  reviewedAt: timestamp,
+  model: nullable(string()),
+  systemSummary: string(),
+});
+
+const architectureView = object({
+  hasSnapshot: boolean(),
+  commitSha: nullable(string()),
+  reviewCommitId: nullable(string()),
+  historyUnavailable: boolean(),
+  truncated: boolean(),
+  windowDays,
+  scannedAt: nullable(timestamp),
+  fileCount: count,
+  healthPct: number({ integer: true, min: 0, max: 100 }),
+  watchPct: number({ integer: true, min: 0, max: 100 }),
+  troublePct: number({ integer: true, min: 0, max: 100 }),
+  troubleCount: count,
+  watchCount: count,
+  cycleCount: count,
+  cycles: array(array(string(1))),
+  outdatedDocCount: count,
+  outdatedDocs: array(architectureOutdatedDoc),
+  changedFiles: count,
+  changedFilesSinceReview: count,
+  changedPathsSinceReview: array(string(1)),
+  systemSummary: nullable(string()),
+  review: nullable(architectureReviewMeta),
+  parts: array(architecturePart),
+  links: array(architectureLink),
+  files: array(architectureFileMetric),
+  coChangeGroups: array(architectureCoChangeGroup),
+  tiles: array(architectureBentoTile),
+  findings: array(architectureFinding),
+  history: array(architectureHistoryPoint),
+  checking: architectureCheckingProgress,
+});
+
+/** Codebase architecture health map: cached zero-token snapshots, incremental AI plain-English review, and "Keep as-is" toggles. */
+export const ARCHITECTURE_PROCEDURES = {
+  'architecture.get': procedure(
+    object({ windowDays: optional(windowDays) }),
+    architectureView,
+  ),
+  'architecture.act': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('scan'), windowDays: optional(windowDays) }),
+      object({ op: literal('analyze'), windowDays: optional(windowDays) }),
+      object({ op: literal('keepAsIs'), findingKey: string(1), keptAsIs: boolean(), note: optional(nullable(string())), windowDays: optional(windowDays) }),
+    ),
+    architectureView,
+  ),
+} as const;

@@ -6,7 +6,7 @@ import { actionSchema, actionsOf } from './tool-schemas';
 
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
-const LOOK_ONLY = ['ai_tools', 'chat_history', 'efficiency_report', 'files_read', 'git_status', 'preview_read', 'roadmap', 'worker_read'];
+const LOOK_ONLY = ['ai_tools', 'architecture_read', 'chat_history', 'efficiency_report', 'files_read', 'git_status', 'preview_read', 'roadmap', 'worker_read'];
 
 /** What only puts a card to the owner, whose click (never the agent's call) does it: a whole tool, or one action of a tool. */
 const OWNER_CARDS = [

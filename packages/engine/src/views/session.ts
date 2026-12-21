@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import type { LeaseGrant, Leased, ResourceBudget } from '../pipeline/containment';
 import { CardReconciler } from './card-reconciler';
 import { AutoCleanupScheduler } from '../files/cleanup';
+import { architectureHandlers, type ArchitectureService } from '../architecture/service';
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns, type SideQuestions } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
@@ -200,6 +201,8 @@ export interface EngineSessionOptions {
   readonly triggers?: Triggers;
   /** Durable chat reminders: their earliest due time is merged into `sync.triggers` so hibernated engines wake on time. */
   readonly reminders?: { nextScheduleAt(): number | null; close(): void };
+  /** Codebase architecture scanner & incremental AI review service; closed with the drain. */
+  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'keepAsIs' | 'close'>;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the project checks they started (after the chats' runners). */
@@ -310,6 +313,7 @@ export class EngineSession {
       ...terminalHandlers,
       ...recordsHandlers(options, this.now, onDeleted, chat),
       ...(triggers ? triggerHandlers(triggers) : {}),
+      ...(options.architecture ? architectureHandlers(options.architecture) : {}),
       ...options.handlers,
     };
     this.stopChanges = conn.onChange((change) => this.onDbChange(change));
@@ -460,6 +464,7 @@ export class EngineSession {
     const { conn, send } = this.options;
     this.closeSchedulers();
     const cleaning = this.autoCleanup?.close(); // its timers stop now; a sweep under way is awaited below, before the database closes
+    const archClosing = this.options.architecture?.close();
     clearTimeout(this.summaryTimer);
     this.summaryTimer = undefined;
     this.unsynced.clear();
@@ -477,7 +482,7 @@ export class EngineSession {
         await this.options.tools?.drain();
         await this.options.pipeline?.close();
         await Promise.allSettled(this.calls);
-        await cleaning;
+        await Promise.allSettled([cleaning, archClosing]);
         this.hub.flush();
         conn.maintain();
         send({ type: 'sync.summary', summary: this.summary() });

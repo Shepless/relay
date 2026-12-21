@@ -642,6 +642,19 @@ const ACTION_SETS = {
       commit_first: { does: 'Make the repository\'s first commit.', takes: ['message'] },
     },
   },
+  architecture: {
+    fields: {
+      windowDays: int('Time window in days: 7, 30 (default), or 90.', 7, 90),
+      findingKey: text('The finding key to mark or unmark as "Keep as-is" ("keep_as_is").'),
+      keptAsIs: bool('Whether to keep this finding as-is (true) or restore it to Worth fixing (false).'),
+      note: strOrNull('Optional note explaining why this finding is kept as-is ("keep_as_is").'),
+    },
+    actions: {
+      scan: { does: 'Run a zero-token codebase architecture scan and save a fresh snapshot.', takes: ['windowDays'] },
+      analyze: { does: 'Run incremental plain-English AI review on parts and trouble spots changed since the last review.', takes: ['windowDays'] },
+      keep_as_is: { does: 'Mark or unmark a finding as "Keep as-is".', needs: ['findingKey', 'keptAsIs'], takes: ['note', 'windowDays'] },
+    },
+  },
 } satisfies Readonly<Record<string, ActionSet>>;
 
 type ActionTool = keyof typeof ACTION_SETS;
@@ -730,6 +743,10 @@ export const TOOL_SCHEMAS = {
     runId: str('With `sliceId`: the run whose steps to show (default the newest).'),
     limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
+  architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map: health summary, parts and links, Bento tiles, plain-English findings, trend history, and changes since the last AI review.', {}, {
+    windowDays: int('Time window in days: 7, 30 (default), or 90.', 7, 90),
+  }),
+  architecture: actionTool('Architecture', 'Scan the codebase architecture (zero tokens), run incremental plain-English AI review on changed parts, or toggle "Keep as-is" on a finding.', ACTION_SETS.architecture),
   // A worker's own: its verdict and ticks (the step and dispatch are known from its session: it never names them)
   verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, '"approve": every acceptance check met and no "must" finding (optional "small" notes are fine). "changes_needed": any "must" finding or unmet check. "needs_decision": a product question only the owner can answer.') }, {
     summary: str('Your review in a few lines.'), findings, lookClosely,
