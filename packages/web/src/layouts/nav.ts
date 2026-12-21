@@ -445,11 +445,20 @@ function planSettingsChange(currentLoc: AppLocation, nextLoc: AppLocation, nextC
   return null;
 }
 
+/** Closing a drill on the same screen (slice → its milestone), as opposed to moving to another screen or deeper. */
+const isClimbingUp = (current: AppLocation, next: AppLocation): boolean =>
+  current.kind === 'project' && next.kind === 'project'
+  && screenKeyOf(current) === screenKeyOf(next)
+  && navDepthOf(next) < navDepthOf(current);
+
 function planSpineChange(currentLoc: AppLocation, nextLoc: AppLocation, nextCanon: string): SpineChange {
   const settingsChange = planSettingsChange(currentLoc, nextLoc, nextCanon);
   if (settingsChange !== null) return settingsChange;
   const rewindIdx = trailCursor > 0 ? trail.lastIndexOf(nextCanon, trailCursor - 1) : -1;
   if (rewindIdx >= 0) return { kind: 'unwind', idx: rewindIdx, href: nextCanon };
+  // An in-screen climb to a parent not already in the trail replaces in place: cutting back to an older peer drill
+  // (another milestone) would need an async `history.go` and leave the hash on the closed child meanwhile.
+  if (isClimbingUp(currentLoc, nextLoc)) return { kind: 'replace', cutIdx: trailCursor, entries: [nextCanon], startKind: 'replace' };
   if (isBareLead(nextLoc)) {
     const leadIdx = findLastBareMatch(nextLoc.projectId);
     if (leadIdx === trailCursor) return { kind: 'noop' };
