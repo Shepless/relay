@@ -108,7 +108,7 @@ test.each([
 test('Code keeps showing the growing source until toggled off', () => {
   const open = '```html\n<p>\n';
   const { host, show } = draw(open, true);
-  const toggle = host.querySelector<HTMLButtonElement>('header button');
+  const toggle = host.querySelector<HTMLButtonElement>('button[aria-pressed]');
   expect(toggle?.textContent).toBe('Code');
   expect(host.textContent).toContain('1 line');
   act(() => toggle?.click());

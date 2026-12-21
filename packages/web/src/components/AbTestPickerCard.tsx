@@ -3,10 +3,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { Checkbox } from '../ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { CardAction } from './BtwCard';
+import { BlockFrame } from './CodeBlock';
 import { DEFAULT_ROUTE } from './lead-chat-state';
 import { Button } from './relay/Button';
 import { Icon, Spinner } from './relay/Icon';
-import { Panel, PanelRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { isEffort, ModelPicker, type LeadRoute, type Provider } from './ModelPicker';
 import { messageOf } from '../transport/error';
@@ -116,17 +116,17 @@ export function AbTestPickerCard({ workflows, providers, onPickerOpenChange, men
         onDismiss();
       }}
     >
-      <Panel
+      <BlockFrame
         title={
-          <>
+          <span className="flex min-w-0 items-center gap-2">
             <Icon name="flask-conical" className="text-primary" />
             <span className="code shrink-0 text-primary">/abtest</span>
             <span className="small min-w-0 truncate font-normal text-muted-foreground">Replay a challenger model on finished slices</span>
-          </>
+          </span>
         }
         actions={<CardAction icon="x" label="Dismiss (Esc)" onClick={onDismiss} />}
       >
-      <PanelRow top className="flex-col items-stretch gap-3">
+        <div className="flex min-w-0 flex-col gap-3 px-4 py-3">
         {workflows === null ? (
           <p role="status" className="caption flex items-center gap-2 text-muted-foreground">
             <Spinner size={14} /> Loading workflows…
@@ -149,8 +149,8 @@ export function AbTestPickerCard({ workflows, providers, onPickerOpenChange, men
             Start replay
           </Button>
         </div>
-      </PanelRow>
-      </Panel>
+        </div>
+      </BlockFrame>
     </section>
   );
 }

@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
+import { BlockFrame } from './CodeBlock';
 import type { ContextUse } from './ContextMeter';
 import { useRailWork } from './LeadRailWork';
 import { routeLabels, type LeadRoute, type Provider } from './ModelPicker';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { Panel, PanelRow } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { ago } from './work-index';
 
@@ -50,17 +50,17 @@ export function StatusCard({ projectId, context, running, providers, route, onCo
         onDismiss();
       }}
     >
-      <Panel
+      <BlockFrame
         title={
-          <>
+          <span className="flex min-w-0 items-center gap-2">
             <Icon name="gauge" className="text-primary" />
             <span className="code text-primary">/status</span>
             <span className="caption min-w-0 truncate font-normal text-muted-foreground">Snapshot · not saved</span>
-          </>
+          </span>
         }
         actions={<CardAction icon="x" label="Dismiss (Esc)" onClick={onDismiss} />}
       >
-        <PanelRow top>
+        <div className="flex min-w-0 items-start gap-3 px-4 py-3">
           <dl className="small grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5">
         <Row term="Context">
           <span className="min-w-0 flex-1 truncate">{percent === null ? 'Not reported yet' : `${percent}% used`}</span>
@@ -95,8 +95,8 @@ export function StatusCard({ projectId, context, running, providers, route, onCo
           </span>
         </Row>
           </dl>
-        </PanelRow>
-      </Panel>
+        </div>
+      </BlockFrame>
     </section>
   );
 }

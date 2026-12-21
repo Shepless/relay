@@ -1,12 +1,11 @@
 import type { WorkflowDefinition } from '@relay-v3/contract';
-import { Activity, ChevronLeft, ChevronRight, FlaskConical, Gauge, MessageCircleQuestion, Minimize2, MonitorPlay, Plus, Slash, Workflow, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import type { Mention } from './composer-trigger';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
-import { Spinner } from './relay/Icon';
+import { Icon, Spinner, type IconName } from './relay/Icon';
 import { IconTile } from './relay/Panel';
 import { workTypeFromSlug } from './relay/Status';
 import { commandsMatching, slashTrigger, SLASH_COMMANDS, type SlashCommand, type SlashCommandName, type SlashHint as Hint, type SlashTrigger } from './slash-commands';
@@ -131,8 +130,8 @@ function useMenuIds() {
   return useMemo(() => ({ listbox: `${base}-commands`, option: (index: number) => `${base}-command-${index}` }), [base]);
 }
 
-const ICONS: Readonly<Record<SlashCommandName, LucideIcon>> = {
-  workflow: Workflow, abtest: FlaskConical, btw: MessageCircleQuestion, status: Activity, usage: Gauge, compact: Minimize2, preview: MonitorPlay, new: Plus,
+const COMMAND_ICONS: Readonly<Record<SlashCommandName, IconName>> = {
+  workflow: 'workflow', abtest: 'flask-conical', btw: 'message-circle-question', status: 'activity', usage: 'gauge', compact: 'minimize-2', preview: 'monitor-play', new: 'plus',
 };
 
 interface SlashCommandMenuProps {
@@ -167,7 +166,7 @@ export function SlashCommandMenu({ menu, anchor, onPick, onBack }: SlashCommandM
         >
           {trigger.kind === 'command' ? (
             <div className="caption flex items-center gap-1.5 border-b border-border px-3 py-2 text-muted-foreground">
-              <Slash className="size-3.5 shrink-0" />
+              <Icon name="slash" size={14} />
               <span>Commands</span>
             </div>
           ) : (
@@ -175,7 +174,7 @@ export function SlashCommandMenu({ menu, anchor, onPick, onBack }: SlashCommandM
               <Badge className="font-mono">/workflow</Badge>
               <span className="min-w-0 flex-1 truncate">Pick a playbook</span>
               <Button size="sm" variant="ghost" onMouseDown={(event) => event.preventDefault()} onClick={onBack}>
-                <ChevronLeft /> Commands
+                <Icon name="chevron-left" size={14} /> Commands
               </Button>
             </div>
           )}
@@ -249,11 +248,10 @@ const Lines = ({ first, second }: { readonly first: ReactNode; readonly second: 
 );
 
 function CommandRow({ spec, disabled }: { readonly spec: Spec; readonly disabled: string | null }) {
-  const Icon = ICONS[spec.name];
   return (
     <>
-      <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground [&>svg]:size-3.5">
-        <Icon aria-hidden />
+      <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
+        <Icon name={COMMAND_ICONS[spec.name]} size={14} />
       </span>
       <Lines
         first={
@@ -266,7 +264,7 @@ function CommandRow({ spec, disabled }: { readonly spec: Spec; readonly disabled
       />
       {spec.name === 'workflow' && (
         <span className="caption flex shrink-0 items-center text-muted-foreground">
-          playbooks <ChevronRight className="size-3.5" />
+          playbooks <Icon name="chevron-right" size={14} />
         </span>
       )}
     </>

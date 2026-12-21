@@ -347,6 +347,11 @@ test('no screen imports ui/button or DrillBar directly: components/relay/ owns t
   expect(offenders(/ui\/button|\bDrillBar\b/, screens)).toEqual([]);
 });
 
+test('no screen or component imports lucide-react directly: components/relay/icons.ts owns them', () => {
+  const scope = (path: string) => (path.startsWith('screens/') || path.startsWith('components/')) && path !== 'components/relay/icons.ts';
+  expect(offenders(/['"]lucide-react['"]/, scope)).toEqual([]);
+});
+
 test('the retired per-status, per-work-type and monogram classes are used nowhere', () => {
   const retired = /(?:status-(?:planned|queued|building|retrying|review|needs_user|held|completed|released|failed|archived)|work-(?:feature|bugfix|docs|spike|revert|release|custom))(?![\w-])|monogram-[\w-]+/;
   expect(offenders(retired, () => true)).toEqual([]);

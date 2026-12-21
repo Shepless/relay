@@ -7,7 +7,7 @@ import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Progress } from './relay/Form';
 import { ActionMenu } from './relay/Menu';
-import { EmptyState, Panel, StatusRow } from './relay/Panel';
+import { EmptyState, FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { AttachmentLine } from './RecordAttachments';
 import { ago, statusOf, type Milestone, type Plan } from './work-index';
 import { messageOf } from '../transport/error';
@@ -211,22 +211,20 @@ export function ArchivedMilestones({ archived, busy, onUnarchive }: { readonly a
       {plan === null ? (error === null && <Skeleton className="h-14 w-full" />)
         : plan.milestones.length === 0 ? <EmptyState size="page" icon="archive" title="No archived milestones" description="A milestone you archive from the Roadmap waits here until you unarchive it." />
         : (
-          <div aria-label="Archived milestones" role="list">
-            <Panel>
-              {plan.milestones.map((milestone) => (
-                <div key={milestone.milestoneId} role="listitem">
-                  <StatusRow
-                    tone="archived"
-                    code={shownMilestoneCode(milestone)}
-                    title={milestone.title}
-                    meta={<MilestoneProgress milestone={milestone} />}
-                    cue={milestone.archivedAt === undefined ? null : `Archived ${ago(milestone.archivedAt)}`}
-                    actions={<Button size="sm" disabled={busy} onClick={() => onUnarchive(milestone)}>Unarchive</Button>}
-                  />
-                </div>
-              ))}
-            </Panel>
-          </div>
+          <FlatList aria-label="Archived milestones" className="max-md:-mx-4">
+            {plan.milestones.map((milestone) => (
+              <FlatListRow key={milestone.milestoneId}>
+                <StatusRow
+                  tone="archived"
+                  code={shownMilestoneCode(milestone)}
+                  title={milestone.title}
+                  meta={<MilestoneProgress milestone={milestone} />}
+                  cue={milestone.archivedAt === undefined ? null : `Archived ${ago(milestone.archivedAt)}`}
+                  actions={<Button size="sm" disabled={busy} onClick={() => onUnarchive(milestone)}>Unarchive</Button>}
+                />
+              </FlatListRow>
+            ))}
+          </FlatList>
         )}
     </>
   );

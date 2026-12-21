@@ -1,12 +1,11 @@
 import { parseChartSpec, type ChartSpec } from '@relay-v3/contract';
-import { Maximize2 } from 'lucide-react';
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { BlockFrame } from './CodeBlock';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
-import { Panel } from './relay/Panel';
+import { Icon } from './relay/Icon';
 import { SegmentedControl } from './relay/SegmentedControl';
 
 /** The chart-only palette is five colours; a sixth series wraps back to the first. */
@@ -61,7 +60,7 @@ function useChart(spec: ChartSpec, height: number, onSelect: ((index: number) =>
   const controls = (
     <span className="flex shrink-0 items-center gap-1">
       <SegmentedControl size="sm" aria-label="Chart view" items={VIEWS} value={view} onValueChange={(next) => setView(next === 'table' ? 'table' : 'chart')} />
-      <Button variant="ghost" size="sm" onClick={() => setExpanded(true)} className="text-muted-foreground"><Maximize2 aria-hidden className="size-3.5" /> Expand</Button>
+      <Button variant="ghost" size="sm" onClick={() => setExpanded(true)} className="text-muted-foreground"><Icon name="maximize-2" size={14} /> Expand</Button>
     </span>
   );
   const modal = <Modal open={expanded} onOpenChange={setExpanded} title={spec.title} description="A chart from this chat"><div className="min-h-0 flex-1 overflow-y-auto p-4">{body(420)}</div></Modal>;
@@ -82,15 +81,15 @@ export function Chart({ spec, height = 240, onSelect }: { readonly spec: ChartSp
   );
 }
 
-/** The same chart as a screen's own `Panel` (its title, the Chart/Table toggle and Expand in the header), for a page that draws one. `toolbar` is a row above the chart, for a choice of what it draws. */
+/** The same chart framed with its title, the Chart/Table toggle and Expand in the header, for a page that draws one. `toolbar` is a row above the chart, for a choice of what it draws. */
 export function ChartPanel({ spec, height = 240, onSelect, toolbar }: { readonly spec: ChartSpec; readonly height?: number; readonly onSelect?: (index: number) => void; readonly toolbar?: ReactNode }) {
   const { drawn, title, controls, modal } = useChart(spec, height, onSelect);
   return (
-    <Panel title={title} actions={controls}>
+    <BlockFrame title={title} actions={controls} className="bg-card">
       {toolbar}
       {drawn}
       {modal}
-    </Panel>
+    </BlockFrame>
   );
 }
 

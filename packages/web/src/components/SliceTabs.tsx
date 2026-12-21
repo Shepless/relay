@@ -1,5 +1,5 @@
 import { readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { optimistic } from '../transport/rpc';
 import { useTransport } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -9,7 +9,7 @@ import { diffTotals, type Diff } from './diff/diff-state';
 import { AttachmentLine } from './RecordAttachments';
 import { Chip, Skeleton } from './relay/Extras';
 import { Checkbox } from './relay/Form';
-import { EmptyState, Panel, PanelRow } from './relay/Panel';
+import { EmptyState, FlatGroup, FlatList, FlatListRow } from './relay/Panel';
 import { SliceStatusBadge, SliceStatusDot, StatusIcon, StatusDot, type StatusTone } from './relay/Status';
 import { useNow } from './AgentTranscriptSlideOver';
 import { useDrilldown } from './efficiency/drilldown';
@@ -91,16 +91,16 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
       <Outcome text={read.outcome} />
       <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
       {read.checkItems.length > 0 && <Section title="Acceptance criteria">
-        {read.checkItems.map(item => <PanelRow key={item.id} top>
+        {read.checkItems.map(item => <SliceRow key={item.id} top>
           {met.has(item.id) ? <span className="text-primary" aria-label="Met">✓</span> : <span aria-label="Pending">○</span>}
           <span className="wrap-anywhere">{inlineCode(item.text)}</span>
-        </PanelRow>)}
+        </SliceRow>)}
       </Section>}
-      {deps.length > 0 && <Section title="Depends on"><PanelRow className="flex-wrap">
+      {deps.length > 0 && <Section title="Depends on"><SliceRow className="flex-wrap">
         {deps.map(dep => <Button key={dep.sliceId} size="sm" onClick={() => onOpenSlice(dep.sliceId)}>
           {dep.place}<SliceStatusBadge status={dep.status} />
         </Button>)}
-      </PanelRow></Section>}
+      </SliceRow></Section>}
       <PlanNotes sections={read.extraSections} />
     </div>
   );
@@ -108,8 +108,32 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
 
 const card = 'rounded-[14px] border border-hairline bg-card wrap-anywhere';
 
-function Section(props: ComponentProps<typeof Panel>) {
-  return <Panel {...props} className={cn(card, '[&>header]:font-medium [&>header]:text-muted-foreground')} />;
+function Section({ title, count, list = true, children }: {
+  readonly title: string;
+  readonly count?: number | string | undefined;
+  readonly list?: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <FlatGroup label={title} count={count} className="max-md:-mx-4">
+      {list ? <FlatList aria-label={title}>{children}</FlatList> : children}
+    </FlatGroup>
+  );
+}
+
+function SliceRow({ top, className, 'data-check': dataCheck, children }: {
+  readonly top?: boolean | undefined;
+  readonly className?: string | undefined;
+  readonly 'data-check'?: string | undefined;
+  readonly children: ReactNode;
+}) {
+  return (
+    <FlatListRow data-check={dataCheck}>
+      <div className={cn('flex min-w-0 gap-3 px-4 md:px-3', top ? 'items-start py-2.5' : 'min-h-10 items-center py-2', className)}>
+        {children}
+      </div>
+    </FlatListRow>
+  );
 }
 
 function inlineCode(text: string) {
@@ -175,19 +199,25 @@ function Overview({ detail, runs, status, branch, notice }: Pick<SliceTabPanelPr
 function ProjectChecks({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
   const { value, error, retry } = useDrilldown('efficiency.sliceWaterfall', { sliceId }, projectId);
   const checks = value?.steps.flatMap(({ attempt, checkRuns }) => checkRuns.map(check => ({ attempt, check })));
-  return <Section title="Project checks">
-    {error ? <div role="alert">{error} <Button onClick={retry}>Try again</Button></div>
-      : !checks ? <Skeleton className="shimmer h-11" />
-        : checks.length === 0 ? <EmptyState size="inline" description="No project checks yet." />
-          : checks.map(({ attempt, check }) => <PanelRow key={check.checkRunId} className="min-h-9 gap-2 text-xs">
-            <StepNode state={check.outcome === 'passed' ? 'done' : 'failed'} label={cap(check.outcome)} />
-            <span className="min-w-0 flex-1" title={checkRunPhaseLabel(check.phase)}>
-              <CheckCommand cwd={check.cwd} command={check.command} />
-            </span>
-            <span className="shrink-0 text-muted-foreground tabular-nums">Attempt {attempt} · {elapsed(check.durationMs)}</span>
-          </PanelRow>)}
-    {value?.truncated && <p>Showing checks from the first {value.steps.length} steps.</p>}
-  </Section>;
+  return (
+    <FlatGroup label="Project checks" className="max-md:-mx-4">
+      {error ? <div role="alert" className="px-4 py-2 text-xs text-destructive md:px-0">{error} <Button onClick={retry}>Try again</Button></div>
+        : !checks ? <div className="px-4 py-2 md:px-0"><Skeleton className="shimmer h-11" /></div>
+          : checks.length === 0 ? <div className="px-4 py-2 md:px-0"><EmptyState size="inline" description="No project checks yet." /></div>
+            : (
+              <FlatList aria-label="Project checks">
+                {checks.map(({ attempt, check }) => <SliceRow key={check.checkRunId} className="min-h-9 gap-2 text-xs">
+                  <StepNode state={check.outcome === 'passed' ? 'done' : 'failed'} label={cap(check.outcome)} />
+                  <span className="min-w-0 flex-1" title={checkRunPhaseLabel(check.phase)}>
+                    <CheckCommand cwd={check.cwd} command={check.command} />
+                  </span>
+                  <span className="shrink-0 text-muted-foreground tabular-nums">Attempt {attempt} · {elapsed(check.durationMs)}</span>
+                </SliceRow>)}
+              </FlatList>
+            )}
+      {value?.truncated && <p className="px-4 py-2 text-xs text-muted-foreground md:px-0">Showing checks from the first {value.steps.length} steps.</p>}
+    </FlatGroup>
+  );
 }
 
 function Tasks({ projectId, detail, tasks, onError }: { readonly projectId: string; readonly detail: Detail; readonly tasks: Plan['tasks']; readonly onError: (message: string) => void }) {
@@ -207,11 +237,11 @@ function Tasks({ projectId, detail, tasks, onError }: { readonly projectId: stri
       {tasks.map((task, at) => {
         const position = at + 1; // the engine numbers a slice's tasks from 1
         return (
-          <PanelRow key={position} top>
+          <SliceRow key={position} top>
             <Checkbox checked={ticked(position)} onCheckedChange={(next) => tick(position, next)}>
               <span className={cn(ticked(position) && 'text-muted-foreground line-through')}>{inlineCode(task)}</span>
             </Checkbox>
-          </PanelRow>
+          </SliceRow>
         );
       })}
     </Section>
@@ -239,19 +269,25 @@ const OUTCOME: Readonly<Record<NonNullable<Revision['outcome']>, Said>> = {
   approved: ['Approved', 'completed'], approved_with_fixes: ['Approved with fixes', 'completed'], changes: ['Changes', 'retrying'], needs_decision: ['Needs decision', 'needs_user'],
 };
 const CHECK: Readonly<Record<Detail['checks'][number]['status'], Said>> = { met: ['Met', 'completed'], 'not-met': ['Unmet', 'failed'], unknown: ['Pending', 'planned'] };
-function CheckRow({ tone, title, metadata, children }: { tone: StatusTone; title: string; metadata: ReactNode; children?: ReactNode }) {
-  return <PanelRow className="grid min-h-9 grid-cols-[auto_minmax(30%,1fr)_auto] gap-x-2 gap-y-1 text-[13px]">
+function CheckRow({ tone, title, metadata, 'data-check': dataCheck, children }: {
+  readonly tone: StatusTone;
+  readonly title: string;
+  readonly metadata: ReactNode;
+  readonly 'data-check'?: string | undefined;
+  readonly children?: ReactNode;
+}) {
+  return <SliceRow data-check={dataCheck} className="grid min-h-9 grid-cols-[auto_minmax(30%,1fr)_auto] gap-x-2 gap-y-1 text-[13px]">
     <StatusIcon tone={tone} />
     <span className="font-medium">{title}</span>
     <span className="flex min-w-0 items-center justify-end gap-1 text-xs text-muted-foreground tabular-nums">{metadata}</span>
     {children && <div className="col-span-2 col-start-2 flex min-w-0 flex-col gap-1">{children}</div>}
-  </PanelRow>;
+  </SliceRow>;
 }
 
 /** The newest review's verdict with who gave it and how many findings it left. */
 function VerdictCard({ detail }: { readonly detail: Detail }) {
   const verdict = newest(detail.revisions);
-  if (verdict?.outcome == null) return <Section title="Code review"><PanelRow>Verdict pending</PanelRow></Section>;
+  if (verdict?.outcome == null) return <Section title="Code review"><SliceRow>Verdict pending</SliceRow></Section>;
   const reviewer = detail.steps.find((step) => step.type === 'review' && step.model != null);
   const findings = detail.evidence.reduce((count, item) =>
     item.current && item.kind === 'review' ? count + (item.findings?.length ?? 0) : count, 0);
@@ -279,27 +315,25 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
   const loose = byCheck.get(null) ?? [];
   return (
     <>
-      {detail.checks.length === 0 ? <Section title="Acceptance evidence"><EmptyState size="inline" description="No checks." /></Section> : (
+      {detail.checks.length === 0 ? <Section title="Acceptance evidence" list={false}><div className="px-4 py-2 md:px-0"><EmptyState size="inline" description="No checks." /></div></Section> : (
         <Section title="Acceptance evidence" count={detail.checks.length}>
           {detail.checks.map((check) => {
             const items = byCheck.get(check.checkId) ?? [];
             const reason = check.reason ?? (check.status === 'unknown' ? 'Not ruled yet' : null);
             const item = planned.get(check.checkId);
             return (
-              <div key={check.checkId} data-check={check.checkId}>
-                <CheckRow tone={CHECK[check.status][1]} title={check.checkId}
-                  metadata={<>{item?.proof === 'by hand' && 'By hand · '}{CHECK[check.status][0]}</>}>
-                  {(reason !== null || items.length > 0) && <>
-                    {reason !== null && <span className="text-xs text-muted-foreground">{inlineCode(reason)}</span>}
-                    <Evidence items={items} />
-                  </>}
-                </CheckRow>
-              </div>
+              <CheckRow key={check.checkId} data-check={check.checkId} tone={CHECK[check.status][1]} title={check.checkId}
+                metadata={<>{item?.proof === 'by hand' && 'By hand · '}{CHECK[check.status][0]}</>}>
+                {(reason !== null || items.length > 0) && <>
+                  {reason !== null && <span className="text-xs text-muted-foreground">{inlineCode(reason)}</span>}
+                  <Evidence items={items} />
+                </>}
+              </CheckRow>
             );
           })}
         </Section>
       )}
-      {loose.length > 0 && <Section title="Slice evidence"><PanelRow><Evidence items={loose} /></PanelRow></Section>}
+      {loose.length > 0 && <Section title="Slice evidence"><SliceRow><Evidence items={loose} /></SliceRow></Section>}
     </>
   );
 }

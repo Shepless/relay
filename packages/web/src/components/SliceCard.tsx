@@ -3,8 +3,8 @@ import { isDone, isInFlight, sliceStatusOf, type SliceId } from '@relay-v3/contr
 import { openSettings } from '../layouts/nav';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
+import { cn } from '../ui/cn';
 import { StepRunner } from './relay/StepRunner';
-import { Panel } from './relay/Panel';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
@@ -114,7 +114,7 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
   const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
   return (
     <div data-slot="card" className="min-w-0 wrap-anywhere">
-      <Panel className={chatSurface}>
+      <div className={cn(chatSurface, 'shrink-0 overflow-hidden')}>
         <div className="flex min-w-0 flex-col gap-4 p-4 text-[13px]">
           <div data-slot="card-head" data-tone="secondary" className="flex min-w-0 flex-wrap items-center gap-2">
             <Icon name="square-kanban" size={16} className="shrink-0 text-muted-foreground" />
@@ -132,7 +132,7 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
           {decision && projectId && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
           <OpenSlice open={open} />
         </div>
-      </Panel>
+      </div>
     </div>
   );
 }

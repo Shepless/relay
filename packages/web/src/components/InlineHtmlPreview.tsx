@@ -5,7 +5,6 @@ import { Modal } from '../ui/modal';
 import { CodeBlock } from './CodeBlock';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { Panel } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { VIEWPORT_WIDTHS, ViewportSwitch, type ViewportMode } from './relay/ViewportSwitch';
 
@@ -37,7 +36,7 @@ export function InlineHtmlPreview({ html }: { readonly html: string }) {
     setExpanded(true);
   };
   return (
-    <Panel>
+    <div className="flex min-w-0 shrink-0 flex-col divide-y divide-hairline overflow-hidden rounded-lg border border-edge bg-card">
       <div className="flex flex-wrap items-center gap-1 bg-secondary/40 px-2 py-1.5">
         <PreviewToolbar value={options} onChange={setOptions} />
         <div className="flex-1" />
@@ -55,7 +54,7 @@ export function InlineHtmlPreview({ html }: { readonly html: string }) {
       >
         <Body html={html} options={modalOptions} fill />
       </Modal>
-    </Panel>
+    </div>
   );
 }
 

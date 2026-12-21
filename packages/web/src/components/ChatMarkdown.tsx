@@ -7,7 +7,7 @@ import { Modal } from '../ui/modal';
 import { ChartBlock } from './ChartBlock';
 import { ChatCompare } from './ChatCompare';
 import { ChatTable } from './ChatTable';
-import { CodeBlock, CopyFrame } from './CodeBlock';
+import { BlockFrame, CodeBlock, CopyFrame } from './CodeBlock';
 import { ThinkingRow, ToolDetailRow } from './ChatWork';
 import { parseTurn, type ChatBlock, type ChatCard } from './chat-text';
 import { InlineHtmlPreview } from './InlineHtmlPreview';
@@ -15,7 +15,6 @@ import { MermaidBlock } from './MermaidBlock';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import { Spinner } from './relay/Icon';
-import { Panel } from './relay/Panel';
 
 interface ChatMarkdownProps {
   readonly text: string;
@@ -107,9 +106,13 @@ function StreamingVisualCard({ kind, text }: VisualBlock) {
     start = end + 1;
   }
   return (
-    <Panel
-      title={<span role="status" className="flex min-w-0 items-center gap-2"><Spinner size={14} />{GENERATING_LABEL[kind]}</span>}
-      count={`${lines} ${lines === 1 ? 'line' : 'lines'}`}
+    <BlockFrame
+      title={
+        <span className="flex min-w-0 items-center gap-2">
+          <span role="status" className="flex min-w-0 items-center gap-2 font-medium text-foreground"><Spinner size={14} />{GENERATING_LABEL[kind]}</span>
+          <span className="shrink-0 tabular-nums">{lines} {lines === 1 ? 'line' : 'lines'}</span>
+        </span>
+      }
       actions={
         <Button variant="ghost" size="sm" aria-pressed={peek} onClick={() => setPeek(!peek)}>
           Code
@@ -125,7 +128,7 @@ function StreamingVisualCard({ kind, text }: VisualBlock) {
           <Skeleton className="h-2 w-1/2" />
         </div>
       )}
-    </Panel>
+    </BlockFrame>
   );
 }
 

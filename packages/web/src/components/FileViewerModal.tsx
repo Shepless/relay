@@ -1,5 +1,4 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Download } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
@@ -87,7 +86,7 @@ function FileActions({ path, url, raw, note }: { readonly note: string | undefin
       </Button>
       <Button asChild variant="ghost" size="sm">
         <a href={downloadUrl(url)} download aria-label="Download">
-          <Download /> <span className="hidden sm:inline">Download</span>
+          <Icon name="download" size={14} /> <span className="hidden sm:inline">Download</span>
         </a>
       </Button>
       {raw && (
@@ -131,7 +130,7 @@ function FileView({ url, name, meta, line }: { readonly url: string; readonly na
           <p className="text-sm text-muted-foreground">This file cannot be shown here.</p>
           <Button asChild variant="primary" size="sm">
             <a href={downloadUrl(url)} download>
-              <Download /> Download {name}
+              <Icon name="download" size={14} /> Download {name}
             </a>
           </Button>
         </Centred>

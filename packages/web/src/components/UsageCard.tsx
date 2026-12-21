@@ -2,6 +2,7 @@ import { effectiveUsagePercent, quotaWindowsFor, type Subscription } from '@rela
 import { useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
+import { BlockFrame } from './CodeBlock';
 import type { ThreadUsage } from './ContextMeter';
 import { compactTokens, formatQuotaWindow, promptTokens, resetNote } from './format-tokens';
 import { useUsageSummary } from './UsageBurnPanel';
@@ -11,7 +12,6 @@ import { TextLink } from './relay/Extras';
 import { Progress } from './relay/Form';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Icon } from './relay/Icon';
-import { Panel, PanelRow } from './relay/Panel';
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 
@@ -44,22 +44,22 @@ export function UsageCard({ threadUsage, onOpenUsage, onDismiss }: { readonly th
         onDismiss();
       }}
     >
-      <Panel
+      <BlockFrame
         title={
-          <>
+          <span className="flex min-w-0 items-center gap-2">
             <Icon name="gauge" className="text-primary" />
             <span className="code text-primary">/usage</span>
             <span className="caption min-w-0 truncate font-normal text-muted-foreground">Quota snapshot · not saved</span>
-          </>
+          </span>
         }
         actions={
-          <>
+          <span className="flex shrink-0 items-center gap-1">
             <CardAction icon="refresh-cw" label="Refresh usage" disabled={refreshing} onClick={refresh} />
             <CardAction icon="x" label="Dismiss (Esc)" onClick={onDismiss} />
-          </>
+          </span>
         }
       >
-        <PanelRow top>
+        <div className="flex min-w-0 items-start gap-3 px-4 py-3">
           <div className="small flex min-w-0 flex-1 flex-col gap-3">
             {failure !== null && <p role="alert" className="caption text-destructive">{failure}</p>}
             {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThisThread usage={threadUsage} />}
@@ -73,8 +73,8 @@ export function UsageCard({ threadUsage, onOpenUsage, onDismiss }: { readonly th
             )}
             <HostBurn onOpenUsage={onOpenUsage} />
           </div>
-        </PanelRow>
-      </Panel>
+        </div>
+      </BlockFrame>
     </section>
   );
 }

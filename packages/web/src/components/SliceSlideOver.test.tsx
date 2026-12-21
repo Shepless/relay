@@ -23,8 +23,8 @@ const PLAN = [
 const held = (code: NonNullable<Detail['hold']>['code'], reason: string, holdDetail: Detail['holdDetail'] = null): Partial<Detail> =>
   ({ hold: { code, reason, since: 1 }, holdDetail });
 const card = (heading: string) => document.querySelector(`[role="region"][aria-label="${heading}"]`);
-/** A Panel by the start of its header: its title and count. */
-const panel = (title: string) => Array.from(document.querySelectorAll('[role="dialog"] section')).find((each) => each.querySelector(':scope > header')?.textContent?.startsWith(title));
+/** A FlatGroup section by its label. */
+const panel = (title: string) => Array.from(document.querySelectorAll('[role="dialog"] section')).find((each) => each.getAttribute('aria-label') === title || each.querySelector(':scope > header')?.textContent?.startsWith(title));
 /** Below `md` the one media query the sheet asks, `BELOW_MD`, matches: a phone. */
 const stubPhone = () => void ((window as { matchMedia?: unknown }).matchMedia = (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} }));
 const detail = (over: Partial<Detail> = {}): Detail => ({

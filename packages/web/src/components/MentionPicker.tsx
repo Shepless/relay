@@ -1,5 +1,4 @@
 import { sliceStatusOf } from '@relay-v3/contract';
-import { AtSign, TriangleAlert } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
@@ -137,7 +136,7 @@ export function MentionPicker({ source, picker, ids, onPick, onDismiss, children
           }}
         >
           <div className="caption flex items-center gap-1.5 border-b border-border px-3 py-2 text-muted-foreground">
-            <AtSign className="size-3.5 shrink-0" />
+            <Icon name="at-sign" size={14} />
             <span>Mention a milestone or slice</span>
           </div>
           <MentionBody projectId={source.projectId} picker={picker} ids={ids} onPick={onPick} />
@@ -163,7 +162,7 @@ function MentionBody({ projectId, picker, ids, onPick }: { readonly projectId: s
   if (found.status === 'error') {
     return (
       <div role="alert" className="caption flex items-center gap-2 px-3 py-2.5">
-        <TriangleAlert className="size-3.5 shrink-0 text-destructive" />
+        <Icon name="triangle-alert" size={14} className="text-destructive" />
         <span className="flex-1">Couldn’t search the roadmap.</span>
         <Button size="sm" onMouseDown={(event) => event.preventDefault()} onClick={picker.retry}>
           Retry

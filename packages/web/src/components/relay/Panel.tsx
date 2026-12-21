@@ -17,55 +17,6 @@ export function pressable(onClick?: () => void) {
 
 const ROW_FOCUS = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary';
 
-interface PanelProps {
-  readonly title?: ReactNode;
-  readonly count?: number | string;
-  /** Right side of the header: size="sm" buttons, a badge, or a small control. */
-  readonly actions?: ReactNode;
-  /** attention: amber border (waiting on the owner). failed: red border. */
-  readonly tone?: 'default' | 'attention' | 'failed';
-  readonly className?: string;
-  /** PanelRow, SettingRow or StatusRow. */
-  readonly children: ReactNode;
-}
-
-const NESTED_SURFACE = 'in-[[data-slot=panel]]:border-0 in-[[data-slot=panel]]:bg-secondary';
-const PANEL_BORDER = { default: 'border-edge', attention: 'border-warning/35', failed: 'border-destructive/35' } as const;
-
-export function Panel({ title, count, actions, tone = 'default', className, children }: PanelProps) {
-  return (
-    <section data-slot="panel" className={cn('shrink-0 overflow-hidden rounded-lg border bg-card', NESTED_SURFACE, PANEL_BORDER[tone], className)}>
-      {title != null ? (
-        <header className="flex min-h-11 items-center gap-2 border-b border-hairline px-4 text-[13px] font-semibold max-md:min-h-7 max-md:relay-overline max-md:text-muted-foreground">
-          {title}
-          {count != null ? <span className="text-xs font-medium tabular-nums text-muted-foreground">{count}</span> : null}
-          <span className="flex-1" />
-          {actions}
-        </header>
-      ) : null}
-      <div className="flex flex-col divide-y divide-hairline">{children}</div>
-    </section>
-  );
-}
-
-interface PanelRowProps {
-  /** 44px minimum for touch lists. */
-  readonly touch?: boolean;
-  /** Top-align the children, for rows whose text wraps. */
-  readonly top?: boolean;
-  readonly className?: string;
-  readonly onClick?: () => void;
-  readonly children: ReactNode;
-}
-
-export function PanelRow({ touch, top, className, onClick, children }: PanelRowProps) {
-  return (
-    <div {...pressable(onClick)} className={cn('flex min-w-0 gap-3 px-4', ROW_FOCUS, top ? 'items-start py-3' : 'items-center py-2', touch ? 'min-h-11' : 'min-h-12', onClick && 'cursor-pointer hover:bg-secondary active:bg-foreground/12', className)}>
-      {children}
-    </div>
-  );
-}
-
 interface SettingRowProps {
   readonly label: string;
   readonly description?: ReactNode;

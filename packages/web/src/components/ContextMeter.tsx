@@ -1,11 +1,11 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { Minimize2 } from 'lucide-react';
 import { useState } from 'react';
 import { Button as UiButton } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import type { ModelSwitchItem, TurnMeta } from './chat-exchanges';
 import { compactTokens, exactTokens, promptTokens } from './format-tokens';
 import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
 
 /** How full a chat's context window is, as its runtime last reported it. */
 export type ContextUse = NonNullable<RpcOutput<'chat.item'>['context']>;
@@ -166,7 +166,7 @@ export function ContextMeter({ context, activeCompact = false, running, onCompac
       <PopoverContent side="top" className="small flex flex-col items-start gap-1.5 tabular-nums" {...popover.content}>
         {summary}
         <Button size="sm" disabled={running || compacting} onClick={compact}>
-          <Minimize2 size={14} /> {compacting ? 'Compacting…' : 'Compact'}
+          <Icon name="minimize-2" size={14} /> {compacting ? 'Compacting…' : 'Compact'}
         </Button>
         {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThreadTotals usage={threadUsage} onOpenUsage={openUsage} />}
       </PopoverContent>

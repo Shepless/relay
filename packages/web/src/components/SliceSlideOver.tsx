@@ -13,7 +13,7 @@ import { Callout, Chip, Skeleton, TextLink } from './relay/Extras';
 import { Textarea } from './relay/Form';
 import { Icon, type IconName } from './relay/Icon';
 import { DrillPage } from './relay/Mobile';
-import { Panel, PanelRow } from './relay/Panel';
+import { FlatGroup } from './relay/Panel';
 import { SliceStatusIcon, StatusBadge, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { DetailHeader, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
@@ -72,7 +72,7 @@ export function SliceSlideOver({ sliceId, ...body }: SliceSlideOverProps) {
   return sliceId === null || settingsOpen ? null : <SliceBody key={sliceId} sliceId={sliceId} {...body} />;
 }
 
-const SLICE_BODY_CLASS = 'flex flex-col gap-4 text-[13px] [&>[data-slot=panel]]:rounded-none [&>[data-slot=panel]]:border-0 [&>[data-slot=panel]]:bg-transparent [&>[data-slot=panel]>header]:px-0';
+const SLICE_BODY_CLASS = 'flex flex-col gap-4 text-[13px]';
 const SLICE_TAB_ORDER = sliceTabItems.map((item) => item.value);
 
 /** Desktop: the slice drilled inline into `MasterDetail`'s right pane, with `← <milestone>` in its header; keyed by slice so only this pane remounts. */
@@ -284,7 +284,11 @@ interface SliceContentProps {
 function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch, phone, note, plan, runs, deps = [], place, actions, onOpenSlice, onOpenTranscript }: SliceContentProps) {
   return (
     <>
-      {note !== null && !phone && <Panel title="Put back"><PanelRow top>{note}</PanelRow></Panel>}
+      {note !== null && !phone && (
+        <FlatGroup label="Put back" className="max-md:-mx-4">
+          <div className="flex min-w-0 items-start gap-3 py-2 max-md:px-4">{note}</div>
+        </FlatGroup>
+      )}
       {tab === 'changes' && (
         <SliceChangesTab projectId={projectId} sliceId={sliceId} changes={changes} review={reviewOf(shown.status)} busy={actions.busy} looks={lookItemsOf(shown.detail.evidence)} attachments={shown.detail.attachments}
           onReview={(approve, note) => actions.resolve(resolveReview(shown.status, approve, note))} />

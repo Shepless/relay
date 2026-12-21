@@ -206,9 +206,7 @@ function CompanionStage({ draft, onChange, suggested, connected }: {
   const checked = checkCompanions(draft);
   return (
     <>
-      <div className="-mx-4">
-        <PipelineCompanionsEditor companions={draft.companions} suggested={suggested} problem={checked.ok ? null : checked.reason} onChange={(companions) => onChange({ ...draft, companions })} />
-      </div>
+      <PipelineCompanionsEditor companions={draft.companions} suggested={suggested} problem={checked.ok ? null : checked.reason} onChange={(companions) => onChange({ ...draft, companions })} />
       {connected && <RegistryAccessTest registry={draft.registry} image={draft.image.trim()} companions={checked.ok ? checked.companions.map((each) => each.image) : null} />}
     </>
   );

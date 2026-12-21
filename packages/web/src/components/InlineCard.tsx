@@ -3,7 +3,6 @@ import { cn } from '../ui/cn';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
-import { Panel } from './relay/Panel';
 import { StatusDot, type StatusTone } from './relay/Status';
 
 export type CardTone = 'warning' | 'destructive' | 'highlight' | 'info' | 'success' | 'secondary';
@@ -52,7 +51,7 @@ export function InlineCard(props: InlineCardProps | StripProps) {
   const { icon, badge, tone = 'secondary', children, settled } = props;
   return (
     <div data-slot="card" className="min-w-0 [overflow-wrap:anywhere]">
-      <Panel className={chatSurface}>
+      <div className={cn(chatSurface, 'shrink-0 overflow-hidden')}>
         <div className="flex min-w-0 flex-col text-[13px]">
           <div data-slot="card-head" data-tone={tone} className="flex min-w-0 flex-wrap items-center gap-2 border-b border-edge px-3 py-2">
             <span className="caption shrink-0 text-muted-foreground [&>svg]:size-4">{icon}</span>
@@ -67,7 +66,7 @@ export function InlineCard(props: InlineCardProps | StripProps) {
             )}
           </div>
         </div>
-      </Panel>
+      </div>
     </div>
   );
 }
