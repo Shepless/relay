@@ -1,5 +1,5 @@
 import { isId, sliceStatusOf, type RpcOutput, type RunId, type SliceId } from '@relay-v3/contract';
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/collapsible';
 import { AgentTranscriptSlideOver } from '../AgentTranscriptSlideOver';
@@ -8,18 +8,18 @@ import { Badge } from '../relay/Badge';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Select } from '../relay/Form';
-import { Icon } from '../relay/Icon';
 import { DrillPage } from '../relay/Mobile';
 import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { SliceStatusBadge, WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
+import { formatModelName } from '../relay/StepRunner';
 import { DetailHeader, Page } from '../relay/Templates';
 import { stepTranscriptOf, type TranscriptStep } from '../SliceStepTrack';
 import { CheckCommand } from './CheckTelemetry';
 import { CostSourceBadge, costText } from './CostSourceBadge';
 import { useDrilldown } from './drilldown';
-import { checkRunPhaseLabel, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
-import { KpiCell, KPI_GRID } from './KpiStrip';
+import { EditorialBarHeader, hatchStyle, ModelGlyph, modelVisualOf } from './EditorialBarRow';
+import { checkRunPhaseLabel, clockSpan, DASH, dollars, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
 
 type Waterfall = RpcOutput<'efficiency.sliceWaterfall'>;
 type Step = Waterfall['steps'][number];
@@ -28,6 +28,8 @@ type CheckRun = Step['checkRuns'][number];
 interface SliceWaterfallProps {
   readonly projectId: string;
   readonly sliceId: SliceId;
+  /** When true, omits the outer `Page` and `DetailHeader` for embedding inside the 2-pane release drill. */
+  readonly embedded?: boolean | undefined;
   /** Short label of the parent release (e.g. `v3.70.0`). */
   readonly backLabel?: string | undefined;
   readonly backHref?: string | undefined;
@@ -36,24 +38,22 @@ interface SliceWaterfallProps {
   readonly onBack?: (() => void) | undefined;
 }
 
-/** Each working step type's chart series, in the one fixed order every chart keeps; a step that is only a wait (the owner's gate) is drawn muted. */
 const STEP_TYPES = ['agent', 'command', 'review', 'repair', 'merge'] as const;
-const colourOf = (stepType: string): string => {
+const fallbackColorOf = (stepType: string): string => {
   const at = (STEP_TYPES as readonly string[]).indexOf(stepType);
   return at < 0 ? 'var(--muted-foreground)' : `var(--series-${at + 1})`;
+};
+const stepVisualOf = (step: Step) => {
+  if (step.runner !== null && step.model !== null) return modelVisualOf(step.runner, step.model);
+  return { shape: null, color: fallbackColorOf(step.stepType) };
 };
 
 interface Bar {
   readonly left: number;
   readonly width: number;
-  /** The share of the bar that is the step working; the rest is it waiting. */
   readonly active: number;
 }
 
-/**
- * Each step's place on one shared time axis, in percent. A step still open ends where its own time does, and a bar is
- * never shorter than the time the step reports (its clock and its timestamps are read apart).
- */
 function layout(steps: readonly Step[]): { readonly bars: readonly Bar[]; readonly totalMs: number } {
   const start = Math.min(...steps.map((step) => step.createdAt));
   const own = steps.map((step) => Math.max((step.endedAt ?? step.createdAt) - step.createdAt, step.activeMs + step.waitMs));
@@ -67,11 +67,15 @@ function layout(steps: readonly Step[]): { readonly bars: readonly Bar[]; readon
   };
 }
 
-// Not every failure carries a kind: step exceptions, a failed report_done, timeouts and migrated rows record only the outcome.
 const failed = (step: Step): boolean => step.failureKind !== null || step.outcome === 'failed' || step.outcome === 'timed_out';
-const orDash = (value: number | null, show: (value: number) => string): string => (value === null ? '—' : show(value));
-const HATCH = (colour: string): CSSProperties => ({ backgroundImage: `repeating-linear-gradient(135deg, ${colour} 0 2px, transparent 2px 5px)` });
-const WF_GRID = 'grid-cols-[6.5rem_minmax(0,1fr)_3.5rem_1rem] gap-2 md:grid-cols-[9rem_minmax(0,1fr)_4.5rem_1.25rem] md:gap-3';
+const orDash = (value: number | null, show: (value: number) => string): string => (value === null ? DASH : show(value));
+const formatStepCost = (usd: number | null, source: Step['costSource']): string => {
+  if (usd === null || source === 'unknown') return DASH;
+  const text = dollars(usd);
+  return source === 'estimated' || source === 'mixed' ? `~${text}` : text;
+};
+
+const WF_GRID = 'sm:grid-cols-[minmax(0,190px)_minmax(100px,1fr)_64px_64px]';
 
 function Fact({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
@@ -107,7 +111,7 @@ function CheckRunItem({ run }: { readonly run: CheckRun }) {
 function StepDetails({ step, onTranscript }: { readonly step: Step; readonly onTranscript: (step: Step) => void }) {
   const route = step.runner === null || step.model === null ? step.stepType : routeOf({ runner: step.runner, model: step.model, effort: step.effort, speed: null });
   return (
-    <div className="mx-1 mt-0.5 mb-2 flex flex-col gap-3 rounded-md bg-composer p-3 md:mx-3 md:px-4">
+    <div className="mt-0.5 mb-2 flex flex-col gap-3 rounded-md bg-composer px-3.5 py-3">
       <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2 md:grid-cols-3">
         <Fact label="Route">{route}</Fact>
         <Fact label="Time">{`${span(step.activeMs)} working · ${span(step.waitMs)} waiting`}</Fact>
@@ -136,35 +140,87 @@ function StepDetails({ step, onTranscript }: { readonly step: Step; readonly onT
   );
 }
 
+function stepSubtitle(step: Step): ReactNode {
+  const isFailed = failed(step);
+  if (isFailed) {
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-destructive" />
+        {step.failureKind !== null ? failureLabel(step.failureKind) : 'failed'}
+      </span>
+    );
+  }
+  if (step.model !== null) {
+    const model = formatModelName(step.model);
+    return step.verdict !== null ? `${model} · ${storedVerdictLabel(step.verdict).toLowerCase()}` : model;
+  }
+  if (step.waitMs > step.activeMs && step.activeMs === 0) {
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
+        waiting
+      </span>
+    );
+  }
+  if (step.outcome === 'ok' || step.outcome === 'passed') {
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+        passed
+      </span>
+    );
+  }
+  return step.stepType;
+}
+
 function StepRow({ step, bar, onTranscript }: { readonly step: Step; readonly bar: Bar; readonly onTranscript: (step: Step) => void }) {
-  const colour = colourOf(step.stepType);
+  const visual = stepVisualOf(step);
+  const isHatched = step.stepType === 'repair';
   const label = `${step.stepName}: ${span(step.activeMs)} working, ${span(step.waitMs)} waiting`;
+  const costDisplay = formatStepCost(step.costUsd, step.costSource);
+
   return (
-    <li>
+    <li className="border-b border-edge">
       <Collapsible>
         <CollapsibleTrigger
           className={cn(
-            'group touch-row grid w-full min-h-11 cursor-pointer items-center rounded-sm px-2 py-1.5 text-left outline-none hover:bg-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:min-h-9 md:px-3',
+            'group touch-row flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-x-3.5 gap-y-1.5 py-2.5 text-left outline-none hover:bg-foreground/4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:grid sm:gap-x-4 sm:py-2',
             WF_GRID,
           )}
         >
-          <span className="flex min-w-0 flex-col text-[12.5px] leading-4 font-medium">
-            <span className="truncate">{step.attempt > 1 ? `${step.stepName} · try ${step.attempt}` : step.stepName}</span>
-            {failed(step) && <span className="text-[11px] font-medium text-destructive">Failed</span>}
-          </span>
-          <span className="relative h-3.5 rounded-[4px] bg-track">
-            <span
-              role="img"
-              aria-label={label}
-              className={cn('absolute inset-y-0 flex min-w-[3px] overflow-hidden rounded-[4px]', failed(step) && 'ring-2 ring-destructive')}
-              style={{ left: `${bar.left}%`, width: `${bar.width}%` }}
-            >
-              <span style={{ flexBasis: `${bar.active * 100}%`, backgroundColor: colour }} />
-              <span className="flex-1" style={HATCH(colour)} />
+          <span className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-initial">
+            {visual.shape !== null && <ModelGlyph shape={visual.shape} color={visual.color} />}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] leading-[18px] font-medium text-foreground">
+                {step.attempt > 1 ? `${step.stepName} · try ${step.attempt}` : step.stepName}
+              </span>
+              <span className="block truncate text-xs leading-4 text-muted-foreground">{stepSubtitle(step)}</span>
             </span>
           </span>
-          <span className="text-right text-xs text-muted-foreground tabular-nums">{span(step.activeMs + step.waitMs)}</span>
-          <Icon name="chevron-right" size={14} className="justify-self-end text-muted-foreground transition-transform duration-150 group-data-[state=open]:rotate-90" />
+          <span className="order-2 basis-full min-w-0 sm:order-none sm:basis-auto">
+            <span className="relative flex h-3.5 min-w-0 overflow-hidden rounded-[3px] bg-transparent shadow-[inset_0_0_0_1px_var(--edge)]">
+              <span
+                role="img"
+                aria-label={label}
+                className={cn('absolute inset-y-0 flex min-w-[3px] overflow-hidden rounded-[2px]', failed(step) && 'ring-1 ring-destructive')}
+                style={{ left: `${bar.left}%`, width: `${bar.width}%` }}
+              >
+                <span
+                  style={{
+                    flexBasis: `${bar.active * 100}%`,
+                    ...(isHatched ? hatchStyle(visual.color) : { backgroundColor: visual.color }),
+                  }}
+                />
+                {bar.active < 1 && <span className="flex-1" style={hatchStyle(visual.color)} />}
+              </span>
+            </span>
+          </span>
+          <span className="order-1 text-right text-[13px] font-semibold whitespace-nowrap text-foreground tabular-nums sm:order-none sm:text-[13.5px]">
+            {clockSpan(step.activeMs + step.waitMs)}
+          </span>
+          <span className={cn('hidden text-right text-[13px] whitespace-nowrap tabular-nums sm:block sm:text-[13.5px]', costDisplay === DASH ? 'text-muted-foreground' : 'text-foreground')}>
+            {costDisplay}
+          </span>
         </CollapsibleTrigger>
         <CollapsibleContent><StepDetails step={step} onTranscript={onTranscript} /></CollapsibleContent>
       </Collapsible>
@@ -185,43 +241,26 @@ function Summary({ slice }: { readonly slice: Waterfall }) {
       ? `${retries} ${retries === 1 ? 'retry' : 'retries'}`
       : steps.length > 0 ? 'First pass' : 'No steps yet';
   const totalTokens = summary.inputTokens + summary.outputTokens + summary.cacheReadTokens + summary.cacheWriteTokens + summary.thoughtTokens;
+  const items = [
+    { label: 'Wall time', value: clockSpan(summary.deliveryMs), sub: `${clockSpan(workingMs)} working · ${clockSpan(waitingMs)} waiting` },
+    { label: 'Cost', value: formatStepCost(summary.costUsd, summary.costSource), sub: summary.costSource === 'unknown' ? 'No runner cost reported' : <CostSourceBadge source={summary.costSource} /> },
+    { label: 'Tries', value: tries, sub: triesSub },
+    { label: 'Tokens', value: compactTokens(totalTokens), sub: summary.cacheHitRate === null ? 'Cache not reported' : `${percent(summary.cacheHitRate)} from cache` },
+  ];
+
   return (
-    <section aria-label="Slice figures" className={KPI_GRID}>
-      <KpiCell label="Wall time" value={span(summary.deliveryMs)} sub={`${span(workingMs)} working · ${span(waitingMs)} waiting`} />
-      <KpiCell
-        label="Cost"
-        value={costText(summary.costUsd, summary.costSource)}
-        sub={summary.costSource === 'unknown' ? 'No runner cost reported' : <CostSourceBadge source={summary.costSource} />}
-      />
-      <KpiCell label="Tries" value={tries} sub={triesSub} />
-      <KpiCell
-        label="Tokens"
-        value={compactTokens(totalTokens)}
-        sub={summary.cacheHitRate === null ? 'Cache not reported' : `${percent(summary.cacheHitRate)} from cache`}
-      />
+    <section aria-label="Slice figures" className="grid grid-cols-2 gap-y-4 border-b border-edge pb-4 tabular-nums md:grid-cols-4">
+      {items.map((item, idx) => (
+        <div key={item.label} className={cn('min-w-0 px-4 first:pl-0', idx % 2 === 0 ? 'border-l-0 pl-0' : 'border-l border-edge', idx >= 2 && 'md:border-l md:border-edge md:pl-4')}>
+          <div className="font-mono text-[11px] font-medium tracking-[0.06em] text-muted-foreground uppercase">{item.label}</div>
+          <div className="my-1 text-xl font-semibold tracking-[-0.02em] text-foreground tabular-nums">{item.value}</div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">{item.sub}</div>
+        </div>
+      ))}
     </section>
   );
 }
 
-/** The step types a bar can be, each beside its series colour, plus the hatched waiting swatch. */
-function Legend() {
-  return (
-    <ul aria-label="Legend" className="caption m-0 flex list-none flex-wrap gap-x-3.5 gap-y-1.5 px-3 pb-2.5 text-muted-foreground">
-      {STEP_TYPES.map((type) => (
-        <li key={type} className="inline-flex items-center gap-1.5">
-          <span className="size-2.5 shrink-0 rounded-[3px]" style={{ background: colourOf(type) }} />
-          {type[0]?.toUpperCase()}{type.slice(1)}
-        </li>
-      ))}
-      <li className="inline-flex items-center gap-1.5">
-        <span className="size-2.5 shrink-0 rounded-[3px]" style={HATCH('var(--muted-foreground)')} />
-        Waiting
-      </li>
-    </ul>
-  );
-}
-
-/** At most five runs fit as segments; more become a choice list. */
 const MAX_SEGMENTS = 5;
 
 function RunChoice({ runs, value, onChooseRun }: { readonly runs: Waterfall['runs']; readonly value: string; readonly onChooseRun: (runId: RunId) => void }) {
@@ -232,36 +271,43 @@ function RunChoice({ runs, value, onChooseRun }: { readonly runs: Waterfall['run
     : <Select aria-label="Run" options={items} value={value} onValueChange={choose} />;
 }
 
-function Timeline({ slice, chosenRunId, onChooseRun, onTranscript }: {
+function timelineAside(slice: Waterfall): string {
+  const { steps, summary } = slice;
+  const repairs = steps.filter((step) => step.stepType === 'repair').length;
+  const cost = summary.costUsd !== null && summary.costSource !== 'unknown' ? formatStepCost(summary.costUsd, summary.costSource) : null;
+  const repairText = repairs > 0 ? `${repairs} ${repairs === 1 ? 'repair' : 'repairs'}` : steps.length > 0 ? 'first pass' : null;
+  return [summary.deliveryMs !== null ? `${clockSpan(summary.deliveryMs)} total` : null, cost, repairText]
+    .filter((part): part is string => part !== null)
+    .join(' · ');
+}
+
+function Timeline({ slice, chosenRunId, onChooseRun, onTranscript, embedded }: {
   readonly slice: Waterfall;
   readonly chosenRunId: RunId | null;
   readonly onChooseRun: (runId: RunId) => void;
   readonly onTranscript: (step: Step) => void;
+  readonly embedded: boolean;
 }) {
   const { steps, truncated, runs } = slice;
   const { bars, totalMs } = steps.length === 0 ? { bars: [], totalMs: 0 } : layout(steps);
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => (f === 0 ? '0' : clockSpan(totalMs * f)));
+  const aside = timelineAside(slice);
+
   return (
     <>
-      <section aria-label="Step timeline" className="flex min-w-0 shrink-0 flex-col rounded-lg border border-edge bg-card">
-        <header className="flex min-h-11 flex-wrap items-center gap-3 px-4 pt-3 pb-2 md:px-4">
-          <h3 className="m-0 min-w-0 flex-1 text-[13px] leading-[18px] font-semibold">Step timeline</h3>
+      <section aria-label="Step timeline" className="flex min-w-0 flex-col tabular-nums">
+        <header className="mb-2 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            <h3 className={cn('m-0 font-semibold text-foreground', embedded ? 'text-base' : 'text-[15px]')}>Slice waterfall</h3>
+            {aside !== '' && <span className="text-[12.5px] text-muted-foreground tabular-nums">{aside}</span>}
+          </div>
           {runs.length > 1 && <RunChoice runs={runs} value={chosenRunId ?? slice.runId ?? ''} onChooseRun={onChooseRun} />}
         </header>
         {steps.length === 0 ? (
-          <p role="status" className="caption m-0 px-4 pt-1 pb-4 text-muted-foreground">This slice has no steps yet.</p>
+          <p role="status" className="caption m-0 py-3 text-muted-foreground">This slice has no steps yet.</p>
         ) : (
-          <div className="min-w-0 px-1 pb-3">
-            <Legend />
-            <div aria-hidden="true" className={cn('grid px-2 pb-1 text-[11px] text-muted-foreground tabular-nums md:px-3', WF_GRID)}>
-              <span />
-              <span className="flex justify-between">
-                <span>0</span>
-                <span className="hidden sm:inline">{span(totalMs / 2)}</span>
-                <span>{span(totalMs)}</span>
-              </span>
-              <span />
-              <span />
-            </div>
+          <div role="table" aria-label="Steps over time">
+            <EditorialBarHeader gridClass={WF_GRID} subjectLabel="Step" ticks={ticks} columns={['Time', 'Cost']} />
             <ul className="m-0 flex list-none flex-col p-0">
               {steps.map((step, at) => (
                 <StepRow key={step.dispatchId} step={step} bar={bars[at] ?? { left: 0, width: 0, active: 1 }} onTranscript={onTranscript} />
@@ -275,7 +321,6 @@ function Timeline({ slice, chosenRunId, onChooseRun, onTranscript }: {
   );
 }
 
-/** What a slice is and where it stands, under its title. */
 function SliceMeta({ slice, parentLabel }: { readonly slice: Waterfall; readonly parentLabel?: string | undefined }) {
   const workflowSlug = slice.runs.find((run) => run.runId === slice.runId)?.workflowSlug;
   return (
@@ -293,23 +338,28 @@ function SliceMeta({ slice, parentLabel }: { readonly slice: Waterfall; readonly
   );
 }
 
-function WaterfallSkeleton() {
+function WaterfallSkeleton({ embedded }: { readonly embedded: boolean }) {
   return (
     <div aria-busy="true" className="flex flex-col gap-4">
       <span role="status" className="sr-only">Reading the slice…</span>
-      <div className={KPI_GRID}>
-        {['Wall time', 'Cost', 'Tries', 'Tokens'].map((label) => (
-          <KpiCell key={label} label={label} value={<Skeleton className="h-6.5 w-20 md:h-7" />} sub={<Skeleton className="h-4 w-28 max-w-full" />} />
-        ))}
-      </div>
-      <div className="flex flex-col gap-3 rounded-lg border border-edge bg-card p-4">
-        <Skeleton className="h-4 w-28" />
+      {!embedded && (
+        <div className="grid grid-cols-2 gap-4 border-b border-edge pb-4 md:grid-cols-4">
+          {['Wall time', 'Cost', 'Tries', 'Tokens'].map((label) => (
+            <div key={label} className="flex flex-col gap-1.5">
+              <Skeleton className="h-3 w-16" />
+              <Skeleton className="h-6 w-20" />
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-col gap-3">
+        <Skeleton className="h-4 w-32" />
         {[0, 1, 2, 3].map((index) => (
-          <div key={index} className={cn('grid items-center', WF_GRID)}>
-            <Skeleton className="h-3.5 w-16" />
-            <Skeleton className="h-3.5 w-full rounded-[4px]" />
+          <div key={index} className={cn('grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 py-1', WF_GRID)}>
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="hidden h-3.5 w-full rounded-[3px] sm:block" />
             <Skeleton className="h-3 w-10 justify-self-end" />
-            <span />
+            <Skeleton className="hidden h-3 w-10 justify-self-end sm:block" />
           </div>
         ))}
       </div>
@@ -317,16 +367,16 @@ function WaterfallSkeleton() {
   );
 }
 
-/** A waterfall step as a transcript step: an unended step is still working; an ended one stands at its outcome, else its state. */
 const transcriptStepOf = (step: Step): TranscriptStep => ({
   name: step.stepName, agent: step.runner, status: step.endedAt === null ? 'running' : step.outcome ?? step.state, sessionId: step.sessionId ?? null, startedAt: step.createdAt, endedAt: step.endedAt,
 });
 
-function SliceBody({ read, runId, onChooseRun, onTranscript }: {
+function SliceBody({ read, runId, onChooseRun, onTranscript, embedded }: {
   readonly read: ReturnType<typeof useDrilldown<'efficiency.sliceWaterfall'>>;
   readonly runId: RunId | null;
   readonly onChooseRun: (runId: RunId) => void;
   readonly onTranscript: (step: Step) => void;
+  readonly embedded: boolean;
 }) {
   if (read.error !== null) {
     return (
@@ -339,36 +389,32 @@ function SliceBody({ read, runId, onChooseRun, onTranscript }: {
       />
     );
   }
-  if (read.value === null) return <WaterfallSkeleton />;
+  if (read.value === null) return <WaterfallSkeleton embedded={embedded} />;
   return (
     <>
-      <Summary slice={read.value} />
-      <Timeline slice={read.value} chosenRunId={runId} onChooseRun={onChooseRun} onTranscript={onTranscript} />
+      {!embedded && <Summary slice={read.value} />}
+      <Timeline slice={read.value} chosenRunId={runId} onChooseRun={onChooseRun} onTranscript={onTranscript} embedded={embedded} />
     </>
   );
 }
 
-function OpenSlice({ projectId, sliceId, backLabel, backHref, phone, onBack }: SliceWaterfallProps & { readonly phone: boolean }) {
-  const [runId, setRunId] = useState<RunId | null>(null);
-  const read = useDrilldown('efficiency.sliceWaterfall', runId === null ? { sliceId } : { sliceId, runId }, projectId);
-  const slice = read.value;
-  const [opened, setOpened] = useState<Step | null>(null);
-  const agent = stepTranscriptOf(slice?.title ?? 'Slice', opened === null ? null : transcriptStepOf(opened));
-  const label = backLabel ?? 'Release';
+function SliceShell({ phone, backLabel, backHref, onBack, slice, content, transcript }: {
+  readonly phone: boolean;
+  readonly backLabel: string;
+  readonly backHref?: string | undefined;
+  readonly onBack?: (() => void) | undefined;
+  readonly slice: Waterfall | null;
+  readonly content: ReactNode;
+  readonly transcript: ReactNode;
+}) {
   const title = slice?.title ?? 'Slice';
   const badges = slice === null ? null : <SliceMeta slice={slice} parentLabel={backLabel} />;
-  const content = (
-    <div aria-busy={read.pending} className="flex flex-col gap-4 pb-6">
-      <SliceBody read={read} runId={runId} onChooseRun={setRunId} onTranscript={setOpened} />
-    </div>
-  );
-  const transcript = <AgentTranscriptSlideOver projectId={projectId} agent={agent} onClose={() => setOpened(null)} />;
   if (phone) {
     return (
       <DrillPage
         flush
-        title={label}
-        backLabel={label}
+        title={backLabel}
+        backLabel={backLabel}
         backTo={backHref ?? '#/'}
         header={<DetailHeader title={title} badges={badges} />}
         overlays={transcript}
@@ -381,7 +427,7 @@ function OpenSlice({ projectId, sliceId, backLabel, backHref, phone, onBack }: S
     <>
       <Page gap={4}>
         <DetailHeader
-          back={onBack === undefined ? undefined : { label, onBack }}
+          back={onBack === undefined ? undefined : { label: backLabel, onBack }}
           title={title}
           badges={badges}
           className="px-0 pt-0 pb-0 md:px-0 md:pt-0"
@@ -393,11 +439,26 @@ function OpenSlice({ projectId, sliceId, backLabel, backHref, phone, onBack }: S
   );
 }
 
+function OpenSlice({ projectId, sliceId, embedded, backLabel, backHref, phone, onBack }: SliceWaterfallProps & { readonly phone: boolean; readonly embedded: boolean }) {
+  const [runId, setRunId] = useState<RunId | null>(null);
+  const read = useDrilldown('efficiency.sliceWaterfall', runId === null ? { sliceId } : { sliceId, runId }, projectId);
+  const slice = read.value;
+  const [opened, setOpened] = useState<Step | null>(null);
+  const agent = stepTranscriptOf(slice?.title ?? 'Slice', opened === null ? null : transcriptStepOf(opened));
+  const content = (
+    <div aria-busy={read.pending} className="flex flex-col gap-5 pb-6">
+      <SliceBody read={read} runId={runId} onChooseRun={setRunId} onTranscript={setOpened} embedded={embedded} />
+    </div>
+  );
+  const transcript = <AgentTranscriptSlideOver projectId={projectId} agent={agent} onClose={() => setOpened(null)} />;
+  if (embedded) return <>{content}{transcript}</>;
+  return <SliceShell phone={phone} backLabel={backLabel ?? 'Release'} backHref={backHref} onBack={onBack} slice={slice} content={content} transcript={transcript} />;
+}
+
 /**
- * One slice's step waterfall as an inline desktop drill pane or pushed mobile `DrillPage`: a 4-cell KPI summary, each
- * step as a series-coloured bar on one shared time axis (solid while working, hatched while waiting, ringed when
- * failed), expandable `bg-composer` step and check details, run switcher, and read-only transcript viewer.
+ * One slice's frameless editorial step waterfall: embedded inside the 2-pane desktop release drill, standalone on
+ * desktop, or as a pushed mobile `DrillPage` with expandable step/check details, run switcher, and transcript viewer.
  */
-export function SliceWaterfallSheet({ sliceId, phone = false, ...body }: SliceWaterfallProps) {
-  return <OpenSlice key={sliceId} sliceId={sliceId} phone={phone} {...body} />;
+export function SliceWaterfallSheet({ sliceId, phone = false, embedded = false, ...body }: SliceWaterfallProps) {
+  return <OpenSlice key={sliceId} sliceId={sliceId} phone={phone} embedded={embedded} {...body} />;
 }

@@ -4,12 +4,12 @@ import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Icon } from '../relay/Icon';
 import { DrillPage } from '../relay/Mobile';
-import { EmptyState, FlatGroup, FlatList, FlatListRow, pressable } from '../relay/Panel';
-import { SliceStatusBadge, SliceStatusIcon } from '../relay/Status';
+import { EmptyState } from '../relay/Panel';
+import { SliceStatusIcon } from '../relay/Status';
 import { DetailHeader, Page } from '../relay/Templates';
-import { CostSourceBadge, costText } from './CostSourceBadge';
 import { useDrilldown } from './drilldown';
-import { percent, span } from './format';
+import { clockSpan, DASH, dollars } from './format';
+import { SliceWaterfallSheet } from './SliceWaterfallSheet';
 
 type ReportRelease = RpcOutput<'efficiency.report'>['releases'][number];
 type Release = RpcOutput<'efficiency.releaseSlices'>;
@@ -20,6 +20,8 @@ interface ReleaseDrilldownProps {
   readonly releaseId: string;
   /** Already-loaded summary from `efficiency.report`, enriching the header without an extra fetch. */
   readonly releaseSummary?: ReportRelease | undefined;
+  /** Active slice shown in the right pane on desktop 2-pane drill. */
+  readonly selectedSliceId?: SliceId | null | undefined;
   readonly phone?: boolean | undefined;
   readonly backHref: string;
   readonly onBack: () => void;
@@ -27,154 +29,129 @@ interface ReleaseDrilldownProps {
   readonly onSelectSlice: (sliceId: SliceId) => void;
 }
 
-const dayOf = (release: ReportRelease): string =>
-  new Date(release.releasedAt ?? release.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const sortCostliestFirst = (slices: readonly Slice[]): Slice[] =>
+  [...slices].sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || (b.deliveryMs ?? -1) - (a.deliveryMs ?? -1) || a.sliceId.localeCompare(b.sliceId));
 
-function releaseMetaParts(release: Release | null, summary: ReportRelease | undefined): readonly string[] {
-  const parts: string[] = [];
-  if (summary !== undefined) parts.push(dayOf(summary));
-  const count = release?.totalSlices ?? summary?.sliceCount;
-  if (count !== undefined) parts.push(`${count} ${count === 1 ? 'slice' : 'slices'}`);
-  if (summary !== undefined) {
-    parts.push(costText(summary.totalCostUsd, summary.costSource));
-    if (summary.avgDeliveryMs !== null) parts.push(`avg ${span(summary.avgDeliveryMs)}`);
-    parts.push(`${percent(summary.reworkRate)} rework`);
-  }
-  return parts;
-}
-
-const releaseTitleOf = (release: Release | null, summary: ReportRelease | undefined) => {
-  const version = release?.version ?? summary?.version ?? null;
-  const name = release?.title ?? summary?.title ?? null;
-  if (name === null) return 'Release';
-  return version === null ? name : <><span className="font-mono">{version}</span> · {name}</>;
+const formatSliceCost = (slice: Slice): string => {
+  if (slice.costUsd === null || slice.costSource === 'unknown') return DASH;
+  const text = dollars(slice.costUsd);
+  return slice.costSource === 'estimated' || slice.costSource === 'mixed' ? `~${text}` : text;
 };
 
-const releaseStateLabel = (summary: ReportRelease) => {
-  const { state } = summary;
-  const shipped = state === 'released';
-  return (
-    <span className={cn('inline-flex items-center gap-1.5 font-medium', shipped ? 'text-released' : 'text-muted-foreground')}>
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-      {shipped ? 'Released' : state}
-    </span>
-  );
-};
+const repairsText = (repairs: number): string => (repairs === 0 ? 'first pass' : `${repairs} ${repairs === 1 ? 'repair' : 'repairs'}`);
 
-function ReleaseMeta({ release, summary }: { readonly release: Release | null; readonly summary: ReportRelease | undefined }) {
-  const parts = releaseMetaParts(release, summary);
-  if (summary === undefined && parts.length === 0) return null;
-  return (
-    <>
-      {summary !== undefined && releaseStateLabel(summary)}
-      {parts.map((part, at) => (
-        <span key={part} className="inline-flex items-center gap-2.5">
-          {(summary !== undefined || at > 0) && <span aria-hidden="true" className="opacity-50">·</span>}
-          <span>{part}</span>
-        </span>
-      ))}
-    </>
-  );
-}
+const releaseLabelOf = (release: Release | null, summary: ReportRelease | undefined): string =>
+  release?.version ?? summary?.version ?? release?.title ?? summary?.title ?? 'Release';
 
-function SliceRow({ slice, onSelect }: { readonly slice: Slice; readonly onSelect: (sliceId: SliceId) => void }) {
-  const status = sliceStatusOf(slice);
+function SliceRailItem({ slice, selected, onSelect }: {
+  readonly slice: Slice;
+  readonly selected: boolean;
+  readonly onSelect: (sliceId: SliceId) => void;
+}) {
   const id = isId('slice', slice.sliceId) ? slice.sliceId : null;
-  const delivery = span(slice.deliveryMs);
-  const cost = costText(slice.costUsd, slice.costSource);
-  const repairs = `${slice.repairs} ${slice.repairs === 1 ? 'repair' : 'repairs'}`;
-  const passLabel = slice.firstPass === null ? null : slice.firstPass ? 'First pass' : 'Reworked';
-  const mobileMeta = [delivery, cost, repairs, passLabel].filter((part): part is string => part !== null).join(' · ');
+  const cost = formatSliceCost(slice);
+  const sub = `${repairsText(slice.repairs)} · ${clockSpan(slice.deliveryMs)}`;
   return (
-    <FlatListRow data-slice={slice.sliceId} className="before:left-15 md:before:left-14">
-      <div
-        {...pressable(id === null ? undefined : () => onSelect(id))}
+    <li data-slice={slice.sliceId}>
+      <button
+        type="button"
+        disabled={id === null}
+        aria-current={selected ? 'true' : undefined}
+        onClick={id === null ? undefined : () => onSelect(id)}
         className={cn(
-          'touch-row flex min-h-14 min-w-0 items-center gap-3 px-4 py-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:active:bg-foreground/12 md:min-h-11 md:rounded-md md:px-3 md:py-1.5',
-          id !== null && 'cursor-pointer',
+          'grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] gap-x-2.5 gap-y-0.5 rounded-md px-2.5 py-2 text-left text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-default',
+          selected ? 'bg-selected text-foreground' : 'hover:bg-foreground/5',
         )}
       >
-        <span className="grid size-8 shrink-0 place-items-center rounded-md border border-edge bg-secondary">
-          <SliceStatusIcon status={status} size={16} animate={false} />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-2 text-[13px] leading-[18px] font-medium">
-            <span className="min-w-0 truncate">{slice.title}</span>
-            <span className="hidden shrink-0 md:inline-flex"><SliceStatusBadge status={status} icon={false} /></span>
-          </span>
-          <span className="truncate text-xs leading-[18px] text-muted-foreground tabular-nums md:hidden">{mobileMeta}</span>
-        </span>
-        <span className="hidden shrink-0 items-center gap-4 text-xs leading-[18px] text-muted-foreground tabular-nums md:flex">
-          <span>{delivery}</span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className={slice.costSource === 'unknown' ? undefined : 'text-foreground'}>{cost}</span>
-            <CostSourceBadge source={slice.costSource} focusable={false} />
-          </span>
-          <span>{repairs}</span>
-          {passLabel !== null && <span>{passLabel}</span>}
-        </span>
-        <Icon name="chevron-right" className="shrink-0 text-muted-foreground" />
-      </div>
-    </FlatListRow>
+        <span className="truncate font-medium text-foreground">{slice.title}</span>
+        <span className={cn('whitespace-nowrap tabular-nums', cost === DASH ? 'text-muted-foreground' : 'font-medium text-foreground')}>{cost}</span>
+        <span className="col-span-full truncate text-xs text-muted-foreground tabular-nums">{sub}</span>
+      </button>
+    </li>
   );
 }
 
-function ReleaseSkeleton() {
+function PhoneSliceRow({ slice, onSelect }: { readonly slice: Slice; readonly onSelect: (sliceId: SliceId) => void }) {
+  const status = sliceStatusOf(slice);
+  const id = isId('slice', slice.sliceId) ? slice.sliceId : null;
+  const meta = `${repairsText(slice.repairs)} · ${clockSpan(slice.deliveryMs)} · ${formatSliceCost(slice)}`;
   return (
-    <div aria-busy="true" className="flex flex-col">
+    <li data-slice={slice.sliceId} className="border-b border-edge">
+      <button
+        type="button"
+        disabled={id === null}
+        onClick={id === null ? undefined : () => onSelect(id)}
+        className="touch-row flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-4 py-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary active:bg-foreground/12 disabled:cursor-default"
+      >
+        <SliceStatusIcon status={status} size={16} animate={false} />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-[13px] leading-[18px] font-medium text-foreground">{slice.title}</span>
+          <span className="truncate text-xs leading-[18px] text-muted-foreground tabular-nums">{meta}</span>
+        </span>
+        <Icon name="chevron-right" size={14} className="shrink-0 text-muted-foreground" />
+      </button>
+    </li>
+  );
+}
+
+function RailSkeleton() {
+  return (
+    <div aria-busy="true" className="flex flex-col gap-2">
       <span role="status" className="sr-only">Reading the release…</span>
-      <FlatGroup label="Slices">
-        <FlatList>
-          {[0, 1, 2].map((index) => (
-            <FlatListRow key={index} className="before:left-15 md:before:left-14">
-              <div className="flex min-h-14 items-center gap-3 px-4 py-2 md:min-h-11 md:px-3">
-                <Skeleton className="size-8 shrink-0 rounded-md" />
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <Skeleton className="h-3.5 w-3/5" />
-                  <Skeleton className="h-2.5 w-2/5 md:hidden" />
-                </div>
-                <Skeleton className="hidden h-3 w-28 md:block" />
-              </div>
-            </FlatListRow>
-          ))}
-        </FlatList>
-      </FlatGroup>
+      <Skeleton className="h-3 w-36" />
+      {[0, 1, 2, 3].map((idx) => (
+        <div key={idx} className="flex flex-col gap-1.5 rounded-md px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <Skeleton className="h-3.5 w-3/5" />
+            <Skeleton className="h-3.5 w-12" />
+          </div>
+          <Skeleton className="h-2.5 w-2/5" />
+        </div>
+      ))}
     </div>
   );
 }
 
-function SliceList({ release, onSelect }: { readonly release: Release; readonly onSelect: (sliceId: SliceId) => void }) {
+function Breadcrumb({ releaseLabel, sliceTitle, onBack }: {
+  readonly releaseLabel: string;
+  readonly sliceTitle?: string | undefined;
+  readonly onBack: () => void;
+}) {
   return (
-    <>
-      <FlatGroup label="Slices" count={release.totalSlices}>
-        {release.slices.length === 0 ? (
-          <p role="status" className="caption m-0 px-4 py-2.5 text-muted-foreground md:px-0">This release has no slices.</p>
-        ) : (
-          <FlatList aria-label="Slices">
-            {release.slices.map((slice) => <SliceRow key={slice.sliceId} slice={slice} onSelect={onSelect} />)}
-          </FlatList>
-        )}
-      </FlatGroup>
-      {release.truncated && (
-        <p className="caption m-0 px-4 text-muted-foreground md:px-0">
-          {`Showing the first ${release.slices.length} of ${release.totalSlices} slices.`}
-        </p>
+    <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
+      <button
+        type="button"
+        aria-label="Back to Releases"
+        onClick={onBack}
+        className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+      >
+        <Icon name="arrow-left" size={14} />
+        <span>Releases</span>
+      </button>
+      <span aria-hidden="true">/</span>
+      <span className={cn('font-mono', sliceTitle === undefined ? 'font-medium text-foreground' : 'text-muted-foreground')}>{releaseLabel}</span>
+      {sliceTitle !== undefined && (
+        <>
+          <span aria-hidden="true">/</span>
+          <span className="truncate font-medium text-foreground">{sliceTitle}</span>
+        </>
       )}
-    </>
+    </nav>
   );
 }
 
 /**
- * One release's slices as an inline desktop drill pane or a pushed mobile `DrillPage`: what each slice is, where it
- * stands, how long and how much it took, and whether it passed first time. Choosing one calls `onSelectSlice`.
+ * One release's costliest-first slice rail and embedded step waterfall on desktop (2-pane drill),
+ * or a pushed mobile `DrillPage` slice list on `<768px`.
  */
-export function ReleaseDrilldownSheet({ projectId, releaseId, releaseSummary, phone = false, backHref, onBack, onSelectSlice }: ReleaseDrilldownProps) {
+export function ReleaseDrilldownSheet({ projectId, releaseId, releaseSummary, selectedSliceId = null, phone = false, backHref, onBack, onSelectSlice }: ReleaseDrilldownProps) {
   return (
     <OpenRelease
       key={releaseId}
       projectId={projectId}
       releaseId={releaseId}
       releaseSummary={releaseSummary}
+      selectedSliceId={selectedSliceId}
       phone={phone}
       backHref={backHref}
       onBack={onBack}
@@ -183,48 +160,138 @@ export function ReleaseDrilldownSheet({ projectId, releaseId, releaseSummary, ph
   );
 }
 
-function OpenRelease({ projectId, releaseId, releaseSummary, phone, backHref, onBack, onSelectSlice }: ReleaseDrilldownProps & { readonly phone: boolean }) {
+function DesktopRailBody({ read, release, orderedSlices, selectedSliceId, onSelectSlice }: {
+  readonly read: ReturnType<typeof useDrilldown<'efficiency.releaseSlices'>>;
+  readonly release: Release | null;
+  readonly orderedSlices: readonly Slice[];
+  readonly selectedSliceId: SliceId | null;
+  readonly onSelectSlice: (sliceId: SliceId) => void;
+}) {
+  if (read.error !== null) {
+    return (
+      <EmptyState
+        tone="error"
+        icon="circle-alert"
+        title="Couldn't read this release"
+        description={read.error}
+        action={<Button variant="primary" onClick={read.retry}>Try again</Button>}
+      />
+    );
+  }
+  if (release === null) return <RailSkeleton />;
+  return (
+    <>
+      <div className="mb-2 font-mono text-[11px] font-medium tracking-[0.06em] text-muted-foreground uppercase tabular-nums">
+        {`${release.totalSlices} ${release.totalSlices === 1 ? 'slice' : 'slices'} · costliest first`}
+      </div>
+      {orderedSlices.length === 0 ? (
+        <p role="status" className="caption m-0 py-2.5 text-muted-foreground">This release has no slices.</p>
+      ) : (
+        <ul aria-label="Slices" className="m-0 flex list-none flex-col gap-0.5 p-0">
+          {orderedSlices.map((slice) => (
+            <SliceRailItem
+              key={slice.sliceId}
+              slice={slice}
+              selected={slice.sliceId === selectedSliceId}
+              onSelect={onSelectSlice}
+            />
+          ))}
+        </ul>
+      )}
+      {release.truncated && (
+        <p className="caption m-0 pt-2 text-muted-foreground">{`Showing the first ${release.slices.length} of ${release.totalSlices} slices.`}</p>
+      )}
+    </>
+  );
+}
+
+function PhoneReleaseBody({ read, release, orderedSlices, onSelectSlice }: {
+  readonly read: ReturnType<typeof useDrilldown<'efficiency.releaseSlices'>>;
+  readonly release: Release | null;
+  readonly orderedSlices: readonly Slice[];
+  readonly onSelectSlice: (sliceId: SliceId) => void;
+}) {
+  if (read.error !== null) {
+    return (
+      <EmptyState
+        tone="error"
+        icon="circle-alert"
+        title="Couldn't read this release"
+        description={read.error}
+        action={<Button variant="primary" onClick={read.retry}>Try again</Button>}
+      />
+    );
+  }
+  if (release === null) return <div className="px-4 pt-2"><RailSkeleton /></div>;
+  return (
+    <>
+      {orderedSlices.length === 0 ? (
+        <p role="status" className="caption m-0 px-4 py-3 text-muted-foreground">This release has no slices.</p>
+      ) : (
+        <ul aria-label="Slices" className="m-0 list-none border-t border-edge p-0">
+          {orderedSlices.map((slice) => <PhoneSliceRow key={slice.sliceId} slice={slice} onSelect={onSelectSlice} />)}
+        </ul>
+      )}
+      {release.truncated && (
+        <p className="caption m-0 px-4 pt-2 text-muted-foreground">{`Showing the first ${release.slices.length} of ${release.totalSlices} slices.`}</p>
+      )}
+    </>
+  );
+}
+
+function OpenRelease({ projectId, releaseId, releaseSummary, selectedSliceId = null, phone, backHref, onBack, onSelectSlice }: ReleaseDrilldownProps & { readonly phone: boolean }) {
   const read = useDrilldown('efficiency.releaseSlices', { releaseId }, projectId);
   const release = read.value;
-  const title = releaseTitleOf(release, releaseSummary);
-  const meta = <ReleaseMeta release={release} summary={releaseSummary} />;
-  const body = (
-    <div aria-busy={read.pending} className="flex flex-col gap-4 pb-6">
-      {read.error !== null && (
-        <EmptyState
-          tone="error"
-          icon="circle-alert"
-          title="Couldn't read this release"
-          description={read.error}
-          action={<Button variant="primary" onClick={read.retry}>Try again</Button>}
-        />
-      )}
-      {release === null && read.error === null && <ReleaseSkeleton />}
-      {release !== null && <SliceList release={release} onSelect={onSelectSlice} />}
-    </div>
-  );
+  const releaseLabel = releaseLabelOf(release, releaseSummary);
+  const orderedSlices = release === null ? [] : sortCostliestFirst(release.slices);
+  const activeSlice = selectedSliceId === null ? undefined : orderedSlices.find((s) => s.sliceId === selectedSliceId);
+
   if (phone) {
+    const badges = release === null ? undefined : `${release.totalSlices} ${release.totalSlices === 1 ? 'slice' : 'slices'} · costliest first`;
     return (
       <DrillPage
         flush
         title="Efficiency"
         backLabel="Efficiency"
         backTo={backHref}
-        header={<DetailHeader title={title} badges={meta} />}
+        header={<DetailHeader title={<span className="font-mono">{releaseLabel}</span>} badges={badges} />}
       >
-        {body}
+        <div aria-busy={read.pending} className="pb-6">
+          <PhoneReleaseBody read={read} release={release} orderedSlices={orderedSlices} onSelectSlice={onSelectSlice} />
+        </div>
       </DrillPage>
     );
   }
+
   return (
     <Page gap={4}>
-      <DetailHeader
-        back={{ label: 'All releases', onBack }}
-        title={title}
-        badges={meta}
-        className="px-0 pt-0 pb-0 md:px-0 md:pt-0"
-      />
-      {body}
+      <div data-slot="detail-header" className="flex flex-col gap-3">
+        <Breadcrumb releaseLabel={releaseLabel} sliceTitle={activeSlice?.title} onBack={onBack} />
+      </div>
+
+      <div aria-busy={read.pending} className="grid grid-cols-1 items-start gap-8 pb-6 lg:grid-cols-[minmax(0,18.75rem)_minmax(0,1fr)]">
+        <section aria-label="Slices" className="min-w-0">
+          <DesktopRailBody read={read} release={release} orderedSlices={orderedSlices} selectedSliceId={selectedSliceId} onSelectSlice={onSelectSlice} />
+        </section>
+
+        <div className="min-w-0">
+          {selectedSliceId !== null ? (
+            <SliceWaterfallSheet
+              embedded
+              projectId={projectId}
+              sliceId={selectedSliceId}
+              backLabel={releaseLabel}
+            />
+          ) : (
+            <div className="flex flex-col items-start gap-1 border-t border-edge pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
+              <h2 className="m-0 text-base font-semibold text-foreground">Slice waterfall</h2>
+              <p role="status" className="m-0 text-[13px] text-muted-foreground">
+                Select a slice from the left rail to inspect its steps, checks, and cost over time.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
     </Page>
   );
 }

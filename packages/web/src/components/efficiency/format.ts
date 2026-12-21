@@ -57,7 +57,7 @@ const FAILURE_KIND: Readonly<Record<StepFailureKind, string>> = {
 };
 export const failureKindLabel = (kind: StepFailureKind): string => FAILURE_KIND[kind];
 /** A retired `failure_kind` still sits in old rows, so it reads as its stored name instead of being dropped. */
-export const isCurrentFailureKind = (kind: string): kind is StepFailureKind => (FAILURE_KINDS as readonly string[]).includes(kind);
+const isCurrentFailureKind = (kind: string): kind is StepFailureKind => (FAILURE_KINDS as readonly string[]).includes(kind);
 export const failureLabel = (kind: string): string => (isCurrentFailureKind(kind) ? failureKindLabel(kind) : kind);
 
 const VERDICT: Readonly<Record<ReviewVerdict, string>> = { approve: 'Approve', approve_with_fixes: 'Approve with fixes', changes_needed: 'Changes needed', needs_decision: 'Needs decision' };

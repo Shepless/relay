@@ -1,127 +1,158 @@
-import type { ChartSpec, RpcOutput } from '@relay-v3/contract';
-import { useState } from 'react';
+import type { RpcOutput } from '@relay-v3/contract';
 import { cn } from '../../ui/cn';
-import { ChartPanel } from '../ChartBlock';
 import { Icon } from '../relay/Icon';
-import { FlatGroup, FlatList, FlatListRow, pressable } from '../relay/Panel';
-import { SegmentedControl } from '../relay/SegmentedControl';
-import { CostSourceBadge, costText, NO_COST } from './CostSourceBadge';
-import { percent } from './format';
-import { ReportNote } from './ReportNote';
+import { EditorialBar, EditorialBarHeader, hatchStyle, niceAxisMax, type BarSegment } from './EditorialBarRow';
+import { clockSpan, DASH, dollars, percent } from './format';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Release = Report['releases'][number];
-type Metric = 'delivery' | 'cost' | 'firstPass';
 
-const METRICS: readonly { readonly value: Metric; readonly label: string }[] = [
-  { value: 'delivery', label: 'Time' },
-  { value: 'cost', label: 'Cost' },
-  { value: 'firstPass', label: 'First pass' },
-];
-const MINUTE_MS = 60_000;
-const round2 = (value: number): number => Math.round(value * 100) / 100;
+const RELEASES_GRID = 'sm:grid-cols-[minmax(0,190px)_minmax(120px,1fr)_72px_72px_66px_80px_20px]';
+
 const nameOf = (release: Release): string => release.version ?? release.milestoneCode ?? release.title;
-const dayOf = (release: Release): string => new Date(release.releasedAt ?? release.createdAt).toISOString().slice(0, 10);
 
-/** What one metric draws for the releases that have it (oldest first, so time reads left to right), or null when none does. */
-function seriesOf(metric: Metric, releases: readonly Release[]): { readonly shown: Release[]; readonly spec: ChartSpec } | null {
-  const has: Record<Metric, (r: Release) => boolean> = {
-    delivery: (r) => r.avgDeliveryMs !== null && r.medianDeliveryMs !== null,
-    cost: (r) => r.costPerSliceUsd !== null && r.costedSliceCount > 0,
-    firstPass: (r) => r.firstPassRate !== null,
-  };
-  const shown = releases.filter(has[metric]);
-  if (shown.length === 0) return null;
-  const x = shown.map(nameOf);
-  const each = (pick: (r: Release) => number) => shown.map(pick);
-  if (metric === 'delivery') {
-    return { shown, spec: { type: 'line', title: 'Delivery time per slice', unit: 'min', x, series: [
-      { name: 'Median', values: each((r) => round2((r.medianDeliveryMs ?? 0) / MINUTE_MS)) },
-      { name: 'Average', values: each((r) => round2((r.avgDeliveryMs ?? 0) / MINUTE_MS)) },
-    ] } };
+const formatMoney = (usd: number | null, source: Release['costSource']): string => {
+  if (usd === null || source === 'unknown') return DASH;
+  const formatted = dollars(usd);
+  return source === 'estimated' || source === 'mixed' ? `~${formatted}` : formatted;
+};
+
+function releaseSegments(release: Release, axisMax: number): { readonly segments: readonly BarSegment[]; readonly label: string } {
+  const perSlice = release.costPerSliceUsd;
+  if (perSlice === null || release.costSource === 'unknown' || perSlice <= 0 || axisMax <= 0) {
+    return { segments: [], label: 'No cost data' };
   }
-  if (metric === 'cost') {
-    const perSlice = (pick: (r: Release) => number) => each((r) => round2(pick(r) / Math.max(1, r.costedSliceCount)));
-    return { shown, spec: { type: 'stacked-bar', title: 'Cost per slice', unit: 'USD', x, series: [
-      { name: 'Reported', values: perSlice((r) => r.reportedCostUsd) },
-      { name: 'Estimated', values: perSlice((r) => r.estimatedCostUsd) },
-    ] } };
-  }
-  return { shown, spec: { type: 'line', title: 'First-pass rate', unit: '%', x, series: [{ name: 'First pass', values: each((r) => Math.round((r.firstPassRate ?? 0) * 100)) }] } };
+  const reworkShare = Math.max(0, Math.min(1, release.reworkRate ?? 0));
+  const rework = perSlice * reworkShare;
+  const firstPass = perSlice - rework;
+  const segments: BarSegment[] = [];
+  if (firstPass > 0) segments.push({ pct: (firstPass / axisMax) * 100 });
+  if (rework > 0) segments.push({ pct: (rework / axisMax) * 100, hatched: true });
+  const parts: string[] = [];
+  if (firstPass > 0) parts.push(`${dollars(firstPass)} first pass`);
+  if (rework > 0) parts.push(`${dollars(rework)} rework`);
+  return { segments, label: `${parts.join(', ')} per slice` };
 }
 
-function ReleaseRow({ release, onSelect }: { readonly release: Release; readonly onSelect: (releaseId: string) => void }) {
+function ReleaseRow({ release, axisMax, onSelect }: {
+  readonly release: Release;
+  readonly axisMax: number;
+  readonly onSelect: (releaseId: string) => void;
+}) {
   const shipped = release.state === 'released';
-  const day = dayOf(release);
-  const cost = costText(release.totalCostUsd, release.costSource);
+  const title = nameOf(release);
   const slices = `${release.sliceCount} ${release.sliceCount === 1 ? 'slice' : 'slices'}`;
-  const rework = `${percent(release.reworkRate)} rework`;
+  const perSlice = formatMoney(release.costPerSliceUsd, release.costSource);
+  const median = clockSpan(release.medianDeliveryMs ?? release.avgDeliveryMs);
+  const firstPass = percent(release.firstPassRate);
+  const total = formatMoney(release.totalCostUsd, release.costSource);
+  const bar = releaseSegments(release, axisMax);
+  const spoken = `${title} · ${shipped ? 'Released' : release.state} · ${slices} · ${perSlice} per slice · median ${median} · ${firstPass} first pass · total ${total}`;
+
   return (
-    <FlatListRow className="before:left-15 md:before:left-14">
-      <div
-        {...pressable(() => onSelect(release.releaseId))}
-        className="touch-row flex min-h-14 min-w-0 cursor-pointer items-center gap-3 px-4 py-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:active:bg-foreground/12 md:min-h-11 md:rounded-md md:px-3 md:py-1.5"
+    <div role="row" className="border-b border-edge">
+      <button
+        type="button"
+        aria-label={spoken}
+        onClick={() => onSelect(release.releaseId)}
+        className={cn(
+          'flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-x-3.5 gap-y-1.5 py-3 text-left outline-none hover:bg-foreground/4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:grid sm:gap-x-4 sm:gap-y-2 sm:py-2.5',
+          RELEASES_GRID,
+        )}
       >
-        <span className={cn('grid size-8 shrink-0 place-items-center rounded-md border border-edge bg-secondary', shipped ? 'text-released' : 'text-muted-foreground')}>
-          <Icon name={shipped ? 'rocket' : 'package'} />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-2 text-[13px] leading-[18px] font-medium">
-            {release.version !== null && <span className="shrink-0 font-mono text-xs font-medium">{release.version}</span>}
-            <span className="min-w-0 truncate">{release.version === null ? nameOf(release) : release.title}</span>
-            {release.version !== null && release.milestoneCode !== null && <span className="shrink-0 text-xs font-normal text-muted-foreground max-md:hidden">{release.milestoneCode}</span>}
+        <span className="flex min-w-0 flex-1 items-center sm:flex-initial">
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-mono text-[13px] leading-[18px] font-medium text-foreground">{title}</span>
+            <span className="flex items-center gap-1.5 truncate text-xs leading-4 font-normal text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', shipped ? 'bg-released' : 'bg-info')} />
+                {shipped ? 'Released' : 'In progress'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">{slices}</span>
+            </span>
           </span>
-          <span className="truncate text-xs leading-[18px] text-muted-foreground tabular-nums md:hidden">{`${day} · ${slices} · ${cost} · ${rework}`}</span>
         </span>
-        <span className="hidden shrink-0 items-center gap-4 text-xs leading-[18px] text-muted-foreground tabular-nums md:flex">
-          <span>{day}</span>
-          <span>{slices}</span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className={release.costSource === 'unknown' ? undefined : 'text-foreground'}>{cost}</span>
-            <CostSourceBadge source={release.costSource} focusable={false} />
-          </span>
-          <span>{rework}</span>
+        <span className="order-2 basis-full min-w-0 sm:order-none sm:basis-auto">
+          <EditorialBar segments={bar.segments} label={bar.label} />
         </span>
-        <Icon name="chevron-right" className="shrink-0 text-muted-foreground" />
-      </div>
-    </FlatListRow>
+        <span className="order-1 text-sm font-semibold whitespace-nowrap text-foreground tabular-nums sm:order-none sm:text-right sm:text-[13.5px]">
+          {perSlice}
+        </span>
+        <span className="order-3 text-left text-[12.5px] whitespace-nowrap text-foreground tabular-nums sm:order-none sm:text-right sm:text-[13.5px]">
+          <span className="mr-1 text-muted-foreground sm:hidden">Median</span>
+          {median}
+        </span>
+        <span className="order-3 text-left text-[12.5px] whitespace-nowrap text-foreground tabular-nums sm:order-none sm:text-right sm:text-[13.5px]">
+          <span className="mr-1 text-muted-foreground sm:hidden">1st</span>
+          {firstPass}
+        </span>
+        <span className="order-3 text-left text-[12.5px] whitespace-nowrap text-muted-foreground tabular-nums sm:order-none sm:text-right sm:text-[13.5px]">
+          <span className="mr-1 sm:hidden">Total</span>
+          {total}
+        </span>
+        <Icon name="chevron-right" size={14} className="order-1 shrink-0 justify-self-end text-muted-foreground sm:order-none" />
+      </button>
+    </div>
   );
 }
 
 /**
- * The release-over-release view of the efficiency report: one chart of how releases trend on a chosen metric, and the
- * releases themselves. Choosing a release (its row or its point on the chart) calls `onSelectRelease`.
+ * Efficiency v2 **Release efficiency** section: newest-first fused solid (first-pass) + `////` hatched (rework)
+ * per-slice bar-table. Choosing a release calls `onSelectRelease`.
  */
-export function ReleaseTrendsSection({ report, onSelectRelease }: { readonly report: Pick<Report, 'releases'>; readonly onSelectRelease: (releaseId: string) => void }) {
-  const [metric, setMetric] = useState<Metric>('delivery');
-  // the same order the dates shown read in (and the store's timeline index), with the id breaking ties
-  const oldestFirst = [...report.releases].sort((a, b) => (a.releasedAt ?? a.createdAt) - (b.releasedAt ?? b.createdAt) || a.releaseId.localeCompare(b.releaseId));
-  const drawn = seriesOf(metric, oldestFirst);
-  if (report.releases.length === 0) {
-    return (
-      <FlatGroup label="Releases" count={0} className="max-md:-mx-4">
-        <ReportNote>No releases yet: trends appear once a release ships.</ReportNote>
-      </FlatGroup>
-    );
-  }
-  const picker = (
-    <div className="flex px-4 py-2.5">
-      <SegmentedControl size="sm" aria-label="Release metric" items={METRICS} value={metric} onValueChange={(next) => setMetric(METRICS.find((each) => each.value === next)?.value ?? metric)} />
-    </div>
+export function ReleaseTrendsSection({ report, onSelectRelease }: {
+  readonly report: Pick<Report, 'releases'>;
+  readonly onSelectRelease: (releaseId: string) => void;
+}) {
+  const newestFirst = [...report.releases].sort(
+    (a, b) => (b.releasedAt ?? b.createdAt) - (a.releasedAt ?? a.createdAt) || b.releaseId.localeCompare(a.releaseId),
   );
+  const rawMax = newestFirst.reduce((max, r) => Math.max(max, r.costSource === 'unknown' ? 0 : (r.costPerSliceUsd ?? 0)), 0);
+  const axisMax = niceAxisMax(rawMax > 0 ? rawMax : 1);
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => (f === 0 ? '$0' : dollars(axisMax * f).replace(/\.00$/, '')));
+
   return (
-    <>
-      {drawn === null ? (
-        <FlatGroup label="Trends" className="max-md:-mx-4">{picker}<ReportNote>{metric === 'cost' ? `${NO_COST} for these releases.` : 'No release has this measure yet.'}</ReportNote></FlatGroup>
+    <section aria-label="Release efficiency" className="border-t border-edge pt-7 tabular-nums">
+      <div className="mb-1.5 flex flex-wrap items-end justify-between gap-x-5 gap-y-1">
+        <h2 className="m-0 text-[19px] leading-tight font-semibold tracking-[-0.01em] text-foreground">Release efficiency</h2>
+        <span className="text-[12.5px] text-muted-foreground">Newest first · open a release to see its slices</span>
+      </div>
+      <p className="mt-0.5 mb-5 text-[13.5px] text-muted-foreground">
+        Cost per slice, split into first-pass work and rework.{' '}
+        <strong className="font-medium text-foreground">Shorter bars and less hatching mean a cleaner train.</strong>
+      </p>
+
+      {newestFirst.length === 0 ? (
+        <p role="status" className="caption m-0 py-3 text-muted-foreground">No releases yet: trends appear once a release ships.</p>
       ) : (
-        <ChartPanel spec={drawn.spec} toolbar={picker} onSelect={(index) => { const release = drawn.shown[index]; if (release !== undefined) onSelectRelease(release.releaseId); }} />
+        <>
+          <div role="table" aria-label="Releases">
+            <EditorialBarHeader
+              gridClass={RELEASES_GRID}
+              subjectLabel="Release"
+              ticks={ticks}
+              columns={['$/slice', 'Median', '1st pass', 'Total', '']}
+            />
+            {newestFirst.map((release) => (
+              <ReleaseRow key={release.releaseId} release={release} axisMax={axisMax} onSelect={onSelectRelease} />
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap justify-between gap-x-6 gap-y-1.5 text-xs text-muted-foreground">
+            <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={{ backgroundColor: 'color-mix(in srgb, var(--foreground) 58%, transparent)' }} />
+                First pass
+              </span>
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={hatchStyle()} />
+                Rework
+              </span>
+            </span>
+            <span>~ estimated from Relay&apos;s price list</span>
+          </div>
+        </>
       )}
-      {drawn !== null && drawn.shown.length < report.releases.length && <p className="small -mt-2 text-muted-foreground">{`${report.releases.length - drawn.shown.length} releases without this measure are left out.`}</p>}
-      <FlatGroup label="Releases" count={report.releases.length} className="max-md:-mx-4">
-        <FlatList aria-label="Releases">
-          {[...oldestFirst].reverse().map((release) => <ReleaseRow key={release.releaseId} release={release} onSelect={onSelectRelease} />)}
-        </FlatList>
-      </FlatGroup>
-    </>
+    </section>
   );
 }

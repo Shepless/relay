@@ -8,14 +8,16 @@ const renderPage = () => {
   window.location.hash = '#/p/p-a/efficiency';
   return renderOnWire(<Efficiency projectId="p-a" />);
 };
-const setPhone = (matches: boolean) => {
+const setMedia = (matchesQuery: (query: string) => boolean) => {
   window.matchMedia = ((query: string) => ({
-    matches,
+    matches: matchesQuery(query),
     media: query,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   })) as unknown as typeof window.matchMedia;
 };
+const setPhone = (matches: boolean) => setMedia(() => matches);
+
 afterEach(() => {
   unmountPages();
   window.location.hash = '';
@@ -25,7 +27,8 @@ afterEach(() => {
 const DAY = 86_400_000;
 const NOW = 100 * DAY;
 const MIN = 60_000;
-const SLICE = '11111111-1111-4111-8111-111111111111';
+const SLICE_A = '11111111-1111-4111-8111-111111111111';
+const SLICE_B = '22222222-2222-4222-8222-222222222222';
 const RANKING = {
   workflowSlug: 'feature', workflowKind: 'delivery', stepType: 'agent', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
   firstAttemptCount: 4, firstAttemptCostUsd: 2.4, firstAttemptActiveMs: 480_000, firstAttemptTokens: 2400, reworkTokens: 600,
@@ -44,19 +47,28 @@ const RELEASE = {
   avgDeliveryMs: 20 * MIN, medianDeliveryMs: 18 * MIN, firstPassRate: 0.75, reworkRate: 0.25, repairDispatches: 1,
 };
 const EMPTY_SPEND = { totalCostUsd: 0, reportedCostUsd: 0, estimatedCostUsd: 0, costSource: 'unknown', uncostedTurns: 0, categories: [], phases: [] };
-const TIME = { llmActiveMs: 30 * MIN, llmWaitMs: 0, initialCheckMs: 6 * MIN, mergeRetestMs: 3 * MIN, baselineCheckMs: 0, checkLeaseWaitMs: MIN, queueWaitMs: 12 * MIN, holdWaitMs: 2 * MIN };
+const TIME = { llmActiveMs: 30 * MIN, llmWaitMs: 0, initialCheckMs: 6 * MIN, mergeRetestMs: 3 * MIN, baselineCheckMs: 1 * MIN, checkLeaseWaitMs: MIN, queueWaitMs: 12 * MIN, holdWaitMs: 2 * MIN };
 const EMPTY = {
-  rows: [], checkStats: [], releases: [], spend: EMPTY_SPEND,
-  timeSplit: { ...TIME, llmActiveMs: 0, initialCheckMs: 0, mergeRetestMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0 },
+  since: NOW - 30 * DAY, until: NOW, rows: [], checkStats: [], releases: [], spend: EMPTY_SPEND,
+  timeSplit: { ...TIME, llmActiveMs: 0, initialCheckMs: 0, mergeRetestMs: 0, baselineCheckMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0 },
   failures: [], verdicts: [], cacheByModel: [], suggestions: [],
 };
 const SPEND = {
-  totalCostUsd: 4.5, reportedCostUsd: 4.5, estimatedCostUsd: 0, costSource: 'reported', uncostedTurns: 0,
-  categories: [{ category: 'delivery', dispatches: 5, turns: 9, costUsd: 4.5, reportedCostUsd: 4.5, estimatedCostUsd: 0, costSource: 'reported', activeMs: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null }],
-  phases: [{ phase: 'build', dispatches: 5, costUsd: 4.5, reportedCostUsd: 4.5, estimatedCostUsd: 0, costSource: 'reported', activeMs: 1 }],
+  totalCostUsd: 5.5, reportedCostUsd: 5.5, estimatedCostUsd: 0, costSource: 'reported', uncostedTurns: 0,
+  categories: [{ category: 'delivery', dispatches: 5, turns: 9, costUsd: 5.5, reportedCostUsd: 5.5, estimatedCostUsd: 0, costSource: 'reported', activeMs: 30 * MIN, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null }],
+  phases: [
+    { phase: 'build', dispatches: 4, costUsd: 4.5, reportedCostUsd: 4.5, estimatedCostUsd: 0, costSource: 'reported', activeMs: 20 * MIN },
+    { phase: 'repair', dispatches: 1, costUsd: 1.0, reportedCostUsd: 1.0, estimatedCostUsd: 0, costSource: 'reported', activeMs: 10 * MIN },
+  ],
 };
 const reportOf = (over: object = {}) => ({
-  ...EMPTY, since: NOW - 30 * DAY, until: NOW, rows: [RANKING], checkStats: [CHECK, { ...CHECK, phase: 'merge_retest', runs: 2 }], releases: [RELEASE], spend: SPEND, timeSplit: TIME,
+  ...EMPTY, since: NOW - 30 * DAY, until: NOW, rows: [RANKING],
+  checkStats: [
+    CHECK,
+    { ...CHECK, phase: 'merge_retest', runs: 2, passed: 2, failed: 0, timedOut: 0, totalDurationMs: 120_000, maxDurationMs: 70_000, peakRssMb: 2868 },
+    { ...CHECK, phase: 'baseline', runs: 1, passed: 1, failed: 0, timedOut: 0, totalDurationMs: 60_000, maxDurationMs: 60_000 },
+  ],
+  releases: [RELEASE], spend: SPEND, timeSplit: TIME,
   failures: [{ failureKind: 'tests_failed', count: 2, timeLostMs: MIN, costLostUsd: 0.5 }],
   verdicts: [{ verdict: 'approve', count: 3, totalActiveMs: MIN, totalCostUsd: 1 }],
   cacheByModel: [{ runner: 'claude', model: 'opus', dispatches: 2, inputTokens: 100, outputTokens: 10, cacheReadTokens: 300, cacheWriteTokens: 0, thoughtTokens: 0, totalCostUsd: 1, reportedCostUsd: 1, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: 0.75 }],
@@ -67,14 +79,18 @@ const reportOf = (over: object = {}) => ({
   ...over,
 });
 const RELEASE_SLICES = {
-  releaseId: 'rel-1', version: '3.1.0', title: 'Login release', totalSlices: 1, truncated: false,
-  slices: [{ sliceId: SLICE, title: 'Add login', sliceKind: 'feature', state: 'completed', hold: null, workflowSlug: 'feature', deliveryMs: 5 * MIN, activeMs: 4 * MIN, costUsd: 1.5, costSource: 'reported', dispatches: 3, repairs: 1, firstPass: false, finalVerdict: 'approve' }],
+  releaseId: 'rel-1', version: '3.1.0', title: 'Login release', totalSlices: 2, truncated: false,
+  slices: [
+    { sliceId: SLICE_A, title: 'Cheap slice', sliceKind: 'feature', state: 'completed', hold: null, workflowSlug: 'feature', deliveryMs: 5 * MIN, activeMs: 4 * MIN, costUsd: 1.5, costSource: 'reported', dispatches: 1, repairs: 0, firstPass: true, finalVerdict: 'approve' },
+    { sliceId: SLICE_B, title: 'Expensive slice', sliceKind: 'feature', state: 'completed', hold: null, workflowSlug: 'feature', deliveryMs: 12 * MIN, activeMs: 9 * MIN, costUsd: 8.2, costSource: 'reported', dispatches: 3, repairs: 2, firstPass: false, finalVerdict: 'approve' },
+  ],
 };
 const WATERFALL = {
-  sliceId: SLICE, title: 'Add login', sliceKind: 'feature', state: 'completed', hold: null, releaseId: 'rel-1', runId: null, runs: [],
-  summary: { deliveryMs: 8 * MIN, queueWaitMs: 0, holdWaitMs: 0, llmActiveMs: 3 * MIN, checkDurationMs: 0, checkLeaseWaitMs: 0, costUsd: 0.5, reportedCostUsd: 0.5, estimatedCostUsd: 0, costSource: 'reported', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null },
+  sliceId: SLICE_B, title: 'Expensive slice', sliceKind: 'feature', state: 'completed', hold: null, releaseId: 'rel-1', runId: null, runs: [],
+  summary: { deliveryMs: 12 * MIN, queueWaitMs: 0, holdWaitMs: 0, llmActiveMs: 9 * MIN, checkDurationMs: 0, checkLeaseWaitMs: 0, costUsd: 8.2, reportedCostUsd: 8.2, estimatedCostUsd: 0, costSource: 'reported', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null },
   steps: [], events: [], truncated: false,
 };
+
 const body = (selector: string) => Array.from(document.body.querySelectorAll<HTMLElement>(selector));
 const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const clickAndPop = async (node: Element | null | undefined) => {
@@ -83,24 +99,19 @@ const clickAndPop = async (node: Element | null | undefined) => {
   await act(() => popped);
 };
 const button = (label: string) => body('button, [role="radio"]').find((node) => node.textContent === label);
-/** A Radix tab selects on mouse down, not on click. */
-const tab = (label: string) => act(() => void body('[role="tab"]').find((node) => node.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
-/** The Panel or FlatGroup titled `title`. */
-const panel = (title: string) =>
-  body('section').find((node) => node.getAttribute('aria-label') === title || node.querySelector(':scope > header')?.textContent?.startsWith(title));
-/** The FlatGroup titled `label`. */
-const group = (label: string) => body(`section[aria-label="${label}"]`)[0];
-const flatList = (label: string) => body(`[role="list"][aria-label="${label}"] [role="listitem"]`);
-const checkRows = () => flatList('Check telemetry');
+const section = (label: string) => body(`section[aria-label="${label}"]`)[0];
+const tableRows = (label: string) => Array.from(body(`[role="table"][aria-label="${label}"] [role="row"]`));
 
-test('compact 24h to 90d window selector reads again over the chosen window, shows FlatGroup skeletons while loading, and keeps only the latest answer', async () => {
+test('one-page editorial canvas shows jump links, window picker, loading shimmer, and keeps only the latest report answer', async () => {
   vi.useFakeTimers({ now: NOW });
   onTestFinished(() => void vi.useRealTimers());
   const screen = renderPage();
-  expect(panel('Key metrics')?.textContent).toContain('Total spend');
-  expect(panel('Key metrics')?.textContent).toContain('Rework & wait tax');
-  expect(group('Releases')?.querySelector('[role="list"]')).toBeTruthy();
-  expect(document.querySelector('[data-slot="panel"]')).toBeNull();
+  expect(body('nav[aria-label="Sections"] button').map((node) => node.textContent)).toEqual([
+    'Overview', 'Models & quality', 'Time & money', 'Releases',
+  ]);
+  expect(section('Key metrics')?.textContent).toContain('Total spend');
+  expect(section('Key metrics')?.textContent).toContain('Rework & wait tax');
+  expect(document.querySelector('[role="tab"]')).toBeNull();
   expect(body('[role="radio"]').map((node) => node.textContent)).toEqual(['24h', '7d', '30d', '90d']);
   click(button('24h'));
   click(button('7d'));
@@ -112,161 +123,130 @@ test('compact 24h to 90d window selector reads again over the chosen window, sho
     { since: NOW - 90 * DAY, until: NOW },
   ]);
   await screen.answer('efficiency.report', reportOf(), 2);
-  expect(document.querySelector('table')).toBeNull();
-  await screen.answer('efficiency.report', reportOf({ rows: [
-    { ...RANKING, dispatches: 6 },
-    { ...RANKING, stepType: 'repair', stepName: 'fix', firstPassCount: 4, firstPassRate: 1, reworkCostUsd: 0 },
-  ], checkStats: [], releases: [] }));
-  expect(panel('Key metrics')?.textContent).toContain('75%3 of 4 first attempts passed');
-  tab('Spend & Time');
-  expect(checkRows()).toEqual([]);
+  await screen.answer('efficiency.report', reportOf({
+    rows: [
+      { ...RANKING, dispatches: 6 },
+      { ...RANKING, stepType: 'repair', stepName: 'fix', firstPassCount: 4, firstPassRate: 1, reworkCostUsd: 0 },
+    ],
+    checkStats: [],
+    releases: [],
+  }));
+  expect(section('Key metrics')?.textContent).toContain('75%3 of 4 first attempts passed');
+  expect(section('Cost vs. first-pass quality')).toBeTruthy();
+  expect(section('Where time & money go')).toBeTruthy();
+  expect(section('Check suite health')?.textContent).toContain('No check runs in this window.');
+  expect(section('Release efficiency')?.textContent).toContain('No releases yet');
 });
 
-test('phone renders Releases | Spend | Quality touch tabs with compact window segments in a sub-bar, and load errors offer Try again', async () => {
+test('phone uses compact 1-line jump links, offers Show 30 days on empty window, and retryable error state hides stale metrics', async () => {
   setPhone(true);
   const screen = renderPage();
-  expect(body('[role="tab"]').map((node) => node.textContent)).toEqual(['Releases', 'Spend', 'Quality']);
-  expect(body('[role="radio"]').map((node) => node.textContent)).toEqual(['24h', '7d', '30d', '90d']);
+  expect(body('nav[aria-label="Sections"] button').map((node) => node.textContent)).toEqual([
+    'Overview', 'Models', 'Spend', 'Releases',
+  ]);
   await screen.fail('efficiency.report', 'engine waking');
   const alert = document.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain("Couldn't read the efficiency report");
   expect(alert?.textContent).toContain('engine waking');
-  expect(panel('Key metrics')).toBeUndefined();
+  expect(section('Key metrics')).toBeUndefined();
   click(button('Try again'));
   expect(screen.calls('efficiency.report')).toHaveLength(2);
-  await screen.answer('efficiency.report', reportOf());
-  expect(flatList('Releases')).toHaveLength(1);
+  await screen.answer('efficiency.report', EMPTY);
+  expect(section('Key metrics')).toBeUndefined();
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('Nothing ran in this window yet');
+  // Switch to 24h to show the "Show 30 days" action button
+  click(button('24h'));
+  await screen.answer('efficiency.report', EMPTY);
+  click(button('Show 30 days'));
+  expect(screen.calls('efficiency.report')).toHaveLength(4);
 });
 
-test('choosing a release and slice drills via URL (?release=&slice=) inline on desktop without re-fetching efficiency.report', async () => {
+test('BreakdownSection fuses phases with Time/Cost switcher and CheckTelemetry consolidates initial, merge_retest, and baseline per command', async () => {
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf({
+    checkStats: [
+      { ...CHECK, cwd: 'packages/web' },
+      { ...CHECK, cwd: 'packages/web', phase: 'merge_retest', runs: 2, passed: 2, failed: 0, timedOut: 0, totalDurationMs: 120_000, maxDurationMs: 70_000, peakRssMb: 2868 },
+      { ...CHECK, cwd: 'packages/web', phase: 'baseline', runs: 1, passed: 1, failed: 0, timedOut: 0, totalDurationMs: 60_000, maxDurationMs: 60_000 },
+      { ...CHECK, command: 'npm run lint', phase: 'initial', runs: 3, passed: 3, failed: 0, timedOut: 0, totalDurationMs: 90_000 },
+    ],
+  }));
+
+  const phaseSection = section('Where time & money go')!;
+  const phaseTable = phaseSection.querySelector('[role="table"][aria-label="Work by phase"]')!;
+  expect(phaseTable.textContent).toContain('Build');
+  expect(phaseTable.textContent).toContain('Checks');
+  expect(phaseTable.textContent).toContain('Repair');
+  expect(phaseTable.textContent).toContain('Lease, queue & hold waits');
+  // Toggle Time -> Cost
+  click(Array.from(phaseSection.querySelectorAll('button')).find((b) => b.textContent === 'Cost'));
+  const phaseRowsAfter = Array.from(phaseTable.querySelectorAll('[role="row"]')).slice(1);
+  expect(phaseRowsAfter[0]?.textContent).toContain('Build');
+
+  const checkDataRows = tableRows('Check commands').slice(1);
+  // 3 phases for packages/web/npm test merged into 1 row + 1 row for npm run lint = 2 rows total
+  expect(checkDataRows).toHaveLength(2);
+  const merged = checkDataRows[0]!;
+  expect(merged.textContent).toContain('packages/web/npm test');
+  expect(merged.textContent).toContain('5 initial · 2 retest · 1 baseline · 1 timeout');
+  expect(merged.textContent).toContain('25% fail'); // (1 failed + 1 timeout) / (5 + 2 + 1) = 2/8 = 25%
+  expect(merged.textContent).toContain('2.8 GB');
+  const toggle = merged.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  const detail = merged.querySelector('dl')!.textContent ?? '';
+  for (const fact of ['CPU budget', '2.0 cores', 'Peak procs', '17', 'Timed out', '1 of 8', 'packages/web/']) {
+    expect(detail).toContain(fact);
+  }
+});
+
+test('desktop Release efficiency drills into URL-backed 2-pane costliest-first slice rail and embedded waterfall without re-fetching report', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf());
-  expect(flatList('Releases')).toHaveLength(1);
-  click(flatList('Releases')[0]?.querySelector('[role="button"]'));
+  const relRows = tableRows('Releases').slice(1);
+  expect(relRows).toHaveLength(1);
+  expect(relRows[0]?.textContent).toContain('3.1.0');
+  click(relRows[0]?.querySelector('button'));
   expect(window.location.hash).toBe('#/p/p-a/efficiency?release=rel-1');
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(screen.calls('efficiency.releaseSlices')).toEqual([{ releaseId: 'rel-1' }]);
   await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
-  expect(document.querySelector('[data-slot="detail-header"]')?.textContent).toContain('All releases');
-  click(flatList('Slices')[0]?.querySelector('[role="button"]'));
-  expect(window.location.hash).toBe(`#/p/p-a/efficiency?release=rel-1&slice=${SLICE}`);
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(screen.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE }]);
-  expect(panel('Slices')).toBeUndefined();
+
+  const railButtons = body('ul[aria-label="Slices"] button');
+  expect(railButtons).toHaveLength(2);
+  // Sorted costliest first: Expensive slice ($8.20) before Cheap slice ($1.50)
+  expect(railButtons[0]?.textContent).toContain('Expensive slice');
+  expect(railButtons[1]?.textContent).toContain('Cheap slice');
+
+  click(railButtons[0]);
+  expect(window.location.hash).toBe(`#/p/p-a/efficiency?release=rel-1&slice=${SLICE_B}`);
+  expect(screen.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE_B }]);
   await screen.answer('efficiency.sliceWaterfall', WATERFALL);
-  expect(document.querySelector('[data-slot="detail-header"]')?.textContent).toContain('3.1.0');
-  await clickAndPop(document.querySelector('button[aria-label="Back to 3.1.0"]'));
-  expect(window.location.hash).toBe('#/p/p-a/efficiency?release=rel-1');
-  await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
-  expect(flatList('Slices')).toHaveLength(1);
-  await clickAndPop(document.querySelector('button[aria-label="Back to All releases"]'));
+  // Both left slice rail and right waterfall stay mounted in 2-pane layout
+  expect(body('ul[aria-label="Slices"] button')).toHaveLength(2);
+  expect(section('Step timeline')?.textContent).toContain('Slice waterfall');
+  expect(document.querySelector('[data-slot="detail-header"]')?.textContent).toContain('Expensive slice');
+
+  await clickAndPop(document.querySelector('button[aria-label="Back to Releases"]'));
   expect(window.location.hash).toBe('#/p/p-a/efficiency');
-  expect(flatList('Releases')).toHaveLength(1);
+  expect(tableRows('Releases').slice(1)).toHaveLength(1);
   expect(screen.calls('efficiency.report')).toHaveLength(1);
 });
 
-test('on 390px phone, release and slice push DrillPage headers without opening bottom sheets or re-fetching efficiency.report', async () => {
+test('on 390px phone, release and slice push DrillPage headers without re-fetching efficiency.report', async () => {
   setPhone(true);
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf());
-  click(flatList('Releases')[0]?.querySelector('[role="button"]'));
+  click(tableRows('Releases')[1]?.querySelector('button'));
   expect(window.location.hash).toBe('#/p/p-a/efficiency?release=rel-1');
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
   await screen.answer('efficiency.releaseSlices', RELEASE_SLICES);
   expect(document.querySelector('button[aria-label="Back to Efficiency"]')).toBeTruthy();
-  click(flatList('Slices')[0]?.querySelector('[role="button"]'));
-  expect(window.location.hash).toBe(`#/p/p-a/efficiency?release=rel-1&slice=${SLICE}`);
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  click(body('ul[aria-label="Slices"] button')[0]);
+  expect(window.location.hash).toBe(`#/p/p-a/efficiency?release=rel-1&slice=${SLICE_B}`);
   await screen.answer('efficiency.sliceWaterfall', WATERFALL);
   await clickAndPop(document.querySelector('button[aria-label="Back to 3.1.0"]'));
   expect(window.location.hash).toBe('#/p/p-a/efficiency?release=rel-1');
   expect(screen.calls('efficiency.report')).toHaveLength(1);
-});
-
-test('Spend & Time renders Spend by work kind and expandable Check telemetry as flat lists without a 13-column table', async () => {
-  const screen = renderPage();
-  await screen.answer('efficiency.report', reportOf({ checkStats: [{ ...CHECK, cwd: 'packages/web' }, { ...CHECK, phase: 'merge_retest', runs: 2 }] }));
-  tab('Spend & Time');
-  expect(document.querySelector('table[aria-label="Check telemetry"]')).toBeNull();
-  const [kindRow] = flatList('Spend by work kind');
-  expect(kindRow?.textContent).toContain('Delivery');
-  expect(kindRow?.textContent).toContain('100% of spend');
-  const rows = checkRows();
-  expect(rows).toHaveLength(2);
-  const first = rows[0]!;
-  const toggle = first.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
-  expect(toggle.getAttribute('aria-expanded')).toBe('false');
-  expect(first.textContent).toContain('packages/web/npm test');
-  expect(toggle.getAttribute('aria-label')).toMatch(/^packages\/web\/npm test · .+ · 5 runs · avg /);
-  expect(first.querySelector('dl')).toBeNull();
-  click(toggle);
-  expect(toggle.getAttribute('aria-expanded')).toBe('true');
-  const detail = first.querySelector('dl')!.textContent;
-  for (const fact of ['CPU budget', '2.0 cores', 'Parallelism', '3.5', 'Peak procs', '17', 'Timed out', '1 of 5', 'packages/web/']) {
-    expect(detail).toContain(fact);
-  }
-  click(toggle);
-  expect(toggle.getAttribute('aria-expanded')).toBe('false');
-  expect(first.querySelector('dl')).toBeNull();
-});
-
-function listItems(label: string): Element[] {
-  const section = group(label);
-  expect(section, label).toBeTruthy();
-  const list = section!.querySelector('[role="list"]');
-  expect(list, `${label} list`).toBeTruthy();
-  return Array.from(list!.querySelectorAll('[role="listitem"]'));
-}
-
-test('Quality & Models renders FlatGroup diagnostics, 2D frontier plot + leaderboard, and fused Routes bar-table with low-sample toggle', async () => {
-  const screen = renderPage();
-  await screen.answer('efficiency.report', reportOf({
-    failures: [
-      { failureKind: 'tests_failed', count: 2, timeLostMs: MIN, costLostUsd: 0.5 },
-      { failureKind: 'legacy_kind', count: 1, timeLostMs: 30_000, costLostUsd: 0.1 },
-    ],
-    cacheByModel: [
-      { runner: 'claude', model: 'claude-opus-4-6', dispatches: 2, inputTokens: 100, outputTokens: 10, cacheReadTokens: 300, cacheWriteTokens: 0, thoughtTokens: 0, totalCostUsd: 1, reportedCostUsd: 1, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: 0.75 },
-      { runner: 'agy', model: 'gemini-4-argon', dispatches: 1, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, totalCostUsd: 0.2, reportedCostUsd: 0.2, estimatedCostUsd: 0, costSource: 'reported', cacheHitRate: null },
-    ],
-    rows: [
-      { ...RANKING, model: 'claude-opus-4-6', effort: 'high', dispatches: 4 },
-      { ...RANKING, runner: 'agy', model: 'gemini-4-argon', effort: null, dispatches: 2, costSource: 'estimated', cacheHitRate: 0.5 },
-    ],
-  }));
-  tab('Quality & Models');
-
-  const [failA, failB] = listItems('Failure reasons');
-  expect([failA?.textContent, failB?.textContent]).toEqual([
-    expect.stringContaining('Tests failed'),
-    expect.stringContaining('Retired'),
-  ]);
-  expect(failB?.textContent).toContain('legacy_kind');
-  expect(listItems('Review verdicts').map((row) => row.textContent)).toEqual([expect.stringContaining('Approve')]);
-
-  const [cacheA, cacheB] = listItems('Prompt cache');
-  expect(cacheA!.querySelector('[data-provider-logo="claude"]')).toBeTruthy();
-  expect(cacheA!.querySelector('[title="claude/claude-opus-4-6"]')?.textContent).toBe('Claude Opus 4.6');
-  const meter = cacheA!.querySelector('[role="meter"]');
-  expect([meter?.getAttribute('aria-label'), meter?.getAttribute('aria-valuenow'), meter?.getAttribute('aria-valuemin'), meter?.getAttribute('aria-valuemax')]).toEqual([
-    'Claude Opus 4.6 cache hit rate', '75', '0', '100',
-  ]);
-  expect(cacheB!.querySelector('[title="agy/gemini-4-argon"]')?.textContent).toBe('Gemini 4 Argon');
-  expect(cacheB!.textContent).toContain('Not reported');
-
-  const frontier = group('Cost vs. first-pass quality')!;
-  expect(frontier.querySelectorAll('svg[role="img"]')).toHaveLength(2);
-  expect(frontier.querySelector('ul[aria-label="Model leaderboard"]')?.textContent).toContain('Claude Opus 4.6');
-  expect(frontier.querySelector('ul[aria-label="Model leaderboard"]')?.textContent).toContain('Gemini 4 Argon');
-
-  const routesTable = frontier.querySelector('[role="table"]')!;
-  expect(routesTable.querySelectorAll('[role="row"]')).toHaveLength(2); // header + 1 primary (>= 3 dispatches)
-  const toggle = Array.from(frontier.querySelectorAll('button[aria-expanded]')).find((btn) => btn.textContent?.includes('low-sample'))!;
-  expect(toggle.getAttribute('aria-expanded')).toBe('false');
-  click(toggle);
-  expect(toggle.getAttribute('aria-expanded')).toBe('true');
-  expect(routesTable.querySelectorAll('[role="row"]')).toHaveLength(3); // header + 1 primary + 1 low-sample
-  expect(routesTable.textContent).toContain('Gemini 4 Argon');
 });
 
 test('Top savings merges the same route across workflows and caps the ranked result at five', async () => {
@@ -280,8 +260,7 @@ test('Top savings merges the same route across workflows and caps the ranked res
     })),
   ];
   await screen.answer('efficiency.report', reportOf({ suggestions }));
-  tab('Quality & Models');
-  const recs = group('Top savings & bottlenecks')!;
+  const recs = section('Top savings & bottlenecks')!;
   expect(recs.textContent).toContain('7 advisor checks grouped into 6 · top 5 by impact');
   const cards = recs.querySelectorAll('[role="article"]');
   expect(cards).toHaveLength(5);
@@ -298,8 +277,7 @@ test.each([
   const screen = renderPage();
   const suggestions = kinds.map((kind) => ({ kind, workflowSlug: null, stepName: null, route: null, instead: null, detail: '' }));
   await screen.answer('efficiency.report', reportOf({ suggestions }));
-  tab('Quality & Models');
-  const buttons = group('Top savings & bottlenecks')!.querySelectorAll('[role="article"] button');
+  const buttons = section('Top savings & bottlenecks')!.querySelectorAll('[role="article"] button');
   expect(buttons).toHaveLength(kinds.length);
   for (const action of Array.from(buttons)) {
     window.location.hash = '#/p/p-a/efficiency';

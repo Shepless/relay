@@ -1,29 +1,28 @@
 import { isId, type RpcOutput, type SliceId } from '@relay-v3/contract';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { cn } from '../ui/cn';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { BreakdownSection } from '../components/efficiency/BreakdownSection';
 import { CheckTelemetry } from '../components/efficiency/CheckTelemetry';
-import { DiagnosticsSection } from '../components/efficiency/DiagnosticsSection';
 import { KpiStrip, KpiStripSkeleton } from '../components/efficiency/KpiStrip';
+import { ModelFrontierSection } from '../components/efficiency/ModelFrontierSection';
 import { Recommendations } from '../components/efficiency/Recommendations';
 import { ReleaseDrilldownSheet } from '../components/efficiency/ReleaseDrilldownSheet';
 import { ReleaseTrendsSection } from '../components/efficiency/ReleaseTrendsSection';
 import { SliceWaterfallSheet } from '../components/efficiency/SliceWaterfallSheet';
-import { ModelFrontierSection } from '../components/efficiency/ModelFrontierSection';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
-import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
+import { EmptyState } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
-import { Tabs } from '../components/relay/Tabs';
 import { Page } from '../components/relay/Templates';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Window = '1d' | '7d' | '30d' | '90d';
-type Tab = 'releases' | 'spend' | 'quality';
+type SectionId = 'overview' | 'models' | 'time' | 'releases';
 type Loaded =
   | { readonly status: 'loading' }
   | { readonly status: 'ready'; readonly report: Report; readonly window: Window }
@@ -36,37 +35,33 @@ const WINDOWS: readonly { readonly value: Window; readonly label: string }[] = [
   { value: '30d', label: '30d' },
   { value: '90d', label: '90d' },
 ];
-const DESKTOP_TABS: readonly { readonly value: Tab; readonly label: string }[] = [
-  { value: 'releases', label: 'Releases' },
-  { value: 'spend', label: 'Spend & Time' },
-  { value: 'quality', label: 'Quality & Models' },
-];
-const PHONE_TABS: readonly { readonly value: Tab; readonly label: string }[] = [
-  { value: 'releases', label: 'Releases' },
-  { value: 'spend', label: 'Spend' },
-  { value: 'quality', label: 'Quality' },
+const SECTIONS: readonly { readonly id: SectionId; readonly desktop: string; readonly mobile: string }[] = [
+  { id: 'overview', desktop: 'Overview', mobile: 'Overview' },
+  { id: 'models', desktop: 'Models & quality', mobile: 'Models' },
+  { id: 'time', desktop: 'Time & money', mobile: 'Spend' },
+  { id: 'releases', desktop: 'Releases', mobile: 'Releases' },
 ];
 const WINDOW_DAYS: Readonly<Record<Window, number>> = { '1d': 1, '7d': 7, '30d': 30, '90d': 90 };
-const SECTION_STACK = 'flex flex-col gap-4 tabular-nums';
+const BELOW_SM = '(max-width: 639.98px)';
+const anchorId = (id: SectionId): string => `eff-${id}`;
 
-/** The option a header control's string names; nothing for one the control does not offer. */
 const choose = <T extends string>(options: readonly { readonly value: T }[], set: (value: T) => void) => (next: string) => {
   const found = options.find((option) => option.value === next);
   if (found !== undefined) set(found.value);
 };
 
 /**
- * Efficiency (`#/efficiency`): the project's `efficiency.report` over a chosen window, with URL-backed `?release=<id>`
- * and `&slice=<id>` drill-downs rendered inline with `DetailHeader` on desktop and pushed `'←'` `DrillPage` views on
- * mobile without re-fetching `efficiency.report`. Pull-based: read on open, on a window change and on Refresh.
+ * Efficiency (`#/p/<id>/efficiency`): single scrolling frameless editorial analytics page with section jump links,
+ * fused Time & money / Check suite health / Release efficiency bar-tables, and URL-backed `?release=&slice=` drill
+ * (2-pane costliest-first slice rail + waterfall on desktop, pushed `'←'` `DrillPage` views on mobile).
  */
 export function Efficiency({ projectId }: { readonly projectId: string }) {
   return <ProjectEfficiency key={projectId} projectId={projectId} />;
 }
 
 /**
- * The report over the window, read again when the window changes or `reload` is called; only the latest read's answer
- * is shown. Every read, a reload included, goes back to `loading` (drawn as an outline), so no read shows older figures.
+ * Reads `efficiency.report` over the chosen window (again on window change or Refresh); only the latest answer is kept.
+ * Every read resets to `loading` so stale figures are never shown.
  */
 function useReport(projectId: string, window: Window) {
   const socket = useTransport();
@@ -109,6 +104,24 @@ function DrillView({ projectId, loaded, phone, releaseId, sliceId, refresh }: {
   const releaseLabel = releaseSummary?.version ?? releaseSummary?.title ?? 'Release';
   const overviewHref = projectHref(projectId, 'efficiency');
   const releaseHref = releaseId !== null ? projectHref(projectId, 'efficiency', { release: releaseId }) : overviewHref;
+
+  if (!phone && releaseId !== null) {
+    return (
+      <>
+        <PageHeader title="Efficiency" actions={refresh} />
+        <ReleaseDrilldownSheet
+          projectId={projectId}
+          releaseId={releaseId}
+          releaseSummary={releaseSummary}
+          selectedSliceId={sliceId}
+          phone={false}
+          backHref={overviewHref}
+          onBack={() => navigate(overviewHref)}
+          onSelectSlice={(id) => navigate(projectHref(projectId, 'efficiency', { release: releaseId, slice: id }))}
+        />
+      </>
+    );
+  }
   return (
     <>
       {!phone && <PageHeader title="Efficiency" actions={refresh} />}
@@ -136,55 +149,116 @@ function DrillView({ projectId, loaded, phone, releaseId, sliceId, refresh }: {
   );
 }
 
-function OverviewHeader({ phone, tab, onTab, window, onWindow, refresh }: {
+function SectionJumpNav({ compact, active, onJump }: {
+  readonly compact: boolean;
+  readonly active: SectionId;
+  readonly onJump: (id: SectionId) => void;
+}) {
+  return (
+    <nav aria-label="Sections" className="flex shrink-0 items-center gap-3.5 overflow-x-auto border-b border-edge px-4 scrollbar-none sm:gap-5 md:px-6">
+      {SECTIONS.map((section) => {
+        const isCurrent = section.id === active;
+        return (
+          <button
+            key={section.id}
+            type="button"
+            aria-current={isCurrent ? 'true' : undefined}
+            onClick={() => onJump(section.id)}
+            className={cn(
+              'cursor-pointer whitespace-nowrap py-2.5 text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary',
+              isCurrent
+                ? 'font-medium text-foreground shadow-[inset_0_-2px_0_var(--primary)]'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {compact ? section.mobile : section.desktop}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+function OverviewHeader({ phone, compact, window, onWindow, refresh, activeSection, onJump }: {
   readonly phone: boolean;
-  readonly tab: Tab;
-  readonly onTab: (next: Tab) => void;
+  readonly compact: boolean;
   readonly window: Window;
   readonly onWindow: (next: Window) => void;
   readonly refresh: ReactNode;
+  readonly activeSection: SectionId;
+  readonly onJump: (id: SectionId) => void;
 }) {
-  const tabItems = phone ? PHONE_TABS : DESKTOP_TABS;
-  const tabs = <Tabs variant={phone ? 'touch' : 'bar'} items={tabItems} value={tab} onValueChange={choose(tabItems, onTab)} />;
   const range = <SegmentedControl size="sm" block={phone} aria-label="Window" items={WINDOWS} value={window} onValueChange={choose(WINDOWS, onWindow)} />;
-  if (phone) {
-    return (
-      <>
-        <PageHeader title="Efficiency" actions={refresh} />
-        <div className="flex shrink-0 flex-col gap-2 border-b border-hairline px-4 py-3 [&_[data-slot=tabs-list]]:flex [&_[data-slot=tabs-list]]:w-full [&_[role=tab]]:flex-1">
-          {tabs}
-          {range}
-        </div>
-      </>
-    );
-  }
-  return <PageHeader title="Efficiency" tabs={tabs} actions={<ButtonGroup>{range}{refresh}</ButtonGroup>} />;
+  return (
+    <>
+      {phone ? (
+        <>
+          <PageHeader title="Efficiency" actions={refresh} />
+          <div className="shrink-0 px-4 pt-2 pb-1">{range}</div>
+        </>
+      ) : (
+        <PageHeader title="Efficiency" actions={<ButtonGroup>{range}{refresh}</ButtonGroup>} />
+      )}
+      <SectionJumpNav compact={compact} active={activeSection} onJump={onJump} />
+    </>
+  );
 }
 
 function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   const [window, setWindow] = useState<Window>('30d');
   const { loaded, reload } = useReport(projectId, window);
-  const [tab, setTab] = useState<Tab>('releases');
+  const [activeSection, setActiveSection] = useState<SectionId>('overview');
   const phone = useMediaQuery(BELOW_MD);
+  const compact = useMediaQuery(BELOW_SM);
   const { releaseId, sliceId } = useDrillParams();
+  const scrollingRef = useRef(false);
   const refresh = <IconButton icon="refresh-cw" label="Refresh" variant="outline" size="md" disabled={loaded.status === 'loading'} onClick={reload} />;
+
+  const handleJump = useCallback((id: SectionId) => {
+    setActiveSection(id);
+    scrollingRef.current = true;
+    const target = document.getElementById(anchorId(id));
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    globalThis.setTimeout(() => { scrollingRef.current = false; }, 400);
+  }, []);
+
+  useEffect(() => {
+    if (loaded.status !== 'ready' || typeof IntersectionObserver === 'undefined') return;
+    const nodes = SECTIONS.map((s) => document.getElementById(anchorId(s.id))).filter((el): el is HTMLElement => el !== null);
+    if (nodes.length === 0) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (scrollingRef.current) return;
+        const visible = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        const topId = visible[0]?.target.id.replace(/^eff-/, '') as SectionId | undefined;
+        if (topId !== undefined && SECTIONS.some((s) => s.id === topId)) setActiveSection(topId);
+      },
+      { rootMargin: '-15% 0px -65% 0px', threshold: 0 },
+    );
+    for (const node of nodes) observer.observe(node);
+    return () => observer.disconnect();
+  }, [loaded]);
 
   if (releaseId !== null || sliceId !== null) {
     return <DrillView projectId={projectId} loaded={loaded} phone={phone} releaseId={releaseId} sliceId={sliceId} refresh={refresh} />;
   }
+
+  const empty = loaded.status === 'ready' && isEmpty(loaded.report);
+
   return (
     <>
-      <OverviewHeader phone={phone} tab={tab} onTab={setTab} window={window} onWindow={setWindow} refresh={refresh} />
-      <Page gap={4}>
-        {loaded.status !== 'failed' && (
-          <section
-            aria-label="Key metrics"
-            aria-busy={loaded.status === 'loading'}
-            className="shrink-0 border-b border-edge"
-          >
-            {loaded.status === 'loading' ? <KpiStripSkeleton /> : <KpiStrip report={loaded.report} />}
-          </section>
-        )}
+      <OverviewHeader
+        phone={phone}
+        compact={compact}
+        window={window}
+        onWindow={setWindow}
+        refresh={refresh}
+        activeSection={activeSection}
+        onJump={handleJump}
+      />
+      <Page gap={6}>
         {loaded.status === 'loading' && <Loading />}
         {loaded.status === 'failed' && (
           <EmptyState
@@ -195,13 +269,20 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
             action={<Button variant="primary" onClick={reload}>Try again</Button>}
           />
         )}
-        {loaded.status === 'ready' && (
-          <ReportView
+        {empty && (
+          <EmptyState
+            role="status"
+            size="panel"
+            icon="gauge"
+            title="Nothing ran in this window yet"
+            description="Releases, spend, step comparisons and check telemetry appear once work does."
+            action={window !== '30d' && window !== '90d' ? <Button onClick={() => setWindow('30d')}>Show 30 days</Button> : undefined}
+          />
+        )}
+        {loaded.status === 'ready' && !empty && (
+          <EditorialReport
             projectId={projectId}
             report={loaded.report}
-            tab={tab}
-            window={window}
-            onShowLonger={() => setWindow('30d')}
             onSelectRelease={(id) => navigate(projectHref(projectId, 'efficiency', { release: id }))}
           />
         )}
@@ -210,36 +291,29 @@ function ProjectEfficiency({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** Layout-stable outline matching the chart card and FlatGroup rows while the report is read. */
+/** Frameless layout-stable shimmer matching the KPI strip and editorial bar-tables while loading. */
 function Loading() {
   return (
-    <div aria-busy="true" className={SECTION_STACK}>
+    <div aria-busy="true" className="flex flex-col gap-6 tabular-nums">
       <span role="status" className="sr-only">Reading the efficiency report…</span>
-      <div className="flex flex-col gap-3 rounded-lg border border-edge bg-card p-4">
-        <Skeleton className="h-3.5 w-32" />
-        <Skeleton className="h-36 w-full md:h-44" />
+      <section aria-label="Key metrics" aria-busy="true" className="shrink-0 border-b border-edge">
+        <KpiStripSkeleton />
+      </section>
+      <div className="flex flex-col gap-3">
+        <Skeleton className="h-5 w-48" />
+        <Skeleton className="h-3.5 w-3/5" />
+        {[0, 1, 2, 3].map((index) => (
+          <div key={index} className="flex items-center gap-4 border-b border-edge py-3">
+            <Skeleton className="h-3.5 w-36 shrink-0" />
+            <Skeleton className="h-3.5 flex-1 rounded-[3px]" />
+            <Skeleton className="h-3.5 w-14 shrink-0" />
+          </div>
+        ))}
       </div>
-      <FlatGroup label="Releases" className="max-md:-mx-4">
-        <FlatList>
-          {[0, 1, 2].map((index) => (
-            <FlatListRow key={index} className="before:left-15 md:before:left-14">
-              <div className="flex min-h-14 items-center gap-3 px-4 py-2 md:min-h-11 md:px-3">
-                <Skeleton className="size-8 shrink-0 rounded-md" />
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  <Skeleton className="h-3.5 w-3/5" />
-                  <Skeleton className="h-2.5 w-2/5 md:hidden" />
-                </div>
-                <Skeleton className="hidden h-3 w-36 md:block" />
-              </div>
-            </FlatListRow>
-          ))}
-        </FlatList>
-      </FlatGroup>
     </div>
   );
 }
 
-// Uncosted turns (unpriced models, Lead chat), cache stats and recorded wait time are all real activity, so each counts.
 const isEmpty = (report: Report): boolean => {
   const { spend } = report;
   return [
@@ -258,42 +332,32 @@ const isEmpty = (report: Report): boolean => {
   ].every((value) => value === 0);
 };
 
-function ReportView({ projectId, report, tab, window, onShowLonger, onSelectRelease }: {
+function EditorialReport({ projectId, report, onSelectRelease }: {
   readonly projectId: string;
   readonly report: Report;
-  readonly tab: Tab;
-  readonly window: Window;
-  readonly onShowLonger: () => void;
   readonly onSelectRelease: (releaseId: string) => void;
 }) {
-  if (isEmpty(report)) {
-    return (
-      <EmptyState
-        role="status"
-        size="panel"
-        icon="gauge"
-        title="Nothing ran in this window yet"
-        description="Releases, spend, step comparisons and check telemetry appear once work does."
-        action={window !== '30d' && window !== '90d' ? <Button onClick={onShowLonger}>Show 30 days</Button> : undefined}
-      />
-    );
-  }
   return (
-    <div role="tabpanel" aria-label={DESKTOP_TABS.find((option) => option.value === tab)?.label} className={SECTION_STACK}>
-      {tab === 'releases' && <ReleaseTrendsSection report={report} onSelectRelease={onSelectRelease} />}
-      {tab === 'spend' && (
-        <>
-          <BreakdownSection spend={report.spend} timeSplit={report.timeSplit} />
-          <CheckTelemetry stats={report.checkStats} />
-        </>
-      )}
-      {tab === 'quality' && (
-        <>
-          <DiagnosticsSection failures={report.failures} verdicts={report.verdicts} cacheByModel={report.cacheByModel} />
-          <ModelFrontierSection rows={report.rows} />
-          <Recommendations suggestions={report.suggestions ?? []} projectId={projectId} />
-        </>
-      )}
+    <div className="flex flex-col gap-8 pb-8 tabular-nums">
+      <div id={anchorId('overview')} className="flex scroll-mt-4 flex-col gap-6">
+        <section aria-label="Key metrics" className="shrink-0 border-b border-edge">
+          <KpiStrip report={report} />
+        </section>
+        <Recommendations suggestions={report.suggestions ?? []} projectId={projectId} />
+      </div>
+
+      <div id={anchorId('models')} className="scroll-mt-4">
+        <ModelFrontierSection rows={report.rows} />
+      </div>
+
+      <div id={anchorId('time')} className="scroll-mt-4">
+        <BreakdownSection spend={report.spend} timeSplit={report.timeSplit} />
+        <CheckTelemetry stats={report.checkStats} />
+      </div>
+
+      <div id={anchorId('releases')} className="scroll-mt-4">
+        <ReleaseTrendsSection report={report} onSelectRelease={onSelectRelease} />
+      </div>
     </div>
   );
 }

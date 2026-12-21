@@ -20,7 +20,6 @@ const RUN_2 = '44444444-4444-4444-8444-444444444444';
 const MIN = 60_000;
 type Sent = { readonly type: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly stream?: { readonly name: string; readonly sessionId?: string } };
 
-/** `node` on a socket over a fake wire: `calls` reads a name's inputs, `answer`/`fail` settle its nth call (the last by default). */
 function render(node: React.ReactNode) {
   const { sent, events, socket } = openWire<Sent>();
   const root = pageRoot();
@@ -29,7 +28,6 @@ function render(node: React.ReactNode) {
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   return {
     calls: (name: string) => named(name).map((message) => message.call?.input),
-    /** The sessions whose transcripts were followed, in order. */
     transcripts: () => sent.filter((message) => message.type === 'stream.sub' && message.stream?.name === 'chat').map((message) => message.stream?.sessionId),
     answer: (name: string, output: object, nth = -1) => say({ type: 'rpc.answer', callId: named(name).at(nth)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
@@ -75,32 +73,44 @@ const button = (label: string | RegExp) => body('button, [role="radio"]').find((
 const section = (label: string) => body(`section[aria-label="${label}"]`)[0];
 const stepRows = () => Array.from(section('Step timeline')?.querySelectorAll('ul:not([aria-label]) > li') ?? []);
 
-/** The two inline drill views as Efficiency holds them: one visible at a time, the slice's way back being its release. */
-function Drilldown() {
+function TwoPaneDrilldown() {
   const [sliceId, setSliceId] = useState<SliceId | null>(null);
-  return sliceId === null ? (
-    <ReleaseDrilldownSheet projectId="p-a" releaseId="rel-1" backHref="#/p/p-a/efficiency" onBack={() => undefined} onSelectSlice={setSliceId} />
-  ) : (
-    <SliceWaterfallSheet projectId="p-a" sliceId={sliceId} backLabel="3.1.0" backHref="#/p/p-a/efficiency?release=rel-1" onBack={() => setSliceId(null)} />
+  return (
+    <ReleaseDrilldownSheet
+      projectId="p-a"
+      releaseId="rel-1"
+      selectedSliceId={sliceId}
+      backHref="#/p/p-a/efficiency"
+      onBack={() => undefined}
+      onSelectSlice={setSliceId}
+    />
   );
 }
 
-test('choosing a slice opens its inline waterfall with a 4-cell KPI summary and a way back to the release', async () => {
-  const view = render(<Drilldown />);
+test('2-pane release drill orders slices costliest first and keeps rail visible beside embedded waterfall', async () => {
+  const view = render(<TwoPaneDrilldown />);
   await view.answer('efficiency.releaseSlices', RELEASE);
-  click(body('[role="list"][aria-label="Slices"] [role="button"]')[1]);
-  expect(view.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE_B }]);
-  expect(section('Slices')).toBeUndefined();
-  await view.answer('efficiency.sliceWaterfall', waterfall({ sliceId: SLICE_B, title: 'Fix logout', sliceKind: 'bugfix', state: 'queued', hold: { code: 'waiting_owner', reason: 'Approve it', since: 1 } }));
+  const rail = body('ul[aria-label="Slices"] button');
+  expect(rail).toHaveLength(2);
+  expect(rail[0]?.textContent).toContain('Add login');
+  expect(rail[1]?.textContent).toContain('Fix logout');
+
+  click(rail[0]);
+  expect(view.calls('efficiency.sliceWaterfall')).toEqual([{ sliceId: SLICE_A }]);
+  await view.answer('efficiency.sliceWaterfall', waterfall({}));
+  expect(body('ul[aria-label="Slices"] button')).toHaveLength(2);
+  expect(section('Step timeline')?.textContent).toContain('Slice waterfall');
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+test('standalone waterfall renders frameless 4-figure summary and switches back cleanly', async () => {
+  const view = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} backLabel="3.1.0" onBack={() => undefined} />);
+  await view.answer('efficiency.sliceWaterfall', waterfall({}));
   const figures = section('Slice figures')?.textContent ?? '';
   for (const label of ['Wall time', 'Cost', 'Tries', 'Tokens']) {
     expect(figures).toContain(label);
   }
   expect(document.querySelector('[role="dialog"]')).toBeNull();
-  click(button('3.1.0'));
-  expect(view.calls('efficiency.releaseSlices')).toHaveLength(2);
-  await view.answer('efficiency.releaseSlices', RELEASE);
-  expect(body('[role="list"][aria-label="Slices"] [role="button"]')).toHaveLength(2);
 });
 
 test('the run switcher appears only with more than one run, and the answer to the run last chosen wins over a slower earlier one', async () => {
@@ -114,7 +124,7 @@ test('the run switcher appears only with more than one run, and the answer to th
   expect(text()).not.toContain('stale-run-step');
   const single = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_B} />);
   await single.answer('efficiency.sliceWaterfall', waterfall({ sliceId: SLICE_B, runs: [{ runId: RUN_2, state: 'done', createdAt: 2, endedAt: 3, workflowSlug: 'feature' }] }));
-  expect(body('[aria-label="Run"]')).toHaveLength(1); // the first view's only
+  expect(body('[aria-label="Run"]')).toHaveLength(1);
 });
 
 test('expanding a step shows check runs, and View transcript opens the step session only when one exists', async () => {
