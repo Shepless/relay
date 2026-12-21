@@ -355,87 +355,135 @@ test('390px mobile renders compact jump labels, stacked blueprint, inline tile p
   expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 });
 
-test('Worth fixing hands off Lead briefs and handles Keep as-is + collapsible Undo', async () => {
+test('Worth fixing renders semantic AI badges, enriched Fix with Lead briefs, Show N more, and Keep as-is + Undo', async () => {
   const screen = renderPage(false);
-  const findings: ArchView['findings'] = [
-    ...sampleView().findings,
+  const semanticFindings: ArchView['findings'] = [
     {
-      key: 'tools-split',
-      kind: 'split_across_files',
-      label: 'Split across 4 files',
-      severity: 'watch',
-      subject: 'tools.ts + 3 linked files',
-      path: 'packages/engine/src/tools.ts',
-      partId: 'engine',
-      why: 'Adding one Lead tool means editing 4 files at once.',
-      stats: 'edited together 11 of 12 times',
-      linkedFiles: ['packages/engine/src/registry.ts'],
-      actionLabel: 'Fix with Lead',
-      keptAsIs: false,
-      note: null,
+      key: 'f-drift', kind: 'pattern_drift', label: 'Raw drift', severity: 'trouble', source: 'architect',
+      subject: 'adapters.ts', path: 'packages/engine/src/pipeline/adapters.ts', partId: 'engine',
+      why: 'Breaks "one job per orchestrator": 40+ helpers in one file.', stats: '1,086 lines · 4 failed builds',
+      linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
     },
     {
-      key: 'kept-one',
-      kind: 'mixed_responsibilities',
-      label: 'Mixed responsibilities',
-      severity: 'watch',
-      subject: 'session.ts',
-      path: 'packages/engine/src/acp/session.ts',
-      partId: 'engine',
-      why: 'Starts AI sessions and also tracks usage.',
-      stats: '575 lines · 2 failed builds',
-      linkedFiles: [],
-      actionLabel: 'Fix with Lead',
-      keptAsIs: true,
-      note: 'Acceptable for now',
+      key: 'f-dup', kind: 'duplicated_logic', label: 'Raw dup', severity: 'watch', source: 'architect',
+      subject: 'tools/ + 3 linked files', path: 'packages/engine/src/tools.ts', partId: 'engine',
+      why: 'Each tool shape is restated across router and parity list.', stats: 'edited together 6 of 7 times',
+      linkedFiles: ['packages/engine/src/registry.ts'], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
+    },
+    {
+      key: 'f-leak', kind: 'boundary_leak', label: 'Raw leak', severity: 'watch', source: 'architect',
+      subject: 'AppShell.tsx', path: 'packages/web/src/layouts/AppShell.tsx', partId: 'web',
+      why: 'Reads socket internals directly instead of the shared live view.', stats: '290 lines · 3 repairs',
+      linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
+    },
+    {
+      key: 'kept-one', kind: 'mixed_responsibilities', label: 'Mixed responsibilities', severity: 'watch', source: 'architect',
+      subject: 'session.ts', path: 'packages/engine/src/acp/session.ts', partId: 'engine',
+      why: 'Starts AI sessions and also tracks usage.', stats: '575 lines · 2 failed builds',
+      linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: true, note: 'Acceptable for now',
     },
   ];
+  const extraFindings: ArchView['findings'] = Array.from({ length: 8 }, (_, idx) => ({
+    key: `f-extra-${idx}`, kind: 'too_much_in_one_file', label: 'Too much in one file', severity: 'info',
+    subject: `extra-${idx}.ts`, path: `packages/engine/src/extra-${idx}.ts`, partId: 'engine',
+    why: 'Large helper file.', stats: '500 lines', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
+  }));
+  const findings = [...semanticFindings, ...extraFindings];
   await screen.answer('architecture.get', sampleView({ findings }));
 
   const section = document.body.querySelector('section[aria-labelledby="arch-worth-fixing-heading"]')!;
+  expect(section.querySelector('[data-finding-key="f-drift"]')?.textContent).toContain('Pattern drift');
+  expect(section.querySelector('[data-finding-key="f-drift"]')?.textContent).toContain('1,086 lines · 4 failed builds');
+  expect(section.querySelector('[data-finding-key="f-dup"]')?.textContent).toContain('Duplicated logic');
+  expect(section.querySelector('[data-finding-key="f-leak"]')?.textContent).toContain('Boundary leak');
   expect(section.querySelector('[data-finding-key="kept-one"]')).toBeNull();
   expect(section.textContent).toContain('1 item marked "Keep as-is"');
+  expect(section.textContent).toContain('Show 1 more item');
+  click(Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('Show 1 more item')));
+  expect(section.textContent).toContain('Show fewer');
 
-  const keepBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="tools-split"] button'))
+  const fixLeakBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-leak"] button'))
+    .find((el) => el.textContent?.includes('Fix with Lead'));
+  click(fixLeakBtn);
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  expect(pendingLeadDraft('p-a')).toContain('Boundary leak');
+  expect(pendingLeadDraft('p-a')).toContain('owning role boundary');
+  expect(pendingLeadDraft('p-a')).toContain('290 lines · 3 repairs');
+  expect(screen.calls('chat.send')).toEqual([]);
+
+  const keepBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-dup"] button'))
     .find((el) => el.textContent?.trim() === 'Keep as-is');
   click(keepBtn);
-  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'keepAsIs', findingKey: 'tools-split', keptAsIs: true, note: null, windowDays: 30 });
-  await screen.answer('architecture.act', sampleView({ findings: findings.map((f) => (f.key === 'tools-split' ? { ...f, keptAsIs: true } : f)) }));
+  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'keepAsIs', findingKey: 'f-dup', keptAsIs: true, note: null, windowDays: 30 });
+  await screen.answer('architecture.act', sampleView({ findings: findings.map((f) => (f.key === 'f-dup' ? { ...f, keptAsIs: true } : f)) }));
   expect(section.textContent).toContain('2 items marked "Keep as-is"');
 
-  const toggle = Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('2 items marked "Keep as-is"'));
-  click(toggle);
+  click(Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('2 items marked "Keep as-is"')));
+  expect(section.querySelector('[data-finding-key="kept-one"]')?.textContent).toContain('Mixed responsibilities');
   const undoBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="kept-one"] button')).find((el) => el.textContent?.trim() === 'Undo');
   click(undoBtn);
   expect(screen.calls('architecture.act')[1]).toEqual({ op: 'keepAsIs', findingKey: 'kept-one', keptAsIs: false, note: 'Acceptable for now', windowDays: 30 });
 });
 
-test('?part= drill-down renders MasterDetail on desktop and DrillPage push on mobile with Back unwind', async () => {
+test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out of, steps, patterns, folders & Back unwind', async () => {
   const drillView = sampleView({
-    parts: sampleView().parts.map((part) => (part.id === 'engine' ? {
-      ...part,
-      overview: 'Project Engine does the real work for one project.',
-      flowSteps: [{ order: 1, folder: 'pipeline/', name: 'Slice Pipeline', summary: 'Plans, builds and tests slices', tone: 'trouble', statusLabel: 'runner.ts', topFile: 'packages/engine/src/pipeline/runner.ts' }],
-    } : part)),
+    roles: sampleView().roles!.map((role) => (role.id === 'engine' ? {
+      ...role,
+      overview: 'One worker per project that does the real building.',
+      owns: [{ label: 'The project database & saved blobs', detail: 'only writer' }, { label: 'Worktrees & merge queue' }],
+      staysOutOf: [{ label: 'Sign-in & access tokens', detail: 'Host Server' }, { label: 'The Docker socket', detail: 'Sidecar' }],
+      flowSteps: [
+        { order: 1, title: 'Wake & lease', summary: 'Host grants a slot', file: 'packages/engine/src/main.ts' },
+        { order: 2, title: 'Run each step', summary: 'Hands work to an AI CLI', file: 'packages/engine/src/pipeline/adapters.ts', tone: 'trouble' },
+      ],
+      patternIds: ['push-views', 'one-job'],
+    } : role)),
+    findings: [
+      ...sampleView().findings,
+      {
+        key: 'eng-drift', kind: 'pattern_drift', label: 'Pattern drift', severity: 'trouble', source: 'architect',
+        subject: 'pipeline/adapters.ts', path: 'packages/engine/src/pipeline/adapters.ts', partId: 'engine',
+        why: '40+ helpers for three runner dialects in one file.', stats: '1,086 lines · 4 failed builds',
+        linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
+      },
+    ],
     files: [{ path: 'packages/engine/src/pipeline/runner.ts', name: 'runner.ts', partId: 'engine', folder: 'pipeline/', lines: 842, complexity: 28, edits: 14, failedBuilds: 4, imports: [], importedByCount: 3, tone: 'trouble', subtitle: '842 lines · 4 failed builds' }],
   });
 
   setPhone(false);
-  window.location.hash = '#/p/p-a/architecture?part=engine';
+  window.location.hash = '#/p/p-a/architecture';
+  window.history.pushState(null, '', '#/p/p-a/architecture?role=engine');
   const desktop = renderOnWire(<Architecture projectId="p-a" />);
   await desktop.answer('architecture.get', drillView);
-  expect(document.body.querySelector('aside[aria-label="Parts"]')).not.toBeNull();
+  const rail = document.body.querySelector('aside[aria-label="Roles"]')!;
+  expect(rail.textContent).toContain('Optional');
+  expect(rail.textContent).toContain('External');
   expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Project Engine');
-  click(document.body.querySelector('button[aria-label="Back to All parts"]'));
+  expect(document.body.querySelector('[data-boundary-col="owns"]')?.textContent).toContain('only writer');
+  expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('Host Server');
+  expect(document.body.querySelector('[data-flow-step="2"]')?.textContent).toContain('pipeline/adapters.ts');
+  expect(document.body.querySelector('[data-role-pattern="one-job"]')?.textContent).toContain('4 files drifting');
+  expect(document.body.querySelector('[data-drill-folder="pipeline/"]')).not.toBeNull();
+  expect(document.body.querySelector('[data-finding-key="eng-drift"]')?.textContent).toContain('Pattern drift');
+
+  // External role with partId: null opens cleanly in the ROLES rail
+  click(Array.from(rail.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => el.textContent?.includes('Docker Sidecar')));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?role=docker');
+  expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Docker Sidecar');
+  expect(document.body.querySelector('[data-drill-folder]')).toBeNull();
+  click(document.body.querySelector('button[aria-label="Back to Architecture"]'));
   expect(window.location.hash).toBe('#/p/p-a/architecture');
   unmountPages();
 
+  // Legacy ?part= alias on 390px mobile pushes DrillPage with Back to Architecture
   setPhone(true);
   window.location.hash = '#/p/p-a/architecture?part=engine';
   const mobile = renderOnWire(<Architecture projectId="p-a" />);
   await mobile.answer('architecture.get', drillView);
-  expect(document.body.querySelector('aside[aria-label="Parts"]')).toBeNull();
-  expect(document.body.querySelector('button[aria-label="Back to All parts"]')).not.toBeNull();
+  expect(document.body.querySelector('aside[aria-label="Roles"]')).toBeNull();
+  expect(document.body.querySelector('button[aria-label="Back to Architecture"]')).not.toBeNull();
+  expect(document.body.querySelector('[data-boundary-col="owns"]')?.textContent).toContain('The project database & saved blobs');
+  expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('The Docker socket');
 });
 
 test('renders first-run and disabled empty states with one-click enable and settings link', async () => {

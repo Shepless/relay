@@ -11,7 +11,7 @@ interface WorthFixingListProps {
   readonly findings: readonly ArchitectureFinding[];
   readonly busyAction: boolean;
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
-  /** Compact mode for `?part=` drill-down: tighter padding and `"Worth fixing here"` overline heading. */
+  /** Compact mode for `?role=` / `?part=` drill-down: tighter padding and `"Worth fixing here"` overline heading. */
   readonly variant?: 'section' | 'drill';
 }
 
@@ -29,6 +29,23 @@ const SEVERITY_RANK: Readonly<Record<ArchitectureFinding['severity'], number>> =
   info: 0,
 };
 
+const SEMANTIC_LABELS: Readonly<Partial<Record<ArchitectureFinding['kind'], string>>> = {
+  pattern_drift: 'Pattern drift',
+  mixed_responsibilities: 'Mixed responsibilities',
+  duplicated_logic: 'Duplicated logic',
+  boundary_leak: 'Boundary leak',
+};
+
+const SEMANTIC_GUIDANCE: Readonly<Partial<Record<ArchitectureFinding['kind'], string>>> = {
+  pattern_drift: 'Bring this back in line with the project pattern/convention it drifted from.',
+  mixed_responsibilities: 'Separate the mixed jobs into focused modules matching the role boundaries.',
+  duplicated_logic: 'Consolidate the duplicated logic into one shared helper so the rule lives in one place.',
+  boundary_leak: 'Route this through the owning role boundary instead of reaching across internals.',
+};
+
+const displayLabelOf = (finding: ArchitectureFinding): string =>
+  SEMANTIC_LABELS[finding.kind] ?? finding.label;
+
 // The engine already ranks findings by impact; a stable severity sort keeps that order within each severity.
 function rankFindings(findings: readonly ArchitectureFinding[]): ArchitectureFinding[] {
   return [...findings].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
@@ -36,10 +53,13 @@ function rankFindings(findings: readonly ArchitectureFinding[]): ArchitectureFin
 
 /** Builds a concise, plain-English brief handed to Lead Chat's composer without auto-sending. */
 function buildFindingBrief(finding: ArchitectureFinding): string {
+  const category = displayLabelOf(finding);
+  const guidance = SEMANTIC_GUIDANCE[finding.kind];
   const lead = finding.actionLabel === 'Update with Lead'
     ? `Please refresh ${finding.subject} (${finding.path}) to match the current code.`
-    : `Please review ${finding.subject} (${finding.path}) from the Architecture map and propose a small, safe cleanup slice.`;
-  const lines = [lead, '', `${finding.label}: ${finding.why}`];
+    : `Please fix ${finding.subject} (${finding.path}) — flagged for ${category} on the Architecture map — and propose a small, safe cleanup slice.`;
+  const lines = [lead, '', `${category}: ${finding.why}`];
+  if (guidance) lines.push(`Goal: ${guidance}`);
   if (finding.stats.trim() !== '') lines.push(`Details: ${finding.stats}`);
   if (finding.linkedFiles.length > 0 && finding.kind !== 'outdated_doc') {
     lines.push(`Related files: ${finding.linkedFiles.join(', ')}`);
@@ -68,8 +88,14 @@ function FindingRow({ finding, compact, busyAction, suppressed, onFix, onToggleK
   readonly onToggleKeep: () => void;
 }) {
   const dot = SEVERITY_DOT[finding.severity];
+  const category = displayLabelOf(finding);
   return (
-    <FlatListRow data-finding-key={finding.key} className="before:left-2 md:before:right-2 md:before:left-2">
+    <FlatListRow
+      data-finding-key={finding.key}
+      data-finding-kind={finding.kind}
+      data-finding-source={finding.source ?? 'static'}
+      className="before:left-2 md:before:right-2 md:before:left-2"
+    >
       <div
         className={cn(
           'grid grid-cols-1 items-center gap-x-4 px-2 md:grid-cols-[minmax(0,1fr)_auto]',
@@ -87,7 +113,7 @@ function FindingRow({ finding, compact, busyAction, suppressed, onFix, onToggleK
             {finding.subject}
           </span>
           <span className="col-start-2 inline-flex h-5 w-fit shrink-0 items-center rounded-full border border-edge bg-foreground/[0.03] px-2 text-[11.5px] whitespace-nowrap text-muted-foreground">
-            {finding.label}
+            {category}
           </span>
         </div>
 
@@ -200,7 +226,7 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
       <FlatGroup label="Worth fixing here" count={active.length > 0 ? active.length : undefined} className="pt-0">
         {active.length === 0 ? (
           <p className="m-0 border-t border-hairline px-2 py-3 text-[12.5px] text-muted-foreground">
-            {kept.length > 0 ? 'All items here are marked "Keep as-is".' : 'Nothing slowing builds in this part right now.'}
+            {kept.length > 0 ? 'All items here are marked "Keep as-is".' : 'Nothing slowing builds in this role right now.'}
           </p>
         ) : (
           <FlatList aria-label="Worth fixing here" className="border-t border-hairline md:mx-0">

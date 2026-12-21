@@ -1,10 +1,9 @@
 import type { CSSProperties } from 'react';
 import { cn } from '../../ui/cn';
-import { Icon, type IconName } from '../relay/Icon';
-import { NODE_TONE_STYLE, partIconOf, StatusPill, type ArchitectureLink, type ArchitecturePart, type ArchitectureView } from './tone';
+import { Icon } from '../relay/Icon';
+import { isDashedRole, NODE_TONE_STYLE, roleIconOf, StatusPill, type ArchitectureLink, type ArchitecturePart, type ArchitectureView, type BlueprintRole } from './tone';
 
 type BlueprintTier = NonNullable<ArchitectureView['tiers']>[number];
-type BlueprintRole = NonNullable<ArchitectureView['roles']>[number];
 type BlueprintFlow = NonNullable<ArchitectureView['flows']>[number];
 interface PlacedBand { readonly tier: BlueprintTier; readonly y: number; readonly height: number; readonly roles: readonly BlueprintRole[] }
 interface PlacedRole { readonly role: BlueprintRole; readonly bandIndex: number; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly compact: boolean }
@@ -36,21 +35,8 @@ const FALLBACK_TIERS: readonly (BlueprintTier & { readonly test: RegExp })[] = [
   { id: 'core', order: 3, label: 'Core execution', subtitle: 'Main logic & workers', test: /engine|core|worker|runtime|pipeline/i },
   { id: 'foundation', order: 4, label: 'Storage & shared', subtitle: 'On disk · used by all', test: /storage|db|data|sql|contract|shared|types|root/i },
 ];
-const EXTRA_ROLE_ICONS: readonly (readonly [RegExp, IconName])[] = [
-  [/docker|sidecar|container|infra/i, 'container'],
-  [/ai|runner|agent|claude|codex|cli|model/i, 'terminal'],
-  [/blob|sqlite|postgres|redis|database|storage/i, 'database'],
-  [/auth|shield|security/i, 'shield'],
-  [/mcp|plug|external|webhook/i, 'plug'],
-];
-
-const isDashedRole = (role: BlueprintRole): boolean => role.optional || role.kind === 'external';
 const hasFlowBetween = (flows: readonly BlueprintFlow[], a: string, b: string): boolean =>
   flows.some((f) => (f.fromRoleId === a && f.toRoleId === b) || (f.fromRoleId === b && f.toRoleId === a));
-const roleIconOf = (role: BlueprintRole): IconName => {
-  const key = `${role.id} ${role.name}`;
-  return EXTRA_ROLE_ICONS.find(([pattern]) => pattern.test(key))?.[1] ?? partIconOf({ id: role.id, name: role.name });
-};
 
 function synthesizeFromParts(parts: readonly ArchitecturePart[], links: readonly ArchitectureLink[]) {
   const tierMap = new Map<string, BlueprintTier>();

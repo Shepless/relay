@@ -1,5 +1,5 @@
 import {
-  Activity, AppWindow, Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, AtSign, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
+  Activity, AppWindow, Archive, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, AtSign, Ban, BookOpen, Bot, Brain, Bug, Check, CheckCheck, ChevronDown,
   ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleAlert, CircleCheck, CircleDashed, CirclePause, CirclePlay, ClipboardList, Clock, Code, Code2, Compass, Container,
   Copy, Download, Ellipsis, Eraser, ExternalLink, Eye, EyeOff, File, FileArchive, FileCode, FilePen, FileText, Film, Flag, FlaskConical, Folder, Gauge,
   GitBranch, GitMerge, Globe, GripVertical, Hand, House, Image, KeyRound, Layers, LayoutTemplate, Lightbulb, ListFilter, ListTree, ListX, LoaderCircle, Mail, Menu,
@@ -22,6 +22,7 @@ export const ICONS = {
   'arrow-right-left': ArrowRightLeft,
   'arrow-up': ArrowUp,
   'at-sign': AtSign,
+  'ban': Ban,
   'binoculars': Binoculars,
   'blueprint': DraftingCompass,
   'book-open': BookOpen,

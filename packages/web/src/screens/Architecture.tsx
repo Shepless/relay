@@ -1,12 +1,12 @@
 import type { ArchitectureWindowDays, RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArchitecturePartDrill } from '../components/architecture/ArchitecturePartDrill';
+import { ArchitectureRoleDrill, resolveDrillTarget } from '../components/architecture/ArchitecturePartDrill';
 import { CodebaseBentoMap } from '../components/architecture/CodebaseBentoMap';
 import { HealthStrip } from '../components/architecture/HealthStrip';
 import { enqueueLeadDraftHandoff } from '../components/architecture/lead-draft-handoff';
 import { PatternsGrid } from '../components/architecture/PatternsGrid';
 import { SystemBlueprint } from '../components/architecture/SystemBlueprint';
-import type { ArchitectureFinding, ArchitecturePart, ArchitectureTile, ArchitectureView } from '../components/architecture/tone';
+import type { ArchitectureFinding, ArchitectureTile, ArchitectureView } from '../components/architecture/tone';
 import { buildTileBrief, WorthFixingList } from '../components/architecture/WorthFixingList';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
@@ -229,14 +229,6 @@ const FailureNotice = ({ message, onRetry }: { readonly message: string; readonl
   </div>
 );
 
-function findDrilledPart(view: ArchitectureView | null, partParam: string | null, roleParam: string | null): ArchitecturePart | null {
-  if (view === null || !view.enabled || !view.hasSnapshot) return null;
-  if (partParam !== null) return view.parts.find((part) => part.id === partParam) ?? null;
-  if (roleParam === null) return null;
-  const candidate = view.roles?.find((entry) => entry.id === roleParam)?.partId ?? roleParam;
-  return view.parts.find((part) => part.id === candidate) ?? null;
-}
-
 function ArchitectureBody(props: {
   readonly projectId: string; readonly loaded: Loaded; readonly activeView: ArchitectureView | null;
   readonly selectedRoleId: string | null; readonly busyAction: BusyAction | null;
@@ -399,8 +391,8 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const roleParam = params.get('role');
   const [windowDays, setWindowDays] = useState<ArchitectureWindowDays>(30);
   const data = useArchitectureData(projectId, windowDays);
-  const drilledPart = findDrilledPart(data.activeView, partParam, roleParam);
-  const showJumpNav = Boolean(data.activeView?.enabled && data.activeView.hasSnapshot && !drilledPart);
+  const drilledTarget = resolveDrillTarget(data.activeView, partParam, roleParam);
+  const showJumpNav = Boolean(data.activeView?.enabled && data.activeView.hasSnapshot && !drilledTarget);
   const { activeSection, onJump } = useSectionTracking(showJumpNav);
 
   const notices = (
@@ -410,8 +402,8 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
     />
   );
 
-  if (phone && data.activeView && drilledPart) {
-    return <ArchitecturePartDrill projectId={projectId} view={data.activeView} part={drilledPart} phone notices={notices} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />;
+  if (phone && data.activeView && drilledTarget) {
+    return <ArchitectureRoleDrill projectId={projectId} view={data.activeView} target={drilledTarget} phone notices={notices} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />;
   }
 
   return (
@@ -423,8 +415,8 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
       />
       <Page gap={6}>
         {notices}
-        {data.activeView && drilledPart ? (
-          <ArchitecturePartDrill projectId={projectId} view={data.activeView} part={drilledPart} phone={false} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />
+        {data.activeView && drilledTarget ? (
+          <ArchitectureRoleDrill projectId={projectId} view={data.activeView} target={drilledTarget} phone={false} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />
         ) : (
           <ArchitectureBody
             projectId={projectId} loaded={data.loaded} activeView={data.activeView} selectedRoleId={roleParam ?? partParam}

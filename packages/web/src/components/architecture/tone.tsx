@@ -8,6 +8,7 @@ export type ArchitectureLink = ArchitectureView['links'][number];
 export type ArchitectureTile = ArchitectureView['tiles'][number];
 export type ArchitectureFinding = ArchitectureView['findings'][number];
 export type ArchitectureTone = ArchitecturePart['tone'];
+export type BlueprintRole = NonNullable<ArchitectureView['roles']>[number];
 
 /** Shared semantic pill/border styles derived solely from CSS tokens so tones stay consistent across map and bento. */
 export const TONE_DOT: Readonly<Record<ArchitectureTone, string>> = {
@@ -71,6 +72,24 @@ const PART_ICON_MATCHES: readonly (readonly [RegExp, IconName])[] = [
   [/contract|shared|types|schema|proto|common/i, 'braces'],
   [/cli|bin|cmd|tool/i, 'terminal'],
 ];
+
+const EXTRA_ROLE_ICONS: readonly (readonly [RegExp, IconName])[] = [
+  [/docker|sidecar|container|infra/i, 'container'],
+  [/ai|runner|agent|claude|codex|cli|model/i, 'terminal'],
+  [/blob|sqlite|postgres|redis|database|storage/i, 'database'],
+  [/auth|shield|security/i, 'shield'],
+  [/mcp|plug|external|webhook/i, 'plug'],
+];
+
+/** Optional or external roles draw with dashed borders and muted status pills. */
+export const isDashedRole = (role: Pick<BlueprintRole, 'optional' | 'kind'>): boolean =>
+  role.optional || role.kind === 'external';
+
+/** Chooses a Lucide glyph matching a role's id/name; falls back to `partIconOf`. */
+export function roleIconOf(role: Pick<BlueprintRole, 'id' | 'name'>): IconName {
+  const key = `${role.id} ${role.name}`;
+  return EXTRA_ROLE_ICONS.find(([pattern]) => pattern.test(key))?.[1] ?? partIconOf(role);
+}
 
 /** Chooses a Lucide glyph matching a part's id/name; falls back to `package`. */
 export function partIconOf(part: Pick<ArchitecturePart, 'id' | 'name'>): IconName {
