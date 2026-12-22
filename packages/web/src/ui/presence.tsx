@@ -12,7 +12,7 @@ export function useIsOpen(open: boolean): boolean {
 }
 
 /** The last non-null `value`, kept while it slides away and then let go, so nothing stays subscribed behind a closed drawer. */
-export function useRetainedValue<T>(value: T | null): T | null {
+function useRetainedValue<T>(value: T | null): T | null {
   const last = useRef(value);
   const [, released] = useState(0);
   if (value !== null) last.current = value;
