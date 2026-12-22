@@ -5,6 +5,8 @@ import { Icon } from '../relay/Icon';
 interface HomeTileProps {
   readonly title: string;
   readonly count?: number | undefined;
+  /** A short reading beside the title. */
+  readonly note?: ReactNode;
   /** At the right of the heading. */
   readonly actions?: ReactNode;
   readonly className?: string;
@@ -12,17 +14,34 @@ interface HomeTileProps {
 }
 
 /** One matte card of Home's Bento grid. */
-export function HomeTile({ title, count, actions, className, children }: HomeTileProps) {
+export function HomeTile({ title, count, note, actions, className, children }: HomeTileProps) {
   return (
     <section aria-label={title} className={cn('flex min-w-0 flex-col rounded-lg border border-edge bg-card px-4 py-3 md:px-5 md:py-4', className)}>
       <div className="mb-2 flex min-h-7 items-center gap-2">
         <h2 className="m-0 text-[15px] leading-5 font-semibold tracking-tight">{title}</h2>
         {count !== undefined && <span className="text-muted-foreground tabular-nums">{count}</span>}
+        {note}
         <span className="min-w-0 flex-1" />
         {actions}
       </div>
       {children}
     </section>
+  );
+}
+
+export type MeterTone = 'primary' | 'neutral' | 'warning' | 'destructive';
+
+/** Amber from 80% and red from 95%, over the meter's calm tone. */
+export const meterTone = (percent: number, calm: 'primary' | 'neutral' = 'primary'): MeterTone =>
+  percent >= 95 ? 'destructive' : percent >= 80 ? 'warning' : calm;
+
+const METER_FILL: Readonly<Record<MeterTone, string>> = { primary: 'bg-primary', neutral: 'bg-muted-foreground', warning: 'bg-warning', destructive: 'bg-destructive' };
+
+export function TileMeter({ label, value, tone }: { readonly label: string; readonly value: number; readonly tone: MeterTone }) {
+  return (
+    <div role="meter" aria-label={label} aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} data-tone={tone} className="h-1.5 overflow-hidden rounded-full bg-hairline">
+      <div className={cn('h-full rounded-full', METER_FILL[tone])} style={{ width: `${value}%` }} />
+    </div>
   );
 }
 

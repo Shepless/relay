@@ -7,7 +7,7 @@ import { BrandIcon } from '../relay/BrandIcon';
 import { brandOfProvider } from '../relay/brands';
 import { Skeleton, TextLink } from '../relay/Extras';
 import { Icon } from '../relay/Icon';
-import { HomeTile, TileLink } from './HomeTile';
+import { HomeTile, meterTone, TileLink, TileMeter, type MeterTone } from './HomeTile';
 
 const openSubscriptions = () => openSettings('subscriptions');
 
@@ -96,12 +96,7 @@ function SubscriptionRow({ subscription, now }: { readonly subscription: Subscri
   );
 }
 
-type MeterTone = 'primary' | 'warning' | 'destructive';
-
-const meterTone = (percent: number): MeterTone => (percent >= 95 ? 'destructive' : percent >= 80 ? 'warning' : 'primary');
-
-const METER_FILL: Readonly<Record<MeterTone, string>> = { primary: 'bg-primary', warning: 'bg-warning', destructive: 'bg-destructive' };
-const METER_TEXT: Readonly<Record<MeterTone, string>> = { primary: 'text-foreground', warning: 'text-warning', destructive: 'text-destructive' };
+const METER_TEXT: Readonly<Record<MeterTone, string>> = { primary: 'text-foreground', neutral: 'text-foreground', warning: 'text-warning', destructive: 'text-destructive' };
 
 function QuotaRow({ subscriptionLabel, window, now }: { readonly subscriptionLabel: string; readonly window: QuotaWindow; readonly now: number }) {
   const name = window.scope === null ? window.label : `${window.label} · ${window.scope}`;
@@ -114,9 +109,7 @@ function QuotaRow({ subscriptionLabel, window, now }: { readonly subscriptionLab
       <div className="grid grid-cols-[minmax(0,6rem)_minmax(3rem,1fr)_auto_minmax(0,6rem)] md:grid-cols-[minmax(0,6rem)_minmax(3rem,1fr)_auto_8.25rem] items-center gap-2.5 text-xs leading-[18px] text-muted-foreground">
         <span className="truncate">{name}</span>
         {value === null ? <span aria-hidden /> : (
-          <div role="meter" aria-label={`${subscriptionLabel} · ${name}`} aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} data-tone={tone} className="h-1.5 overflow-hidden rounded-full bg-hairline">
-            <div className={cn('h-full rounded-full', METER_FILL[tone])} style={{ width: `${value}%` }} />
-          </div>
+          <TileMeter label={`${subscriptionLabel} · ${name}`} value={value} tone={tone} />
         )}
         <span className={cn('min-w-8 text-right text-[13px] font-semibold', METER_TEXT[tone])}>{quota.text}</span>
         <span className="text-right">{reset}</span>

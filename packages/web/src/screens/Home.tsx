@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { AddProjectModal } from '../components/AddProjectModal';
+import { GlobalSetupTile } from '../components/home/GlobalSetupTile';
+import { HostTile } from '../components/home/HostTile';
 import { MobileHostShortcuts } from '../components/home/MobileHostShortcuts';
 import { NeedsYouStrip } from '../components/home/NeedsYouStrip';
 import { ProjectsTile } from '../components/home/ProjectsTile';
 import { SubscriptionsTile } from '../components/home/SubscriptionsTile';
+import { UsageTile } from '../components/home/UsageTile';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { StatusDot } from '../components/relay/Status';
 import { Page } from '../components/relay/Templates';
@@ -31,7 +34,7 @@ function useHomeViews() {
 }
 
 /**
- * Home (`#/home`): a Bento of what needs the owner, every project and the subscriptions. It reads only host-wide views,
+ * Home (`#/home`): a Bento of what needs the owner, every project, the subscriptions, usage, the host and global setup. It reads only host-wide views,
  * so opening it wakes no engine. Its header is the shell's: the command bar on desktop, the top bar on a phone.
  */
 export function Home() {
@@ -43,22 +46,29 @@ export function Home() {
     <>
       <Page width="wide" gap={4}>
         {projects !== null && <NeedsYouStrip projects={projects} />}
-        <div className="grid grid-cols-1 gap-3 md:gap-4 min-[62.5rem]:grid-cols-12">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-4 min-[77.5rem]:grid-cols-12">
           <ProjectsTile
             projects={projects}
             error={projectsError}
             onRetry={retryProjects}
             onRemove={setRemoving}
             setup={firstRun && <FirstRunSetup signedIn={subscriptions?.filter((each) => each.auth.signedIn).length ?? null} />}
-            className={firstRun ? 'min-[62.5rem]:col-span-12' : 'min-[62.5rem]:col-span-7'}
+            className={firstRun ? 'md:col-span-2 min-[77.5rem]:col-span-12' : 'md:col-span-2 min-[77.5rem]:col-span-7'}
           />
           {phone && <MobileHostShortcuts />}
           {!firstRun && (
             <SubscriptionsTile
               subscriptions={subscriptions}
               error={subscriptionsError}
-              className="min-[62.5rem]:col-span-5"
+              className="min-[77.5rem]:col-span-5"
             />
+          )}
+          {!firstRun && (
+            <>
+              <UsageTile className="min-[77.5rem]:col-span-5" />
+              <HostTile className="min-[77.5rem]:col-span-4" />
+              <GlobalSetupTile className="min-[77.5rem]:col-span-3" />
+            </>
           )}
         </div>
       </Page>

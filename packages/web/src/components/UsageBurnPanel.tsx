@@ -21,7 +21,7 @@ type UsageSummary = RpcOutput<'global.usage.summary'>;
 type Counters = Pick<UsageSummary['totals'], 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'outputTokens' | 'partialTurns' | 'turns' | 'cacheHitRate'>;
 type Days = UsageSummary['days'];
 
-const RANGES: readonly { readonly value: string; readonly label: string }[] = [
+export const USAGE_RANGES: readonly { readonly value: string; readonly label: string }[] = [
   { value: '7', label: '7d' },
   { value: '30', label: '30d' },
   { value: '90', label: '90d' },
@@ -44,7 +44,7 @@ const SUBROW_DIVIDER = 'before:hidden hover:bg-transparent focus-within:bg-trans
 const UTC_DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 const totalOf = (c: Counters): number => promptTokens(c) + c.outputTokens;
-const formatUsd = (usd: number): string => `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const formatUsd = (usd: number): string => `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const formatUtcDay = (dayUtc: string): string => {
   const time = Date.parse(`${dayUtc}T00:00:00Z`);
   return Number.isNaN(time) ? dayUtc : UTC_DAY.format(time);
@@ -70,7 +70,7 @@ export function useUsageSummary(days: Days): { readonly summary: UsageSummary | 
   return { ...current, retry: () => { setState({ days, summary: null, error: null }); setAttempt((n) => n + 1); } };
 }
 
-const parseDays = (value: string): Days => (value === '7' ? 7 : value === '90' ? 90 : 30);
+export const parseDays = (value: string): Days => (value === '7' ? 7 : value === '90' ? 90 : 30);
 
 function dailyChart(summary: UsageSummary): ChartSpec {
   const labelOf = new Map(summary.bySubscription.map((s) => [s.subscriptionId, s.label]));
@@ -279,7 +279,7 @@ export function UsageBurnPanel() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2.5">
-        <SegmentedControl size="sm" block={phone} aria-label="Range" items={RANGES} value={String(days)} onValueChange={(value) => setDays(parseDays(value))} />
+        <SegmentedControl size="sm" block={phone} aria-label="Range" items={USAGE_RANGES} value={String(days)} onValueChange={(value) => setDays(parseDays(value))} />
         {windowLabel !== null && <span className="caption tabular-nums text-muted-foreground">{windowLabel}</span>}
       </div>
       {error !== null && (

@@ -109,7 +109,7 @@ test('the Bento shows Needs you, project quick links and thresholded subscriptio
   expect(projects[1]?.textContent).toContain('Release ready');
   expect(projects[2]?.textContent).toContain('Idle');
 
-  const meters = Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow'), meter.getAttribute('data-tone')]);
+  const meters = Array.from(document.querySelectorAll('[aria-label="Subscriptions"] [role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow'), meter.getAttribute('data-tone')]);
   expect(meters).toEqual([
     ['Claude Max · 5-hour session', '46', 'primary'],
     ['Claude Max · Weekly · all models', '82', 'warning'],
@@ -145,6 +145,7 @@ test('first run shows one empty Projects tile and a line of what is already set 
   expect(document.body.textContent).toContain('1 subscription signed in');
   expect(document.body.textContent).toContain('84 GB free');
   expect(document.querySelector('[aria-label="Subscriptions"]')).toBeNull();
+  for (const title of ['Usage', 'Host', 'Global setup']) expect(document.querySelector(`[aria-label="${title}"]`)).toBeNull();
   click('Add project');
   expect(window.location.hash).toBe('#/home?add=1');
 });
@@ -191,4 +192,94 @@ test('the row menu restarts the engine; Remove project… asks first, keeps file
   expect(wire.calls('global.projects.remove').at(-1)).toEqual({ projectId: 'p3', deleteFiles: true });
   await wire.answer('global.projects.remove', { ok: true });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+const counters = (turns: number, costUsd: number) => ({ turns, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, costUsd, partialTurns: 0, cacheHitRate: turns === 0 ? null : 0.94 });
+const usage = (days: 7 | 30 | 90, turns: number) => ({
+  days,
+  sinceDayUtc: '2026-12-16',
+  untilDayUtc: '2026-12-22',
+  totals: counters(turns, turns === 0 ? 0 : 184.2),
+  bySubscription: turns === 0 ? [] : [{ subscriptionId: 'claude', label: 'Claude', providerKey: 'claude', byModel: [], ...counters(turns, 184.2) }],
+  byProject: turns === 0 ? [] : [
+    ['p1', 'relay', 100], ['p2', 'tiktok', 50], ['p3', 'iptv', 24.2], ['p4', 'ledger', 10],
+  ].map(([projectId, projectName, cost]) => ({ projectId, projectName, ...counters(1, cost as number) })),
+  byRole: [],
+  daily: [],
+});
+
+const tile = (title: string) => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`)!;
+
+test('Usage switches range, offers 30 days when 7 are empty, splits cost by project and subscription, and retries a failure', async () => {
+  const wire = renderOnWire(<Home />);
+  await wire.show('projects', { projects: [RELAY] });
+  expect(tile('Usage').querySelector('[aria-label="Loading usage"]')).not.toBeNull();
+  await wire.answer('global.usage.summary', usage(7, 0));
+  expect(tile('Usage').textContent).toContain('No usage in the last 7 days');
+  click('Show 30 days');
+  await wire.answer('global.usage.summary', usage(30, 1284));
+  expect(tile('Usage').textContent).toContain('$184.20');
+  expect(tile('Usage').textContent).toContain('1,284');
+  expect(tile('Usage').textContent).toContain('94%');
+  expect(Array.from(tile('Usage').querySelectorAll('ul[aria-label="By project"] li')).map((li) => li.textContent)).toEqual(['relay$100.00', 'tiktok$50.00', 'Other$34.20']);
+  expect(tile('Usage').querySelector('[role="img"]:last-of-type')).not.toBeNull();
+  expect(tile('Usage').querySelector('ul[aria-label="By subscription"]')?.textContent).toBe('Claude$184.20');
+  click('90d');
+  await wire.fail('global.usage.summary', 'Ledger busy');
+  expect(wire.calls('global.usage.summary')).toEqual([{ days: 7 }, { days: 30 }, { days: 90 }]);
+  expect(tile('Usage').querySelector('[role="alert"]')?.textContent).toContain('Ledger busy');
+  click('Retry');
+  expect(wire.calls('global.usage.summary')).toHaveLength(4);
+  click('Usage');
+  expect(window.location.hash).toContain('settings=subscriptions.usage');
+});
+
+const governor = (pressure: string, active: number, waiting: number) => ({
+  pressure,
+  usableCores: 8,
+  reservedCores: 1,
+  testSlots: 2,
+  leases: [{ kind: 'agent', active, waiting, cap: 6 }, { kind: 'chat', active: 0, waiting: 0, cap: 4 }, { kind: 'test', active: 0, waiting: 0, cap: 2 }],
+  projects: [],
+});
+
+test('Host shows normal load, then saturated meters with the update bar', async () => {
+  const wire = renderOnWire(<Home />);
+  await wire.show('projects', { projects: [RELAY] });
+  const meters = () => Array.from(tile('Host').querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('data-tone')]);
+  const reading = { ...SERVER, updateAvailable: null, memory: { usedBytes: 21e9, totalBytes: 64e9, rssBytes: 1 }, governor: governor('normal', 1, 0) };
+  await wire.show('server', reading);
+  expect(tile('Host').textContent).toContain('Normal load');
+  expect(tile('Host').textContent).toContain('21 of 64 GB');
+  expect(tile('Host').textContent).toContain('2/5 awake');
+  expect(tile('Host').textContent).toContain('1/6 agent · 0/4 chat · 0/2 test');
+  expect(tile('Host').textContent).not.toContain('waiting');
+  expect(tile('Host').textContent).not.toContain('is available');
+  expect(meters()).toEqual([['CPU', 'neutral'], ['Memory', 'neutral']]);
+
+  await wire.show('server', { ...reading, updateAvailable: '3.71.0', cpu: { percent: 96, load1m: 8, cores: 8 }, memory: { ...reading.memory, usedBytes: 56e9 }, governor: governor('saturated', 6, 2) });
+  expect(tile('Host').textContent).toContain('Saturated');
+  expect(tile('Host').textContent).toContain('6/6 agent · 0/4 chat · 0/2 test · 2 waiting');
+  expect(meters()).toEqual([['CPU', 'destructive'], ['Memory', 'warning']]);
+  expect(tile('Host').textContent).toContain('v3.71.0 is available');
+  click('Update');
+  expect(window.location.hash).toContain('settings=server.updates');
+});
+
+test('Global setup names the delivery route and connections, and each row opens its settings', async () => {
+  const wire = renderOnWire(<Home />);
+  await wire.show('projects', { projects: [RELAY] });
+  const step = (step_name: string, step_type: string, model: string) => ({ step_name, step_type, adapter: null, enabled: true, models: [{ runner: 'claude', model, effort: 'medium' }], max_retries: 1, timeout_ms: 1, idle_timeout_ms: null });
+  const feature = { id: 'w', slug: 'feature', title: 'Feature', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', builtIn: true, steps: [step('build', 'agent', 'claude-sonnet-5-6'), step('review', 'review', 'claude-opus-5-6')] };
+  await wire.show('workflows', { workflows: [{ workflow: feature, scope: 'global', overridden: false }] });
+  await wire.show('integrations', { catalog: [], connections: [{ id: 'r1', integrationKey: 'docker-registry', label: 'Hub', status: 'untested', config: { registry: 'docker.io' }, hasSecret: false, secretHint: '', lastTestedAt: 0, lastError: '', createdAt: 0, updatedAt: 0 }], mcpServers: [] });
+  expect(tile('Global setup').textContent).toContain('Claude Sonnet 5.6 · Med → Claude Opus 5.6 · Med');
+  expect(tile('Global setup').textContent).toContain('1 registry · 0 agent tools');
+  const open = (title: string) => {
+    act(() => Array.from(tile('Global setup').querySelectorAll('button')).find((each) => each.textContent?.startsWith(title))?.click());
+    return window.location.hash;
+  };
+  expect(open('Default delivery')).toContain('settings=workflows');
+  expect(open('Connections')).toContain('settings=connections');
+  expect(open('House rules')).toContain('settings=general.rules');
 });
