@@ -110,7 +110,7 @@ function clearOverlayMotion(overlay: HTMLElement | null) {
   if (!overlay) return;
   overlay.style.opacity = '';
   overlay.style.transition = '';
-  overlay.style.animationName = '';
+  overlay.style.animation = '';
   overlay.style.visibility = '';
 }
 
@@ -118,7 +118,7 @@ function clearSheetMotion(el: HTMLDivElement | null, overlay?: HTMLElement | nul
   if (el) {
     el.style.transform = '';
     el.style.transition = '';
-    el.style.animationName = '';
+    el.style.animation = '';
     el.style.visibility = '';
     el.style.opacity = '';
   }
@@ -235,7 +235,7 @@ function hideDismissed(el: HTMLElement, overlay: HTMLElement | null, transform: 
   el.style.transform = transform;
   for (const node of overlay ? [el, overlay] : [el]) {
     node.style.transition = '';
-    node.style.animationName = 'none';
+    node.style.animation = 'none';
     node.style.visibility = 'hidden';
     node.style.opacity = '0';
   }
@@ -245,7 +245,7 @@ function hideDismissed(el: HTMLElement, overlay: HTMLElement | null, transform: 
 function revealRefused(el: HTMLElement, overlay: HTMLElement | null) {
   el.style.opacity = '';
   for (const node of overlay ? [el, overlay] : [el]) {
-    node.style.animationName = '';
+    node.style.animation = '';
     node.style.visibility = '';
   }
   // Giving the keyframes their name back restarts them, so finish them before the snap-back glide.

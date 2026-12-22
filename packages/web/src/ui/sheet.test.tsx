@@ -47,7 +47,7 @@ function stubAnimationFinish(el: HTMLElement) {
 }
 
 function expectHidden(...nodes: HTMLElement[]) {
-  for (const node of nodes) expect([node.style.visibility, node.style.opacity, node.style.animationName]).toEqual(['hidden', '0', 'none']);
+  for (const node of nodes) expect([node.style.visibility, node.style.opacity, node.style.animation]).toEqual(['hidden', '0', 'none']);
 }
 
 /** jsdom has no WAAPI: records each `animate` call and hands back a controllable handle. */
@@ -194,7 +194,7 @@ test('bottom sheet release past 50% glides continuously from dragged offset to f
 
   const animationsBeforeClose: string[] = [];
   onOpenChange.mockImplementation(() => {
-    animationsBeforeClose.push(el.style.animationName, scrim.style.animationName);
+    animationsBeforeClose.push(el.style.animation, scrim.style.animation);
   });
 
   // Completing via transitionend finalizes immediately and suppresses close keyframes before onOpenChange(false)
@@ -276,7 +276,7 @@ test('controlled parent refusing close restores animations and snaps sheet and s
   stubRect(el, 390, 400);
   const finishSheet = stubAnimationFinish(el);
   const nameAtFinish: string[] = [];
-  finishSheet.mockImplementation(() => nameAtFinish.push(el.style.animationName));
+  finishSheet.mockImplementation(() => nameAtFinish.push(el.style.animation));
   const finishScrim = stubAnimationFinish(scrim);
 
   act(() => {
@@ -287,12 +287,12 @@ test('controlled parent refusing close restores animations and snaps sheet and s
   });
   act(() => vi.advanceTimersByTime(150));
   expect(onOpenChange).toHaveBeenCalledTimes(1);
-  expect(el.style.animationName).toBe('none');
-  expect(scrim.style.animationName).toBe('none');
+  expect(el.style.animation).toBe('none');
+  expect(scrim.style.animation).toBe('none');
 
   act(() => vi.advanceTimersToNextFrame());
-  expect(el.style.animationName).toBe('');
-  expect(scrim.style.animationName).toBe('');
+  expect(el.style.animation).toBe('');
+  expect(scrim.style.animation).toBe('');
   expect(finishSheet).toHaveBeenCalled();
   expect(finishScrim).toHaveBeenCalled();
   // The restored keyframes are finished before the glide, so the open slide never replays.
@@ -365,10 +365,10 @@ test('reduced motion (--overlay-close: 0ms and prefers-reduced-motion: reduce) c
   act(() => vi.advanceTimersToNextFrame());
   expect(el2.style.transform).toBe('');
   expect(el2.style.transition).toBe('');
-  expect(el2.style.animationName).toBe('');
+  expect(el2.style.animation).toBe('');
   expect(scrim2.style.opacity).toBe('');
   expect(scrim2.style.transition).toBe('');
-  expect(scrim2.style.animationName).toBe('');
+  expect(scrim2.style.animation).toBe('');
   expect(vi.getTimerCount()).toBeLessThanOrEqual(timersBeforeRefusal);
 });
 
