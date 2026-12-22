@@ -24,7 +24,7 @@ test('nominates the tangled function by name, copies and same-named helpers, hub
     file('a/busy.ts', 'a', { edits: 4 }),
     file('c/plain.ts', 'c'),
   ];
-  const found = nominateCandidates(files, new Map(Object.entries(sources).map(([path, code]) => [path, digest(path, code)])));
+  const found = nominateCandidates(files, new Map(Object.entries(sources).map(([path, code]) => [path, digest(path, code)])), { truncated: false });
   const byPath = new Map(found.map((c) => [c.path, c]));
 
   expect(byPath.get('a/tangled.ts')).toMatchObject({ kind: 'tangled_function', detail: 'route has 12 branches' });
@@ -42,11 +42,11 @@ test('stays within 40 and reaches every part even when one busy part fills all f
     [path, { functions: [{ name: `helper${Math.floor(i / 2)}`, decisions: 20 }], blocks: [] }]));
   const quiet = Array.from({ length: 20 }, (_, i) => file(`p${i}/quiet.ts`, `p${i}`));
 
-  const alone = nominateCandidates(busy, digests);
+  const alone = nominateCandidates(busy, digests, { truncated: false });
   const signalKinds = ['tangled_function', 'duplicate_logic', 'widely_used', 'recently_changed'];
   expect(signalKinds.map((kind) => alone.filter((c) => c.kind === kind).length)).toEqual([8, 8, 4, 4]);
 
-  const found = nominateCandidates([...busy, ...quiet], digests);
+  const found = nominateCandidates([...busy, ...quiet], digests, { truncated: false });
   expect(found).toHaveLength(40);
   expect(new Set(found.map((c) => c.partId)).size).toBe(21);
 });
@@ -57,7 +57,7 @@ test('samples only files without a signal, and reads an all-signal part under it
     file('a/plain.ts', 'a'),
     ...Array.from({ length: 8 }, (_, i) => file(`b${i}/hub.ts`, `b${i}`, { importedByCount: 5 })),
   ];
-  const found = nominateCandidates(files, new Map());
+  const found = nominateCandidates(files, new Map(), { truncated: false });
   expect(found.filter((c) => c.kind === 'spot_check').map((c) => c.path)).toEqual(['a/plain.ts']);
   expect(new Set(found.map((c) => c.partId)).size).toBe(9);
 });
@@ -66,18 +66,23 @@ test('nominates dead files, thin wrappers and untested hubs, never entrypoints, 
   const loaded = [
     'src/main.ts', 'src/index.ts', 'src/app.tsx', 'src/cli.ts', 'src/server.ts', 'src/engine-main.ts', 'vite.config.ts', '.eslintrc.cjs',
     'db/migrations/001.ts', 'scripts/release.mjs', 'web/pages/about.tsx', 'web/app/x/page.tsx', 'pkg/__init__.py', 'go/orphan.go',
+    'src/mcp.ts', 'web/app/global-error.tsx', 'web/app/sitemap.ts', 'web/app/root.tsx', 'site/settings.py',
   ];
-  const found = nominateCandidates([
+  const files = [
     ...loaded.map((path) => file(path, 'a', { lines: 10, importedByCount: 0 })),
     file('src/orphan.ts', 'a', { importedByCount: 0 }),
     file('src/pass.ts', 'a', { lines: 8, importsCount: 1, importedByCount: 2 }),
     file('src/branchy.ts', 'a', { lines: 8, importsCount: 1, importedByCount: 2, complexity: 5 }),
     file('src/big.ts', 'a', { lines: 400, importedByCount: 1, hasMatchingTest: false }),
-    file('src/core.ts', 'a', { importedByCount: 7, hasMatchingTest: false }),
+    file('src/core.ts', 'a', { importedByCount: 7, hasMatchingTest: false, complexity: 4 }),
+    file('lib/index.ts', 'a', { lines: 300, importedByCount: 90, hasMatchingTest: false }),
+    file('src/types.ts', 'a', { importedByCount: 90, hasMatchingTest: false }),
     file('src/tested.ts', 'a', { lines: 400, importedByCount: 1 }),
-  ], new Map());
+  ];
+  const found = nominateCandidates(files, new Map(), { truncated: false });
   const of = (kind: string) => found.filter((c) => c.kind === kind).map((c) => c.path).sort();
   expect(of('dead_file')).toEqual(['src/orphan.ts']);
   expect(of('thin_wrapper')).toEqual(['src/pass.ts']);
   expect(of('untested_hub')).toEqual(['src/big.ts', 'src/core.ts']);
+  expect(nominateCandidates(files, new Map(), { truncated: true }).filter((c) => c.kind === 'dead_file')).toEqual([]);
 });

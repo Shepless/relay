@@ -40,6 +40,8 @@ export const isSourceExtension = (name: string): boolean => SOURCE_EXTENSIONS.ha
 export const isSupportedSource = (name: string): boolean => SOURCE_EXTENSIONS.has(extname(name)) && !isIgnoredSourceFile(name);
 
 const TEST_DIR = /(?:^|\/)(?:__tests__|__mocks__|tests?|specs?|testdata)\//i;
+/** .NET keeps tests in a sibling project, `MyApp.Tests/`. */
+const DOTNET_TEST_DIR = /[^/]\.(?:Unit|Integration)?Tests?\//;
 const TEST_NAME = /^test_(?=.*\.py$)|(?:\.(?:test|spec)|_test|_spec|(?<=[a-z0-9])(?:Tests?|Spec|Suite))(?=\.[^.]+$)/;
 const stemOf = (name: string): string => name.slice(0, name.length - extname(name).length);
 const dirOf = (path: string): string => path.slice(0, path.lastIndexOf('/') + 1);
@@ -50,8 +52,9 @@ export function testMatcher(paths: readonly string[]): (path: string) => boolean
   const inTestDirs = new Set<string>();
   for (const path of paths) {
     const name = path.slice(path.lastIndexOf('/') + 1);
-    const inTestDir = TEST_DIR.test(path);
-    if (!inTestDir && !TEST_NAME.test(name)) continue;
+    const testNamed = TEST_NAME.test(name);
+    const inTestDir = TEST_DIR.test(path) || (testNamed && DOTNET_TEST_DIR.test(path));
+    if (!inTestDir && !testNamed) continue;
     // `store.integration.test.ts` is a test of `store` too.
     const stem = stemOf(name.replace(TEST_NAME, ''));
     for (const subject of [stem, stem.split('.')[0] ?? stem]) {

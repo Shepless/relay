@@ -57,8 +57,9 @@ const LARGE_FILE_LINES = 250;
 /** Only where using a file takes an explicit import of it; package-scoped and autoloaded languages would all look dead. */
 const EXPLICIT_IMPORT_EXTENSIONS = new Set<string>([...JS_EXTENSIONS, '.vue', '.svelte', '.astro', '.py']);
 /** Files a runtime, framework or tool loads by name or place, so nothing needs to import them. */
-const ENTRY_NAMES = /^(?:\..*|(?:.*[-_.])?(?:main|index|app|cli|server|worker|entry|bootstrap|config|setup|preload)|sw|service-worker|client|mod|lib|manage|manifest|wsgi|asgi|conftest|__init__|__main__|page|layout|route|loading|error|not-found|template|middleware|instrumentation)(?:\.[^.]+)?\.[^.]+$|\.(?:config|stories|setup)\.[^.]+$/i;
+const ENTRY_NAMES = /^(?:\..*|(?:.*[-_.])?(?:main|index|app|cli|server|worker|mcp|entry|bootstrap|config|setup|preload)|sw|service-worker|client|mod|lib|manage|manifest|wsgi|asgi|conftest|__init__|__main__|page|layout|route|root|loading|error|global-error|not-found|default|template|sitemap|robots|opengraph-image|twitter-image|middleware|instrumentation)(?:\.[^.]+)?\.[^.]+$|\.(?:config|stories|setup)\.[^.]+$|^(?:settings|admin|apps|urls|models)\.py$/i;
 const ENTRY_DIRS = /(?:^|\/)(?:migrations|scripts|bin|cmd|pages|routes|public|examples)\//i;
+const BARREL_NAME = /(?:^|\/)(?:index|mod|lib|__init__)\.[^.]+$/;
 const isEntrypoint = (path: string): boolean => ENTRY_DIRS.test(path) || ENTRY_NAMES.test(path.slice(path.lastIndexOf('/') + 1));
 
 const COMMON_NAMES = new Set([
@@ -170,7 +171,7 @@ function sameNames(files: readonly CandidateFile[], digests: ReadonlyMap<string,
 
 function deadFiles(files: readonly CandidateFile[]): Draft[] {
   return files.filter((f) => f.importedByCount === 0 && EXPLICIT_IMPORT_EXTENSIONS.has(extname(f.path)) && !isEntrypoint(f.path))
-    .map((f) => ({ kind: 'dead_file', path: f.path, detail: 'No product file imports it', linkedFiles: [], score: f.lines }));
+    .map((f) => ({ kind: 'dead_file', path: f.path, detail: 'No scanned file was found importing it', linkedFiles: [], score: f.lines }));
 }
 
 function thinWrappers(files: readonly CandidateFile[]): Draft[] {
@@ -178,8 +179,11 @@ function thinWrappers(files: readonly CandidateFile[]): Draft[] {
     .map((f) => ({ kind: 'thin_wrapper', path: f.path, detail: `${f.lines} lines around one import; may only pass calls through`, linkedFiles: [], score: -f.lines }));
 }
 
+/** No branches in a small or barrel file: re-exports, types or constants, with nothing to test. */
+const hasNoLogic = (f: CandidateFile): boolean => f.complexity === 1 && (f.lines < LARGE_FILE_LINES || BARREL_NAME.test(f.path));
+
 function untestedHubs(files: readonly CandidateFile[]): Draft[] {
-  return files.filter((f) => !f.hasMatchingTest && (f.lines >= LARGE_FILE_LINES || f.importedByCount >= MIN_HUB_CALLERS)).map((f) => ({
+  return files.filter((f) => !f.hasMatchingTest && !hasNoLogic(f) && (f.lines >= LARGE_FILE_LINES || f.importedByCount >= MIN_HUB_CALLERS)).map((f) => ({
     kind: 'untested_hub', path: f.path, detail: `No matching test file; ${f.lines} lines, used by ${f.importedByCount} files`,
     linkedFiles: [], score: f.lines * (1 + f.importedByCount),
   }));
@@ -255,14 +259,19 @@ function takeAcrossParts(drafts: readonly Draft[], quota: number, nomination: No
   }
 }
 
-/** Up to 40 diverse places to inspect, at most one per file. `files` must hold product source only. */
-export function nominateCandidates(files: readonly CandidateFile[], digests: ReadonlyMap<string, SourceDigest>): ArchitectureCandidate[] {
+/**
+ * Up to 40 diverse places to inspect, at most one per file. `files` must hold product source only.
+ * A `truncated` scan left importers unread, so it cannot tell which files are dead.
+ */
+export function nominateCandidates(
+  files: readonly CandidateFile[], digests: ReadonlyMap<string, SourceDigest>, { truncated }: { readonly truncated: boolean },
+): ArchitectureCandidate[] {
   const partOf = new Map(files.map((f) => [f.path, f.partId]));
   const partIdOf = (draft: Draft): string => partOf.get(draft.path) ?? '';
   const signals: readonly (readonly [keyof typeof QUOTAS, Draft[]])[] = [
     ['tangled_function', tangled(files, digests)],
     ['duplicate_logic', [...copiedBlocks(files, digests), ...sameNames(files, digests)]],
-    ['dead_file', deadFiles(files)],
+    ['dead_file', truncated ? [] : deadFiles(files)],
     ['thin_wrapper', thinWrappers(files)],
     ['untested_hub', untestedHubs(files)],
     ['widely_used', hubs(files)],

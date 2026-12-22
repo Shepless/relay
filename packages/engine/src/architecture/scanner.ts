@@ -460,7 +460,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     cycleCount: cycles.length, cycles, outdatedDocCount: outdatedDocs.length, outdatedDocs,
     parts: buildParts(discoveredParts, files, folders), links: buildLinks(files, byFile), files, folders,
     coChangeGroups: git.coChangeGroups,
-    candidates: nominateCandidates(candidateFiles(files, digests, all), digests),
+    candidates: nominateCandidates(candidateFiles(files, digests, all), digests, { truncated: skippedFolders.length > 0 }),
     findings: buildFindings(files, cycles, outdatedDocs),
     changedFiles: git.changedFiles,
   };

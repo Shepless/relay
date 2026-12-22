@@ -833,6 +833,8 @@ test('shares the file cap between folders and reports what each one lost', async
   const snap = await scanProjectArchitecture({ repoDir: repo, maxFiles: 4 });
   expect(snap.files.map((f) => f.path).sort()).toEqual(['alpha/f0.ts', 'alpha/f1.ts', 'src/first/a.ts', 'src/later/z.ts']);
   expect(snap.skippedFolders).toEqual([{ folder: 'alpha', skipped: 4 }, { folder: 'src', skipped: 1 }]);
+  // An unread file may be the importer, so nothing is called dead.
+  expect(snap.candidates).toEqual([]);
   // Counts stay exact for the files that were not read.
   expect(snap.fileCount).toBe(9);
   expect(snap.parts.map((p) => [p.path, p.fileCount])).toEqual([['alpha', 6], ['src/first', 2], ['src/later', 1]]);
@@ -859,8 +861,11 @@ test('tells nominations which files have a test and how many local files each im
   write(repo, 'src/tested.test.ts', "import './tested';\n");
   write(repo, 'tests/mirrored.spec.ts', '');
   write(repo, 'src/pass.ts', "import { x } from './bare';\nexport const y = () => x;\n");
+  write(repo, 'src/main.ts', "import { y } from './pass';\ny();\n");
+  write(repo, 'MyApp/Foo.cs', body);
+  write(repo, 'MyApp.Tests/FooTests.cs', '');
   const snap = await scanProjectArchitecture({ repoDir: repo });
   expect(snap.candidates.filter((c) => c.kind === 'untested_hub').map((c) => c.path)).toEqual(['src/bare.ts']);
-  expect(snap.candidates.find((c) => c.path === 'src/pass.ts')?.kind).toBe('dead_file');
+  expect(snap.candidates.find((c) => c.path === 'src/pass.ts')?.kind).toBe('thin_wrapper');
   expect(snap.files.map((f) => f.path)).not.toContain('src/tested.test.ts');
 });
