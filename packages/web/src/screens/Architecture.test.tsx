@@ -93,10 +93,10 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
     { id: 'engine->storage', fromRoleId: 'engine', toRoleId: 'storage', label: 'WAL + >2 KB blobs', busy: false, verified: true },
   ],
   patterns: [
-    { id: 'push-views', category: 'Live state', title: 'Push-only typed views', rule: 'Screens subscribe over WebSocket instead of polling.', files: ['views/hub.ts', 'transport/react.tsx'], status: 'consistent', driftCount: 0, driftingFiles: [] },
-    { id: 'one-job', category: 'Module structure', title: 'One job per orchestrator (< 600 lines)', rule: 'Core files stay focused instead of mixing unrelated jobs.', files: ['pipeline/runner.ts'], status: 'drifting', driftCount: 4, driftingFiles: ['previews/manager.ts', 'pipeline/adapters.ts', 'ChatFeed.tsx', 'SystemSettings.tsx'] },
+    { id: 'push-views', category: 'Live state', title: 'Push-only typed views', rule: 'Screens subscribe over WebSocket instead of polling.', files: ['views/hub.ts', 'transport/react.tsx'], status: 'good', driftCount: 0, driftingFiles: [] },
+    { id: 'one-job', category: 'Module structure', title: 'One job per orchestrator (< 600 lines)', rule: 'Core files stay focused instead of mixing unrelated jobs.', files: ['pipeline/runner.ts'], status: 'mixed', driftCount: 4, driftingFiles: ['previews/manager.ts', 'pipeline/adapters.ts', 'ChatFeed.tsx', 'SystemSettings.tsx'] },
   ],
-  patternSummary: { consistentCount: 1, totalCount: 2, driftingCount: 1 },
+  patternSummary: { goodCount: 1, rethinkCount: 0, mixedCount: 1, totalCount: 2 },
   coChangeGroups: [],
   findings: [
     {
@@ -148,7 +148,7 @@ const emptyView = (over: Partial<ArchView> = {}): ArchView => sampleView({
   roles: [],
   flows: [],
   patterns: [],
-  patternSummary: { consistentCount: 0, totalCount: 0, driftingCount: 0 },
+  patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 },
   findings: [],
   history: [],
   ...over,
@@ -335,7 +335,7 @@ test('says what the map could not cover, never claims slowed builds without hist
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView({
     truncated: true, historyUnavailable: true, hasBuildHistory: false,
-    reviewCommitId: null, review: null, patterns: [], patternSummary: { consistentCount: 0, totalCount: 0, driftingCount: 0 },
+    reviewCommitId: null, review: null, patterns: [], patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 },
   }));
   const note = document.body.querySelector('[role="note"]')?.textContent;
   expect(note).toContain('too large to show in full');
@@ -433,12 +433,12 @@ test('static connections read as Imports and name both endpoints when a card blo
   expect(body('[data-blueprint-unplaced] li').map((el) => el.textContent)).toEqual(['Host ServerDatabase & FilesImports', 'Web AppShared TypesImports']);
 });
 
-test('conventions read as Followed or Mixed and draft a Lead brief', async () => {
+test('conventions read as Good or Mixed and draft a Lead brief', async () => {
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView());
 
   const section = document.body.querySelector('section#arch-patterns')!;
-  expect(section.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Followed');
+  expect(section.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Good');
   const mixed = section.querySelector('[data-pattern-id="one-job"]')!;
   expect(mixed.textContent).toContain('Mixed in 4 files');
   expect(mixed.textContent).toContain('+1');

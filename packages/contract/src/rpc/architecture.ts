@@ -15,11 +15,17 @@ const findingKind = oneOf([
   'pattern_drift',
   'duplicated_logic',
   'boundary_leak',
+  'built_twice',
+  'over_complicated',
+  'poor_approach',
+  'competing_approaches',
+  'wrong_place',
+  'fragile',
 ]);
 const findingSeverity = oneOf(['trouble', 'watch', 'info']);
 const findingSource = oneOf(['static', 'architect']);
 const roleKind = oneOf(['internal', 'external', 'shared']);
-const patternStatus = oneOf(['consistent', 'drifting']);
+const patternStatus = oneOf(['good', 'rethink', 'mixed']);
 
 const architectureFileMetric = object({
   path: string(1),
@@ -103,6 +109,11 @@ const architectureFinding = object({
   keptAsIs: boolean(),
   note: optional(nullable(string())),
   source: optional(findingSource),
+  quote: optional(string()),
+  quoteLine: optional(count),
+  costToOwner: optional(string()),
+  simplerAlternative: optional(string()),
+  status: optional(oneOf(['open', 'may_be_fixed'])),
 });
 
 const architectureTier = object({
@@ -168,9 +179,10 @@ const architecturePattern = object({
 });
 
 const architecturePatternSummary = object({
-  consistentCount: count,
+  goodCount: count,
+  rethinkCount: count,
+  mixedCount: count,
   totalCount: count,
-  driftingCount: count,
 });
 
 const architectureHistoryPoint = object({

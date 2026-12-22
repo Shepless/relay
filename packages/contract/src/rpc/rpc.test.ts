@@ -389,9 +389,9 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
       flows: [{ id: 'web->server', fromRoleId: 'web', toRoleId: 'server', label: 'Live views (/ws)', busy: false, dashed: false, count: 4, verified: true }],
       patterns: [{
         id: 'push-views', category: 'Live state', title: 'Push-only typed views', rule: 'Subscribe over WebSocket.',
-        files: ['packages/web/src/App.tsx'], status: 'drifting', driftCount: 1, driftingFiles: ['packages/web/src/App.tsx'],
+        files: ['packages/web/src/App.tsx'], status: 'mixed', driftCount: 1, driftingFiles: ['packages/web/src/App.tsx'],
       }],
-      patternSummary: { consistentCount: 0, totalCount: 1, driftingCount: 1 },
+      patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 1, totalCount: 1 },
       coChangeGroups: [],
       findings: [{
         key: 'architect:pattern_drift:packages/web/src/App.tsx', kind: 'pattern_drift', label: 'Pattern drift',

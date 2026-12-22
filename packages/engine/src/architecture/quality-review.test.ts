@@ -1,0 +1,89 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, expect, test } from 'vitest';
+import { buildRepoInventory, computePatternSummary, resolveBlueprintView } from './blueprint';
+import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse } from './quality-review';
+
+const FILE = 'src/run.ts';
+const CODE = [
+  'export function start(child: Child) {',
+  '  const timer = setTimeout(() => child.kill(), 5_000);',
+  '  child.on("exit", () => done());',
+  '  child.stdin.write(payload);',
+  '}',
+].join('\n');
+
+let repoDir: string;
+beforeAll(() => {
+  repoDir = mkdtempSync(join(tmpdir(), 'relay-arch-quality-'));
+  mkdirSync(join(repoDir, 'src'));
+  writeFileSync(join(repoDir, FILE), CODE);
+});
+afterAll(() => rmSync(repoDir, { recursive: true, force: true }));
+
+const inventory = () => buildRepoInventory(repoDir, [{ path: FILE } as never], []);
+const claim = (over: Record<string, unknown>) => ({
+  kind: 'fragile', severity: 'watch', path: FILE, symbol: 'start', quoteLine: 2, quote: 'const timer = setTimeout(() => child.kill(), 5_000);',
+  why: 'The timer is never cleared.', costToOwner: 'Finished runs get killed.', simplerAlternative: 'Clear it on exit.', ...over,
+});
+
+async function review(findings: unknown[], prior: Parameters<typeof finishQualityReview>[2] = []) {
+  const reply = parseQualityReviewResponse(JSON.stringify({ findings, approaches: [] }), inventory());
+  return (await finishQualityReview(repoDir, reply!, prior)).semanticFindings;
+}
+
+test('only quoted, complete findings of a known kind survive, and every distinct one in a file is kept', async () => {
+  const stdin = 'child.stdin.write(payload);';
+  const found = await review([
+    claim({}),
+    claim({ quoteLine: 40, quote: `  child.on("exit", () => done());\n  ${stdin}`, severity: 'trouble' }),
+    // Same kind about the same lines as the one above.
+    claim({ quote: stdin, quoteLine: 4 }),
+    claim({ kind: 'over_complicated', quote: 'export function start(child: Child) {', quoteLine: 1 }),
+    claim({ quote: 'clearTimeout(timer); child.kill();' }),
+    claim({ kind: 'pattern_drift' }),
+    claim({ costToOwner: '' }),
+    claim({ path: '../run.ts' }),
+    claim({ quote: '}' }),
+  ]);
+  expect(found.map((f) => [f.label, f.severity, f.quoteLine])).toEqual([
+    ['Fragile', 'trouble', 3], ['Fragile', 'watch', 2], ['More complicated than needed', 'watch', 1],
+  ]);
+  expect(new Set(found.map((f) => f.key)).size).toBe(3);
+});
+
+test('a finding keeps its ID across runs, while different code in the same function gets its own', async () => {
+  const [first] = await review([claim({})]);
+  const [reworded] = await review([claim({ why: 'Timer leaks.', severity: 'trouble' })]);
+  const [wider] = await review([claim({ quoteLine: 1, quote: 'export function start(child: Child) {\n  const timer = setTimeout(() => child.kill(), 5_000);' })], [first!]);
+  const [other] = await review([claim({ quote: 'child.stdin.write(payload);', quoteLine: 4 })], [first!]);
+  expect([reworded!.key, wider!.key]).toEqual([first!.key, first!.key]);
+  expect(other!.key).not.toBe(first!.key);
+});
+
+test('a bad approach used everywhere is flagged, unverified drift leaves a good one good, and old verdicts still read', () => {
+  const approach = (id: string, status: string, driftingFiles: string[] = []) => ({ id, title: id, files: [FILE], status, driftingFiles });
+  const reply = parseQualityReviewResponse(JSON.stringify({ findings: [], approaches: [
+    approach('everywhere', 'rethink'), approach('ghost-drift', 'good', ['src/ghost.ts']),
+    approach('real-drift', 'good', [FILE]), approach('no-verdict', 'fine'),
+  ] }), inventory());
+  expect(reply?.approaches.map((a) => [a.id, a.status])).toEqual([['everywhere', 'rethink'], ['ghost-drift', 'good'], ['real-drift', 'mixed']]);
+  expect(computePatternSummary(reply!.approaches)).toEqual({ goodCount: 1, rethinkCount: 1, mixedCount: 1, totalCount: 3 });
+  expect(parseQualityReviewResponse('{"findings":[]}', inventory())).toBeNull();
+
+  const stored = ['consistent', 'drifting'].map((status) => ({ ...reply!.approaches[0]!, id: status, status: status as 'good' }));
+  const view = resolveBlueprintView({ parts: [], links: [] }, { reviewCommitId: null, reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, patterns: stored }, []);
+  expect(view.patterns.map((p) => p.status)).toEqual(['good', 'mixed']);
+});
+
+test('the prompt offers candidates to reject and passes earlier finding IDs back', async () => {
+  const [prior] = await review([claim({})]);
+  const prompt = buildQualityReviewPrompt({
+    inventory: inventory(), changedPaths: [],
+    candidates: [{ kind: 'tangled_function', path: FILE, partId: 'src', detail: 'start has 12 branches', linkedFiles: [] }],
+    priorReview: { reviewCommitId: null, reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, semanticFindings: [prior!] },
+  });
+  expect(prompt).toContain(`- tangled_function ${FILE}: start has 12 branches`);
+  expect(prompt).toContain(`id="${prior!.key}"`);
+});

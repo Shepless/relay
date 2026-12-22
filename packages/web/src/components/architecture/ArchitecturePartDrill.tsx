@@ -171,13 +171,13 @@ function ActivePatternsList({ patterns }: { readonly patterns: readonly Architec
       <span className="relay-overline text-muted-foreground">Conventions active here</span>
       <ul aria-label="Conventions active here" className="m-0 list-none border-t border-hairline p-0">
         {patterns.map((pattern) => {
-          const drifting = pattern.status === 'drifting';
+          const flagged = pattern.status !== 'good';
           const label = conventionStatusOf(pattern);
           return (
             <li key={pattern.id} data-role-pattern={pattern.id} className="flex items-center gap-2.5 border-b border-hairline px-2 py-2.5 text-[13px]">
-              <Icon name={drifting ? 'triangle-alert' : 'circle-check'} size={14} className={drifting ? 'text-warning' : 'text-success'} />
+              <Icon name={flagged ? 'triangle-alert' : 'circle-check'} size={14} className={flagged ? 'text-warning' : 'text-success'} />
               <span className="min-w-0 flex-1 truncate text-foreground">{pattern.title}</span>
-              <span className={cn('shrink-0 text-xs whitespace-nowrap', drifting ? 'text-warning' : 'text-muted-foreground')}>{label}</span>
+              <span className={cn('shrink-0 text-xs whitespace-nowrap', flagged ? 'text-warning' : 'text-muted-foreground')}>{label}</span>
             </li>
           );
         })}

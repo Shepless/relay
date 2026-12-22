@@ -1,5 +1,5 @@
 // ArchitectureService: cached zero-token snapshots, sparkline history, "Keep as-is" suppressions,
-// debounced post-merge scans, atomic code-reading AI Architect passes under an `agent` lease,
+// debounced post-merge scans, atomic code-reading AI passes (map, then quality review) under one `agent` lease,
 // live multi-stage checking progress, cancel support, and compact RPC views.
 import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput, StepSlotConfig, Subscription, Workflow } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
@@ -15,13 +15,14 @@ import { messageOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
-  fuseFindings, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
+  fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
+import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse } from './quality-review';
 import { boundViewSize, compactPartsView, type ArchitectureReviewData } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
   ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM,
-  fusedFindingCount, isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
+  listedFindingCount, isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
   readHistory, readSuppressions, saveSnapshotRow, setArchitectureEnabled, updateSnapshotReview, upsertSuppression,
   type StoredSnapshot, type SuppressionEntry,
 } from './store';
@@ -33,7 +34,7 @@ type CheckingFile = CheckingProgress['files'][number];
 const DEFAULT_WINDOW_DAYS: ArchitectureWindowDays = 30;
 const DEFAULT_DEBOUNCE_MS = 250;
 const MAX_CHECKING_FILES = 24;
-const ANALYZE_TIMEOUT_MS = 180_000;
+const PASS_TIMEOUT_MS = { map: 180_000, quality: 300_000 } as const;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 const CANCEL_REASON = 'Blueprint update cancelled.';
 
@@ -49,6 +50,7 @@ interface AnalyzeSnapshots {
 }
 interface AnalyzeProgressUpdate { readonly label?: string; readonly progressPct?: number; readonly stage?: 'reading' | 'writing' }
 interface AnalyzePromptRequest {
+  readonly pass: keyof typeof PASS_TIMEOUT_MS;
   readonly prompt: string;
   readonly files: readonly string[];
   readonly signal: AbortSignal;
@@ -78,6 +80,13 @@ interface ArchitectureServiceOptions {
   readonly maxCommits?: number;
 }
 
+interface AnalyzePassParams {
+  readonly rowId: string; readonly stored: StoredSnapshot; readonly priorReview: ArchitectureReviewData | null;
+  readonly targets: Pick<ReturnType<typeof pickReviewTargets>, 'targetParts' | 'targetFindings'>;
+  readonly changedPaths: readonly string[]; readonly inventory: RepoInventory; readonly files: readonly CheckingFile[];
+  readonly windowDays: ArchitectureWindowDays; readonly signal: AbortSignal;
+}
+
 const idleChecking = (): CheckingProgress => ({
   active: false, total: 0, done: 0, files: [], startedAt: null, error: null, steps: [], progressPct: 0,
 });
@@ -90,7 +99,7 @@ function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgres
     windowDays, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0, watchCount: 0,
     cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
     changedPathsSinceReview: [], systemSummary: null, review: null, parts: [], links: [], tiers: [], roles: [], flows: [],
-    patterns: [], patternSummary: { consistentCount: 0, totalCount: 0, driftingCount: 0 },
+    patterns: [], patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 },
     coChangeGroups: [], findings: [], history: [], checking,
   });
 }
@@ -138,7 +147,15 @@ function pickReviewTargets(
     if (suppressions.get(finding.key)?.keptAsIs) return false;
     return !review?.findings[finding.key] || changedSet.has(finding.path) || finding.linkedFiles.some((file) => changedSet.has(file));
   });
-  return { targetParts, targetFindings, needSystemSummary: !review?.systemSummary };
+  return { targetParts, targetFindings };
+}
+
+/** The map is redrawn only when it is missing or the parts or their links changed; quality follows any code change. */
+function duePasses(stored: StoredSnapshot, review: ArchitectureReviewData | null, changedPaths: readonly string[]) {
+  const map = !review?.systemSummary || !review.roles?.length || review.mapSignature !== mapSignature(stored.parts, stored.links);
+  // Reviews from before quote verification are redone once.
+  const quality = map || (review?.blueprintVersion ?? 0) < 5 || changedPaths.length > 0;
+  return { map, quality };
 }
 
 function collectCheckingFiles(
@@ -358,49 +375,73 @@ export class ArchitectureService {
     return targetRow && stored ? { rowId: targetRow.id, stored } : null;
   }
 
-  private async runAnalyzePass(params: {
-    rowId: string; stored: StoredSnapshot; priorReview: ArchitectureReviewData | null;
-    targets: ReturnType<typeof pickReviewTargets>; changedPaths: readonly string[];
-    inventory: RepoInventory; files: readonly CheckingFile[]; windowDays: ArchitectureWindowDays; signal: AbortSignal;
-  }): Promise<ArchitectureView> {
-    const { rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal } = params;
-    signal.throwIfAborted();
+  private async runMapPass(params: AnalyzePassParams) {
+    const { stored, priorReview, targets, changedPaths, inventory, signal } = params;
     const readingLabel = targets.targetParts[0] ? `Reading ${targets.targetParts[0].path}…` : 'Reading codebase…';
-    this.setAllFileStatuses('checking');
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', readingLabel, 50);
     const prompt = buildBlueprintPrompt({
       inventory, repoParts: stored.parts, targetFiles: stored.files, links: stored.links, changedPaths,
       isIncremental: Boolean(priorReview?.reviewCommitId), priorReview,
       targetParts: targets.targetParts, targetFindings: targets.targetFindings,
     });
-    const response = await this.invokeAnalyze({
-      prompt, files: files.map((file) => file.path), signal,
-      onProgress: (update) => {
-        if (!this.checking.active || signal.aborted) return;
-        this.updateCheckingSteps(stored.fileCount, windowDays, update.stage ?? 'reading', update.label ?? readingLabel, update.progressPct ?? 58);
-      },
-    });
+    const response = await this.runPass(params, 'map', prompt, readingLabel);
+    const parsed = parseBlueprintResponse(
+      response.text, new Set(stored.parts.map((part) => part.id)), new Set(stored.findings.map((finding) => finding.key)), inventory,
+    );
     signal.throwIfAborted();
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', readingLabel, 88);
-    const allPartIds = new Set(stored.parts.map((part) => part.id));
-    const allFindingKeys = new Set(stored.findings.map((finding) => finding.key));
-    const targetPartIds = new Set(targets.targetParts.map((part) => part.id));
-    const targetFindingKeys = new Set(targets.targetFindings.map((finding) => finding.key));
-    const parsed = parseBlueprintResponse(response.text, allPartIds, allFindingKeys, inventory);
     if (!parsed) throw new Error('Architecture review returned invalid JSON.');
     if (!parsed.systemSummary.trim() || parsed.roles.length === 0) {
       throw new Error('Architecture review returned an incomplete blueprint (missing summary or roles).');
     }
-    const unchangedParts = new Set([...allPartIds].filter((id) => !targetPartIds.has(id)));
-    const unchangedFindings = new Set([...allFindingKeys].filter((key) => !targetFindingKeys.has(key)));
-    const merged = mergeBlueprintData({
-      prior: priorReview, parsed, nextCommitSha: stored.commitSha, reviewedAt: this.now(), model: response.model,
-      unchangedPartIds: unchangedParts, unchangedFindingKeys: unchangedFindings, links: stored.links,
+    return parsed;
+  }
+
+  private async runQualityPass(params: AnalyzePassParams) {
+    const { stored, priorReview, changedPaths, inventory, signal } = params;
+    const prompt = buildQualityReviewPrompt({ inventory, candidates: stored.candidates ?? [], changedPaths, priorReview });
+    const response = await this.runPass(params, 'quality', prompt, 'Checking code quality…');
+    const reply = parseQualityReviewResponse(response.text, inventory);
+    if (!reply) throw new Error('Quality review returned invalid JSON.');
+    const quality = await finishQualityReview(this.options.repoDir, reply, priorReview?.semanticFindings);
+    signal.throwIfAborted();
+    return { quality, model: response.model };
+  }
+
+  private async runPass(
+    { stored, files, windowDays, signal }: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string, label: string,
+  ): Promise<AnalyzePromptResult> {
+    signal.throwIfAborted();
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', label, 50);
+    const response = await this.invokeAnalyze({
+      pass, prompt, files: files.map((file) => file.path), signal,
+      onProgress: (update) => {
+        if (!this.checking.active || signal.aborted) return;
+        this.updateCheckingSteps(stored.fileCount, windowDays, update.stage ?? 'reading', update.label ?? label, update.progressPct ?? 58);
+      },
     });
-    const findingCount = fusedFindingCount(stored.findings, merged);
+    signal.throwIfAborted();
+    return response;
+  }
+
+  /** Both passes are saved together, so a failed one leaves the earlier review and its baseline in place. */
+  private async runAnalyzePasses(params: AnalyzePassParams, drawMap: boolean): Promise<ArchitectureView> {
+    const { rowId, stored, priorReview, targets, windowDays, signal } = params;
+    this.setAllFileStatuses('checking');
+    const map = drawMap ? await this.runMapPass(params) : null;
+    const { quality, model } = await this.runQualityPass(params);
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
+    const targetPartIds = new Set(targets.targetParts.map((part) => part.id));
+    const targetFindingKeys = new Set(targets.targetFindings.map((finding) => finding.key));
+    const merged = mergeBlueprintData({
+      prior: priorReview, map, quality, nextCommitSha: stored.commitSha, reviewedAt: this.now(), model,
+      unchangedPartIds: new Set(stored.parts.map((part) => part.id).filter((id) => !targetPartIds.has(id))),
+      unchangedFindingKeys: new Set(stored.findings.map((finding) => finding.key).filter((key) => !targetFindingKeys.has(key))),
+      parts: stored.parts, links: stored.links,
+    });
+    signal.throwIfAborted();
+    const findingCount = listedFindingCount(stored.findings, merged);
     if (!this.closed && this.options.conn.db.isOpen) updateSnapshotReview(this.options.conn, rowId, windowDays, merged, findingCount);
     this.setAllFileStatuses('done');
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'done', readingLabel, 100);
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'done', undefined, 100);
     this.checking = { ...this.checking, active: false, done: this.checking.total, error: null };
     return this.get(windowDays);
   }
@@ -421,15 +462,16 @@ export class ArchitectureService {
       const priorReview = stored.review ?? null;
       const changedPaths = await computeChangedSinceReview(this.options.repoDir, stored, priorReview?.reviewCommitId ?? null, suppressions, signal);
       signal.throwIfAborted();
-      const targets = pickReviewTargets(stored, priorReview, changedPaths, suppressions);
-      if (!targets.needSystemSummary && targets.targetParts.length === 0 && targets.targetFindings.length === 0) {
+      const due = duePasses(stored, priorReview, changedPaths);
+      const targets = due.map ? pickReviewTargets(stored, priorReview, changedPaths, suppressions) : { targetParts: [], targetFindings: [] };
+      if (!due.quality) {
         this.checking = { ...this.checking, active: false };
         return this.get(windowDays);
       }
       const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
       this.checking = { active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
-      const execute = () => this.runAnalyzePass({ rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal });
+      const execute = () => this.runAnalyzePasses({ rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal }, due.map);
       return this.options.lease ? await this.options.lease(execute, signal) : await execute();
     } catch (error) {
       if (signal.aborted) return this.get(windowDays);
@@ -472,7 +514,7 @@ export class ArchitectureService {
     const abort = new AbortController();
     const onCallerAbort = (): void => abort.abort(request.signal.reason);
     request.signal.addEventListener('abort', onCallerAbort, { once: true });
-    const timer = setTimeout(() => abort.abort(new Error('Architecture review timed out')), ANALYZE_TIMEOUT_MS);
+    const timer = setTimeout(() => abort.abort(new Error('Architecture review timed out')), PASS_TIMEOUT_MS[request.pass]);
     timer.unref();
     let seenCalls = 0;
     let lastCallId: number | null = null;

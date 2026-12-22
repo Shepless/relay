@@ -129,7 +129,7 @@ test('Android: Gradle modules get unique ids, JNI headers resolve, and generated
   expect(snap.files.map((f) => f.path)).not.toContain('app/src/main/cpp/schema_generated.h');
 });
 
-function serviceFor(files: Readonly<Record<string, string>>, analyzeRunner?: () => Promise<{ model: string; text: string }>) {
+function serviceFor(files: Readonly<Record<string, string>>, analyzeRunner?: (request: { readonly pass: 'map' | 'quality' }) => Promise<{ model: string; text: string }>) {
   const root = tempDir();
   const repoDir = join(root, 'repo');
   write(repoDir, files);
@@ -169,15 +169,21 @@ test('a game repo with engine, server and tools folders is never described as Re
 test('three rounds of AI updates replace renamed items, reject an empty reply and add no verdict for size', async () => {
   const big = `export function run(a: boolean) {\n${'  if (a && a) return;\n'.repeat(1_100)}}\n`;
   let reply = '';
+  let quality = '';
   const { repoDir, commit, service } = serviceFor(
     { 'package.json': '{}', 'src/core/big.ts': big, 'src/ui/view.ts': 'export const view = 1;\n' },
-    async () => ({ model: 'claude/opus', text: reply }),
+    async ({ pass }) => ({ model: 'claude/opus', text: pass === 'quality' ? quality : reply }),
   );
   const blueprint = (suffix: string) => JSON.stringify({
     systemSummary: `Round ${suffix}.`,
     roles: [{ id: `logic-${suffix}`, name: `Logic ${suffix}`, partId: 'src/core', paths: ['src/core'] }],
-    patterns: [{ id: `rule-${suffix}`, title: `Rule ${suffix}`, files: ['src/ui/view.ts'], status: 'consistent' }],
-    semanticFindings: [{ key: 'big', path: 'src/core/big.ts', severity: 'info', why: 'Does several jobs.' }],
+  });
+  const review = (suffix: string) => JSON.stringify({
+    approaches: [{ id: `rule-${suffix}`, title: `Rule ${suffix}`, files: ['src/ui/view.ts'], status: 'good' }],
+    findings: [{
+      kind: 'over_complicated', severity: 'watch', path: 'src/core/big.ts', quote: 'if (a && a) return;', quoteLine: 2,
+      why: 'Repeats one check.', costToOwner: 'Slow to change.', simplerAlternative: 'Check once.',
+    }],
   });
   const nextRound = async (round: number) => {
     write(repoDir, { 'src/ui/view.ts': `export const view = ${round};\n` });
@@ -186,19 +192,20 @@ test('three rounds of AI updates replace renamed items, reject an empty reply an
   };
 
   reply = blueprint('one');
+  quality = review('one');
   await service.analyze(30);
   await nextRound(2);
-  reply = blueprint('two');
+  quality = review('two');
   const second = await service.analyze(30);
-  expect(second.roles?.map((r) => r.id)).toEqual(['logic-two']);
+  expect(second.roles?.map((r) => r.id)).toEqual(['logic-one']);
   expect(second.patterns?.map((p) => p.id)).toEqual(['rule-two']);
 
   await nextRound(3);
-  reply = '{}';
-  await expect(service.analyze(30)).rejects.toThrow('incomplete blueprint');
+  quality = '{}';
+  await expect(service.analyze(30)).rejects.toThrow('invalid JSON');
   const kept = await service.get(30);
   expect(kept.review).toEqual(second.review);
-  expect(kept.roles?.map((r) => r.id)).toEqual(['logic-two']);
+  expect(kept.roles?.map((r) => r.id)).toEqual(['logic-one']);
   // A huge branchy file is no verdict of its own, so the AI's severity stands.
-  expect(kept.findings.filter((f) => f.path === 'src/core/big.ts')).toMatchObject([{ severity: 'info', why: 'Does several jobs.' }]);
+  expect(kept.findings.filter((f) => f.path === 'src/core/big.ts')).toMatchObject([{ severity: 'watch', why: 'Repeats one check.' }]);
 });

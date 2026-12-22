@@ -11,15 +11,24 @@ export type ArchitectureRole = NonNullable<RpcOutput<'architecture.get'>['roles'
 export type ArchitectureFlow = NonNullable<RpcOutput<'architecture.get'>['flows']>[number];
 export type ArchitecturePattern = NonNullable<RpcOutput<'architecture.get'>['patterns']>[number];
 
+type ViewFinding = RpcOutput<'architecture.get'>['findings'][number];
+
 export interface ArchitectureSemanticFinding {
   readonly key: string;
-  readonly kind: 'pattern_drift' | 'duplicated_logic' | 'boundary_leak' | 'mixed_responsibilities';
+  readonly kind: ViewFinding['kind'];
   readonly label: string;
-  readonly severity: 'trouble' | 'watch' | 'info';
+  readonly severity: ViewFinding['severity'];
   readonly subject: string;
   readonly path: string;
   readonly why: string;
   readonly linkedFiles: readonly string[];
+  /** Evidence is absent only on findings stored before quotes were verified. */
+  readonly symbol?: string;
+  readonly quote?: string;
+  readonly quoteLine?: number;
+  readonly costToOwner?: string;
+  readonly simplerAlternative?: string;
+  readonly status?: ViewFinding['status'];
 }
 
 export interface StoredBlueprintRole {
@@ -51,6 +60,8 @@ export interface ArchitectureReviewData {
   readonly parts: Readonly<Record<string, ArchitecturePartReview>>;
   readonly findings: Readonly<Record<string, string>>;
   readonly blueprintVersion?: number;
+  /** The parts and links the map was drawn from. */
+  readonly mapSignature?: string;
   readonly tiers?: readonly ArchitectureTier[];
   readonly roles?: readonly StoredBlueprintRole[];
   readonly flows?: readonly ArchitectureFlow[];
@@ -109,6 +120,13 @@ function humanizeFolder(folder: string): string {
 
 function folderLabel(folder: string): string {
   return !folder || folder === '.' ? 'root' : folder.endsWith('/') ? folder : `${folder}/`;
+}
+
+/** Reads a verdict as written now or as stored before verdicts (`consistent`/`drifting`); null when it is neither. */
+export function normalizePatternStatus(raw: unknown): ArchitecturePattern['status'] | null {
+  if (raw === 'good' || raw === 'consistent') return 'good';
+  if (raw === 'mixed' || raw === 'drifting') return 'mixed';
+  return raw === 'rethink' ? raw : null;
 }
 
 /** Extracts the first JSON object from raw or fenced model output. */

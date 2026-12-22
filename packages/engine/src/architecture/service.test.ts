@@ -55,6 +55,7 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
+const NO_QUALITY = JSON.stringify({ findings: [], approaches: [] });
 const webRoles = [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/src/screens/Home.ts'] }];
 
 function makeFixture() {
@@ -158,7 +159,7 @@ test('ArchitectureService caches snapshots, builds sparkline history, persists k
   expect(afterCount).toBe(beforeCount + 1);
 });
 
-test('ArchitectureService runs incremental AI review under an agent lease only on changed parts, tracks checking progress, and skips unchanged commits', async () => {
+test('ArchitectureService runs incremental AI review under an agent lease only on changed parts, tracks checking progress, and skips unchanged commits and an unchanged map', async () => {
   const { repoDir, recordsDir, conn, firstCommit } = makeFixture();
   let tick = 10_000;
   let leaseCalls = 0;
@@ -174,10 +175,11 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
       leaseCalls += 1;
       return work({ leaseId: 'lease-1', budget: undefined, waitMs: 0 });
     },
-    analyzeRunner: async ({ prompt }) => {
+    analyzeRunner: async ({ pass, prompt }) => {
       prompts.push(prompt);
       const view = await service.get(30);
       checkingStates.push(view.checking.active);
+      if (pass === 'quality') return { model: 'claude/sonnet', text: NO_QUALITY };
       return {
         model: 'claude/sonnet',
         text: JSON.stringify({
@@ -202,7 +204,7 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   // First analyze scans and reviews both parts.
   const reviewed = await service.analyze(30);
   expect(leaseCalls).toBe(1);
-  expect(checkingStates).toEqual([true]);
+  expect(checkingStates).toEqual([true, true]);
   expect(reviewed.checking.active).toBe(false);
   expect(reviewed.checking.done).toBe(reviewed.checking.total);
   expect(reviewed.reviewCommitId).toBe(firstCommit);
@@ -219,7 +221,7 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   });
   await retry;
   expect(leaseCalls).toBe(1);
-  expect(prompts).toHaveLength(1);
+  expect(prompts).toHaveLength(2);
 
   // Commit a change touching only packages/server/.
   writeFiles(repoDir, {
@@ -235,13 +237,14 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(afterRescan.changedFilesSinceReview).toBe(1);
   expect(afterRescan.changedPathsSinceReview).toEqual(['packages/server/src/auth/login.ts']);
 
-  // Incremental analyze sends ONLY server (not web).
+  // Parts and links are unchanged, so only the quality review runs.
   const incremental = await service.analyze(30);
   expect(leaseCalls).toBe(2);
   expect(incremental.reviewCommitId).toBe(secondCommit);
   expect(incremental.changedFilesSinceReview).toBe(0);
-  expect(prompts[1]).toContain('id="packages/server"');
-  expect(prompts[1]).not.toContain('id="packages/web"');
+  expect(prompts).toHaveLength(3);
+  expect(prompts[2]).toContain('Changed since the last review: packages/server/src/auth/login.ts');
+  expect(prompts[2]).not.toContain('id="packages/server"');
   // Prior web summary is preserved.
   expect(incremental.parts.find((p) => p.id === 'packages/web')?.summary).toBe('Screens and live updates');
 });
@@ -254,7 +257,8 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
   let tick = 1000;
   const service = new ArchitectureService({
     conn, repoDir, now: () => ++tick, debounceMs: 10,
-    analyzeRunner: async () => {
+    analyzeRunner: async ({ pass }) => {
+      if (pass === 'quality') return { model: 'claude/sonnet', text: NO_QUALITY };
       writeFiles(repoDir, { 'packages/server/src/new.ts': 'export const added = true;' });
       git(repoDir, 'add', '.');
       git(repoDir, 'commit', '-m', 'merged slice');
@@ -291,7 +295,7 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
 test('concurrent scans and reviews return only snapshots for their requested windows', async () => {
   const { repoDir, conn } = makeFixture();
   const service = new ArchitectureService({
-    conn, repoDir, analyzeRunner: async () => ({ model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' } } }) }),
+    conn, repoDir, analyzeRunner: async ({ pass }) => ({ model: null, text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) }),
   });
   cleanups.push(() => { void service.close(); });
   await Promise.all([service.scan(30), service.scan(7)]);
@@ -308,10 +312,12 @@ test('history counts fused findings after review and rescan, using each windowâ€
   let tick = 100;
   const service = new ArchitectureService({
     conn, repoDir, now: () => ++tick,
-    analyzeRunner: async () => ({ model: null, text: JSON.stringify({
-      systemSummary: 'Shows pages.', roles: webRoles,
-      semanticFindings: [{ path: 'packages/web/src/screens/Home.ts', why: 'Page owns navigation rules.' }],
-    }) }),
+    analyzeRunner: async ({ pass }) => ({ model: null, text: JSON.stringify(pass === 'quality' ? {
+      approaches: [], findings: [{
+        kind: 'wrong_place', path: 'packages/web/src/screens/Home.ts', quote: 'export const home = () => "ok";', quoteLine: 1,
+        why: 'Page owns navigation rules.', costToOwner: 'Rules change in two places.', simplerAlternative: 'Move the rule to the router.',
+      }],
+    } : { systemSummary: 'Shows pages.', roles: webRoles }) }),
   });
   cleanups.push(() => { void service.close(); });
   await service.scan(30);
@@ -321,7 +327,7 @@ test('history counts fused findings after review and rescan, using each windowâ€
   expect((await service.scan(7)).findings).toHaveLength(1);
 
   const reviewed = await service.analyze(30);
-  expect(reviewed.findings).toHaveLength(1);
+  expect(reviewed.findings).toMatchObject([{ kind: 'wrong_place', quoteLine: 1, costToOwner: 'Rules change in two places.', status: 'open' }]);
   expect(reviewed.history.at(-1)?.findingCount).toBe(1);
   const week = await service.get(7);
   expect(week.findings).toHaveLength(2);
@@ -331,13 +337,13 @@ test('history counts fused findings after review and rescan, using each windowâ€
   expect((await service.scan(30)).history.map((point) => point.findingCount)).toEqual([1, 1]);
 });
 
-test('a missing Git baseline retries reviewed parts even when they have no findings', async () => {
+test('a missing Git baseline re-reviews every file without redrawing an unchanged map', async () => {
   const { repoDir, conn } = makeFixture();
-  const prompts: string[] = [];
+  const passes: string[] = [];
   const service = new ArchitectureService({
-    conn, repoDir, analyzeRunner: async ({ prompt }) => {
-      prompts.push(prompt);
-      return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Login' } } }) };
+    conn, repoDir, analyzeRunner: async ({ pass }) => {
+      passes.push(pass);
+      return { model: null, text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -347,42 +353,11 @@ test('a missing Git baseline retries reviewed parts even when they have no findi
   try {
     expect((await service.get()).changedFilesSinceReview).toBe(2);
     await service.analyze();
-    expect(prompts[1]).toContain('id="packages/web"');
-    expect(prompts[1]).toContain('id="packages/server"');
+    expect(passes).toEqual(['map', 'quality', 'quality']);
     expect(warn).toHaveBeenCalled();
   } finally {
     warn.mockRestore();
   }
-});
-
-test('changed parts and findings omitted by the model are retried without redoing unchanged parts', async () => {
-  const { repoDir, conn } = makeFixture();
-  const path = 'packages/server/src/auth/login.ts';
-  const peer = 'packages/server/src/auth/session.ts';
-  const key = `cycle:${path},${peer}`;
-  const login = "import { session } from './session';\nexport const login = () => session;\n";
-  writeFiles(repoDir, { [path]: login, [peer]: "import { login } from './login';\nexport const session = () => login;" });
-  git(repoDir, 'add', '.');
-  git(repoDir, 'commit', '-m', 'link login and session');
-  const prompts: string[] = [];
-  const service = new ArchitectureService({
-    conn, repoDir, analyzeRunner: async ({ prompt }) => {
-      prompts.push(prompt);
-      const review = { systemSummary: 'Shows pages.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Login' } },
-        findings: { [key]: 'Login checks are hard to follow.' } };
-      return { model: null, text: JSON.stringify(prompts.length === 2 ? { parts: {}, findings: {} } : review) };
-    },
-  });
-  cleanups.push(() => { void service.close(); });
-  await service.analyze();
-  writeFiles(repoDir, { [path]: login + '// added check' });
-  git(repoDir, 'commit', '-am', 'change login');
-  await service.scan();
-  await expect(service.analyze()).rejects.toThrow('incomplete blueprint');
-  await service.analyze();
-  expect(prompts[2]).toContain('id="packages/server"');
-  expect(prompts[2]).toContain(`key="${key}"`);
-  expect(prompts[2]).not.toContain('id="packages/web"');
 });
 
 const architectSnapshots = () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null } as const);
@@ -420,7 +395,7 @@ test('an ACP architecture review grants only one-time reads and stays out of cha
             answers.push(await runner.peer.request('session/request_permission', { sessionId: 'review', toolCall, options }));
           }
           runner.peer.notify('session/update', { sessionId: 'review', update: {
-            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' } } }) },
+            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, findings: [], approaches: [] }) },
           } });
           return CAPTURED.claude.promptResult;
         },
@@ -432,17 +407,19 @@ test('an ACP architecture review grants only one-time reads and stays out of cha
   expect((await service.analyze()).systemSummary).toBe('Shows pages.');
   const allowed = { outcome: { outcome: 'selected', optionId: 'once' } };
   const denied = { outcome: { outcome: 'cancelled' } };
-  expect(answers).toEqual([allowed, allowed, allowed, allowed, denied, denied, denied, denied, denied]);
+  const onePass = [allowed, allowed, allowed, allowed, denied, denied, denied, denied, denied];
+  expect(answers).toEqual([...onePass, ...onePass]);
   expect(list()).toEqual(before);
-  expect(roles).toEqual(['other']);
+  expect(roles).toEqual(['other', 'other']);
 });
 
 test('ArchitectureService rejects invalid JSON, empty {}, and missing-role replies while preserving prior review and reviewCommitId', async () => {
   const { repoDir, recordsDir, conn, firstCommit } = makeFixture();
   let reply = 'not json at all';
+  let qualityReply = NO_QUALITY;
   const service = new ArchitectureService({
     conn, repoDir, recordsDir,
-    analyzeRunner: async () => ({ model: 'claude/sonnet', text: reply }),
+    analyzeRunner: async ({ pass }) => ({ model: 'claude/sonnet', text: pass === 'quality' ? qualityReply : reply }),
   });
   cleanups.push(() => { void service.close(); });
 
@@ -458,7 +435,7 @@ test('ArchitectureService rejects invalid JSON, empty {}, and missing-role repli
   expect(good.systemSummary).toBe('Initial summary.');
 
   // Make a change so analyze runs again; {} and empty-role replies must fail and keep the prior good review intact.
-  writeFiles(repoDir, { 'packages/server/src/auth/login.ts': 'export const login = (x: number) => x + 2;\n' });
+  writeFiles(repoDir, { 'packages/tools/src/pack.ts': 'export const pack = 1;\n' });
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'second');
   await service.scan(30);
@@ -476,15 +453,21 @@ test('ArchitectureService rejects invalid JSON, empty {}, and missing-role repli
     expect(kept.roles).toEqual(good.roles);
     expect(kept.checking.active).toBe(false);
   }
+
+  // A good map with an unreadable quality reply saves neither.
+  reply = JSON.stringify({ systemSummary: 'New summary.', roles: webRoles });
+  qualityReply = '{}';
+  await expect(service.analyze(30)).rejects.toThrow('Quality review returned invalid JSON');
+  expect((await service.get(30)).review).toEqual(good.review);
 });
 
 test('promptAssembler never injects # Project architecture even when snapshots and reviews exist', async () => {
   const { repoDir, recordsDir, conn } = makeFixture();
   const service = new ArchitectureService({
     conn, repoDir, recordsDir,
-    analyzeRunner: async () => ({
+    analyzeRunner: async ({ pass }) => ({
       model: 'claude/sonnet',
-      text: JSON.stringify({
+      text: pass === 'quality' ? NO_QUALITY : JSON.stringify({
         systemSummary: 'Web App shows pages. Host Server handles sign-in.', roles: webRoles,
         parts: { 'packages/web': { summary: 'Screens and previews', overview: 'UI screens.' } },
         findings: {},
@@ -728,9 +711,10 @@ test('seven parts with 10 AI roles and 42 findings stay under 40 KB without wipi
 
   const service = new ArchitectureService({
     ...fixture,
-    analyzeRunner: async () => ({
+    analyzeRunner: async ({ pass }) => ({
       model: 'claude/sonnet',
-      text: JSON.stringify({ systemSummary: 'Seven packages split UI, services, execution, and shared storage cleanly.', tiers, roles, flows, patterns }),
+      text: JSON.stringify(pass === 'quality' ? { findings: [], approaches: patterns }
+        : { systemSummary: 'Seven packages split UI, services, execution, and shared storage cleanly.', tiers, roles, flows }),
     }),
   });
   cleanups.push(() => { void service.close(); });

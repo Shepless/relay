@@ -3,7 +3,6 @@
 import type { ArchitectureWindowDays, RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { fuseFindings } from './blueprint';
 import type { ArchitectureReviewData } from './review';
 import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
 
@@ -132,10 +131,8 @@ export const upsertSuppression = (
 export const latestScannerVersion = (conn: Pick<SqlConnection, 'prepare'>, windowDays: number): number | null =>
   (conn.prepare(LATEST_VERSION_BY_WINDOW).get(windowDays) as { version: number } | undefined)?.version ?? null;
 
-export function fusedFindingCount(findings: StoredSnapshot['findings'], review: ArchitectureReviewData | null): number {
-  if (!review?.semanticFindings?.length) return findings.length;
-  // File metrics and suppressions only affect presentation, never which findings match.
-  return fuseFindings(findings, review.semanticFindings, [], new Map(), {}).length;
+export function listedFindingCount(findings: StoredSnapshot['findings'], review: ArchitectureReviewData | null): number {
+  return findings.length + (review?.semanticFindings?.length ?? 0);
 }
 
 export function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot): void {
@@ -145,7 +142,7 @@ export function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnaps
     const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn, scan.parts) };
     conn.prepare(INSERT_SNAPSHOT).run(
       id, payload.commitSha, payload.windowDays, payload.fileCount, payload.healthPct, payload.watchPct,
-      payload.troublePct, payload.troubleCount, payload.watchCount, fusedFindingCount(payload.findings, payload.review), payload.cycleCount,
+      payload.troublePct, payload.troubleCount, payload.watchCount, listedFindingCount(payload.findings, payload.review), payload.cycleCount,
       payload.outdatedDocCount, JSON.stringify(payload), payload.scannedAt,
     );
     conn.changed('architecture_snapshots', id);
@@ -173,7 +170,7 @@ export function updateSnapshotReview(
     const counts = new Map([[id, findingCount]]);
     for (const row of others) {
       const findings = JSON.parse(row.findings ?? '[]') as StoredSnapshot['findings'];
-      counts.set(row.id, fusedFindingCount(findings, review));
+      counts.set(row.id, listedFindingCount(findings, review));
     }
     const rows = conn.prepare(UPDATE_REVIEW_WITH_COUNT).all(JSON.stringify(review), JSON.stringify(Object.fromEntries(counts)));
     for (const row of rows as { id: string }[]) {

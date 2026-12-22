@@ -1,0 +1,254 @@
+// The AI Quality Review: judges code and approaches, separately from the map pass. Nothing the model claims about a
+// file is stored unless its quote is found in that file, and finding IDs are computed here, not taken from the reply.
+import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { normalizeRepoPath, type RepoInventory } from './blueprint';
+import type { ArchitectureCandidate } from './candidates';
+import {
+  extractJsonObject, normalizePatternStatus, sanitizePlainEnglish,
+  type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding,
+} from './review';
+
+type QualityKind = 'built_twice' | 'over_complicated' | 'poor_approach' | 'competing_approaches' | 'wrong_place' | 'fragile';
+
+const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonly meaning: string }>> = {
+  built_twice: { label: 'Built twice', meaning: 'one job or rule has two implementations' },
+  over_complicated: { label: 'More complicated than needed', meaning: 'layers, options or state the job does not need' },
+  poor_approach: { label: 'Poor approach', meaning: 'used consistently, but a bad fit' },
+  competing_approaches: { label: 'Competing approaches', meaning: 'two ways of doing one job' },
+  wrong_place: { label: 'In the wrong place', meaning: "a part does another part's job or bypasses it" },
+  fragile: { label: 'Fragile', meaning: 'hidden failures, or timing, state or clean-up that can go wrong' },
+};
+
+const MAX_FINDINGS = 8;
+const MAX_APPROACHES = 6;
+const MAX_APPROACH_FILES = 8;
+/** Shorter quotes (a brace, a lone keyword) appear everywhere and prove nothing. */
+const MIN_QUOTE_CHARS = 12;
+const MAX_QUOTE_CHARS = 600;
+const MAX_FILE_BYTES = 512 * 1024;
+const MAX_TEXT_CHARS = 220;
+
+interface Evidence { readonly quote: string; readonly quoteLine: number }
+
+/** A finding as the model claimed it: fields are bounded, but the quote is not yet checked against the file. */
+interface ClaimedFinding extends Evidence {
+  readonly kind: QualityKind;
+  readonly severity: 'trouble' | 'watch';
+  readonly path: string;
+  readonly symbol: string;
+  readonly why: string;
+  readonly costToOwner: string;
+  readonly simplerAlternative: string;
+  readonly linkedFiles: readonly string[];
+}
+
+interface QualityReviewReply {
+  readonly findings: readonly ClaimedFinding[];
+  readonly approaches: readonly ArchitecturePattern[];
+}
+
+export function buildQualityReviewPrompt(input: {
+  readonly inventory: RepoInventory; readonly candidates: readonly ArchitectureCandidate[];
+  readonly changedPaths: readonly string[]; readonly priorReview?: ArchitectureReviewData | null;
+}): string {
+  const priorFindings = (input.priorReview?.semanticFindings ?? []).slice(0, MAX_FINDINGS)
+    .map((f) => `- id="${f.key}" kind="${f.kind}" path="${f.path}"${f.quoteLine ? ` line=${f.quoteLine}` : ''}: ${f.why}`);
+  const priorApproaches = (input.priorReview?.patterns ?? []).slice(0, MAX_APPROACHES)
+    .map((p) => `- id="${p.id}" title="${p.title}" status="${p.status}"`);
+  return [
+    'You are reviewing the quality of this codebase for its owner. Work in strict read-only mode: NEVER edit, create, or delete files.',
+    ...(input.inventory.docs.length > 0 ? [`Living Docs (context only, never cite them): ${input.inventory.docs.join(', ')}`] : []),
+    '',
+    'Candidates below were picked by simple counting. None is a problem until you have read the code: confirm it, reject it, or replace it with something worse you found while reading.',
+    ...input.candidates.map((c) => `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`),
+    ...(input.changedPaths.length > 0 ? ['', `Changed since the last review: ${input.changedPaths.slice(0, 16).join(', ')}`] : []),
+    ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again with the same kind, path and quote only if it still holds:', ...priorFindings] : []),
+    ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
+    '',
+    'Look explicitly for these, and use no other kind:',
+    ...Object.entries(CATEGORIES).map(([kind, c]) => `- ${kind}: ${c.meaning}`),
+    '',
+    `Report 0-${MAX_FINDINGS} findings. There is no minimum: an empty list is a good answer when nothing qualifies.`,
+    'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',
+    'severity: "trouble" is a realistic bug or repeated double work today; everything else is "watch".',
+    'quote: 1-8 whole lines copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is not in that file is thrown away.',
+    'costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
+    '',
+    `Also judge 0-${MAX_APPROACHES} approaches the code takes (again, no minimum). Judge whether the idea is sound before whether it is followed:`,
+    '- good: a sound idea, used consistently',
+    '- rethink: a simpler or safer approach fits better, even if it is used everywhere',
+    '- mixed: a sound idea that some places do differently (list them in driftingFiles)',
+    '',
+    'Write every sentence in plain English for a product owner. Return ONLY one JSON object (no prose, no Markdown):',
+    '{"findings":[{"kind":"built_twice","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"approaches":[{"id":"short-id","category":"Data access","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"]}]}',
+  ].join('\n');
+}
+
+const filePath = (raw: unknown, inventory: RepoInventory): string | null => {
+  const path = normalizeRepoPath(raw, inventory);
+  return path && inventory.files.has(path) ? path : null;
+};
+
+function filePaths(raw: unknown, inventory: RepoInventory): string[] {
+  if (!Array.isArray(raw)) return [];
+  const paths = raw.map((item) => filePath(item, inventory)).filter((path): path is string => path !== null);
+  return [...new Set(paths)].slice(0, MAX_APPROACH_FILES);
+}
+
+const text = (raw: unknown): string => sanitizePlainEnglish(raw, MAX_TEXT_CHARS, 2);
+const isKind = (raw: unknown): raw is QualityKind => typeof raw === 'string' && Object.hasOwn(CATEGORIES, raw);
+
+const entryOf = (item: unknown): Record<string, unknown> => (item && typeof item === 'object' ? (item as Record<string, unknown>) : {});
+
+function evidenceOf({ quote, quoteLine }: Record<string, unknown>): Evidence | null {
+  if (typeof quote !== 'string' || quote.length > MAX_QUOTE_CHARS) return null;
+  return typeof quoteLine === 'number' && Number.isInteger(quoteLine) && quoteLine > 0 ? { quote, quoteLine } : null;
+}
+
+/** All three sentences a finding owes the owner, or null. */
+function accountOf(entry: Record<string, unknown>): Pick<ClaimedFinding, 'why' | 'costToOwner' | 'simplerAlternative'> | null {
+  const account = { why: text(entry.why), costToOwner: text(entry.costToOwner), simplerAlternative: text(entry.simplerAlternative) };
+  return Object.values(account).every(Boolean) ? account : null;
+}
+
+function parseClaim(item: unknown, inventory: RepoInventory): ClaimedFinding | null {
+  const entry = entryOf(item);
+  const { kind } = entry;
+  const path = filePath(entry.path, inventory);
+  const evidence = evidenceOf(entry);
+  const account = accountOf(entry);
+  if (!isKind(kind) || !path || !evidence || !account) return null;
+  return {
+    kind, path, ...evidence, ...account,
+    severity: entry.severity === 'trouble' ? 'trouble' : 'watch',
+    symbol: typeof entry.symbol === 'string' && /^[\w$.#]{1,80}$/.test(entry.symbol) ? entry.symbol : '',
+    linkedFiles: filePaths(entry.linkedFiles, inventory),
+  };
+}
+
+const slug = (raw: unknown): string =>
+  typeof raw === 'string' ? raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) : '';
+
+function parseApproach(item: unknown, inventory: RepoInventory): ArchitecturePattern | null {
+  const entry = entryOf(item);
+  const title = sanitizePlainEnglish(entry.title, 72, 1);
+  const id = slug(entry.id) || slug(title);
+  const verdict = normalizePatternStatus(entry.status);
+  const files = filePaths(entry.files, inventory);
+  const driftingFiles = filePaths(entry.driftingFiles, inventory);
+  if (!id || !title || !verdict || (files.length === 0 && driftingFiles.length === 0)) return null;
+  // Only a file that exists can make a good approach mixed; a bad approach stays bad however widely it is followed.
+  const status = verdict === 'good' && driftingFiles.length > 0 ? 'mixed' : verdict;
+  return {
+    id, title, category: sanitizePlainEnglish(entry.category, 32, 1) || 'Approach', rule: sanitizePlainEnglish(entry.rule, 180, 1),
+    files, status, driftCount: driftingFiles.length, driftingFiles,
+  };
+}
+
+/** Null unless the reply is a JSON object carrying both lists; bad entries inside them are dropped one by one. */
+export function parseQualityReviewResponse(raw: string, inventory: RepoInventory): QualityReviewReply | null {
+  const json = extractJsonObject(raw);
+  if (!json || !Array.isArray(json.findings) || !Array.isArray(json.approaches)) return null;
+  const approaches = new Map<string, ArchitecturePattern>();
+  for (const item of json.approaches) {
+    const approach = parseApproach(item, inventory);
+    if (approach && !approaches.has(approach.id)) approaches.set(approach.id, approach);
+  }
+  return {
+    findings: json.findings.map((item) => parseClaim(item, inventory)).filter((claim): claim is ClaimedFinding => claim !== null),
+    approaches: [...approaches.values()].slice(0, MAX_APPROACHES),
+  };
+}
+
+const trimmedLines = (code: string): string[] => code.split('\n').map((line) => line.trim());
+
+/** The 1-based start line of the occurrence nearest `claimed`, ignoring only indentation; null when the quote is absent. */
+function locateQuote(content: readonly string[], quote: readonly string[], claimed: number): number | null {
+  const last = quote.length - 1;
+  const matchesAt = (start: number): boolean => quote.every((line, i) => {
+    const actual = content[start + i] ?? '';
+    if (last === 0) return actual.includes(line);
+    if (i === 0) return actual.endsWith(line);
+    return i === last ? actual.startsWith(line) : actual === line;
+  });
+  let best: number | null = null;
+  for (let start = 0; start + last < content.length; start += 1) {
+    if (matchesAt(start) && (best === null || Math.abs(start + 1 - claimed) < Math.abs(best - claimed))) best = start + 1;
+  }
+  return best;
+}
+
+async function readLines(path: string): Promise<string[] | null> {
+  try {
+    const info = await stat(path);
+    return info.isFile() && info.size <= MAX_FILE_BYTES ? trimmedLines(await readFile(path, 'utf8')) : null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+type VerifiedClaim = ClaimedFinding & { readonly endLine: number };
+
+/** Drops every claim whose quote is not in its file, and corrects `quoteLine` to where the quote really starts. */
+export async function verifyFindingQuotes(repoDir: string, claims: readonly ClaimedFinding[]): Promise<VerifiedClaim[]> {
+  const contents = new Map<string, string[] | null>();
+  const verified: VerifiedClaim[] = [];
+  for (const claim of claims) {
+    const quote = trimmedLines(claim.quote.trim());
+    if (quote.join('').length < MIN_QUOTE_CHARS) continue;
+    if (!contents.has(claim.path)) contents.set(claim.path, await readLines(join(repoDir, claim.path)));
+    const content = contents.get(claim.path);
+    const start = content ? locateQuote(content, quote, claim.quoteLine) : null;
+    if (start !== null) verified.push({ ...claim, quote: claim.quote.replace(/^\s*\n|\s+$/g, ''), quoteLine: start, endLine: start + quote.length - 1 });
+  }
+  return verified;
+}
+
+/** Keeps the most severe of any claims of one kind about overlapping lines. */
+function mergeOverlaps(claims: readonly VerifiedClaim[]): VerifiedClaim[] {
+  const kept: VerifiedClaim[] = [];
+  for (const claim of [...claims].sort((a, b) => Number(b.severity === 'trouble') - Number(a.severity === 'trouble'))) {
+    const repeats = kept.some((k) => k.kind === claim.kind && k.path === claim.path && k.quoteLine <= claim.endLine && claim.quoteLine <= k.endLine);
+    if (!repeats) kept.push(claim);
+  }
+  return kept;
+}
+
+const flatten = (code: string): string => trimmedLines(code).join('\n').trim();
+
+/** The quote hash keeps a later, different problem in the same function from inheriting "Keep as-is". */
+function findingKey(claim: ClaimedFinding): string {
+  const hash = createHash('sha256').update(flatten(claim.quote)).digest('hex').slice(0, 12);
+  return ['quality', claim.kind, claim.path, ...(claim.symbol ? [claim.symbol] : []), hash].join(':');
+}
+
+/** An earlier finding quoting the same code keeps its ID, even when this review quoted more or less of it. */
+function priorKey(claim: ClaimedFinding, prior: readonly ArchitectureSemanticFinding[], taken: ReadonlySet<string>): string | null {
+  const quote = flatten(claim.quote);
+  const match = prior.find((p) => {
+    if (p.kind !== claim.kind || p.path !== claim.path || !p.quote || taken.has(p.key)) return false;
+    const earlier = flatten(p.quote);
+    return earlier.includes(quote) || quote.includes(earlier);
+  });
+  return match?.key ?? null;
+}
+
+/** Verifies, merges and identifies the claimed findings, most severe first. */
+export async function finishQualityReview(
+  repoDir: string, reply: QualityReviewReply, priorFindings: readonly ArchitectureSemanticFinding[] = [],
+): Promise<{ semanticFindings: ArchitectureSemanticFinding[]; patterns: readonly ArchitecturePattern[] }> {
+  const taken = new Set<string>();
+  const semanticFindings = mergeOverlaps(await verifyFindingQuotes(repoDir, reply.findings)).slice(0, MAX_FINDINGS).map((claim) => {
+    const key = priorKey(claim, priorFindings, taken) ?? findingKey(claim);
+    taken.add(key);
+    const { kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles } = claim;
+    return {
+      key, kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles,
+      label: CATEGORIES[kind].label, subject: symbol || basename(path), status: 'open' as const,
+    };
+  });
+  return { semanticFindings, patterns: reply.approaches };
+}

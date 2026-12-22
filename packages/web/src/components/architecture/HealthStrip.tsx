@@ -112,30 +112,39 @@ function HealthCell({ view }: HealthStripProps) {
   );
 }
 
-function ConventionsCell({ view }: HealthStripProps) {
+/** How many conventions were judged good, and what the rest were judged. */
+function verdictsOf(view: HealthStripProps['view']) {
   const patterns = view.patterns ?? [];
-  const total = view.patternSummary?.totalCount ?? patterns.length;
-  const mixed = view.patternSummary?.driftingCount ?? patterns.filter((p) => p.status === 'drifting').length;
-  const followed = total - mixed;
+  const summary = view.patternSummary;
+  const total = summary?.totalCount ?? patterns.length;
+  const good = summary?.goodCount ?? patterns.filter((p) => p.status === 'good').length;
+  const mixed = summary?.mixedCount ?? patterns.filter((p) => p.status === 'mixed').length;
+  const rethink = total - good - mixed;
+  const flagged = [rethink > 0 && `${rethink} worth rethinking`, mixed > 0 && `${mixed} mixed`].filter(Boolean).join(' · ');
+  return { total, good, flagged };
+}
+
+function ConventionsCell({ view }: HealthStripProps) {
+  const { total, good, flagged } = verdictsOf(view);
   return (
     <div className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
       <div className="relay-overline text-muted-foreground">Conventions</div>
       <div className="mt-1.5 flex items-baseline gap-2 whitespace-nowrap">
-        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{followed} of {total}</b>
-        <span className="text-[13px] text-muted-foreground">followed</span>
+        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{good} of {total}</b>
+        <span className="text-[13px] text-muted-foreground">good</span>
       </div>
       <div
         className="mt-3.5 grid h-2 gap-[3px]"
         style={{ gridTemplateColumns: `repeat(${total}, minmax(0, 1fr))` }}
         role="img"
-        aria-label={`${followed} conventions followed, ${mixed} mixed`}
+        aria-label={`${good} conventions good${flagged ? `, ${flagged}` : ''}`}
       >
         {Array.from({ length: total }, (_, idx) => (
-          <i key={idx} className={cn('block rounded-[4px]', idx < followed ? 'bg-success' : 'bg-warning')} />
+          <i key={idx} className={cn('block rounded-[4px]', idx < good ? 'bg-success' : 'bg-warning')} />
         ))}
       </div>
       <div className="mt-2 text-xs text-muted-foreground">
-        <LegendItem color={mixed > 0 ? 'bg-warning' : 'bg-success'} text={mixed > 0 ? `${mixed} mixed` : 'All followed'} />
+        <LegendItem color={flagged ? 'bg-warning' : 'bg-success'} text={flagged || 'All good'} />
       </div>
     </div>
   );

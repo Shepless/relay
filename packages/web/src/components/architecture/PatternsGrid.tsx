@@ -22,15 +22,24 @@ const MIXED_CARD_STYLE: CSSProperties = {
 const mixedCountOf = (pattern: ArchitecturePattern): number =>
   pattern.driftCount > 0 ? pattern.driftCount : pattern.driftingFiles.length;
 
-/** `Followed`, or how many files do it differently. */
+/** `Good`, `Worth rethinking`, or how many files do it differently. */
 export function conventionStatusOf(pattern: ArchitecturePattern): string {
-  if (pattern.status !== 'drifting') return 'Followed';
+  if (pattern.status !== 'mixed') return pattern.status === 'good' ? 'Good' : 'Worth rethinking';
   const count = mixedCountOf(pattern);
   return count > 0 ? `Mixed in ${count} ${count === 1 ? 'file' : 'files'}` : 'Mixed';
 }
 
-/** Builds a concise, plain-English brief handed to Lead Chat's composer for a convention some files don't follow. */
+/** Builds a concise, plain-English brief handed to Lead Chat's composer for a flagged convention. */
 function buildPatternBrief(pattern: ArchitecturePattern): string {
+  if (pattern.status === 'rethink') {
+    return [
+      `The Architecture map says the "${pattern.title}" approach is worth rethinking.`,
+      'First check whether a simpler or safer approach fits, then propose a small, safe slice.',
+      '',
+      `Approach (${pattern.category}): ${pattern.rule}`,
+      ...(pattern.files.length > 0 ? [`Files to inspect: ${pattern.files.join(', ')}`] : []),
+    ].join('\n');
+  }
   const count = mixedCountOf(pattern);
   const targets = pattern.driftingFiles.length > 0 ? pattern.driftingFiles : pattern.files;
   const lines = [
@@ -47,8 +56,8 @@ function PatternCard({ projectId, pattern }: {
   readonly projectId: string;
   readonly pattern: ArchitecturePattern;
 }) {
-  const mixed = pattern.status === 'drifting';
-  const files = mixed && pattern.driftingFiles.length > 0 ? pattern.driftingFiles : pattern.files;
+  const flagged = pattern.status !== 'good';
+  const files = pattern.status === 'mixed' && pattern.driftingFiles.length > 0 ? pattern.driftingFiles : pattern.files;
   const overflow = files.length - MAX_FILE_CHIPS;
   return (
     <article
@@ -56,15 +65,15 @@ function PatternCard({ projectId, pattern }: {
       data-pattern-id={pattern.id}
       data-pattern-status={pattern.status}
       className="flex min-w-0 flex-col gap-1.5 rounded-[var(--radius-lg)] border border-edge bg-card px-4 py-3.5"
-      style={mixed ? MIXED_CARD_STYLE : undefined}
+      style={flagged ? MIXED_CARD_STYLE : undefined}
     >
       <div className="flex items-center gap-2.5">
         <span className="relay-overline truncate text-muted-foreground">{pattern.category}</span>
         <span className={cn(
           'ml-auto inline-flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap',
-          mixed ? 'text-warning' : 'text-muted-foreground',
+          flagged ? 'text-warning' : 'text-muted-foreground',
         )}>
-          <Icon name={mixed ? 'triangle-alert' : 'circle-check'} size={14} className={mixed ? 'text-warning' : 'text-success'} />
+          <Icon name={flagged ? 'triangle-alert' : 'circle-check'} size={14} className={flagged ? 'text-warning' : 'text-success'} />
           {conventionStatusOf(pattern)}
         </span>
       </div>
@@ -72,7 +81,7 @@ function PatternCard({ projectId, pattern }: {
       <h3 className="m-0 text-[14px] leading-5 font-semibold text-foreground">{pattern.title}</h3>
       <p className="m-0 text-[12.5px] leading-[18px] text-muted-foreground">{pattern.rule}</p>
 
-      {(files.length > 0 || mixed) && (
+      {(files.length > 0 || flagged) && (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           {files.slice(0, MAX_FILE_CHIPS).map((file) => (
             <span
@@ -87,7 +96,7 @@ function PatternCard({ projectId, pattern }: {
               +{overflow}
             </span>
           )}
-          {mixed && (
+          {flagged && (
             <Button
               variant="outline"
               size="sm"
@@ -114,7 +123,7 @@ export function PatternsGrid({ projectId, patterns }: PatternsGridProps) {
           Conventions spotted in code
         </h2>
         <p className="mt-0.5 mb-0 text-[13px] leading-[18px] text-muted-foreground">
-          Habits the AI review noticed, and where some files do it differently.
+          Approaches the AI review noticed, and whether each one is a good idea.
         </p>
       </div>
       <div role="list" className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
