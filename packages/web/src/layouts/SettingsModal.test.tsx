@@ -88,6 +88,9 @@ test('opening Settings over a page is one Back entry and closing steps back over
   expect(window.history.length).toBe(length + 1);
   expect(modal()).not.toBeNull();
   click(buttonNamed('Close', modal() as HTMLElement));
+  // Shut before Back lands, so a swipe close is never taken for a refused one
+  expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=server');
+  expect(modal()).toBeNull();
   await settleBack();
   expect(window.location.hash).toBe('#/p/p1/work?tab=board');
   expect(modal()).toBeNull();

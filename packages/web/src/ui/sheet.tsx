@@ -1,5 +1,6 @@
 import * as SheetPrimitive from '@radix-ui/react-dialog';
 import { useCallback, useEffect, useRef, type ComponentProps, type PointerEvent as ReactPointerEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { cn } from './cn';
 import { floatingSurface } from './popover';
 
@@ -109,7 +110,7 @@ function clearOverlayMotion(overlay: HTMLElement | null) {
   if (!overlay) return;
   overlay.style.opacity = '';
   overlay.style.transition = '';
-  overlay.style.animation = '';
+  overlay.style.animationName = '';
   overlay.style.visibility = '';
 }
 
@@ -117,17 +118,11 @@ function clearSheetMotion(el: HTMLDivElement | null, overlay?: HTMLElement | nul
   if (el) {
     el.style.transform = '';
     el.style.transition = '';
-    el.style.animation = '';
+    el.style.animationName = '';
     el.style.visibility = '';
     el.style.opacity = '';
   }
   clearOverlayMotion(overlay ?? findSheetOverlay(el));
-}
-
-function restoreOpenAnimations(el: HTMLElement, overlay: HTMLElement | null) {
-  if (el.style.animation === 'none') el.style.animation = '';
-  if (overlay && overlay.style.animation === 'none') overlay.style.animation = '';
-  settleOpenAnimations(el, overlay);
 }
 
 /**
@@ -240,10 +235,21 @@ function hideDismissed(el: HTMLElement, overlay: HTMLElement | null, transform: 
   el.style.transform = transform;
   for (const node of overlay ? [el, overlay] : [el]) {
     node.style.transition = '';
-    node.style.animation = 'none';
+    node.style.animationName = 'none';
     node.style.visibility = 'hidden';
     node.style.opacity = '0';
   }
+}
+
+/** Undoes `hideDismissed` after a refused close, at the offset it was hidden at and with the scrim still clear. */
+function revealRefused(el: HTMLElement, overlay: HTMLElement | null) {
+  el.style.opacity = '';
+  for (const node of overlay ? [el, overlay] : [el]) {
+    node.style.animationName = '';
+    node.style.visibility = '';
+  }
+  // Giving the keyframes their name back restarts them, so finish them before the snap-back glide.
+  settleOpenAnimations(el, overlay);
 }
 
 function capturePointer(target: HTMLElement, pointerId: number) {
@@ -356,13 +362,8 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     clearReset();
     const overlay = overlayRef.current ?? findSheetOverlay(el);
     overlayRef.current = overlay;
+    if (dismissedRef.current === el) revealRefused(el, overlay);
     dismissedRef.current = null;
-    el.style.visibility = '';
-    el.style.opacity = '';
-    if (overlay) overlay.style.visibility = '';
-    if (el.style.animation === 'none' || overlay?.style.animation === 'none') {
-      restoreOpenAnimations(el, overlay);
-    }
     const durationMs = readDurationMs(el, '--overlay-open');
     if (durationMs === 0) {
       clearSheetMotion(el, overlay);
@@ -389,7 +390,9 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
       if (el.dataset.state !== 'open') return;
       dismissedRef.current = el;
       hideDismissed(el, overlay, transform);
-      onOpenChange?.(false);
+      // A glide ends just before the frame's rAF callbacks, but React would commit the close in a later task, so the
+      // check below would take every accepted close for a refused one. Commit it now.
+      flushSync(() => onOpenChange?.(false));
       if (!el.isConnected || el.dataset.state !== 'open') return;
       // A controlled parent may refuse the close (e.g. a dirty-form guard); re-check before the next frame paints.
       const frame = window.requestAnimationFrame(() => {

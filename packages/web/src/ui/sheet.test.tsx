@@ -8,6 +8,7 @@ import { Sheet, SheetContent, SheetTitle, useSheetSwipe } from './sheet';
 
 let root: Root | null = null;
 afterEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   act(() => root?.unmount());
   root = null;
   document.body.innerHTML = '';
@@ -46,7 +47,7 @@ function stubAnimationFinish(el: HTMLElement) {
 }
 
 function expectHidden(...nodes: HTMLElement[]) {
-  for (const node of nodes) expect([node.style.visibility, node.style.opacity, node.style.animation]).toEqual(['hidden', '0', 'none']);
+  for (const node of nodes) expect([node.style.visibility, node.style.opacity, node.style.animationName]).toEqual(['hidden', '0', 'none']);
 }
 
 /** jsdom has no WAAPI: records each `animate` call and hands back a controllable handle. */
@@ -193,7 +194,7 @@ test('bottom sheet release past 50% glides continuously from dragged offset to f
 
   const animationsBeforeClose: string[] = [];
   onOpenChange.mockImplementation(() => {
-    animationsBeforeClose.push(el.style.animation, scrim.style.animation);
+    animationsBeforeClose.push(el.style.animationName, scrim.style.animationName);
   });
 
   // Completing via transitionend finalizes immediately and suppresses close keyframes before onOpenChange(false)
@@ -274,6 +275,8 @@ test('controlled parent refusing close restores animations and snaps sheet and s
   const scrim = overlay();
   stubRect(el, 390, 400);
   const finishSheet = stubAnimationFinish(el);
+  const nameAtFinish: string[] = [];
+  finishSheet.mockImplementation(() => nameAtFinish.push(el.style.animationName));
   const finishScrim = stubAnimationFinish(scrim);
 
   act(() => {
@@ -284,14 +287,16 @@ test('controlled parent refusing close restores animations and snaps sheet and s
   });
   act(() => vi.advanceTimersByTime(150));
   expect(onOpenChange).toHaveBeenCalledTimes(1);
-  expect(el.style.animation).toBe('none');
-  expect(scrim.style.animation).toBe('none');
+  expect(el.style.animationName).toBe('none');
+  expect(scrim.style.animationName).toBe('none');
 
   act(() => vi.advanceTimersToNextFrame());
-  expect(el.style.animation).toBe('');
-  expect(scrim.style.animation).toBe('');
+  expect(el.style.animationName).toBe('');
+  expect(scrim.style.animationName).toBe('');
   expect(finishSheet).toHaveBeenCalled();
   expect(finishScrim).toHaveBeenCalled();
+  // The restored keyframes are finished before the glide, so the open slide never replays.
+  expect(nameAtFinish.at(-1)).toBe('');
   expect(el.style.transform).toBe('translate3d(0px, 0px, 0px)');
   expect(el.style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
   expect(scrim.style.opacity).toBe('1');
@@ -360,10 +365,10 @@ test('reduced motion (--overlay-close: 0ms and prefers-reduced-motion: reduce) c
   act(() => vi.advanceTimersToNextFrame());
   expect(el2.style.transform).toBe('');
   expect(el2.style.transition).toBe('');
-  expect(el2.style.animation).toBe('');
+  expect(el2.style.animationName).toBe('');
   expect(scrim2.style.opacity).toBe('');
   expect(scrim2.style.transition).toBe('');
-  expect(scrim2.style.animation).toBe('');
+  expect(scrim2.style.animationName).toBe('');
   expect(vi.getTimerCount()).toBeLessThanOrEqual(timersBeforeRefusal);
 });
 
@@ -406,5 +411,30 @@ test('with WAAPI, release glides run from the dragged offset without layout read
   expect(onOpenChange).toHaveBeenCalledTimes(1);
   expect(scrimCalls[1]!.handle.cancel).toHaveBeenCalled();
   expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+  expectHidden(el, scrim);
+});
+
+test('an accepted close stays hidden when the next frame runs before React would commit it on its own', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" onOpenChange={onOpenChange} />);
+  const el = content();
+  const scrim = overlay();
+  stubRect(el, 390, 400);
+  const glides = stubWaapi(el);
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    pointer(head(), 'pointermove', { clientY: 340 });
+    pointer(head(), 'pointerup', { clientY: 340 });
+  });
+
+  // Outside act() React schedules commits as it does in a browser: after this task, so after the frame below.
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+  glides[0]!.handle.onfinish?.();
+  vi.advanceTimersToNextFrame();
+  expect(onOpenChange).toHaveBeenCalledTimes(1);
+  expect(glides).toHaveLength(1);
+  expect(el.isConnected).toBe(false);
   expectHidden(el, scrim);
 });

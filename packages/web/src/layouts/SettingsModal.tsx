@@ -92,15 +92,22 @@ function useLast<T>(value: T | null): T | null {
 }
 
 /**
- * System settings as a modal over the page the location names, which stays mounted beneath it. Open exactly while the
- * location has a `settings` overlay, so the hash is the only state; Esc, Close and the scrim all replace it away. The
+ * System settings as a modal over the page the location names, which stays mounted beneath it. Open while the
+ * location has a `settings` overlay, so the hash is what opens it; Esc, Close and the scrim all replace it away. The
  * scrim leaves the desktop sidebar uncovered so the dock stays in reach: another icon switches section
  * and the open one toggles it closed. Nested sheets and dialogs stack above it, and Esc dismisses only the top one.
  */
 export function SettingsModal({ location, updateTo, render }: SettingsModalProps) {
   const phone = useMediaQuery(BELOW_MD);
   const overlay = useLast<SettingsOverlay>(location.settings);
-  const open = location.settings !== null;
+  // Closing may step Back, which lands tasks later; shut at once, or a swiped-away sheet reads that wait as a refusal and
+  // returns. Every navigation makes a new location, so this never outlives the one it closed.
+  const [closed, setClosed] = useState<AppLocation | null>(null);
+  const open = location.settings !== null && closed !== location;
+  const close = () => {
+    setClosed(location);
+    closeSettings(location);
+  };
   const returnFocus = useFocusReturn(open, overlay?.section ?? null);
   const [headerContainer, setHeaderContainer] = useState<HTMLElement | null>(null);
   const [tabActionsContainer, setTabActionsContainer] = useState<HTMLElement | null>(null);
@@ -118,7 +125,7 @@ export function SettingsModal({ location, updateTo, render }: SettingsModalProps
       <Tabs value={activeTab ?? ''} onValueChange={(tab) => tab && navigate(settingsOverlayHref(location, section, tab), { replace: true })}>
         <Modal
           open={open}
-          onOpenChange={(next) => !next && closeSettings(location)}
+          onOpenChange={(next) => !next && close()}
           size={section === 'workflows' ? 'settings-wide' : 'settings'}
           onPointerDownOutside={keepDockClicks}
           onCloseAutoFocus={returnFocus}
