@@ -1059,8 +1059,11 @@ test('artifact visual_qa keeps each capture under records/qa and shows it on the
     };
     shot = await call({ action: 'visual_qa', target: 'page.html', title: 'Home', viewports: ['mobile'], tints: ['dark'] });
     await call({ action: 'show_file', path: 'qa/home-mobile-dark.png' });
+    await call({ action: 'show_file', path: 'qa/annotated.jpg' });
   }, driver);
   writeFileSync(join(engine.dir, 'page.html'), '<main>hi</main>');
+  mkdirSync(join(engine.dir, 'records', 'qa'), { recursive: true });
+  writeFileSync(join(engine.dir, 'records', 'qa', 'annotated.jpg'), 'jpg');
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Check the page' });
 
   expect(shot).toEqual({
@@ -1070,7 +1073,10 @@ test('artifact visual_qa keeps each capture under records/qa and shows it on the
   expect(existsSync(join(engine.dir, 'records', 'qa', 'home-mobile-dark.png'))).toBe(true);
   const cards = engine.conn.prepare(`SELECT json_extract(payload_json, '$.text') AS text FROM items
     WHERE session_id = ? AND kind = 'notice' AND json_extract(payload_json, '$.noticeKind') = 'turn_artifact' ORDER BY ordinal`).all(engine.lead).map((row) => JSON.parse(String(row.text)));
-  expect(cards).toEqual(Array(2).fill({ type: 'screenshot', title: 'Home mobile dark', path: 'qa/home-mobile-dark.png' }));
+  expect(cards).toEqual([
+    ...Array(2).fill({ type: 'screenshot', title: 'Home mobile dark', path: 'qa/home-mobile-dark.png' }),
+    { type: 'screenshot', title: 'Annotated', path: 'qa/annotated.jpg' },
+  ]);
 
   // outside a chat turn nothing is shown, and the run still stands
   await expect(asLead(engine, 'artifact', { action: 'visual_qa', target: 'page.html', title: 'Home', viewports: ['mobile'] })).resolves.toMatchObject({ ok: true });

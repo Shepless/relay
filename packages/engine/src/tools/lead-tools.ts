@@ -93,11 +93,15 @@ function depsOf({ deps }: Args): string[] | undefined {
 const input = <N extends RpcName>(name: N, args: Args): RpcInput<N> => RPC_CATALOG[name].input.parse(args) as RpcInput<N>;
 
 /**
- * A path shaped like a project file (a Living Doc "docs/x.md", a design "designs/x.html", a report "reports/x.md", a Visual QA screenshot
- * "qa/x.png", an upload "uploads/x"), loosely: one that climbs or nests must still be refused as no saved record (`assertSavedRecord`), never
- * shown as a plain repository file.
+ * Whether `path` is shaped like a project file: a record folder, then a name that folder takes. Deliberately ignores
+ * what lies between, so one that climbs or nests is still refused as no saved record (`assertSavedRecord`), never shown
+ * as a plain repository file.
  */
-const LOOKS_LIKE_RECORD = /^(?:docs\/.+\.md|designs\/.+\.html|reports\/.+\.md|qa\/.+\.png|uploads\/.+)$/;
+function looksLikeRecord(path: string): boolean {
+  const [folder, ...rest] = path.split('/');
+  // the `x` keeps a hidden or dot-only name from reading as "no record"
+  return rest.length > 0 && recordKindOf(`${folder}/x${basename(path).slice(-100)}`) !== undefined;
+}
 /** Visual QA screenshots are kept in this folder of the records. */
 const QA_DIR = 'qa';
 
@@ -160,7 +164,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
     const selector = optionalText(args, 'waitForSelector');
     const target = text(args, 'target');
     // a saved design ("designs/x.html", as `save_design` answers) lives in the records, not the repo; the runner still keeps it inside that root
-    const root = target.startsWith('designs/') && LOOKS_LIKE_RECORD.test(target) ? places.recordsDir : places.repoDir;
+    const root = target.startsWith('designs/') && looksLikeRecord(target) ? places.recordsDir : places.repoDir;
     const result = await runVisualQa({
       target, root, outDir: join(places.recordsDir, QA_DIR),
       ...(title === undefined ? {} : { title }),
@@ -191,7 +195,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
       show_file: async (args, caller) => {
         const shown = text(args, 'path');
         const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
-        if (LOOKS_LIKE_RECORD.test(path)) await assertSavedRecord(places.recordsDir, path);
+        if (looksLikeRecord(path)) await assertSavedRecord(places.recordsDir, path);
         const found = recordKindOf(path);
         // A project file of any of the 5 kinds opens as its own card through its record URL; anything else is a repo file.
         const card: TurnArtifact = found !== undefined

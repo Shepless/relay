@@ -58,12 +58,13 @@ test('the right token earns a signed session cookie; a wrong, expired, rotated o
   expect(gate.activeSessionCount()).toBe(0);
 });
 
-test('logout clears the cookie and forgets the session', async () => {
+test('logout clears the cookie and the same signed cookie is never re-admitted', async () => {
   const gate = make();
   const cookie = cookieFrom(await unlock(gate, TOKEN));
   const out: Out = { status: 0, headers: {}, body: '' };
   gate.logout(req('203.0.113.9', { cookie }), res(out));
   expect(out.headers['set-cookie']).toContain('Max-Age=0');
+  expect(await ask(gate, '203.0.113.9', { cookie })).toBeNull();
   expect(gate.activeSessionCount()).toBe(0);
 });
 

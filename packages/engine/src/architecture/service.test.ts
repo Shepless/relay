@@ -506,6 +506,8 @@ test('an ACP architecture review grants only one-time reads and stays out of cha
             const toolCall = { toolCallId: String(answers.length), kind };
             answers.push(await runner.peer.request('session/request_permission', { sessionId: 'review', toolCall, options }));
           }
+          runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'tool_call', toolCallId: 'read-home', title: `Read ${join(repoDir, HOME)}`, kind: 'read', status: 'completed' } });
+          await vi.waitFor(async () => expect((await service.get(30)).checking.steps?.find((s) => s.id === 'read')?.label).toBe(`Reading ${HOME}…`));
           runner.peer.notify('session/update', { sessionId: 'review', update: {
             sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, findings: [], approaches: [] }) },
           } });

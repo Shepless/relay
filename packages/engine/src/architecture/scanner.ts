@@ -414,7 +414,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const watchCount = files.filter((f) => f.tone === 'watch').length;
   return {
     scannerVersion: SCANNER_VERSION, commitSha: git.commitSha, historyUnavailable: git.historyUnavailable, hasBuildHistory,
-    truncated: skippedFolders.length > 0 || lineCounts.size < filePaths.length, skippedFolders, windowDays, scannedAt: nowMs, fileCount: files.length,
+    truncated: skippedFolders.length > 0, skippedFolders, windowDays, scannedAt: nowMs, fileCount: files.length,
     ...computeHealthPcts(files.length, watchCount), troubleCount: 0, watchCount,
     cycleCount: cycles.length, cycles, outdatedDocCount: outdatedDocs.length, outdatedDocs,
     parts: buildParts(discoveredParts, files), links: buildLinks(files, byFile), files,

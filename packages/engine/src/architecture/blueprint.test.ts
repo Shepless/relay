@@ -55,8 +55,11 @@ test('buildFallbackBlueprint synthesizes ordered tiers, roles, and verified boun
     expect.objectContaining({ fromRoleId: 'web', toRoleId: 'contract', busy: false, dashed: true, verified: true, count: 12 }),
   ]);
 
-  const view = resolveBlueprintView({ parts: SAMPLE_PARTS, links: SAMPLE_LINKS }, null, []);
-  expect(view.roles.find((r) => r.id === 'server')?.statusLabel).toBe('1 trouble spot');
+  // Health counts the findings on the part, whatever the scan's own part totals say.
+  const finding = { kind: 'fragile', label: 'Fragile', severity: 'trouble', subject: 'main.ts', path: 'packages/server/src/main.ts', partId: 'server', why: '', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, keptNote: null, source: 'architect' } as const;
+  const view = resolveBlueprintView({ parts: SAMPLE_PARTS, links: SAMPLE_LINKS }, null, [{ ...finding, key: 'a', linkedFiles: [] }]);
+  expect(view.roles.find((r) => r.id === 'server')).toMatchObject({ troubleCount: 1, watchCount: 0, tone: 'trouble', statusLabel: '1 trouble spot' });
+  expect(view.roles.find((r) => r.id === 'web')).toMatchObject({ watchCount: 0, tone: 'calm', statusLabel: 'Clean' });
   expect(view.patternSummary).toEqual({ goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 });
 });
 

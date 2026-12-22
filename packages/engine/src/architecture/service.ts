@@ -11,7 +11,7 @@ import { dialectFor } from '../dialects/registry';
 import { runGit } from '../git/git';
 import type { Leased } from '../pipeline/containment';
 import { defaultLeadRoute } from '../routing/router';
-import { messageOf } from '../views/chat-items';
+import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
@@ -661,7 +661,7 @@ export class ArchitectureService {
       if (!callRow || callRow.id === lastCallId) return;
       lastCallId = callRow.id;
       seenCalls = Math.min(seenCalls + 1, 8);
-      const label = extractToolCallLabel(new ItemPayloads(conn, blobs).read(callRow.id), this.options.repoDir);
+      const label = extractToolCallLabel(payloadOf(new ItemPayloads(conn, blobs).read(callRow.id)), this.options.repoDir);
       if (label) request.onProgress({ label, progressPct: 35 + seenCalls * 6, stage: 'reading' });
     }) ?? (() => undefined);
     try {

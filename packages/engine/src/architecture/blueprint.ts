@@ -397,9 +397,9 @@ function roleHealth(role: StoredBlueprintRole, partById: ReadonlyMap<string, Par
   const matching = findings.filter((f) => !f.keptAsIs && f.status !== 'may_be_fixed' && f.severity !== 'info' && (
     (wholePart && f.partId === wholePart.id) || role.paths.some((p) => f.path === p || f.path.startsWith(`${p}/`))
   ));
-  const troubleCount = wholePart ? wholePart.troubleCount : matching.filter((f) => f.severity === 'trouble').length;
-  const watchCount = wholePart ? wholePart.watchCount : matching.filter((f) => f.severity === 'watch').length;
-  return { troubleCount, watchCount, tone: wholePart ? wholePart.tone : groupTone(Math.max(1, matching.length), troubleCount, watchCount), statusLabel: statusLabelFor(troubleCount, watchCount, role.optional, role.kind) };
+  const troubleCount = matching.filter((f) => f.severity === 'trouble').length;
+  const watchCount = matching.filter((f) => f.severity === 'watch').length;
+  return { troubleCount, watchCount, tone: groupTone(Math.max(1, matching.length), troubleCount, watchCount), statusLabel: statusLabelFor(troubleCount, watchCount, role.optional, role.kind) };
 }
 
 const blueprintSource = (stored: Pick<ArchitectureScanSnapshot, 'parts' | 'links'>, review: ArchitectureReviewData | null) => {

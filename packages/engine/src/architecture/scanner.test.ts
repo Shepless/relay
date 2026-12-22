@@ -761,7 +761,7 @@ test('strips comments before imports, ignores compile-time cycles, excludes gene
   for (const gen of ['src/a_generated.h', 'src/b.pb.go', 'src/c_pb2.py', 'src/d.g.dart', 'src/e.freezed.dart', 'src/Form.Designer.cs']) {
     write(repo, gen, '// generated\n');
   }
-  // Oversized (>512 KB) file must be excluded from fileCount/healthPct while setting truncated: true
+  // Oversized (>512 KB) file must be excluded from fileCount/healthPct without marking the whole scan truncated
   write(repo, 'src/huge.ts', `export const big = "${'a'.repeat(520 * 1024)}";\n`);
   // Empty DB -> hasBuildHistory: false
   const dbDir = makeTemp('relay-arch-empty-db-');
@@ -774,7 +774,7 @@ test('strips comments before imports, ignores compile-time cycles, excludes gene
   // Base 1 + 1 ternary `?` (optional `b?:` and `c? :` ignored) = 2
   expect(byPath.get('src/ts_a.ts')?.complexity).toBe(2);
   expect(snap.cycleCount).toBe(0);
-  expect(snap.truncated).toBe(true);
+  expect(snap.truncated).toBe(false);
   expect(snap.hasBuildHistory).toBe(false);
   expect(byPath.has('src/huge.ts')).toBe(false);
   expect(snap.fileCount).toBe(9);

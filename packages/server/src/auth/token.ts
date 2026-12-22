@@ -25,6 +25,7 @@ export interface TokenGate extends AuthProvider {
 const SESSION_COOKIE = 'relay_session';
 const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const MAX_SESSIONS = 256;
+const MAX_REVOKED = 1024;
 const MAX_RATE_IPS = 1024;
 const RATE_LIMIT = 10;
 const RATE_WINDOW_MS = 60_000;
@@ -37,24 +38,48 @@ export function tokenProvider(options: TokenOptions): TokenGate {
   const now = options.now ?? Date.now;
   const expected = digest(options.token);
   const sessions = new Map<string, number>(); // sessionId -> expiry (epoch seconds), oldest first
+  const revoked = new Map<string, number>(); // logged-out sessionId -> expiry (epoch seconds)
+  let refusedThrough = 0; // cookies expiring at or before this are refused: their revocations may have been dropped
   const attempts = new Map<string, number[]>(); // ip -> attempt times, least recently used first
   const sign = (payload: string): string => createHmac('sha256', options.cookieSecret).update(payload).digest('base64url');
 
-  const liveSessions = (): number => {
+  const prune = (map: Map<string, number>): void => {
     const nowSec = now() / 1000;
-    for (const [id, exp] of sessions) if (exp <= nowSec) sessions.delete(id);
+    for (const [id, exp] of map) if (exp <= nowSec) map.delete(id);
+  };
+
+  const liveSessions = (): number => {
+    prune(sessions);
     return sessions.size;
   };
 
-  const verify = (cookie: string): boolean => {
+  /** The session a cookie names, if this host signed it and it has not expired. */
+  const parse = (cookie: string): { sessionId: string; exp: number } | null => {
     const parts = cookie.split('.');
-    if (parts.length !== 6 || parts[0] !== 'v1') return false;
+    if (parts.length !== 6 || parts[0] !== 'v1') return null;
     const [, generation, sessionId, , exp, mac] = parts as [string, string, string, string, string, string];
     const payload = parts.slice(0, 5).join('.');
-    if (!safeEqual(Buffer.from(mac), Buffer.from(sign(payload)))) return false;
-    if (Number(generation) !== options.generation || !(Number(exp) > now() / 1000)) return false;
-    if (!sessions.has(sessionId)) remember(sessionId, Number(exp));
+    if (!safeEqual(Buffer.from(mac), Buffer.from(sign(payload)))) return null;
+    if (Number(generation) !== options.generation || !(Number(exp) > now() / 1000)) return null;
+    return { sessionId, exp: Number(exp) };
+  };
+
+  const verify = (cookie: string): boolean => {
+    const session = parse(cookie);
+    if (!session || session.exp <= refusedThrough || revoked.has(session.sessionId)) return false;
+    if (!sessions.has(session.sessionId)) remember(session.sessionId, session.exp);
     return true;
+  };
+
+  /** Keeps a logged-out cookie refused until it expires. Over the cap it fails closed: the soonest-expiring go, with every cookie as old. */
+  const revoke = ({ sessionId, exp }: { sessionId: string; exp: number }): void => {
+    sessions.delete(sessionId);
+    prune(revoked);
+    revoked.set(sessionId, exp);
+    if (revoked.size <= MAX_REVOKED) return;
+    const [oldestId, oldestExp] = [...revoked].reduce((oldest, entry) => (entry[1] < oldest[1] ? entry : oldest));
+    revoked.delete(oldestId);
+    refusedThrough = Math.max(refusedThrough, oldestExp);
   };
 
   function remember(sessionId: string, exp: number): void {
@@ -107,8 +132,9 @@ export function tokenProvider(options: TokenOptions): TokenGate {
     },
     logout(req, res) {
       if (!isJson(req)) return reply(res, 415, { error: 'The body must be sent as application/json' });
-      const sessionId = cookieOf(req.headers)?.split('.')[2];
-      if (sessionId !== undefined) sessions.delete(sessionId);
+      const cookie = cookieOf(req.headers);
+      const session = cookie === undefined ? null : parse(cookie); // only a cookie signed here may take up room
+      if (session) revoke(session);
       reply(res, 200, { ok: true }, { 'set-cookie': `${SESSION_COOKIE}=${attrs(req, 0)}` });
     },
   };
