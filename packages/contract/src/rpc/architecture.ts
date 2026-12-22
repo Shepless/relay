@@ -225,6 +225,8 @@ const architectureCheckingStep = object({
   detail: optional(nullable(string())),
 });
 
+const reviewDepth = oneOf(['fast', 'deep']);
+
 const architectureCheckingProgress = object({
   active: boolean(),
   total: count,
@@ -234,9 +236,12 @@ const architectureCheckingProgress = object({
   error: nullable(string()),
   steps: optional(array(architectureCheckingStep)),
   progressPct: optional(number({ integer: true, min: 0, max: 100 })),
+  /** How the running (or last run) review was started, and the model it was routed to. */
+  depth: optional(reviewDepth),
+  runner: optional(string(1)),
+  model: optional(string(1)),
+  effort: optional(nullable(string())),
 });
-
-const reviewDepth = oneOf(['fast', 'deep']);
 
 const architectureReviewMeta = object({
   reviewCommitId: nullable(string()),

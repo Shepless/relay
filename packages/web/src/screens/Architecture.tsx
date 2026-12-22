@@ -1,6 +1,6 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CheckingCard, reviewErrorCopy, UpdateFailedCard } from '../components/architecture/MapStatus';
+import { CheckingCard, CheckingModel, ReviewedModel, reviewErrorCopy, UpdateFailedCard } from '../components/architecture/MapStatus';
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import { PatternsTab } from '../components/architecture/PatternsTab';
@@ -91,13 +91,32 @@ function tabItems(phone: boolean, openCount: number) {
   ];
 }
 
+/** The running update: its mode, and the model once the engine reports which one the review is on. */
+function activeMeta(checking: ArchitectureView['checking'], phone: boolean): ReactNode {
+  const named = checking.active && Boolean(checking.model);
+  const updating = named && phone ? 'Updating' : 'Updating map & patterns…';
+  return (
+    <>
+      <Spinner size={14} className="shrink-0 text-primary" />
+      <span className={named ? 'shrink-0 text-foreground' : 'truncate text-foreground'}>{checking.active && checking.depth === 'deep' ? 'Deep audit' : updating}</span>
+      {named && <><span aria-hidden>·</span><CheckingModel checking={checking} compact={phone} /></>}
+    </>
+  );
+}
+
 function headerMeta(mapped: ArchitectureView | null, active: boolean, phone: boolean): ReactNode {
-  if (active && mapped) return <><Spinner size={14} className="shrink-0 text-primary" /><span className="truncate text-foreground">Updating map &amp; patterns…</span></>;
+  if (active && mapped) return activeMeta(mapped.checking, phone);
   if (!mapped || mapped.scannedAt === null) return undefined;
   const coverage = coverageOf(mapped);
   // A phone header has room for one fact, and the coverage is the one the owner cannot see elsewhere.
   const facts = phone && coverage ? coverage : [coverage, freshnessOf(mapped, mapped.scannedAt)].filter(Boolean).join(' · ');
-  return <span className="truncate tabular-nums">{facts}</span>;
+  const model = phone ? null : mapped.review?.model;
+  return (
+    <>
+      {model && <><ReviewedModel stored={model} /><span aria-hidden>·</span></>}
+      <span className="truncate tabular-nums">{facts}</span>
+    </>
+  );
 }
 
 const DEEP_AUDIT_LABEL = (

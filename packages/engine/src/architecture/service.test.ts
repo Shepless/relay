@@ -1068,6 +1068,30 @@ test('cancel prevents a queued Architect launch and terminates a running ACP pro
   expect(conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
 });
 
+test('checking names the depth and routed model from the start of a review and through its progress', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  const { entered, started } = runnerEntry();
+  const deep = { runner: 'codex', model: 'gpt-6.3-astra', effort: 'high' } as const;
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir,
+    snapshots: () => ({ ...architectSnapshots(), config: { settings: { ...architectSnapshots().config.settings, architectureDeepModel: deep } } }),
+    analyzeRunner: ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      entered();
+    }),
+  });
+  cleanups.push(() => { void service.close(); });
+
+  const running = service.analyze(30, 'deep');
+  expect((await service.get(7)).checking).toMatchObject({ active: true, depth: 'deep', ...deep });
+  await started;
+  const progress = (await service.get(30)).checking;
+  expect(progress).toMatchObject({ active: true, depth: 'deep', ...deep });
+  expect(progress.steps?.length).toBeGreaterThan(0);
+  await service.cancel(30);
+  await running;
+});
+
 test('setEnabled(true) auto-starts initial blueprint, streams checking steps, supports cancel, and keeps vital signs on quota failure', async () => {
   const { repoDir, recordsDir, conn } = makeFixture();
   conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');

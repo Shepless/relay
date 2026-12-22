@@ -4,6 +4,7 @@ import { cn } from '../../ui/cn';
 import { Button } from '../relay/Button';
 import { Callout } from '../relay/Extras';
 import { Icon, Spinner } from '../relay/Icon';
+import { ModelBadge } from '../relay/StepRunner';
 import type { ArchitectureView } from './tone';
 
 const REVIEW_CAUSES: readonly (readonly [RegExp, string])[] = [
@@ -16,6 +17,18 @@ const REVIEW_CAUSES: readonly (readonly [RegExp, string])[] = [
 /** Plain words for a failed AI review; the provider's raw error never reaches the page. */
 export const reviewErrorCopy = (raw: string): string =>
   REVIEW_CAUSES.find(([pattern]) => pattern.test(raw))?.[1] ?? 'The AI review stopped before it was done.';
+
+/** The model a running review was routed to; nothing until the engine names one. */
+export function CheckingModel({ checking, compact = false }: { readonly checking: ArchitectureView['checking']; readonly compact?: boolean }) {
+  if (!checking.model) return null;
+  return <ModelBadge model={checking.model} runner={checking.runner} effort={compact ? undefined : checking.effort ?? undefined} size={14} />;
+}
+
+/** The model of a saved review, stored as `<runner>/<model>`; the model id may hold slashes of its own. */
+export function ReviewedModel({ stored }: { readonly stored: string }) {
+  const slash = stored.indexOf('/');
+  return <ModelBadge model={stored.slice(slash + 1)} runner={slash < 0 ? undefined : stored.slice(0, slash)} size={14} />;
+}
 
 function StepIcon({ status }: { readonly status: 'pending' | 'running' | 'done' | 'failed' | 'checking' }) {
   if (status === 'done') return <Icon name="check" size={14} className="text-success" />;
@@ -34,7 +47,15 @@ export function CheckingCard({ checking }: { readonly checking: ArchitectureView
     <section aria-label="Mapping progress" aria-live="polite" className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-edge bg-card p-4 tabular-nums">
       <div className="flex items-center gap-3">
         <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-primary/13 text-primary"><Spinner size={16} /></span>
-        <h2 className="m-0 min-w-0 flex-1 text-[14px] leading-5 font-semibold text-foreground">{heading}</h2>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <h2 className="m-0 text-[14px] leading-5 font-semibold text-foreground">{heading}</h2>
+          {checking.model && (
+            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="shrink-0">{checking.depth === 'deep' ? 'Deep audit' : 'Fast'} ·</span>
+              <CheckingModel checking={checking} />
+            </div>
+          )}
+        </div>
         <span className="text-xs text-muted-foreground">{hasSteps ? `${pct}%` : `${checking.done}/${checking.total}`}</span>
       </div>
       <div role="progressbar" aria-label="Mapping progress" aria-valuenow={hasSteps ? pct : checking.done} aria-valuemin={0} aria-valuemax={hasSteps ? 100 : Math.max(1, checking.total)} className="h-1.5 overflow-hidden rounded-full bg-track">

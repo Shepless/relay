@@ -355,7 +355,11 @@ export class ArchitectureService {
       return active.work;
     }
     const controller = new AbortController();
-    this.checking = { ...idleChecking(), active: true, startedAt: this.now() };
+    const route = this.options.snapshots ? architectureRoute(this.options.snapshots(), depth) : null;
+    this.checking = {
+      ...idleChecking(), active: true, startedAt: this.now(), depth,
+      ...(route ? { runner: route.runner, model: route.model, effort: route.effort ?? null } : {}),
+    };
     const work = Promise.allSettled(this.pendingAnalyses()).then(() => {
       this.abort.signal.throwIfAborted();
       return this.performAnalyze(windowDays, controller.signal, depth);
@@ -685,7 +689,7 @@ export class ArchitectureService {
       const scoped = isIncremental(depth, priorReview);
       const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
-      this.checking = { active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
+      this.checking = { ...this.checking, active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
       const execute = () => this.runAnalyzePasses({ rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, reads: [] }, due.map);
       return this.options.lease ? await this.options.lease(execute, signal) : await execute();
     } catch (error) {

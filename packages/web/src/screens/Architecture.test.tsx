@@ -711,3 +711,28 @@ test('the header offers a Deep audit beside Update and says how much of the code
   expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze', depth: 'deep' }]);
   expect(text()).toContain('Deep audit · 94/515 files read');
 });
+
+test.each([
+  { phone: false, depth: 'fast' as const, runner: 'agy', model: 'gemini-neon', effort: 'medium', header: 'Updating map & patterns…·Gemini Neon · Medium' },
+  { phone: true, depth: 'deep' as const, runner: 'codex', model: 'gpt-6.3-astra', effort: 'high', header: 'Deep audit·GPT-6.3 Astra' },
+])('a running $depth review names its model in the header, with effort only on desktop', async ({ phone, header, ...run }) => {
+  const screen = renderPage(phone);
+  await screen.answer('architecture.get', sampleView({ checking: { ...sampleView().checking, active: true, total: 3, startedAt: NOW, ...run } }));
+  expect(text()).toContain(header);
+  if (phone) expect(text()).not.toContain('High');
+});
+
+test('the first review names its model on the progress card', async () => {
+  const screen = renderPage(false);
+  const checking = { ...sampleView().checking, active: true, total: 3, startedAt: NOW, depth: 'deep' as const, runner: 'codex', model: 'gpt-6.3-astra', effort: 'high' };
+  await screen.answer('architecture.get', emptyView({ checking }));
+  expect(document.body.querySelector('[aria-label="Mapping progress"]')?.textContent).toContain('Deep audit ·GPT-6.3 Astra · High');
+});
+
+test.each([false, true])('an idle header names the last review model on desktop only (phone: %s)', async (phone) => {
+  const screen = renderPage(phone);
+  const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'codex/gpt-6.3-astra', systemSummary: '', depth: 'deep' as const, filesRead: 94 };
+  await screen.answer('architecture.get', sampleView({ review }));
+  expect(text()).toContain('Deep audit · 94/515 files read');
+  expect(text().includes('GPT-6.3 Astra')).toBe(!phone);
+});
