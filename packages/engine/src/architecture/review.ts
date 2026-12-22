@@ -72,6 +72,8 @@ export interface ArchitectureReviewData {
   /** How the quality review ran, and how many scanned files the AI opened; absent on older reviews. */
   readonly depth?: ReviewDepth;
   readonly filesRead?: number;
+  /** Whether the stored results still hold a Deep audit's, which outlives the Fast updates added on top of it. */
+  readonly includesAudit?: boolean;
   readonly tiers?: readonly ArchitectureTier[];
   readonly roles?: readonly StoredBlueprintRole[];
   readonly flows?: readonly ArchitectureFlow[];

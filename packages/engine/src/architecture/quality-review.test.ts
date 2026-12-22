@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { buildRepoInventory, computePatternSummary, resolveBlueprintView } from './blueprint';
-import { mergeDeepReplies, planDeepPasses } from './deep-review';
+import { mergeDeepReplies, planDeepPasses, unjudgedResults } from './deep-review';
+import { mergeScopedQuality, scopeReview } from './freshness';
 import { buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse } from './quality-review';
 
 const FILE = 'src/run.ts';
@@ -181,4 +182,34 @@ test('deep replies merge into one: repeats join, and the ceiling is higher than 
   const { semanticFindings } = await finishQualityReview(repoDir, merged, [], MAX_DEEP_FINDINGS);
   expect(semanticFindings).toHaveLength(20);
   expect(new Set(semanticFindings.map((finding) => finding.quote)).size).toBe(20);
+});
+
+test('results beyond what one pass can be asked about are kept, not dropped, by a Fast update and by an audit', () => {
+  const paths = Array.from({ length: 20 }, (_, i) => `p/f${i}.ts`);
+  const semanticFindings = paths.map((path, i) => ({
+    key: `k${i}`, kind: 'fragile' as const, label: 'Fragile', severity: 'watch' as const, subject: path, path, why: 'why', linkedFiles: [], status: 'open' as const,
+  }));
+  const patterns = paths.slice(0, 16).map((path, i) => (
+    { id: `a${i}`, category: 'Adapter', title: `A${i}`, rule: '', files: [path], status: 'good' as const, driftCount: 0, driftingFiles: [] }
+  ));
+  const prior = { reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, semanticFindings, patterns };
+  const stored = { parts: [{ id: 'p', name: 'P', path: 'p' }], files: paths.map((path) => ({ partId: 'p', path, lines: 1 })) } as never;
+
+  const scope = scopeReview(prior, [], paths.slice(0, 12));
+  const passes = planDeepPasses(stored, [], prior, paths);
+  for (const [asked, kept] of [
+    [scope.promptReview, scope], [passes[0]!.priorReview!, unjudgedResults(stored, prior, passes, [])],
+  ] as const) {
+    const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], priorReview: asked });
+    for (const { key } of asked.semanticFindings!) expect(prompt).toContain(`id="${key}"`);
+    for (const { id } of asked.patterns!) expect(prompt).toContain(`id="${id}"`);
+    // The AI confirms everything it was shown, so nothing may go missing.
+    const all = mergeScopedQuality(kept, { semanticFindings: asked.semanticFindings!, patterns: asked.patterns! });
+    expect(all.semanticFindings).toHaveLength(20);
+    expect(all.patterns).toHaveLength(16);
+    // It repeats nothing, so only what it was shown goes.
+    const rest = mergeScopedQuality(kept, { semanticFindings: [], patterns: [] });
+    expect(rest.semanticFindings).toHaveLength(12);
+    expect(rest.patterns).toHaveLength(6);
+  }
 });

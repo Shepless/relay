@@ -97,7 +97,7 @@ export function buildQualityReviewPrompt(input: {
   readonly inventory: RepoInventory; readonly candidates: readonly ArchitectureCandidate[];
   /** Scanned source files only, so docs and lockfiles never crowd code out of the list. */
   readonly changedPaths: readonly string[]; readonly priorReview?: ArchitectureReviewData | null;
-  /** A daily refresh: only the changed code is judged, and everything else already stored is kept. */
+  /** A Fast update after an audit: only the changed code is judged, and everything else already stored is kept. */
   readonly scoped?: boolean;
   readonly focus?: ReviewFocus;
 }): string {

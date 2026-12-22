@@ -82,11 +82,8 @@ export function shouldAutoRefreshDaily(input: {
   return isReviewVersionStale(review) || input.mapChanged || input.changedPaths.some((path) => input.trackedPaths.has(path));
 }
 
-/** Whether a review holds more than one Fast pass could, so a Fast update must add to it rather than replace it. */
-export const isAuditReview = (review: ArchitectureReviewData): boolean =>
-  review.depth === 'deep' || (review.semanticFindings?.length ?? 0) > MAX_FINDINGS || (review.patterns?.length ?? 0) > MAX_APPROACHES;
-
-/** Splits a review and its candidates into what a Fast update after an audit asks about again and what it keeps untouched. */
+/** Splits a review and its candidates into what a Fast update after an audit asks about again and what it keeps untouched.
+ *  Anything beyond what one pass can answer for is kept too: a finding is dropped only when the AI was asked about it. */
 export function scopeReview(
   review: ArchitectureReviewData, candidates: readonly ArchitectureCandidate[], changedPaths: readonly string[],
 ) {
@@ -94,8 +91,8 @@ export function scopeReview(
   const touches = (paths: readonly string[]): boolean => paths.some((path) => changed.has(path));
   const findings = review.semanticFindings ?? [];
   const patterns = review.patterns ?? [];
-  const asked = findings.filter((finding) => finding.status === 'may_be_fixed' || touches(filesOf(finding)));
-  const askedPatterns = patterns.filter((pattern) => touches(patternFiles(pattern)));
+  const asked = findings.filter((finding) => finding.status === 'may_be_fixed' || touches(filesOf(finding))).slice(0, MAX_FINDINGS);
+  const askedPatterns = patterns.filter((pattern) => touches(patternFiles(pattern))).slice(0, MAX_APPROACHES);
   return {
     promptReview: { ...review, semanticFindings: asked, patterns: askedPatterns },
     candidates: candidates.filter((candidate) => touches([candidate.path, ...candidate.linkedFiles])),
@@ -104,17 +101,24 @@ export function scopeReview(
   };
 }
 
+export interface KeptResults { readonly keptFindings: readonly Finding[]; readonly keptPatterns: readonly ArchitecturePattern[] }
+
+/** New results give way to kept ones at the ceiling, but always get at least one pass's worth of room. */
+const roomFor = (kept: readonly unknown[], ceiling: number, onePass: number): number => Math.max(onePass, ceiling - kept.length);
+
 /** New verdicts win; a finding or approach that was asked about and not repeated is dropped. */
 export function mergeScopedQuality(
-  scope: Pick<ReturnType<typeof scopeReview>, 'keptFindings' | 'keptPatterns'>,
+  kept: KeptResults,
   quality: { readonly semanticFindings: readonly Finding[]; readonly patterns: readonly ArchitecturePattern[] },
 ): { semanticFindings: Finding[]; patterns: ArchitecturePattern[] } {
-  const keys = new Set(quality.semanticFindings.map((finding) => finding.key));
-  const ids = new Set(quality.patterns.map((pattern) => pattern.id));
+  const findings = quality.semanticFindings.slice(0, roomFor(kept.keptFindings, MAX_DEEP_FINDINGS, MAX_FINDINGS));
+  const patterns = quality.patterns.slice(0, roomFor(kept.keptPatterns, MAX_DEEP_APPROACHES, MAX_APPROACHES));
+  const keys = new Set(findings.map((finding) => finding.key));
+  const ids = new Set(patterns.map((pattern) => pattern.id));
   const trouble = (finding: Finding): number => Number(finding.severity === 'trouble');
   return {
-    semanticFindings: [...quality.semanticFindings, ...scope.keptFindings.filter((finding) => !keys.has(finding.key))]
+    semanticFindings: [...findings, ...kept.keptFindings.filter((finding) => !keys.has(finding.key))]
       .sort((a, b) => trouble(b) - trouble(a)).slice(0, MAX_DEEP_FINDINGS),
-    patterns: [...quality.patterns, ...scope.keptPatterns.filter((pattern) => !ids.has(pattern.id))].slice(0, MAX_DEEP_APPROACHES),
+    patterns: [...patterns, ...kept.keptPatterns.filter((pattern) => !ids.has(pattern.id))].slice(0, MAX_DEEP_APPROACHES),
   };
 }

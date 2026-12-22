@@ -17,9 +17,9 @@ import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
   fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
-import { mergeDeepReplies, planDeepPasses, type QualityPass } from './deep-review';
+import { mergeDeepReplies, planDeepPasses, unjudgedResults, type QualityPass } from './deep-review';
 import {
-  AUTO_REFRESH_RETRY_MS, isAuditReview, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
+  AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
 } from './freshness';
 import {
   buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, type QualityReviewReply,
@@ -170,7 +170,7 @@ const isMapDue = (stored: StoredSnapshot, review: ArchitectureReviewData | null)
   !review?.systemSummary || !review.roles?.length || review.mapSignature !== mapSignature(stored.parts, stored.links);
 
 /** What a map saved before any quality review carries in place of quality results. */
-const NO_QUALITY_YET = { patterns: [], semanticFindings: [], reviewCommitId: null, reviewedAt: 0, model: null, blueprintVersion: 0 };
+const NO_QUALITY_YET = { patterns: [], semanticFindings: [], reviewCommitId: null, reviewedAt: 0, model: null, blueprintVersion: 0, includesAudit: false };
 
 /** The map is redrawn only when it is missing or the parts or their links changed; quality follows any code change. */
 function duePasses(stored: StoredSnapshot, review: ArchitectureReviewData | null, changedPaths: readonly string[], depth: ReviewDepth) {
@@ -194,9 +194,9 @@ function collectCheckingFiles(
   return [...seen].map((path) => ({ path, name: basename(path), status: 'pending' }));
 }
 
-/** A Fast update keeps what an audit found outside the changed code. An outdated or unfinished review is redone whole. */
+/** A Fast update keeps what an audit found outside the changed code. An outdated review is redone whole. */
 const isIncremental = (depth: ReviewDepth, prior: ArchitectureReviewData | null): boolean =>
-  depth === 'fast' && prior !== null && isAuditReview(prior) && !isReviewVersionStale(prior) && !prior.qualityPending;
+  depth === 'fast' && prior?.includesAudit === true && !isReviewVersionStale(prior);
 
 /** One pass for Fast, over what `scope` asks about; one per major part for Deep. */
 function planPasses(
@@ -251,7 +251,7 @@ export class ArchitectureService {
   private readonly scanTimers = new Map<ArchitectureWindowDays, NodeJS.Timeout>();
   private readonly scans = new Map<ArchitectureWindowDays, Promise<void>>();
   private readonly rescanPending = new Set<ArchitectureWindowDays>();
-  private readonly analyses = new Map<ArchitectureWindowDays, { work: Promise<ArchitectureView>; controller: AbortController }>();
+  private readonly analyses = new Map<ArchitectureWindowDays, { work: Promise<ArchitectureView>; controller: AbortController; depth: ReviewDepth }>();
   /** Windows whose next saved scan follows a merge, and so may start the daily refresh. */
   private readonly mergedWindows = new Set<ArchitectureWindowDays>();
   /** When a merge may retry a failed daily refresh. Kept in memory: after a restart the 24-hour wait simply applies. */
@@ -348,7 +348,12 @@ export class ArchitectureService {
   private startAnalysis(requestedWindow: ArchitectureWindowDays | undefined, depth: ReviewDepth): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     const active = this.analyses.get(windowDays);
-    if (active && !active.controller.signal.aborted) return active.work;
+    if (active && !active.controller.signal.aborted) {
+      if (depth === 'deep' && active.depth === 'fast') {
+        return Promise.reject(new Error('A Fast review is already running. Wait for it to finish or cancel it, then start the Deep audit.'));
+      }
+      return active.work;
+    }
     const controller = new AbortController();
     this.checking = { ...idleChecking(), active: true, startedAt: this.now() };
     const work = Promise.allSettled(this.pendingAnalyses()).then(() => {
@@ -357,7 +362,7 @@ export class ArchitectureService {
     }).finally(() => {
       if (this.analyses.get(windowDays)?.work === work) this.analyses.delete(windowDays);
     });
-    this.analyses.set(windowDays, { work, controller });
+    this.analyses.set(windowDays, { work, controller, depth });
     return work;
   }
 
@@ -517,36 +522,55 @@ export class ArchitectureService {
     return parsed;
   }
 
+  /** One pass's failure costs only its own part; the run fails when no pass succeeds or it is cancelled. */
   private async runQualityPasses(params: AnalyzePassParams, passes: readonly QualityPass[], scoped: boolean) {
-    const { inventory } = params;
     const replies: QualityReviewReply[] = [];
+    const failed: QualityPass[] = [];
     let model: string | null = null;
+    let cause: unknown = null;
     for (const [index, pass] of passes.entries()) {
       const { focus } = pass;
-      const prompt = buildQualityReviewPrompt({
-        inventory, changedPaths: pass.changedPaths, scoped, candidates: pass.candidates, priorReview: pass.priorReview,
-        ...(focus ? { focus } : {}),
-      });
       const label = focus ? `Auditing ${focus.label} (${index + 1} of ${passes.length})…` : 'Checking code quality…';
-      const response = await this.runPass(params, 'quality', prompt, label, focus && 50 + Math.floor((35 * index) / passes.length));
-      const reply = parseQualityReviewResponse(response.text, inventory);
-      if (!reply) throw new Error('Quality review returned invalid JSON.');
-      replies.push(reply);
-      model = response.model;
+      try {
+        const answer = await this.askQuality(params, pass, scoped, label, focus && 50 + Math.floor((35 * index) / passes.length));
+        replies.push(answer.reply);
+        model = answer.model;
+      } catch (error) {
+        params.signal.throwIfAborted();
+        if (passes.length > 1) console.warn(`relay-engine: architecture audit pass ${index + 1} of ${passes.length} failed`, error);
+        failed.push(pass);
+        cause ??= error;
+      }
     }
-    return { replies, model };
+    if (replies.length === 0) throw cause;
+    const incomplete = failed.length === 0 ? null
+      : `${failed.length} of ${passes.length} audit passes failed, so their earlier results were kept: ${cause instanceof Error ? cause.message : String(cause)}`;
+    return { replies, model, failed, incomplete };
+  }
+
+  private async askQuality(params: AnalyzePassParams, pass: QualityPass, scoped: boolean, label: string, pct: number | undefined) {
+    const { inventory } = params;
+    const prompt = buildQualityReviewPrompt({
+      inventory, changedPaths: pass.changedPaths, scoped, candidates: pass.candidates, priorReview: pass.priorReview,
+      ...(pass.focus ? { focus: pass.focus } : {}),
+    });
+    const response = await this.runPass(params, 'quality', prompt, label, pct);
+    const reply = parseQualityReviewResponse(response.text, inventory);
+    if (!reply) throw new Error('Quality review returned invalid JSON.');
+    return { reply, model: response.model };
   }
 
   private async runQualityPass(params: AnalyzePassParams) {
     const { stored, priorReview, signal, depth } = params;
     const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths) : null;
     const passes = planPasses(params, scope);
-    const { replies, model } = await this.runQualityPasses(params, passes, scope !== null);
+    const { replies, model, failed, incomplete } = await this.runQualityPasses(params, passes, scope !== null);
     const quality = depth === 'deep'
       ? await finishQualityReview(this.options.repoDir, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
       : await finishQualityReview(this.options.repoDir, replies[0]!, priorReview?.semanticFindings);
     signal.throwIfAborted();
-    return { quality: scope ? mergeScopedQuality(scope, quality) : quality, model };
+    const kept = depth === 'deep' ? unjudgedResults(stored, priorReview, passes, failed) : scope;
+    return { quality: kept ? mergeScopedQuality(kept, quality) : quality, model, incomplete };
   }
 
   private async runPass(
@@ -594,26 +618,30 @@ export class ArchitectureService {
   /** Saves a new map at once, so a quality review that fails or is cancelled cannot discard it. The earlier quality
    *  results and their baseline stay as they were. */
   private async checkpointMap(params: AnalyzePassParams, map: Awaited<ReturnType<ArchitectureService['runMapPass']>>): Promise<void> {
-    const { patterns, semanticFindings, reviewCommitId, reviewedAt, model, blueprintVersion } = { ...NO_QUALITY_YET, ...params.priorReview };
+    const { patterns, semanticFindings, reviewCommitId, reviewedAt, model, blueprintVersion, includesAudit } = { ...NO_QUALITY_YET, ...params.priorReview };
     await this.saveReview(params, {
       ...this.mergePasses(params, map, { patterns, semanticFindings }, null),
-      reviewCommitId, reviewedAt, model, blueprintVersion, qualityPending: true, ...coverageOf(params.priorReview),
+      reviewCommitId, reviewedAt, model, blueprintVersion, includesAudit, qualityPending: true, ...coverageOf(params.priorReview),
     });
   }
 
   private async runAnalyzePasses(params: AnalyzePassParams, drawMap: boolean): Promise<ArchitectureView> {
-    const { stored, windowDays } = params;
+    const { stored, windowDays, depth, scoped, priorReview } = params;
     this.setAllFileStatuses('checking');
     const map = drawMap ? await this.runMapPass(params) : null;
     if (map) await this.checkpointMap(params, map);
-    const { quality, model } = await this.runQualityPass(params);
+    const { quality, model, incomplete } = await this.runQualityPass(params);
     this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
     const scanned = new Set(stored.files.map((file) => file.path));
     const filesRead = readCoverage(params.reads, this.options.repoDir, scanned);
-    await this.saveReview(params, { ...this.mergePasses(params, map, quality, model), depth: params.depth, filesRead });
+    await this.saveReview(params, {
+      ...this.mergePasses(params, map, quality, model), depth, filesRead, includesAudit: depth === 'deep' || scoped,
+      // Parts still owed a verdict keep the review due, measured from the last commit that was judged in full.
+      ...(incomplete === null ? {} : { qualityPending: true, reviewCommitId: priorReview?.reviewCommitId ?? null }),
+    });
     this.setAllFileStatuses('done');
     this.updateCheckingSteps(stored.fileCount, windowDays, 'done', undefined, 100);
-    this.checking = { ...this.checking, active: false, done: this.checking.total, error: null };
+    this.checking = { ...this.checking, active: false, done: this.checking.total, error: incomplete };
     return this.get(windowDays);
   }
 

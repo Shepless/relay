@@ -306,6 +306,9 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
 
 const HOME = 'packages/web/src/screens/Home.ts';
 const LOGIN = 'packages/server/src/auth/login.ts';
+const homeClaim = {
+  kind: 'fragile', path: HOME, quote: 'export const home = () => "ok";', quoteLine: 1, why: 'Breaks easily.', costToOwner: 'Bugs.', simplerAlternative: 'Simplify it.',
+};
 
 /** A project already reviewed once, with one open finding on HOME and one on LOGIN; `reply` answers later quality passes. */
 async function reviewedProject(reply: (prompt: string) => Promise<string>) {
@@ -375,9 +378,7 @@ test('merges start at most one deep AI refresh a day, only while the toggle is o
 test('a Fast update after an audit keeps untouched findings, and keeps a later merge\'s "may be fixed" marks', async () => {
   let release!: (reply: string) => void;
   const held = new Promise<string>((resolve) => { release = resolve; });
-  const audit = JSON.stringify({ approaches: [], findings: [
-    { kind: 'fragile', path: HOME, quote: 'export const home = () => "ok";', quoteLine: 1, why: 'Breaks easily.', costToOwner: 'Bugs.', simplerAlternative: 'Simplify it.' },
-  ] });
+  const audit = JSON.stringify({ approaches: [], findings: [homeClaim] });
   const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => (prompt.includes('deep audit') ? audit : held));
   await service.setAutoRefresh(false);
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep' });
@@ -416,21 +417,74 @@ test('each depth runs on its own model, and coverage counts the unique scanned f
 test('a failed daily refresh is retried once after a short wait, then waits out the day', async () => {
   const { service, prompts, clock, merge } = await reviewedProject(async () => 'not JSON');
   const failedRun = () => vi.waitFor(async () => expect((await service.get()).checking).toMatchObject({ active: false, error: expect.any(String) }));
+  // Both of the audit's passes fail, so the run does.
   await merge({ [LOGIN]: 'export const login = 1;\n' });
-  await vi.waitFor(() => expect(prompts).toHaveLength(2));
+  await vi.waitFor(() => expect(prompts).toHaveLength(3));
   await failedRun();
   await merge({ [LOGIN]: 'export const login = 2;\n' });
   await service.get();
-  expect(prompts).toHaveLength(2);
+  expect(prompts).toHaveLength(3);
 
   clock.now += 16 * 60_000;
   await merge({ [LOGIN]: 'export const login = 3;\n' });
-  await vi.waitFor(() => expect(prompts).toHaveLength(3));
+  await vi.waitFor(() => expect(prompts).toHaveLength(5));
   await failedRun();
   clock.now += 16 * 60_000;
   await merge({ [LOGIN]: 'export const login = 4;\n' });
   await service.get();
-  expect(prompts).toHaveLength(3);
+  expect(prompts).toHaveLength(5);
+});
+
+test('audit results outlive several Fast updates, even when the audit found little', async () => {
+  const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => (
+    prompt.includes('deep audit') && prompt.includes('(packages/web)')
+      ? JSON.stringify({ approaches: [], findings: [homeClaim] }) : NO_QUALITY
+  ));
+  await service.setAutoRefresh(false);
+  await service.analyze(undefined, 'deep');
+  for (const version of [1, 2]) {
+    await merge({ [LOGIN]: `export const login = ${version};\n` });
+    expect((await service.analyze()).review).toMatchObject({ depth: 'fast' });
+    expect(prompts.at(-1)).toContain('This is an incremental review');
+    expect(await statuses()).toEqual([[HOME, 'open']]);
+  }
+});
+
+test('a failed audit pass keeps its own part\'s earlier findings, saves the others and leaves the audit due', async () => {
+  let webFails = true;
+  const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => {
+    if (prompt.includes('(packages/web)') && webFails) throw new Error('Architecture review timed out');
+    return NO_QUALITY;
+  });
+  await service.setAutoRefresh(false);
+  const before = (await service.get()).reviewCommitId;
+  await merge({ 'packages/server/src/more.ts': 'export const more = 1;\n' });
+  const partial = await service.analyze(undefined, 'deep');
+  expect(partial.checking).toMatchObject({ active: false, error: expect.stringContaining('1 of 2 audit passes failed') });
+  // LOGIN's pass answered and did not repeat its finding; HOME's never answered.
+  expect(await statuses()).toEqual([[HOME, 'open']]);
+  expect(partial.reviewCommitId).toBe(before);
+
+  webFails = false;
+  const asked = prompts.length;
+  const complete = await service.analyze(undefined, 'deep');
+  expect(prompts).toHaveLength(asked + 2);
+  expect(complete.checking.error).toBeNull();
+  expect(complete.changedFilesSinceReview).toBe(0);
+  expect(await statuses()).toEqual([]);
+});
+
+test('a Deep audit asked for during a Fast review is refused, not answered with the Fast result', async () => {
+  let release!: (reply: string) => void;
+  const held = new Promise<string>((resolve) => { release = resolve; });
+  const { service, prompts, merge } = await reviewedProject(() => held);
+  await service.setAutoRefresh(false);
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
+  const fast = service.analyze();
+  await vi.waitFor(() => expect(prompts).toHaveLength(2));
+  await expect(service.analyze(undefined, 'deep')).rejects.toThrow('A Fast review is already running');
+  release(NO_QUALITY);
+  expect((await fast).review).toMatchObject({ depth: 'fast' });
 });
 
 test('concurrent scans and reviews return only snapshots for their requested windows', async () => {
