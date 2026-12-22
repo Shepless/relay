@@ -36,6 +36,13 @@ const MANIFEST_NAMES = new Set([
   'pyproject.toml', 'requirements.txt', 'docker-compose.yml', 'compose.yaml', 'dockerfile',
 ]);
 const ENTRYPOINT_RE = /(?:^|\/)(?:main|index|app|server|cli|router|hub)\.(?:ts|tsx|js|jsx|mjs|py|go|rs)$/i;
+const MAX_PATTERN_FILES = 20;
+const PATTERN_WORDS = new Set([
+  'adapter', 'factory', 'provider', 'registry', 'store', 'hook', 'composable', 'coordinator', 'supervisor', 'multiplexer',
+  'hub', 'bus', 'router', 'strategy', 'strategies', 'repository', 'repositories', 'statemachine', 'pipeline', 'interface', 'type',
+]);
+const PATTERN_FOLDER_RE = /(?:^|\/)(?:adapters|factories|providers|registries|stores|hooks|composables|strategies|repositories|interfaces)\//i;
+const NON_SOURCE_RE = /(?:^|\/)(?:tests?|__tests__|fixtures|__mocks__)\/|[._](?:test|spec)\.|(?:^|\/)test_/i;
 const LEADING_VERB_RE = /^(?:read(?:ing)?|open(?:ing)?|inspect(?:ing)?|view(?:ing)?|search(?:ing)?|list(?:ing)?|cat)\s+/i;
 
 const TIER_DEFS: readonly (ArchitectureTier & { readonly test: RegExp })[] = [
@@ -48,6 +55,8 @@ const TIER_DEFS: readonly (ArchitectureTier & { readonly test: RegExp })[] = [
 export interface RepoInventory {
   readonly files: ReadonlySet<string>; readonly dirs: ReadonlySet<string>;
   readonly manifests: readonly string[]; readonly entrypoints: readonly string[]; readonly docs: readonly string[];
+  /** Files whose names suggest an abstraction layer, for the quality review to find design patterns in. */
+  readonly patternFiles: readonly string[];
 }
 export interface ParsedBlueprintResponse {
   readonly systemSummary: string; readonly parts: Record<string, ArchitecturePartReview>;
@@ -74,6 +83,28 @@ function collectPartManifests(repoDir: string, parts: readonly PartInput[], file
   }
 }
 
+/** Whether a file's name (or plural folder) reads as an abstraction layer; whole words only, so `github` is no hub. */
+function isPatternSignal(path: string): boolean {
+  if (NON_SOURCE_RE.test(path)) return false;
+  if (PATTERN_FOLDER_RE.test(path)) return true;
+  const name = path.slice(path.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
+  const words = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (words.length > 1 && words[0] === 'use') return true;
+  const joined = words.map((word, i) => (word.startsWith('state') && words[i + 1]?.startsWith('machine') ? 'statemachine' : word));
+  return joined.some((word) => PATTERN_WORDS.has(word) || PATTERN_WORDS.has(word.replace(/s$/, '')));
+}
+
+/** The most-imported signal files; bare type files rank last so they never crowd out behaviour. */
+function pickPatternFiles(files: readonly FileInput[]): string[] {
+  const typesOnly = (path: string): number => Number(/(?:^|\/)types?\.[^./]+$/i.test(path));
+  return files
+    .map((file) => ({ path: toPosix(file.path), importers: file.importedByCount ?? 0 }))
+    .filter((file) => isPatternSignal(file.path))
+    .sort((a, b) => typesOnly(a.path) - typesOnly(b.path) || b.importers - a.importers || a.path.localeCompare(b.path))
+    .slice(0, MAX_PATTERN_FILES)
+    .map((file) => file.path);
+}
+
 /** Builds a normalized inventory of real repository files, folders, manifests, entrypoints, and Living Docs. */
 export function buildRepoInventory(repoDir: string, files: readonly FileInput[], parts: readonly PartInput[], recordsDir?: string): RepoInventory {
   const fileSet = new Set<string>();
@@ -90,7 +121,7 @@ export function buildRepoInventory(repoDir: string, files: readonly FileInput[],
   }
   const docsDir = recordsDir && resolve(recordsDir, 'docs');
   const docs = docsDir ? safeReaddir(docsDir).filter((f) => f.endsWith('.md')).sort().slice(0, 12).map((f) => join(docsDir, f)) : [];
-  return { files: fileSet, dirs, manifests: manifests.sort().slice(0, 12), entrypoints: entrypoints.sort(), docs };
+  return { files: fileSet, dirs, manifests: manifests.sort().slice(0, 12), entrypoints: entrypoints.sort(), docs, patternFiles: pickPatternFiles(files) };
 }
 
 /** Normalizes and validates a cited repo path against the real inventory; returns null for nonexistent or escaping paths. */
@@ -481,7 +512,7 @@ function roleModules(role: StoredBlueprintRole, part: PartInput | undefined, fol
 }
 
 const rolePatternIds = (covers: (file: string) => boolean, patterns: readonly ArchitecturePattern[]): string[] =>
-  patterns.filter((p) => [...p.files, ...p.driftingFiles, ...(p.interfaceFiles ?? [])].some(covers)).map((p) => p.id);
+  patterns.filter((p) => [...p.files, ...p.driftingFiles, ...(p.interfaceFiles ?? []), ...(p.implementations ?? [])].some(covers)).map((p) => p.id);
 
 /** Resolves the unified v3 blueprint view (falling back deterministically to discovered parts+links when no AI blueprint exists). */
 export function resolveBlueprintView(

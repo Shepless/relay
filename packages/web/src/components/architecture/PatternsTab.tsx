@@ -2,6 +2,7 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
+import { Badge } from '../relay/Badge';
 import { Button } from '../relay/Button';
 import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
@@ -39,6 +40,7 @@ function buildPatternBrief(pattern: ArchitecturePattern): string {
       `Convention (${pattern.category}): ${pattern.rule}`,
     ];
   if (pattern.driftNote) lines.push(`What differs: ${pattern.driftNote}`);
+  if (pattern.implementations?.length) lines.push(`Implementations: ${pattern.implementations.join(', ')}`);
   if (targets.length > 0) lines.push(`Files to inspect: ${targets.join(', ')}`);
   return lines.join('\n');
 }
@@ -61,19 +63,66 @@ function Paths({ paths, total = paths.length, className }: { readonly paths: rea
 
 function Fact({ term, row, children }: { readonly term: string; readonly row?: boolean; readonly children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[68px_minmax(0,1fr)] gap-2 border-t border-edge py-2">
+    <div className="grid grid-cols-[96px_minmax(0,1fr)] max-md:grid-cols-1 max-md:gap-0.5 gap-2 border-t border-edge py-2">
       <dt className="text-xs leading-5 text-muted-foreground">{term}</dt>
       <dd className={cn('m-0 flex min-w-0 items-start', row ? 'flex-row flex-wrap gap-1' : 'flex-col gap-0.5')}>{children}</dd>
     </div>
   );
 }
 
+/** The pattern's engineering name and area; a category that only repeats the name would state it twice. */
+function Kind({ pattern }: { readonly pattern: ArchitecturePattern }) {
+  const showCategory = pattern.category.toLowerCase() !== pattern.patternKind?.toLowerCase();
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      {pattern.patternKind && <Badge data-pattern-kind>{pattern.patternKind}</Badge>}
+      {showCategory && <span className="relay-overline truncate text-muted-foreground">{pattern.category}</span>}
+    </div>
+  );
+}
+
+function definingTerm(pattern: ArchitecturePattern): string {
+  if (pattern.interfaceFiles?.length && (pattern.patternKind || pattern.implementations?.length)) return 'Interface / Contract';
+  return INTERFACE_CATEGORY.test(pattern.category) ? 'Interface' : 'Rule';
+}
+
+/** Where the pattern is defined, what implements it and who relies on it. */
+function Structure({ pattern }: { readonly pattern: ArchitecturePattern }) {
+  const defining = pattern.interfaceFiles?.length ? pattern.interfaceFiles : pattern.files;
+  const { implementations = [], usedBy = [] } = pattern;
+  return (
+    <>
+      {defining.length > 0 && <Fact term={definingTerm(pattern)}><Paths paths={defining} /></Fact>}
+      {implementations.length > 0 && (
+        <Fact term="Implementations">
+          <Paths paths={implementations} />
+          <span className="text-xs leading-5 text-muted-foreground">When adding another, follow these.</span>
+        </Fact>
+      )}
+      {usedBy.length > 0 && (
+        <Fact term="Used by" row>
+          {usedBy.map((name) => <code key={name} className="rounded-sm bg-foreground/6 px-1.5 font-mono text-[11.5px] leading-5 wrap-anywhere">{name}</code>)}
+        </Fact>
+      )}
+    </>
+  );
+}
+
+function Drift({ projectId, pattern }: { readonly projectId: string; readonly pattern: ArchitecturePattern }) {
+  return (
+    <Fact term="Drift">
+      <Paths paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
+      {pattern.driftNote && <span className="text-[12.5px] leading-[18px] text-muted-foreground wrap-anywhere">{pattern.driftNote}</span>}
+      <Button size="sm" icon="sparkles" className="my-1 max-md:w-full" onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern))}>
+        Fix with Lead
+      </Button>
+    </Fact>
+  );
+}
+
 function PatternCard({ projectId, pattern, highlighted }: {
   readonly projectId: string; readonly pattern: ArchitecturePattern; readonly highlighted: boolean;
 }) {
-  const flagged = pattern.status !== 'good';
-  const defining = pattern.interfaceFiles?.length ? pattern.interfaceFiles : pattern.files;
-  const usedBy = pattern.usedBy ?? [];
   return (
     <article
       role="listitem" tabIndex={-1} data-pattern-id={pattern.id} data-pattern-status={pattern.status} data-highlighted={highlighted || undefined}
@@ -83,29 +132,14 @@ function PatternCard({ projectId, pattern, highlighted }: {
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="relay-overline truncate text-muted-foreground">{pattern.category}</span>
+        <Kind pattern={pattern} />
         <PatternTag status={pattern.status} />
       </div>
       <h3 className="m-0 mt-2 text-[15px] leading-5 font-semibold tracking-[-0.015em] wrap-anywhere">{pattern.title}</h3>
       <p className="m-0 mt-1 mb-3 text-[13px] leading-[19px] text-muted-foreground wrap-anywhere">{pattern.rule}</p>
       <dl className="m-0 mt-auto">
-        {defining.length > 0 && (
-          <Fact term={INTERFACE_CATEGORY.test(pattern.category) ? 'Interface' : 'Rule'}><Paths paths={defining} /></Fact>
-        )}
-        {usedBy.length > 0 && (
-          <Fact term="Used by" row>
-            {usedBy.map((name) => <code key={name} className="rounded-sm bg-foreground/6 px-1.5 font-mono text-[11.5px] leading-5 wrap-anywhere">{name}</code>)}
-          </Fact>
-        )}
-        {flagged && (
-          <Fact term="Drift">
-            <Paths paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
-            {pattern.driftNote && <span className="text-[12.5px] leading-[18px] text-muted-foreground wrap-anywhere">{pattern.driftNote}</span>}
-            <Button size="sm" icon="sparkles" className="my-1 max-md:w-full" onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern))}>
-              Fix with Lead
-            </Button>
-          </Fact>
-        )}
+        <Structure pattern={pattern} />
+        {pattern.status !== 'good' && <Drift projectId={projectId} pattern={pattern} />}
       </dl>
     </article>
   );

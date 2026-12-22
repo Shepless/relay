@@ -79,4 +79,9 @@ test('a scoped refresh asks only about touched items and keeps the rest', () => 
   const patternScope = scopeReview(withPatterns, [], ['port.ts']);
   expect(patternScope.promptReview.patterns.map((p) => p.id)).toEqual(['adapter']);
   expect(patternScope.keptPatterns.map((p) => p.id)).toEqual(['other']);
+
+  // So does a merge that changes only one of its implementations.
+  const implemented = review({ patterns: [{ ...pattern('factory', []), implementations: ['impl.ts'] }, pattern('other', [])] });
+  expect(reviewedPaths(implemented, [], [])).toContain('impl.ts');
+  expect(scopeReview(implemented, [], ['impl.ts']).promptReview.patterns.map((p) => p.id)).toEqual(['factory']);
 });

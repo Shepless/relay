@@ -392,6 +392,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
         id: 'push-views', category: 'Live state', title: 'Push-only typed views', rule: 'Subscribe over WebSocket.',
         files: ['packages/web/src/App.tsx'], status: 'mixed', driftCount: 1, driftingFiles: ['packages/web/src/App.tsx'],
         interfaceFiles: ['packages/web/src/transport.ts'], usedBy: ['web'], driftNote: 'One screen polls.',
+        patternKind: 'Observer', implementations: ['packages/web/src/App.tsx'],
       }],
       patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 1, totalCount: 1 },
       coChangeGroups: [],

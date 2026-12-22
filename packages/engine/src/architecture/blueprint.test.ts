@@ -279,3 +279,18 @@ test.each([2_000, 4_000])('both response limits keep open fixes ahead of kept tr
   expect(ranked.findings.length).toBeLessThan(42);
   expect(ranked.findings[0]?.key).toBe('quality:watch');
 });
+
+test('the inventory surfaces abstraction-layer files by whole words, most imported first and capped', () => {
+  const file = (path: string, importedByCount = 0) => ({ path, importedByCount } as ArchitectureScanSnapshot['files'][number]);
+  const signals = [
+    file('src/types.ts', 50), file('src/usePolling.ts'), file('src/acp/claude-adapter.ts', 3), file('src/TokenStore.ts', 9),
+    file('src/state-machine.ts'), file('src/hooks/polling.ts'),
+  ];
+  const noise = [file('src/github.ts', 9), file('src/business.ts'), file('src/user.ts'), file('src/store.test.ts'), file('tests/factory.ts')];
+  const { patternFiles } = buildRepoInventory('/nonexistent', [...signals, ...noise], []);
+  expect(patternFiles).toEqual([
+    'src/TokenStore.ts', 'src/acp/claude-adapter.ts', 'src/hooks/polling.ts', 'src/state-machine.ts', 'src/usePolling.ts', 'src/types.ts',
+  ]);
+  const many = Array.from({ length: 30 }, (_, i) => file(`src/a${i}-factory.ts`));
+  expect(buildRepoInventory('/nonexistent', many, []).patternFiles).toHaveLength(20);
+});

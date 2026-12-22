@@ -185,6 +185,9 @@ const architecturePattern = object({
   status: patternStatus,
   driftCount: count,
   driftingFiles: array(string(1)),
+  /** The software design pattern's engineering name, such as Adapter or State Machine. */
+  patternKind: optional(string(1)),
+  implementations: optional(array(string(1))),
   interfaceFiles: optional(array(string(1))),
   usedBy: optional(array(string(1))),
   driftNote: optional(string()),

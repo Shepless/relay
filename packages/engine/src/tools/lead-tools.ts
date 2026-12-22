@@ -288,7 +288,7 @@ function compactArchitectureSummary(view: RpcOutput<'architecture.get'>) {
     )),
     flows: (view.flows ?? []).slice(0, 20),
     patterns: (view.patterns ?? []).slice(0, 12).map((p) => ({
-      id: p.id, category: p.category, title: p.title, status: p.status, driftCount: p.driftCount, driftingFiles: p.driftingFiles.slice(0, 3),
+      id: p.id, category: p.category, patternKind: p.patternKind, title: p.title, status: p.status, driftCount: p.driftCount, driftingFiles: p.driftingFiles.slice(0, 3),
     })),
     findings: view.findings.filter((f) => !f.keptAsIs).slice(0, 15).map(({ key, kind, label, severity, path, partId, why, stats, source }) => (
       { key, kind, label, severity, path, partId, why, stats, source }

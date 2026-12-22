@@ -130,3 +130,23 @@ test('a scoped prompt says how many changed files did not fit', () => {
   expect(prompt).toContain('src/f59.ts (and 2 more changed files not listed here)');
   expect(prompt).not.toContain('src/f60.ts');
 });
+
+test('a design pattern keeps its exact engineering name and only real implementation files', () => {
+  const approach = {
+    id: 'kill', title: 'Child adapter', category: 'Pub/Sub', patternKind: '**State Machine**', files: [FILE], status: 'good',
+    implementations: [FILE, 'src/ghost.ts', 'src/guards.ts'],
+  };
+  const reply = parseQualityReviewResponse(JSON.stringify({ findings: [], approaches: [approach, { ...approach, id: 'plain', patternKind: 7, implementations: 'no' }] }), inventory())!;
+  expect(reply.approaches[0]).toMatchObject({ patternKind: 'State Machine', category: 'Pub/Sub', implementations: [FILE, 'src/guards.ts'] });
+  expect(reply.approaches[1]).not.toHaveProperty('patternKind');
+  expect(reply.approaches[1]).not.toHaveProperty('implementations');
+});
+
+test('a full review is told to catalog named patterns and where to look; a scoped one gets no reading list', () => {
+  const withSignals = { ...inventory(), patternFiles: ['src/run-adapter.ts'] };
+  const full = buildQualityReviewPrompt({ inventory: withSignals, candidates: [], changedPaths: [] });
+  for (const expected of ['Factory', 'Strategy', 'Observer', 'State Machine', 'Repository', 'patternKind', '"implementations"', 'src/run-adapter.ts']) {
+    expect(full).toContain(expected);
+  }
+  expect(buildQualityReviewPrompt({ inventory: withSignals, candidates: [], changedPaths: [], scoped: true })).not.toContain('src/run-adapter.ts');
+});
