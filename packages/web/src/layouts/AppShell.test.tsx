@@ -232,7 +232,12 @@ test('VersionLine omits the desktop tooltip on mobile and hides the update dot w
   act(() => { mobileLink.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' })); });
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
-  act(() => { mobileLink.click(); });
+  // The link lands once the open drawer's own history entry has been stepped off.
+  await act(async () => {
+    const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+    mobileLink.click();
+    await popped;
+  });
   expect(window.location.hash).toBe('#/p/p1/work?settings=server.updates');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 

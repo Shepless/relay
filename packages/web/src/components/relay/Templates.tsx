@@ -1,6 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
-import { useDrillDirection, useDrillTargetKey } from '../../layouts/nav';
+import { useBackDismiss, useDrillDirection, useDrillTargetKey } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle, useSheetSwipe } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -489,6 +489,7 @@ export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right
   const focus = useSheetFocus(onCloseAutoFocus);
   const phone = useMediaQuery(BELOW_MD);
   const bottom = side === 'bottom' || phone;
+  useBackDismiss(open && phone, () => onOpenChange?.(false));
   const swipe = useSheetSwipe(bottom ? 'bottom' : null, onOpenChange);
   return (
     <UiSheet open={open} onOpenChange={onOpenChange}>

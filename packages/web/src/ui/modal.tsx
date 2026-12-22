@@ -1,6 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import type { ComponentProps, ReactNode } from 'react';
 import { Icon } from '../components/relay/Icon';
+import { useBackDismiss } from '../layouts/nav';
 import { Button } from './button';
 import { cn } from './cn';
 import { useSheetSwipe } from './sheet';
@@ -87,6 +88,11 @@ function StandardHeader({ title, description, icon, subtitle, actions, safeTop }
   );
 }
 
+/** Back closes a phone's full-screen viewer only: the card sizes include the URL-backed Settings and Add project. */
+function useViewerBackDismiss(open: boolean, phone: boolean, size: ModalSize, onOpenChange: (open: boolean) => void): void {
+  useBackDismiss(open && phone && size === 'full', () => onOpenChange(false));
+}
+
 /**
  * A modal window: a compact single-row header over a body that fills the rest. Esc or Close dismisses it; `full` fades with `motion-fade`, while cards use `motion-modal` (and,
  * below `md`, dialogs and settings cards become draggable bottom sheets).
@@ -95,6 +101,7 @@ export function Modal({ open, onOpenChange, children, size = 'full', footer, onP
   const isSettings = size === 'settings' || size === 'settings-wide';
   const isDialog = size === 'dialog';
   const phone = useMediaQuery(BELOW_MD);
+  useViewerBackDismiss(open, phone, size, onOpenChange);
   const { contentRef, dragProps } = useSheetSwipe((isSettings || isDialog) && phone ? 'bottom' : null, onOpenChange);
   const head = heading.header === undefined ? <StandardHeader {...heading} safeTop={size === 'full'} /> : heading.header;
   return (

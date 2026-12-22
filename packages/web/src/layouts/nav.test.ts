@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, projectHref, seedProjectHierarchy, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useDrillDirection, useDrillTargetKey, useLocation, workHref, type AppLocation } from './nav';
+import { closeSettings, followLink, homeHref, navDepthOf, navigate, openSettings, parseHash, projectHref, seedProjectHierarchy, SETTINGS_NAV, settingsCloseHref, settingsOverlayHref, useBackDismiss, useDrillDirection, useDrillTargetKey, useLocation, workHref, type AppLocation } from './nav';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -554,6 +554,137 @@ test('seedProjectHierarchy seeds missing parents on direct entry and is a no-op 
   expect(window.location.hash).toBe('#/home');
 });
 
+/** Overlays named in `open`, each closing itself on Back unless it is `stubborn`. */
+function overlayHarness(stubborn: readonly string[] = []) {
+  const open = new Set<string>();
+  const dismissed: string[] = [];
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  const Overlay = ({ name }: { readonly name: string }) => {
+    useBackDismiss(open.has(name), () => {
+      dismissed.push(name);
+      if (stubborn.includes(name)) return;
+      open.delete(name);
+      render();
+    });
+    return null;
+  };
+  const render = () => root.render(['nav', 'slice', 'file'].map((name) => createElement(Overlay, { key: name, name })));
+  const set = (change: () => void) => act(async () => {
+    change();
+    render();
+    await nextTask();
+  });
+  /** Waits out one history traversal and whatever it queued; renders flush as each `act` ends. */
+  const traversal = async (go: () => void) => {
+    const popped = nextPopstate();
+    await act(async () => go());
+    await act(async () => {
+      await popped;
+      await nextTask();
+    });
+    await act(nextTask);
+  };
+  return {
+    open,
+    dismissed,
+    show: (name: string) => set(() => open.add(name)),
+    hide: (name: string) => traversal(() => {
+      open.delete(name);
+      render();
+    }),
+    hideNow: (name: string) => {
+      open.delete(name);
+      render();
+    },
+    back: () => traversal(() => window.history.back()),
+    traversal,
+    unmount: () => act(async () => root.unmount()),
+  };
+}
+
+const startAt = (...hashes: readonly string[]) => {
+  window.history.replaceState(null, '', '#/home');
+  for (const hash of hashes) navigate(hash);
+};
+
+test('Back dismisses open overlays one at a time, newest first, without leaving the page', async () => {
+  startAt('#/p/p1/lead', '#/p/p1/work');
+  const overlay = overlayHarness();
+  await overlay.show('slice');
+  await overlay.show('file');
+
+  await overlay.back();
+  expect(overlay.dismissed).toEqual(['file']);
+  await overlay.back();
+  expect(overlay.dismissed).toEqual(['file', 'slice']);
+  expect(window.location.hash).toBe('#/p/p1/work');
+  await overlay.back();
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  await overlay.unmount();
+});
+
+test('closing an overlay by hand drops its history entry silently, so the next Back leaves the page', async () => {
+  startAt('#/p/p1/lead', '#/p/p1/work');
+  const overlay = overlayHarness();
+  await overlay.show('slice');
+  await overlay.hide('slice');
+  expect(overlay.dismissed).toEqual([]);
+  expect(window.location.hash).toBe('#/p/p1/work');
+  await overlay.back();
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  await overlay.unmount();
+});
+
+test('an overlay that stays open after Back (unsaved edits) is still dismissable', async () => {
+  startAt('#/p/p1/lead');
+  const overlay = overlayHarness(['file']);
+  await overlay.show('file');
+  await overlay.back();
+  await overlay.back();
+  expect(overlay.dismissed).toEqual(['file', 'file']);
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  await overlay.unmount();
+});
+
+test('navigating from inside an open overlay leaves no entry behind it', async () => {
+  startAt('#/p/p1/lead');
+  const overlay = overlayHarness();
+  await overlay.show('nav');
+  // A drawer link: close, then navigate, in one click.
+  await overlay.traversal(() => {
+    overlay.hideNow('nav');
+    navigate('#/p/p1/work');
+  });
+  expect(window.location.hash).toBe('#/p/p1/work');
+  await overlay.back();
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  expect(overlay.dismissed).toEqual([]);
+  await overlay.unmount();
+});
+
+test('an overlay over ?settings= or ?part= dismisses first, leaving the URL-backed layer to the next step', async () => {
+  startAt('#/p/p1/lead', '#/p/p1/architecture', '#/p/p1/architecture?part=engine');
+  openSettings('server');
+  const overlay = overlayHarness();
+  await overlay.show('file');
+  await overlay.back();
+  expect(window.location.hash).toBe('#/p/p1/architecture?part=engine&settings=server');
+
+  // Closing Settings with an overlay still up steps past the overlay's entry, then closes Settings.
+  await overlay.show('nav');
+  await overlay.traversal(() => closeSettings(parseHash(window.location.hash)));
+  await act(async () => {
+    if (window.location.hash.includes('settings')) await nextPopstate();
+    await nextTask();
+  });
+  expect(window.location.hash).toBe('#/p/p1/architecture?part=engine');
+  await overlay.hide('nav');
+  await overlay.back();
+  expect(window.location.hash).toBe('#/p/p1/architecture');
+  await overlay.unmount();
+});
+
+// Last: the fresh module instance it imports keeps listening to the window.
 test('relayStack in history.state restores hierarchy across simulated reloads', async () => {
   // Simulate reloading on #/p/p1/work after Lead?chat=c1 -> Work, with a fresh nav module instance
   window.history.replaceState(

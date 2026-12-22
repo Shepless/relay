@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { AppShell } from '../../layouts/AppShell';
 import { navigate, useLocation, type AppLocation } from '../../layouts/nav';
 import { pageRoot, unmountPages } from '../../transport/fake-wire';
+import { Modal } from '../../ui/modal';
 import { DrillPage, MobileBody } from './Mobile';
 import { FlatGroup, FlatList, FlatListRow, StatusRow } from './Panel';
 import { NavDrawer } from './Shell';
@@ -811,4 +812,38 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
   } finally {
     vi.useRealTimers();
   }
+});
+
+test('on a phone, Back dismisses the drawer, sheet or full-screen viewer on top, and leaves card modals alone', async () => {
+  setPhone(true);
+  window.history.replaceState(null, '', '#/p/p1/work');
+  const closed: string[] = [];
+  function Overlays() {
+    const [open, setOpen] = useState<readonly string[]>(['drawer', 'sheet', 'viewer', 'card']);
+    const close = (name: string) => (next: boolean) => {
+      if (next) return;
+      closed.push(name);
+      setOpen((names) => names.filter((other) => other !== name));
+    };
+    return (
+      <>
+        <NavDrawer open={open.includes('drawer')} onOpenChange={close('drawer')} header={null} groups={[]} activeId="" onSelect={() => undefined} />
+        <Sheet open={open.includes('sheet')} onOpenChange={close('sheet')} kind="form" title="Filter">body</Sheet>
+        <Modal open={open.includes('viewer')} onOpenChange={close('viewer')} title="File" description="A file">body</Modal>
+        <Modal size="dialog" open={open.includes('card')} onOpenChange={close('card')} title="Card" description="A card">body</Modal>
+      </>
+    );
+  }
+  const back = () => act(async () => {
+    const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+    window.history.back();
+    await popped;
+  });
+  const root = pageRoot();
+  await act(async () => root.render(<Overlays />));
+  await back();
+  await back();
+  await back();
+  expect(closed).toEqual(['viewer', 'sheet', 'drawer']);
+  expect(window.location.hash).toBe('#/p/p1/work');
 });

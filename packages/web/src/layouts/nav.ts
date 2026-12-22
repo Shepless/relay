@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { useMemo, useSyncExternalStore, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 
 /**
  * The location hash is the one source of truth for where the owner is: `#/home` or `#/p/<projectId>/<screen>[?…]`, with
@@ -352,7 +352,98 @@ const syncTrailFromBrowser = (): void => {
   trailCursor = -1;
 };
 
+/**
+ * Back-dismissable overlays. While any is open, one same-URL sentinel entry per overlay sits on top of the page's entry, its
+ * `BACK_DISMISS_ID` state counting how deep it is, so Back pops a sentinel and dismisses only the topmost overlay. The
+ * history is reconciled with the open overlays in a microtask, so one swapped for another in a commit touches nothing.
+ */
+const BACK_DISMISS_ID = 'relayBackDismiss';
+/** The open overlays' dismissers, the topmost last. */
+const overlays: (() => void)[] = [];
+/** Sentinel entries at and beneath the current history entry. */
+let sentinelDepth = 0;
+/** Our own step back over sentinels has not landed yet. */
+let unwindingSentinels = false;
+/** Navigation held until the sentinels above the page's entry are gone. */
+const deferred: (() => void)[] = [];
+let syncQueued = false;
+
+const sentinelDepthOf = (state: unknown): number => {
+  const value = stateObj(state)?.[BACK_DISMISS_ID];
+  return typeof value === 'number' ? value : 0;
+};
+
+function unwindSentinels(count: number): void {
+  unwindingSentinels = true;
+  window.history.go(-count);
+}
+
+/** Holds `run` until the current entry is the page's own again; false (nothing held) when it already is. */
+function afterSentinels(run: () => void): boolean {
+  if (!unwindingSentinels && sentinelDepth === 0) return false;
+  deferred.push(run);
+  if (!unwindingSentinels) unwindSentinels(sentinelDepth);
+  return true;
+}
+
+function syncSentinels(): void {
+  // Each of these lands with a popstate, which schedules another sync.
+  if (unwindingSentinels || pendingUnwind !== null || steppingBack) return;
+  if (sentinelDepth > overlays.length) {
+    unwindSentinels(sentinelDepth - overlays.length);
+    return;
+  }
+  if (sentinelDepth === overlays.length) return;
+  ensureTrail(canonicalHref(window.location.hash));
+  while (sentinelDepth < overlays.length) {
+    sentinelDepth += 1;
+    window.history.pushState({ ...stateObj(window.history.state), [BACK_DISMISS_ID]: sentinelDepth }, '', window.location.href);
+  }
+}
+
+function scheduleSentinelSync(): void {
+  if (syncQueued) return;
+  syncQueued = true;
+  queueMicrotask(() => {
+    syncQueued = false;
+    syncSentinels();
+  });
+}
+
+/**
+ * While `active`, Back (browser, hardware or gesture) calls `onDismiss` for the topmost such overlay instead of leaving the
+ * page. Closing it any other way drops its history entry silently. An `onDismiss` that leaves it open (unsaved edits, busy)
+ * keeps it dismissable.
+ */
+export function useBackDismiss(active: boolean, onDismiss: () => void): void {
+  const latest = useRef(onDismiss);
+  useLayoutEffect(() => {
+    latest.current = onDismiss;
+  });
+  const [dismissals, setDismissals] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    attachWindowListeners();
+    const dismiss = () => {
+      setDismissals((count) => count + 1);
+      latest.current();
+    };
+    overlays.push(dismiss);
+    scheduleSentinelSync();
+    return () => {
+      const at = overlays.indexOf(dismiss);
+      if (at !== -1) overlays.splice(at, 1);
+      scheduleSentinelSync();
+    };
+  }, [active, dismissals]);
+}
+
 function handlePopState(): void {
+  const leftDepth = sentinelDepth;
+  sentinelDepth = sentinelDepthOf(window.history.state);
+  const ownUnwind = unwindingSentinels;
+  unwindingSentinels = false;
+  scheduleSentinelSync();
   const idx = trailIndexOf(window.history.state);
   if (pendingUnwind !== null) {
     if (idx !== null && idx > pendingUnwind.targetIdx) {
@@ -373,6 +464,12 @@ function handlePopState(): void {
   }
   pendingHref = null;
   syncTrailFromBrowser();
+  if (ownUnwind) {
+    for (const run of deferred.splice(0)) run();
+  } else {
+    // Back stepped off these sentinels: dismiss their overlays, topmost first.
+    for (const dismiss of overlays.splice(sentinelDepth, Math.max(0, leftDepth - sentinelDepth)).reverse()) dismiss();
+  }
   notify();
 }
 
@@ -388,6 +485,9 @@ function attachWindowListeners(): void {
   windowListenersAttached = true;
   window.addEventListener('popstate', handlePopState);
   window.addEventListener('hashchange', handleHashChange);
+  // A reload can land on a sentinel whose overlay is gone.
+  sentinelDepth = sentinelDepthOf(window.history.state);
+  scheduleSentinelSync();
 }
 
 function ensureTrail(currentCanon: string): void {
@@ -556,6 +656,8 @@ function subscribe(listener: () => void): () => void {
 export function seedProjectHierarchy(location: AppLocation): void {
   if (typeof window === 'undefined' || pendingUnwind !== null || location.kind !== 'project') return;
   attachWindowListeners();
+  // Seeding rewrites the page's own entry, so it waits out any overlay's sentinel above it.
+  if (afterSentinels(() => seedProjectHierarchy(location))) return;
   const currentCanon = canonicalHref(window.location.hash);
   ensureTrail(currentCanon);
   const idx = trailIndexOf(window.history.state);
@@ -586,6 +688,16 @@ export function navigate(href: string, options: { readonly replace?: boolean } =
   const current = currentHash();
   if (href === current) return;
   attachWindowListeners();
+  const held = afterSentinels(() => {
+    pendingHref = null;
+    navigate(href, options);
+  });
+  if (held) {
+    // Screens move on at once; the history follows when the sentinels are gone.
+    pendingHref = href;
+    notify();
+    return;
+  }
   const currentCanon = canonicalHref(current);
   const nextCanon = canonicalHref(href);
   ensureTrail(currentCanon);
@@ -610,10 +722,14 @@ export function navigate(href: string, options: { readonly replace?: boolean } =
 export function closeSettings(location: AppLocation): void {
   // Back lands asynchronously: a second close before it does would step Back past the page beneath.
   if (steppingBack) return;
+  if (afterSentinels(() => closeSettings(location))) return;
   const state = window.history.state as Record<string, unknown> | null;
   if (state?.[SETTINGS_PUSHED] === true) {
     steppingBack = true;
-    window.addEventListener('popstate', () => (steppingBack = false), { once: true });
+    window.addEventListener('popstate', () => {
+      steppingBack = false;
+      scheduleSentinelSync();
+    }, { once: true });
     window.history.back();
   } else {
     navigate(settingsCloseHref(location), { replace: true });

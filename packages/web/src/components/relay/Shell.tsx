@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { useHeaderSlot } from '../../layouts/header-slot';
+import { useBackDismiss } from '../../layouts/nav';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle, useSheetSwipe } from '../../ui/sheet';
 import { IconButton } from './Button';
 import { Icon, type IconName } from './Icon';
@@ -109,6 +110,7 @@ interface NavDrawerProps extends Omit<NavBodyProps, 'touch'> {
 /** The phone's sidebar: the same groups as `NavRail`, in a slide-over drawer from the left. */
 export function NavDrawer({ open, onOpenChange, header, groups, headings, activeId, onSelect, emptyBody, footer }: NavDrawerProps) {
   const swipe = useSheetSwipe('left', onOpenChange);
+  useBackDismiss(open, () => onOpenChange(false));
   return (
     <UiSheet open={open} onOpenChange={onOpenChange}>
       <SheetContent ref={swipe.contentRef} {...swipe.dragProps} side="left" aria-describedby={undefined} className={cn('flex-row gap-0 px-0 pt-0 touch-pan-y', SURFACE)}>
