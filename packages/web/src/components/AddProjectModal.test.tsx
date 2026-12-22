@@ -60,7 +60,7 @@ test('an existing folder is inspected once typed, showing its repository and det
   expect(wire.calls('global.projects.browse')).toEqual([]);
   await act(async () => void vi.advanceTimersByTime(300));
   expect(wire.calls('global.projects.browse')).toEqual([{ op: 'inspect', path: '/work/argus' }]);
-  await wire.answer('global.projects.browse', { path: '/work/argus', entries: [], inspection: { path: '/work/argus', name: 'argus', branch: 'main', checkCommand: null, detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }] } });
+  await wire.answer('global.projects.browse', { path: '/work/argus', entries: [], inspection: { path: '/work/argus', name: 'argus', branch: 'main', checkCommand: null, detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
   click('Add project');
   expect(wire.calls('global.projects.add')).toEqual([{ op: 'folder', path: '/work/argus' }]);
 });

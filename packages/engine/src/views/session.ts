@@ -25,6 +25,7 @@ import { planSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 import { previewHandlers } from './preview-handlers';
 import { projectHandlers, releasesSource, sliceSource } from './project-handlers';
+import { onboardingHandlers } from './onboarding-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
 import { baselineFailure, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
 import { workRailSource } from './work-rail';
@@ -309,6 +310,7 @@ export class EngineSession {
       ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
       }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
+      ...onboardingHandlers(conn, options.repoDir, options.recordsDir, this.now),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...git.handlers,
       ...terminalHandlers,

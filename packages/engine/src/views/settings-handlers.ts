@@ -2,7 +2,7 @@
 // requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
 // every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
 import { normalizeProjectChecks, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { readProjectChecks, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
+import { readProjectChecks, readsLegacyRelay, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { probeGitHub, refused, repoOf, runCommand, type RunCommand } from '../git/github';
@@ -25,7 +25,7 @@ type ReleaseChanges = Extract<RpcInput<'release.settings'>, { op: 'set' }>['chan
 type DeliveryStatus = NonNullable<RpcOutput<'release.settings'>['status']>;
 type PullRequests = RpcOutput<'release.pullRequests'>;
 
-/** The house rules a repository carries itself, read (never written) while the owner has set none. */
+/** The house rules a repository carries itself, read (never written) while the owner has set none and keeps legacy `.relay/` files. */
 const RULES_FILE = join('.relay', 'rules.md');
 
 const SETTING = {
@@ -119,7 +119,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       if (input.op === 'set') writeRules(input.content);
       const rules = conn.prepare(SETTING.rules).get() as { value: string | null; importedAt: number | null };
       const imported = rules.importedAt === null ? {} : { importedFromV2At: rules.importedAt };
-      return Promise.resolve({ content: rules.value ?? repositoryRules(repoDir), ...imported });
+      return Promise.resolve({ content: rules.value ?? (readsLegacyRelay(conn) ? repositoryRules(repoDir) : ''), ...imported });
     },
     'pipeline.tests': async (input) => {
       if (input.op === 'set') {

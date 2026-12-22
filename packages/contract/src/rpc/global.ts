@@ -1,5 +1,6 @@
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Schema } from '../schema';
+import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
+import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
 
 export const USAGE_ROLES = ['lead', 'delivery', 'playbook', 'other'] as const;
@@ -175,6 +176,20 @@ const addingAction = oneOf(['run-ok', 'run-save', 'test-save', 'plan-in', 'plan-
 const addingText = optional(string());
 
 
+/** What the add-project wizard reviewed, written into the new project as it is added; a field left out is left at its default. */
+const projectSetup = object({
+  targetBranch: optional(name),
+  checks: optional(array(object({ cwd: optional(string()), command: name }))),
+  /** Copy the repository's `.env*` files into slice worktrees. */
+  copyEnvFiles: optional(boolean()),
+  /** The AI tool instruction file whose text becomes the project's House rules. */
+  importAiDoc: optional(oneOf(AI_DOC_FILES)),
+  legacyRelayMode: optional(oneOf(['modernize', 'ignore', 'keep'])),
+  enableArchitecture: optional(boolean()),
+  startOnboarding: optional(boolean()),
+});
+export type ProjectSetupInput = Infer<typeof projectSetup>;
+
 /** Where a workflow is defined: `global` for the host's own, `project` for one project's override of it. */
 const scope = { projectId: optional(name) };
 
@@ -210,23 +225,38 @@ export const GLOBAL_PROCEDURES = {
   'global.projects.add': procedure(
     discriminated(
       'op',
-      object({ op: literal('folder'), path: name }),
-      object({ op: literal('clone'), url: name, folder: optional(name), branch: optional(name) }),
-      object({ op: literal('init'), path: name, name: optional(name) }),
+      object({ op: literal('folder'), path: name, setup: optional(projectSetup) }),
+      object({ op: literal('clone'), url: name, folder: optional(name), branch: optional(name), setup: optional(projectSetup) }),
+      object({ op: literal('init'), path: name, name: optional(name), branch: optional(name), setup: optional(projectSetup) }),
       object({ op: literal('act'), action: addingAction, start: addingText, stop: addingText, url: addingText, command: addingText }),
     ),
     object({ projectId: nullable(name), said: nullable(string()) }),
   ),
+  /**
+   * The folder picker: lists or makes a folder, inspects a repository, clones one into the projects folder without
+   * adding it (`clone`, answered with its inspection), or deletes such a clone again (`discardClone`).
+   */
   'global.projects.browse': procedure(
-    discriminated('op', object({ op: literal('list'), path: name }), object({ op: literal('mkdir'), path: name }), object({ op: literal('inspect'), path: name })),
+    discriminated(
+      'op',
+      object({ op: literal('list'), path: name }),
+      object({ op: literal('mkdir'), path: name }),
+      object({ op: literal('inspect'), path: name }),
+      object({ op: literal('clone'), url: name, folder: optional(name), branch: optional(name) }),
+      object({ op: literal('discardClone'), path: name }),
+    ),
     object({
       path: name,
       /** The host user's home folder, where `~` leads. */
       homeDir: optional(name),
       /** Whether `path` holds a `.git`, read without running git. */
       isGitRepo: optional(boolean()),
-      entries: array(object({ name, isDir: boolean(), isGitRepo: optional(boolean()) })),
-      /** Only for `inspect`: what the git repository at `path` is, read from its manifest. */
+      /** Whether `path` is already a project. */
+      alreadyAdded: optional(boolean()),
+      /** Whether the repository at `path` has a legacy `.relay/` folder. */
+      hasLegacyRelay: optional(boolean()),
+      entries: array(object({ name, isDir: boolean(), isGitRepo: optional(boolean()), alreadyAdded: optional(boolean()), hasLegacyRelay: optional(boolean()) })),
+      /** Only for `inspect` and `clone`: what the git repository at `path` is, read from its manifest. */
       inspection: optional(
         object({
           path: name,
@@ -234,8 +264,15 @@ export const GLOBAL_PROCEDURES = {
           branch: nullable(name),
           /** The root's check command; null when it has none, even if its subfolders do. */
           checkCommand: nullable(name),
-          /** Every detected check, sorted: the root's, else those of its immediate subfolders; [] when none. */
+          /** Every detected check, sorted: the root's, else those of its subfolders; [] when none. */
           detectedChecks: array(object({ cwd: name, command: name })),
+          /** The repository's local branches. */
+          branches: array(name),
+          /** Its untracked `.env*` files, as paths within it. */
+          envFiles: array(name),
+          /** Which of the AI tool instruction files it has at its root. */
+          aiDocFiles: array(oneOf(AI_DOC_FILES)),
+          legacyRelay: nullable(legacyRelaySchema),
         }),
       ),
     }),

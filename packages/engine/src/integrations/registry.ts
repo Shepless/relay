@@ -2,7 +2,7 @@
 // (`DEPLOYMENT_HANDLERS`), so a release never asks which integration is built in. `ProjectIntegrationsStore` keeps the
 // project's binding in `project_integrations`, falling back to the `release_target` a v2 import or an older save left.
 import { INTEGRATION_AREAS, integrationByKey, integrationsForArea, normalizeImage, companionImagesSchema, normalizeRegistry, validateCompanionImages, type CompanionImage, type DeploymentTarget, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { readsLegacyRelay, type SqlConnection } from '@relay-v3/storage';
 import { detectReleaseRecipe, insideRepo, type Recipe } from '../release/detect';
 import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapter } from '../release/publish';
 import { ReleaseStore } from '../release/store';
@@ -202,7 +202,7 @@ export class ProjectIntegrationsStore {
   async getDeployment(repoDir: string | undefined, env: Readonly<Record<string, string | undefined>>): Promise<DeploymentFound> {
     const saved = this.saved();
     if (saved) return { target: saved, source: 'saved' };
-    return { target: repoDir === undefined ? NONE : deploymentFromRecipe(await detectReleaseRecipe(repoDir, env)), source: 'detected' };
+    return { target: repoDir === undefined ? NONE : deploymentFromRecipe(await detectReleaseRecipe(repoDir, env, readsLegacyRelay(this.conn))), source: 'detected' };
   }
 
   /**

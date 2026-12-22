@@ -66,3 +66,9 @@ test('a root without a check is searched one folder deep: real, visible, non-ign
     { cwd: 'ticket fetcher', command: 'npm test' },
   ]);
 });
+
+test('a monorepo folder without a check of its own is searched one level further, and only such a folder', () => {
+  expect(detectProjectChecks(repo({
+    'apps/web/package.json': pkg({ test: 'x' }), 'services/api/go.mod': 'module a', 'docs/site/package.json': pkg({ test: 'x' }), 'apps/web/deep/go.mod': 'module d', 'App.csproj.user': '',
+  }))).toEqual([{ cwd: 'apps/web', command: 'npm test' }, { cwd: 'services/api', command: 'go test ./...' }]);
+});

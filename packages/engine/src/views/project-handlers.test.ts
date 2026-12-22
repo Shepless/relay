@@ -261,6 +261,9 @@ test('settings procedures keep house rules, the check and release settings on pr
   writeFileSync(join(engine.dir, '.relay', 'rules.md'), 'Repository rules.');
   writeFileSync(join(engine.dir, 'Dockerfile'), 'FROM node');
 
+  // The repository's own .relay/ rules are read only once the owner keeps legacy files.
+  expect(await rpc(engine, 'roadmap.rules', { op: 'get' })).toEqual({ content: '' });
+  await rpc(engine, 'project.onboarding', { op: 'setLegacyMode', mode: 'keep' });
   expect(await rpc(engine, 'roadmap.rules', { op: 'get' })).toEqual({ content: 'Repository rules.' });
   expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: 'Be brief.' })).toEqual({ content: 'Be brief.' });
   expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: '' })).toEqual({ content: '' });
@@ -278,6 +281,23 @@ test('settings procedures keep house rules, the check and release settings on pr
   const settings = { byItself: true, pullRequests: false, deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'auto_on_milestone' };
   expect(await rpc(engine, 'release.settings', { op: 'set', changes: { byItself: true } })).toEqual({ settings });
   expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings });
+});
+
+test('project.onboarding reads live readiness, waits on a paused legacy folder, and dismisses once', async () => {
+  const engine = engineOf();
+  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, mode: 'paused', pending: true, dismissedAt: null });
+
+  mkdirSync(join(engine.dir, '.relay', 'knowledge', 'ui'), { recursive: true });
+  writeFileSync(join(engine.dir, '.relay', 'knowledge', 'ui', 'topic.md'), 'x');
+  writeFileSync(join(engine.dir, '.relay', 'release.json'), '{}');
+  engine.conn.db.exec(`INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', '{"copy":["apps/web/.env.local"]}', 1)`);
+  await rpc(engine, 'pipeline.tests', { op: 'set', command: 'true' });
+  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({
+    checksCount: 1, worktreeEnv: true, pending: true,
+    legacyRelay: { rulesFile: false, releaseFile: true, knowledgeCount: 1, files: ['knowledge/ui/topic.md', 'release.json'] },
+  });
+
+  expect(await rpc(engine, 'project.onboarding', { op: 'dismiss' })).toMatchObject({ pending: false, dismissedAt: expect.any(Number) });
 });
 
 test('integrations.bindings answers every Area, binds and resets them, and refuses what the catalog or the repository does not allow', async () => {

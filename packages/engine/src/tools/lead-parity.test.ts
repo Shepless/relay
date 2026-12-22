@@ -42,6 +42,11 @@ vi.mock('../views/settings-handlers', async (original) => {
   return { ...real, settingsHandlers: (...args: Parameters<typeof real.settingsHandlers>) => recorded(real.settingsHandlers(...args)) };
 });
 
+vi.mock('../views/onboarding-handlers', async (original) => {
+  const real = await original<typeof import('../views/onboarding-handlers')>();
+  return { onboardingHandlers: (...args: Parameters<typeof real.onboardingHandlers>) => recorded(real.onboardingHandlers(...args)) };
+});
+
 /**
  * Mapped RPCs a tool does on purpose without calling: it reads what the host pushed, or works the engine's own
  * SQLite, files or git directly. Each such tool still proves below what it really answers or changes.
@@ -424,6 +429,16 @@ const PLAN: readonly Plan[] = [
       expect(reached.filter(({ name }) => name === 'global.host.access').map(({ input }) => (input as { op: string }).op)).toEqual(['get', 'testCloudflareCerts', 'testPreviewRoute', 'set']);
       await expect(p.call('project', { action: 'host_access', testCloudflareDomain: 'a.example.com', testPreviewDomain: 'example.com' })).rejects.toThrow('not both');
       await expect(p.call('project', { action: 'set_host_access' })).rejects.toThrow('say what changes');
+    },
+  },
+  {
+    tool: 'project',
+    calls: () => acts('onboarding', { onboarding: 'status' }, { onboarding: 'setLegacyMode', legacyMode: 'keep' }, { onboarding: 'complete' }, { onboarding: 'dismiss' }),
+    proves: async ([status, kept, , dismissed], p) => {
+      expect(status).toMatchObject({ mode: 'paused', dismissedAt: null });
+      expect(kept).toMatchObject({ mode: 'keep' });
+      expect(dismissed).toMatchObject({ pending: false, dismissedAt: expect.any(Number) });
+      await expect(p.call('project', { action: 'onboarding', onboarding: 'setLegacyMode' })).rejects.toThrow('needs legacyMode');
     },
   },
   { tool: 'recipe', calls: () => [{ action: 'run', start: 'npm start' }] },

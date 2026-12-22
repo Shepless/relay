@@ -1,10 +1,11 @@
 // Lead's tools whose data the host owns: the preview and running product, its run and build
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), and the host's AI tools and
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
-import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
+import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type LegacyRelayMode, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { validateRecipePaths } from '../git/worktree-setup';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
+import { onboardingHandlers } from '../views/onboarding-handlers';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
 import type { HostBridge, HostInput } from './preview';
@@ -137,6 +138,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
   const { conn, bridge, projectId } = places;
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, places.repoDir);
+  const onboarding = onboardingHandlers(conn, places.repoDir, places.recordsDir, now);
   const status = async (): Promise<PreviewStatus> => (await bridge.preview('status', {})) as PreviewStatus;
   const recipe = (key: string): Record<string, unknown> => {
     const row = conn.prepare(READ_CONSENT).get(key) as { value: string } | undefined;
@@ -258,6 +260,16 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       host_access: (args) => bridge.host('global.host.access', hostAccessInput(args)),
       /** The configured checks, baseline standing and detected checks; replaces every saved check when `checks` is given. */
       checks: (args) => settings['pipeline.tests'](args.checks === undefined ? { op: 'get' } : { op: 'set', checks: args.checks as ChecksToSet }),
+      onboarding: (args) => {
+        const act = text(args, 'onboarding');
+        const mode = args.legacyMode as LegacyRelayMode | undefined;
+        if (act !== 'setLegacyMode') {
+          if (mode !== undefined) throw new Error('legacyMode goes with setLegacyMode');
+          return onboarding['project.onboarding']({ op: act === 'status' ? 'get' : (act as 'complete' | 'dismiss') });
+        }
+        if (mode === undefined) throw new Error('setLegacyMode needs legacyMode');
+        return onboarding['project.onboarding']({ op: 'setLegacyMode', mode });
+      },
       set_setting: async (args) => {
         const setting = text(args, 'setting');
         const value = args.value as string;

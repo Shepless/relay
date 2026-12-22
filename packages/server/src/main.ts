@@ -490,7 +490,7 @@ const hostInfo = hostInfoReader(hostPlane, () => {
   serverView.changed();
 });
 const handlers = {
-  ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir }),
+  ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir, home }),
   ...serverHandlers({
     store,
     engines: supervisor,

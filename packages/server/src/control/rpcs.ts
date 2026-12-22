@@ -2,9 +2,10 @@ import { DEFAULT_WORKFLOW_TEMPLATES, isNewerVersion, type EngineToServer, type R
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
+import { addProjectHandlers } from './add-project';
 import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
@@ -15,9 +16,7 @@ import type { HostProbe } from './host-probe';
 import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
 import type { McpServersService } from './mcp-servers';
-import { expandHome, inspectFolder } from './folder-inspect';
 import { probeRegistryTags } from '../updater/registry';
-import { checkRepository, cloneRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
 
@@ -47,6 +46,8 @@ interface ControlPlane {
   readonly governor?: { reconfigure(overrides: CoreOverrides): void };
   /** The folder `clone` puts repositories in; without it the host refuses to clone. */
   readonly projectsDir?: string | undefined;
+  /** Relay's home: where a new project's setup is written and staged clones are listed. */
+  readonly home?: string | undefined;
 }
 
 const DONE = { ok: true } as const;
@@ -103,7 +104,7 @@ interface ServerPlane {
 
 /** Every `global.*` handler over one control plane. A change pushes the matching snapshot to the engines it affects. */
 export function globalHandlers(plane: ControlPlane): GlobalHandlers {
-  return { ...workflowHandlers(plane), ...projectHandlers(plane), ...settingsHandlers(plane), ...subscriptionHandlers(plane) };
+  return { ...workflowHandlers(plane), ...addProjectHandlers(plane), ...settingsHandlers(plane), ...subscriptionHandlers(plane) };
 }
 
 function workflowHandlers({ store, engines, subscriptions }: ControlPlane) {
@@ -135,51 +136,6 @@ function resetWorkflow(store: GlobalStore, slug: string, projectId: string | und
   const template = Object.hasOwn(DEFAULT_WORKFLOW_TEMPLATES, slug) ? DEFAULT_WORKFLOW_TEMPLATES[slug as keyof typeof DEFAULT_WORKFLOW_TEMPLATES] : undefined;
   if (!template) throw new Error(`Workflow ${slug} is not built in: it has no defaults to reset to`);
   store.workflows.save(template);
-}
-
-function projectHandlers({ store, projectsDir }: ControlPlane) {
-  const register = (path: string, name: string): RpcOutput<'global.projects.add'> => {
-    const projects = store.projects.list();
-    const existing = projects.find((project) => project.path === path);
-    if (existing) throw new CodedError('conflict', `${path} is already a project (${existing.name}): open it from the project list instead of adding it again`);
-    const projectId = randomUUID();
-    // TODO(storage): the store picks MAX(position) + 1 in the INSERT once the storage lane allows it
-    const last = projects.at(-1);
-    store.projects.add({ id: projectId, name, path, position: last === undefined ? 0 : last.position + 1 });
-    return { projectId, said: `Added ${name}` };
-  };
-  return {
-    'global.projects.add': async (input: RpcInput<'global.projects.add'>) => {
-      if (input.op === 'folder') {
-        const top = await checkRepository(input.path);
-        return register(top, basename(top));
-      }
-      if (input.op === 'init') {
-        const real = await initRepository(input.path);
-        return register(real, input.name ?? basename(real));
-      }
-      if (input.op === 'clone') {
-        if (projectsDir === undefined) throw new Error('This host has no projects folder to clone into: set RELAY_PROJECTS_DIR');
-        const cloned = await cloneRepository({ url: input.url, projectsRoot: projectsDir, folder: input.folder, branch: input.branch });
-        try {
-          return register(cloned, basename(cloned));
-        } catch (error) {
-          await rm(cloned, { recursive: true, force: true });
-          throw error;
-        }
-      }
-      throw new Error(`Adding a project by ${input.op} is not served yet`);
-    },
-    'global.projects.browse': async (input: RpcInput<'global.projects.browse'>) => {
-      if (input.op === 'inspect') {
-        const inspection = await inspectFolder(input.path);
-        return { ...(await listFolder(inspection.path)), inspection };
-      }
-      const path = expandHome(input.path);
-      if (input.op === 'mkdir') await makeFolder(path);
-      return listFolder(path);
-    },
-  };
 }
 
 /**

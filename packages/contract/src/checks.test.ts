@@ -94,3 +94,24 @@ describe('selectChecksForDiff', () => {
     expect(select([root, { cwd: '.', command: 'other' }], ['a.ts'])).toMatchObject({ reason: 'shared_files' });
   });
 });
+
+test.each([
+  [{ 'App.sln': '' }, 'dotnet test'],
+  [{ 'Web.csproj': '' }, 'dotnet test'],
+  [{ 'build.gradle.kts': '', gradlew: '' }, './gradlew test'],
+  [{ 'build.gradle': '' }, 'gradle test'],
+  [{ 'pom.xml': '', mvnw: '' }, './mvnw test'],
+  [{ 'pom.xml': '' }, 'mvn test'],
+  [{ Gemfile: "gem 'rspec-rails'\n", Rakefile: '' }, 'bundle exec rspec'],
+  [{ Gemfile: "gem 'rake'\n", Rakefile: '' }, 'bundle exec rake test'],
+  [{ Gemfile: "gem 'rake'\n" }, null],
+  [{ 'composer.json': '{"scripts":{"test":"phpunit"}}' }, 'composer test'],
+  [{ 'composer.json': '{"require-dev":{"phpunit/phpunit":"^11"}}' }, 'vendor/bin/phpunit'],
+  [{ 'composer.json': '{}' }, null],
+  [{ 'Package.swift': '' }, 'swift test'],
+  [{ 'pubspec.yaml': 'name: app\ndependencies:\n  flutter:\n    sdk: flutter\n' }, 'flutter test'],
+  [{ 'pubspec.yaml': 'name: cli\n' }, 'dart test'],
+  [{ 'mix.exs': 'def project, do: [app: :shop]\n' }, 'mix test'],
+])('detects the check of the ecosystem in %j as %j', (files, check) => {
+  expect(detectDirectory(files).check).toBe(check);
+});

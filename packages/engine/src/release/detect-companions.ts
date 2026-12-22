@@ -2,7 +2,7 @@
 // while the owner decides: a Compose file's services that build an image, else the secondary Dockerfiles (a root
 // `Dockerfile.<name>` or a `<folder>/Dockerfile`) when Compose builds nothing. The primary image's own service is never one. Single-image detection
 // (`detectReleaseRecipe`) is untouched. Bounded: one Compose file of at most 64 KB, at most 24 folders, no link followed out of the repository.
-import { IGNORED_SUBFOLDERS, MAX_COMPANION_IMAGES, validateCompanionImages, type DetectedCompanion } from '@relay-v3/contract';
+import { isProjectFolder, MAX_COMPANION_IMAGES, validateCompanionImages, type DetectedCompanion } from '@relay-v3/contract';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { checkInside } from './detect';
@@ -194,7 +194,7 @@ function dockerfileBuilds(repoDir: string): Build[] {
   }
   const rooted = entries.filter((entry) => entry.isFile() && entry.name.startsWith('Dockerfile.') && entry.name.length > 'Dockerfile.'.length)
     .map((entry): Build => ({ name: entry.name.slice('Dockerfile.'.length), dockerfile: entry.name, context: '.', source: entry.name }));
-  const folders = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !IGNORED_SUBFOLDERS.has(entry.name)).slice(0, MAX_FOLDERS)
+  const folders = entries.filter((entry) => entry.isDirectory() && isProjectFolder(entry.name)).slice(0, MAX_FOLDERS)
     .map((entry): Build => ({ name: entry.name, dockerfile: `${entry.name}/Dockerfile`, context: entry.name, source: `${entry.name}/Dockerfile` }));
   return [...rooted, ...folders];
 }

@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal', 'architecture'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal', 'architecture', 'project'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -407,6 +407,16 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     },
     bad: { windowDays: 14 },
     badPath: '$.windowDays',
+  },
+  {
+    name: 'project.onboarding',
+    input: { op: 'setLegacyMode', mode: 'keep' },
+    output: {
+      branch: 'main', checksCount: 1, worktreeEnv: true, livingDocsCount: 0, legacyRelay: { rulesFile: true, releaseFile: false, knowledgeCount: 0, files: ['rules.md'] },
+      pending: true, mode: 'keep', dismissedAt: null,
+    },
+    bad: { op: 'setLegacyMode', mode: 'auto' },
+    badPath: '$.mode',
   },
   {
     name: 'architecture.act',
@@ -918,8 +928,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 104, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(104);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 105, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(105);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },
@@ -973,10 +983,10 @@ test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG 
 
 test('M106: a folder inspection carries its detected checks next to the backwards-compatible root checkCommand', () => {
   const output = RPC_CATALOG['global.projects.browse'].output;
-  const inspection = { path: '/r', name: 'r', branch: 'main', checkCommand: null, detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }] };
+  const inspection = { path: '/r', name: 'r', branch: 'main', checkCommand: null, detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null };
   expect(output.safeParse({ path: '/r', entries: [], inspection }).ok).toBe(true);
   expect(output.safeParse({ path: '/r', entries: [], inspection: { ...inspection, detectedChecks: [] } }).ok).toBe(true);
-  const legacy = { path: '/r', name: 'r', branch: 'main', checkCommand: null };
+  const legacy = { ...inspection, detectedChecks: undefined };
   expect(output.safeParse({ path: '/r', entries: [], inspection: legacy })).toMatchObject({ ok: false, issues: [{ path: '$.inspection.detectedChecks' }] });
   expect(output.safeParse({ path: '/r', entries: [], inspection: { ...inspection, detectedChecks: [{ cwd: '.', command: '' }] } }).ok).toBe(false);
 });

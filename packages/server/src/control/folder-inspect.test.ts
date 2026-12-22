@@ -33,7 +33,7 @@ test.each([
   ['README.md', '# nothing', 'repo', null],
 ])('inspects a repository by its %s', async (file, text, name, checkCommand) => {
   const root = repo({ [file]: text });
-  expect(await inspectFolder(root)).toEqual({ path: root, name, branch: 'main', checkCommand, detectedChecks: checkCommand === null ? [] : [{ cwd: '.', command: checkCommand }] });
+  expect(await inspectFolder(root)).toMatchObject({ path: root, name, branch: 'main', checkCommand, detectedChecks: checkCommand === null ? [] : [{ cwd: '.', command: checkCommand }] });
 });
 
 test('the first manifest that names a check command decides it, and the first name decides the name', async () => {

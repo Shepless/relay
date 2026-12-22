@@ -1,10 +1,11 @@
 // The checks a repository suggests, found read-only (nothing is run, written or saved) and offered as advice only while the
 // owner decides. What one folder's manifests name is `detectDirectory`'s rule, shared with the server's folder inspection;
-// this reads the folders synchronously. The root decides alone; only a root without a check is searched, one folder deep.
+// this reads the folders synchronously. The root decides alone; only a root without a check is searched, one folder deep (two
+// under `apps/`, `services/` and the like).
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  DETECTION_MARKER_FILES, DETECTION_TEXT_FILES, detectDirectory, IGNORED_SUBFOLDERS, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, normalizeCheckCwd,
+  DETECTION_TEXT_FILES, detectDirectory, isDetectionMarker, isProjectFolder, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, MONOREPO_FOLDERS, normalizeCheckCwd,
   type DirectoryFiles, type ProjectCheck,
 } from '@relay-v3/contract';
 
@@ -25,7 +26,7 @@ function readDirectory(dir: string): DirectoryFiles {
     return {};
   }
   const files: Record<string, string> = {};
-  for (const marker of DETECTION_MARKER_FILES) if (present.has(marker)) files[marker] = '';
+  for (const name of present) if (isDetectionMarker(name)) files[name] = '';
   for (const file of DETECTION_TEXT_FILES) {
     // A manifest that cannot be read counts as absent.
     const text = present.has(file) ? readText(join(dir, file)) : undefined;
@@ -34,31 +35,37 @@ function readDirectory(dir: string): DirectoryFiles {
   return files;
 }
 
-/** Checks of the real, visible, non-ignored folders directly under `root`, sorted by name, up to the caps. */
-function subfolderChecks(root: string): ProjectCheck[] {
-  let entries;
+/** The real, visible, non-ignored folders directly under `dir`, sorted by name (UTF-16 order, the same on every host), up to the cap. */
+function projectFolders(dir: string): string[] {
   try {
     // `isDirectory()` is false for a symlink, so a link out of the repository is never followed.
-    entries = readdirSync(root, { withFileTypes: true });
+    return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && isProjectFolder(entry.name))
+      .map((entry) => entry.name).sort().slice(0, MAX_DETECT_SUBFOLDERS);
   } catch {
     return [];
   }
-  const names = entries
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && !IGNORED_SUBFOLDERS.has(entry.name))
-    .map((entry) => entry.name)
-    .sort() // default order is by UTF-16 code unit, the same on every host
-    .slice(0, MAX_DETECT_SUBFOLDERS);
+}
+
+/** Checks of the folders under `root`, a monorepo folder without its own check being searched one level further. */
+function subfolderChecks(root: string): ProjectCheck[] {
   const checks: ProjectCheck[] = [];
-  for (const folder of names) {
+  let nested = 0;
+  const add = (folder: string): boolean => {
     const { check } = detectDirectory(readDirectory(join(root, folder)));
     const cwd = normalizeCheckCwd(folder);
-    if (check !== null && cwd.ok) checks.push({ cwd: cwd.cwd, command: check });
-    if (checks.length >= MAX_PROJECT_CHECKS) break;
+    if (check !== null && cwd.ok && checks.length < MAX_PROJECT_CHECKS) checks.push({ cwd: cwd.cwd, command: check });
+    return check !== null;
+  };
+  for (const folder of projectFolders(root)) {
+    if (add(folder) || !MONOREPO_FOLDERS.has(folder)) continue;
+    for (const child of projectFolders(join(root, folder))) {
+      if (nested++ < MAX_DETECT_SUBFOLDERS) add(`${folder}/${child}`);
+    }
   }
   return checks;
 }
 
-/** The checks the repository shows: its root check alone, else those of its immediate subfolders; none when it shows none. */
+/** The checks the repository shows: its root check alone, else those of its subfolders; none when it shows none. */
 export function detectProjectChecks(repoDir: string): ProjectCheck[] {
   const { check } = detectDirectory(readDirectory(repoDir));
   return check === null ? subfolderChecks(repoDir) : [{ cwd: '.', command: check }];

@@ -1,7 +1,7 @@
 // The project folders the control plane makes, reads and checks: plain fs and git, run asynchronously so a slow disk
 // never stalls the server's event loop.
 import { execFile } from 'node:child_process';
-import { access, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { access, lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -23,23 +23,50 @@ function absolute(path: string): string {
 /** Whether `path` holds a `.git` entry (folder or worktree file); a read that fails (permissions, a dangling link) is "no". */
 const hasGit = (path: string): Promise<boolean> => access(join(path, '.git')).then(() => true, () => false);
 
-interface FolderListing {
+interface FolderEntry {
+  readonly name: string;
+  readonly isDir: boolean;
+  readonly isGitRepo?: boolean;
+  readonly alreadyAdded?: boolean;
+  readonly hasLegacyRelay?: boolean;
+}
+
+export interface FolderListing {
   readonly path: string;
   readonly homeDir: string;
   readonly isGitRepo: boolean;
-  readonly entries: { name: string; isDir: boolean; isGitRepo?: boolean }[];
+  readonly alreadyAdded?: boolean;
+  readonly hasLegacyRelay?: boolean;
+  readonly entries: FolderEntry[];
 }
 
-/** The folder, whether it is a repository, and its entries: git repositories first, then other folders, then files, each by name. */
-export async function listFolder(requested: string): Promise<FolderListing> {
+/** A real `.relay/` folder, never a link to one. */
+const hasLegacyRelay = (path: string): Promise<boolean> => lstat(join(path, '.relay')).then((found) => found.isDirectory(), () => false);
+
+/**
+ * The folder, whether it is a repository, and its entries: git repositories first, then other folders, then files, each
+ * by name. `added` holds the projects' paths (real ones), so a repository already added says so; only a repository is
+ * said to hold a legacy `.relay/` (the home folder's own is Relay's install).
+ */
+export async function listFolder(requested: string, added: ReadonlySet<string> = new Set()): Promise<FolderListing> {
   const path = absolute(requested);
-  const [isGitRepo, children] = await Promise.all([hasGit(path), readdir(path, { withFileTypes: true })]);
-  const entries = await Promise.all(
-    children.map(async (entry) => (entry.isDirectory() ? { name: entry.name, isDir: true, isGitRepo: await hasGit(join(path, entry.name)) } : { name: entry.name, isDir: false })),
-  );
-  const rank = (entry: { isDir: boolean; isGitRepo?: boolean }) => (entry.isGitRepo === true ? 0 : entry.isDir ? 1 : 2);
+  const [isGitRepo, children, real] = await Promise.all([hasGit(path), readdir(path, { withFileTypes: true }), realpath(path)]);
+  const entries = await Promise.all(children.map(async (entry): Promise<FolderEntry> => {
+    if (!entry.isDirectory()) return { name: entry.name, isDir: false };
+    const repo = await hasGit(join(path, entry.name));
+    return {
+      name: entry.name, isDir: true, isGitRepo: repo,
+      ...(added.has(join(real, entry.name)) ? { alreadyAdded: true } : {}),
+      ...(repo && (await hasLegacyRelay(join(path, entry.name))) ? { hasLegacyRelay: true } : {}),
+    };
+  }));
+  const rank = (entry: FolderEntry) => (entry.isGitRepo === true ? 0 : entry.isDir ? 1 : 2);
   entries.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  return { path, homeDir: homedir(), isGitRepo, entries };
+  return {
+    path, homeDir: homedir(), isGitRepo, entries,
+    ...(added.has(real) ? { alreadyAdded: true } : {}),
+    ...(isGitRepo && (await hasLegacyRelay(path)) ? { hasLegacyRelay: true } : {}),
+  };
 }
 
 export async function makeFolder(path: string): Promise<void> {
@@ -57,16 +84,22 @@ export async function checkRepository(path: string): Promise<string> {
   return top;
 }
 
+/** Refuses a branch name git or a command line could read as anything but a branch. */
+function checkBranchName(branch: string): void {
+  if (!BRANCH_NAME.test(branch) || branch.includes('..')) throw new Error(`"${branch}" is not a valid branch name`);
+}
+
 /**
- * Makes `path` a new repository on `main` with one empty initial commit, so worktrees have a base at once, and returns
+ * Makes `path` a new repository on `branch` (`main` by default) with one empty initial commit, so worktrees have a base at once, and returns
  * its real path (links resolved, as `checkRepository` does). The folder is created when missing and must be empty when
  * it exists. The commit uses the host's git identity when it has one, and Relay's otherwise.
  */
-export async function initRepository(path: string): Promise<string> {
+export async function initRepository(path: string, branch = 'main'): Promise<string> {
+  checkBranchName(branch);
   await mkdir(absolute(path), { recursive: true });
   const real = await realpath(path);
   if (!(await stat(real)).isDirectory() || (await readdir(real)).length > 0) throw new Error(`${path} is not an empty folder`);
-  await git(real, 'init', '--quiet', '-b', 'main');
+  await git(real, 'init', '--quiet', '-b', branch);
   const identity = [...(await fallback(real, 'user.name', 'Relay')), ...(await fallback(real, 'user.email', 'relay@localhost'))];
   await git(real, ...identity, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Initial commit');
   return real;
@@ -114,7 +147,7 @@ function validateClone(url: string, folder: string | undefined, branch: string |
   if (!CLONE_URL.test(url)) throw new Error('Clone URL must start with https://, ssh:// or git@ (local paths and other transports are not allowed)');
   const name = folder ?? defaultFolder(url);
   if (!FOLDER_NAME.test(name) || name === '..') throw new Error(`"${name}" is not a valid folder name: use one plain name without slashes`);
-  if (branch !== undefined && (!BRANCH_NAME.test(branch) || branch.includes('..'))) throw new Error(`"${branch}" is not a valid branch name`);
+  if (branch !== undefined) checkBranchName(branch);
   return name;
 }
 

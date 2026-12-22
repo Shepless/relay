@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { FAILURE_KINDS, HOLD_CODES, isId, LIFECYCLE_STATES } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
-import { migrate, openProjectDatabase, PROJECT_MIGRATIONS, readProjectChecks, writeProjectChecks } from '../index';
+import { migrate, openProjectDatabase, PROJECT_MIGRATIONS, readOnboarding, writeProjectSetup, readProjectChecks, writeProjectChecks } from '../index';
 import { count, migratedProjectDb, seedProject } from './fixture';
 
 const TABLES = [
@@ -65,6 +65,7 @@ test('project.db migrates once, idempotently, into 33 strict tables and one FTS5
     { version: 33, name: 'architecture_opt_in' },
     { version: 34, name: 'architecture_snapshot_index' },
     { version: 35, name: 'architecture_auto_refresh' },
+    { version: 36, name: 'project_onboarding_and_legacy_relay' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -919,5 +920,26 @@ test('the chat list and a run\'s dispatches read their index in order, with no s
     });
     expect(Math.min(...elapsed), sql).toBeLessThan(1);
   }
+  db.close();
+});
+
+test('036 starts legacy .relay/ files paused, constrains both columns, and writes a new project\'s reviewed setup in one transaction', () => {
+  const db = migratedProjectDb();
+  const conn = plainConnection(db);
+  expect(readOnboarding(conn)).toEqual({ mode: 'paused', state: { legacyChoice: null, startOnboarding: false, dismissedAt: null, completedAt: null } });
+  expect(() => db.exec("UPDATE project_settings SET legacy_relay_mode = 'auto'")).toThrow(/CHECK/);
+  expect(() => db.exec("UPDATE project_settings SET onboarding_state_json = 'no'")).toThrow(/CHECK/);
+
+  const state = { legacyChoice: 'keep' as const, startOnboarding: true, dismissedAt: null, completedAt: null };
+  const setup = { targetBranch: 'dev', checks: [{ cwd: '.', command: 'npm test' }], copy: ['.env'], houseRules: '- x', architectureEnabled: true, legacyRelayMode: 'keep' as const, onboarding: state };
+  // a refused check rolls the whole setup back
+  expect(() => writeProjectSetup(conn, { ...setup, checks: [{ cwd: '..', command: 'x' }] }, 5)).toThrow(/CHECK/);
+  expect(db.prepare('SELECT target_branch AS branch FROM project_settings').get()).toEqual({ branch: null });
+
+  writeProjectSetup(conn, setup, 5);
+  expect(db.prepare('SELECT target_branch AS branch, house_rules AS rules, architecture_enabled AS arch FROM project_settings').get()).toEqual({ branch: 'dev', rules: '- x', arch: 1 });
+  expect(readProjectChecks(conn)).toEqual(setup.checks);
+  expect(db.prepare("SELECT value FROM standing_consents WHERE key = 'recipe:build'").get()).toEqual({ value: '{"copy":[".env"]}' });
+  expect(readOnboarding(conn)).toEqual({ mode: 'keep', state });
   db.close();
 });

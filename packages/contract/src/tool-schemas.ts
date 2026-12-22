@@ -13,6 +13,7 @@ import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
+import { LEGACY_RELAY_MODES } from './rpc/project';
 import { TEST_IMAGES_MAX } from './rpc/integrations';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 import { TOOL_BRIDGES } from './subscriptions';
@@ -213,6 +214,7 @@ const PROJECT_SETTINGS = [
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
   'notifyEvents.previewFailed', 'notifyEvents.leadReplied', 'notifyEvents.highLoad',
 ];
+const ONBOARDING_ACTS = ['status', 'complete', 'dismiss', 'setLegacyMode'] as const;
 /** What `project` `setup` does to the project's set-up items. */
 /** The record attached or detached, and what to take from it: the same two fields on the `milestone` and `slice` tools. */
 const recordPath = text('The project file ("attach", "detach"): "docs/x.md", "reports/x.md", "designs/x.html", "qa/x.png" or "uploads/x", as files_read list answers it.');
@@ -447,6 +449,8 @@ const ACTION_SETS = {
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),
       scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
+      onboarding: choice(ONBOARDING_ACTS, 'What to do with the first-run onboarding.'),
+      legacyMode: choice(LEGACY_RELAY_MODES, 'With "setLegacyMode": "keep" reads .relay/rules.md and .relay/release.json again; "paused" or "migrated" reads neither.'),
       work: choice(['later', 'merge', 'discard'], 'What happens to unmerged work.'), data: choice(['keep', 'delete'], 'Whether its files are kept.'),
       listenMode: choice(['local', 'network'], 'Where the host listens: this machine only, or the network (which needs token or Cloudflare sign-in).'),
       port: int('The port the host listens on, 1 to 65535.', 1, 65_535),
@@ -468,6 +472,7 @@ const ACTION_SETS = {
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
       setup: { does: 'The project\'s set-up items: list them (the check item carries the command the repository suggests as detected; the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },
+      onboarding: { does: 'First-run readiness (branch, checks, .env copying, Living Docs, any legacy .relay/ folder): read it ("status"), mark the onboarding done ("complete") or dismissed ("dismiss"), or set whether legacy .relay/ files are read ("setLegacyMode").', needs: ['onboarding'], takes: ['legacyMode'] },
       remove: { does: 'Ask the owner to remove the project.', needs: ['work', 'data'] },
       host_access: { does: 'Read how the host listens and signs people in (the access token only as a hint), check a Cloudflare team\'s certs, or check that a preview domain\'s wildcard route reaches this server.', takes: ['testCloudflareDomain', 'testPreviewDomain'] },
       set_host_access: { does: 'Ask the owner to change how the host listens and signs people in; a field left out is kept.', takes: ['listenMode', 'port', 'authMode', 'cloudflare', 'previewDomain'] },

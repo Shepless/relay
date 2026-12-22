@@ -5,7 +5,7 @@ export const MAX_PROJECT_CHECKS = 32;
 export const MAX_DETECT_SUBFOLDERS = 64;
 
 /** Folders that hold dependencies, build output or caches, never a project of their own. */
-export const IGNORED_SUBFOLDERS: ReadonlySet<string> = new Set([
+const IGNORED_SUBFOLDERS: ReadonlySet<string> = new Set([
   '.git', 'node_modules', 'dist', 'build', 'out', 'target', 'vendor', '.next', '.nuxt', '.svelte-kit', '.turbo', '.cache', '.venv', 'venv',
   '__pycache__', '.pytest_cache', '.mypy_cache', 'coverage', 'tmp', 'temp',
 ]);
@@ -88,10 +88,24 @@ export function selectChecksForDiff(checks: readonly ProjectCheck[], changedFile
   return { selected: checks.filter(runs), skipped: checks.filter((check) => !runs(check)), reason: 'scoped' };
 }
 
+/** Folders that hold one level of projects of their own (`apps/web`), searched when neither they nor the root names a check. */
+export const MONOREPO_FOLDERS: ReadonlySet<string> = new Set(['apps', 'services', 'packages', 'libs', 'crates', 'modules', 'projects']);
+
+/** Whether a folder directly under a searched one can be a project of its own: visible and not dependencies, output or cache. */
+export const isProjectFolder = (name: string): boolean => !name.startsWith('.') && !IGNORED_SUBFOLDERS.has(name);
+
 /** Files whose text a folder's detection reads. */
-export const DETECTION_TEXT_FILES = ['package.json', 'Cargo.toml', 'go.mod', 'pyproject.toml', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Makefile'] as const;
+export const DETECTION_TEXT_FILES = [
+  'package.json', 'Cargo.toml', 'go.mod', 'pyproject.toml', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Gemfile', 'composer.json', 'pubspec.yaml', 'mix.exs', 'Makefile',
+] as const;
 /** Files only their presence matters of; reading a lockfile's text would be wasted work. */
-export const DETECTION_MARKER_FILES = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'package-lock.json', 'uv.lock', 'poetry.lock'] as const;
+const DETECTION_MARKER_FILES: ReadonlySet<string> = new Set([
+  'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'package-lock.json', 'uv.lock', 'poetry.lock',
+  'gradlew', 'build.gradle', 'build.gradle.kts', 'mvnw', 'pom.xml', 'Package.swift', 'Rakefile',
+]);
+/** .NET names its solution and project files after the project, so they are known by their ending. */
+const DOTNET_FILE = /\.(sln|slnx|csproj|fsproj|vbproj)$/;
+export const isDetectionMarker = (name: string): boolean => DETECTION_MARKER_FILES.has(name) || DOTNET_FILE.test(name);
 /** What a caller found of the detection files in one folder: a present file's text (empty for a marker file) by its name. */
 export type DirectoryFiles = Readonly<Record<string, string | undefined>>;
 
@@ -139,6 +153,51 @@ function detectPython(files: DirectoryFiles): Detection | null {
   return { name: project === undefined ? null : firstGroup(project, /^\s*name\s*=\s*"([^"]+)"/m), check };
 }
 
+const parseObject = (text: string): Record<string, unknown> => {
+  try {
+    const value = JSON.parse(text) as unknown;
+    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+};
+const objectAt = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {});
+
+function detectDotnet(files: DirectoryFiles): Detection | null {
+  return Object.keys(files).some((file) => DOTNET_FILE.test(file)) ? { name: null, check: 'dotnet test' } : null;
+}
+
+function detectJvm(files: DirectoryFiles): Detection | null {
+  if (files['build.gradle'] !== undefined || files['build.gradle.kts'] !== undefined) return { name: null, check: files['gradlew'] !== undefined ? './gradlew test' : 'gradle test' };
+  return files['pom.xml'] === undefined ? null : { name: null, check: files['mvnw'] !== undefined ? './mvnw test' : 'mvn test' };
+}
+
+function detectRuby(files: DirectoryFiles): Detection | null {
+  const gemfile = files['Gemfile'];
+  if (gemfile === undefined) return null;
+  return { name: null, check: /\brspec\b/.test(gemfile) ? 'bundle exec rspec' : files['Rakefile'] !== undefined ? 'bundle exec rake test' : null };
+}
+
+function detectPhp(files: DirectoryFiles): Detection | null {
+  const text = files['composer.json'];
+  if (text === undefined) return null;
+  const json = parseObject(text);
+  const name = typeof json['name'] === 'string' ? json['name'].split('/').pop()?.trim() || null : null;
+  if (objectAt(json['scripts'])['test'] !== undefined) return { name, check: 'composer test' };
+  return { name, check: objectAt(json['require-dev'])['phpunit/phpunit'] === undefined ? null : 'vendor/bin/phpunit' };
+}
+
+function detectDart(files: DirectoryFiles): Detection | null {
+  const spec = files['pubspec.yaml'];
+  if (spec === undefined) return null;
+  return { name: firstGroup(spec, /^name:\s*([\w-]+)/m), check: /^\s*sdk:\s*flutter\b/m.test(spec) ? 'flutter test' : 'dart test' };
+}
+
+function detectElixir(files: DirectoryFiles): Detection | null {
+  const mix = files['mix.exs'];
+  return mix === undefined ? null : { name: firstGroup(mix, /\bapp:\s*:(\w+)/), check: 'mix test' };
+}
+
 /** Each manifest in the order it decides: the first that names a check wins the command, and the first name wins the name. */
 function detections(files: DirectoryFiles): Detection[] {
   const { 'package.json': pkg, 'Cargo.toml': cargo, 'go.mod': go, Makefile: make } = files;
@@ -147,6 +206,13 @@ function detections(files: DirectoryFiles): Detection[] {
     cargo === undefined ? null : { name: firstGroup(cargo, /^\s*name\s*=\s*"([^"]+)"/m), check: 'cargo test' },
     go === undefined ? null : { name: firstGroup(go, /^module\s+(\S+)/m)?.split('/').pop() ?? null, check: 'go test ./...' },
     detectPython(files),
+    detectDotnet(files),
+    detectJvm(files),
+    detectRuby(files),
+    detectPhp(files),
+    files['Package.swift'] === undefined ? null : { name: null, check: 'swift test' },
+    detectDart(files),
+    detectElixir(files),
     make === undefined ? null : { name: null, check: /^check\s*:/m.test(make) ? 'make check' : /^test\s*:/m.test(make) ? 'make test' : null },
   ];
   return found.filter((detection): detection is Detection => detection !== null);

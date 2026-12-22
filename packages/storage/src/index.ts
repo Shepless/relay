@@ -8,6 +8,8 @@ export { GlobalStore, openGlobalStore } from './global/store';
 export type { HostAccess, HostAccessPatch } from './global/host-access';
 export { openProjectDatabase } from './project/database';
 export { readProjectChecks, writeProjectChecks } from './project/checks';
+export { readLegacyRelay } from './project/legacy-relay';
+export { readOnboarding, readsLegacyRelay, writeOnboarding, writeProjectSetup, type ProjectSetup } from './project/onboarding';
 export { EfficiencyStore } from './project/efficiency';
 export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './project/efficiency-breakdown';
 export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/efficiency-releases';

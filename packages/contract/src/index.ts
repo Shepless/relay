@@ -5,7 +5,7 @@ export * from './slice-status';
 export { compareSemver, formatSemver, isNewerVersion, parseSemver, type Semver } from './semver';
 export { normalizeImage, normalizeRegistry } from './registry';
 export {
-  detectDirectory, DETECTION_MARKER_FILES, DETECTION_TEXT_FILES, formatCheckLabel, IGNORED_SUBFOLDERS, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, normalizeCheckCwd,
+  detectDirectory, isDetectionMarker, DETECTION_TEXT_FILES, isProjectFolder, MONOREPO_FOLDERS, formatCheckLabel, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, normalizeCheckCwd,
   normalizeProjectChecks, selectChecksForDiff, type DirectoryFiles, type ProjectCheck,
 } from './checks';
 export * from './pipeline';
@@ -16,6 +16,8 @@ export { companionImagesSchema, matchesWatchPath, MAX_COMPANION_IMAGES, validate
 export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsForArea, type DeploymentTarget, type IntegrationConnection } from './integrations';
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';
+export { AI_DOC_FILES, type LegacyRelay, type LegacyRelayMode } from './rpc/project';
+export type { ProjectSetupInput } from './rpc/global';
 export { ANNOTATE_LIMITS } from './rpc/preview';
 export type { ArchitectureWindowDays } from './rpc/architecture';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';

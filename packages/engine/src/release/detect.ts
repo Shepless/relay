@@ -1,5 +1,6 @@
 // How a project looks to be released, found read-only from its repository (no AI, nothing written), used only while
-// the owner has saved no recipe (`release_target IS NULL`). Once one is saved, including `{ kind: 'none' }`, nothing
+// the owner has saved no recipe (`release_target IS NULL`). The legacy `.relay/release.json` is read only when the
+// owner chose to keep it (`legacy_relay_mode = 'keep'`). Once one is saved, including `{ kind: 'none' }`, nothing
 // here runs. Precedence, first match wins: `.relay/release.json` -> `package.json` `relay.registry` -> `RELAY_REGISTRY`
 // with a standard `Dockerfile` -> a release script or Makefile target -> semver git tags -> none.
 import { normalizeImage, normalizeRegistry } from '@relay-v3/contract';
@@ -126,9 +127,9 @@ async function hasVersionTags(repoDir: string): Promise<boolean> {
 }
 
 /** A registry recipe the repository configures or (with `RELAY_REGISTRY`) its standard Dockerfile implies, else undefined. */
-function registryRecipe(repoDir: string, manifest: Record<string, unknown> | undefined, env: Readonly<Record<string, string | undefined>>): Recipe | undefined {
+function registryRecipe(repoDir: string, manifest: Record<string, unknown> | undefined, env: Readonly<Record<string, string | undefined>>, legacyFile: boolean): Recipe | undefined {
   const envRegistry = text(env['RELAY_REGISTRY']);
-  const fromFile = releaseJson(repoDir, envRegistry);
+  const fromFile = legacyFile ? releaseJson(repoDir, envRegistry) : undefined;
   if (fromFile) return fromFile;
   const relay = manifest?.['relay'];
   const fromManifest = relay && typeof relay === 'object' ? registryFrom((relay as Record<string, unknown>)['registry'], envRegistry) : undefined;
@@ -138,11 +139,11 @@ function registryRecipe(repoDir: string, manifest: Record<string, unknown> | und
   return registryFrom({ image: defaultImage(repoDir, manifest, env), dockerfile }, envRegistry);
 }
 
-/** The recipe the repository suggests, in the precedence above; `{ kind: 'none' }` when it suggests none. */
-export async function detectReleaseRecipe(repoDir: string, env: Readonly<Record<string, string | undefined>>): Promise<Recipe> {
+/** The recipe the repository suggests, in the precedence above; `{ kind: 'none' }` when it suggests none. `legacyFile`: whether `.relay/release.json` counts. */
+export async function detectReleaseRecipe(repoDir: string, env: Readonly<Record<string, string | undefined>>, legacyFile: boolean): Promise<Recipe> {
   const raw = readJson(join(repoDir, 'package.json'));
   const manifest = raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined;
-  const registry = registryRecipe(repoDir, manifest, env);
+  const registry = registryRecipe(repoDir, manifest, env, legacyFile);
   if (registry) return registry;
   const command = releaseCommand(repoDir, manifest);
   if (command !== undefined) return { kind: 'command', command };

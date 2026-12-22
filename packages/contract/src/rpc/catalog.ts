@@ -8,6 +8,7 @@ import { GLOBAL_PROCEDURES } from './global';
 import { INTEGRATION_PROCEDURES } from './integrations';
 import { PIPELINE_PROCEDURES } from './pipeline';
 import { PREVIEW_PROCEDURES } from './preview';
+import { PROJECT_PROCEDURES } from './project';
 import { RELEASE_PROCEDURES } from './release';
 import { ROADMAP_PROCEDURES } from './roadmap';
 import { TERMINAL_PROCEDURES } from './terminal';
@@ -28,6 +29,7 @@ export const RPC_CATALOG = {
   ...GIT_PROCEDURES,
   ...INTEGRATION_PROCEDURES,
   ...ARCHITECTURE_PROCEDURES,
+  ...PROJECT_PROCEDURES,
 } as const;
 
 type RpcCatalog = typeof RPC_CATALOG;
