@@ -183,6 +183,12 @@ function collectCheckingFiles(
   return [...seen].map((path) => ({ path, name: basename(path), status: 'pending' }));
 }
 
+/** A review from an older reviewer never judged quality, so it is not reported as a quality check. */
+function qualityCheckOf(review: ArchitectureReviewData | null): ArchitectureView['review'] {
+  if (!review || isReviewVersionStale(review)) return null;
+  return { reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary };
+}
+
 function buildView(
   stored: StoredSnapshot, windowDays: ArchitectureWindowDays, suppressions: ReadonlyMap<string, SuppressionEntry>,
   changedPathsSinceReview: readonly string[], history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings,
@@ -199,8 +205,7 @@ function buildView(
     outdatedDocCount: stored.outdatedDocCount, outdatedDocs: stored.outdatedDocs, changedFiles: stored.changedFiles,
     changedFilesSinceReview: changedPathsSinceReview.length, changedPathsSinceReview: [...changedPathsSinceReview],
     systemSummary: review?.systemSummary || null,
-    // A review from an older reviewer never judged quality, so it is not reported as a quality check.
-    review: review && !isReviewVersionStale(review) ? { reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary } : null,
+    review: qualityCheckOf(review),
     parts, links: stored.links, ...blueprint, coChangeGroups: stored.coChangeGroups, findings, history, checking,
   });
 }
