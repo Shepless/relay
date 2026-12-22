@@ -52,6 +52,9 @@ function buildPatternBrief(pattern: ArchitecturePattern): string {
   return lines.join('\n');
 }
 
+export const draftPatternReview = (projectId: string, pattern: ArchitecturePattern): void =>
+  enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern));
+
 function PatternCard({ projectId, pattern }: {
   readonly projectId: string;
   readonly pattern: ArchitecturePattern;
@@ -102,7 +105,7 @@ function PatternCard({ projectId, pattern }: {
               size="sm"
               icon="sparkles"
               className="ml-auto max-md:mt-1 max-md:ml-0 max-md:w-full"
-              onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern))}
+              onClick={() => draftPatternReview(projectId, pattern)}
             >
               Review draft with Lead
             </Button>

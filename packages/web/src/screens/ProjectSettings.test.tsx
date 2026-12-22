@@ -89,8 +89,8 @@ test('General keeps the auto-clean window in Project defaults: Off or days, save
 });
 test('General renders the Architecture map switch and toggles architecture.act setEnabled', async () => {
   const screen = renderSettings();
-  const archView = (enabled: boolean) => ({
-    enabled, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+  const archView = (enabled: boolean, autoRefresh = true) => ({
+    enabled, autoRefresh, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
@@ -101,10 +101,15 @@ test('General renders the Architecture map switch and toggles architecture.act s
   const defaults = region('Project defaults') as HTMLElement;
   const toggle = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Architecture map"]')!;
   expect(toggle.getAttribute('aria-checked')).toBe('false');
+  expect(defaults.querySelector('[aria-label="Daily auto-check after merges"]')).toBeNull();
   act(() => toggle.click());
   await screen.answer('architecture.act', archView(true));
   expect(toggle.getAttribute('aria-checked')).toBe('true');
-  expect(screen.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }]);
+  const daily = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Daily auto-check after merges"]')!;
+  act(() => daily.click());
+  await screen.answer('architecture.act', archView(true, false));
+  expect(daily.getAttribute('aria-checked')).toBe('false');
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }, { op: 'setAutoRefresh', enabled: false }]);
 });
 test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
   renderSettings(`${SETTINGS}?tab=engine`);

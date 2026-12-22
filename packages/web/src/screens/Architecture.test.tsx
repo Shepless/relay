@@ -188,7 +188,9 @@ test('leads with the verdict and top 3 fixes, then the parts, then the conventio
   expect(screen.calls('architecture.get')).toEqual([{}]);
   await screen.answer('architecture.get', sampleView({ findings: fiveFindings }));
 
-  expect(text()).toContain('Updated 4m ago · AI review 4m ago · 3 files to review');
+  expect(text()).toContain('Updated 4m ago · 3 files to review');
+  expect(document.body.querySelector('[data-coverage]')?.textContent).toContain('515files scannedAI quality check 4m ago');
+  expect(text()).not.toContain('% clean');
   expect(text()).not.toContain('abc1234');
   expect(btn('7d')).toBeUndefined();
   expect(body('[data-verdict]')[0]?.textContent).toBe('2 trouble spots need attention, starting with runner.ts.');
@@ -261,10 +263,54 @@ test('a capped map that leaves out the finding just kept still offers its Undo',
   expect(btn('Undo')).toBeUndefined();
 });
 
+test('with nothing open it calls the code fine only after an AI quality check, and a new result forgets what was kept', async () => {
+  const unchecked = renderPage(false);
+  await unchecked.answer('architecture.get', sampleView({ review: null, findings: [], history: [] }));
+  expect(body('[data-verdict]')[0]?.textContent).toBe('Code quality has not been checked yet: no AI quality review has run.');
+  unmountPages();
+
+  const screen = renderPage(false);
+  const only = finding('a', 'trouble', 'runner.ts');
+  await screen.answer('architecture.get', sampleView({ truncated: true, findings: [only] }));
+  click(btn('Keep as-is'));
+  await screen.answer('architecture.act', sampleView({ truncated: true, findings: [] }));
+  expect(text()).toContain('1 item marked "Keep as-is"');
+  click(btn('Update map'));
+  await screen.answer('architecture.act', sampleView({ truncated: true, findings: [], scannedAt: NOW }));
+  expect(text()).not.toContain('marked "Keep as-is"');
+});
+
+test('quality findings read in plain categories, show their quoted code on request, and mark gone code "May be fixed"', async () => {
+  const kinds = [
+    ['built_twice', 'Built twice'], ['over_complicated', 'More complicated than needed'], ['poor_approach', 'Poor approach'],
+    ['competing_approaches', 'Competing approaches'], ['wrong_place', 'In the wrong place'], ['fragile', 'Fragile'],
+  ] as const;
+  const findings = kinds.map(([kind], idx): ArchView['findings'][number] => ({
+    ...finding(kind, 'watch', `${kind}.ts`), kind, source: 'architect', quote: 'child.kill();', quoteLine: 7,
+    costToOwner: 'Runs hang.', simplerAlternative: 'Use one runner.', status: idx === 0 ? 'may_be_fixed' : 'open',
+  }));
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView({ findings }));
+
+  // The gone one ranks last, so it never takes a top place.
+  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['over_complicated', 'poor_approach', 'competing_approaches']);
+  expect(document.body.querySelector('[data-worth-fixing]')?.textContent).toContain('5 open · 1 may be fixed');
+  click(btn('Show 3 more items'));
+  for (const [kind, label] of kinds) expect(document.body.querySelector(`[data-finding-key="${kind}"]`)?.textContent).toContain(label);
+
+  const gone = document.body.querySelector('[data-finding-key="built_twice"]')!;
+  expect(gone.textContent).toContain('May be fixed');
+  expect(gone.textContent).toContain('Simpler way: Use one runner.');
+  expect(gone.querySelector('pre')).toBeNull();
+  click(Array.from(gone.querySelectorAll('button')).find((el) => el.textContent === 'Show code'));
+  expect(gone.querySelector('pre')?.textContent).toBe('child.kill();');
+  expect(gone.querySelector('figcaption')?.textContent).toBe('Code as it was, packages/server/src/built_twice.ts:7');
+});
+
 test('a review whose commit is gone never claims the whole project changed', async () => {
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView({ reviewCommitId: 'deadbee', changedFilesSinceReview: 515 }));
-  expect(text()).toContain('AI review 4m ago · 515 files to review');
+  expect(text()).toContain('Updated 4m ago · 515 files to review');
   expect(text()).not.toMatch(/files? changed/);
 });
 
@@ -345,9 +391,8 @@ test('says what the map could not cover, never claims slowed builds without hist
   expect(note).toContain('too large to show in full');
   expect(note).toContain("Change history couldn't be read");
   expect(note).toContain('no build history here yet');
-  expect(text()).toContain('2% risky to change');
   expect(document.body.innerHTML).not.toMatch(/slowing builds/i);
-  expect(text()).toContain('Updated 4m ago · Not reviewed by AI yet');
+  expect(text()).toContain('Run Update map for an AI quality review');
   expect(text()).not.toContain('to review');
   expect(text()).not.toContain('Conventions');
 });
@@ -453,6 +498,17 @@ test('conventions read as Good or Mixed and draft a Lead brief', async () => {
   expect(pendingLeadDraft('p-a')).toContain('One job per orchestrator');
   expect(pendingLeadDraft('p-a')).toContain('previews/manager.ts');
   expect(screen.calls('chat.send')).toEqual([]);
+});
+
+test('an approach worth rethinking offers a Lead draft even when nothing drifts from it', async () => {
+  const screen = renderPage(false);
+  const view = sampleView();
+  await screen.answer('architecture.get', { ...view, patterns: [{ ...view.patterns![0]!, status: 'rethink' }] });
+
+  const card = document.body.querySelector('[data-pattern-id="push-views"]')!;
+  expect(card.textContent).toContain('Worth rethinking');
+  click(Array.from(card.querySelectorAll('button')).find((el) => el.textContent?.includes('Review draft with Lead')));
+  expect(pendingLeadDraft('p-a')).toContain('worth rethinking');
 });
 
 test('the first mapping shows its checklist with Cancel in the header', async () => {
@@ -721,7 +777,7 @@ test('renders first-run, disabled and load-failure states', async () => {
   click(btn('Enable architecture map'));
   expect(disabled.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }]);
   await disabled.answer('architecture.act', sampleView({ enabled: true }));
-  expect(text()).toContain('94%');
+  expect(text()).toContain('515files scanned');
   unmountPages();
 
   const broken = renderPage(false);

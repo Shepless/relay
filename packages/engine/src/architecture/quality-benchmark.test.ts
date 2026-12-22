@@ -1,0 +1,142 @@
+// Quality benchmark: pinned good and bad code in four languages, run through the zero-token scan, candidate
+// nomination, quote checking and ranking. No model is called, so it measures what reaches the AI review and what
+// survives it, not what a model would say.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterAll, beforeAll, expect, test } from 'vitest';
+import { buildRepoInventory, fuseFindings } from './blueprint';
+import { finishQualityReview, parseQualityReviewResponse } from './quality-review';
+import { scanProjectArchitecture } from './scanner';
+
+const lines = (...each: string[]): string => `${each.join('\n')}\n`;
+const rows = (count: number, row: (i: number) => string): string[] => Array.from({ length: count }, (_, i) => row(i));
+
+const SESSION_LIFECYCLE = [
+  '  const child = spawn(command, args, { cwd });',
+  '  const timer = setTimeout(() => child.kill(), limitMs);',
+  "  child.stdout.on('data', (chunk) => log.push(chunk));",
+  "  child.stderr.on('data', (chunk) => errors.push(chunk));",
+  "  child.on('error', (error) => errors.push(String(error)));",
+  "  const code = await once(child, 'exit');",
+  '  clearTimeout(timer);',
+  '  await store.saveTranscript(log.join(""));',
+  '  await store.releaseLease(leaseId);',
+  '  if (code !== 0) throw new Error(errors.join(""));',
+  '  await store.markFinished(leaseId);',
+];
+const lifecycle = (name: string): string => lines(
+  "import { spawn } from 'node:child_process';",
+  `export async function ${name}(command, args, cwd, limitMs, store, leaseId) {`,
+  '  const log = [];',
+  '  const errors = [];',
+  ...SESSION_LIFECYCLE,
+  '  return log;',
+  '}',
+);
+
+/** Clean, or not the owner's to fix: none of these may raise a finding or, past the first two, reach the review. */
+const GOOD: Readonly<Record<string, string>> = {
+  'web/src/labels.ts': lines(
+    'export function statusLabel(code: number): string {', '  switch (code) {',
+    ...rows(40, (i) => `    case ${i}: return 'status ${i}';`), "    default: return 'unknown';", '  }', '}',
+  ),
+  // Imports placed inside functions on purpose are not a load-time loop.
+  'jobs/orders.py': lines('def total(order):', '    from jobs.tax import rate', '    return order.amount * rate(order)'),
+  'jobs/tax.py': lines('def rate(order):', '    from jobs.orders import total', '    return 0.2 if total else 0'),
+  'web/src/rates.ts': lines('export const RATES = [', ...rows(150, (i) => `  [${i}, ${i * 7}, 'r${i}'],`), '];'),
+  'vendor/lib/copy.ts': lifecycle('runVendored'),
+  'deps/redis/copy.ts': lifecycle('runDependency'),
+  'web/tests/copy.ts': lifecycle('runInTest'),
+  'web/src/run.test.ts': lifecycle('runInSpec'),
+  'server/run_test.go': lines('package server', 'func TestRun(t *testing.T) {', '}'),
+};
+
+const SWALLOWED = lines(
+  'def sync(accounts, client):',
+  '    for account in accounts:',
+  '        try:',
+  '            client.push(account, timeout=None)',
+  '        except Exception:',
+  '            pass',
+  ...rows(10, (i) => `        if account.flag${i} and client.ready:\n            account.retries += ${i}`),
+);
+
+const BAD: Readonly<Record<string, string>> = {
+  'engine/src/chat.ts': lifecycle('runChat'),
+  'engine/src/playbook.ts': lifecycle('runPlaybook'),
+  'jobs/sync.py': SWALLOWED,
+  'server/fetch.go': lines(
+    'package server',
+    'func loadSettings(path string) (Settings, error) {',
+    '\tdata, _ := os.ReadFile(path)',
+    '\treturn parseJSON(data)',
+    '}',
+  ),
+  'tool/src/config.rs': lines(
+    'pub fn loadSettings(path: &str) -> Settings {',
+    '    let text = std::env::var(path).unwrap_or_default();',
+    '    Settings::from_env(&text)',
+    '}',
+  ),
+  'web/src/a.ts': lines("import { b } from './b';", 'export const a = () => b();'),
+  'web/src/b.ts': lines("import { a } from './a';", 'export const b = () => a();'),
+};
+
+let repoDir: string;
+let snapshot: Awaited<ReturnType<typeof scanProjectArchitecture>>;
+beforeAll(async () => {
+  repoDir = mkdtempSync(join(tmpdir(), 'relay-arch-benchmark-'));
+  for (const [path, content] of Object.entries({ ...GOOD, ...BAD })) {
+    mkdirSync(join(repoDir, dirname(path)), { recursive: true });
+    writeFileSync(join(repoDir, path), content);
+  }
+  snapshot = await scanProjectArchitecture({ repoDir });
+});
+afterAll(() => rmSync(repoDir, { recursive: true, force: true }));
+
+test('the scan raises no false alarm on lookup tables, lazy imports, vendored or test code', () => {
+  expect(snapshot.findings.map((f) => [f.kind, f.linkedFiles])).toEqual([['circular_imports', ['web/src/a.ts', 'web/src/b.ts']]]);
+  const nominated = snapshot.candidates.flatMap((c) => [c.path, ...c.linkedFiles]);
+  // A long `switch` may be offered for reading; data tables, vendored and test code never are.
+  const offLimits = Object.keys(GOOD).filter((path) => !['web/src/labels.ts', 'jobs/orders.py', 'jobs/tax.py'].includes(path));
+  expect(nominated.filter((path) => offLimits.includes(path))).toEqual([]);
+});
+
+test('the copied lifecycle, the swallowing loop and the two settings loaders are all put in front of the review', () => {
+  const candidate = (path: string) => snapshot.candidates.find((c) => c.path === path);
+  expect(candidate('engine/src/chat.ts')).toMatchObject({ kind: 'duplicate_logic', linkedFiles: ['engine/src/playbook.ts'] });
+  expect(candidate('jobs/sync.py')).toMatchObject({ kind: 'tangled_function' });
+  expect(candidate('server/fetch.go')).toMatchObject({ kind: 'duplicate_logic', linkedFiles: ['tool/src/config.rs'] });
+});
+
+const claim = (kind: string, path: string, quote: string, severity = 'watch') => ({
+  kind, path, quote, severity, quoteLine: 1, why: 'Wrong.', costToOwner: 'Costs.', simplerAlternative: 'Simpler.',
+});
+
+test('only quotes found in maintained files survive, and every one ranks above the scan, most severe first', async () => {
+  const reply = parseQualityReviewResponse(JSON.stringify({
+    findings: [
+      claim('built_twice', 'engine/src/chat.ts', SESSION_LIFECYCLE[1]!),
+      claim('fragile', 'jobs/sync.py', 'except Exception:\n            pass', 'trouble'),
+      claim('competing_approaches', 'server/fetch.go', 'data, _ := os.ReadFile(path)'),
+      claim('fragile', 'tool/src/config.rs', 'let text = std::env::var(path).unwrap_or_default();', 'trouble'),
+      claim('fragile', 'engine/src/chat.ts', 'child.kill("SIGKILL"); process.exit(1);', 'trouble'),
+      claim('built_twice', 'vendor/lib/copy.ts', SESSION_LIFECYCLE[1]!, 'trouble'),
+    ],
+    approaches: [],
+  }), buildRepoInventory(repoDir, snapshot.files, []));
+  const { semanticFindings } = await finishQualityReview(repoDir, reply!);
+  const [kept] = semanticFindings;
+  const ranked = fuseFindings(snapshot.findings, semanticFindings, snapshot.files, new Map([[kept!.key, { keptAsIs: true, note: null }]]), {});
+
+  expect(ranked.map((f) => [f.source, f.severity, f.path])).toEqual([
+    ['architect', 'trouble', 'jobs/sync.py'],
+    ['architect', 'trouble', 'tool/src/config.rs'],
+    ['architect', 'watch', 'engine/src/chat.ts'],
+    ['architect', 'watch', 'server/fetch.go'],
+    ['static', 'watch', 'web/src/a.ts'],
+  ]);
+  expect(ranked.filter((f) => f.keptAsIs).map((f) => f.key)).toEqual([kept!.key]);
+  expect(ranked[0]!.quoteLine).toBe(5);
+});

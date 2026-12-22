@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
+import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { DrillPage } from '../relay/Mobile';
 import { FlatGroup, FlatList, FlatListRow } from '../relay/Panel';
@@ -9,7 +10,7 @@ import {
   isDashedRole, roleIconOf, StatusPill, TONE_DOT,
   type ArchitectureFileMetric, type ArchitecturePart, type ArchitectureFinding, type ArchitectureTone, type ArchitectureView, type BlueprintRole,
 } from './tone';
-import { conventionStatusOf } from './PatternsGrid';
+import { conventionStatusOf, draftPatternReview } from './PatternsGrid';
 import { WorthFixingList } from './WorthFixingList';
 
 type ArchitecturePattern = NonNullable<ArchitectureView['patterns']>[number];
@@ -164,7 +165,7 @@ function FlowCards({ steps }: { readonly steps: readonly FlowStep[] }) {
   );
 }
 
-function ActivePatternsList({ patterns }: { readonly patterns: readonly ArchitecturePattern[] }) {
+function ActivePatternsList({ projectId, patterns }: { readonly projectId: string; readonly patterns: readonly ArchitecturePattern[] }) {
   if (patterns.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
@@ -174,10 +175,15 @@ function ActivePatternsList({ patterns }: { readonly patterns: readonly Architec
           const flagged = pattern.status !== 'good';
           const label = conventionStatusOf(pattern);
           return (
-            <li key={pattern.id} data-role-pattern={pattern.id} className="flex items-center gap-2.5 border-b border-hairline px-2 py-2.5 text-[13px]">
+            <li key={pattern.id} data-role-pattern={pattern.id} className="flex flex-wrap items-center gap-2.5 border-b border-hairline px-2 py-2.5 text-[13px]">
               <Icon name={flagged ? 'triangle-alert' : 'circle-check'} size={14} className={flagged ? 'text-warning' : 'text-success'} />
               <span className="min-w-0 flex-1 truncate text-foreground">{pattern.title}</span>
               <span className={cn('shrink-0 text-xs whitespace-nowrap', flagged ? 'text-warning' : 'text-muted-foreground')}>{label}</span>
+              {flagged && (
+                <Button variant="ghost" size="sm" icon="sparkles" className="max-md:w-full" onClick={() => draftPatternReview(projectId, pattern)}>
+                  Review draft with Lead
+                </Button>
+              )}
             </li>
           );
         })}
@@ -257,7 +263,7 @@ function PartDrillBody({ projectId, view, target: { role, part }, busyAction, on
       )}
       <FlowCards steps={role.flowSteps} />
       <KeyFilesList files={keyFilesOf(view, owns)} showEdits={!view.historyUnavailable} showRepairs={view.hasBuildHistory === true} />
-      <ActivePatternsList patterns={patternsOf(view, owns)} />
+      <ActivePatternsList projectId={projectId} patterns={patternsOf(view, owns)} />
       <WorthFixingList projectId={projectId} findings={view.findings.filter((f) => owns(f.path, f.partId))} busyAction={busyAction} onKeepAsIs={onKeepAsIs} variant="drill" />
     </div>
   );

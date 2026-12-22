@@ -97,26 +97,39 @@ function FlatSettingRow({ icon, iconClassName, label, description, control, stac
   );
 }
 
-function ArchitectureDefaultRow({ projectId }: { readonly projectId: string }) {
+/** The map's switch, and while it is on, whether merges may re-check the code with AI once a day. */
+function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const architecture = useRemote(() => socket.call('architecture.get', {}, projectId));
-  return (
-    <FlatSettingRow
-      icon="network"
-      label="Architecture map"
-      description="Maps your project's parts, conventions & trouble spots. Each merge refreshes the scan"
-      control={architecture.value === null
-        ? (architecture.busy ? <Skeleton className="h-5 w-9 rounded-full" /> : null)
-        : (
-          <Switch
-            aria-label="Architecture map"
-            checked={architecture.value.enabled}
-            disabled={architecture.busy}
-            onCheckedChange={(enabled) => void architecture.run(() => socket.call('architecture.act', { op: 'setEnabled', enabled }, projectId))}
-          />
-        )}
-      note={architecture.error !== null ? <p role="alert" className="small px-4 pb-2.5 text-destructive md:px-3">{architecture.error}</p> : null}
+  const view = architecture.value;
+  const toggle = (label: string, checked: boolean, op: 'setEnabled' | 'setAutoRefresh') => (
+    <Switch
+      aria-label={label}
+      checked={checked}
+      disabled={architecture.busy}
+      onCheckedChange={(enabled) => void architecture.run(() => socket.call('architecture.act', { op, enabled }, projectId))}
     />
+  );
+  return (
+    <>
+      <FlatSettingRow
+        icon="network"
+        label="Architecture map"
+        description="Maps your project's parts, conventions & trouble spots. Each merge refreshes the scan"
+        control={view === null
+          ? (architecture.busy ? <Skeleton className="h-5 w-9 rounded-full" /> : null)
+          : toggle('Architecture map', view.enabled, 'setEnabled')}
+        note={architecture.error !== null ? <p role="alert" className="small px-4 pb-2.5 text-destructive md:px-3">{architecture.error}</p> : null}
+      />
+      {view?.enabled && (
+        <FlatSettingRow
+          icon="refresh-cw"
+          label="Daily auto-check after merges"
+          description="Re-checks changed code with AI at most once a day, after your first Update map. Uses AI tokens"
+          control={toggle('Daily auto-check after merges', view.autoRefresh, 'setAutoRefresh')}
+        />
+      )}
+    </>
   );
 }
 
@@ -159,7 +172,7 @@ function ProjectDefaults({ projectId }: { readonly projectId: string }) {
             : <RetentionSelect projectId={projectId} days={retention.value.retentionDays} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
           note={retention.error !== null ? <p role="alert" className="small px-4 pb-2.5 text-destructive md:px-3">{retention.error}</p> : null}
         />
-        <ArchitectureDefaultRow projectId={projectId} />
+        <ArchitectureDefaultRows projectId={projectId} />
       </FlatList>
     </FlatGroup>
   );

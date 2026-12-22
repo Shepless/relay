@@ -10,6 +10,23 @@ export type ArchitectureFinding = ArchitectureView['findings'][number];
 export type ArchitectureTone = ArchitecturePart['tone'];
 export type BlueprintRole = NonNullable<ArchitectureView['roles']>[number];
 
+/** Plain-English names of the AI finding categories; scan findings keep the engine's own label. */
+export const FINDING_LABELS: Readonly<Partial<Record<ArchitectureFinding['kind'], string>>> = {
+  built_twice: 'Built twice',
+  over_complicated: 'More complicated than needed',
+  poor_approach: 'Poor approach',
+  competing_approaches: 'Competing approaches',
+  wrong_place: 'In the wrong place',
+  fragile: 'Fragile',
+  pattern_drift: 'Pattern drift',
+  mixed_responsibilities: 'Mixed responsibilities',
+  duplicated_logic: 'Duplicated logic',
+  boundary_leak: 'Boundary leak',
+};
+
+/** Open means still to do: not kept, and its quoted code has not gone. */
+export const isOpenFinding = (finding: ArchitectureFinding): boolean => !finding.keptAsIs && finding.status !== 'may_be_fixed';
+
 /** Shared semantic pill/border styles derived solely from CSS tokens so tones stay consistent across the diagram and drill-down. */
 export const TONE_DOT: Readonly<Record<ArchitectureTone, string>> = {
   calm: 'var(--success)',

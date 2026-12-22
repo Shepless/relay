@@ -96,13 +96,11 @@ function SectionJumpNav({ sections, active, onJump }: { readonly sections: reado
   );
 }
 
-/** When the map and its AI review were last refreshed. The count is of files the next review
- *  covers, not files changed: when the reviewed commit is gone, the engine lists every file. */
+/** When the map was last refreshed; the summary says when the AI last checked quality. The count is of files the next
+ *  review covers, not files changed: when the reviewed commit is gone, the engine lists every file. */
 function freshnessOf(view: ArchitectureView, scannedAt: number): string {
   const facts = [`Updated ${ago(scannedAt)}`];
-  if (!view.review) return [...facts, 'Not reviewed by AI yet'].join(' · ');
-  facts.push(`AI review ${ago(view.review.reviewedAt)}`);
-  const toReview = view.changedFilesSinceReview;
+  const toReview = view.review ? view.changedFilesSinceReview : 0;
   if (toReview > 0) facts.push(`${toReview} ${toReview === 1 ? 'file' : 'files'} to review`);
   return facts.join(' · ');
 }
@@ -250,15 +248,21 @@ function withKept(view: ArchitectureView, kept: readonly ArchitectureFinding[]):
   return omitted.length === 0 ? view : { ...view, findings: [...view.findings, ...omitted] };
 }
 
+/** What was kept belongs to one scan and one review: a newer one of either lists the findings afresh. */
+const resultOf = (view: ArchitectureView): string => `${view.scannedAt}:${view.review?.reviewedAt}`;
+
 /** `Keep as-is` and its Undo, with the view that lists what was kept on this visit. */
-function useKeepAsIs(loaded: Loaded, runAct: (payload: SingleAction, onDone: () => void) => void) {
-  const [kept, setKept] = useState<readonly ArchitectureFinding[]>([]);
-  const shown: Loaded = loaded.status === 'ready' ? { status: 'ready', view: withKept(loaded.view, kept) } : loaded;
+function useKeepAsIs(loaded: Loaded, runAct: (payload: SingleAction, onDone: (view: ArchitectureView) => void) => void) {
+  const [kept, setKept] = useState<{ readonly result: string; readonly findings: readonly ArchitectureFinding[] }>({ result: '', findings: [] });
+  const shown: Loaded = loaded.status === 'ready'
+    ? { status: 'ready', view: withKept(loaded.view, kept.result === resultOf(loaded.view) ? kept.findings : []) }
+    : loaded;
   const handleKeepAsIs = useCallback((finding: ArchitectureFinding) => {
     const keptAsIs = !finding.keptAsIs;
-    runAct({ op: 'keepAsIs', findingKey: finding.key, keptAsIs, note: finding.note ?? null }, () => setKept((earlier) => {
-      const others = earlier.filter((each) => each.key !== finding.key);
-      return keptAsIs ? [...others, { ...finding, keptAsIs }] : others;
+    runAct({ op: 'keepAsIs', findingKey: finding.key, keptAsIs, note: finding.note ?? null }, (view) => setKept((earlier) => {
+      const result = resultOf(view);
+      const others = (earlier.result === result ? earlier.findings : []).filter((each) => each.key !== finding.key);
+      return { result, findings: keptAsIs ? [...others, { ...finding, keptAsIs }] : others };
     }));
   }, [runAct]);
   return { shown, activeView: shown.status === 'ready' ? shown.view : null, handleKeepAsIs };
@@ -342,11 +346,11 @@ function useArchitectureData(projectId: string) {
     return view;
   }, [socket, projectId, accept]);
 
-  const runAct = useCallback(function run(payload: SingleAction, onDone?: () => void) {
+  const runAct = useCallback(function run(payload: SingleAction, onDone?: (view: ArchitectureView) => void) {
     setBusyAction(busyNameOf(payload.op));
     setActionError(null);
     act(payload)
-      .then(() => onDone?.())
+      .then((view) => onDone?.(view))
       .catch(() => setActionError({ message: ACTION_ERRORS[payload.op], review: false, retry: () => run(payload, onDone) }))
       .finally(() => setBusyAction(null));
   }, [act]);

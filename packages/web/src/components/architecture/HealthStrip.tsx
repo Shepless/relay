@@ -1,7 +1,7 @@
 import { cn } from '../../ui/cn';
 import { Icon } from '../relay/Icon';
 import { ago } from '../work-index';
-import type { ArchitectureFinding, ArchitectureView } from './tone';
+import { isOpenFinding, type ArchitectureFinding, type ArchitectureView } from './tone';
 import { rankFindings } from './WorthFixingList';
 
 interface HealthStripProps {
@@ -13,20 +13,22 @@ const SPARK_H = 28;
 const SPARK_PAD_X = 4;
 const SPARK_PAD_Y = 5;
 
-/** One sentence: is anything wrong, and where to start. */
-function verdictOf(view: ArchitectureView, active: readonly ArchitectureFinding[]): string {
-  const [first] = rankFindings(active);
-  const incomplete = foundCount(view).total > view.findings.length;
+/** One sentence: is anything wrong, and where to start. Never calls the code fine without an AI quality check. */
+function verdictOf(view: ArchitectureView, open: readonly ArchitectureFinding[]): string {
+  const [first] = rankFindings(open);
+  const { total, listed } = foundCount(view);
+  const incomplete = total > listed;
   if (!first) {
     if (incomplete) return 'Unlisted items may still need attention even though no open fixes are shown.';
+    if (!view.review) return 'Code quality has not been checked yet: no AI quality review has run.';
     return view.truncated
       ? 'No open fixes appear in this partial map.'
-      : 'Your project is in good shape, with nothing to fix right now.';
+      : 'The last check left no open issues. It reads the likeliest trouble places, so it cannot rule them all out.';
   }
-  const trouble = active.filter((finding) => finding.severity === 'trouble').length;
+  const trouble = open.filter((finding) => finding.severity === 'trouble').length;
   const atLeast = incomplete ? 'At least ' : '';
   if (trouble > 0) return `${atLeast}${trouble} ${trouble === 1 ? 'trouble spot needs' : 'trouble spots need'} attention, starting with ${first.subject}.`;
-  return `${atLeast}${active.length} ${active.length === 1 ? 'thing is' : 'things are'} worth a look, starting with ${first.subject}.`;
+  return `${atLeast}${open.length} ${open.length === 1 ? 'thing is' : 'things are'} worth a look, starting with ${first.subject}.`;
 }
 
 /** The latest finding count of each distinct commit, oldest first; the same count measured the same way at every point. */
@@ -40,12 +42,13 @@ function countsByCommit(history: ArchitectureView['history']): { readonly count:
   return [...byCommit.values()];
 }
 
-/** Everything the latest scan found, "Keep as-is" items and ones too many to send included: the count its history also keeps. */
-function foundCount(view: ArchitectureView): { readonly total: number; readonly comparable: boolean } {
+/** Everything the latest scan found, "Keep as-is" items and ones too many to send included: the count its history also
+ *  keeps, which leaves out "May be fixed" ones. */
+function foundCount(view: ArchitectureView): { readonly total: number; readonly listed: number; readonly comparable: boolean } {
   const latest = view.history.at(-1);
-  const listed = view.findings.length;
-  if (latest?.findingCount === undefined || latest.findingCount < listed) return { total: listed, comparable: false };
-  return { total: latest.findingCount, comparable: latest.commitSha !== null };
+  const listed = view.findings.filter((finding) => finding.status !== 'may_be_fixed').length;
+  if (latest?.findingCount === undefined || latest.findingCount < listed) return { total: listed, listed, comparable: false };
+  return { total: latest.findingCount, listed, comparable: latest.commitSha !== null };
 }
 
 function trendInfo(history: ArchitectureView['history']) {
@@ -88,26 +91,28 @@ const LegendItem = ({ color, text }: { readonly color: string; readonly text: st
   </span>
 );
 
-function HealthCell({ view }: HealthStripProps) {
-  // Without build history nothing shows that a file slows builds, only that it looks hard to change.
-  const troubleLabel = `${view.troublePct}% ${view.hasBuildHistory ? 'slowing builds' : 'risky to change'}`;
+/** What has and has not been looked at. */
+function CoverageCell({ view }: HealthStripProps) {
   return (
-    <div className="min-w-0 px-5 py-4">
-      <div className="relay-overline text-muted-foreground">Codebase health</div>
+    <div data-coverage className="min-w-0 px-5 py-4">
+      <div className="relay-overline text-muted-foreground">What was checked</div>
       <div className="mt-1.5 flex items-baseline gap-2 whitespace-nowrap">
-        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{view.healthPct}%</b>
-        <span className="text-[13px] text-muted-foreground">clean</span>
+        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{view.fileCount.toLocaleString('en-US')}</b>
+        <span className="text-[13px] text-muted-foreground">{view.fileCount === 1 ? 'file scanned' : 'files scanned'}</span>
       </div>
-      <div className="mt-3.5 flex h-2 gap-[3px]" role="img" aria-label={`${view.healthPct}% clean, ${view.watchPct}% worth a look, ${troubleLabel}`}>
-        {view.healthPct > 0 && <i className="block rounded-[4px] bg-success" style={{ flexGrow: view.healthPct }} />}
-        {view.watchPct > 0 && <i className="block rounded-[4px] bg-warning" style={{ flexGrow: view.watchPct }} />}
-        {view.troublePct > 0 && <i className="block rounded-[4px] bg-destructive" style={{ flexGrow: view.troublePct }} />}
+      <div className="mt-2 text-xs text-foreground">
+        {view.review ? `AI quality check ${ago(view.review.reviewedAt)}` : 'Run Update map for an AI quality review'}
       </div>
-      <div className="mt-2 flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-muted-foreground">
-        <LegendItem color="bg-warning" text={`${view.watchPct}% worth a look`} />
-        <LegendItem color="bg-destructive" text={troubleLabel} />
-        {view.cycleCount > 0 && <LegendItem color="bg-warning" text={`${view.cycleCount} circular ${view.cycleCount === 1 ? 'import' : 'imports'}`} />}
+      <div className="mt-1 text-xs text-muted-foreground">
+        {view.review
+          ? 'The AI reads the likeliest trouble places, not every file.'
+          : 'So far only import loops and outdated docs have been checked.'}
       </div>
+      {view.cycleCount > 0 && (
+        <div className="mt-2 text-xs text-muted-foreground">
+          <LegendItem color="bg-warning" text={`${view.cycleCount} circular ${view.cycleCount === 1 ? 'import' : 'imports'}`} />
+        </div>
+      )}
     </div>
   );
 }
@@ -150,16 +155,17 @@ function ConventionsCell({ view }: HealthStripProps) {
   );
 }
 
-function findingBreakdown(active: number, kept: number, unlisted: number): string[] {
-  const open = unlisted > 0 && active === 0 ? 'No open items shown' : `${active} open`;
-  return [open, kept > 0 && `${kept} kept as-is`, unlisted > 0 && `${unlisted} not listed`].filter((part) => typeof part === 'string');
+function findingBreakdown(open: number, kept: number, unlisted: number, gone: number): string[] {
+  const openText = unlisted > 0 && open === 0 ? 'No open items shown' : `${open} open`;
+  return [openText, kept > 0 && `${kept} kept as-is`, unlisted > 0 && `${unlisted} not listed`, gone > 0 && `${gone} may be fixed`]
+    .filter((part) => typeof part === 'string');
 }
 
-function WorthFixingCell({ view, active }: HealthStripProps & { readonly active: number }) {
+function WorthFixingCell({ view, open }: HealthStripProps & { readonly open: number }) {
   // The number and its trend count the same things; what is still open is said separately.
-  const { total, comparable } = foundCount(view);
+  const { total, listed, comparable } = foundCount(view);
   const trend = comparable ? trendInfo(view.history) : null;
-  const split = findingBreakdown(active, view.findings.length - active, total - view.findings.length);
+  const split = findingBreakdown(open, listed - open, total - listed, view.findings.length - listed);
   return (
     <div data-worth-fixing className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
       <div className="relay-overline text-muted-foreground">Worth fixing</div>
@@ -185,19 +191,19 @@ function WorthFixingCell({ view, active }: HealthStripProps & { readonly active:
   );
 }
 
-/** The verdict sentence over the health summary; the Conventions cell appears once the AI review has found some. */
+/** The verdict sentence over the summary; the Conventions cell appears once the AI review has found some. */
 export function HealthStrip({ view }: HealthStripProps) {
-  const active = view.findings.filter((finding) => !finding.keptAsIs);
+  const open = view.findings.filter(isOpenFinding);
   const hasConventions = (view.patterns ?? []).length > 0;
   return (
     <section aria-label="Summary" className="overflow-hidden rounded-[var(--radius-lg)] border border-edge bg-card tabular-nums">
       <p data-verdict className="m-0 border-b border-hairline px-5 py-4 text-[15px] leading-[22px] font-semibold tracking-[-0.015em] text-foreground wrap-anywhere">
-        {verdictOf(view, active)}
+        {verdictOf(view, open)}
       </p>
       <div className={cn('grid grid-cols-1', hasConventions ? 'md:grid-cols-[1.15fr_1fr_1fr]' : 'md:grid-cols-[1.15fr_1fr]')}>
-        <HealthCell view={view} />
+        <CoverageCell view={view} />
         {hasConventions && <ConventionsCell view={view} />}
-        <WorthFixingCell view={view} active={active.length} />
+        <WorthFixingCell view={view} open={open.length} />
       </div>
     </section>
   );

@@ -74,12 +74,12 @@ export function ReviewErrorCard({ error, onRetry }: { readonly error: string; re
   );
 }
 
-/** Says plainly what the map had to leave out, so a clean score is not read as "everything was checked". */
+/** Says plainly what the map had to leave out, so what is listed is not read as "everything was checked". */
 export function CoverageNotice({ view }: { readonly view: ArchitectureView }) {
   const gaps = [
     view.truncated && 'This project is too large to show in full, so some of it is left out.',
     view.historyUnavailable && "Change history couldn't be read, so how often files change is unknown.",
-    !view.hasBuildHistory && 'Relay has no build history here yet, so trouble spots are judged from the code alone.',
+    !view.hasBuildHistory && "Relay has no build history here yet, so past failed builds weren't considered.",
   ].filter((gap): gap is string => typeof gap === 'string');
   if (gaps.length === 0) return null;
   return (
