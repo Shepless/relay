@@ -12,7 +12,7 @@ const provider = (runner: string, label: string, names: string[], extra: Partial
   runner, label, providerKey: runner, models: models(...names), reading: false, usedPercent: null, efforts: STANDARD_EFFORTS, ...extra,
 });
 const PROVIDERS: readonly Provider[] = [
-  provider('claude', 'Claude Max', ['Opus', 'Sonnet', 'Haiku', 'Opus Plan', 'Sonnet Long', 'Haiku Fast'], { usedPercent: 42 }),
+  provider('claude', 'Claude Max', ['Opus', 'Sonnet', 'Haiku', 'Opus Plan', 'Sonnet Long', 'Haiku Fast', 'Opus Fast', 'Sonnet Fast'], { usedPercent: 42 }),
   provider('codex', 'ChatGPT Pro', ['GPT-5.5'], { efforts: [{ id: 'low', label: 'Low' }, { id: 'xhigh', label: 'Extra high' }] }),
   provider('work', 'OpenCode Work', []),
   provider('gemini', 'Antigravity', ['Gemini Pro'], { providerKey: 'agy' }),
@@ -45,12 +45,6 @@ const rows = (scope: ParentNode = menu()) => Array.from(scope.querySelectorAll<H
 const rowLabels = (scope: ParentNode = menu()) => rows(scope).map((row) => row.textContent);
 const railTab = (label: string) => menu().querySelector<HTMLButtonElement>(`[aria-label="Providers"] button[aria-label="${label}"]`) as HTMLButtonElement;
 const textButton = (text: string) => Array.from(menu().querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent === text);
-const search = (scope: ParentNode = menu()) => scope.querySelector<HTMLInputElement>('input[aria-label="Search models"]') as HTMLInputElement;
-const typeSearch = (text: string, scope: ParentNode = menu()) =>
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search(scope), text);
-    search(scope).dispatchEvent(new Event('input', { bubbles: true }));
-  });
 afterEach(() => {
   document.body.innerHTML = '';
   delete (window as { matchMedia?: unknown }).matchMedia; // a test's phone ends with it
@@ -62,41 +56,32 @@ test('the popover opens on the route’s provider alone, with no All tab, a fold
   expect(rowLabels()).toEqual(['GPT-5.5']);
   expect(rows().map((row) => row.getAttribute('aria-checked'))).toEqual(['true']);
   expect(menu().querySelector('[role="meter"]')).toBeNull();
-  // six Claude models fold to five until Show more, under Claude's own quota; a provider with none says why
+  // eight Claude models fold to six until Show more, under Claude's own quota; a provider with none says why
   act(() => railTab('Claude Max').click());
-  expect(rowLabels()).toEqual(['Opus', 'Sonnet', 'Haiku', 'Opus Plan', 'Sonnet Long']);
-  act(() => textButton('Show more')?.click());
-  expect(rowLabels()).toContain('Haiku Fast');
+  expect(rowLabels()).toEqual(['Opus', 'Sonnet', 'Haiku', 'Opus Plan', 'Sonnet Long', 'Haiku Fast']);
+  act(() => textButton('Show 2 more')?.click());
+  expect(rowLabels()).toContain('Sonnet Fast');
   act(() => textButton('Show less')?.click());
-  expect(rowLabels()).not.toContain('Haiku Fast');
+  expect(rowLabels()).not.toContain('Sonnet Fast');
   expect(Array.from(menu().querySelectorAll('[role="meter"]')).map((meter) => meter.getAttribute('aria-label'))).toEqual(['Claude Max quota used']);
   act(() => railTab('OpenCode Work').click());
   act(() => picker.root.unmount());
 });
-test('search filters the active provider’s rows without hover or typing taking focus from the box, and a model or effort pick commits a whole route', () => {
+test('opening focuses the popover, the provider tabs and efforts are labelled controls, and a model or effort pick commits a whole route', () => {
   const picker = renderPicker();
   expect(picker.opened).toEqual([true]);
-  expect(document.activeElement).toBe(search()); // opening puts the cursor in the search box
-  act(() => void search().dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true })));
-  act(() => void rows()[1]?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' })));
-  expect(document.activeElement).toBe(search());
-  typeSearch('son');
-  expect(rowLabels()).toEqual(['Sonnet', 'Sonnet Long']);
-  expect(document.activeElement).toBe(search());
-  typeSearch('gpt'); // another provider's model is found on its own tab, not here
-  const box = search();
-  act(() => menu().querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')?.click());
-  expect(search()).toBe(box); // the same box, emptied and focused, never re-created
-  expect(document.activeElement).toBe(box);
-  expect(rowLabels()).toHaveLength(5);
+  expect(document.activeElement).toBe(menu());
+  expect(railTab('Claude Max').textContent).toBe('Claude Max'); // the label a phone's segment shows
   act(() => railTab('ChatGPT Pro').click());
   expect(railTab('ChatGPT Pro').getAttribute('aria-pressed')).toBe('true');
   expect(rowLabels()).toEqual(['GPT-5.5']);
   // medium is not one ChatGPT Pro offers, so the move lands on its first effort with the model, in one route
   act(() => rows()[0]?.click());
   expect(picker.routes).toEqual([{ runner: 'codex', model: 'gpt-5.5', effort: 'low' }]);
-  act(() => Array.from(menu().querySelectorAll<HTMLElement>('[role="radio"]')).find((radio) => radio.textContent === 'Extra high')?.click());
+  const efforts = () => Array.from(menu().querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Effort"] [role="radio"]'));
+  act(() => efforts().find((radio) => radio.textContent === 'Extra high')?.click());
   expect(picker.routes.at(-1)).toEqual({ runner: 'codex', model: 'gpt-5.5', effort: 'xhigh' });
+  expect(efforts().map((radio) => radio.getAttribute('aria-checked'))).toEqual(['false', 'true']);
   act(() => picker.root.unmount());
 });
 test('the shared panel offers Workflows a Default effort that survives a provider move, and marks each model already in the stack with its rank', () => {
@@ -130,5 +115,17 @@ test('on a started chat the popover keeps Done and Switch inline, and Switch com
   expect(picker.routes).toEqual([{ runner: 'claude', model: 'haiku', effort: 'medium' }]);
   expect(picker.opened).toEqual([true, false]);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  act(() => picker.root.unmount());
+});
+test('on a phone’s started chat the sheet footer offers Done alone, then Cancel and Switch for a held pick', () => {
+  window.matchMedia = (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
+  const picker = renderPicker(undefined, true);
+  expect(textButton('Done')).toBeDefined();
+  expect(textButton('Cancel')).toBeUndefined();
+  act(() => rows().find((row) => row.textContent === 'Haiku')?.click());
+  expect(textButton('Done')).toBeUndefined();
+  act(() => textButton('Cancel')?.click());
+  expect(picker.routes).toEqual([]);
+  expect(picker.opened).toEqual([true, false]);
   act(() => picker.root.unmount());
 });

@@ -1,7 +1,6 @@
 import { EFFORTS, type AcpOptionValue, type RunnerKind } from '@relay-v3/contract';
-import { useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
+import { useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
-import { Input } from '../ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -62,8 +61,8 @@ export const STANDARD_EFFORTS: readonly AcpOptionValue[] = EFFORTS.filter((effor
 /** An effort a slot stores: `default` is the runner's own, which a slot says by storing none. */
 export const isEffort = (value: string): value is Exclude<(typeof EFFORTS)[number], 'default'> => value !== 'default' && (EFFORTS as readonly string[]).includes(value);
 
-/** How many of a provider's models show before "Show more", when not searching. */
-const FOLDED = 5;
+/** How many of a provider's models show before "Show N more". */
+const FOLDED = 6;
 
 /** The pill's logo: the chosen subscription's, its runner id's while subscriptions load, or none while no provider is chosen yet. */
 const PillLogo = ({ current, runner }: { readonly current: Provider | undefined; readonly runner: string }) =>
@@ -81,12 +80,6 @@ export function routeLabels(providers: readonly Provider[], route: LeadRoute): {
     model: route.model === '' ? 'Choose a model' : labelOf(provider?.models ?? [], route.model),
     effort: labelOf(provider?.efforts ?? STANDARD_EFFORTS, route.effort),
   };
-}
-
-/** The models the middle column shows: those matching `words`, folded unless `expanded` while not searching. */
-function modelsOf(provider: Provider, words: string, expanded: boolean): readonly AcpOptionValue[] {
-  if (words === '') return expanded ? provider.models : provider.models.slice(0, FOLDED);
-  return provider.models.filter((model) => `${model.label} ${model.id}`.toLowerCase().includes(words));
 }
 
 /** What `ModelPickerPanel` shows and does; the Lead pill passes the first three, Workflows the badges too. */
@@ -161,12 +154,12 @@ export function ModelPicker({ providers, route, onChange, onOpenChange, switchin
         ref={content}
         align="start"
         side="top"
-        // the search box takes focus, so typing filters at once; the popover's first tab stop would be a provider
+        // the popover itself takes focus: its first tab stop is a provider, whose tooltip would open with it
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          content.current?.querySelector<HTMLInputElement>('input[aria-label="Search models"]')?.focus();
+          content.current?.focus();
         }}
-        className="flex max-h-[min(80vh,var(--radix-popover-content-available-height))] w-[34rem] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto p-0 text-[13px] sm:overflow-hidden"
+        className="flex max-h-[min(80vh,var(--radix-popover-content-available-height))] w-[29rem] max-w-[calc(100vw-1rem)] flex-col overflow-hidden p-0 text-[13px]"
       >
         {panel}
         {footer}
@@ -180,18 +173,20 @@ export const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b
 
 /**
  * A started chat's picker footer: the quiet cache cue, Done, and Switch while a pick differs from the chat's route.
- * Inline in the popover; stacked on a phone, the cue over two touch-size buttons that share the width.
+ * Inline in the popover; stacked on a phone, the cue over touch-size buttons that share the width, where Done reads
+ * Cancel once there is a held pick to drop.
  */
 function SwitchFooter({ stacked, held, onDone, onSwitch }: { readonly stacked: boolean; readonly held: LeadRoute | null; readonly onDone: () => void; readonly onSwitch: (route: LeadRoute) => void }) {
+  const compact = stacked ? undefined : 'h-6 px-2 text-xs';
   return (
     <div className={cn(stacked ? 'flex w-full flex-col items-stretch gap-2' : 'flex shrink-0 flex-row items-center gap-2 border-t px-3 py-1.5')}>
       <span className={cn('min-w-0 text-[11px] text-muted-foreground', !stacked && 'flex-1')}>Switching mid-chat rebuilds the prompt cache</span>
       <ButtonGroup stretch={stacked}>
-        <Button variant="ghost" size="sm" className={stacked ? undefined : 'h-6 px-2 text-xs'} onClick={onDone}>
-          Done
+        <Button variant={stacked ? 'outline' : 'ghost'} size={stacked ? 'md' : 'sm'} className={compact} onClick={onDone}>
+          {stacked && held !== null ? 'Cancel' : 'Done'}
         </Button>
         {held !== null && (
-          <Button variant="primary" size="sm" className={stacked ? undefined : 'h-6 px-2 text-xs'} onClick={() => onSwitch(held)}>
+          <Button variant="primary" size={stacked ? 'md' : 'sm'} className={compact} onClick={() => onSwitch(held)}>
             Switch
           </Button>
         )}
@@ -201,11 +196,10 @@ function SwitchFooter({ stacked, held, onDone, onSwitch }: { readonly stacked: b
 }
 
 /**
- * Three columns: a rail of signed-in subscriptions' logos (one active at a time), the active one's models with a
- * search box and "Show more", and the chosen subscription's reasoning efforts, over the active one's bar of quota
- * used. On a phone the columns stack. Models are plain radio buttons, never menu items, so neither hover nor typing
- * takes focus from the search box. Its host (a menu, a popover or a dialog) mounts it on open, so it opens on the
- * route's subscription and with an empty search.
+ * Three columns: a rail of signed-in subscriptions' logos (one active at a time), the active one's models with
+ * "Show N more", and the chosen subscription's reasoning efforts, over the active one's bar of quota used. Below `md`
+ * they stack, the rail and efforts as segmented tracks. Its host (a menu, a popover or a dialog) mounts it on open,
+ * so it opens folded on the route's subscription.
  */
 export function ModelPickerPanel({ providers, route, onChange, allowDefaultEffort = false, inStack = [] }: ModelPickerPanelProps) {
   const [tab, setTab] = useState(route.runner);
@@ -217,8 +211,8 @@ export function ModelPickerPanel({ providers, route, onChange, allowDefaultEffor
   };
   const pick = (provider: Provider, model: string) => onChange({ runner: provider.runner, model, effort: effortFor(effortsOf(provider), route.effort) });
   return (
-    <div className="flex shrink-0 flex-col sm:min-h-0 sm:flex-1">
-      <div className="flex shrink-0 flex-col sm:min-h-0 sm:flex-1 sm:flex-row">
+    <div className="flex shrink-0 flex-col md:min-h-0 md:flex-1">
+      <div className="flex shrink-0 flex-col md:min-h-0 md:flex-1 md:flex-row">
         <ProviderRail providers={providers} active={active?.runner} onTab={setTab} />
         <ModelColumn provider={active} route={route} inStack={inStack} onPick={pick} />
         <ReasoningColumn efforts={effortsOf(current)} chosen={route.effort} onChoose={(effort) => onChange({ ...route, effort })} />
@@ -228,10 +222,15 @@ export function ModelPickerPanel({ providers, route, onChange, allowDefaultEffor
   );
 }
 
-/** One logo per signed-in subscription; the active one carries a highlight bar (left on desktop, under it on a phone). */
+/** The matte segmented track the rail and the efforts become below `md`; it scrolls sideways once its segments no longer fit. */
+const PHONE_TRACK = 'max-md:flex max-md:gap-0.5 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:rounded-full max-md:border max-md:border-edge max-md:bg-track max-md:p-[3px]';
+/** One segment of `PHONE_TRACK`: an even share of it, never narrower than its own words. */
+const PHONE_SEGMENT = 'max-md:h-9 max-md:min-w-fit max-md:flex-1 max-md:justify-center max-md:rounded-full max-md:px-3 max-md:whitespace-nowrap';
+
+/** One tab per signed-in subscription: a logo rail with a highlight bar on desktop, labelled segments on a phone. */
 function ProviderRail({ providers, active, onTab }: { readonly providers: readonly Provider[]; readonly active: string | undefined; readonly onTab: (tab: string) => void }) {
   return (
-    <div aria-label="Providers" className="flex shrink-0 gap-1 overflow-x-auto border-b p-1 sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0">
+    <div aria-label="Providers" className={cn('shrink-0 max-md:mx-4 max-md:my-1', PHONE_TRACK, 'md:flex md:flex-col md:gap-1 md:overflow-y-auto md:border-r md:p-1')}>
       {providers.map((provider) => (
         <RailTab key={provider.runner} label={provider.label} active={active === provider.runner} onClick={() => onTab(provider.runner)}>
           <BrandIcon name={brandOfProvider(provider.providerKey)} />
@@ -250,40 +249,15 @@ function RailTab({ label, active, onClick, children }: { readonly label: string;
           aria-label={label}
           aria-pressed={active}
           onClick={onClick}
-          className={cn('relative flex size-9 touch-target md:size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', active && 'bg-accent text-foreground')}
+          className={cn('relative flex touch-target shrink-0 items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:size-8 md:justify-center md:rounded-md md:hover:bg-accent', PHONE_SEGMENT, active && 'text-foreground max-md:bg-selected md:bg-accent')}
         >
-          {active && <span aria-hidden="true" className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-primary sm:inset-x-auto sm:inset-y-1.5 sm:left-0 sm:h-auto sm:w-0.5" />}
+          {active && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-primary max-md:hidden" />}
           {children}
+          <span className="md:hidden">{label}</span>
         </button>
       </TooltipTrigger>
-      <TooltipContent side="right">{label}</TooltipContent>
+      <TooltipContent side="right" className="max-md:hidden">{label}</TooltipContent>
     </Tooltip>
-  );
-}
-
-/**
- * Typing filters the models; keys stay in the box, so a host menu's type-to-jump never takes focus. Escape still
- * closes. The box is never re-created while typing; Clear shows only with a query, and gives focus back.
- */
-function SearchBox({ query, onQuery }: { readonly query: string; readonly onQuery: (query: string) => void }) {
-  const box = useRef<HTMLInputElement>(null);
-  const keepKeys = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Escape') event.stopPropagation();
-  };
-  const clear = () => {
-    onQuery('');
-    box.current?.focus();
-  };
-  return (
-    <div className="relative shrink-0">
-      <Icon name="search" size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground" />
-      <Input ref={box} aria-label="Search models" placeholder="Search models..." value={query} onChange={(event) => onQuery(event.target.value)} onKeyDown={keepKeys} className="pr-9 pl-8 text-base md:pr-11 md:text-sm" />
-      {query !== '' && (
-        <button type="button" aria-label="Clear search" onClick={clear} className="absolute top-1/2 right-0 flex size-8 touch-target md:size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
-          <Icon name="x" size={14} />
-        </button>
-      )}
-    </div>
   );
 }
 
@@ -294,24 +268,22 @@ interface ModelColumnProps {
   readonly onPick: (provider: Provider, model: string) => void;
 }
 
-/** The search box over the active subscription's models, folded behind "Show more" while not searching. Both reset as the panel unmounts. */
+/** The active subscription's models, folded behind "Show N more". */
 function ModelColumn({ provider, route, inStack, onPick }: ModelColumnProps) {
-  const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState(false);
-  const words = query.trim().toLowerCase();
+  const hidden = (provider?.models.length ?? 0) - FOLDED;
   return (
-    <div className="flex min-w-0 flex-col gap-1 p-1 sm:min-h-0 sm:flex-1">
-      <SearchBox query={query} onQuery={setQuery} />
-      <div className="max-h-[36vh] min-h-0 flex-1 overflow-y-auto sm:max-h-80">
+    <div className="flex min-w-0 flex-col gap-1 py-1 md:min-h-0 md:flex-1 md:px-1">
+      <div className="max-h-[36vh] min-h-0 flex-1 overflow-y-auto md:max-h-80">
         {provider === undefined ? (
           <Note text="No signed-in subscriptions" />
         ) : (
-          <ModelList provider={provider} models={modelsOf(provider, words, expanded)} query={query.trim()} route={route} inStack={inStack} onPick={(model) => onPick(provider, model)} />
+          <ModelList provider={provider} models={expanded ? provider.models : provider.models.slice(0, FOLDED)} route={route} inStack={inStack} onPick={(model) => onPick(provider, model)} />
         )}
       </div>
-      {words === '' && provider !== undefined && provider.models.length > FOLDED && (
-        <button type="button" className="shrink-0 self-start rounded-sm touch-target px-2 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary" onClick={() => setExpanded((now) => !now)}>
-          {expanded ? 'Show less' : 'Show more'}
+      {hidden > 0 && (
+        <button type="button" className="shrink-0 self-start rounded-sm touch-target px-4 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary md:px-2" onClick={() => setExpanded((now) => !now)}>
+          {expanded ? 'Show less' : `Show ${hidden} more`}
         </button>
       )}
     </div>
@@ -321,17 +293,14 @@ function ModelColumn({ provider, route, inStack, onPick }: ModelColumnProps) {
 interface ModelListProps {
   readonly provider: Provider;
   readonly models: readonly AcpOptionValue[];
-  /** The search as typed, trimmed; empty while not searching. */
-  readonly query: string;
   readonly route: LeadRoute;
   readonly inStack: readonly ModelRoute[];
   readonly onPick: (model: string) => void;
 }
 
 /** The active subscription's models as plain buttons (never Radix menu items, so hover never takes focus), each with its `#n` when it is already in the stack; or why it lists none. */
-function ModelList({ provider, models, query, route, inStack, onPick }: ModelListProps) {
+function ModelList({ provider, models, route, inStack, onPick }: ModelListProps) {
   if (provider.models.length === 0) return <Note text={provider.reading ? 'Reading its models…' : 'No models found: open the menu again to retry'} />;
-  if (query !== '' && models.length === 0) return <Note text={`No ${provider.label} models match "${query}"`} />;
   const rankOf = (model: string) => inStack.findIndex((slot) => slot.runner === provider.runner && slot.model === model) + 1;
   return (
     <div role="radiogroup" aria-label={`${provider.label} models`} className="flex flex-col">
@@ -345,7 +314,7 @@ function ModelList({ provider, models, query, route, inStack, onPick }: ModelLis
             role="radio"
             aria-checked={chosen}
             onClick={() => onPick(model.id)}
-            className={cn('flex min-w-0 items-center gap-2 rounded-md touch-row px-2 py-2 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:py-1.5', chosen && 'bg-accent font-medium')}
+            className={cn('flex min-w-0 items-center gap-2 touch-row px-4 py-2 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:min-h-11 md:rounded-md md:px-2 md:py-1.5', chosen && 'bg-selected font-medium')}
           >
             <BrandIcon name={modelBrandOf(`${model.label} ${model.id}`, provider.providerKey)} size={14} />
             <span className="min-w-0 flex-1 truncate">{model.label}</span>
@@ -363,16 +332,16 @@ function ModelList({ provider, models, query, route, inStack, onPick }: ModelLis
 }
 
 function Note({ text }: { readonly text: string }) {
-  return <p className="px-2 py-1 text-xs text-muted-foreground">{text}</p>;
+  return <p className="px-4 py-1 text-xs text-muted-foreground md:px-2">{text}</p>;
 }
 
-/** The efforts the chosen model's subscription advertises, one per line right under the heading, the chosen one checked. */
+/** The efforts the chosen model's subscription advertises: one per line on desktop, the chosen one checked; a segmented track on a phone. */
 function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: readonly AcpOptionValue[]; readonly chosen: string; readonly onChoose: (effort: string) => void }) {
   if (efforts.length === 0) return null;
   return (
-    <div className="flex shrink-0 flex-col gap-0.5 border-t p-1 sm:w-40 sm:overflow-y-auto sm:border-t-0 sm:border-l">
-      <p className="px-2 py-1 text-[11px] font-medium text-muted-foreground">Reasoning</p>
-      <div className="flex flex-wrap gap-0.5 sm:flex-col" role="radiogroup" aria-label="Effort">
+    <div className="flex shrink-0 flex-col gap-0.5 border-t max-md:gap-1 max-md:px-4 max-md:py-2 md:w-36 md:overflow-y-auto md:border-t-0 md:border-l md:p-1">
+      <p className="text-[11px] font-medium text-muted-foreground md:px-2 md:py-1">Reasoning</p>
+      <div className={cn(PHONE_TRACK, 'md:flex md:flex-col md:gap-0.5')} role="radiogroup" aria-label="Effort">
         {efforts.map((effort) => (
           <button
             key={effort.id}
@@ -380,10 +349,10 @@ function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: read
             role="radio"
             aria-checked={effort.id === chosen}
             onClick={() => onChoose(effort.id)}
-            className={cn('flex min-w-0 flex-1 items-center gap-2 rounded-md touch-target px-2 py-1.5 text-left text-[13px] capitalize hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:flex-none', effort.id === chosen && 'bg-accent font-medium')}
+            className={cn('flex touch-target items-center gap-2 text-[13px] capitalize focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:text-muted-foreground md:min-w-0 md:rounded-md md:px-2 md:py-1.5 md:text-left md:hover:bg-accent', PHONE_SEGMENT, effort.id === chosen && 'bg-selected font-medium max-md:text-foreground')}
           >
-            <span className="min-w-0 flex-1 truncate">{effort.label}</span>
-            {effort.id === chosen && <Icon name="check" size={14} className="text-primary" />}
+            <span className="md:min-w-0 md:flex-1 md:truncate">{effort.label}</span>
+            {effort.id === chosen && <Icon name="check" size={14} className="text-primary max-md:hidden" />}
           </button>
         ))}
       </div>
@@ -396,7 +365,7 @@ function QuotaFooter({ provider }: { readonly provider: Provider }) {
   if (provider.usedPercent === null) return null;
   const used = Math.min(100, Math.round(provider.usedPercent));
   return (
-    <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-[11px] text-muted-foreground">
+    <div className="flex shrink-0 items-center gap-2 border-t px-4 py-1.5 text-[11px] text-muted-foreground md:px-3">
       <span className="shrink-0">Quota</span>
       <span className="min-w-0 flex-1">
         <UsageMeter label={`${provider.label} quota used`} percent={used} />
