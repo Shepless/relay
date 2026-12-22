@@ -104,7 +104,7 @@ function ArchitectureDefaultRow({ projectId }: { readonly projectId: string }) {
     <FlatSettingRow
       icon="network"
       label="Architecture map"
-      description="Maps roles, patterns & trouble spots, updates after merges, and shares context with AI builders"
+      description="Maps your project's parts, conventions & trouble spots. Each merge refreshes the scan"
       control={architecture.value === null
         ? (architecture.busy ? <Skeleton className="h-5 w-9 rounded-full" /> : null)
         : (

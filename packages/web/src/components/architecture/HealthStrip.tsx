@@ -22,8 +22,9 @@ function verdictOf(view: ArchitectureView, active: readonly ArchitectureFinding[
       : 'Your project is in good shape, with nothing to fix right now.';
   }
   const trouble = active.filter((finding) => finding.severity === 'trouble').length;
-  if (trouble > 0) return `${trouble} ${trouble === 1 ? 'trouble spot needs' : 'trouble spots need'} attention, starting with ${first.subject}.`;
-  return `No serious problems: ${active.length} ${active.length === 1 ? 'thing is' : 'things are'} worth a look, starting with ${first.subject}.`;
+  const atLeast = foundCount(view).total > view.findings.length ? 'At least ' : '';
+  if (trouble > 0) return `${atLeast}${trouble} ${trouble === 1 ? 'trouble spot needs' : 'trouble spots need'} attention, starting with ${first.subject}.`;
+  return `No serious problems: ${atLeast.toLowerCase()}${active.length} ${active.length === 1 ? 'thing is' : 'things are'} worth a look, starting with ${first.subject}.`;
 }
 
 /** The latest finding count of each distinct commit, oldest first; the same count measured the same way at every point. */
@@ -37,7 +38,14 @@ function countsByCommit(history: ArchitectureView['history']): { readonly count:
   return [...byCommit.values()];
 }
 
-// A change rather than an absolute number: history counts include "Keep as-is" items, the headline does not.
+/** Everything the latest scan found, "Keep as-is" items and ones too many to send included: the count its history also keeps. */
+function foundCount(view: ArchitectureView): { readonly total: number; readonly comparable: boolean } {
+  const latest = view.history.at(-1);
+  const listed = view.findings.length;
+  if (latest?.findingCount === undefined || latest.findingCount < listed) return { total: listed, comparable: false };
+  return { total: latest.findingCount, comparable: latest.commitSha !== null };
+}
+
 function trendInfo(history: ArchitectureView['history']) {
   const series = countsByCommit(history);
   if (series.length < 2) return null;
@@ -131,15 +139,21 @@ function ConventionsCell({ view }: HealthStripProps) {
   );
 }
 
-function WorthFixingCell({ view, count }: HealthStripProps & { readonly count: number }) {
-  const trend = trendInfo(view.history);
+function WorthFixingCell({ view, active }: HealthStripProps & { readonly active: number }) {
+  // The number and its trend count the same things; what is still open is said separately.
+  const { total, comparable } = foundCount(view);
+  const trend = comparable ? trendInfo(view.history) : null;
+  const kept = view.findings.length - active;
+  const unlisted = total - view.findings.length;
+  const split = [`${active} open`, kept > 0 && `${kept} kept as-is`, unlisted > 0 && `${unlisted} not listed`].filter((part) => typeof part === 'string');
   return (
-    <div className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
+    <div data-worth-fixing className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
       <div className="relay-overline text-muted-foreground">Worth fixing</div>
       <div className="mt-1.5 flex items-baseline gap-2 whitespace-nowrap">
-        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{count}</b>
-        <span className="text-[13px] text-muted-foreground">{count === 1 ? 'item' : 'items'}</span>
+        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{total}</b>
+        <span className="text-[13px] text-muted-foreground">{total === 1 ? 'item' : 'items'} found</span>
       </div>
+      {split.length > 1 && <div className="mt-1 text-xs text-muted-foreground">{split.join(' · ')}</div>}
       {trend && (
         <div className="mt-2.5 flex items-center justify-between gap-3">
           <div className={cn(
@@ -169,7 +183,7 @@ export function HealthStrip({ view }: HealthStripProps) {
       <div className={cn('grid grid-cols-1', hasConventions ? 'md:grid-cols-[1.15fr_1fr_1fr]' : 'md:grid-cols-[1.15fr_1fr]')}>
         <HealthCell view={view} />
         {hasConventions && <ConventionsCell view={view} />}
-        <WorthFixingCell view={view} count={active.length} />
+        <WorthFixingCell view={view} active={active.length} />
       </div>
     </section>
   );

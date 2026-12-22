@@ -29,7 +29,7 @@ export function CheckingCard({ checking }: { readonly checking: ArchitectureView
   const steps = checking.steps ?? [];
   const hasSteps = steps.length > 0;
   const pct = checking.progressPct ?? (checking.total > 0 ? Math.min(100, Math.round((checking.done / checking.total) * 100)) : 0);
-  const heading = hasSteps ? 'Mapping parts, conventions & trouble spots…' : checking.total === 1 ? 'Checking 1 changed file…' : `Checking ${checking.total} changed files…`;
+  const heading = hasSteps ? 'Mapping parts, conventions & trouble spots…' : checking.total === 1 ? 'Checking 1 file…' : `Checking ${checking.total} files…`;
   return (
     <section aria-label="Mapping progress" aria-live="polite" className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-edge bg-card p-4 tabular-nums">
       <div className="flex items-center gap-3">

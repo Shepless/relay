@@ -70,19 +70,31 @@ function RoleCard({ role, compact, selected, onSelect, className, style }: {
   );
 }
 
-const FlowPill = ({ flow }: { readonly flow: BlueprintFlow }) => (
-  <span data-flow-pill={flow.id} className="inline-block h-[22px] max-w-full truncate rounded-full border border-raised-edge bg-secondary px-[9px] text-[11.5px] leading-5 whitespace-nowrap text-foreground" style={flow.busy ? BUSY_PILL_STYLE : undefined}>
-    {flow.label}
-  </span>
-);
-
-function VerticalFlow({ flow, stem }: { readonly flow: BlueprintFlow; readonly stem: 'h-2.5' | 'h-3' }) {
-  const bar = cn(stem, 'w-0.5 rounded-full', flow.busy ? 'bg-warning' : 'bg-foreground/30');
+/** A connection's label. One only the AI review claims is marked: spelled out where there is room, a "?" on the diagram's lines. */
+function FlowPill({ flow, compact = false }: { readonly flow: BlueprintFlow; readonly compact?: boolean }) {
   return (
-    <div className="flex min-w-0 flex-col items-center">
-      <i aria-hidden="true" className={bar} />
+    <span data-flow-pill={flow.id} className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-full border border-raised-edge bg-secondary px-[9px] text-[11.5px] leading-5 whitespace-nowrap text-foreground" style={flow.busy ? BUSY_PILL_STYLE : undefined}>
+      <span className="min-w-0 truncate">{flow.label}</span>
+      {!flow.confirmed && compact && <span aria-hidden="true" className="shrink-0 font-semibold text-muted-foreground">?</span>}
+      {!flow.confirmed && <span className={compact ? 'sr-only' : 'shrink-0 text-muted-foreground'}> (unconfirmed)</span>}
+    </span>
+  );
+}
+
+const nameOf = (roles: readonly BlueprintRole[], id: string): string => roles.find((role) => role.id === id)?.name ?? id;
+
+/** A connection drawn between two stacked cards, its arrow pointing at the part it goes to. */
+function VerticalFlow({ flow, down, roles, stem }: { readonly flow: BlueprintFlow; readonly down: boolean; readonly roles: readonly BlueprintRole[]; readonly stem: 'h-2.5' | 'h-3' }) {
+  const bar = <i aria-hidden="true" className={cn(stem, 'w-0.5 rounded-full', flow.busy ? 'bg-warning' : 'bg-foreground/30')} />;
+  const head = <Icon name="arrow-up" size={14} className={cn(down ? '-mt-1 rotate-180' : '-mb-1', flow.busy ? 'text-warning' : 'text-muted-foreground')} />;
+  return (
+    <div data-inline-flow={flow.id} className="flex min-w-0 flex-col items-center">
+      {!down && head}
+      {bar}
+      <span className="sr-only">{`${nameOf(roles, flow.fromRoleId)} to ${nameOf(roles, flow.toRoleId)}: `}</span>
       <FlowPill flow={flow} />
-      <i aria-hidden="true" className={bar} />
+      {bar}
+      {down && head}
     </div>
   );
 }
@@ -90,16 +102,15 @@ function VerticalFlow({ flow, stem }: { readonly flow: BlueprintFlow; readonly s
 /** Connections the drawing has no room to label, spelled out so none is hidden. */
 function ConnectionList({ flows, roles, className }: { readonly flows: readonly BlueprintFlow[]; readonly roles: readonly BlueprintRole[]; readonly className?: string }) {
   if (flows.length === 0) return null;
-  const nameOf = (id: string) => roles.find((role) => role.id === id)?.name ?? id;
   return (
     <div data-blueprint-connections className={cn('flex flex-col gap-1.5', className)}>
       <span className="relay-overline text-muted-foreground">Other connections</span>
       <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
         {flows.map((flow) => (
           <li key={flow.id} className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="text-foreground">{nameOf(flow.fromRoleId)}</span>
+            <span className="text-foreground">{nameOf(roles, flow.fromRoleId)}</span>
             <Icon name="arrow-right" size={14} />
-            <span className="text-foreground">{nameOf(flow.toRoleId)}</span>
+            <span className="text-foreground">{nameOf(roles, flow.toRoleId)}</span>
             <FlowPill flow={flow} />
           </li>
         ))}
@@ -108,7 +119,7 @@ function ConnectionList({ flows, roles, className }: { readonly flows: readonly 
   );
 }
 
-/** The narrow layout: bands stacked, a connector between neighbours and every other connection listed below. */
+/** The narrow layout: bands stacked, an arrow between directly neighbouring cards and every other connection listed below. */
 function StackedBlueprint({ bands, roles, flows, selectedRoleId, onSelectRole }: {
   readonly bands: readonly PlacedBand[];
   readonly roles: readonly BlueprintRole[];
@@ -116,18 +127,18 @@ function StackedBlueprint({ bands, roles, flows, selectedRoleId, onSelectRole }:
   readonly selectedRoleId: string | null | undefined;
   readonly onSelectRole: (roleId: string) => void;
 }) {
-  const between = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
-    flows.find((f) => (a.has(f.fromRoleId) && b.has(f.toRoleId)) || (b.has(f.fromRoleId) && a.has(f.toRoleId)));
-  const rows = bands.map((band, bandIdx) => {
-    const next = bands[bandIdx + 1];
-    return {
-      band,
-      intra: band.roles.map((role, idx) => (idx === 0 ? undefined : between(new Set([band.roles[idx - 1]!.id]), new Set([role.id])))),
-      inter: next ? between(new Set(band.roles.map((r) => r.id)), new Set(next.roles.map((r) => r.id))) : undefined,
-      last: next === undefined,
-    };
-  });
-  const drawn = new Set(rows.flatMap((row) => [...row.intra, row.inter]));
+  // Only the cards directly above and below a connector can be what it connects.
+  const between = (above: BlueprintRole | undefined, below: BlueprintRole | undefined) => {
+    const flow = above && below && flows.find((f) => (f.fromRoleId === above.id && f.toRoleId === below.id) || (f.fromRoleId === below.id && f.toRoleId === above.id));
+    return flow && { flow, down: flow.fromRoleId === above.id };
+  };
+  const rows = bands.map((band, bandIdx) => ({
+    band,
+    intra: band.roles.map((role, idx) => between(band.roles[idx - 1], role)),
+    inter: between(band.roles.at(-1), bands[bandIdx + 1]?.roles[0]),
+    last: bandIdx === bands.length - 1,
+  }));
+  const drawn = new Set(rows.flatMap((row) => [...row.intra, row.inter].map((link) => link?.flow)));
   return (
     <div className="flex flex-col px-3 sm:px-4">
       {rows.map(({ band, intra, inter, last }) => (
@@ -138,16 +149,16 @@ function StackedBlueprint({ bands, roles, flows, selectedRoleId, onSelectRole }:
               {band.tier.subtitle && <span className="text-xs text-foreground/42">{band.tier.subtitle}</span>}
             </div>
             {band.roles.map((role, roleIdx) => {
-              const flow = intra[roleIdx];
+              const link = intra[roleIdx];
               return (
-                <div key={role.id} className={cn('flex min-w-0 flex-col', roleIdx > 0 && !flow && 'mt-2.5')}>
-                  {flow && <VerticalFlow flow={flow} stem="h-2.5" />}
+                <div key={role.id} className={cn('flex min-w-0 flex-col', roleIdx > 0 && !link && 'mt-2.5')}>
+                  {link && <VerticalFlow {...link} roles={roles} stem="h-2.5" />}
                   <RoleCard role={role} compact={false} selected={selectedRoleId === role.id} onSelect={() => onSelectRole(role.id)} className="w-full" />
                 </div>
               );
             })}
           </div>
-          {!last && (inter ? <VerticalFlow flow={inter} stem="h-3" /> : <div aria-hidden="true" className="h-3" />)}
+          {!last && (inter ? <VerticalFlow {...inter} roles={roles} stem="h-3" /> : <div aria-hidden="true" className="h-3" />)}
         </div>
       ))}
       <ConnectionList flows={flows.filter((flow) => !drawn.has(flow))} roles={roles} className="mt-4" />
@@ -176,7 +187,7 @@ export function SystemBlueprint({ view, selectedRoleId = null, onSelectRole }: {
   const legendInBand = layout.bands[0]?.roles.length === 1;
   const importsOnly = visibleFlows.length > 0 && visibleFlows.every((f) => f.label === IMPORTS_LABEL);
   const curves = routeFlows(visibleFlows, layout.roles, layout.bands);
-  const pills = placePills(curves);
+  const pills = placePills(curves, layout.roles);
   const labelled = new Set(pills.map((pill) => pill.flow));
   const summary = view.systemSummary && view.systemSummary.trim() !== '' ? view.systemSummary : defaultSummary(roles, visibleFlows.length > 0);
 
@@ -211,8 +222,8 @@ export function SystemBlueprint({ view, selectedRoleId = null, onSelectRole }: {
             {layout.roles.map((node) => (
               <RoleCard key={node.role.id} role={node.role} compact={node.compact} selected={selectedRoleId === node.role.id} onSelect={() => onSelectRole(node.role.id)} className="absolute z-[2]" style={{ left: node.x, top: node.y, width: node.width, height: node.height }} />
             ))}
-            {pills.map(({ flow, x, y }) => (
-              <div key={flow.id} className="pointer-events-none absolute z-[3] -translate-x-1/2 -translate-y-1/2" style={{ left: x, top: y }}><FlowPill flow={flow} /></div>
+            {pills.map(({ flow, x, y, width }) => (
+              <div key={flow.id} className="pointer-events-none absolute z-[3] flex w-max -translate-x-1/2 -translate-y-1/2" style={{ left: x, top: y, maxWidth: width }}><FlowPill flow={flow} compact /></div>
             ))}
           </div>
           <div data-blueprint-unplaced className="mx-auto hidden xl:block" style={{ width: STAGE_W }}>
@@ -224,6 +235,12 @@ export function SystemBlueprint({ view, selectedRoleId = null, onSelectRole }: {
         </div>
         <div className="border-t border-hairline px-5 py-3.5">
           <p className="m-0 max-w-3xl text-[13px] leading-5 text-muted-foreground">{summary}</p>
+          {visibleFlows.some((flow) => !flow.confirmed) && (
+            <p data-unconfirmed-note className="mt-1.5 mb-0 max-w-3xl text-xs leading-[18px] text-muted-foreground">
+              <span className="max-xl:hidden">“?” marks an unconfirmed connection: </span><span className="xl:hidden">Unconfirmed connections: </span>
+              the AI review described it, but Relay found no import between those parts.
+            </p>
+          )}
         </div>
       </div>
     </section>

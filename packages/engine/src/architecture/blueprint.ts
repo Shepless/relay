@@ -472,7 +472,8 @@ export function fuseFindings(
   const matchedPaths = new Set<string>();
   const merged = staticFindings.map((finding) => fuseOneStatic(finding, semanticByPath, suppressions, aiFindingReasons, matchedPaths));
   for (const s of semanticFindings) if (!matchedPaths.has(s.path)) merged.push(semanticToView(s, fileMap.get(s.path), suppressions));
-  return merged.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || a.key.localeCompare(b.key));
+  // The scan already ranks its findings by repairs and size; a stable sort keeps that order within each severity.
+  return merged.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
 }
 
 function roleHealth(role: StoredBlueprintRole, partById: ReadonlyMap<string, PartInput>, findings: readonly ViewFinding[]) {

@@ -39,6 +39,8 @@ type ActionFailure = { readonly message: string; readonly review: boolean; reado
 type LeadState = { readonly phase: 'idle' | 'sending' | 'sent' } | { readonly phase: 'failed'; readonly text: string };
 
 const POLL_MS = 1_500;
+/** Failed progress reads in a row, each waiting twice as long as the last, before the page stops and offers a retry. */
+const MAX_POLL_FAILURES = 5;
 const anchorId = (id: SectionId) => `arch-${id}`;
 const busyNameOf = (op: SingleAction['op']): BusyAction => (op === 'keepAsIs' ? 'keep' : op === 'setEnabled' ? 'enable' : op);
 const ACTION_ERRORS: Readonly<Record<SingleAction['op'], string>> = {
@@ -92,13 +94,14 @@ function SectionJumpNav({ sections, active, onJump }: { readonly sections: reado
   );
 }
 
-/** When the map and its AI review were last refreshed. Files count as "changed since" only once a review exists to compare with. */
+/** When the map and its AI review were last refreshed. The count is of files the next review
+ *  covers, not files changed: when the reviewed commit is gone, the engine lists every file. */
 function freshnessOf(view: ArchitectureView, scannedAt: number): string {
   const facts = [`Updated ${ago(scannedAt)}`];
   if (!view.review) return [...facts, 'Not reviewed by AI yet'].join(' · ');
   facts.push(`AI review ${ago(view.review.reviewedAt)}`);
-  const changed = view.reviewCommitId ? view.changedFilesSinceReview : 0;
-  if (changed > 0) facts.push(`${changed} ${changed === 1 ? 'file' : 'files'} changed since`);
+  const toReview = view.changedFilesSinceReview;
+  if (toReview > 0) facts.push(`${toReview} ${toReview === 1 ? 'file' : 'files'} to review`);
   return facts.join(' · ');
 }
 
@@ -240,39 +243,62 @@ function useArchitectureData(projectId: string) {
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [updating, setUpdating] = useState<Updating | null>(null);
+  const [pollLost, setPollLost] = useState(false);
   const [actionError, setActionError] = useState<ActionFailure | null>(null);
   const [lead, setLead] = useState<LeadState>({ phase: 'idle' });
   const requestSeq = useRef(0);
   const cancelRequested = useRef(false);
 
-  const loadView = useCallback((silent = false) => {
+  const accept = useCallback((view: ArchitectureView) => {
+    setLoaded({ status: 'ready', view });
+    setPollLost(false);
+  }, []);
+
+  /** Reads the view and says whether an answer came; one overtaken by a newer read or action is not shown. */
+  const loadView = useCallback(async (silent = false): Promise<boolean> => {
     const seq = ++requestSeq.current;
     if (!silent) setLoaded({ status: 'loading' });
-    socket.call('architecture.get', {}, projectId).then(
-      (view) => { if (seq === requestSeq.current) setLoaded({ status: 'ready', view }); },
-      () => { if (seq === requestSeq.current && !silent) setLoaded({ status: 'failed' }); },
-    );
-  }, [socket, projectId]);
+    try {
+      const view = await socket.call('architecture.get', {}, projectId);
+      if (seq === requestSeq.current) accept(view);
+      return true;
+    } catch {
+      if (seq === requestSeq.current && !silent) setLoaded({ status: 'failed' });
+      return false;
+    }
+  }, [socket, projectId, accept]);
 
-  useEffect(() => { loadView(); }, [loadView]);
+  useEffect(() => { void loadView(); }, [loadView]);
 
   const activeView = loaded.status === 'ready' ? loaded.view : null;
   const isChecking = activeView?.checking.active === true;
   // The AI review's progress only shows in reads made while it runs.
-  const polling = isChecking || updating === 'analyze';
+  const following = isChecking || updating === 'analyze';
+  const polling = following && !pollLost;
 
+  // The next read is booked once the last one settles, so a slow engine is never asked twice at once and its answer always counts.
   useEffect(() => {
     if (!polling) return;
-    const timer = globalThis.setInterval(() => loadView(true), POLL_MS);
-    return () => globalThis.clearInterval(timer);
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    let failures = 0;
+    const book = () => { timer = globalThis.setTimeout(() => void poll(), POLL_MS * 2 ** failures); };
+    const poll = async () => {
+      failures = (await loadView(true)) ? 0 : failures + 1;
+      if (stopped) return;
+      if (failures < MAX_POLL_FAILURES) book();
+      else setPollLost(true);
+    };
+    book();
+    return () => { stopped = true; globalThis.clearTimeout(timer); };
   }, [polling, loadView]);
 
   const act = useCallback(async (payload: ArchitectureAction) => {
     const view = await socket.call('architecture.act', payload, projectId);
     // An action's answer is newer than any read still in flight.
     requestSeq.current += 1;
-    setLoaded({ status: 'ready', view });
-  }, [socket, projectId]);
+    accept(view);
+  }, [socket, projectId, accept]);
 
   const runAct = useCallback(function run(payload: SingleAction) {
     setBusyAction(busyNameOf(payload.op));
@@ -297,7 +323,7 @@ function useArchitectureData(projectId: string) {
       const review = phase === 'analyze';
       const message = review ? reviewErrorCopy(error instanceof Error ? error.message : '') : ACTION_ERRORS.scan;
       setActionError({ message, review, retry: () => void update() });
-      loadView(true);
+      void loadView(true);
     } finally {
       setUpdating(null);
     }
@@ -325,13 +351,16 @@ function useArchitectureData(projectId: string) {
   const active = updating !== null || isChecking;
   const reviewError = !active && busyAction === null ? (activeView?.checking.error ?? null) : null;
 
-  return { loaded, activeView, active, reviewError, busyAction, actionError, lead, loadView, runAct, updateMap, cancel, askLead, handleKeepAsIs };
+  const retryPoll = following && pollLost ? () => setPollLost(false) : null;
+
+  return { loaded, activeView, active, reviewError, retryPoll, busyAction, actionError, lead, loadView, runAct, updateMap, cancel, askLead, handleKeepAsIs };
 }
 
 /** The one failure to show above the page; on the overview a failed AI review has its own card instead. */
 function failureOf(data: ReturnType<typeof useArchitectureData>, hasReviewCard: boolean) {
-  const { actionError, activeView, reviewError } = data;
+  const { actionError, activeView, reviewError, retryPoll } = data;
   if (actionError && !(actionError.review && hasReviewCard)) return { message: actionError.message, retry: activeView ? actionError.retry : undefined };
+  if (retryPoll) return { message: "Couldn't follow the update's progress.", retry: retryPoll };
   if (!actionError && reviewError !== null && activeView && !activeView.hasSnapshot) return { message: reviewErrorCopy(reviewError), retry: () => void data.updateMap() };
   return null;
 }
@@ -379,7 +408,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
           <ArchitectureBody
             projectId={projectId} loaded={data.loaded} selectedRoleId={roleParam ?? partParam}
             busyAction={data.busyAction} reviewError={data.reviewError}
-            onRetryLoad={() => data.loadView()} onEnable={() => data.runAct({ op: 'setEnabled', enabled: true })}
+            onRetryLoad={() => void data.loadView()} onEnable={() => data.runAct({ op: 'setEnabled', enabled: true })}
             onScan={() => data.runAct({ op: 'scan' })} onUpdate={() => void data.updateMap()}
             onAskLead={data.askLead} onKeepAsIs={data.handleKeepAsIs}
           />

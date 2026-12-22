@@ -206,3 +206,12 @@ test('mergeBlueprintData atomically replaces tiers/roles/flows/patterns/semantic
     stats: '720 lines · 3 failed builds', source: 'architect', why: 'Mixes startup and routes.',
   });
 });
+
+test('fusion keeps the scan order of equally severe findings instead of sorting them by name', () => {
+  const found = (name: string, severity: 'trouble' | 'watch'): ArchitectureScanSnapshot['findings'][number] => ({
+    key: `file:${name}`, kind: 'hard_to_change_safely', label: 'Repeated repair history', severity, subject: name, path: name,
+    partId: 'server', why: 'Static text.', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead',
+  });
+  const fused = fuseFindings([found('zebra.ts', 'trouble'), found('alpha.ts', 'trouble'), found('mid.ts', 'watch')], [], [], new Map(), {});
+  expect(fused.map((finding) => finding.subject)).toEqual(['zebra.ts', 'alpha.ts', 'mid.ts']);
+});
