@@ -11,6 +11,9 @@ const isAppWindow = (client) => {
 /** Only an in-app hash route may be opened; anything else falls back to the app root. */
 const safeHash = (url) => (typeof url === 'string' && /^\/#\/[^\s]*$/.test(url) ? url.slice(1) : '#/');
 
+/** An Android WebAPK already shows the app icon beside the notification, so a large `icon` would repeat the logo. */
+const isAndroid = () => navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
+
 self.addEventListener('push', (event) => {
   let data = {};
   try {
@@ -25,7 +28,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(title, {
       body: typeof data.body === 'string' ? data.body : '',
-      icon: '/icons/icon-192.png',
+      ...(isAndroid() ? {} : { icon: '/icons/icon-192.png' }),
       badge: '/icons/badge-96.png',
       tag: typeof data.tag === 'string' ? data.tag : undefined,
       data: { hash: safeHash(data.url) },

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { inflateSync } from 'node:zlib';
 import { expect, test } from 'vitest';
 
@@ -32,7 +33,7 @@ function decodeRgbaPng(buf: Buffer): { width: number; height: number; depth: num
   return { width, height, depth, colorType, pixel };
 }
 
-test('badge-96.png is a transparent 96x96 pure-white Relay mark wired into sw.js, manifest.json, and index.html', () => {
+test('badge-96.png is a transparent 96x96 pure-white Relay mark wired into manifest.json and index.html', () => {
   const png = decodeRgbaPng(readFileSync(resolve(webDir, 'public/icons/badge-96.png')));
   expect(png).toMatchObject({ width: 96, height: 96, depth: 8, colorType: 6 });
 
@@ -57,9 +58,6 @@ test('badge-96.png is a transparent 96x96 pure-white Relay mark wired into sw.js
   expect(opaque).toBeGreaterThan(500);
   expect(transparent).toBeGreaterThan(5000);
 
-  const sw = readFileSync(resolve(webDir, 'public/sw.js'), 'utf8');
-  expect(sw).toContain("badge: '/icons/badge-96.png'");
-
   const manifest = JSON.parse(readFileSync(resolve(webDir, 'public/manifest.json'), 'utf8')) as {
     id?: string;
     icons?: { src: string; sizes: string; type: string; purpose?: string }[];
@@ -78,3 +76,32 @@ test('badge-96.png is a transparent 96x96 pure-white Relay mark wired into sw.js
   expect(html).toContain('<link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />');
 });
 
+
+/** Runs sw.js against a fake worker scope and returns the options its push handler shows a notification with. */
+function pushOptions(navigator: { userAgent: string; userAgentData?: { platform: string } }): Record<string, unknown> {
+  const handlers = new Map<string, (event: unknown) => void>();
+  let shown: Record<string, unknown> = {};
+  const self = {
+    addEventListener: (type: string, handler: (event: unknown) => void) => handlers.set(type, handler),
+    registration: { showNotification: (_title: string, options: Record<string, unknown>) => (shown = options) },
+  };
+  runInNewContext(readFileSync(resolve(webDir, 'public/sw.js'), 'utf8'), { self, navigator });
+  handlers.get('push')?.({ data: null, waitUntil: () => {} });
+  return shown;
+}
+
+test.each([
+  ['Android user agent', { userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36' }],
+  ['Android client hint', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', userAgentData: { platform: 'Android' } }],
+])('a push on an %s shows the badge without a large icon', (_name, navigator) => {
+  const options = pushOptions(navigator);
+  expect(options).not.toHaveProperty('icon');
+  expect(options.badge).toBe('/icons/badge-96.png');
+});
+
+test.each([
+  ['desktop', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36', userAgentData: { platform: 'Linux' } }],
+  ['iOS', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' }],
+])('a push on %s shows both the icon and the badge', (_name, navigator) => {
+  expect(pushOptions(navigator)).toMatchObject({ icon: '/icons/icon-192.png', badge: '/icons/badge-96.png' });
+});
