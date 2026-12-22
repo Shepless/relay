@@ -102,7 +102,7 @@ const content = () => document.querySelector<HTMLElement>('[data-slot="sheet-con
 const overlay = () => document.querySelector<HTMLElement>('[data-slot="sheet-overlay"]')!;
 const head = () => document.querySelector<HTMLElement>('[data-slot="sheet-head"]')!;
 
-test('bottom sheet requires >= 50% of rendered height (rejects fast short flicks) and falls back to 160px when height is 0', () => {
+test('a slow bottom-sheet drag needs >= 50% of rendered height (a flick under 32px never dismisses) and falls back to 160px when height is 0', () => {
   vi.useFakeTimers();
   setReducedMotion(false);
   const onOpenChange = vi.fn();
@@ -124,7 +124,7 @@ test('bottom sheet requires >= 50% of rendered height (rejects fast short flicks
   // 199px of 400px (just under 50%) snaps back
   act(() => {
     pointer(head(), 'pointerdown', { clientY: 100 });
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(500);
     pointer(head(), 'pointermove', { clientY: 299 });
     pointer(head(), 'pointerup', { clientY: 299 });
   });
@@ -135,7 +135,7 @@ test('bottom sheet requires >= 50% of rendered height (rejects fast short flicks
   stubRect(content(), 0, 0);
   act(() => {
     pointer(head(), 'pointerdown', { clientY: 100 });
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(500);
     pointer(head(), 'pointermove', { clientY: 259 });
     pointer(head(), 'pointerup', { clientY: 259 });
   });
@@ -144,7 +144,7 @@ test('bottom sheet requires >= 50% of rendered height (rejects fast short flicks
 
   act(() => {
     pointer(head(), 'pointerdown', { clientY: 100 });
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(500);
     pointer(head(), 'pointermove', { clientY: 260 });
     pointer(head(), 'pointerup', { clientY: 260 });
   });
@@ -238,6 +238,56 @@ test('a tap on sheet body mid-glide cannot cancel the pending dismiss', () => {
   expect(onOpenChange).toHaveBeenCalledTimes(1);
   expect(onOpenChange).toHaveBeenLastCalledWith(false);
   expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+});
+
+/** A 400px-tall sheet dragged through `[msSinceLast, offset]` steps and released where the last step left it. */
+function swipeDown(...steps: readonly (readonly [number, number])[]) {
+  act(() => pointer(head(), 'pointerdown', { clientY: 100 }));
+  for (const [ms, offset] of steps) {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+      pointer(head(), 'pointermove', { clientY: 100 + offset });
+    });
+  }
+  act(() => pointer(head(), 'pointerup', { clientY: 100 + steps.at(-1)![1] }));
+}
+
+test.each([
+  ['a single quick move', [[40, 80]]],
+  ['a slow drag ending in a downward flick', [[600, 60], [200, 70], [20, 90], [20, 120]]],
+] as const)('a bottom sheet under 50%% dismisses on %s', (_name, steps) => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" onOpenChange={onOpenChange} />);
+  stubRect(content(), 390, 400);
+  swipeDown(...steps);
+  act(() => vi.advanceTimersByTime(300));
+  expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+test.each([
+  ['a flick that reversed upward', [[200, 100], [20, 150], [20, 130]]],
+  ['a finger that rested before lifting', [[20, 60], [20, 120], [300, 120]]],
+] as const)('a bottom sheet under 50%% snaps back on %s', (_name, steps) => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" onOpenChange={onOpenChange} />);
+  stubRect(content(), 390, 400);
+  swipeDown(...steps);
+  act(() => vi.advanceTimersByTime(300));
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(content().style.transform).toBe('');
+});
+
+test('a fast flick shortens the exit glide to match its speed', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  mount(<SwipeSheet edge="bottom" />);
+  stubRect(content(), 390, 400);
+  swipeDown([20, 100]); // 5px/ms: 300px left would take 60ms, held at the 80ms floor (distance alone gives 165ms)
+  expect(content().style.transition).toBe('transform 80ms var(--ease-drawer-close)');
 });
 
 test('left drawer keeps responsive horizontal flick dismiss and glides from release offset to -width', () => {
@@ -395,6 +445,7 @@ test('with WAAPI, release glides run from the dragged offset without layout read
     pointer(head(), 'pointermove', { clientY: 200 });
   });
   expect(reads).not.toHaveBeenCalled();
+  act(() => vi.advanceTimersByTime(500));
   act(() => pointer(head(), 'pointerup', { clientY: 200 }));
   expect(sheetCalls[0]!.frames).toEqual([{ transform: 'translate3d(0px, 100px, 0px)' }, { transform: 'translate3d(0, 0, 0)' }]);
   expect(sheetCalls[0]!.options).toMatchObject({ duration: 260, fill: 'forwards' });
@@ -404,6 +455,7 @@ test('with WAAPI, release glides run from the dragged offset without layout read
 
   act(() => {
     pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(500);
     pointer(head(), 'pointermove', { clientY: 340 });
     pointer(head(), 'pointerup', { clientY: 340 });
   });
@@ -450,10 +502,10 @@ test('a swipe fades the content with the finger, out with the dismiss and back t
   const inner = () => document.querySelector<HTMLElement>('[data-slot="sheet-inner"]')!;
   act(() => {
     pointer(head(), 'pointerdown', { clientY: 100 });
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(500);
     pointer(head(), 'pointermove', { clientY: 200 });
   });
-  expect(inner().style.opacity).toBe('0.813');
+  expect(inner().style.opacity).toBe('0.775');
   act(() => pointer(head(), 'pointerup', { clientY: 200 }));
   expect(inner().style.opacity).toBe('1');
   act(() => vi.advanceTimersByTime(300));
@@ -463,7 +515,7 @@ test('a swipe fades the content with the finger, out with the dismiss and back t
     pointer(head(), 'pointermove', { clientY: 340 });
     pointer(head(), 'pointerup', { clientY: 340 });
   });
-  expect(inner().style.opacity).toBe('0.25');
+  expect(inner().style.opacity).toBe('0.1');
 });
 
 test('ExitPresence keeps a drawer mounted, closed, with its last value while it leaves, then lets it go and reopens afresh', () => {

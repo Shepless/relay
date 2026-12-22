@@ -262,13 +262,13 @@
 @keyframes overlay-fade-out {
   to { opacity: 0; }
 }
-/* Drawer content fades 25% in and out inside its opaque surface; `out` has no `from`, so a swipe glides on. */
+/* Drawer content fades 10% in and out inside its opaque surface; `out` has no `from`, so a swipe glides on. */
 @keyframes sheet-content-in {
-  from { opacity: 0.25; }
+  from { opacity: 0.1; }
   to { opacity: 1; }
 }
 @keyframes sheet-content-out {
-  to { opacity: 0.25; }
+  to { opacity: 0.1; }
 }
 @keyframes modal-in {
   from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.975); }

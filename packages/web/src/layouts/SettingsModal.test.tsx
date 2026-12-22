@@ -273,12 +273,15 @@ test('phone keeps settings size, mounts one tablist outside sheet-head, and drag
   vi.spyOn(card, 'getBoundingClientRect').mockReturnValue({ width: 390, height: 800, top: 48, left: 0, right: 390, bottom: 848, x: 0, y: 48, toJSON: () => ({}) });
   const dispatchPointer = (type: string, target: HTMLElement, clientY: number) =>
     act(() => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientY })));
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
   dispatchPointer('pointerdown', head, 100);
   dispatchPointer('pointermove', card, 220);
   expect(card.style.transform).toBe('translate3d(0px, 120px, 0px)');
   expect(overlay.style.opacity).toBe('0.85');
+  clock.mockReturnValue(500);
   dispatchPointer('pointerup', card, 220);
-  // 120px is only 15% of 800px, so it snaps back instead of dismissing
+  clock.mockRestore();
+  // A slow 120px is only 15% of 800px, so it snaps back instead of dismissing
   expect(window.location.hash).toBe('#/p/p1/work?settings=general');
   expect(modal()).toBe(card);
   expect(card.style.transform).toBe('translate3d(0px, 0px, 0px)');

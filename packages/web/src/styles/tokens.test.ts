@@ -242,9 +242,9 @@ test('sheet and overlay motion is compositor-only: translate3d for drawers, opac
   expect(ruleBody('.motion-fade')).toMatch(/will-change:\s*opacity;/);
 });
 
-test('drawer content fades 25% to 100% in and back out, on the overlay tokens that reduced motion zeroes', () => {
-  expect(css).toMatch(/@keyframes sheet-content-in\s*\{\s*from \{ opacity: 0\.25; \}\s*to \{ opacity: 1; \}/);
-  expect(css).toMatch(/@keyframes sheet-content-out\s*\{\s*to \{ opacity: 0\.25; \}/);
+test('drawer content fades 10% to 100% in and back out, on the overlay tokens that reduced motion zeroes', () => {
+  expect(css).toMatch(/@keyframes sheet-content-in\s*\{\s*from \{ opacity: 0\.1; \}\s*to \{ opacity: 1; \}/);
+  expect(css).toMatch(/@keyframes sheet-content-out\s*\{\s*to \{ opacity: 0\.1; \}/);
   expect(ruleBody(".motion-sheet[data-state='open'] [data-slot='sheet-inner']")).toContain('animation: sheet-content-in var(--overlay-open) var(--ease-drawer-open) backwards;');
   expect(ruleBody(".motion-sheet[data-state='closed'] [data-slot='sheet-inner']")).toContain('animation: sheet-content-out var(--overlay-close) var(--ease-drawer-close) forwards;');
 });

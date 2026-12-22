@@ -66,10 +66,9 @@ const clickButton = (el: HTMLButtonElement | undefined) => {
   act(() => el.click());
 };
 
-/** Desktop Home has no sidebar, so Home's switcher is reached through the phone drawer. */
-function openHomeDrawer(extra: ShellOptions) {
+function openProjectDrawer(extra: ShellOptions) {
   setPhone(true);
-  renderShell(null, { ...extra, location: HOME_LOC, projectTitle: null });
+  renderShell(null, extra);
   clickButton(buttonsByLabel('Open navigation', topBar())[0]);
 }
 
@@ -362,20 +361,6 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
   clickButton(Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Projects"] [role="menuitem"]'))[0]);
   expect(window.location.hash).toBe('#/home');
 
-  unmountPages();
-  openHomeDrawer({ projectChoices });
-  const homeTrigger = buttonsByLabel('Switch project: Home')[0]!;
-  expect(homeTrigger.querySelector('[aria-hidden] svg.lucide-house')).not.toBeNull();
-
-  clickButton(homeTrigger);
-  const homeMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
-  const homeRows = Array.from(homeMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-  expect(homeRows.filter((row) => row.getAttribute('aria-current') === 'page')).toEqual([homeRows[0]]);
-  const homeCheck = homeRows[0]!.querySelector('svg.lucide-check')!;
-  const homeTile = homeRows[0]!.querySelector('[aria-hidden] svg.lucide-house')!;
-  expect(homeCheck).not.toBeNull();
-  expect(homeCheck.compareDocumentPosition(homeTile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(homeRows.slice(1).every((row) => !row.hasAttribute('aria-current'))).toBe(true);
 });
 
 test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables Search when unavailable, and renders loading/empty/error states', () => {
@@ -418,14 +403,14 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
   expect(loadingMenu.querySelector('[role="status"][aria-label="Loading projects"]')).not.toBeNull();
 
   unmountPages();
-  openHomeDrawer({ projectChoices: { projects: [], error: null } });
-  clickButton(buttonsByLabel('Switch project: Home')[0]);
+  openProjectDrawer({ projectChoices: { projects: [], error: null } });
+  clickButton(buttonsByLabel('Switch project: Relay v3')[0]);
   const emptyMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
   expect(emptyMenu.querySelector('[role="status"]')?.textContent).toContain('No projects yet');
 
   unmountPages();
-  openHomeDrawer({ projectChoices: { projects: null, error: 'Server unreachable' } });
-  clickButton(buttonsByLabel('Switch project: Home')[0]);
+  openProjectDrawer({ projectChoices: { projects: null, error: 'Server unreachable' } });
+  clickButton(buttonsByLabel('Switch project: Relay v3')[0]);
   const errorMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
   const alert = errorMenu.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain("Couldn't load projects");
@@ -478,13 +463,25 @@ test('desktop Home drops the sidebar for the command bar: settings links, connec
   expect(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'Add project')?.disabled).toBe(true);
 });
 
-test('phone Home keeps the standard top bar with menu, title, search and add', async () => {
+test('phone Home has no menu or drawer: brand, title, search and add, with reload or update only when due', async () => {
   window.location.hash = '#/home';
   renderShell(null, { location: HOME_LOC });
-  expect(buttonsByLabel('Open navigation', topBar())).toHaveLength(1);
+  expect(buttonsByLabel('Open navigation')).toHaveLength(0);
+  expect(document.querySelector('[role="dialog"], footer')).toBeNull();
   expect(topBar().querySelector('h1')?.textContent).toBe('Home');
+  expect(topBar().textContent).toBe('Home');
   expect(buttonsByLabel('Search', topBar())).toHaveLength(1);
   clickButton(buttonsByLabel('Add project', topBar())[0]);
   await settle();
   expect(window.location.hash).toBe('#/home?add=1');
+
+  unmountPages();
+  let reloads = 0;
+  renderShell(null, { location: HOME_LOC, onReload: () => { reloads += 1; } });
+  clickButton(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'Reload for v3.40.0'));
+  expect(reloads).toBe(1);
+
+  unmountPages();
+  renderShell(null, { location: HOME_LOC, updateTo: '3.41.0' });
+  expect(topBar().textContent).toContain('Update to v3.41.0');
 });

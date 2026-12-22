@@ -50,7 +50,8 @@ const openMenu = (label: string) => act(() => void button(label).dispatchEvent(n
 
 const mockPhone = (phone: boolean) => {
   vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: phone && query.includes('max-width'),
+    // A phone-shell width between `md` and desktop, where only the shell's own breakpoint matches.
+    matches: phone && query === '(max-width: 999px)',
     media: query,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
@@ -122,7 +123,7 @@ test('the Bento shows Needs you, project quick links and thresholded subscriptio
   expect(document.querySelector('[aria-label="Host shortcuts"]')).toBeNull();
 });
 
-test('phone adds the five host shortcuts with connection status beneath Projects', async () => {
+test('below the desktop shell, tablets included, Home adds the five host shortcuts with connection status beneath Projects', async () => {
   mockPhone(true);
   const wire = renderOnWire(<Home />);
   await wire.show('host', { version: '3.70.0', updateAvailable: null });

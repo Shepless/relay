@@ -11,7 +11,7 @@ import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProj
 import { StatusDot } from '../components/relay/Status';
 import { Page } from '../components/relay/Templates';
 import { useLastReady, useRetryView, useView } from '../transport/react';
-import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { BELOW_DESKTOP, useMediaQuery } from '../ui/use-media-query';
 
 const PROJECTS_VIEW = { name: 'projects' } as const;
 const SUBSCRIPTIONS_VIEW = { name: 'subscriptions' } as const;
@@ -39,7 +39,7 @@ function useHomeViews() {
  */
 export function Home() {
   const { projects, projectsError, retryProjects, subscriptions, subscriptionsError } = useHomeViews();
-  const phone = useMediaQuery(BELOW_MD);
+  const phone = useMediaQuery(BELOW_DESKTOP);
   const [removing, setRemoving] = useState<RemoveTarget | null>(null);
   const firstRun = projects?.length === 0;
   return (
@@ -55,7 +55,7 @@ export function Home() {
             setup={firstRun && <FirstRunSetup signedIn={subscriptions?.filter((each) => each.auth.signedIn).length ?? null} />}
             className={firstRun ? 'md:col-span-2 min-[77.5rem]:col-span-12' : 'md:col-span-2 min-[77.5rem]:col-span-7'}
           />
-          {phone && <MobileHostShortcuts />}
+          {phone && <MobileHostShortcuts className="md:col-span-2" />}
           {!firstRun && (
             <SubscriptionsTile
               subscriptions={subscriptions}

@@ -99,12 +99,19 @@ export function HomeCommandBar({ location, onOpenQuickSwitcher, version, updateT
   );
 }
 
-/** The phone's Home header, inside the standard top bar: title, search and add. */
-export function HomePhoneHeader({ offline, onOpenQuickSwitcher }: { readonly offline: boolean; readonly onOpenQuickSwitcher?: (() => void) | undefined }) {
+interface HomePhoneHeaderProps extends StatusPillProps {
+  readonly onOpenQuickSwitcher?: (() => void) | undefined;
+}
+
+/** The phone's Home header, inside the standard top bar: brand, search and add, plus a reload or update only when one is due. */
+export function HomePhoneHeader({ version, updateTo, offline, onReload, onOpenQuickSwitcher }: HomePhoneHeaderProps) {
+  const actionDue = !offline && version !== null && (onReload !== null || updateTo !== null);
   return (
     <>
-      <h1 className="title m-0 truncate text-base whitespace-nowrap">Home</h1>
+      <RelayLogo className="size-5" />
+      <h1 className="title m-0 shrink-0 text-base whitespace-nowrap">Home</h1>
       <span className="min-w-0 flex-1" />
+      {actionDue && <StatusPill version={version} updateTo={updateTo} offline={offline} onReload={onReload} />}
       <IconButton icon="search" label="Search" disabled={!onOpenQuickSwitcher} onClick={onOpenQuickSwitcher} />
       <IconButton icon="plus" label="Add project" disabled={offline} onClick={openAdd} className="text-foreground" />
     </>

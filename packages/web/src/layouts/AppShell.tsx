@@ -7,7 +7,7 @@ import { ContextSwitcher } from '../components/ContextSwitcher';
 import { SettingsDock } from '../components/SettingsDock';
 import { cn } from '../ui/cn';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
-import { useMediaQuery } from '../ui/use-media-query';
+import { BELOW_DESKTOP, useMediaQuery } from '../ui/use-media-query';
 import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet, useMobileBackAction } from './header-slot';
 import { closeSettings, navigate, PROJECT_NAV, projectHref, settingsOverlayHref, type AppLocation, type ProjectScreen } from './nav';
 import { NAV_ICON, shownVersion } from './nav-labels';
@@ -82,32 +82,37 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
 }
 
 export function AppShell({ children, offline = false, projectTitle = null, ...props }: AppShellProps) {
-  const { location, unreadScreens = NONE, updateTo } = props;
-  const phone = useMediaQuery('(max-width: 999px)');
-  const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone);
+  const { location } = props;
+  const phone = useMediaQuery(BELOW_DESKTOP);
   const home = location.kind === 'home';
-  const leading = phone ? (
-    <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} onMenu={() => setDrawerOpen(true)} />
-  ) : undefined;
+  const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone && !home);
   return (
     <HeaderSlotProvider>
       <div className="flex h-full min-w-0 bg-background">
-        {/* Desktop Home has no sidebar: its command bar stands in, and `--workspace-left` falls to 0 with no `data-desktop-sidebar`. */}
-        {(phone || !home) && <Navigation {...props} offline={offline} projectTitle={projectTitle} phone={phone} drawerOpen={drawerOpen} setDrawerOpen={setDrawerOpen} />}
+        {/* Home has no sidebar or drawer: its bar and page stand in, and `--workspace-left` falls to 0 with no `data-desktop-sidebar`. */}
+        {!home && <Navigation {...props} offline={offline} projectTitle={projectTitle} phone={phone} drawerOpen={drawerOpen} setDrawerOpen={setDrawerOpen} />}
         <ShellFrame
           className="min-w-0 flex-1"
           aside={<RightRailSlotOutlet />}
-          topBar={home && !phone ? (
-            <HomeCommandBar location={location} onOpenQuickSwitcher={props.onOpenQuickSwitcher} version={props.version} updateTo={updateTo} offline={offline} onReload={props.onReload ?? null} />
-          ) : (
-            <TopBar leading={leading}>{home ? <HomePhoneHeader offline={offline} onOpenQuickSwitcher={props.onOpenQuickSwitcher} /> : <HeaderSlotOutlet />}</TopBar>
-          )}
+          topBar={<ShellTopBar {...props} offline={offline} phone={phone} drawerOpen={drawerOpen} onMenu={() => setDrawerOpen(true)} />}
         >
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">{children}</div>
         </ShellFrame>
       </div>
     </HeaderSlotProvider>
   );
+}
+
+type ShellTopBarProps = Omit<NavigationProps, 'setDrawerOpen'> & { readonly onMenu: () => void };
+
+/** Home brings its own bar (the command bar on desktop, the brand header on a phone, neither with a menu); project screens get the slot bar. */
+function ShellTopBar({ location, unreadScreens = NONE, updateTo, version, onReload = null, offline, onOpenQuickSwitcher, phone, drawerOpen, onMenu }: ShellTopBarProps) {
+  if (location.kind === 'home') {
+    const bar = { version, updateTo, offline, onReload, onOpenQuickSwitcher };
+    return phone ? <TopBar><HomePhoneHeader {...bar} /></TopBar> : <HomeCommandBar location={location} {...bar} />;
+  }
+  const leading = phone ? <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} onMenu={onMenu} /> : undefined;
+  return <TopBar leading={leading}><HeaderSlotOutlet /></TopBar>;
 }
 
 /** Whether anything outside the open page wants the owner: an update, or news on another project page. */

@@ -135,11 +135,10 @@ test('a tab behind the host after a reconnect offers a reload in the status pill
   expect(homePill()).toBe('Offline · v3.21.0');
   act(() => app.root.unmount());
 });
-test('the reload control is reachable in the phone drawer', async () => {
+test('the reload control is reachable on phone Home', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 999px)', addEventListener() {}, removeEventListener() {} }));
   const app = renderApp('#/home', { bundleVersion: '3.20.0' });
   await app.patch('host', { ...EXISTING_HOST, version: 'v3.21.0' });
-  act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Open navigation"]')?.click());
   act(() => reloadButton()?.click());
   expect(app.reload).toHaveBeenCalledTimes(1);
   act(() => app.root.unmount());

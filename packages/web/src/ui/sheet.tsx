@@ -60,6 +60,11 @@ const BOTTOM_DISMISS_RATIO = 0.5;
 const DISMISS_DISTANCE_PX = 84;
 const FLICK_MIN_DISTANCE_PX = 24;
 const FLICK_VELOCITY_PX_PER_MS = 0.55;
+const BOTTOM_FLICK_MIN_DISTANCE_PX = 32;
+/** Only movement this recent counts towards a bottom sheet's release velocity. */
+const VELOCITY_WINDOW_MS = 100;
+/** A flick shortens the exit to match its speed, but never below this. */
+const FLICK_MIN_GLIDE_MS = 80;
 const AXIS_LOCK_PX = 6;
 const SNAP_BACK_CLEAR_MS = 280;
 const FALLBACK_OPEN_MS = 260;
@@ -80,7 +85,15 @@ interface SheetDrag {
   /** Read once at pointerdown, so a move never forces layout. */
   readonly extent: number;
   locked: boolean;
-  moved: boolean;
+  /** Moves applied since the lock. */
+  moves: number;
+  /** Recent positions, oldest first, trimmed to `VELOCITY_WINDOW_MS`. */
+  samples: DragSample[];
+}
+
+interface DragSample {
+  readonly time: number;
+  readonly offset: number;
 }
 
 function matchesSelector(target: EventTarget | null, selector: string): boolean {
@@ -172,11 +185,13 @@ function sheetExtent(edge: SwipeEdge, el: HTMLElement): number {
   return extent > 0 ? extent : FALLBACK_SHEET_EXTENT_PX;
 }
 
-function dismissDurationMs(el: HTMLElement, distance: number, extent: number): number {
+function dismissDurationMs(el: HTMLElement, distance: number, extent: number, flickVelocity: number): number {
   const baseMs = readDurationMs(el, '--overlay-close');
   if (baseMs === 0) return 0;
   const remaining = Math.min(1, Math.max(0, (extent - distance) / extent));
-  return Math.round(baseMs * remaining);
+  const scaledMs = Math.round(baseMs * remaining);
+  if (flickVelocity < FLICK_VELOCITY_PX_PER_MS) return scaledMs;
+  return Math.min(scaledMs, Math.max(FLICK_MIN_GLIDE_MS, Math.round((extent - distance) / flickVelocity)));
 }
 
 function sheetDragOpacity(offset: number, extent: number): string {
@@ -185,11 +200,11 @@ function sheetDragOpacity(offset: number, extent: number): string {
 }
 
 /** Content fades from 1 to this as its drawer leaves; matches `sheet-content-out` in tokens.css. */
-const INNER_REST_OPACITY = 0.25;
+const INNER_MIN_OPACITY = 0.1;
 
 function innerDragOpacity(offset: number, extent: number): string {
   const progress = Math.min(1, Math.max(0, Math.abs(offset) / extent));
-  return String(Number((1 - (1 - INNER_REST_OPACITY) * progress).toFixed(3)));
+  return String(Number((1 - (1 - INNER_MIN_OPACITY) * progress).toFixed(3)));
 }
 
 function applyDragStyles(el: HTMLDivElement, overlay: HTMLElement | null, edge: SwipeEdge, offset: number, extent: number) {
@@ -295,9 +310,35 @@ function releasePointer(target: HTMLElement, pointerId: number) {
   }
 }
 
-function shouldDismissSheet(edge: SwipeEdge, distance: number, elapsedMs: number, extent: number): boolean {
-  if (edge === 'bottom') return distance >= extent * BOTTOM_DISMISS_RATIO;
-  return distance >= DISMISS_DISTANCE_PX || (distance >= FLICK_MIN_DISTANCE_PX && distance / Math.max(1, elapsedMs) >= FLICK_VELOCITY_PX_PER_MS);
+function recordSample(drag: SheetDrag, offset: number) {
+  const time = performance.now();
+  drag.moves += 1;
+  drag.samples = [...drag.samples.filter((sample) => time - sample.time <= VELOCITY_WINDOW_MS), { time, offset }];
+}
+
+/**
+ * Downward speed at release, over the recent unbroken run of downward movement: an earlier slow drag does not dilute a
+ * closing flick, a finger that rested reads as still, and one that turned back up reads as 0. With at most one move
+ * there is no run to measure, so the whole gesture's average stands in.
+ */
+function releaseVelocity(drag: SheetDrag, offset: number): number {
+  const now = performance.now();
+  const last = drag.samples.at(-1);
+  if (last && offset < last.offset) return 0;
+  if (drag.moves <= 1) return offset / Math.max(1, now - drag.startTime);
+  let from: DragSample = { time: now, offset };
+  for (let index = drag.samples.length - 1; index >= 0; index -= 1) {
+    const sample = drag.samples[index]!;
+    if (now - sample.time > VELOCITY_WINDOW_MS || sample.offset > from.offset) break;
+    from = sample;
+  }
+  return (offset - from.offset) / Math.max(1, now - from.time);
+}
+
+function shouldDismissSheet(edge: SwipeEdge, distance: number, velocity: number, extent: number): boolean {
+  const fast = velocity >= FLICK_VELOCITY_PX_PER_MS;
+  if (edge === 'bottom') return distance >= extent * BOTTOM_DISMISS_RATIO || (fast && distance >= BOTTOM_FLICK_MIN_DISTANCE_PX);
+  return distance >= DISMISS_DISTANCE_PX || (fast && distance >= FLICK_MIN_DISTANCE_PX);
 }
 
 function swipeOffset(edge: SwipeEdge, drag: SheetDrag, event: ReactPointerEvent<HTMLElement>): number {
@@ -404,7 +445,7 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     });
   }, [clearReset]);
 
-  const dismiss = (el: HTMLDivElement | null, overlay: HTMLElement | null, swipeEdge: SwipeEdge, offset: number, extent: number) => {
+  const dismiss = (el: HTMLDivElement | null, overlay: HTMLElement | null, swipeEdge: SwipeEdge, offset: number, extent: number, flickVelocity: number) => {
     clearReset();
     if (!el) {
       onOpenChange?.(false);
@@ -428,12 +469,12 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
       });
       cleanupRef.current = () => window.cancelAnimationFrame(frame);
     };
-    const durationMs = dismissDurationMs(el, Math.abs(offset), extent);
+    const durationMs = dismissDurationMs(el, Math.abs(offset), extent, flickVelocity);
     if (durationMs === 0) {
       finalize();
       return;
     }
-    const glide: Glide = { transform, opacity: '0', innerOpacity: String(INNER_REST_OPACITY), durationMs, cssDuration: `${durationMs}ms`, ease: '--ease-drawer-close', timeoutMs: durationMs + DISMISS_TIMEOUT_BUFFER_MS };
+    const glide: Glide = { transform, opacity: '0', innerOpacity: String(INNER_MIN_OPACITY), durationMs, cssDuration: `${durationMs}ms`, ease: '--ease-drawer-close', timeoutMs: durationMs + DISMISS_TIMEOUT_BUFFER_MS };
     cleanupRef.current = startGlide(el, overlay, glide, finalize);
     dismissingRef.current = true;
   };
@@ -450,7 +491,8 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     if (!start) return;
     clearReset();
     overlayRef.current = findSheetOverlay(el);
-    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), target: event.target, extent: sheetExtent(edge, el), locked, moved: false };
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), target: event.target, extent: sheetExtent(edge, el), locked, moves: 0, samples: [] };
+    dragRef.current.samples.push({ time: dragRef.current.startTime, offset: 0 });
     if (locked) capturePointer(event.currentTarget, event.pointerId);
   };
 
@@ -465,11 +507,10 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     }
     const overlay = overlayRef.current ?? findSheetOverlay(el);
     overlayRef.current = overlay;
-    if (!drag.moved) {
-      drag.moved = true;
-      settleOpenAnimations(el, overlay);
-    }
-    applyDragStyles(el, overlay, edge, swipeOffset(edge, drag, event), drag.extent);
+    if (drag.moves === 0) settleOpenAnimations(el, overlay);
+    const offset = swipeOffset(edge, drag, event);
+    recordSample(drag, offset);
+    applyDragStyles(el, overlay, edge, offset, drag.extent);
   };
 
   const finishDrag = (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
@@ -487,9 +528,11 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
   /** True when the release closes the sheet; otherwise it rests where the finger let go, ready to snap back. */
   const release = (el: HTMLDivElement | null, overlay: HTMLElement | null, swipeEdge: SwipeEdge, drag: SheetDrag, offset: number): boolean => {
     // Both glides start from the inline position, so put it where the finger let go.
-    if (drag.moved && el) applyDragStyles(el, overlay, swipeEdge, offset, drag.extent);
-    if (!shouldDismissSheet(swipeEdge, Math.abs(offset), performance.now() - drag.startTime, drag.extent)) return false;
-    dismiss(el, overlay, swipeEdge, offset, drag.extent);
+    if (drag.moves > 0 && el) applyDragStyles(el, overlay, swipeEdge, offset, drag.extent);
+    const distance = Math.abs(offset);
+    const velocity = swipeEdge === 'bottom' ? releaseVelocity(drag, offset) : distance / Math.max(1, performance.now() - drag.startTime);
+    if (!shouldDismissSheet(swipeEdge, distance, velocity, drag.extent)) return false;
+    dismiss(el, overlay, swipeEdge, offset, drag.extent, swipeEdge === 'bottom' ? velocity : 0);
     return true;
   };
 
