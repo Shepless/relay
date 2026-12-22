@@ -77,7 +77,7 @@ export function FileViewerModal({ open, onOpenChange, path, url, meta, line, act
       description={path}
       icon={<Icon name={KIND_ICON[meta.kind]} className="text-muted-foreground" />}
       // A phone has no room for the path beside the actions: it is in the ⋯ menu there.
-      subtitle={phone ? undefined : <span title={path}>{note && <span className="text-foreground">{note} · </span>}{path}</span>}
+      subtitle={phone ? undefined : <span title={note ? `${note} · ${path}` : path}>{note && <span className="text-foreground">{note} · </span>}{path}</span>}
       actions={<><Toolbar path={path} note={note} url={url} raw={raw} />{actions}</>}
     >
       <FileView url={url} name={name} meta={meta} line={line} />
@@ -257,7 +257,6 @@ function Loading({ label }: { readonly label: string }) {
 }
 
 type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'ready'; readonly value: T } | { readonly status: 'failed'; readonly error: string };
-
 
 /** A text file's first `TEXT_CAP` bytes (one ranged read), and whether that is all of it. */
 function TextView({ url, size, children }: { readonly url: string; readonly size: number; readonly children: (text: string) => ReactNode }) {

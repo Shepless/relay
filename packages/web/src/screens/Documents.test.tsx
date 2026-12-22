@@ -227,7 +227,7 @@ test('a file opens in the viewer, a design only inside the sandboxed frame', asy
   await settle();
   const frame = dialog().querySelector('iframe');
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
-  expect(dialog().querySelector('[aria-label="Open raw"]')).toBeNull(); // never launched outside the sandbox
+  expect(dialog().textContent).not.toContain('Open raw'); // never launched outside the sandbox
 });
 test('New doc opens a blank editor, and a Living Doc row opens its doc in the editor rather than the viewer', async () => {
   const screen = await filesScreen();

@@ -94,6 +94,7 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   const frame = dialog()?.querySelector('iframe[sandbox="allow-scripts"]');
   expect(frame?.hasAttribute('src')).toBe(false);
   expect(String(frame?.getAttribute('srcdoc')).startsWith(`${PAGE}<script data-relay-anchors>`)).toBe(true); // someone else's document, rendered as written (the anchor helper follows it)
+  expect(button('Open raw', dialog() as HTMLElement)).toBeUndefined(); // never launched outside the sandbox
   act(() => page.unmount());
   const binary = open('binary', 'data.bin');
   expect(button('Download data.bin', dialog() as HTMLElement)?.getAttribute('href')).toBe(`${fileUrl('data.bin')}?download=1`);
