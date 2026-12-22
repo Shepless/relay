@@ -441,6 +441,7 @@ test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out o
     } : role)),
     parts: sampleView().parts.map((part) => (part.id === 'engine' ? {
       ...part,
+      folderSummaries: [{ folder: 'pipeline/', label: 'Pipeline', fileCount: 28, troubleCount: 1, watchCount: 0, tone: 'trouble', topFiles: [] }],
       keyFiles: [fileMetric('packages/engine/src/pipeline/runner.ts', 'runner.ts', 'engine', 'pipeline/', 842, 14, 4, 'trouble', '842 lines · 4 failed builds')],
     } : part)),
     findings: [
@@ -467,7 +468,7 @@ test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out o
   expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('Host Server');
   expect(document.body.querySelector('[data-flow-step="2"]')?.textContent).toContain('pipeline/adapters.ts');
   expect(document.body.querySelector('[data-role-pattern="one-job"]')?.textContent).toContain('4 files drifting');
-  expect(document.body.querySelector('[data-drill-folder="pipeline/"]')).not.toBeNull();
+  expect(document.body.querySelector('[data-drill-folder="pipeline/"]')?.textContent).toContain('+ 27');
   expect(document.body.querySelector('[data-finding-key="eng-drift"]')?.textContent).toContain('Pattern drift');
 
   // External role with partId: null opens cleanly in the ROLES rail

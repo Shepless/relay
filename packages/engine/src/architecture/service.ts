@@ -21,7 +21,7 @@ import { boundViewSize, compactPartsView, type ArchitectureReviewData } from './
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
   ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM,
-  isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
+  fusedFindingCount, isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
   readHistory, readSuppressions, saveSnapshotRow, setArchitectureEnabled, updateSnapshotReview, upsertSuppression,
   type StoredSnapshot, type SuppressionEntry,
 } from './store';
@@ -85,14 +85,14 @@ const normalizeWindowDays = (value: number | undefined): ArchitectureWindowDays 
   value === 7 || value === 30 || value === 90 ? value : DEFAULT_WINDOW_DAYS;
 
 function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgress, enabled: boolean): ArchitectureView {
-  return {
+  return boundViewSize({
     enabled, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: false, truncated: false,
     windowDays, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0, watchCount: 0,
     cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
     changedPathsSinceReview: [], systemSummary: null, review: null, parts: [], links: [], tiers: [], roles: [], flows: [],
     patterns: [], patternSummary: { consistentCount: 0, totalCount: 0, driftingCount: 0 },
     coChangeGroups: [], findings: [], history: [], checking,
-  };
+  });
 }
 
 function candidatePathsForInitialReview(stored: StoredSnapshot, suppressions: ReadonlyMap<string, SuppressionEntry>): string[] {
@@ -259,7 +259,7 @@ export class ArchitectureService {
     const active = this.analyses.get(windowDays);
     if (active && !active.controller.signal.aborted) return active.work;
     const controller = new AbortController();
-    this.checking = { ...this.checking, active: true, error: null, startedAt: this.checking.startedAt ?? this.now() };
+    this.checking = { ...idleChecking(), active: true, startedAt: this.now() };
     const work = Promise.allSettled(this.pendingAnalyses()).then(() => {
       this.abort.signal.throwIfAborted();
       return this.performAnalyze(windowDays, controller.signal);
@@ -388,7 +388,7 @@ export class ArchitectureService {
     const targetFindingKeys = new Set(targets.targetFindings.map((finding) => finding.key));
     const parsed = parseBlueprintResponse(response.text, allPartIds, allFindingKeys, inventory);
     if (!parsed) throw new Error('Architecture review returned invalid JSON.');
-    if (!parsed.systemSummary.trim() || (parsed.roles.length === 0 && Object.keys(parsed.parts).length === 0)) {
+    if (!parsed.systemSummary.trim() || parsed.roles.length === 0) {
       throw new Error('Architecture review returned an incomplete blueprint (missing summary or roles).');
     }
     const unchangedParts = new Set([...allPartIds].filter((id) => !targetPartIds.has(id)));
@@ -397,7 +397,7 @@ export class ArchitectureService {
       prior: priorReview, parsed, nextCommitSha: stored.commitSha, reviewedAt: this.now(), model: response.model,
       unchangedPartIds: unchangedParts, unchangedFindingKeys: unchangedFindings, links: stored.links,
     });
-    const findingCount = fuseFindings(stored.findings, merged.semanticFindings ?? [], stored.files, new Map(), merged.findings).length;
+    const findingCount = fusedFindingCount(stored.findings, merged);
     if (!this.closed && this.options.conn.db.isOpen) updateSnapshotReview(this.options.conn, rowId, windowDays, merged, findingCount);
     this.setAllFileStatuses('done');
     this.updateCheckingSteps(stored.fileCount, windowDays, 'done', readingLabel, 100);

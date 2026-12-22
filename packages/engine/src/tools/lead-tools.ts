@@ -291,17 +291,30 @@ function compactArchitectureSummary(view: RpcOutput<'architecture.get'>) {
     )),
     history: view.history.slice(-12),
   };
-  if (JSON.stringify(base).length <= MAX_ARCH_SUMMARY_BYTES) return base;
+  if (Buffer.byteLength(JSON.stringify(base)) <= MAX_ARCH_SUMMARY_BYTES) return base;
   const trimmed = {
-    ...base,
+    ...base, truncated: true,
     parts: base.parts.slice(0, 40),
     roles: base.roles.slice(0, 20),
     links: base.links.slice(0, 10),
     flows: base.flows.slice(0, 10),
-    findings: base.findings.slice(0, 10),
+    findings: base.findings.filter((finding) => Buffer.byteLength(finding.key) < MAX_ARCH_SUMMARY_BYTES).slice(0, 10),
   };
-  if (JSON.stringify(trimmed).length <= MAX_ARCH_SUMMARY_BYTES) return trimmed;
-  return { ...trimmed, parts: trimmed.parts.slice(0, 16), roles: [], links: [], flows: [], patterns: trimmed.patterns.slice(0, 6), findings: trimmed.findings.slice(0, 6) };
+  if (Buffer.byteLength(JSON.stringify(trimmed)) <= MAX_ARCH_SUMMARY_BYTES) return trimmed;
+  for (const limit of [16, 8, 4, 1]) {
+    const summary = {
+      ...trimmed, parts: trimmed.parts.slice(0, limit), roles: [], links: [], flows: [],
+      patterns: trimmed.patterns.slice(0, Math.min(6, limit)), findings: trimmed.findings.slice(0, Math.min(6, limit)),
+      history: trimmed.history.slice(-limit), checking: { ...trimmed.checking, files: [] },
+    };
+    if (Buffer.byteLength(JSON.stringify(summary)) <= MAX_ARCH_SUMMARY_BYTES) return summary;
+  }
+  return {
+    enabled: view.enabled, hasSnapshot: view.hasSnapshot, truncated: true, windowDays: view.windowDays,
+    fileCount: view.fileCount, troubleCount: view.troubleCount, watchCount: view.watchCount,
+    cycleCount: view.cycleCount, outdatedDocCount: view.outdatedDocCount, checking: { active: view.checking.active },
+    parts: [], roles: [], links: [], flows: [], patterns: [], findings: [],
+  };
 }
 
 /** The `architecture_read` and `architecture` tools: compact codebase architecture summary by default, full per-part files on demand, zero-token scan, atomic AI review, and "Keep as-is" toggles. */

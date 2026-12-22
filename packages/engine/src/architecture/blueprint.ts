@@ -58,7 +58,7 @@ export interface RepoInventory {
 }
 export interface ParsedBlueprintResponse {
   readonly systemSummary: string; readonly parts: Record<string, ArchitecturePartReview>;
-  readonly findings: Record<string, string>; readonly hasBlueprint: boolean;
+  readonly findings: Record<string, string>;
   readonly tiers: ArchitectureTier[]; readonly roles: StoredBlueprintRole[];
   readonly flows: ArchitectureFlow[]; readonly patterns: ArchitecturePattern[];
   readonly semanticFindings: ArchitectureSemanticFinding[];
@@ -386,7 +386,7 @@ export function parseBlueprintResponse(raw: string, validPartIds: ReadonlySet<st
   const flows = parseFlows(json.flows);
   const patterns = parsePatterns(json.patterns, inventory);
   const semanticFindings = parseSemanticFindings(json.semanticFindings, inventory);
-  return { ...legacy, hasBlueprint: tiers.length > 0 || roles.length > 0 || patterns.length > 0 || semanticFindings.length > 0, tiers, roles, flows, patterns, semanticFindings };
+  return { ...legacy, tiers, roles, flows, patterns, semanticFindings };
 }
 
 function mergeRecord<T>(prior: Readonly<Record<string, T>> | undefined, next: Readonly<Record<string, T>>, validKeys: ReadonlySet<string>): Record<string, T> {
@@ -405,19 +405,6 @@ function verifyFlows(flows: readonly ArchitectureFlow[], roles: readonly StoredB
     return [{ ...flow, verified: linkCount !== undefined, ...(linkCount !== undefined ? { count: linkCount } : {}) }];
   });
 }
-function priorBlueprintFields(prior: ArchitectureReviewData | null, links: readonly LinkInput[]): Partial<ArchitectureReviewData> {
-  if (!prior || (!prior.blueprintVersion && !prior.roles?.length)) return {};
-  return {
-    ...(prior.blueprintVersion ? { blueprintVersion: prior.blueprintVersion } : {}),
-    ...(prior.tiers ? { tiers: prior.tiers } : {}), ...(prior.roles ? { roles: prior.roles } : {}),
-    ...(prior.flows ? { flows: verifyFlows(prior.flows, prior.roles ?? [], links) } : {}),
-    ...(prior.patterns ? { patterns: prior.patterns } : {}), ...(prior.semanticFindings ? { semanticFindings: prior.semanticFindings } : {}),
-  };
-}
-function blueprintFields(prior: ArchitectureReviewData | null, parsed: ParsedBlueprintResponse, links: readonly LinkInput[]): Partial<ArchitectureReviewData> {
-  if (!parsed.hasBlueprint) return priorBlueprintFields(prior, links);
-  return { blueprintVersion: BLUEPRINT_VERSION, tiers: parsed.tiers, roles: parsed.roles, flows: verifyFlows(parsed.flows, parsed.roles, links), patterns: parsed.patterns, semanticFindings: sortAndCapSemantic(parsed.semanticFindings) };
-}
 
 const keep = <T>(next: T | null | undefined, prior: T | null | undefined, fallback: T): T => next || prior || fallback;
 
@@ -431,10 +418,12 @@ export function mergeBlueprintData(params: {
   const { prior, parsed } = params;
   return {
     reviewCommitId: keep(params.nextCommitSha, prior?.reviewCommitId, null), reviewedAt: params.reviewedAt,
-    model: keep(params.model, prior?.model, null), systemSummary: keep(parsed.systemSummary, prior?.systemSummary, ''),
+    model: keep(params.model, prior?.model, null), systemSummary: parsed.systemSummary,
     parts: mergeRecord(prior?.parts, parsed.parts, params.unchangedPartIds),
     findings: mergeRecord(prior?.findings, parsed.findings, params.unchangedFindingKeys),
-    ...blueprintFields(prior, parsed, params.links ?? []),
+    blueprintVersion: BLUEPRINT_VERSION, tiers: parsed.tiers, roles: parsed.roles,
+    flows: verifyFlows(parsed.flows, parsed.roles, params.links ?? []),
+    patterns: parsed.patterns, semanticFindings: sortAndCapSemantic(parsed.semanticFindings),
   };
 }
 

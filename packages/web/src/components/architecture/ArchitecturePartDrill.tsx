@@ -36,6 +36,7 @@ interface DisplayStep {
 }
 
 interface FolderTile {
+  readonly folder: string;
   readonly path: string; readonly name: string; readonly lines: number; readonly failedBuilds: number;
   readonly tone: ArchitectureTone; readonly subtitle: string; readonly linked: boolean;
 }
@@ -130,6 +131,7 @@ function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles
   const byPath = new Map<string, FolderTile>();
   for (const file of ownedFiles) {
     byPath.set(file.path, {
+      folder: file.folder && file.folder !== '.' ? `${cleanDir(file.folder)}/` : 'src/',
       path: file.path, name: file.name, lines: file.lines, failedBuilds: file.failedBuilds,
       tone: file.tone, subtitle: file.subtitle || `${file.lines} lines`, linked: linkedPaths.has(file.path),
     });
@@ -138,7 +140,7 @@ function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles
     if (tile.partId !== part.id) continue;
     for (const lp of tile.linkedFiles) {
       if (!byPath.has(lp)) {
-        byPath.set(lp, { path: lp, name: fileNameOf(lp), lines: 0, failedBuilds: 0, tone: 'calm', subtitle: 'Edited together', linked: true });
+        byPath.set(lp, { folder: folderOfPath(lp, part.path), path: lp, name: fileNameOf(lp), lines: 0, failedBuilds: 0, tone: 'calm', subtitle: 'Edited together', linked: true });
       }
     }
   }
@@ -147,16 +149,20 @@ function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles
 
 function folderGroupsOf(part: ArchitecturePart, files: readonly FolderTile[]): readonly FolderGroup[] {
   const grouped = new Map<string, FolderTile[]>();
-  const metricFolderByPath = new Map(part.topFiles.map((file) => [file.path, file.folder]));
+  const totals = new Map(part.folderSummaries?.map(({ folder, fileCount }) => [folder, fileCount]));
   for (const file of files) {
-    const raw = metricFolderByPath.get(file.path);
-    const folder = raw && raw.trim() !== '' ? (raw.endsWith('/') ? raw : `${raw}/`) : folderOfPath(file.path, part.path);
-    grouped.set(folder, [...(grouped.get(folder) ?? []), file]);
+    const items = grouped.get(file.folder) ?? [];
+    items.push(file);
+    grouped.set(file.folder, items);
   }
   return [...grouped.entries()]
     .sort((a, b) => Math.max(...b[1].map((i) => toneRank(i.tone))) - Math.max(...a[1].map((i) => toneRank(i.tone))) || b[1].length - a[1].length)
     .slice(0, 4)
-    .map(([folder, items]) => ({ folder, label: titleFromFolder(folder), tiles: items.slice(0, 3), overflow: Math.max(0, items.length - 3) }));
+    .map(([folder, items]) => {
+      const tiles = items.slice(0, 3);
+      const total = totals.get(folder) ?? items.length;
+      return { folder, label: titleFromFolder(folder), tiles, overflow: Math.max(0, total - tiles.length) };
+    });
 }
 
 function deriveDisplaySteps(role: BlueprintRole, part: ArchitecturePart | null, groups: readonly FolderGroup[]): readonly DisplayStep[] {

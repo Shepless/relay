@@ -253,7 +253,7 @@ function folderSummariesFor(files: readonly FileInput[], limit: number, filesPer
       const troubleCount = items.filter((f) => f.tone === 'trouble').length;
       const watchCount = items.filter((f) => f.tone === 'watch').length;
       const tone: FolderSummary['tone'] = troubleCount > 0 ? 'trouble' : watchCount > 0 ? 'watch' : 'calm';
-      return { folder, label: humanizeFolder(folder), fileCount: items.length, troubleCount, watchCount, tone, topFiles: [...items].sort(byRisk).slice(0, filesPerFolder).map(slimFile) };
+      return { folder, label: humanizeFolder(folder), fileCount: items.length, troubleCount, watchCount, tone, topFiles: items.slice(0, filesPerFolder).map(slimFile) };
     })
     .sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.fileCount - a.fileCount || a.folder.localeCompare(b.folder))
     .slice(0, limit);
@@ -266,9 +266,11 @@ export function compactPartsView(
   review: ArchitectureReviewData | null,
 ): ArchView['parts'] {
   const count = parts.length;
-  const maxTop = count > 20 ? 0 : count > 12 ? 3 : 6;
-  const maxKey = count > 20 ? 0 : count > 12 ? 6 : 12;
-  const maxFolders = count > 20 ? 0 : count > 12 ? 2 : 4;
+  const { maxTop, maxKey, maxFolders, perFolder } = count > 20
+    ? { maxTop: 0, maxKey: 1, maxFolders: 1, perFolder: 0 }
+    : count > 12
+      ? { maxTop: 3, maxKey: 6, maxFolders: 2, perFolder: 2 }
+      : { maxTop: 6, maxKey: 12, maxFolders: 4, perFolder: 3 };
   const byPart = new Map<string, FileInput[]>();
   for (const file of files) {
     const list = byPart.get(file.partId) ?? [];
@@ -280,10 +282,10 @@ export function compactPartsView(
     const owned = [...(byPart.get(part.id) ?? [])].sort(byRisk);
     return {
       ...part, summary: ai?.summary || part.summary, ...(ai?.overview ? { overview: ai.overview } : {}),
-      flowSteps: count > 20 ? [] : buildPartFlowSteps(part, files, ai?.flowSteps),
+      flowSteps: count > 20 ? [] : buildPartFlowSteps(part, owned, ai?.flowSteps),
       topFiles: owned.slice(0, maxTop).map(slimFile),
       keyFiles: owned.slice(0, maxKey).map(slimFile),
-      folderSummaries: folderSummariesFor(owned, maxFolders, count > 12 ? 2 : 3),
+      folderSummaries: folderSummariesFor(owned, maxFolders, perFolder),
     };
   });
 }
@@ -291,31 +293,66 @@ export function compactPartsView(
 const byPartPriority = (a: { readonly troubleCount: number; readonly watchCount: number }, b: { readonly troubleCount: number; readonly watchCount: number }): number =>
   b.troubleCount - a.troubleCount || b.watchCount - a.watchCount;
 
-/** Bounds serialized `architecture.get` payloads under 40 KB even for 4,000-file / 100-package monorepos. */
-export function boundViewSize(view: ArchView): ArchView {
-  if (JSON.stringify(view).length <= MAX_VIEW_BYTES) return view;
-  const stripped: ArchView = {
-    ...view,
-    parts: view.parts.map((part) => ({ ...part, topFiles: [], keyFiles: [], folderSummaries: [], flowSteps: [] })),
-    cycles: view.cycles.slice(0, 10),
-    coChangeGroups: view.coChangeGroups.slice(0, 10),
-  };
-  if (JSON.stringify(stripped).length <= MAX_VIEW_BYTES) return stripped;
-  const compact: ArchView = {
-    ...stripped,
-    links: stripped.links.slice(0, 30),
-    changedPathsSinceReview: stripped.changedPathsSinceReview.slice(0, 20),
-    findings: stripped.findings.slice(0, 30),
-    roles: [...(stripped.roles ?? [])].sort(byPartPriority).slice(0, 30).map((role) => ({ ...role, owns: [], staysOutOf: [], flowSteps: [], patternIds: [] })),
-    flows: (stripped.flows ?? []).slice(0, 30),
-  };
-  if (JSON.stringify(compact).length <= MAX_VIEW_BYTES) return compact;
+const fitsView = (view: ArchView): boolean => Buffer.byteLength(JSON.stringify(view)) <= MAX_VIEW_BYTES;
+
+function sampleParts(parts: ArchView['parts'], limit: number): ArchView['parts'] {
+  return parts.map((part) => ({
+    ...part, topFiles: [], keyFiles: (part.keyFiles ?? part.topFiles).slice(0, limit),
+    folderSummaries: (part.folderSummaries ?? []).map((folder) => ({ ...folder, topFiles: [] })),
+  }));
+}
+
+function reduceView(view: ArchView, limit: number): ArchView {
+  const parts = view.parts.slice(0, limit);
+  const roles = (view.roles ?? []).slice(0, limit);
+  const partIds = new Set(parts.map((part) => part.id));
+  const roleIds = new Set(roles.map((role) => role.id));
   return {
-    ...compact,
-    parts: [...compact.parts].sort(byPartPriority).slice(0, 40),
-    roles: (compact.roles ?? []).slice(0, 20),
-    flows: (compact.flows ?? []).slice(0, 20),
-    links: compact.links.slice(0, 20),
-    findings: compact.findings.slice(0, 20),
+    ...view, truncated: true, parts, roles,
+    links: view.links.filter((link) => partIds.has(link.from) && partIds.has(link.to)).slice(0, limit),
+    flows: (view.flows ?? []).filter((flow) => roleIds.has(flow.fromRoleId) && roleIds.has(flow.toRoleId)).slice(0, limit),
+    patterns: (view.patterns ?? []).slice(0, limit), findings: view.findings.slice(0, limit),
+    cycles: view.cycles.slice(0, limit), coChangeGroups: view.coChangeGroups.slice(0, limit),
+    outdatedDocs: view.outdatedDocs.slice(0, limit), changedPathsSinceReview: view.changedPathsSinceReview.slice(0, limit),
+    history: view.history.slice(Math.max(0, view.history.length - limit)),
+    checking: { ...view.checking, files: view.checking.files.slice(0, limit) },
+  };
+}
+
+/** Bound UTF-8 bytes while preserving the risk-ranked samples used by the map and drill-down. */
+export function boundViewSize(view: ArchView): ArchView {
+  if (fitsView(view)) return view;
+  const sampled: ArchView = {
+    ...view,
+    checking: { ...view.checking, error: view.checking.error?.slice(0, 512) ?? null },
+    cycles: view.cycles.slice(0, 10).map((cycle) => cycle.slice(0, 10)),
+    coChangeGroups: view.coChangeGroups.slice(0, 10).map((group) => ({ ...group, files: group.files.slice(0, 10) })),
+    outdatedDocs: view.outdatedDocs.slice(0, 10),
+    findings: view.findings.map((finding) => ({ ...finding, linkedFiles: finding.linkedFiles.slice(0, 10) })),
+    changedPathsSinceReview: view.changedPathsSinceReview.slice(0, 20),
+  };
+  if (view.parts.length <= 20) {
+    for (const limit of [12, 6, 3, 1]) {
+      const candidate = { ...sampled, parts: sampleParts(view.parts, limit) };
+      if (fitsView(candidate)) return candidate;
+    }
+  }
+  const compact: ArchView = {
+    ...sampled,
+    // A cycle key contains all member paths. Never shorten an identifier used by Keep as-is.
+    findings: sampled.findings.filter((finding) => Buffer.byteLength(finding.key) < MAX_VIEW_BYTES),
+    parts: sampleParts([...view.parts].sort(byPartPriority).slice(0, 40), 1)
+      .map((part) => ({ ...part, flowSteps: [], folderSummaries: (part.folderSummaries ?? []).slice(0, 1) })),
+    roles: [...(view.roles ?? [])].sort(byPartPriority).slice(0, 40)
+      .map((role) => ({ ...role, owns: [], staysOutOf: [], flowSteps: [], patternIds: [] })),
+  };
+  for (const limit of [40, 20, 10, 5, 1]) {
+    const candidate = reduceView(compact, limit);
+    if (fitsView(candidate)) return candidate;
+  }
+  // Even one opaque finding key, path or provider error can exceed the entire budget.
+  return {
+    ...reduceView(compact, 0), commitSha: null, reviewCommitId: null, review: null, systemSummary: null,
+    tiers: [], checking: { ...sampled.checking, files: [], steps: [] },
   };
 }

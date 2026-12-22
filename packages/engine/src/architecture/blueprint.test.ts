@@ -148,7 +148,7 @@ test('mergeBlueprintData atomically replaces tiers/roles/flows/patterns/semantic
   const prior = mergeBlueprintData({
     prior: null,
     parsed: {
-      systemSummary: 'Old summary.', parts: {}, findings: {}, hasBlueprint: true,
+      systemSummary: 'Old summary.', parts: {}, findings: {},
       tiers: [{ id: 'old-tier', order: 1, label: 'Old Tier', subtitle: '' }],
       roles: [
         { id: 'old-web', tierId: 'old-tier', kind: 'internal', optional: false, name: 'Old Web', summary: 'Old web', paths: ['packages/web'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'web' },
@@ -165,7 +165,7 @@ test('mergeBlueprintData atomically replaces tiers/roles/flows/patterns/semantic
   const next = mergeBlueprintData({
     prior,
     parsed: {
-      systemSummary: 'New summary.', parts: {}, findings: {}, hasBlueprint: true,
+      systemSummary: 'New summary.', parts: {}, findings: {},
       tiers: [{ id: 'ui', order: 1, label: 'UI', subtitle: '' }, { id: 'svc', order: 2, label: 'Service', subtitle: '' }],
       roles: [
         { id: 'new-web', tierId: 'ui', kind: 'internal', optional: false, name: 'Web', summary: 'Renamed web', paths: ['packages/web'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'web' },

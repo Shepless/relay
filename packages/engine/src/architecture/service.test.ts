@@ -16,6 +16,8 @@ import { assembleLeadTools } from '../tools/lead-tools';
 import { HostBridge } from '../tools/preview';
 import { ToolServer } from '../tools/server';
 import { buildPartFlowSteps, parseReviewResponse, sanitizePlainEnglish } from './review';
+import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
+import { saveSnapshotRow } from './store';
 import { architectureHandlers, ArchitectureService } from './service';
 
 const cleanups: (() => void)[] = [];
@@ -52,6 +54,8 @@ function git(cwd: string, ...args: string[]): string {
     },
   }).trim();
 }
+
+const webRoles = [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/src/screens/Home.ts'] }];
 
 function makeFixture() {
   const root = mkdtempSync(join(tmpdir(), 'relay-arch-service-'));
@@ -180,7 +184,7 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
       return {
         model: 'claude/sonnet',
         text: JSON.stringify({
-          systemSummary: 'Web App shows pages. Host Server handles sign-in.',
+          systemSummary: 'Web App shows pages. Host Server handles sign-in.', roles: webRoles,
           parts: {
             'packages/web': {
               summary: 'Screens and live updates',
@@ -213,7 +217,12 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(prompts[0]).toContain('id="packages/server"');
 
   // Calling analyze again with nothing changed skips AI entirely.
-  await service.analyze(30);
+  const retry = service.analyze(30);
+  const startedAt = tick;
+  expect((await service.get(7)).checking).toMatchObject({
+    active: true, startedAt, files: [], steps: [], done: 0, total: 0, progressPct: 0,
+  });
+  await retry;
   expect(leaseCalls).toBe(1);
   expect(prompts).toHaveLength(1);
 
@@ -258,7 +267,7 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
       pipeline.pullRequestsMerged({ sliceIds: ['merged'], milestoneIds: [] });
       vi.advanceTimersByTime(10);
       await saved;
-      return { model: 'claude/sonnet', text: JSON.stringify({ systemSummary: 'Shows pages and checks logins.', parts: { 'packages/web': { summary: 'Pages' } } }) };
+      return { model: 'claude/sonnet', text: JSON.stringify({ systemSummary: 'Shows pages and checks logins.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' } } }) };
     },
   });
   const unused = async (): Promise<never> => { throw new Error('No release expected'); };
@@ -287,7 +296,7 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
 test('concurrent scans and reviews return only snapshots for their requested windows', async () => {
   const { repoDir, conn } = makeFixture();
   const service = new ArchitectureService({
-    conn, repoDir, analyzeRunner: async () => ({ model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', parts: { 'packages/web': { summary: 'Pages' } } }) }),
+    conn, repoDir, analyzeRunner: async () => ({ model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' } } }) }),
   });
   cleanups.push(() => { void service.close(); });
   await Promise.all([service.scan(30), service.scan(7)]);
@@ -299,13 +308,41 @@ test('concurrent scans and reviews return only snapshots for their requested win
   expect(views[1]?.history).toHaveLength(1);
 });
 
+test('history counts fused findings after review and rescan, using each window’s own static findings', async () => {
+  const { repoDir, conn } = makeFixture();
+  let tick = 100;
+  const service = new ArchitectureService({
+    conn, repoDir, now: () => ++tick,
+    analyzeRunner: async () => ({ model: null, text: JSON.stringify({
+      systemSummary: 'Shows pages.', roles: webRoles,
+      semanticFindings: [{ path: 'packages/web/src/screens/Home.ts', why: 'Page owns navigation rules.' }],
+    }) }),
+  });
+  cleanups.push(() => { void service.close(); });
+  await service.scan(30);
+  const login = 'packages/server/src/auth/login.ts';
+  const peer = 'packages/server/src/auth/session.ts';
+  writeFiles(repoDir, { [login]: "import './session';", [peer]: "import './login';" });
+  expect((await service.scan(7)).findings).toHaveLength(1);
+
+  const reviewed = await service.analyze(30);
+  expect(reviewed.findings).toHaveLength(1);
+  expect(reviewed.history.at(-1)?.findingCount).toBe(1);
+  const week = await service.get(7);
+  expect(week.findings).toHaveLength(2);
+  expect(week.history.at(-1)?.findingCount).toBe(2);
+
+  writeFiles(repoDir, { [login]: 'export const login = true;' });
+  expect((await service.scan(30)).history.map((point) => point.findingCount)).toEqual([1, 1]);
+});
+
 test('a missing Git baseline retries reviewed parts even when they have no findings', async () => {
   const { repoDir, conn } = makeFixture();
   const prompts: string[] = [];
   const service = new ArchitectureService({
     conn, repoDir, analyzeRunner: async ({ prompt }) => {
       prompts.push(prompt);
-      return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Login' } } }) };
+      return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Login' } } }) };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -336,7 +373,7 @@ test('changed parts and findings omitted by the model are retried without redoin
   const service = new ArchitectureService({
     conn, repoDir, analyzeRunner: async ({ prompt }) => {
       prompts.push(prompt);
-      const review = { systemSummary: 'Shows pages.', parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Login' } },
+      const review = { systemSummary: 'Shows pages.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Login' } },
         findings: { [key]: 'Login checks are hard to follow.' } };
       return { model: null, text: JSON.stringify(prompts.length === 2 ? { parts: {}, findings: {} } : review) };
     },
@@ -388,7 +425,7 @@ test('an ACP architecture review grants only one-time reads and stays out of cha
             answers.push(await runner.peer.request('session/request_permission', { sessionId: 'review', toolCall, options }));
           }
           runner.peer.notify('session/update', { sessionId: 'review', update: {
-            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"systemSummary":"Shows pages.","parts":{"packages/web":{"summary":"Pages"}}}' },
+            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' } } }) },
           } });
           return CAPTURED.claude.promptResult;
         },
@@ -420,7 +457,7 @@ test('ArchitectureService rejects invalid JSON, empty {}, and missing-role repli
   expect((await service.get(30)).checking.error).toContain('invalid JSON');
 
   // Valid initial review saves baseline.
-  reply = JSON.stringify({ systemSummary: 'Initial summary.', parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Auth' } } });
+  reply = JSON.stringify({ systemSummary: 'Initial summary.', roles: webRoles, parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Auth' } } });
   const good = await service.analyze(30);
   expect(good.reviewCommitId).toBe(firstCommit);
   expect(good.systemSummary).toBe('Initial summary.');
@@ -431,12 +468,17 @@ test('ArchitectureService rejects invalid JSON, empty {}, and missing-role repli
   git(repoDir, 'commit', '-m', 'second');
   await service.scan(30);
 
-  for (const badReply of ['{}', JSON.stringify({ systemSummary: 'Only summary', roles: [], parts: {} }), JSON.stringify({ systemSummary: '', roles: [{ id: 'w', name: 'Web' }] })]) {
+  const notesOnly = { systemSummary: 'New summary.', roles: [], parts: { 'packages/web': { summary: 'New pages' } } };
+  for (const badReply of [
+    '{}', JSON.stringify(notesOnly), JSON.stringify({ systemSummary: '', roles: webRoles }),
+    JSON.stringify({ ...notesOnly, patterns: [{ title: 'Screen layout', files: ['packages/web/src/screens/Home.ts'] }] }),
+  ]) {
     reply = badReply;
     await expect(service.analyze(30)).rejects.toThrow('incomplete blueprint');
     const kept = await service.get(30);
     expect(kept.reviewCommitId).toBe(firstCommit);
-    expect(kept.systemSummary).toBe('Initial summary.');
+    expect(kept.review).toEqual(good.review);
+    expect(kept.roles).toEqual(good.roles);
     expect(kept.checking.active).toBe(false);
   }
 });
@@ -448,7 +490,7 @@ test('promptAssembler never injects # Project architecture even when snapshots a
     analyzeRunner: async () => ({
       model: 'claude/sonnet',
       text: JSON.stringify({
-        systemSummary: 'Web App shows pages. Host Server handles sign-in.',
+        systemSummary: 'Web App shows pages. Host Server handles sign-in.', roles: webRoles,
         parts: { 'packages/web': { summary: 'Screens and previews', overview: 'UI screens.', flowSteps: [] } },
         findings: {},
       }),
@@ -562,8 +604,8 @@ test('buildPartFlowSteps uses density-based folder tone', () => {
   expect(steps[0]?.statusLabel).toBe('f0.ts');
 });
 
-test('ArchitectureService gates scheduleScan when disabled, scans on enable, prunes to 20 snapshots per window, and bounds payloads', async () => {
-  const { root, repoDir, recordsDir, conn } = makeFixture();
+test('ArchitectureService gates scheduleScan when disabled, scans on enable and prunes to 20 snapshots per window', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
   conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
   let tick = 100;
   const service = new ArchitectureService({ conn, repoDir, recordsDir, debounceMs: 10, now: () => (tick += 100) });
@@ -594,7 +636,11 @@ test('ArchitectureService gates scheduleScan when disabled, scans on enable, pru
   expect(conn.prepare('SELECT count(*) AS n FROM architecture_snapshots WHERE window_days = 30').get()).toEqual({ n: 20 });
   expect(conn.prepare('SELECT count(*) AS n FROM architecture_snapshots WHERE window_days = 7').get()).toEqual({ n: 1 });
 
-  // Verify architecture_read returns compact < 16 KB summary by default and includes keyFiles on detail: 'full'.
+  const disabled = await service.setEnabled(false, 30);
+  expect(disabled.enabled).toBe(false);
+});
+
+function architectureReader({ root, repoDir, recordsDir, conn }: ReturnType<typeof makeFixture>, service: ArchitectureService) {
   conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1)");
   const handlers = architectureHandlers(service);
   const assembled = assembleLeadTools({
@@ -607,46 +653,79 @@ test('ArchitectureService gates scheduleScan when disabled, scans on enable, pru
   });
   const server = new ToolServer(assembled.handlers);
   const token = server.grant({ role: 'lead', sessionId: 'lead', dispatchId: null });
-  const summaryRes = await server.call(token, 'architecture_read', { windowDays: 30 });
-  expect(summaryRes.ok).toBe(true);
-  if (summaryRes.ok) {
-    expect(JSON.stringify(summaryRes.value).length).toBeLessThan(16_000);
-    expect((summaryRes.value as { parts: Record<string, unknown>[] }).parts[0]).not.toHaveProperty('keyFiles');
-  }
-  const fullRes = await server.call(token, 'architecture_read', { windowDays: 30, includeFiles: true });
-  expect(fullRes.ok).toBe(true);
-  if (fullRes.ok) {
-    expect((fullRes.value as { parts: Record<string, unknown>[] }).parts[0]).toHaveProperty('keyFiles');
-  }
+  return async (args: Record<string, unknown>) => {
+    const result = await server.call(token, 'architecture_read', args);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return result.value;
+  };
+}
 
-  const disabled = await service.setEnabled(false, 30);
-  expect(disabled.enabled).toBe(false);
-});
-
-test('compact architecture.get stays under 40 KB even on a 100-package / 4,000-file monorepo', async () => {
-  const { repoDir, recordsDir, conn } = makeFixture();
-  const parts = Array.from({ length: 100 }, (_, i) => ({
-    id: `packages/pkg${String(i).padStart(3, '0')}`, name: `Pkg ${i}`, path: `packages/pkg${String(i).padStart(3, '0')}`,
-    fileCount: 40, totalLines: 1600, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: '40 files', topFiles: [],
+function packageSnapshot(count: number, size: number): ArchitectureScanSnapshot {
+  const parts = Array.from({ length: count }, (_, i) => ({
+    id: `packages/pkg${i}`, name: `Pkg ${i}`, path: `packages/pkg${i}`,
+    fileCount: size, totalLines: size * 40, troubleCount: 1, watchCount: 0,
+    tone: 'watch' as const, statusLabel: '1 trouble spot', summary: `${size} files`, topFiles: [],
   }));
-  const files = parts.flatMap((part) => Array.from({ length: 40 }, (_, j) => ({
-    path: `${part.path}/src/file${j}.ts`, name: `file${j}.ts`, partId: part.id, folder: 'src',
-    lines: 40, complexity: 2, edits: 0, failedBuilds: 0, imports: [`${part.path}/src/file0.ts`], importedByCount: 1, tone: 'calm', subtitle: '40 lines',
+  const files = parts.flatMap((part) => Array.from({ length: size }, (_, j) => ({
+    path: `${part.path}/src/画面${j % 4}/file${j}.ts`, name: `file${j}.ts`, partId: part.id, folder: `画面${j % 4}`,
+    lines: 40, complexity: 2, edits: 0, failedBuilds: 0, imports: [], importedByCount: 1,
+    tone: j === size - 1 ? 'trouble' as const : 'calm' as const, subtitle: '40 lines',
   })));
-  const bigSnap = {
-    scannerVersion: 4, commitSha: 'a'.repeat(40), historyUnavailable: false, hasBuildHistory: false, truncated: false,
-    windowDays: 30, scannedAt: 1_000, fileCount: files.length, healthPct: 100, watchPct: 0, troublePct: 0,
-    troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
+  return {
+    scannerVersion: SCANNER_VERSION, commitSha: 'a'.repeat(40), historyUnavailable: false, hasBuildHistory: false, truncated: false,
+    windowDays: 30, scannedAt: 1_000, fileCount: files.length, healthPct: 99, watchPct: 0, troublePct: 1,
+    troubleCount: count, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     parts, links: [], files, coChangeGroups: [], tiles: [], findings: [], changedFiles: 0,
   };
-  conn.prepare(`INSERT INTO architecture_snapshots
-    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, finding_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
-    VALUES ('big-1', ?, 30, ?, 100, 0, 0, 0, 0, 0, 0, 0, ?, 1000)`).run(bigSnap.commitSha, files.length, JSON.stringify(bigSnap));
-  const service = new ArchitectureService({ conn, repoDir, recordsDir });
+}
+
+test('seven parts retain trouble files and real folder totals under 40 KB in the map and full Lead reads', async () => {
+  const fixture = makeFixture();
+  saveSnapshotRow(fixture.conn, packageSnapshot(7, 100));
+  const service = new ArchitectureService(fixture);
   cleanups.push(() => { void service.close(); });
-  const view = await service.get(30);
+  const view = await service.get();
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(40_000);
+  expect(view.parts).toHaveLength(7);
+  for (const part of view.parts) {
+    expect(part.keyFiles?.[0]?.tone).toBe('trouble');
+    expect(part.folderSummaries?.[0]?.fileCount).toBe(25);
+  }
+  const read = architectureReader(fixture, service);
+  for (const args of [{ detail: 'full' }, { includeFiles: true }]) expect(await read(args)).toEqual(view);
+  const summary = await read({}) as { parts: unknown[] };
+  expect(summary.parts[0]).not.toHaveProperty('keyFiles');
+});
+
+test('4,000 files, large cycles, groups, links and docs fit both UTF-8 payload budgets', async () => {
+  const fixture = makeFixture();
+  const scan = packageSnapshot(100, 40);
+  const cycle = scan.files.slice(0, 500).map((file) => file.path);
+  const path = cycle[0]!;
+  const outdatedDocs = scan.parts.map((part) => ({
+    path: `${part.path}/README.md`, title: part.name, reason: 'Outdated', detail: 'Changed recently', daysOld: 20,
+  }));
+  saveSnapshotRow(fixture.conn, {
+    ...scan, cycleCount: 1, cycles: [cycle], outdatedDocCount: outdatedDocs.length, outdatedDocs,
+    links: scan.parts.slice(1).map((part) => ({ from: 'packages/pkg0', to: part.id, count: 10, busy: true })),
+    coChangeGroups: [{ primaryFile: path, files: cycle, sharedCommits: 6, totalCommits: 8, affinity: 0.75, label: 'Group', detail: 'Edited together' }],
+    findings: [{
+      key: `cycle:${cycle.join(',')}`, kind: 'circular_imports', label: 'Circular imports', severity: 'watch', subject: path,
+      path, partId: 'packages/pkg0', why: 'Import loop', stats: '500 files', linkedFiles: cycle, actionLabel: 'Fix with Lead',
+    }],
+  });
+  const service = new ArchitectureService(fixture);
+  cleanups.push(() => { void service.close(); });
+  const view = await service.get();
   expect(view.fileCount).toBe(4_000);
-  expect(JSON.stringify(view).length).toBeLessThan(40_000);
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(40_000);
+  expect(view.cycles[0]?.length).toBeLessThanOrEqual(10);
+  expect(view.findings[0]?.linkedFiles.length).toBeLessThanOrEqual(10);
+  expect(view.coChangeGroups[0]?.files.length).toBeLessThanOrEqual(10);
+  expect(view.outdatedDocs.length).toBeLessThanOrEqual(10);
+  const summary = await architectureReader(fixture, service)({});
+  expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(16_000);
+  expect(summary).toMatchObject({ fileCount: 4_000, cycleCount: 1, truncated: true });
 });
 
 test('cancel prevents a queued Architect launch and terminates a running ACP prompt', async () => {
