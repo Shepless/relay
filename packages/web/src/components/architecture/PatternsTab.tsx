@@ -75,7 +75,7 @@ function Kind({ pattern }: { readonly pattern: ArchitecturePattern }) {
   const showCategory = pattern.category.toLowerCase() !== pattern.patternKind?.toLowerCase();
   return (
     <div className="flex min-w-0 items-center gap-2">
-      {pattern.patternKind && <Badge data-pattern-kind>{pattern.patternKind}</Badge>}
+      {pattern.patternKind && <Badge data-pattern-kind className="max-w-full"><span className="truncate">{pattern.patternKind}</span></Badge>}
       {showCategory && <span className="relay-overline truncate text-muted-foreground">{pattern.category}</span>}
     </div>
   );

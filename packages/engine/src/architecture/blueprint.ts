@@ -21,7 +21,7 @@ type ViewFinding = RpcOutput<'architecture.get'>['findings'][number];
 type PatternSummary = NonNullable<RpcOutput<'architecture.get'>['patternSummary']>;
 type CheckingStep = NonNullable<RpcOutput<'architecture.get'>['checking']['steps']>[number];
 
-export const BLUEPRINT_VERSION = 6;
+export const BLUEPRINT_VERSION = 7;
 const MAX_TIERS = 4;
 const MAX_ROLES = 12;
 const MAX_FLOWS = 20;
@@ -40,6 +40,8 @@ const MAX_PATTERN_FILES = 20;
 const PATTERN_WORDS = new Set([
   'adapter', 'factory', 'provider', 'registry', 'store', 'hook', 'composable', 'coordinator', 'supervisor', 'multiplexer',
   'hub', 'bus', 'router', 'strategy', 'strategies', 'repository', 'repositories', 'statemachine', 'pipeline', 'interface', 'type',
+  'facade', 'proxy', 'proxies', 'bridge', 'builder', 'decorator', 'command', 'mediator', 'observer', 'middleware',
+  'composite', 'actor', 'pubsub',
 ]);
 const PATTERN_FOLDER_RE = /(?:^|\/)(?:adapters|factories|providers|registries|stores|hooks|composables|strategies|repositories|interfaces)\//i;
 const NON_SOURCE_RE = /(?:^|\/)(?:tests?|__tests__|fixtures|__mocks__)\/|[._](?:test|spec)\.|(?:^|\/)test_/i;
