@@ -45,6 +45,8 @@ interface NotificationOptions {
   /** Broadcasts a gated notification as a live desktop toast over `/ws`. */
   readonly onToast?: (toast: ServerToast) => void;
   readonly now?: () => number;
+  /** The project's display name, which leads its notification titles; null for an unknown project. */
+  readonly projectName?: (projectId: string) => string | null;
 }
 
 /** Sends each project or host notification at most once, unless the owner is looking at it or turned it off. */
@@ -63,17 +65,18 @@ export class NotificationService {
     const settings = this.options.settings();
     if (settings.notify === false || settings.notifyEvents?.[event.event] === false) return false;
     const url = urlOf(projectId, event);
+    const title = this.titleOf(projectId, event.title);
     this.options.onToast?.({
       type: 'server.toast',
       id: `${projectId}:${event.eventId}`,
       event: event.event,
       tone: EVENT_TONE[event.event],
-      title: event.title,
+      title,
       body: event.body,
       url,
       at: (this.options.now ?? Date.now)(),
     });
-    await this.options.push.dispatch({ title: event.title, body: event.body, tag: event.eventId, url });
+    await this.options.push.dispatch({ title, body: event.body, tag: event.eventId, url });
     return true;
   }
 
@@ -91,18 +94,26 @@ export class NotificationService {
     if (settings.notify === false || settings.notifyEvents?.[event] === false) return false;
     const url = HOST_URLS[event](projectId);
     const tag = `${event}:${eventId}`;
+    const title = projectId === null ? message.title : this.titleOf(projectId, message.title);
     this.options.onToast?.({
       type: 'server.toast',
       id: tag,
       event,
       tone: message.tone ?? EVENT_TONE[event],
-      title: message.title,
+      title,
       body: message.body,
       url,
       at: (this.options.now ?? Date.now)(),
     });
-    await this.options.push.dispatch({ title: message.title, body: message.body, tag, url });
+    await this.options.push.dispatch({ title, body: message.body, tag, url });
     return true;
+  }
+
+  /** `<project> - <title>`, unless the title already names the project that way or there is no name to add. */
+  private titleOf(projectId: string, title: string): string {
+    const name = this.options.projectName?.(projectId);
+    if (!name || title === name || title.startsWith(`${name} - `)) return title;
+    return `${name} - ${title}`;
   }
 
   private remember(key: string): void {

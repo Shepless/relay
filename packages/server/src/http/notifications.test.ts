@@ -18,7 +18,7 @@ const OTHER_CHAT = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d';
  * The assembled path, routed as `main.ts` routes it: an engine's raw IPC message through a real `EngineLink`, the
  * real multiplexer's watch presence and `NotificationService` to `WebPush`, whose decrypted push requests land in `posted`.
  */
-async function host() {
+async function host(projectName?: (projectId: string) => string | null) {
   const store = controlStore({ now: 1_000 });
   const browser = createECDH('prime256v1');
   const publicKey = browser.generateKeys();
@@ -45,6 +45,7 @@ async function host() {
       mux.broadcastToast(toast);
     },
     now: () => 1_234,
+    ...(projectName && { projectName }),
   });
   let sending: Promise<boolean> = Promise.resolve(false);
   let toLink: (raw: unknown) => void = () => undefined;
@@ -177,4 +178,30 @@ test('a host event is pushed once and held back by its own toggle', async () => 
   store.settings.set({ notifyEvents: { previewFailed: false } });
   expect(await notifications.notifyHost('previewFailed', 'x', { title: 'P', body: 'b' }, 'p-a')).toBe(false);
   expect(posted).toHaveLength(1);
+});
+
+test('a project notification title is led by its project name once, on the toast and the push; unnamed and host-only ones are left alone', async () => {
+  const { posted, toasts, engine, notifications } = await host((projectId) => (projectId === 'p-a' ? 'relay' : null));
+  await engine('lead', 'leadReplied', null, { title: 'Main' });
+  await engine('ask', 'questions', null, { title: 'Pick a colour' });
+  await engine('slice', 'sliceCompleted', null, { title: 'Add toasts' });
+  await engine('release', 'releaseReady', null, { title: 'Release v1.2.0' });
+  await engine('prefixed', 'releaseReady', null, { title: 'relay - Release v1.3.0' });
+  await engine('bare', 'leadReplied', null, { title: 'relay' });
+  await notifications.notifyHost('previewFailed', 'x', { title: 'Preview failed', body: 'down' }, 'p-a');
+  await notifications.notifyHost('previewFailed', 'y', { title: 'Preview failed', body: 'down' }, 'p-gone');
+  await notifications.notifyHost('highLoad', 'saturated:1', { title: 'High host load', body: 'CPU 95%' });
+  const titles = [
+    'relay - Main',
+    'relay - Pick a colour',
+    'relay - Add toasts',
+    'relay - Release v1.2.0',
+    'relay - Release v1.3.0',
+    'relay',
+    'relay - Preview failed',
+    'Preview failed',
+    'High host load',
+  ];
+  expect(posted.map((message) => message['title'])).toEqual(titles);
+  expect(toasts.map((toast) => toast.title)).toEqual(titles);
 });

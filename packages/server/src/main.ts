@@ -594,6 +594,7 @@ const notifications = new NotificationService({
   isWatched: (projectId, sessionId) => mux.isWatched(projectId, sessionId),
   push,
   onToast: (toast) => mux.broadcastToast(toast),
+  projectName: (projectId) => store.projects.get(projectId)?.name ?? null,
 });
 await recoverImports(home);
 /** Folder `name` of a known project's data folder; null for an unknown project. */
