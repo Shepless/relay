@@ -400,14 +400,16 @@ test('Overview, Checks, and Timeline format model and effort names via ModelBadg
   expect(header.textContent).toContain('Claude Opus 4.6 · XHigh');
 });
 
-test('task edits are optimistic and roll back on refusal', async () => {
-  const screen = await open('## Tasks\n\n- [ ] Ship it\n');
+test('tasks are read-only: they show what the view says is done, and a click changes nothing', async () => {
+  const screen = await open('## Tasks\n\n- [ ] Ship it\n- [x] Announce it\n');
   await screen.show(detail({ tasksDone: [1] }));
   tab('Plan');
-  const task = () => document.querySelector<HTMLElement>('[role="checkbox"]')!;
-  act(() => task().click());
-  expect(screen.calls('roadmap.tick')).toEqual([{ sliceId: SLICE, task: 1, done: false }]);
-  expect(task().getAttribute('aria-checked')).toBe('false');
-  await screen.fail('roadmap.tick', 'Refused');
-  expect(task().getAttribute('aria-checked')).toBe('true');
+  const rows = () => Array.from(panel('Tasks')!.querySelectorAll<HTMLElement>('[role="listitem"]'));
+  const states = () => rows().map((row) => row.querySelector('[aria-label]')?.getAttribute('aria-label'));
+  expect(panel('Tasks')!.textContent).toContain('1/2');
+  expect(states()).toEqual(['Done', 'Pending']);
+  expect(panel('Tasks')!.querySelector('[role="checkbox"]')).toBeNull();
+  act(() => rows().forEach((row) => row.querySelector<HTMLElement>('div')!.click()));
+  expect(screen.calls('roadmap.tick')).toEqual([]);
+  expect(states()).toEqual(['Done', 'Pending']);
 });

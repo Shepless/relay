@@ -1,14 +1,11 @@
 import { readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { useMemo, useState, type ReactNode } from 'react';
-import { optimistic } from '../transport/rpc';
-import { useTransport } from '../transport/react';
+import { useMemo, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
 import { ChatMarkdown } from './ChatMarkdown';
 import { diffTotals, type Diff } from './diff/diff-state';
 import { AttachmentLine } from './RecordAttachments';
 import { Chip, Skeleton } from './relay/Extras';
-import { Checkbox } from './relay/Form';
 import { EmptyState, FlatGroup, FlatList, FlatListRow } from './relay/Panel';
 import { SliceStatusBadge, SliceStatusDot, StatusIcon, StatusDot, type StatusTone } from './relay/Status';
 import { useNow } from './AgentTranscriptSlideOver';
@@ -22,7 +19,6 @@ import { ModelBadge } from './relay/StepRunner';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
 import { duration, elapsed, SliceStepTrack, ModelPill, TimelineRow, TranscriptButton, type TranscriptStep } from './SliceStepTrack';
-import { messageOf } from '../transport/error';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type Plan = ReturnType<typeof readPlan>;
@@ -89,10 +85,10 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
   return (
     <div className="flex flex-col gap-4 [&>section[aria-labelledby]]:rounded-[14px] [&>section[aria-labelledby]]:border [&>section[aria-labelledby]]:border-hairline [&>section[aria-labelledby]]:bg-card [&>section[aria-labelledby]]:p-4">
       <Outcome text={read.outcome} />
-      <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
+      <Tasks done={detail.tasksDone} tasks={read.tasks} />
       {read.checkItems.length > 0 && <Section title="Acceptance criteria">
         {read.checkItems.map(item => <SliceRow key={item.id} top>
-          {met.has(item.id) ? <span className="text-primary" aria-label="Met">✓</span> : <span aria-label="Pending">○</span>}
+          <Mark done={met.has(item.id)} label="Met" />
           <span className="wrap-anywhere">{inlineCode(item.text)}</span>
         </SliceRow>)}
       </Section>}
@@ -220,30 +216,19 @@ function ProjectChecks({ projectId, sliceId }: { projectId: string; sliceId: Sli
   );
 }
 
-function Tasks({ projectId, detail, tasks, onError }: { readonly projectId: string; readonly detail: Detail; readonly tasks: Plan['tasks']; readonly onError: (message: string) => void }) {
-  const socket = useTransport();
-  const [ticks, setTicks] = useState<{ readonly basis: readonly number[]; readonly over: ReadonlyMap<number, boolean> }>({ basis: detail.tasksDone, over: new Map() });
-  // a new ticked list from the view is the truth: what was ticked here has either landed in it or been overtaken
-  if (ticks.basis !== detail.tasksDone) setTicks({ basis: detail.tasksDone, over: new Map() });
+/** A read-only state: only the agents and checks change it, so there is nothing to press. */
+const Mark = ({ done, label }: { readonly done: boolean; readonly label: string }) =>
+  done ? <span className="text-primary" aria-label={label}>✓</span> : <span aria-label="Pending">○</span>;
+
+function Tasks({ done, tasks }: { readonly done: Detail['tasksDone']; readonly tasks: Plan['tasks'] }) {
   if (tasks.length === 0) return null;
-  const ticked = (task: number) => ticks.over.get(task) ?? detail.tasksDone.includes(task);
-  const set = (task: number, done: boolean) => setTicks((now) => ({ ...now, over: new Map(now.over).set(task, done) }));
-  const tick = (task: number, done: boolean) =>
-    void optimistic({ apply: () => set(task, done), rollback: () => set(task, !done), commit: () => socket.call('roadmap.tick', { sliceId: detail.sliceId, task, done }, projectId) })
-      .catch((error: unknown) => onError(messageOf(error)));
-  const done = tasks.filter((_, at) => ticked(at + 1)).length;
+  const rows = tasks.map((task, at) => ({ task, position: at + 1, ticked: done.includes(at + 1) })); // the engine numbers a slice's tasks from 1
   return (
-    <Section title="Tasks" count={`${done}/${tasks.length}`}>
-      {tasks.map((task, at) => {
-        const position = at + 1; // the engine numbers a slice's tasks from 1
-        return (
-          <SliceRow key={position} top>
-            <Checkbox checked={ticked(position)} onCheckedChange={(next) => tick(position, next)}>
-              <span className={cn(ticked(position) && 'text-muted-foreground line-through')}>{inlineCode(task)}</span>
-            </Checkbox>
-          </SliceRow>
-        );
-      })}
+    <Section title="Tasks" count={`${rows.filter(row => row.ticked).length}/${rows.length}`}>
+      {rows.map(({ task, position, ticked }) => <SliceRow key={position} top>
+        <Mark done={ticked} label="Done" />
+        <span className={cn('wrap-anywhere', ticked && 'text-muted-foreground line-through')}>{inlineCode(task)}</span>
+      </SliceRow>)}
     </Section>
   );
 }
