@@ -273,7 +273,7 @@ function PhoneHeader({ section, tabs, counts, updateDot, statusRef, actionsRef }
         </div>
       </div>
       {tabs.length > 0 && (
-        <div className="px-4 pb-2">
+        <div className="px-4 pt-1 pb-2.5">
           <TabsList aria-label={label} className={cn(touchBar.track, 'h-9 min-w-0 p-[3px] scrollbar-none')}>
             <TabTriggers tabs={tabs} counts={counts} updateDot={updateDot} shortLabels itemClassName={cn(touchBar.item, 'h-[30px] px-1.5')} />
           </TabsList>

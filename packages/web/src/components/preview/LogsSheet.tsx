@@ -92,7 +92,7 @@ export function LogsSheet({ projectId, services, browser, count, branch, onClose
       title="Preview logs"
       badges={<span className="caption text-muted-foreground">{captionOf(frozen !== null, branch)}</span>}
       below={
-        <div className="flex shrink-0 items-center gap-1 border-b border-hairline pr-2 pb-2.5 pl-4 md:pr-4 md:pl-6">
+        <div className="flex shrink-0 items-center gap-1 border-b border-hairline pr-2 pb-2.5 pl-4 max-md:pt-0.5 md:pr-4 md:pl-6">
           <div className="min-w-0 flex-1 overflow-x-auto scrollbar-none [mask-image:linear-gradient(90deg,black_85%,transparent)]">
             <SegmentedControl aria-label="Filter by source" size="sm" items={filters} value={active} onValueChange={pick} />
           </div>

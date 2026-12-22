@@ -227,7 +227,7 @@ function SliceBody(props: SliceDetailProps) {
 
 function SliceNavigation({ failed, ready, tab, onTab }: { failed: string | null; ready: boolean; tab: SliceTab; onTab: (next: SliceTab) => void }) {
   return (
-    <div className="border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1">
+    <div className="border-b border-hairline px-4 pt-0.5 pb-2.5 md:px-6 md:pt-0 md:pb-4 [&_button]:px-1">
       {failed !== null && <p role="alert" className="pb-2 text-xs text-destructive">{failed}</p>}
       {ready && <SegmentedControl block size="slim" aria-label="Slice details" value={tab} onValueChange={(value) => onTab(tabOf(value))} items={sliceTabItems} />}
     </div>

@@ -9,7 +9,7 @@ import { Icon, type IconName } from '../components/relay/Icon';
 import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusIcon } from '../components/relay/Status';
-import { Tabs } from '../components/relay/Tabs';
+import { MobileTabBar, Tabs } from '../components/relay/Tabs';
 import { Page } from '../components/relay/Templates';
 import { Skeleton, TextLink } from '../components/relay/Extras';
 import { Text } from '../components/relay/Layout';
@@ -53,7 +53,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
   return (
     <>
       <PageHeader title="Project settings" tabs={phone ? undefined : tabs} meta={phone ? 'Saved' : <><span className="truncate">{scope}</span><span aria-hidden className="shrink-0">·</span><span className="shrink-0">Saved</span></>} />
-      {phone && tabs}
+      {phone && <MobileTabBar>{tabs}</MobileTabBar>}
       <Page width="narrow" gap={4}>
         {phone && <Text variant="small" muted>{scope}</Text>}
         {tab === 'general' && <Fragment key={projectId}><ProjectDefaults projectId={projectId} /><Checks projectId={projectId} /></Fragment>}

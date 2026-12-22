@@ -63,7 +63,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
         wrapTitle title={title}
         breadcrumb={run && <RunMetadata run={run} title={title} />}
         below={run && (
-          <div className="shrink-0 border-b border-hairline px-4 pb-3 md:px-6">
+          <div className="shrink-0 border-b border-hairline px-4 pt-0.5 pb-2.5 md:px-6 md:pt-0 md:pb-3">
             <SegmentedControl block size="slim" aria-label="Playbook details" items={tabs} value={tab} onValueChange={setTab} />
           </div>
         )}

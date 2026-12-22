@@ -73,7 +73,7 @@ export function ReleaseDetailTabs({ tab, count, phone, embedded = false, onTabCh
     { value: 'changes', label: 'Changes' },
   ];
   return (
-    <div className={cn('border-b border-hairline px-4 pb-4 md:px-6 [&_button]:px-1', embedded && '-mx-4 -mb-3 md:-mx-6 md:-mb-4')}>
+    <div className={cn('border-b border-hairline px-4 pt-0.5 pb-2.5 md:px-6 md:pt-0 md:pb-4 [&_button]:px-1', embedded && '-mx-4 -mb-3 md:-mx-6 md:-mb-4')}>
       <Tabs variant="row" items={items} value={tab} onValueChange={onTabChange} />
     </div>
   );

@@ -123,6 +123,12 @@ test('the tab in the URL opens on load, follows the location back and forward, a
   await go(`${SETTINGS}?tab=nope`);
   expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
 });
+test('on a phone the tabs sit in the shared bar under the header', () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }));
+  renderSettings();
+  expect(document.querySelector('[data-slot="mobile-tab-bar"] [role="tablist"]')).not.toBeNull();
+});
+
 const answer = (checks: { cwd: string; command: string }[], extra: object = {}) => ({ checks, command: checks.length === 1 && checks[0]?.cwd === '.' ? checks[0].command : null, standing: 'unknown', detectedChecks: [], ...extra });
 const ROOT = { cwd: '.', command: 'npm test' };
 const GAME = { cwd: 'game', command: 'npm run lint' };

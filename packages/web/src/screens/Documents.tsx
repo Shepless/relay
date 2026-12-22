@@ -22,7 +22,7 @@ import { EmptyState, FlatGroup, FlatList, FlatListRow, IconTile, pressable } fro
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot, MILESTONE_STATUS_TONE } from '../components/relay/Status';
-import { Tabs } from '../components/relay/Tabs';
+import { MobileTabBar, Tabs } from '../components/relay/Tabs';
 import { Page, Sheet } from '../components/relay/Templates';
 import { useDraft, useRemote, type Remote } from '../components/SettingsPanel';
 import { ago } from '../components/work-index';
@@ -77,7 +77,7 @@ function DocumentsHeader({ projectId, tab, actions }: DocumentsHeaderProps) {
     return (
       <>
         <PageHeader title="Documents" actions={actions} />
-        <div className="shrink-0 border-b border-hairline px-4 pb-2.5">{tabs}</div>
+        <MobileTabBar>{tabs}</MobileTabBar>
       </>
     );
   }

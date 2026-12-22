@@ -15,14 +15,14 @@ interface TabsProps {
   /** The one source of truth: the tab shown is always this, so a change the server refuses never leaves a stale one lit. */
   readonly value: string;
   readonly onValueChange?: (value: string) => void;
-  /** Compact header, full-width slim drawer, or the touch bar sized to its content (page headers). */
+  /** Compact header, full-width slim drawer, or the full-width touch bar (phone sub-headers). */
   readonly variant?: 'bar' | 'row' | 'touch';
 }
 
 const variants = {
   bar: segmentSize('sm'),
   row: segmentSize('slim', true),
-  touch: segmentSize('touch'),
+  touch: segmentSize('touch', true),
 };
 
 /** Moves between sibling sections of one screen. On Radix Tabs: arrow keys move, Home and End jump. */
@@ -39,6 +39,11 @@ export function Tabs({ items, value, onValueChange, variant = 'bar' }: TabsProps
       </TabsList>
     </UiTabs>
   );
+}
+
+/** The row a phone screen's tabs sit in, under its `PageHeader`. */
+export function MobileTabBar({ children }: { readonly children: ReactNode }) {
+  return <div data-slot="mobile-tab-bar" className="shrink-0 border-b border-hairline bg-background px-4 py-2.5">{children}</div>;
 }
 
 type TabDir = 'right' | 'left' | undefined;

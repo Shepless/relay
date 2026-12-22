@@ -193,6 +193,7 @@ test('Type and Recent lay the same files out flat; Kind narrows with live counts
 test('phone header overflows Upload and Clean up, and FilterSheet switches layout, narrows kind with PickRow, and toggles Select', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined }));
   await filesScreen();
+  expect(document.querySelector('[data-slot="mobile-tab-bar"] [role="tablist"]')).not.toBeNull();
   expect(button('New doc')).toBeTruthy();
   expect(button('More document actions')).toBeTruthy();
   expect(document.querySelector('button[aria-label="Upload"]')).toBeNull();
