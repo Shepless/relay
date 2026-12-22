@@ -1,6 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import type { CSSProperties } from 'react';
-import type { IconName } from '../relay/Icon';
+import { Icon, type IconName } from '../relay/Icon';
 
 export type ArchitectureView = RpcOutput<'architecture.get'>;
 export type ArchitecturePart = ArchitectureView['parts'][number];
@@ -8,6 +8,7 @@ export type ArchitectureLink = ArchitectureView['links'][number];
 export type ArchitectureFinding = ArchitectureView['findings'][number];
 type ArchitectureTone = ArchitecturePart['tone'];
 export type BlueprintRole = NonNullable<ArchitectureView['roles']>[number];
+export type ArchitecturePattern = NonNullable<ArchitectureView['patterns']>[number];
 
 /** Plain-English names of the AI finding categories; scan findings keep the engine's own label. */
 export const FINDING_LABELS: Readonly<Partial<Record<ArchitectureFinding['kind'], string>>> = {
@@ -92,6 +93,22 @@ export function StatusPill({ tone, label, className = '' }: {
     >
       <span aria-hidden="true" className="size-1.5 rounded-full" style={{ backgroundColor: TONE_DOT[tone] }} />
       {label}
+    </span>
+  );
+}
+
+const PATTERN_TAG: Readonly<Record<ArchitecturePattern['status'], { readonly label: string; readonly className: string; readonly icon: IconName }>> = {
+  good: { label: 'Solid', className: 'bg-success/13 text-success', icon: 'check' },
+  mixed: { label: 'Drifting', className: 'bg-warning/13 text-warning', icon: 'triangle-alert' },
+  rethink: { label: 'Worth rethinking', className: 'bg-destructive/13 text-destructive', icon: 'rotate-ccw' },
+};
+
+/** A pattern's verdict, the same pill in the catalog and on the map's details. */
+export function PatternTag({ status }: { readonly status: ArchitecturePattern['status'] }) {
+  const tag = PATTERN_TAG[status];
+  return (
+    <span className={`inline-flex h-5 shrink-0 items-center gap-1 rounded-full pr-2 pl-1.5 text-[11px] font-medium whitespace-nowrap ${tag.className}`}>
+      <Icon name={tag.icon} size={12} />{tag.label}
     </span>
   );
 }

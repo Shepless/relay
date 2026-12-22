@@ -6,10 +6,8 @@ import { Button, IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { Sheet } from '../relay/Templates';
 import type { MapData } from './system-map-layout';
-import { isOpenFinding, roleIconOf, StatusPill, type ArchitectureFinding, type ArchitectureView, type BlueprintRole } from './tone';
-import { draftFindingFix } from './WorthFixingList';
-
-type ArchitecturePattern = NonNullable<ArchitectureView['patterns']>[number];
+import { draftFindingFix } from './IssuesTab';
+import { isOpenFinding, PatternTag, roleIconOf, StatusPill, type ArchitectureFinding, type ArchitecturePattern, type ArchitectureView, type BlueprintRole } from './tone';
 
 const cleanDir = (p: string): string => p.replace(/\/+$/, '');
 const isUnder = (filePath: string, dir: string): boolean => {
@@ -35,12 +33,6 @@ function ownershipOf(view: ArchitectureView, role: BlueprintRole) {
     otherPaths.some((dir) => isUnder(path, dir))
     || (wholePart !== null && (partId ?? owningPartId(view, path)) === wholePart.id);
 }
-
-const PATTERN_TAG: Readonly<Record<ArchitecturePattern['status'], { readonly label: string; readonly className: string; readonly icon: 'check' | 'triangle-alert' }>> = {
-  good: { label: 'Solid', className: 'bg-success/13 text-success', icon: 'check' },
-  mixed: { label: 'Drifting', className: 'bg-warning/13 text-warning', icon: 'triangle-alert' },
-  rethink: { label: 'Worth rethinking', className: 'bg-destructive/13 text-destructive', icon: 'triangle-alert' },
-};
 
 const SEVERITY: Readonly<Record<ArchitectureFinding['severity'], { readonly dot: string; readonly label: string }>> = {
   trouble: { dot: 'bg-destructive', label: 'Trouble' },
@@ -110,17 +102,12 @@ function Patterns({ patterns, onOpenPattern }: { readonly patterns: readonly Arc
   return (
     <Section title="Key interfaces & patterns">
       <div className="-mx-2 flex flex-col">
-        {patterns.map((pattern) => {
-          const tag = PATTERN_TAG[pattern.status];
-          return (
-            <button key={pattern.id} type="button" data-part-pattern={pattern.id} className={ROW} onClick={() => onOpenPattern(pattern.id)}>
-              <span className="min-w-0 flex-1 truncate">{pattern.title}</span>
-              <span className={cn('inline-flex h-5 shrink-0 items-center gap-1 rounded-full pr-2 pl-1.5 text-[11px] font-medium whitespace-nowrap', tag.className)}>
-                <Icon name={tag.icon} size={12} />{tag.label}
-              </span>
-            </button>
-          );
-        })}
+        {patterns.map((pattern) => (
+          <button key={pattern.id} type="button" data-part-pattern={pattern.id} className={ROW} onClick={() => onOpenPattern(pattern.id)}>
+            <span className="min-w-0 flex-1 truncate">{pattern.title}</span>
+            <PatternTag status={pattern.status} />
+          </button>
+        ))}
       </div>
     </Section>
   );

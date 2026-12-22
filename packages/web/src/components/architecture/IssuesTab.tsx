@@ -1,0 +1,276 @@
+// The Issues triage list: each finding as one expandable row with its checked code quote, impact and simpler fix.
+import { useId, useState } from 'react';
+import { cn } from '../../ui/cn';
+import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
+import { ago } from '../work-index';
+import { Button, IconButton } from '../relay/Button';
+import { Icon } from '../relay/Icon';
+import { EmptyState, FlatList, FlatListRow } from '../relay/Panel';
+import { SegmentedControl } from '../relay/SegmentedControl';
+import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
+import { FINDING_LABELS, type ArchitectureFinding, type ArchitectureView } from './tone';
+
+type Kind = ArchitectureFinding['kind'];
+type Severity = ArchitectureFinding['severity'];
+
+const SEVERITY: Readonly<Record<Severity, { readonly dot: string; readonly label: string; readonly rank: number }>> = {
+  trouble: { dot: 'bg-destructive', label: 'Trouble', rank: 2 },
+  watch: { dot: 'bg-warning', label: 'Watch', rank: 1 },
+  info: { dot: 'bg-info', label: 'Minor', rank: 0 },
+};
+
+/** The filter pills; a kind in none of them is listed under `All` only. */
+const CATEGORIES: readonly { readonly value: string; readonly label: string; readonly short?: string; readonly kinds: readonly Kind[] }[] = [
+  { value: 'fragile', label: 'Fragile', kinds: ['fragile'] },
+  { value: 'twice', label: 'Built twice', kinds: ['built_twice', 'duplicated_logic'] },
+  { value: 'place', label: 'In the wrong place', short: 'Wrong place', kinds: ['wrong_place', 'boundary_leak'] },
+  { value: 'complicated', label: 'More complicated', kinds: ['over_complicated'] },
+  { value: 'approach', label: 'Poor approach', kinds: ['poor_approach'] },
+  { value: 'competing', label: 'Competing', kinds: ['competing_approaches'] },
+  { value: 'docs', label: 'Docs', kinds: ['outdated_doc'] },
+];
+
+const SEMANTIC_GUIDANCE: Readonly<Partial<Record<Kind, string>>> = {
+  pattern_drift: 'Bring this back in line with the project convention it drifted from.',
+  mixed_responsibilities: 'Separate the mixed jobs into focused modules, one job per part.',
+  duplicated_logic: 'Consolidate the duplicated logic into one shared helper so the rule lives in one place.',
+  boundary_leak: 'Route this through the owning part instead of reaching across internals.',
+};
+
+const labelOf = (finding: ArchitectureFinding): string => FINDING_LABELS[finding.kind] ?? finding.label;
+const fixOf = (finding: ArchitectureFinding): string | undefined => finding.simplerAlternative ?? SEMANTIC_GUIDANCE[finding.kind];
+const isGone = (finding: ArchitectureFinding): number => Number(finding.status === 'may_be_fixed');
+
+// The engine already ranks findings by impact; a stable sort keeps that order within each severity, "May be fixed" last.
+const rankFindings = (findings: readonly ArchitectureFinding[]): ArchitectureFinding[] =>
+  [...findings].sort((a, b) => isGone(a) - isGone(b) || SEVERITY[b.severity].rank - SEVERITY[a.severity].rank);
+
+/** Builds a concise, plain-English brief handed to Lead Chat's composer without auto-sending. */
+function buildFindingBrief(finding: ArchitectureFinding): string {
+  const category = labelOf(finding);
+  const guidance = fixOf(finding);
+  const lead = finding.actionLabel === 'Update with Lead'
+    ? `Please refresh ${finding.subject} (${finding.path}) to match the current code.`
+    : `Please fix ${finding.subject} (${finding.path}) — flagged for ${category} on the Architecture map — and propose a small, safe cleanup slice.`;
+  const lines = [lead, '', `${category}: ${finding.why}`];
+  if (finding.status === 'may_be_fixed') lines.push('The quoted code has changed, so first check whether this is already fixed.');
+  if (finding.costToOwner) lines.push(`What it costs: ${finding.costToOwner}`);
+  if (guidance) lines.push(`Goal: ${guidance}`);
+  if (finding.quote) lines.push(`Code (line ${finding.quoteLine ?? '?'}):`, finding.quote);
+  if (finding.stats.trim() !== '') lines.push(`Details: ${finding.stats}`);
+  if (finding.linkedFiles.length > 0 && finding.kind !== 'outdated_doc') lines.push(`Related files: ${finding.linkedFiles.join(', ')}`);
+  return lines.join('\n');
+}
+
+export const draftFindingFix = (projectId: string, finding: ArchitectureFinding): void =>
+  enqueueLeadDraftHandoff(projectId, buildFindingBrief(finding));
+
+const PILL = 'inline-flex h-[18px] shrink-0 items-center rounded-full bg-foreground/6 px-[7px] text-[11px] whitespace-nowrap';
+
+function Quote({ finding, commitSha }: { readonly finding: ArchitectureFinding; readonly commitSha: string | null }) {
+  if (!finding.quote) return null;
+  const gone = finding.status === 'may_be_fixed';
+  return (
+    <figure className="m-0 min-w-0">
+      <pre aria-label="Quoted code" tabIndex={0} className="m-0 overflow-x-auto rounded-[var(--radius-md)] border border-edge bg-sidebar py-2.5 font-mono text-xs leading-5">
+        {finding.quote.split('\n').map((line, index) => (
+          <span key={index} className={cn('block w-max min-w-full pr-4', index === 0 ? 'bg-warning/11 text-foreground' : 'text-muted-foreground')}>
+            {finding.quoteLine !== undefined && <i className="inline-block w-11 pr-3.5 text-right text-muted-foreground not-italic select-none">{finding.quoteLine + index}</i>}
+            {finding.quoteLine === undefined && <i className="inline-block w-3" />}
+            {line}
+          </span>
+        ))}
+      </pre>
+      <figcaption className={cn('mt-1.5 flex items-center gap-1.5 text-[11.5px]', gone ? 'text-warning' : 'text-muted-foreground')}>
+        <Icon name={gone ? 'triangle-alert' : 'check'} size={12} className="shrink-0" />
+        {gone ? 'The code has changed since this quote was taken' : `Quote matches the code${commitSha ? ` at ${commitSha.slice(0, 8)}` : ''}`}
+      </figcaption>
+    </figure>
+  );
+}
+
+function Details({ finding, commitSha }: { readonly finding: ArchitectureFinding; readonly commitSha: string | null }) {
+  const fix = fixOf(finding);
+  const impact = finding.costToOwner || finding.stats.trim();
+  return (
+    <>
+      <Quote finding={finding} commitSha={commitSha} />
+      <dl className="m-0 mt-3 grid grid-cols-1 text-[13px] gap-2.5 first:mt-1 md:grid-cols-2 md:gap-6">
+        {impact && <div><dt className="text-xs text-muted-foreground">Impact</dt><dd className="m-0 mt-0.5 leading-[19px]">{impact}</dd></div>}
+        {fix && <div><dt className="text-xs text-muted-foreground">Simpler fix</dt><dd className="m-0 mt-0.5 leading-[19px]">{fix}</dd></div>}
+      </dl>
+    </>
+  );
+}
+
+interface RowProps {
+  readonly projectId: string;
+  readonly finding: ArchitectureFinding;
+  readonly commitSha: string | null;
+  readonly phone: boolean;
+  readonly busyAction: boolean;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
+}
+
+function Actions({ projectId, finding, phone, busyAction, onKeepAsIs }: RowProps) {
+  const keep = () => onKeepAsIs(finding);
+  if (finding.keptAsIs) return <Button variant="ghost" size="sm" icon="undo-2" disabled={busyAction} onClick={keep}>Undo</Button>;
+  return (
+    <>
+      <Button size="sm" icon="sparkles" className={cn(phone && 'flex-1')} onClick={() => draftFindingFix(projectId, finding)}>{finding.actionLabel}</Button>
+      <Button variant="ghost" size="sm" disabled={busyAction} onClick={keep}>Keep as-is</Button>
+    </>
+  );
+}
+
+/** Dot, headline, category and place: what a closed row reads as. */
+function Heading({ finding, phone }: Pick<RowProps, 'finding' | 'phone'>) {
+  const severity = SEVERITY[finding.severity];
+  const path = phone ? finding.path.split('/').pop() : finding.path;
+  return (
+    <>
+      <span role="img" aria-label={severity.label} className={cn('mt-1.5 size-2 shrink-0 rounded-full', severity.dot)} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className={cn('text-[13.5px] leading-5 font-medium wrap-anywhere', finding.keptAsIs && 'text-muted-foreground')}>{finding.why}</span>
+        <span className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground">
+          <span className={PILL}>{labelOf(finding)}</span>
+          {finding.status === 'may_be_fixed' && <span className={PILL}>May be fixed</span>}
+          <code className="min-w-0 truncate font-mono text-xs" title={finding.path}>{path}{finding.quoteLine ? `:${finding.quoteLine}` : ''}</code>
+        </span>
+      </span>
+    </>
+  );
+}
+
+function FindingRow(props: RowProps) {
+  const { finding, commitSha, phone, expanded, onToggle } = props;
+  const bodyId = useId();
+  return (
+    <FlatListRow data-finding-key={finding.key} data-finding-kind={finding.kind} className="border-b border-edge before:hidden md:rounded-none">
+      <div className="flex items-center gap-2">
+        <button
+          type="button" aria-expanded={expanded} aria-controls={expanded ? bodyId : undefined} onClick={onToggle}
+          className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-md px-3 py-2.5 text-left touch-row focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        >
+          <Heading finding={finding} phone={phone} />
+          {phone && <Icon name="chevron-down" size={14} className={cn('mt-1 shrink-0 text-muted-foreground transition-transform duration-150', expanded && 'rotate-180')} />}
+        </button>
+        {!phone && (
+          <div className="flex shrink-0 items-center gap-1 pr-1">
+            <Actions {...props} />
+            <IconButton
+              icon={expanded ? 'chevron-up' : 'chevron-down'} size="sm" label={expanded ? 'Hide details' : 'Show details'}
+              aria-expanded={expanded} onClick={onToggle}
+            />
+          </div>
+        )}
+      </div>
+      {expanded && (
+        <div id={bodyId} className="min-w-0 pt-1 pr-3 pb-4 pl-8">
+          <Details finding={finding} commitSha={commitSha} />
+          {phone && <div className="mt-3 flex items-center gap-1.5"><Actions {...props} /></div>}
+        </div>
+      )}
+    </FlatListRow>
+  );
+}
+
+function Summary({ open }: { readonly open: readonly ArchitectureFinding[] }) {
+  const docs = open.filter((finding) => finding.kind === 'outdated_doc').length;
+  const facts = [
+    { dot: SEVERITY.trouble.dot, count: open.filter((finding) => finding.severity === 'trouble').length, label: 'trouble' },
+    { dot: SEVERITY.watch.dot, count: open.filter((finding) => finding.severity === 'watch').length, label: 'watch' },
+    { dot: SEVERITY.info.dot, count: docs, label: docs === 1 ? 'outdated doc' : 'outdated docs' },
+  ];
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-x-3.5 text-[13px] text-muted-foreground">
+      {facts.map((fact) => (
+        <span key={fact.label} className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className={cn('size-2 rounded-full', fact.dot)} />
+          <span><b className="font-medium text-foreground">{fact.count}</b> {fact.label}</span>
+        </span>
+      ))}
+    </p>
+  );
+}
+
+interface IssuesTabProps {
+  readonly projectId: string;
+  readonly view: ArchitectureView;
+  readonly busyAction: boolean;
+  readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
+  /** The finding arrived at from the map: its row starts open. */
+  readonly initialExpandedKey?: string | null;
+}
+
+export function IssuesTab({ projectId, view, busyAction, onKeepAsIs, initialExpandedKey = null }: IssuesTabProps) {
+  const phone = useMediaQuery(BELOW_MD);
+  const [category, setCategory] = useState('all');
+  const [showKept, setShowKept] = useState(false);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(initialExpandedKey ? [initialExpandedKey] : []));
+  const listed = rankFindings(view.findings.filter((finding) => !finding.keptAsIs));
+  const kept = view.findings.filter((finding) => finding.keptAsIs);
+  const present = CATEGORIES.map((each) => ({ ...each, count: listed.filter((finding) => each.kinds.includes(finding.kind)).length })).filter((each) => each.count > 0);
+  // A category whose last finding was just kept falls back to `All`.
+  const active = present.find((each) => each.value === category);
+  const inCategory = (finding: ArchitectureFinding) => !active || active.kinds.includes(finding.kind);
+  const toggle = (key: string) => setExpanded((was) => {
+    const next = new Set(was);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+  const rows = (findings: readonly ArchitectureFinding[], label: string) => (
+    <FlatList aria-label={label} className="border-t border-hairline md:mx-0">
+      {findings.map((finding) => (
+        <FindingRow
+          key={finding.key} projectId={projectId} finding={finding} commitSha={view.commitSha} phone={phone} busyAction={busyAction}
+          expanded={expanded.has(finding.key)} onToggle={() => toggle(finding.key)} onKeepAsIs={onKeepAsIs}
+        />
+      ))}
+    </FlatList>
+  );
+  const keptToggle = kept.length > 0 && (
+    <Button size="sm" aria-pressed={showKept} onClick={() => setShowKept((was) => !was)}>{showKept ? 'Hide' : 'Show'} kept ({kept.length})</Button>
+  );
+  const keptShown = showKept ? kept.filter(inCategory) : [];
+  return (
+    <section aria-label="Issues" className="flex flex-col gap-3 tabular-nums">
+      {listed.length === 0 ? (
+        <EmptyState
+          icon="check" title="No open issues"
+          description={`Relay checked ${view.fileCount} ${view.fileCount === 1 ? 'file' : 'files'}${view.scannedAt === null ? '' : ` ${ago(view.scannedAt)}`}.`}
+          action={keptToggle || undefined}
+        />
+      ) : (
+        <>
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+            <Summary open={listed.filter((finding) => finding.status !== 'may_be_fixed')} />
+            <div className="flex min-w-0 flex-col items-start gap-2.5 md:flex-row md:items-center">
+              {/* Scrolls sideways when the pills don't fit; the padding keeps their tap area unclipped. */}
+              <div className="-my-1.5 max-w-full overflow-x-auto py-1.5">
+                <SegmentedControl
+                  aria-label="Filter by category" size="sm" value={active?.value ?? 'all'} onValueChange={setCategory}
+                  items={[{ value: 'all', label: 'All', count: listed.length }, ...present].map((each) => ({
+                    value: each.value,
+                    label: phone && 'short' in each && each.short ? each.short : each.label,
+                    ...(phone ? {} : { count: each.count }),
+                  }))}
+                />
+              </div>
+              {keptToggle}
+            </div>
+          </div>
+          {rows(listed.filter(inCategory), 'Open issues')}
+        </>
+      )}
+      {keptShown.length > 0 && (
+        <div className="mt-3 flex flex-col gap-1.5">
+          <h3 className="m-0 text-[11px] font-semibold text-muted-foreground">Kept as-is <span className="font-normal">{keptShown.length}</span></h3>
+          {rows(keptShown, 'Kept as-is')}
+        </div>
+      )}
+    </section>
+  );
+}

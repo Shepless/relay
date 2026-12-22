@@ -361,9 +361,14 @@ test('selecting a part opens its details; boundaries select, patterns and issues
   click(node('engine'));
   click(body('[data-part-pattern="one-job"]')[0]);
   expect(window.location.hash).toBe('#/p/p-a/architecture?tab=patterns&part=engine');
+  const card = document.body.querySelector<HTMLElement>('[data-pattern-id="one-job"]')!;
+  expect(card.dataset.highlighted).toBe('true');
+  expect(document.activeElement).toBe(card);
   press(tab('System Map'));
   click(btn('Inspect'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?tab=issues&part=engine');
+  expect(body('[data-finding-key] button[aria-expanded="true"]').map((el) => el.closest<HTMLElement>('[data-finding-key]')!.dataset.findingKey)).toContain('eng');
+  expect(document.body.querySelector('[data-finding-key="sub-trouble"] button')?.getAttribute('aria-expanded')).toBe('false');
   press(tab('System Map'));
   click(btn('Fix with Lead'));
   expect(pendingLeadDraft('p-a')).toContain('Too many jobs.');
@@ -422,7 +427,7 @@ test('a capped map that leaves out the finding just kept still offers its Undo',
   await screen.answer('architecture.act', sampleView({ truncated: true, findings: [second] }));
   expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['b']);
 
-  click(body('button').find((el) => el.textContent?.includes('1 item marked "Keep as-is"')));
+  click(btn('Show kept (1)'));
   click(btn('Undo'));
   expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'keepAsIs', findingKey: 'a', keptAsIs: false, note: 'Later' });
   await screen.answer('architecture.act', sampleView({ truncated: true, findings: [first] }));
@@ -435,36 +440,63 @@ test('a new result forgets what was kept', async () => {
   await screen.answer('architecture.get', sampleView({ truncated: true, findings: [only] }));
   click(btn('Keep as-is'));
   await screen.answer('architecture.act', sampleView({ truncated: true, findings: [] }));
-  expect(text()).toContain('1 item marked "Keep as-is"');
+  expect(text()).toContain('No open issues');
+  expect(text()).toContain('Relay checked 515 files 4m ago.');
+  expect(btn('Show kept (1)')).toBeDefined();
   click(btn('Update'));
   await screen.answer('architecture.act', sampleView({ truncated: true, findings: [], scannedAt: NOW }));
-  expect(text()).not.toContain('marked "Keep as-is"');
+  expect(text()).not.toContain('Show kept');
 });
 
-test('quality findings read in plain categories, show their quoted code on request, and mark gone code "May be fixed"', async () => {
-  const kinds = [
-    ['built_twice', 'Built twice'], ['over_complicated', 'More complicated than needed'], ['poor_approach', 'Poor approach'],
-    ['competing_approaches', 'Competing approaches'], ['wrong_place', 'In the wrong place'], ['fragile', 'Fragile'],
-  ] as const;
-  const findings = kinds.map(([kind], idx): ArchView['findings'][number] => ({
-    ...finding(kind, 'watch', `${kind}.ts`), kind, source: 'architect', quote: 'child.kill();', quoteLine: 7,
-    costToOwner: 'Runs hang.', simplerAlternative: 'Use one runner.', status: idx === 0 ? 'may_be_fixed' : 'open',
-  }));
+test('issues rank by severity with gone code last, and a row opens to its checked quote, impact and simpler fix', async () => {
+  const quoted = { ...finding('gone', 'trouble', 'old.ts'), kind: 'fragile' as const, quote: 'child.kill();', quoteLine: 7, status: 'may_be_fixed' as const };
+  const checked = {
+    ...finding('live', 'watch', 'run.ts'), kind: 'built_twice' as const, quote: 'spawn(a);\nspawn(b);', quoteLine: 41,
+    costToOwner: 'Runs hang.', simplerAlternative: 'Use one runner.',
+  };
+  const screen = renderPage(false, '?tab=issues');
+  await screen.answer('architecture.get', sampleView({ findings: [quoted, checked] }));
+
+  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['live', 'gone']);
+  // Gone code is not counted as open.
+  expect(text()).toContain('0 trouble');
+  expect(text()).toContain('1 watch');
+  const row = (key: string) => document.body.querySelector<HTMLElement>(`[data-finding-key="${key}"]`)!;
+  expect(row('live').textContent).toContain('packages/server/src/run.ts:41');
+  expect(row('live').querySelector('pre')).toBeNull();
+  click(row('live').querySelector('button'));
+  click(row('gone').querySelector('button'));
+  expect(row('live').querySelector('pre')?.textContent).toBe('41spawn(a);42spawn(b);');
+  expect(row('live').textContent).toContain('Quote matches the code at abc1234');
+  expect(row('live').textContent).toContain('ImpactRuns hang.');
+  expect(row('live').textContent).toContain('Simpler fixUse one runner.');
+  expect(row('gone').textContent).toContain('May be fixed');
+  expect(row('gone').textContent).toContain('The code has changed since this quote was taken');
+  expect(row('gone').textContent).not.toContain('Quote matches');
+});
+
+test('category pills list only what is present and narrow the rows', async () => {
+  const findings = ([
+    ['fragile', 'Fragile'], ['built_twice', 'Built twice'], ['wrong_place', 'In the wrong place'], ['over_complicated', 'More complicated'],
+    ['poor_approach', 'Poor approach'], ['competing_approaches', 'Competing'], ['outdated_doc', 'Docs'],
+  ] as const).map(([kind]) => ({ ...finding(kind, 'watch', `${kind}.ts`), kind }));
   const screen = renderPage(false, '?tab=issues');
   await screen.answer('architecture.get', sampleView({ findings }));
+  const pills = () => body('[aria-label="Filter by category"] button');
+  expect(pills().map((el) => el.textContent)).toEqual(['All7', 'Fragile1', 'Built twice1', 'In the wrong place1', 'More complicated1', 'Poor approach1', 'Competing1', 'Docs1']);
+  click(pills().find((el) => el.textContent === 'Built twice1'));
+  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['built_twice']);
+});
 
-  // The gone one ranks last, so it never takes a top place.
-  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['over_complicated', 'poor_approach', 'competing_approaches']);
-  click(btn('Show 3 more items'));
-  for (const [kind, label] of kinds) expect(document.body.querySelector(`[data-finding-key="${kind}"]`)?.textContent).toContain(label);
-
-  const gone = document.body.querySelector('[data-finding-key="built_twice"]')!;
-  expect(gone.textContent).toContain('May be fixed');
-  expect(gone.textContent).toContain('Simpler way: Use one runner.');
-  expect(gone.querySelector('pre')).toBeNull();
-  click(Array.from(gone.querySelectorAll('button')).find((el) => el.textContent === 'Show code'));
-  expect(gone.querySelector('pre')?.textContent).toBe('child.kill();');
-  expect(gone.querySelector('figcaption')?.textContent).toBe('Code as it was, packages/server/src/built_twice.ts:7');
+test('phone rows drop folder prefixes and keep their actions inside the opened body', async () => {
+  const screen = renderPage(true, '?tab=issues');
+  await screen.answer('architecture.get', sampleView());
+  const row = document.body.querySelector<HTMLElement>('[data-finding-key="sub-trouble"]')!;
+  expect(row.querySelector('code')?.textContent).toBe('subscriptions.ts');
+  expect(btn('Fix with Lead')).toBeUndefined();
+  click(row.querySelector('button'));
+  click(btn('Fix with Lead'));
+  expect(window.location.hash).toBe('#/p/p-a/lead');
 });
 
 test('a review whose commit is gone never claims the whole project changed', async () => {
@@ -541,18 +573,34 @@ test('a review whose reply drops before any progress read stays pending until a 
   expect(document.body.querySelector('[role="alert"]')).toBeNull();
 });
 
-test('conventions read as Good or Mixed and draft a Lead brief', async () => {
+test('pattern cards read Solid or Drifting, filter by status and draft a Lead brief', async () => {
   const screen = renderPage(false, '?tab=patterns');
-  await screen.answer('architecture.get', sampleView());
+  const view = sampleView();
+  const [solid, drifting] = view.patterns!;
+  await screen.answer('architecture.get', {
+    ...view,
+    patterns: [
+      { ...solid!, category: 'Interface / Adapter', interfaceFiles: ['views/hub.ts'], usedBy: ['web'] },
+      { ...drifting!, driftNote: 'Files mix jobs.' },
+    ],
+  });
 
-  const section = document.body.querySelector('section#arch-patterns')!;
-  expect(section.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Good');
-  const mixed = section.querySelector('[data-pattern-id="one-job"]')!;
-  expect(mixed.textContent).toContain('Mixed in 4 files');
-  expect(mixed.textContent).toContain('+1');
-  expect(section.textContent).not.toContain('House rules');
+  expect(text()).toContain('2 design patterns · 1 solid · 1 drifting');
+  const card = (id: string) => document.body.querySelector<HTMLElement>(`[data-pattern-id="${id}"]`);
+  expect(card('push-views')?.textContent).toContain('Solid');
+  expect(card('push-views')?.textContent).toContain('Interfaceviews/hub.ts');
+  expect(card('push-views')?.textContent).toContain('Used byweb');
+  expect(card('push-views')?.textContent).not.toContain('Fix with Lead');
+  expect(card('one-job')?.textContent).toContain('Drifting');
+  expect(card('one-job')?.textContent).toContain('Rulepipeline/runner.ts');
+  expect(card('one-job')?.textContent).toContain('Files mix jobs.');
 
-  click(Array.from(mixed.querySelectorAll('button')).find((el) => el.textContent?.includes('Review draft with Lead')));
+  const pill = (label: string) => body('[aria-label="Filter by status"] button').find((el) => el.textContent?.startsWith(label));
+  expect((pill('Rethink') as HTMLButtonElement).disabled).toBe(true);
+  click(pill('Drifting'));
+  expect(card('push-views')).toBeNull();
+
+  click(btn('Fix with Lead'));
   expect(window.location.hash).toBe('#/p/p-a/lead');
   expect(pendingLeadDraft('p-a')).toContain('One job per orchestrator');
   expect(pendingLeadDraft('p-a')).toContain('previews/manager.ts');
@@ -564,9 +612,8 @@ test('an approach worth rethinking offers a Lead draft even when nothing drifts 
   const view = sampleView();
   await screen.answer('architecture.get', { ...view, patterns: [{ ...view.patterns![0]!, status: 'rethink' }] });
 
-  const card = document.body.querySelector('[data-pattern-id="push-views"]')!;
-  expect(card.textContent).toContain('Worth rethinking');
-  click(Array.from(card.querySelectorAll('button')).find((el) => el.textContent?.includes('Review draft with Lead')));
+  expect(document.body.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Worth rethinking');
+  click(btn('Fix with Lead'));
   expect(pendingLeadDraft('p-a')).toContain('worth rethinking');
 });
 
@@ -601,73 +648,32 @@ test('a checking poll cannot hide a failed Keep as-is request or change its retr
   expect(actions).toEqual([actions[0], actions[0]]);
 });
 
-test('Issues render semantic AI badges, enriched Fix with Lead briefs, Show N more, and Keep as-is + Undo', async () => {
+test('Keep as-is moves a finding behind Show kept, Undo restores it, and Fix with Lead drafts a full brief', async () => {
   const screen = renderPage(false, '?tab=issues');
-  const semanticFindings: ArchView['findings'] = [
-    {
-      key: 'f-drift', kind: 'pattern_drift', label: 'Raw drift', severity: 'trouble', source: 'architect',
-      subject: 'adapters.ts', path: 'packages/engine/src/pipeline/adapters.ts', partId: 'engine',
-      why: 'Breaks "one job per orchestrator": 40+ helpers in one file.', stats: '1,086 lines · 4 failed builds',
-      linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
-    },
-    {
-      key: 'f-dup', kind: 'duplicated_logic', label: 'Raw dup', severity: 'watch', source: 'architect',
-      subject: 'tools/ + 3 linked files', path: 'packages/engine/src/tools.ts', partId: 'engine',
-      why: 'Each tool shape is restated across router and parity list.', stats: 'edited together 6 of 7 times',
-      linkedFiles: ['packages/engine/src/registry.ts'], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
-    },
-    {
-      key: 'f-leak', kind: 'boundary_leak', label: 'Raw leak', severity: 'watch', source: 'architect',
-      subject: 'AppShell.tsx', path: 'packages/web/src/layouts/AppShell.tsx', partId: 'web',
-      why: 'Reads socket internals directly instead of the shared live view.', stats: '290 lines · 3 repairs',
-      linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
-    },
-    {
-      key: 'kept-one', kind: 'mixed_responsibilities', label: 'Mixed responsibilities', severity: 'watch', source: 'architect',
-      subject: 'session.ts', path: 'packages/engine/src/acp/session.ts', partId: 'engine',
-      why: 'Starts AI sessions and also tracks usage.', stats: '575 lines · 2 failed builds',
-      linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: true, note: 'Acceptable for now',
-    },
-  ];
-  const extraFindings: ArchView['findings'] = Array.from({ length: 8 }, (_, idx) => ({
-    key: `f-extra-${idx}`, kind: 'too_much_in_one_file', label: 'Too much in one file', severity: 'info',
-    subject: `extra-${idx}.ts`, path: `packages/engine/src/extra-${idx}.ts`, partId: 'engine',
-    why: 'Large helper file.', stats: '500 lines', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
-  }));
-  const findings = [...semanticFindings, ...extraFindings];
-  await screen.answer('architecture.get', sampleView({ findings }));
+  const leak = { ...finding('leak', 'watch', 'AppShell.tsx'), kind: 'boundary_leak' as const, stats: '290 lines · 3 repairs' };
+  const kept = { ...finding('kept', 'watch', 'session.ts'), keptAsIs: true, note: 'Acceptable for now' };
+  await screen.answer('architecture.get', sampleView({ findings: [leak, kept] }));
+  const row = (key: string) => document.body.querySelector<HTMLElement>(`[data-finding-key="${key}"]`);
+  const rowButton = (key: string, label: string) => Array.from(row(key)!.querySelectorAll('button')).find((el) => el.textContent?.trim() === label);
 
-  const section = document.body.querySelector('section[aria-labelledby="arch-worth-fixing-heading"]')!;
-  expect(section.querySelector('[data-finding-key="f-drift"]')?.textContent).toContain('Pattern drift');
-  expect(section.querySelector('[data-finding-key="f-drift"]')?.textContent).toContain('1,086 lines · 4 failed builds');
-  expect(section.querySelector('[data-finding-key="f-dup"]')?.textContent).toContain('Duplicated logic');
-  expect(section.querySelector('[data-finding-key="f-leak"]')?.textContent).toContain('Boundary leak');
-  expect(section.querySelector('[data-finding-key="kept-one"]')).toBeNull();
-  expect(section.textContent).toContain('1 item marked "Keep as-is"');
-  expect(section.textContent).toContain('Show 8 more items');
-  click(Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('Show 8 more items')));
-  expect(section.textContent).toContain('Show fewer');
+  expect(row('kept')).toBeNull();
+  click(btn('Show kept (1)'));
+  click(rowButton('kept', 'Undo'));
+  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'keepAsIs', findingKey: 'kept', keptAsIs: false, note: 'Acceptable for now' });
+  await screen.answer('architecture.act', sampleView({ findings: [leak, { ...kept, keptAsIs: false }] }));
+  click(rowButton('leak', 'Keep as-is'));
+  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'keepAsIs', findingKey: 'leak', keptAsIs: true, note: null });
+  await screen.answer('architecture.act', sampleView({ findings: [{ ...leak, keptAsIs: true }, kept] }));
+  expect(btn('Show kept (2)') ?? btn('Hide kept (2)')).toBeDefined();
+});
 
-  const keepBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-dup"] button'))
-    .find((el) => el.textContent?.trim() === 'Keep as-is');
-  click(keepBtn);
-  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'keepAsIs', findingKey: 'f-dup', keptAsIs: true, note: null });
-  await screen.answer('architecture.act', sampleView({ findings: findings.map((f) => (f.key === 'f-dup' ? { ...f, keptAsIs: true } : f)) }));
-  expect(section.textContent).toContain('2 items marked "Keep as-is"');
-
-  click(Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('2 items marked "Keep as-is"')));
-  expect(section.querySelector('[data-finding-key="kept-one"]')?.textContent).toContain('Mixed responsibilities');
-  const undoBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="kept-one"] button')).find((el) => el.textContent?.trim() === 'Undo');
-  click(undoBtn);
-  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'keepAsIs', findingKey: 'kept-one', keptAsIs: false, note: 'Acceptable for now' });
-
-  const fixLeakBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-leak"] button'))
-    .find((el) => el.textContent?.includes('Review draft with Lead'));
-  click(fixLeakBtn);
+test('Fix with Lead on an issue hands Lead the category, goal and details without sending', async () => {
+  const screen = renderPage(false, '?tab=issues');
+  const leak = { ...finding('leak', 'watch', 'AppShell.tsx'), kind: 'boundary_leak' as const, stats: '290 lines · 3 repairs' };
+  await screen.answer('architecture.get', sampleView({ findings: [leak] }));
+  click(btn('Fix with Lead'));
   expect(window.location.hash).toBe('#/p/p-a/lead');
-  expect(pendingLeadDraft('p-a')).toContain('Boundary leak');
-  expect(pendingLeadDraft('p-a')).toContain('owning part');
-  expect(pendingLeadDraft('p-a')).toContain('290 lines · 3 repairs');
+  for (const fact of ['Boundary leak', 'owning part', '290 lines · 3 repairs']) expect(pendingLeadDraft('p-a')).toContain(fact);
   expect(screen.calls('chat.send')).toEqual([]);
 });
 

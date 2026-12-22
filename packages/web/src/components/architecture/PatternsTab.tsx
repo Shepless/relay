@@ -1,0 +1,144 @@
+// The Design & Patterns catalog: each approach the AI review spotted, how well the code follows it and where it drifts.
+import { Fragment, useState, type ReactNode } from 'react';
+import { cn } from '../../ui/cn';
+import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
+import { Button } from '../relay/Button';
+import { EmptyState } from '../relay/Panel';
+import { SegmentedControl } from '../relay/SegmentedControl';
+import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
+import { PatternTag, type ArchitecturePattern } from './tone';
+
+const MAX_PATHS = 4;
+const INTERFACE_CATEGORY = /interface|adapter|contract|api/i;
+const FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'good', label: 'Solid' },
+  { value: 'mixed', label: 'Drifting' },
+  { value: 'rethink', label: 'Rethink' },
+] as const;
+type Filter = (typeof FILTERS)[number]['value'];
+
+const driftCountOf = (pattern: ArchitecturePattern): number => Math.max(pattern.driftCount, pattern.driftingFiles.length);
+
+/** Builds a concise, plain-English brief handed to Lead Chat's composer for a flagged pattern. */
+function buildPatternBrief(pattern: ArchitecturePattern): string {
+  const rethink = pattern.status === 'rethink';
+  const count = driftCountOf(pattern);
+  const targets = !rethink && pattern.driftingFiles.length > 0 ? pattern.driftingFiles : [...new Set([...pattern.driftingFiles, ...pattern.files])];
+  const lines = rethink
+    ? [
+      `The Architecture map says the "${pattern.title}" approach is worth rethinking.`,
+      'First check whether a simpler or safer approach fits, then propose a small, safe slice.',
+      '',
+      `Approach (${pattern.category}): ${pattern.rule}`,
+    ]
+    : [
+      `The Architecture map spotted the "${pattern.title}" convention, followed differently in ${count > 0 ? `${count} ${count === 1 ? 'file' : 'files'}` : 'parts of the code'}.`,
+      'First check that this convention is really how the project should work, then propose a small, safe cleanup slice.',
+      '',
+      `Convention (${pattern.category}): ${pattern.rule}`,
+    ];
+  if (pattern.driftNote) lines.push(`What differs: ${pattern.driftNote}`);
+  if (targets.length > 0) lines.push(`Files to inspect: ${targets.join(', ')}`);
+  return lines.join('\n');
+}
+
+/** A long path wraps after a folder, not mid-name. */
+const breakable = (path: string): ReactNode =>
+  path.split('/').map((segment, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{segment}</Fragment>);
+
+function Paths({ paths, total = paths.length, className }: { readonly paths: readonly string[]; readonly total?: number; readonly className?: string }) {
+  const more = total - Math.min(paths.length, MAX_PATHS);
+  return (
+    <>
+      {paths.slice(0, MAX_PATHS).map((path) => (
+        <code key={path} className={cn('max-w-full font-mono text-xs leading-5 wrap-anywhere', className)}>{breakable(path)}</code>
+      ))}
+      {more > 0 && <span className="text-xs leading-5 text-muted-foreground">+{more} more</span>}
+    </>
+  );
+}
+
+function Fact({ term, row, children }: { readonly term: string; readonly row?: boolean; readonly children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[68px_minmax(0,1fr)] gap-2 border-t border-edge py-2">
+      <dt className="text-xs leading-5 text-muted-foreground">{term}</dt>
+      <dd className={cn('m-0 flex min-w-0 items-start', row ? 'flex-row flex-wrap gap-1' : 'flex-col gap-0.5')}>{children}</dd>
+    </div>
+  );
+}
+
+function PatternCard({ projectId, pattern, highlighted }: {
+  readonly projectId: string; readonly pattern: ArchitecturePattern; readonly highlighted: boolean;
+}) {
+  const flagged = pattern.status !== 'good';
+  const defining = pattern.interfaceFiles?.length ? pattern.interfaceFiles : pattern.files;
+  const usedBy = pattern.usedBy ?? [];
+  return (
+    <article
+      role="listitem" tabIndex={-1} data-pattern-id={pattern.id} data-pattern-status={pattern.status} data-highlighted={highlighted || undefined}
+      className={cn(
+        'flex min-w-0 flex-col rounded-[var(--radius-lg)] border border-edge bg-card px-4 pt-3.5 pb-1.5 outline-none focus-visible:outline-2 focus-visible:outline-primary max-md:px-3.5',
+        highlighted && 'border-primary ring-2 ring-primary/30',
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="relay-overline truncate text-muted-foreground">{pattern.category}</span>
+        <PatternTag status={pattern.status} />
+      </div>
+      <h3 className="m-0 mt-2 text-[15px] leading-5 font-semibold tracking-[-0.015em] wrap-anywhere">{pattern.title}</h3>
+      <p className="m-0 mt-1 mb-3 text-[13px] leading-[19px] text-muted-foreground wrap-anywhere">{pattern.rule}</p>
+      <dl className="m-0 mt-auto">
+        {defining.length > 0 && (
+          <Fact term={INTERFACE_CATEGORY.test(pattern.category) ? 'Interface' : 'Rule'}><Paths paths={defining} /></Fact>
+        )}
+        {usedBy.length > 0 && (
+          <Fact term="Used by" row>
+            {usedBy.map((name) => <code key={name} className="rounded-sm bg-foreground/6 px-1.5 font-mono text-[11.5px] leading-5 wrap-anywhere">{name}</code>)}
+          </Fact>
+        )}
+        {flagged && (
+          <Fact term="Drift">
+            <Paths paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
+            {pattern.driftNote && <span className="text-[12.5px] leading-[18px] text-muted-foreground wrap-anywhere">{pattern.driftNote}</span>}
+            <Button size="sm" icon="sparkles" className="my-1 max-md:w-full" onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern))}>
+              Fix with Lead
+            </Button>
+          </Fact>
+        )}
+      </dl>
+    </article>
+  );
+}
+
+export function PatternsTab({ projectId, patterns, highlightedId = null }: {
+  readonly projectId: string;
+  readonly patterns: readonly ArchitecturePattern[];
+  /** The pattern arrived at from the map. */
+  readonly highlightedId?: string | null;
+}) {
+  const [filter, setFilter] = useState<Filter>('all');
+  const phone = useMediaQuery(BELOW_MD);
+  if (patterns.length === 0) {
+    return <EmptyState icon="layers" title="No patterns yet" description="The AI review lists the approaches it spots in your code here." />;
+  }
+  const countOf = (value: Filter) => (value === 'all' ? patterns.length : patterns.filter((pattern) => pattern.status === value).length);
+  const shown = patterns.filter((pattern) => filter === 'all' || pattern.status === filter);
+  return (
+    <section aria-label="Design patterns" className="flex flex-col gap-3 tabular-nums">
+      <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+        <p className="m-0 text-[13px] text-muted-foreground">
+          <span className="font-medium text-foreground">{patterns.length} design {patterns.length === 1 ? 'pattern' : 'patterns'}</span>
+          {` · ${countOf('good')} solid · ${countOf('mixed')} drifting`}
+        </p>
+        <SegmentedControl
+          aria-label="Filter by status" size="sm" block={phone} value={filter} onValueChange={(next) => setFilter(next as Filter)}
+          items={FILTERS.map((each) => ({ ...each, count: countOf(each.value), disabled: countOf(each.value) === 0 }))}
+        />
+      </div>
+      <div role="list" className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {shown.map((pattern) => <PatternCard key={pattern.id} projectId={projectId} pattern={pattern} highlighted={pattern.id === highlightedId} />)}
+      </div>
+    </section>
+  );
+}

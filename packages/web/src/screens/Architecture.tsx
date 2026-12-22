@@ -1,12 +1,12 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CheckingCard, reviewErrorCopy, UpdateFailedCard } from '../components/architecture/MapStatus';
+import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
-import { PatternsGrid } from '../components/architecture/PatternsGrid';
+import { PatternsTab } from '../components/architecture/PatternsTab';
 import { resolveMapData } from '../components/architecture/system-map-layout';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
 import { isOpenFinding, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
-import { WorthFixingList } from '../components/architecture/WorthFixingList';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { Icon, Spinner } from '../components/relay/Icon';
@@ -159,6 +159,8 @@ function useScrollTo(focus: Focus | null, tab: ArchitectureTab) {
     const name = focus.attribute === 'findingKey' ? 'data-finding-key' : 'data-pattern-id';
     const row = Array.from(document.querySelectorAll<HTMLElement>(`[${name}]`)).find((each) => each.dataset[focus.attribute] === focus.value);
     row?.scrollIntoView?.({ block: 'center' });
+    // Only a pattern card takes focus itself; a finding row is opened instead.
+    row?.focus({ preventScroll: true });
   }, [focus, tab]);
 }
 
@@ -217,19 +219,17 @@ function WorkspaceTab(props: {
 }) {
   const { projectId, view, location, notices } = props;
   if (location.tab === 'map') return <MapTab projectId={projectId} view={view} location={location} notices={notices} />;
-  const patterns = view.patterns ?? [];
+  const focused = (attribute: Focus['attribute']) => (location.focus?.attribute === attribute ? location.focus.value : null);
   return (
     <Page>
       {notices}
       {location.tab === 'issues' ? (
-        <WorthFixingList
-          projectId={projectId} findings={view.findings} busyAction={props.busyAction} onKeepAsIs={props.onKeepAsIs}
-          focusKey={location.focus?.attribute === 'findingKey' ? location.focus.value : null}
+        <IssuesTab
+          projectId={projectId} view={view} busyAction={props.busyAction} onKeepAsIs={props.onKeepAsIs}
+          initialExpandedKey={focused('findingKey')}
         />
-      ) : patterns.length > 0 ? (
-        <PatternsGrid projectId={projectId} patterns={patterns} />
       ) : (
-        <EmptyState icon="layers" title="No patterns yet" description="The AI review lists the approaches it spots in your code here." />
+        <PatternsTab projectId={projectId} patterns={view.patterns ?? []} highlightedId={focused('patternId')} />
       )}
     </Page>
   );
