@@ -113,3 +113,24 @@ test('033 makes architecture opt-in: defaults to 0 without snapshots, backfills 
   expect(existing.prepare('SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1').get()).toEqual({ enabled: 1 });
   existing.close();
 });
+
+test('034 adds finding_count (backfilled from snapshot_json) and indexes architecture_snapshots by (window_days, scanned_at DESC, id DESC)', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 33));
+  const insert = db.prepare(`INSERT INTO architecture_snapshots
+    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+    VALUES (?, 'abc1234', ?, 10, 90, 5, 5, 1, 1, 0, 0, ?, ?)`);
+  insert.run('s-with-findings', 30, JSON.stringify({ findings: [{ key: 'a' }, { key: 'b' }, { key: 'c' }] }), 100);
+  insert.run('s-empty', 7, '{}', 200);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 33);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('SELECT id, finding_count AS findingCount FROM architecture_snapshots ORDER BY id').all()).toEqual([
+    { id: 's-empty', findingCount: 0 },
+    { id: 's-with-findings', findingCount: 3 },
+  ]);
+  expect(() => db.exec("UPDATE architecture_snapshots SET finding_count = -1 WHERE id = 's-empty'")).toThrow(/CHECK/);
+  const plan = (sql: string) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+  expect(plan('SELECT scanned_at, finding_count FROM architecture_snapshots WHERE window_days = 30 ORDER BY scanned_at DESC, id DESC LIMIT 12'))
+    .toContain('SEARCH architecture_snapshots USING INDEX architecture_snapshots_window_scanned');
+  db.close();
+});

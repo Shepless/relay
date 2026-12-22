@@ -746,8 +746,10 @@ export const TOOL_SCHEMAS = {
     runId: str('With `sliceId`: the run whose steps to show (default the newest).'),
     limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
-  architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map: health summary, tiered roles and boundary flows, patterns and drift, Bento tiles, plain-English findings, trend history, and changes since the last AI blueprint.', {}, {
+  architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map. Returns a compact summary (< 16 KB) by default; pass detail: "full" or includeFiles: true for per-part keyFiles and folderSummaries.', {}, {
     windowDays: int('Time window in days: 7, 30 (default), or 90.', 7, 90),
+    detail: choice(['summary', 'full'], 'Default "summary" returns a compact overview (< 16 KB). "full" includes per-part keyFiles and folderSummaries.'),
+    includeFiles: bool('Include per-part keyFiles and folderSummaries (equivalent to detail: "full").'),
   }),
   architecture: actionTool('Architecture', 'Enable or disable the Architecture map, scan the codebase (zero tokens), run incremental plain-English AI review on changed parts, or toggle "Keep as-is" on a finding.', ACTION_SETS.architecture),
   // A worker's own: its verdict and ticks (the step and dispatch are known from its session: it never names them)

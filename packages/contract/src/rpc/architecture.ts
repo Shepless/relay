@@ -46,6 +46,16 @@ const architectureFlowStep = object({
   topFile: nullable(string(1)),
 });
 
+const architectureFolderSummary = object({
+  folder: string(1),
+  label: string(1),
+  fileCount: count,
+  troubleCount: count,
+  watchCount: count,
+  tone,
+  topFiles: array(architectureFileMetric),
+});
+
 const architecturePart = object({
   id: string(1),
   name: string(1),
@@ -60,6 +70,8 @@ const architecturePart = object({
   overview: optional(string()),
   flowSteps: optional(array(architectureFlowStep)),
   topFiles: array(architectureFileMetric),
+  keyFiles: optional(array(architectureFileMetric)),
+  folderSummaries: optional(array(architectureFolderSummary)),
 });
 
 const architectureLink = object({
@@ -85,20 +97,6 @@ const architectureOutdatedDoc = object({
   reason: string(),
   detail: string(),
   daysOld: count,
-});
-
-const architectureBentoTile = object({
-  id: string(1),
-  kind: oneOf(['file', 'group']),
-  partId: string(1),
-  label: string(),
-  subtitle: string(),
-  weight: count,
-  tone,
-  path: string(1),
-  linkedFiles: array(string(1)),
-  edits: count,
-  failedBuilds: count,
 });
 
 const architectureFinding = object({
@@ -166,6 +164,7 @@ const architectureFlow = object({
   busy: boolean(),
   dashed: optional(boolean()),
   count: optional(count),
+  verified: optional(boolean()),
 });
 
 const architecturePattern = object({
@@ -193,6 +192,7 @@ const architectureHistoryPoint = object({
   troublePct: number({ integer: true, min: 0, max: 100 }),
   troubleCount: count,
   watchCount: count,
+  findingCount: optional(count),
   fileCount: count,
 });
 
@@ -259,9 +259,7 @@ const architectureView = object({
   flows: optional(array(architectureFlow)),
   patterns: optional(array(architecturePattern)),
   patternSummary: optional(architecturePatternSummary),
-  files: array(architectureFileMetric),
   coChangeGroups: array(architectureCoChangeGroup),
-  tiles: array(architectureBentoTile),
   findings: array(architectureFinding),
   history: array(architectureHistoryPoint),
   checking: architectureCheckingProgress,

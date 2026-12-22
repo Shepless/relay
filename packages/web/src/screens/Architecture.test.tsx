@@ -19,6 +19,11 @@ const setPhone = (matches: boolean) => {
   })) as unknown as typeof window.matchMedia;
 };
 
+const fileMetric = (
+  path: string, name: string, partId: string, folder: string, lines: number,
+  edits: number, failedBuilds: number, tone: 'calm' | 'watch' | 'trouble', subtitle: string,
+) => ({ path, name, partId, folder, lines, complexity: 1, edits, failedBuilds, imports: [], importedByCount: 0, tone, subtitle });
+
 const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
   enabled: true,
   hasSnapshot: true,
@@ -44,11 +49,18 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
   systemSummary: 'Web App talks to Host Server over one live connection. Each project runs in its own Project Engine.',
   review: { reviewCommitId: 'abc1234', reviewedAt: NOW - 4 * 60_000, model: 'sonnet', systemSummary: 'Web App talks to Host Server.' },
   parts: [
-    { id: 'web', name: 'Web App', path: 'packages/web', fileCount: 210, totalLines: 20_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'Screens, live updates & previews', topFiles: [] },
-    { id: 'server', name: 'Host Server', path: 'packages/server', fileCount: 64, totalLines: 9_000, troubleCount: 1, watchCount: 0, tone: 'trouble', statusLabel: '1 trouble spot', summary: 'Sign-in, AI accounts & web sockets', topFiles: [] },
-    { id: 'engine', name: 'Project Engine', path: 'packages/engine', fileCount: 142, totalLines: 18_000, troubleCount: 3, watchCount: 1, tone: 'watch', statusLabel: '3 trouble spots', summary: 'Builds slices, runs tests & chats', topFiles: [] },
-    { id: 'storage', name: 'Database & Files', path: 'packages/storage', fileCount: 58, totalLines: 7_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'SQLite tables & saved project files', topFiles: [] },
-    { id: 'contract', name: 'Shared Types', path: 'packages/contract', fileCount: 41, totalLines: 4_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'Data shapes shared by every part', topFiles: [] },
+    { id: 'web', name: 'Web App', path: 'packages/web', fileCount: 210, totalLines: 20_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'Screens, live updates & previews', topFiles: [fileMetric('packages/web/src/Work.tsx', 'Work.tsx', 'web', 'src', 620, 3, 0, 'calm', '620 lines · Stable')] },
+    { id: 'server', name: 'Host Server', path: 'packages/server', fileCount: 64, totalLines: 9_000, troubleCount: 1, watchCount: 0, tone: 'trouble', statusLabel: '1 trouble spot', summary: 'Sign-in, AI accounts & web sockets', topFiles: [fileMetric('packages/server/src/subscriptions.ts', 'subscriptions.ts', 'server', 'src', 706, 9, 3, 'trouble', '706 lines · 3 failed builds')] },
+    {
+      id: 'engine', name: 'Project Engine', path: 'packages/engine', fileCount: 142, totalLines: 18_000, troubleCount: 3, watchCount: 1, tone: 'watch', statusLabel: '3 trouble spots', summary: 'Builds slices, runs tests & chats',
+      topFiles: [
+        fileMetric('packages/engine/src/runner.ts', 'runner.ts', 'engine', 'src', 842, 14, 4, 'trouble', '842 lines · 4 failed builds'),
+        fileMetric('packages/engine/src/tools.ts', 'tools.ts', 'engine', 'src', 520, 12, 0, 'watch', 'Edited together 11 of 12 times'),
+        fileMetric('packages/engine/src/router.ts', 'router.ts', 'engine', 'src', 480, 2, 0, 'calm', '480 lines · Stable'),
+      ],
+    },
+    { id: 'storage', name: 'Database & Files', path: 'packages/storage', fileCount: 58, totalLines: 7_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'SQLite tables & saved project files', topFiles: [fileMetric('packages/storage/src/migrator.ts', 'migrator.ts', 'storage', 'src', 930, 1, 0, 'calm', '930 lines · Stable')] },
+    { id: 'contract', name: 'Shared Types', path: 'packages/contract', fileCount: 41, totalLines: 4_000, troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean', summary: 'Data shapes shared by every part', topFiles: [fileMetric('packages/contract/src/lifecycle.ts', 'lifecycle.ts', 'contract', 'src', 120, 1, 0, 'calm', 'Stable')] },
   ],
   links: [
     { from: 'web', to: 'server', count: 12, busy: false },
@@ -84,17 +96,7 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
     { id: 'one-job', category: 'Module structure', title: 'One job per orchestrator (< 600 lines)', rule: 'Core files stay focused instead of mixing unrelated jobs.', files: ['pipeline/runner.ts'], status: 'drifting', driftCount: 4, driftingFiles: ['previews/manager.ts', 'pipeline/adapters.ts', 'ChatFeed.tsx', 'SystemSettings.tsx'] },
   ],
   patternSummary: { consistentCount: 5, totalCount: 6, driftingCount: 1 },
-  files: [],
   coChangeGroups: [],
-  tiles: [
-    { id: 't-runner', kind: 'file', partId: 'engine', label: 'runner.ts', subtitle: '842 lines · 4 failed builds', weight: 842, tone: 'trouble', path: 'packages/engine/src/runner.ts', linkedFiles: [], edits: 14, failedBuilds: 4 },
-    { id: 't-tools', kind: 'group', partId: 'engine', label: 'tools.ts + 3 linked files', subtitle: 'Edited together 11 of 12 times', weight: 520, tone: 'watch', path: 'packages/engine/src/tools.ts', linkedFiles: ['packages/engine/src/registry.ts'], edits: 12, failedBuilds: 0 },
-    { id: 't-router', kind: 'file', partId: 'engine', label: 'router.ts', subtitle: '480 lines · Stable', weight: 480, tone: 'calm', path: 'packages/engine/src/router.ts', linkedFiles: [], edits: 2, failedBuilds: 0 },
-    { id: 't-sub', kind: 'file', partId: 'server', label: 'subscriptions.ts', subtitle: '706 lines · 3 failed builds', weight: 706, tone: 'trouble', path: 'packages/server/src/subscriptions.ts', linkedFiles: [], edits: 9, failedBuilds: 3 },
-    { id: 't-work', kind: 'file', partId: 'web', label: 'Work.tsx', subtitle: '620 lines · Stable', weight: 620, tone: 'calm', path: 'packages/web/src/Work.tsx', linkedFiles: [], edits: 3, failedBuilds: 0 },
-    { id: 't-migrator', kind: 'file', partId: 'storage', label: 'migrator.ts', subtitle: '930 lines · Stable', weight: 930, tone: 'calm', path: 'packages/storage/src/migrator.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
-    { id: 't-life', kind: 'file', partId: 'contract', label: 'lifecycle.ts', subtitle: 'Stable', weight: 120, tone: 'calm', path: 'packages/contract/src/lifecycle.ts', linkedFiles: [], edits: 1, failedBuilds: 0 },
-  ],
   findings: [
     {
       key: 'sub-trouble',
@@ -146,7 +148,6 @@ const emptyView = (over: Partial<ArchView> = {}): ArchView => sampleView({
   flows: [],
   patterns: [],
   patternSummary: { consistentCount: 0, totalCount: 0, driftingCount: 0 },
-  tiles: [],
   findings: [],
   history: [],
   ...over,
@@ -292,7 +293,7 @@ test('a checking poll cannot hide a failed Keep as-is request or change its retr
   const view = sampleView();
   const checking = { ...view.checking, active: true, total: 3, startedAt: NOW };
   await screen.answer('architecture.get', { ...view, checking });
-  click(body('button[data-bento-tile="t-sub"]')[0]);
+  click(body('button[data-bento-tile="packages/server/src/subscriptions.ts"]')[0]);
   click(btn('Keep as-is'));
   act(() => { vi.advanceTimersByTime(1_500); });
   expect(screen.calls('architecture.get')).toHaveLength(2);
@@ -314,7 +315,7 @@ test('bento lens switching updates labels and tile popover triggers Fix with Lea
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView());
 
-  click(body('button[data-bento-tile="t-sub"]')[0]);
+  click(body('button[data-bento-tile="packages/server/src/subscriptions.ts"]')[0]);
   const dialog = document.body.querySelector('[role="dialog"][aria-label="subscriptions.ts"]');
   expect(dialog?.textContent).toContain('Sign-in, plan limits and billing checks');
 
@@ -328,16 +329,16 @@ test('bento lens switching updates labels and tile popover triggers Fix with Lea
   });
   await screen.answer('architecture.act', sampleView());
 
-  click(body('button[data-bento-tile="t-sub"]')[0]);
+  click(body('button[data-bento-tile="packages/server/src/subscriptions.ts"]')[0]);
   click(body('[role="dialog"] button').find((el) => el.textContent?.includes('Fix with Lead')));
   expect(window.location.hash).toBe('#/p/p-a/lead');
   expect(pendingLeadDraft('p-a')).toContain('subscriptions.ts');
   expect(screen.calls('chat.send')).toEqual([]);
 
   click(btn('Most edited'));
-  expect(body('button[data-bento-tile="t-runner"]')[0]?.textContent).toContain('14 edits');
+  expect(body('button[data-bento-tile="packages/engine/src/runner.ts"]')[0]?.textContent).toContain('14 edits');
   click(btn('Size'));
-  expect(body('button[data-bento-tile="t-migrator"]')[0]?.textContent).toContain('930 lines · Stable');
+  expect(body('button[data-bento-tile="packages/storage/src/migrator.ts"]')[0]?.textContent).toContain('930 lines · Stable');
 });
 
 test('390px mobile renders compact jump labels, stacked blueprint, inline tile popover, and actions cleanly', async () => {
@@ -349,7 +350,7 @@ test('390px mobile renders compact jump labels, stacked blueprint, inline tile p
   expect(body('[data-blueprint-layout="stack"] [data-blueprint-tier]')).toHaveLength(4);
   expect(btn('Update blueprint (3)')).toBeDefined();
 
-  click(body('button[data-bento-tile="t-sub"]')[0]);
+  click(body('button[data-bento-tile="packages/server/src/subscriptions.ts"]')[0]);
   expect(document.body.querySelector('[role="dialog"][aria-label="subscriptions.ts"]')).not.toBeNull();
   act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
   expect(document.body.querySelector('[role="dialog"]')).toBeNull();
@@ -438,6 +439,10 @@ test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out o
       ],
       patternIds: ['push-views', 'one-job'],
     } : role)),
+    parts: sampleView().parts.map((part) => (part.id === 'engine' ? {
+      ...part,
+      keyFiles: [fileMetric('packages/engine/src/pipeline/runner.ts', 'runner.ts', 'engine', 'pipeline/', 842, 14, 4, 'trouble', '842 lines · 4 failed builds')],
+    } : part)),
     findings: [
       ...sampleView().findings,
       {
@@ -447,7 +452,6 @@ test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out o
         linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
       },
     ],
-    files: [{ path: 'packages/engine/src/pipeline/runner.ts', name: 'runner.ts', partId: 'engine', folder: 'pipeline/', lines: 842, complexity: 28, edits: 14, failedBuilds: 4, imports: [], importedByCount: 3, tone: 'trouble', subtitle: '842 lines · 4 failed builds' }],
   });
 
   setPhone(false);
@@ -494,8 +498,7 @@ test('?role=root shows only findings and patterns belonging to Repo Tools', asyn
   const path = 'scripts/release.ts';
   await screen.answer('architecture.get', {
     ...view,
-    parts: [...view.parts, { ...view.parts[1]!, id: 'root', name: 'Repo Tools', path: '.' }],
-    files: [{ path, name: 'release.ts', partId: 'root', folder: 'scripts/', lines: 706, complexity: 12, edits: 5, failedBuilds: 3, imports: [], importedByCount: 0, tone: 'trouble', subtitle: '706 lines' }],
+    parts: [...view.parts, { ...view.parts[1]!, id: 'root', name: 'Repo Tools', path: '.', topFiles: [fileMetric(path, 'release.ts', 'root', 'scripts/', 706, 5, 3, 'trouble', '706 lines')] }],
     findings: [...view.findings, { ...view.findings[0]!, key: 'release', subject: 'release.ts', path, partId: 'root' }],
     patterns: [
       { ...view.patterns![0]!, id: 'release-checks', files: [path] },

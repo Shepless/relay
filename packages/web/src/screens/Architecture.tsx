@@ -6,7 +6,7 @@ import { HealthStrip } from '../components/architecture/HealthStrip';
 import { enqueueLeadDraftHandoff } from '../components/architecture/lead-draft-handoff';
 import { PatternsGrid } from '../components/architecture/PatternsGrid';
 import { SystemBlueprint } from '../components/architecture/SystemBlueprint';
-import type { ArchitectureFinding, ArchitectureTile, ArchitectureView } from '../components/architecture/tone';
+import { tilesFromView, type ArchitectureFinding, type ArchitectureTile, type ArchitectureView } from '../components/architecture/tone';
 import { buildTileBrief, WorthFixingList } from '../components/architecture/WorthFixingList';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
@@ -132,7 +132,7 @@ function CheckingCard({ checking, cancelling, onCancel }: { readonly checking: A
 
 function BlueprintErrorCard({ projectId, view, error, onRetry }: { readonly projectId: string; readonly view: ArchitectureView; readonly error: string; readonly onRetry: () => void }) {
   const activeCount = view.findings.filter((f) => !f.keptAsIs).length;
-  const troubleTiles = view.tiles.filter((t) => t.tone === 'trouble').slice(0, 2);
+  const troubleTiles = tilesFromView(view).filter((t) => t.tone === 'trouble').slice(0, 2);
   const lastSha = view.reviewCommitId?.slice(0, 7);
   return (
     <section role="alert" aria-label="Blueprint update failed" className="grid grid-cols-1 gap-4 rounded-[var(--radius-lg)] border border-edge bg-card p-4 tabular-nums md:grid-cols-2">
@@ -276,7 +276,7 @@ function ArchitectureBody(props: {
       <SystemBlueprint view={activeView} selectedRoleId={props.selectedRoleId} onSelectRole={(roleId) => navigate(projectHref(projectId, 'architecture', { role: roleId }))} />
       <PatternsGrid projectId={projectId} patterns={activeView.patterns ?? []} />
       <div id="arch-map" className="scroll-mt-4">
-        <CodebaseBentoMap parts={activeView.parts} tiles={activeView.tiles} findings={activeView.findings} busyAction={busyAction !== null} onFixWithLead={props.onFixWithLead} onKeepAsIs={props.onKeepAsIs} />
+        <CodebaseBentoMap parts={activeView.parts} tiles={tilesFromView(activeView)} findings={activeView.findings} busyAction={busyAction !== null} onFixWithLead={props.onFixWithLead} onKeepAsIs={props.onKeepAsIs} />
       </div>
       <div id="arch-fixes" className="scroll-mt-4">
         <WorthFixingList projectId={projectId} findings={activeView.findings} busyAction={busyAction !== null} onKeepAsIs={props.onKeepAsIs} />

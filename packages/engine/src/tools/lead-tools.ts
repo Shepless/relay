@@ -263,10 +263,54 @@ function reminderTools(reminders: LeadAssemblyPlaces['reminders']): ToolParts {
   };
 }
 
-/** The `architecture_read` and `architecture` tools: cached codebase health map, zero-token scan, incremental AI review, and "Keep as-is" toggles. */
+const MAX_ARCH_SUMMARY_BYTES = 15_500;
+
+function compactArchitectureSummary(view: RpcOutput<'architecture.get'>) {
+  const base = {
+    enabled: view.enabled, hasSnapshot: view.hasSnapshot, commitSha: view.commitSha, reviewCommitId: view.reviewCommitId,
+    historyUnavailable: view.historyUnavailable, hasBuildHistory: view.hasBuildHistory ?? false, truncated: view.truncated,
+    windowDays: view.windowDays, scannedAt: view.scannedAt, fileCount: view.fileCount,
+    healthPct: view.healthPct, watchPct: view.watchPct, troublePct: view.troublePct,
+    troubleCount: view.troubleCount, watchCount: view.watchCount, cycleCount: view.cycleCount,
+    outdatedDocCount: view.outdatedDocCount, changedFiles: view.changedFiles, changedFilesSinceReview: view.changedFilesSinceReview,
+    systemSummary: view.systemSummary, review: view.review, patternSummary: view.patternSummary, checking: view.checking,
+    parts: view.parts.map(({ id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }) => (
+      { id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }
+    )),
+    links: view.links.slice(0, 20),
+    tiers: view.tiers ?? [],
+    roles: (view.roles ?? []).map(({ id, tierId, kind, optional, name, summary, paths, troubleCount, watchCount, tone, statusLabel, partId }) => (
+      { id, tierId, kind, optional, name, summary, paths: paths.slice(0, 2), troubleCount, watchCount, tone, statusLabel, partId }
+    )),
+    flows: (view.flows ?? []).slice(0, 20),
+    patterns: (view.patterns ?? []).slice(0, 12).map((p) => ({
+      id: p.id, category: p.category, title: p.title, status: p.status, driftCount: p.driftCount, driftingFiles: p.driftingFiles.slice(0, 3),
+    })),
+    findings: view.findings.filter((f) => !f.keptAsIs).slice(0, 15).map(({ key, kind, label, severity, path, partId, why, stats, source }) => (
+      { key, kind, label, severity, path, partId, why, stats, source }
+    )),
+    history: view.history.slice(-12),
+  };
+  if (JSON.stringify(base).length <= MAX_ARCH_SUMMARY_BYTES) return base;
+  const trimmed = {
+    ...base,
+    parts: base.parts.slice(0, 40),
+    roles: base.roles.slice(0, 20),
+    links: base.links.slice(0, 10),
+    flows: base.flows.slice(0, 10),
+    findings: base.findings.slice(0, 10),
+  };
+  if (JSON.stringify(trimmed).length <= MAX_ARCH_SUMMARY_BYTES) return trimmed;
+  return { ...trimmed, parts: trimmed.parts.slice(0, 16), roles: [], links: [], flows: [], patterns: trimmed.patterns.slice(0, 6), findings: trimmed.findings.slice(0, 6) };
+}
+
+/** The `architecture_read` and `architecture` tools: compact codebase architecture summary by default, full per-part files on demand, zero-token scan, atomic AI review, and "Keep as-is" toggles. */
 function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'architecture.act'>): ToolParts {
   return {
-    architecture_read: (args) => procedures['architecture.get'](input('architecture.get', args)),
+    architecture_read: async (args) => {
+      const view = await procedures['architecture.get'](input('architecture.get', args.windowDays === undefined ? {} : { windowDays: args.windowDays }));
+      return args.detail === 'full' || args.includeFiles === true ? view : compactArchitectureSummary(view);
+    },
     architecture: {
       set_enabled: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setEnabled', ...args })),
       scan: (args) => procedures['architecture.act'](input('architecture.act', { op: 'scan', ...args })),

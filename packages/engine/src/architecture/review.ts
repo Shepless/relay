@@ -1,5 +1,5 @@
-// Pure helpers for incremental plain-English architecture review: prompt building, strict JSON parsing,
-// jargon/markdown sanitization, deterministic sub-folder flow steps, and bounded prompt excerpts for AI builders.
+// Pure helpers for incremental plain-English architecture review: JSON parsing, jargon/markdown sanitization,
+// and deterministic sub-folder flow steps.
 import type { RpcOutput } from '@relay-v3/contract';
 import { groupTone, type ArchitectureScanSnapshot } from './scanner';
 
@@ -67,7 +67,6 @@ export interface ArchitectureReviewData {
   readonly semanticFindings?: readonly ArchitectureSemanticFinding[];
 }
 
-export const ARCH_PROMPT_MAX_CHARS = 1_600;
 const MAX_FLOW_STEPS = 6;
 const MAX_SYSTEM_SUMMARY_CHARS = 320;
 const MAX_PART_SUMMARY_CHARS = 120;
@@ -232,68 +231,91 @@ export function parseReviewResponse(
   };
 }
 
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+type ArchView = RpcOutput<'architecture.get'>;
+type FolderSummary = NonNullable<ArchView['parts'][number]['folderSummaries']>[number];
 
-function formatRoleExcerptLine(role: Pick<StoredBlueprintRole, 'name' | 'paths' | 'summary' | 'owns' | 'staysOutOf'>): string {
-  const pathTag = role.paths[0] ? ` (${role.paths[0]})` : '';
-  const owns = role.owns.slice(0, 2).map((b) => sanitizePlainEnglish(b.label, 42, 1)).filter(Boolean);
-  const avoids = role.staysOutOf.slice(0, 1).map((b) => sanitizePlainEnglish(b.label, 36, 1)).filter(Boolean);
-  const detail = owns.length > 0
-    ? `owns ${owns.join(', ')}${avoids.length > 0 ? `; not ${avoids[0]}` : ''}`
-    : sanitizePlainEnglish(role.summary, MAX_PART_SUMMARY_CHARS, 1);
-  return `- ${sanitizePlainEnglish(role.name, 40, 1)}${pathTag}: ${detail}`;
+const MAX_VIEW_BYTES = 38_000;
+const slimFile = (file: FileInput): FileInput => ({ ...file, imports: [] });
+const byRisk = (a: FileInput, b: FileInput): number =>
+  toneRank(b.tone) - toneRank(a.tone) || b.failedBuilds - a.failedBuilds || b.lines - a.lines || a.path.localeCompare(b.path);
+
+function folderSummariesFor(files: readonly FileInput[], limit: number, filesPerFolder: number): FolderSummary[] {
+  if (limit <= 0) return [];
+  const grouped = new Map<string, FileInput[]>();
+  for (const file of files) {
+    const folder = file.folder && file.folder !== '.' ? folderLabel(file.folder) : 'src/';
+    const list = grouped.get(folder) ?? [];
+    list.push(file);
+    grouped.set(folder, list);
+  }
+  return [...grouped.entries()]
+    .map(([folder, items]) => {
+      const troubleCount = items.filter((f) => f.tone === 'trouble').length;
+      const watchCount = items.filter((f) => f.tone === 'watch').length;
+      const tone: FolderSummary['tone'] = troubleCount > 0 ? 'trouble' : watchCount > 0 ? 'watch' : 'calm';
+      return { folder, label: humanizeFolder(folder), fileCount: items.length, troubleCount, watchCount, tone, topFiles: [...items].sort(byRisk).slice(0, filesPerFolder).map(slimFile) };
+    })
+    .sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.fileCount - a.fileCount || a.folder.localeCompare(b.folder))
+    .slice(0, limit);
 }
 
-function formatPatternExcerptLine(pattern: ArchitecturePattern): string {
-  const tag = pattern.status === 'drifting' && pattern.driftingFiles.length > 0
-    ? `drifting: ${pattern.driftingFiles.slice(0, 2).join(', ')}`
-    : pattern.status;
-  return `- [${tag}] ${sanitizePlainEnglish(pattern.title, 48, 1)}: ${sanitizePlainEnglish(pattern.rule, 96, 1)}`;
+/** Projects stored parts + files into compact per-part RPC entries (`topFiles`, `keyFiles`, `folderSummaries`, stripped `imports`). */
+export function compactPartsView(
+  parts: readonly PartInput[],
+  files: readonly FileInput[],
+  review: ArchitectureReviewData | null,
+): ArchView['parts'] {
+  const count = parts.length;
+  const maxTop = count > 20 ? 0 : count > 12 ? 3 : 6;
+  const maxKey = count > 20 ? 0 : count > 12 ? 6 : 12;
+  const maxFolders = count > 20 ? 0 : count > 12 ? 2 : 4;
+  const byPart = new Map<string, FileInput[]>();
+  for (const file of files) {
+    const list = byPart.get(file.partId) ?? [];
+    list.push(file);
+    byPart.set(file.partId, list);
+  }
+  return parts.map((part) => {
+    const ai = review?.parts[part.id];
+    const owned = [...(byPart.get(part.id) ?? [])].sort(byRisk);
+    return {
+      ...part, summary: ai?.summary || part.summary, ...(ai?.overview ? { overview: ai.overview } : {}),
+      flowSteps: count > 20 ? [] : buildPartFlowSteps(part, files, ai?.flowSteps),
+      topFiles: owned.slice(0, maxTop).map(slimFile),
+      keyFiles: owned.slice(0, maxKey).map(slimFile),
+      folderSummaries: folderSummariesFor(owned, maxFolders, count > 12 ? 2 : 3),
+    };
+  });
 }
 
-function buildExcerptSections(
-  snapshot: Pick<ArchitectureScanSnapshot, 'healthPct' | 'troubleCount' | 'cycleCount' | 'outdatedDocCount' | 'parts' | 'findings'>,
-  systemSummary: string | null,
-  suppressedKeys: ReadonlySet<string>,
-  partSummaries: Readonly<Record<string, string>>,
-  findingReasons: Readonly<Record<string, string>>,
-  roles: readonly Pick<StoredBlueprintRole, 'name' | 'paths' | 'summary' | 'owns' | 'staysOutOf'>[],
-  patterns: readonly ArchitecturePattern[],
-): string[] {
-  const health = `Health: ${snapshot.healthPct}% clean · ${plural(snapshot.troubleCount, 'trouble spot', 'trouble spots')} · ${plural(snapshot.cycleCount, 'circular import', 'circular imports')} · ${plural(snapshot.outdatedDocCount, 'outdated doc', 'outdated docs')}`;
-  const partLines = roles.length > 0
-    ? roles.slice(0, 6).map(formatRoleExcerptLine)
-    : snapshot.parts.slice(0, 8).map((part) => `- ${part.name} (${part.id}): ${sanitizePlainEnglish(partSummaries[part.id] || part.summary, MAX_PART_SUMMARY_CHARS, 1)} — ${part.statusLabel}`);
-  const patternLines = patterns.slice(0, 6).map(formatPatternExcerptLine);
-  const findingLines = snapshot.findings
-    .filter((f) => !suppressedKeys.has(f.key) && f.severity !== 'info')
-    .slice(0, 5)
-    .map((f) => `- ${f.path}: ${sanitizePlainEnglish(findingReasons[f.key] || f.why, MAX_FINDING_WHY_CHARS, 1)}`);
-  return [
-    health,
-    ...(systemSummary ? [sanitizePlainEnglish(systemSummary, MAX_SYSTEM_SUMMARY_CHARS, 2)] : []),
-    ...(partLines.length > 0 ? [roles.length > 0 ? 'Roles & boundaries:' : 'Parts:', ...partLines] : []),
-    ...(patternLines.length > 0 ? ['Patterns:', ...patternLines] : []),
-    ...(findingLines.length > 0 ? ['Active trouble spots:', ...findingLines] : []),
-  ];
-}
+const byPartPriority = (a: { readonly troubleCount: number; readonly watchCount: number }, b: { readonly troubleCount: number; readonly watchCount: number }): number =>
+  b.troubleCount - a.troubleCount || b.watchCount - a.watchCount;
 
-/** Builds a compact, deterministic, cache-stable Markdown excerpt of the latest snapshot for worker and Lead prompts. */
-export function formatArchitecturePromptExcerpt(
-  snapshot: Pick<ArchitectureScanSnapshot, 'healthPct' | 'troubleCount' | 'cycleCount' | 'outdatedDocCount' | 'parts' | 'findings'>,
-  systemSummary: string | null,
-  suppressedKeys: ReadonlySet<string>,
-  partSummaries: Readonly<Record<string, string>>,
-  findingReasons: Readonly<Record<string, string>>,
-  maxChars = ARCH_PROMPT_MAX_CHARS,
-  blueprint?: {
-    readonly roles?: readonly Pick<StoredBlueprintRole, 'name' | 'paths' | 'summary' | 'owns' | 'staysOutOf'>[];
-    readonly patterns?: readonly ArchitecturePattern[];
-  },
-): string {
-  const roles = blueprint?.roles ?? [];
-  const patterns = blueprint?.patterns ?? [];
-  if (snapshot.parts.length === 0 && roles.length === 0 && patterns.length === 0 && !systemSummary) return '';
-  const text = buildExcerptSections(snapshot, systemSummary, suppressedKeys, partSummaries, findingReasons, roles, patterns).join('\n');
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1).replace(/\n[^\n]*$/, '').trim()}…`;
+/** Bounds serialized `architecture.get` payloads under 40 KB even for 4,000-file / 100-package monorepos. */
+export function boundViewSize(view: ArchView): ArchView {
+  if (JSON.stringify(view).length <= MAX_VIEW_BYTES) return view;
+  const stripped: ArchView = {
+    ...view,
+    parts: view.parts.map((part) => ({ ...part, topFiles: [], keyFiles: [], folderSummaries: [], flowSteps: [] })),
+    cycles: view.cycles.slice(0, 10),
+    coChangeGroups: view.coChangeGroups.slice(0, 10),
+  };
+  if (JSON.stringify(stripped).length <= MAX_VIEW_BYTES) return stripped;
+  const compact: ArchView = {
+    ...stripped,
+    links: stripped.links.slice(0, 30),
+    changedPathsSinceReview: stripped.changedPathsSinceReview.slice(0, 20),
+    findings: stripped.findings.slice(0, 30),
+    roles: [...(stripped.roles ?? [])].sort(byPartPriority).slice(0, 30).map((role) => ({ ...role, owns: [], staysOutOf: [], flowSteps: [], patternIds: [] })),
+    flows: (stripped.flows ?? []).slice(0, 30),
+  };
+  if (JSON.stringify(compact).length <= MAX_VIEW_BYTES) return compact;
+  return {
+    ...compact,
+    parts: [...compact.parts].sort(byPartPriority).slice(0, 40),
+    roles: (compact.roles ?? []).slice(0, 20),
+    flows: (compact.flows ?? []).slice(0, 20),
+    links: compact.links.slice(0, 20),
+    findings: compact.findings.slice(0, 20),
+  };
 }

@@ -1,6 +1,6 @@
 // Code-reading AI Architect blueprint engine: deterministic fallback tiers/roles/flows from static parts+links,
 // grounded read-only ACP prompt construction, strict JSON parsing with jargon stripping and repo-path verification,
-// incremental merge across unchanged roles/patterns/findings, and finding fusion preserving live vital signs.
+// atomic full-replacement blueprint merges with flow verification against scanned links, and finding fusion.
 import type { RpcOutput } from '@relay-v3/contract';
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -20,7 +20,8 @@ type ViewFinding = RpcOutput<'architecture.get'>['findings'][number];
 type PatternSummary = NonNullable<RpcOutput<'architecture.get'>['patternSummary']>;
 type CheckingStep = NonNullable<RpcOutput<'architecture.get'>['checking']['steps']>[number];
 
-const BLUEPRINT_VERSION = 3;
+const BLUEPRINT_VERSION = 4;
+const SMALL_REPO_FILE_THRESHOLD = 25;
 const MAX_TIERS = 4;
 const MAX_ROLES = 12;
 const MAX_FLOWS = 20;
@@ -159,20 +160,32 @@ export function buildFallbackBlueprint(
     return {
       id: `${l.from}->${l.to}`, fromRoleId: l.from, toRoleId: l.to,
       label: target.kind === 'shared' ? `Shared types (${l.count})` : `${l.count} ${l.count === 1 ? 'link' : 'links'}`,
-      busy: l.busy, dashed: target.kind === 'shared', count: l.count,
+      busy: l.busy, dashed: target.kind === 'shared', count: l.count, verified: true,
     };
   });
   return { tiers: [...tierMap.values()].sort((a, b) => a.order - b.order), roles, flows };
 }
 
-/** Builds a grounded prompt instructing the read-only Architect ACP session to inspect real code before emitting JSON. */
+function priorBlueprintLines(prior: ArchitectureReviewData | null | undefined): string[] {
+  if (!prior) return [];
+  const all = [
+    ...(prior.roles ?? []).slice(0, MAX_ROLES).map((r) => `- role id="${r.id}" name="${r.name}" tier="${r.tierId}" partId="${r.partId ?? 'none'}"`),
+    ...(prior.patterns ?? []).slice(0, MAX_PATTERNS).map((p) => `- pattern id="${p.id}" title="${p.title}" status="${p.status}"`),
+    ...(prior.semanticFindings ?? []).slice(0, 12).map((f) => `- finding key="${f.key}" path="${f.path}" severity="${f.severity}"`),
+  ];
+  return all.length > 0 ? ['', 'Current blueprint (keep stable IDs for unchanged items; omit removed ones):', ...all] : [];
+}
+
+/** Builds a domain-neutral prompt instructing the read-only Architect ACP session to inspect real code before emitting JSON. */
 export function buildBlueprintPrompt(input: {
   readonly inventory: RepoInventory; readonly repoParts: readonly PartInput[];
   readonly targetParts: readonly PartInput[]; readonly targetFiles: readonly FileInput[];
   readonly targetFindings: readonly StaticFinding[]; readonly links: readonly LinkInput[];
-  readonly changedPaths: readonly string[]; readonly existingRoleIds: readonly string[];
-  readonly existingPatternIds: readonly string[]; readonly isIncremental: boolean;
+  readonly changedPaths: readonly string[]; readonly isIncremental: boolean;
+  readonly priorReview?: ArchitectureReviewData | null;
 }): string {
+  const fileCount = input.repoParts.reduce((sum, p) => sum + p.fileCount, 0) || input.targetFiles.length;
+  const patternTarget = fileCount < SMALL_REPO_FILE_THRESHOLD ? '0-3 discovered conventions (0 is fine for small repos)' : '3-8 discovered patterns & conventions';
   const hotspots = [...input.targetFiles]
     .sort((a, b) => b.failedBuilds - a.failedBuilds || b.importedByCount - a.importedByCount || b.complexity - a.complexity || b.lines - a.lines)
     .slice(0, 10);
@@ -188,9 +201,9 @@ export function buildBlueprintPrompt(input: {
     'Step 2 — Return ONLY one valid JSON object (no prose outside JSON, no Markdown formatting, no CS jargon like AST, cyclomatic, SCC, Tarjan, coupling, cohesion, fan-in, fan-out, monolithic, or heuristic).',
     '- Cite ONLY real repository paths that you inspected or that appear below.',
     '- Keep every summary and rule in crisp plain English for a product owner.',
-    input.isIncremental
-      ? `- Incremental update: return updated entries for changed roles/patterns/findings; unchanged IDs (${input.existingRoleIds.slice(0, 8).join(', ') || 'none'}; patterns: ${input.existingPatternIds.slice(0, 8).join(', ') || 'none'}) are preserved automatically.`
-      : '- Build the full tiered blueprint: 1-4 vertical tiers, clear role boundaries (Owns vs Stays out of), labeled boundary flows, 3-8 discovered Patterns & conventions, and any semantic smells.',
+    `- Return a non-empty systemSummary and at least 1 valid role. Return the COMPLETE current set of tiers, roles, flows, patterns (${patternTarget}), and semanticFindings — your reply atomically replaces prior lists so renamed or obsolete items are removed.`,
+    ...(input.isIncremental ? ['- Reuse existing role/pattern IDs from "Current blueprint" where the concept is unchanged.'] : []),
+    ...priorBlueprintLines(input.priorReview),
     '',
     'Discovered parts:',
     ...input.repoParts.map((p) => `- ${p.id}: ${p.name} at ${p.path} (${p.fileCount} files, ${p.troubleCount} trouble, ${p.watchCount} watch)`),
@@ -198,7 +211,7 @@ export function buildBlueprintPrompt(input: {
     ...(input.targetParts.length > 0 ? ['', 'Parts to describe:', ...input.targetParts.map((p) => `- id="${p.id}" path="${p.path}" top=[${p.topFiles.slice(0, 4).map((f) => f.path).join(', ')}]`)] : []),
     ...(input.targetFindings.length > 0 ? ['', 'Findings to explain (1 sentence each):', ...input.targetFindings.slice(0, 16).map((f) => `- key="${f.key}" path="${f.path}" label="${f.label}" stats="${f.stats}"`)] : []),
     '',
-    'JSON shape (example names only; every partId and "parts" key must be an id from "Discovered parts"): {"systemSummary":"<=2 plain sentences","tiers":[{"id":"client","order":1,"label":"Client","subtitle":"What people see"}],"roles":[{"id":"storefront","tierId":"client","kind":"internal|external|shared","optional":false,"name":"Storefront","summary":"1 short phrase","overview":"1-2 sentences","paths":["apps/storefront"],"owns":[{"label":"Checkout pages","detail":"optional note"}],"staysOutOf":[{"label":"Payment rules","detail":"Orders API"}],"flowSteps":[{"order":1,"title":"Step","summary":"1 short phrase","file":"path"}],"patternIds":["one-api-client"],"partId":"apps/storefront"}],"flows":[{"id":"storefront->orders-api","fromRoleId":"storefront","toRoleId":"orders-api","label":"Places orders","busy":false,"dashed":false}],"patterns":[{"id":"one-api-client","category":"Data access","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"consistent|drifting","driftingFiles":["path"]}],"semanticFindings":[{"key":"unique-key","kind":"pattern_drift|duplicated_logic|boundary_leak|mixed_responsibilities","label":"Short label","severity":"trouble|watch|info","subject":"file","path":"path","why":"1 plain sentence","linkedFiles":["path"]}],"parts":{"apps/storefront":{"summary":"","overview":"","flowSteps":[{"folder":"dir/","name":"","summary":""}]}},"findings":{"findingKey":"1 plain sentence"}}',
+    'JSON shape (example names only; every partId and "parts" key must be an id from "Discovered parts"): {"systemSummary":"<=2 plain sentences","tiers":[{"id":"ui","order":1,"label":"Interface","subtitle":"What people use"}],"roles":[{"id":"storefront","tierId":"ui","kind":"internal|external|shared","optional":false,"name":"Storefront","summary":"1 short phrase","overview":"1-2 sentences","paths":["apps/storefront"],"owns":[{"label":"Checkout pages","detail":"optional note"}],"staysOutOf":[{"label":"Payment rules","detail":"Billing module"}],"flowSteps":[{"order":1,"title":"Step","summary":"1 short phrase","file":"path"}],"patternIds":["one-client"],"partId":"apps/storefront"}],"flows":[{"id":"storefront->billing","fromRoleId":"storefront","toRoleId":"billing","label":"Submits orders","busy":false,"dashed":false}],"patterns":[{"id":"one-client","category":"Data access","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"consistent|drifting","driftingFiles":["path"]}],"semanticFindings":[{"key":"unique-key","kind":"pattern_drift|duplicated_logic|boundary_leak|mixed_responsibilities","label":"Short label","severity":"trouble|watch|info","subject":"file","path":"path","why":"1 plain sentence","linkedFiles":["path"]}],"parts":{"apps/storefront":{"summary":"","overview":"","flowSteps":[{"folder":"dir/","name":"","summary":""}]}},"findings":{"findingKey":"1 plain sentence"}}',
   ];
   return lines.join('\n');
 }
@@ -296,23 +309,32 @@ function parseFlows(raw: unknown): ArchitectureFlow[] {
   return out;
 }
 
+function patternDriftOf(entry: Record<string, unknown>, inventory: RepoInventory, files: readonly string[]) {
+  const raw = Array.isArray(entry.driftingFiles) ? entry.driftingFiles : [];
+  const driftingFiles = uniqueValidPaths(raw, inventory, MAX_LIST_PATHS);
+  const unresolved = raw.length > 0 && driftingFiles.length < raw.length;
+  if (files.length === 0 && driftingFiles.length === 0 && unresolved) return null;
+  const isDrifting = driftingFiles.length > 0 || entry.status === 'drifting' || unresolved;
+  return { status: (isDrifting ? 'drifting' : 'consistent') as ArchitecturePattern['status'], driftCount: driftingFiles.length, driftingFiles };
+}
+function parsePatternEntry(item: unknown, inventory: RepoInventory): ArchitecturePattern | null {
+  if (!item || typeof item !== 'object') return null;
+  const entry = item as Record<string, unknown>;
+  const title = sanitizePlainEnglish(entry.title, 72, 1);
+  const id = slugifyId(entry.id) || slugifyId(title);
+  if (!id || !title) return null;
+  const files = uniqueValidPaths(entry.files, inventory, 6);
+  const drift = patternDriftOf(entry, inventory, files);
+  if (!drift) return null;
+  return { id, category: sanitizePlainEnglish(entry.category, 32, 1) || 'Convention', title, rule: sanitizePlainEnglish(entry.rule, 180, 1), files, ...drift };
+}
 function parsePatterns(raw: unknown, inventory: RepoInventory): ArchitecturePattern[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: ArchitecturePattern[] = [];
   for (const item of raw.slice(0, MAX_PATTERNS)) {
-    if (!item || typeof item !== 'object') continue;
-    const entry = item as Record<string, unknown>;
-    const title = sanitizePlainEnglish(entry.title, 72, 1);
-    const id = slugifyId(entry.id) || slugifyId(title);
-    if (!id || !title || seen.has(id)) continue;
-    seen.add(id);
-    const driftingFiles = uniqueValidPaths(entry.driftingFiles, inventory, MAX_LIST_PATHS);
-    out.push({
-      id, category: sanitizePlainEnglish(entry.category, 32, 1) || 'Convention', title,
-      rule: sanitizePlainEnglish(entry.rule, 180, 1), files: uniqueValidPaths(entry.files, inventory, 6),
-      status: driftingFiles.length > 0 ? 'drifting' : 'consistent', driftCount: driftingFiles.length, driftingFiles,
-    });
+    const pattern = parsePatternEntry(item, inventory);
+    if (pattern && !seen.has(pattern.id)) { seen.add(pattern.id); out.push(pattern); }
   }
   return out;
 }
@@ -337,15 +359,21 @@ function parseSemanticEntry(item: unknown, inventory: RepoInventory): Architectu
   };
 }
 
+function sortAndCapSemantic(items: readonly ArchitectureSemanticFinding[]): ArchitectureSemanticFinding[] {
+  return [...items]
+    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || a.key.localeCompare(b.key))
+    .slice(0, MAX_SEMANTIC_FINDINGS);
+}
+
 function parseSemanticFindings(raw: unknown, inventory: RepoInventory): ArchitectureSemanticFinding[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: ArchitectureSemanticFinding[] = [];
-  for (const item of raw.slice(0, MAX_SEMANTIC_FINDINGS)) {
+  for (const item of raw) {
     const finding = parseSemanticEntry(item, inventory);
     if (finding && !seen.has(finding.key)) { seen.add(finding.key); out.push(finding); }
   }
-  return out;
+  return sortAndCapSemantic(out);
 }
 
 /** Parses and sanitizes the Architect JSON response, dropping any cited paths absent from the real repo inventory. */
@@ -361,61 +389,52 @@ export function parseBlueprintResponse(raw: string, validPartIds: ReadonlySet<st
   return { ...legacy, hasBlueprint: tiers.length > 0 || roles.length > 0 || patterns.length > 0 || semanticFindings.length > 0, tiers, roles, flows, patterns, semanticFindings };
 }
 
-function mergeById<T extends { readonly id: string }>(prior: readonly T[] | undefined, next: readonly T[]): T[] {
-  const map = new Map<string, T>((prior ?? []).map((item) => [item.id, item]));
-  for (const item of next) map.set(item.id, item);
-  return [...map.values()];
-}
 function mergeRecord<T>(prior: Readonly<Record<string, T>> | undefined, next: Readonly<Record<string, T>>, validKeys: ReadonlySet<string>): Record<string, T> {
   const merged: Record<string, T> = {};
   for (const [key, value] of Object.entries(prior ?? {})) if (validKeys.has(key)) merged[key] = value;
   return { ...merged, ...next };
 }
-
-const nonEmpty = <T>(key: string, list: readonly T[]) => (list.length > 0 ? { [key]: list } : {});
-
-function mergeSemantic(prior: readonly ArchitectureSemanticFinding[] | undefined, next: readonly ArchitectureSemanticFinding[], changedPaths: readonly string[], inventory: RepoInventory) {
-  const changed = new Set(changedPaths);
-  const nextPaths = new Set(next.map((f) => f.path));
-  const kept = (prior ?? []).filter((f) => !changed.has(f.path) && !nextPaths.has(f.path) && normalizeRepoPath(f.path, inventory) !== null);
-  return [...kept, ...next].slice(0, MAX_SEMANTIC_FINDINGS);
+function verifyFlows(flows: readonly ArchitectureFlow[], roles: readonly StoredBlueprintRole[], links: readonly LinkInput[]): ArchitectureFlow[] {
+  const roleById = new Map(roles.map((r) => [r.id, r]));
+  const linkCounts = new Map(links.map((l) => [`${l.from}\0${l.to}`, l.count]));
+  return flows.flatMap((flow) => {
+    const fromRole = roleById.get(flow.fromRoleId);
+    const toRole = roleById.get(flow.toRoleId);
+    if (!fromRole || !toRole) return [];
+    const linkCount = fromRole.partId && toRole.partId ? linkCounts.get(`${fromRole.partId}\0${toRole.partId}`) : undefined;
+    return [{ ...flow, verified: linkCount !== undefined, ...(linkCount !== undefined ? { count: linkCount } : {}) }];
+  });
+}
+function priorBlueprintFields(prior: ArchitectureReviewData | null, links: readonly LinkInput[]): Partial<ArchitectureReviewData> {
+  if (!prior || (!prior.blueprintVersion && !prior.roles?.length)) return {};
+  return {
+    ...(prior.blueprintVersion ? { blueprintVersion: prior.blueprintVersion } : {}),
+    ...(prior.tiers ? { tiers: prior.tiers } : {}), ...(prior.roles ? { roles: prior.roles } : {}),
+    ...(prior.flows ? { flows: verifyFlows(prior.flows, prior.roles ?? [], links) } : {}),
+    ...(prior.patterns ? { patterns: prior.patterns } : {}), ...(prior.semanticFindings ? { semanticFindings: prior.semanticFindings } : {}),
+  };
+}
+function blueprintFields(prior: ArchitectureReviewData | null, parsed: ParsedBlueprintResponse, links: readonly LinkInput[]): Partial<ArchitectureReviewData> {
+  if (!parsed.hasBlueprint) return priorBlueprintFields(prior, links);
+  return { blueprintVersion: BLUEPRINT_VERSION, tiers: parsed.tiers, roles: parsed.roles, flows: verifyFlows(parsed.flows, parsed.roles, links), patterns: parsed.patterns, semanticFindings: sortAndCapSemantic(parsed.semanticFindings) };
 }
 
-const pickOrPrior = <T>(next: readonly T[], prior: readonly T[] | undefined): readonly T[] => (next.length > 0 ? next : (prior ?? []));
+const keep = <T>(next: T | null | undefined, prior: T | null | undefined, fallback: T): T => next || prior || fallback;
 
-function mergeFlows(prior: readonly ArchitectureFlow[] | undefined, next: readonly ArchitectureFlow[], roles: readonly StoredBlueprintRole[]): ArchitectureFlow[] {
-  const roleIds = new Set(roles.map((r) => r.id));
-  const raw = next.length > 0 ? mergeById(prior, next) : (prior ?? []);
-  return raw.filter((f) => roleIds.has(f.fromRoleId) && roleIds.has(f.toRoleId));
-}
-
-function blueprintFields(
-  prior: ArchitectureReviewData | null, parsed: ParsedBlueprintResponse,
-  changedPaths: readonly string[], inventory: RepoInventory,
-): Partial<ArchitectureReviewData> {
-  const tiers = pickOrPrior(parsed.tiers, prior?.tiers);
-  const roles = mergeById(prior?.roles, parsed.roles);
-  const flows = mergeFlows(prior?.flows, parsed.flows, roles);
-  const patterns = mergeById(prior?.patterns, parsed.patterns);
-  const semanticFindings = mergeSemantic(prior?.semanticFindings, parsed.semanticFindings, changedPaths, inventory);
-  const versioned = parsed.hasBlueprint || prior?.blueprintVersion ? { blueprintVersion: BLUEPRINT_VERSION } : {};
-  return { ...versioned, ...nonEmpty('tiers', tiers), ...nonEmpty('roles', roles), ...nonEmpty('flows', flows), ...nonEmpty('patterns', patterns), ...nonEmpty('semanticFindings', semanticFindings) };
-}
-
-/** Merges an incremental Architect pass into prior review/blueprint data without dropping untouched roles or patterns. */
+/** Atomically replaces blueprint arrays (tiers, roles, flows, patterns, semanticFindings) while preserving untouched part/finding notes. */
 export function mergeBlueprintData(params: {
   readonly prior: ArchitectureReviewData | null; readonly parsed: ParsedBlueprintResponse;
   readonly nextCommitSha: string | null; readonly reviewedAt: number; readonly model: string | null;
   readonly unchangedPartIds: ReadonlySet<string>; readonly unchangedFindingKeys: ReadonlySet<string>;
-  readonly changedPaths: readonly string[]; readonly inventory: RepoInventory;
+  readonly links?: readonly LinkInput[];
 }): ArchitectureReviewData {
   const { prior, parsed } = params;
   return {
-    reviewCommitId: params.nextCommitSha ?? prior?.reviewCommitId ?? null, reviewedAt: params.reviewedAt,
-    model: params.model ?? prior?.model ?? null, systemSummary: parsed.systemSummary || prior?.systemSummary || '',
+    reviewCommitId: keep(params.nextCommitSha, prior?.reviewCommitId, null), reviewedAt: params.reviewedAt,
+    model: keep(params.model, prior?.model, null), systemSummary: keep(parsed.systemSummary, prior?.systemSummary, ''),
     parts: mergeRecord(prior?.parts, parsed.parts, params.unchangedPartIds),
     findings: mergeRecord(prior?.findings, parsed.findings, params.unchangedFindingKeys),
-    ...blueprintFields(prior, parsed, params.changedPaths, params.inventory),
+    ...blueprintFields(prior, parsed, params.links ?? []),
   };
 }
 
@@ -490,14 +509,14 @@ export function resolveBlueprintView(
   const base = blueprintSource(stored, review);
   const partById = new Map(stored.parts.map((p) => [p.id, p]));
   const patterns = [...(review?.patterns ?? [])];
-  const roleIds = new Set(base.roles.map((r) => r.id));
   const tiers = [...base.tiers];
   const tierIds = new Set(tiers.map((t) => t.id));
   const roles = base.roles.map((role) => {
     if (!tierIds.has(role.tierId)) { tiers.push({ id: role.tierId, order: tiers.length + 1, label: role.tierId, subtitle: '' }); tierIds.add(role.tierId); }
     return { ...role, ...roleHealth(role, partById, findings) };
   });
-  return { tiers: tiers.sort((a, b) => a.order - b.order), roles, flows: base.flows.filter((f) => roleIds.has(f.fromRoleId) && roleIds.has(f.toRoleId)), patterns, patternSummary: computePatternSummary(patterns) };
+  const flows = verifyFlows(base.flows, base.roles, stored.links);
+  return { tiers: tiers.sort((a, b) => a.order - b.order), roles, flows, patterns, patternSummary: computePatternSummary(patterns) };
 }
 
 const PCT_FOR_STAGE = { done: 100, writing: 88 } as const;

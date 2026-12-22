@@ -7,7 +7,6 @@ import {
   extractToolCallLabel, fuseFindings, mergeBlueprintData, normalizeRepoPath,
   parseBlueprintResponse, resolveBlueprintView,
 } from './blueprint';
-import { ARCH_PROMPT_MAX_CHARS, formatArchitecturePromptExcerpt } from './review';
 import type { ArchitectureScanSnapshot } from './scanner';
 
 const cleanups: (() => void)[] = [];
@@ -43,13 +42,13 @@ function makeInventory() {
   return { repoDir, recordsDir, inventory: buildRepoInventory(repoDir, SAMPLE_FILES, SAMPLE_PARTS, recordsDir) };
 }
 
-test('buildFallbackBlueprint synthesizes ordered tiers, roles, and boundary flows from static parts and links', () => {
+test('buildFallbackBlueprint synthesizes ordered tiers, roles, and verified boundary flows from static parts and links', () => {
   const bp = buildFallbackBlueprint(SAMPLE_PARTS, SAMPLE_LINKS, SAMPLE_FILES);
   expect(bp.tiers.map((t) => t.id)).toEqual(['client', 'service', 'foundation']);
   expect(bp.roles.find((r) => r.id === 'contract')?.kind).toBe('shared');
   expect(bp.flows).toEqual([
-    expect.objectContaining({ fromRoleId: 'web', toRoleId: 'server', busy: true, dashed: false }),
-    expect.objectContaining({ fromRoleId: 'web', toRoleId: 'contract', busy: false, dashed: true }),
+    expect.objectContaining({ fromRoleId: 'web', toRoleId: 'server', busy: true, dashed: false, verified: true, count: 6 }),
+    expect.objectContaining({ fromRoleId: 'web', toRoleId: 'contract', busy: false, dashed: true, verified: true, count: 12 }),
   ]);
 
   const view = resolveBlueprintView({ parts: SAMPLE_PARTS, links: SAMPLE_LINKS, files: SAMPLE_FILES }, null, []);
@@ -57,8 +56,34 @@ test('buildFallbackBlueprint synthesizes ordered tiers, roles, and boundary flow
   expect(view.patternSummary).toEqual({ consistentCount: 0, totalCount: 0, driftingCount: 0 });
 });
 
-test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucinated files, and recomputes pattern drift', () => {
-  const { inventory, repoDir, recordsDir } = makeInventory();
+test('buildBlueprintPrompt is domain-neutral, scales convention count for small repos, and includes compact prior context', () => {
+  const { inventory, recordsDir } = makeInventory();
+  const prompt = buildBlueprintPrompt({
+    inventory, repoParts: SAMPLE_PARTS, targetParts: SAMPLE_PARTS, targetFiles: SAMPLE_FILES,
+    targetFindings: [], links: SAMPLE_LINKS, changedPaths: ['packages/server/src/main.ts'],
+    isIncremental: true,
+    priorReview: {
+      reviewCommitId: 'aaa1111', reviewedAt: 1, model: 'claude/sonnet', systemSummary: 'Prior summary.', parts: {}, findings: {},
+      roles: [{ id: 'ui-role', tierId: 'ui', kind: 'internal', optional: false, name: 'UI', summary: 'Views', paths: ['packages/web'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'web' }],
+      patterns: [{ id: 'p-old', category: 'Style', title: 'Single client', rule: 'Use one client.', files: [], status: 'drifting', driftCount: 1, driftingFiles: ['packages/server/src/main.ts'] }],
+    },
+  });
+  expect(prompt).toContain('strict read-only mode');
+  expect(prompt).toContain('atomically replaces prior lists');
+  expect(prompt).toContain('role id="ui-role" name="UI"');
+  expect(prompt).toContain('pattern id="p-old" title="Single client" status="drifting"');
+  expect(prompt.slice(prompt.indexOf('JSON shape'))).not.toMatch(/packages\/web|Engine|\/ws|push-views|Host Server/);
+  expect(prompt).toContain(join(recordsDir, 'docs', 'rules.md'));
+
+  const smallPrompt = buildBlueprintPrompt({
+    inventory, repoParts: [{ ...SAMPLE_PARTS[0]!, fileCount: 12 }], targetParts: [], targetFiles: SAMPLE_FILES,
+    targetFindings: [], links: [], changedPaths: [], isIncremental: false,
+  });
+  expect(smallPrompt).toContain('0-3 discovered conventions');
+});
+
+test('parseBlueprintResponse validates paths, keeps unresolved drift as drifting, and sorts trouble findings ahead of watch before capping', () => {
+  const { inventory, repoDir } = makeInventory();
   expect(inventory.manifests).toContain('package.json');
   expect(normalizeRepoPath('docs', inventory)).toBeNull();
   expect(normalizeRepoPath('docs/rules.md', inventory)).toBeNull();
@@ -66,16 +91,14 @@ test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucin
   expect(normalizeRepoPath('packages/web/src/App.tsx', inventory)).toBe('packages/web/src/App.tsx');
   expect(normalizeRepoPath('src/App.tsx', inventory)).toBe('packages/web/src/App.tsx');
 
-  const prompt = buildBlueprintPrompt({
-    inventory, repoParts: SAMPLE_PARTS, targetParts: SAMPLE_PARTS, targetFiles: SAMPLE_FILES,
-    targetFindings: [], links: SAMPLE_LINKS, changedPaths: ['packages/server/src/main.ts'],
-    existingRoleIds: [], existingPatternIds: [], isIncremental: false,
-  });
-  expect(prompt).toContain('strict read-only mode');
-  expect(prompt.slice(prompt.indexOf('JSON shape'))).not.toMatch(/packages\/web|Engine|\/ws|push-views/);
-  expect(prompt).toContain(join(recordsDir, 'docs', 'rules.md'));
-  expect(prompt).toContain('packages/server/src/main.ts');
-
+  const watchFindings = Array.from({ length: 22 }, (_, i) => ({
+    key: `w-${i}`, kind: 'pattern_drift', label: 'Drift', severity: 'watch', subject: 'App.tsx',
+    path: 'packages/web/src/App.tsx', why: `Watch item ${i}.`, linkedFiles: [],
+  }));
+  const troubleFinding = {
+    key: 't-critical', kind: 'boundary_leak', label: 'Boundary leak', severity: 'trouble', subject: 'main.ts',
+    path: 'packages/server/src/main.ts', why: 'Reads **high coupling** directly.', linkedFiles: ['packages/web/src/App.tsx', 'fake.ts'],
+  };
   const parsed = parseBlueprintResponse(JSON.stringify({
     systemSummary: '**Web App** talks to Host Server. High cyclomatic complexity stays isolated.',
     tiers: [{ id: 'client', order: 1, label: 'Client', subtitle: 'Browser' }],
@@ -88,16 +111,18 @@ test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucin
         { order: 1, title: 'Render', summary: 'Draws UI', file: 'packages/web/src/App.tsx' },
         { order: 2, title: 'Ghost', summary: 'Dropped', file: 'packages/web/src/Missing.tsx' },
       ],
-      patternIds: ['push-views'], partId: 'web',
+      patternIds: ['p-drift'], partId: 'web',
     }],
-    flows: [{ id: 'web->server', fromRoleId: 'web', toRoleId: 'server', label: 'Live RPC (/ws)', busy: true, dashed: false }],
+    flows: [{ id: 'web->server', fromRoleId: 'web', toRoleId: 'server', label: 'Calls server', busy: true, dashed: false }],
     patterns: [
-      { id: 'push-views', category: 'Live state', title: 'Push-only views', rule: 'Subscribe over WebSocket.', files: ['packages/web/src/App.tsx', 'fake/file.ts'], status: 'drifting', driftingFiles: ['fake/file.ts'] },
+      { id: 'p-drift', category: 'Live state', title: 'Unresolved drift', rule: 'Keep one client.', files: ['packages/web/src/App.tsx', 'fake/file.ts'], status: 'drifting', driftingFiles: ['fake/file.ts'] },
+      { id: 'p-dropped', category: 'Ghost', title: 'Dropped ghost pattern', rule: 'None.', files: ['missing.ts'], status: 'drifting', driftingFiles: ['missing-drift.ts'] },
       { id: 'one-job', category: 'Structure', title: 'One job per file', rule: 'Avoid **monolithic** files.', files: ['packages/server/src/main.ts'], status: 'consistent', driftingFiles: ['packages/server/src/main.ts'] },
     ],
     semanticFindings: [
       { key: 'ghost', kind: 'boundary_leak', label: 'Leak', severity: 'trouble', subject: 'Ghost', path: 'packages/ghost/x.ts', why: 'Should drop.' },
-      { key: 'file:packages/web/src/App.tsx', kind: 'boundary_leak', label: 'Boundary leak', severity: 'watch', subject: 'main.ts', path: 'packages/server/src/main.ts', why: 'Reads **high coupling** directly.', linkedFiles: ['packages/web/src/App.tsx', 'fake.ts'] },
+      ...watchFindings,
+      troubleFinding,
     ],
   }), new Set(['web', 'server', 'contract']), new Set(), inventory);
 
@@ -105,50 +130,67 @@ test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucin
   expect(parsed?.systemSummary).toBe('Web App talks to Host Server. High branching logic stays isolated.');
   expect(parsed?.roles[0]?.paths).toEqual(['packages/web']);
   expect(parsed?.roles[0]?.flowSteps[1]?.file).toBeNull();
-  expect(parsed?.patterns[0]).toMatchObject({ status: 'consistent', driftCount: 0, driftingFiles: [], files: ['packages/web/src/App.tsx'] });
-  expect(parsed?.patterns[1]).toMatchObject({ status: 'drifting', driftCount: 1, rule: 'Avoid oversized files.' });
-  expect(computePatternSummary(parsed!.patterns)).toEqual({ consistentCount: 1, totalCount: 2, driftingCount: 1 });
-  expect(parsed?.semanticFindings).toEqual([
-    expect.objectContaining({ key: 'architect:file:packages/web/src/App.tsx', kind: 'boundary_leak', path: 'packages/server/src/main.ts', linkedFiles: ['packages/web/src/App.tsx'], why: 'Reads tight links directly.' }),
-  ]);
+  // Unresolved drift path NEVER flips a pattern to 'consistent'; ghost-only pattern is dropped.
+  expect(parsed?.patterns).toHaveLength(2);
+  expect(parsed?.patterns[0]).toMatchObject({ id: 'p-drift', status: 'drifting', driftCount: 0, driftingFiles: [], files: ['packages/web/src/App.tsx'] });
+  expect(parsed?.patterns[1]).toMatchObject({ id: 'one-job', status: 'drifting', driftCount: 1, rule: 'Avoid oversized files.' });
+  expect(computePatternSummary(parsed!.patterns)).toEqual({ consistentCount: 0, totalCount: 2, driftingCount: 2 });
+  // Trouble finding listed AFTER 22 watch findings still wins position 0 when capped at 20.
+  expect(parsed?.semanticFindings).toHaveLength(20);
+  expect(parsed?.semanticFindings[0]).toMatchObject({
+    key: 'architect:t-critical', severity: 'trouble', path: 'packages/server/src/main.ts',
+    linkedFiles: ['packages/web/src/App.tsx'], why: 'Reads tight links directly.',
+  });
   expect(extractToolCallLabel({ title: `Read ${join(repoDir, 'packages/web/src/App.tsx')}` }, repoDir)).toBe('Reading packages/web/src/App.tsx…');
 });
 
-test('mergeBlueprintData preserves untouched roles/patterns and fuseFindings keeps static vital-sign stats and severity floors', () => {
-  const { inventory } = makeInventory();
+test('mergeBlueprintData atomically replaces tiers/roles/flows/patterns/semanticFindings and verifies flows against scanned links', () => {
   const prior = mergeBlueprintData({
     prior: null,
     parsed: {
-      systemSummary: 'Summary.', parts: {}, findings: {}, hasBlueprint: true,
-      tiers: [{ id: 'client', order: 1, label: 'Client', subtitle: '' }],
+      systemSummary: 'Old summary.', parts: {}, findings: {}, hasBlueprint: true,
+      tiers: [{ id: 'old-tier', order: 1, label: 'Old Tier', subtitle: '' }],
       roles: [
-        { id: 'web', tierId: 'client', kind: 'internal', optional: false, name: 'Web', summary: 'Old web', paths: ['packages/web'], owns: [{ label: 'UI' }], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'web' },
-        { id: 'server', tierId: 'service', kind: 'internal', optional: false, name: 'Server', summary: 'Kept server', paths: ['packages/server'], owns: [{ label: 'Auth' }], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'server' },
+        { id: 'old-web', tierId: 'old-tier', kind: 'internal', optional: false, name: 'Old Web', summary: 'Old web', paths: ['packages/web'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'web' },
+        { id: 'stale-role', tierId: 'old-tier', kind: 'internal', optional: false, name: 'Stale', summary: 'Should disappear', paths: [], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: null },
       ],
-      flows: [{ id: 'web->server', fromRoleId: 'web', toRoleId: 'server', label: 'RPC', busy: false }],
-      patterns: [{ id: 'p1', category: 'UI', title: 'Tokens', rule: 'Use tokens.', files: ['packages/web/src/App.tsx'], status: 'consistent', driftCount: 0, driftingFiles: [] }],
-      semanticFindings: [{ key: 'sf-web', kind: 'duplicated_logic', label: 'Duplicated logic', severity: 'watch', subject: 'App.tsx', path: 'packages/web/src/App.tsx', why: 'Old finding.', linkedFiles: [] }],
+      flows: [{ id: 'old-flow', fromRoleId: 'old-web', toRoleId: 'stale-role', label: 'Old', busy: false }],
+      patterns: [{ id: 'p-stale', category: 'UI', title: 'Stale', rule: 'Old.', files: [], status: 'consistent', driftCount: 0, driftingFiles: [] }],
+      semanticFindings: [{ key: 'sf-stale', kind: 'duplicated_logic', label: 'Dup', severity: 'watch', subject: 'App.tsx', path: 'packages/web/src/App.tsx', why: 'Old.', linkedFiles: [] }],
     },
     nextCommitSha: 'aaa1111', reviewedAt: 10, model: 'claude/sonnet',
-    unchangedPartIds: new Set(['server']), unchangedFindingKeys: new Set(), changedPaths: [], inventory,
+    unchangedPartIds: new Set(), unchangedFindingKeys: new Set(), links: SAMPLE_LINKS,
   });
 
   const next = mergeBlueprintData({
     prior,
     parsed: {
-      systemSummary: '', parts: {}, findings: {}, hasBlueprint: true, tiers: [],
-      roles: [{ id: 'web', tierId: 'client', kind: 'internal', optional: false, name: 'Web App', summary: 'Updated web', paths: ['packages/web'], owns: [{ label: 'Live screens' }], staysOutOf: [{ label: 'SQL' }], flowSteps: [], patternIds: ['p1'], partId: 'web' }],
-      flows: [],
-      patterns: [{ id: 'p2', category: 'DB', title: 'Single writer', rule: 'One writer per DB.', files: ['packages/server/src/main.ts'], status: 'drifting', driftCount: 1, driftingFiles: ['packages/server/src/main.ts'] }],
+      systemSummary: 'New summary.', parts: {}, findings: {}, hasBlueprint: true,
+      tiers: [{ id: 'ui', order: 1, label: 'UI', subtitle: '' }, { id: 'svc', order: 2, label: 'Service', subtitle: '' }],
+      roles: [
+        { id: 'new-web', tierId: 'ui', kind: 'internal', optional: false, name: 'Web', summary: 'Renamed web', paths: ['packages/web'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'web' },
+        { id: 'new-srv', tierId: 'svc', kind: 'internal', optional: false, name: 'Server', summary: 'Server', paths: ['packages/server'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'server' },
+      ],
+      flows: [
+        { id: 'new-web->new-srv', fromRoleId: 'new-web', toRoleId: 'new-srv', label: 'Verified link', busy: false },
+        { id: 'new-srv->new-web', fromRoleId: 'new-srv', toRoleId: 'new-web', label: 'Unverified link', busy: false },
+      ],
+      patterns: [{ id: 'p-new', category: 'DB', title: 'Single writer', rule: 'One writer per DB.', files: ['packages/server/src/main.ts'], status: 'drifting', driftCount: 1, driftingFiles: ['packages/server/src/main.ts'] }],
       semanticFindings: [{ key: 'sf-server', kind: 'pattern_drift', label: 'Pattern drift', severity: 'watch', subject: 'main.ts', path: 'packages/server/src/main.ts', why: 'Mixes startup and routes.', linkedFiles: [] }],
     },
     nextCommitSha: 'bbb2222', reviewedAt: 20, model: 'claude/sonnet',
-    unchangedPartIds: new Set(['server']), unchangedFindingKeys: new Set(), changedPaths: ['packages/server/src/main.ts'], inventory,
+    unchangedPartIds: new Set(), unchangedFindingKeys: new Set(), links: SAMPLE_LINKS,
   });
 
-  expect(next.roles?.map((r) => [r.id, r.summary])).toEqual([['web', 'Updated web'], ['server', 'Kept server']]);
-  expect(next.patterns?.map((p) => p.id)).toEqual(['p1', 'p2']);
-  expect(next.semanticFindings?.map((f) => f.key)).toEqual(['sf-web', 'sf-server']);
+  // Renamed/deleted roles, tiers, patterns, flows, and findings are completely gone (zero accumulation).
+  expect(next.tiers?.map((t) => t.id)).toEqual(['ui', 'svc']);
+  expect(next.roles?.map((r) => r.id)).toEqual(['new-web', 'new-srv']);
+  expect(next.patterns?.map((p) => p.id)).toEqual(['p-new']);
+  expect(next.semanticFindings?.map((f) => f.key)).toEqual(['sf-server']);
+  expect(next.flows).toEqual([
+    expect.objectContaining({ id: 'new-web->new-srv', verified: true, count: 6 }),
+    expect.objectContaining({ id: 'new-srv->new-web', verified: false }),
+  ]);
 
   const fused = fuseFindings(
     [{
@@ -156,28 +198,11 @@ test('mergeBlueprintData preserves untouched roles/patterns and fuseFindings kee
       severity: 'trouble', subject: 'main.ts', path: 'packages/server/src/main.ts', partId: 'server',
       why: 'Static text.', stats: '720 lines · 3 failed builds', linkedFiles: [], actionLabel: 'Fix with Lead',
     }],
-    next.semanticFindings ?? [],
-    SAMPLE_FILES,
-    new Map(),
-    {},
+    next.semanticFindings ?? [], SAMPLE_FILES, new Map(), {},
   );
-  // Semantic finding fuses with static row, keeping trouble severity floor and real file stats.
-  expect(fused).toHaveLength(2);
+  expect(fused).toHaveLength(1);
   expect(fused[0]).toMatchObject({
     path: 'packages/server/src/main.ts', kind: 'pattern_drift', severity: 'trouble',
     stats: '720 lines · 3 failed builds', source: 'architect', why: 'Mixes startup and routes.',
   });
-  expect(fused[1]).toMatchObject({ path: 'packages/web/src/App.tsx', kind: 'duplicated_logic', source: 'architect' });
-
-  const excerpt = formatArchitecturePromptExcerpt(
-    { healthPct: 90, troubleCount: 1, cycleCount: 0, outdatedDocCount: 0, parts: SAMPLE_PARTS, findings: [] },
-    'Web talks to Server.', new Set(), {}, {}, ARCH_PROMPT_MAX_CHARS,
-    { roles: next.roles ?? [], patterns: next.patterns ?? [] },
-  );
-  expect(excerpt.length).toBeLessThanOrEqual(ARCH_PROMPT_MAX_CHARS);
-  expect(excerpt).toContain('Roles & boundaries:');
-  expect(excerpt).toContain('owns Live screens; not SQL');
-  expect(excerpt).toContain('Patterns:');
-  expect(excerpt).toContain('[consistent] Tokens');
-  expect(excerpt).toContain('[drifting: packages/server/src/main.ts] Single writer');
 });

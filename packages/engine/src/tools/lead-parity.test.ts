@@ -223,7 +223,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
-    parts: [], links: [], files: [], coChangeGroups: [], tiles: [], findings: [], history: [],
+    parts: [], links: [], coChangeGroups: [], findings: [], history: [],
     checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
   },
   'architecture.act': {
@@ -232,7 +232,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
-    parts: [], links: [], files: [], coChangeGroups: [], tiles: [], findings: [], history: [],
+    parts: [], links: [], coChangeGroups: [], findings: [], history: [],
     checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
   },
 };

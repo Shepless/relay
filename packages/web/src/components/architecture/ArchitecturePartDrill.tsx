@@ -5,8 +5,8 @@ import { Icon } from '../relay/Icon';
 import { DrillPage } from '../relay/Mobile';
 import { DetailHeader, MasterDetail, Rail, RailItem } from '../relay/Templates';
 import {
-  isDashedRole, roleIconOf, StatusPill, TILE_SUB_COLOR, TILE_TONE_STYLE, TONE_DOT,
-  type ArchitectureFinding, type ArchitecturePart, type ArchitectureTone, type ArchitectureView, type BlueprintRole,
+  isDashedRole, roleIconOf, StatusPill, TILE_SUB_COLOR, TILE_TONE_STYLE, tilesFromView, TONE_DOT,
+  type ArchitectureFileMetric, type ArchitectureFinding, type ArchitecturePart, type ArchitectureTone, type ArchitectureView, type BlueprintRole,
 } from './tone';
 import { WorthFixingList } from './WorthFixingList';
 
@@ -114,17 +114,18 @@ function collectLinkedPaths(view: ArchitectureView, partId: string): ReadonlySet
   for (const finding of view.findings) {
     if (finding.partId === partId || finding.partId === null) addExcept(finding.linkedFiles, finding.path);
   }
-  for (const tile of view.tiles) if (tile.partId === partId) addExcept(tile.linkedFiles, tile.path);
   return linked;
 }
 
-function ownedFilesForPart(view: ArchitectureView, part: ArchitecturePart | null): ArchitectureView['files'] {
+function ownedFilesForPart(part: ArchitecturePart | null): readonly ArchitectureFileMetric[] {
   if (!part) return [];
-  const metrics = view.files.filter((file) => file.partId === part.id);
-  return metrics.length > 0 ? metrics : part.topFiles;
+  const merged = new Map<string, ArchitectureFileMetric>();
+  for (const file of [...(part.keyFiles ?? []), ...part.topFiles]) merged.set(file.path, file);
+  for (const folder of part.folderSummaries ?? []) for (const file of folder.topFiles) merged.set(file.path, file);
+  return [...merged.values()];
 }
 
-function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles: ArchitectureView['files']): readonly FolderTile[] {
+function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles: readonly ArchitectureFileMetric[]): readonly FolderTile[] {
   const linkedPaths = collectLinkedPaths(view, part.id);
   const byPath = new Map<string, FolderTile>();
   for (const file of ownedFiles) {
@@ -133,14 +134,8 @@ function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles
       tone: file.tone, subtitle: file.subtitle || `${file.lines} lines`, linked: linkedPaths.has(file.path),
     });
   }
-  for (const tile of view.tiles) {
+  for (const tile of tilesFromView(view)) {
     if (tile.partId !== part.id) continue;
-    if (!byPath.has(tile.path)) {
-      byPath.set(tile.path, {
-        path: tile.path, name: fileNameOf(tile.path), lines: tile.weight, failedBuilds: tile.failedBuilds,
-        tone: tile.tone, subtitle: tile.subtitle, linked: linkedPaths.has(tile.path),
-      });
-    }
     for (const lp of tile.linkedFiles) {
       if (!byPath.has(lp)) {
         byPath.set(lp, { path: lp, name: fileNameOf(lp), lines: 0, failedBuilds: 0, tone: 'calm', subtitle: 'Edited together', linked: true });
@@ -192,7 +187,7 @@ const pathMatchesRole = (filePath: string, rolePaths: readonly string[]): boolea
     return base !== '' && base !== '.' && (filePath === base || filePath.startsWith(`${base}/`));
   });
 
-function patternsForRole(role: BlueprintRole, view: ArchitectureView, part: ArchitecturePart | null, ownedFiles: ArchitectureView['files']): readonly ArchitecturePattern[] {
+function patternsForRole(role: BlueprintRole, view: ArchitectureView, part: ArchitecturePart | null, ownedFiles: readonly ArchitectureFileMetric[]): readonly ArchitecturePattern[] {
   const { patterns } = view;
   if (!patterns?.length) return [];
   if (role.patternIds.length > 0) { const ids = new Set(role.patternIds); return patterns.filter((pattern) => ids.has(pattern.id)); }
@@ -355,7 +350,7 @@ function RoleRail({ projectId, roles, selectedId }: { readonly projectId: string
 }
 
 function RoleDrillBody({ projectId, view, target: { role, part }, busyAction, onKeepAsIs }: Omit<ArchitectureRoleDrillProps, 'phone' | 'notices'>) {
-  const ownedFiles = ownedFilesForPart(view, part);
+  const ownedFiles = ownedFilesForPart(part);
   const groups = part ? folderGroupsOf(part, filesForPart(view, part, ownedFiles)) : [];
   const overview = role.overview?.trim() || part?.overview?.trim() || role.summary;
   const hasBounds = role.owns.length > 0 || role.staysOutOf.length > 0;

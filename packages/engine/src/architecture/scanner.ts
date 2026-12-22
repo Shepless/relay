@@ -15,11 +15,23 @@ import {
 
 type ArchView = RpcOutput<'architecture.get'>;
 type ArchitectureTone = ArchView['parts'][number]['tone'];
-type ArchitectureFileMetric = ArchView['files'][number];
-type ArchitecturePart = Omit<ArchView['parts'][number], 'overview' | 'flowSteps'>;
+type ArchitectureFileMetric = ArchView['parts'][number]['topFiles'][number];
+type ArchitecturePart = Omit<ArchView['parts'][number], 'overview' | 'flowSteps' | 'keyFiles' | 'folderSummaries'>;
 type ArchitectureLink = ArchView['links'][number];
 type ArchitectureCoChangeGroup = ArchView['coChangeGroups'][number];
-type ArchitectureBentoTile = ArchView['tiles'][number];
+interface ArchitectureBentoTile {
+  readonly id: string;
+  readonly kind: 'file' | 'group';
+  readonly partId: string;
+  readonly label: string;
+  readonly subtitle: string;
+  readonly weight: number;
+  readonly tone: ArchitectureTone;
+  readonly path: string;
+  readonly linkedFiles: readonly string[];
+  readonly edits: number;
+  readonly failedBuilds: number;
+}
 type ArchitectureFinding = Omit<ArchView['findings'][number], 'keptAsIs' | 'note'>;
 
 export interface ArchitectureScanOptions {

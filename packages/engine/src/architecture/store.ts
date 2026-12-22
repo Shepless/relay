@@ -9,6 +9,7 @@ import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
 type HistoryPoint = RpcOutput<'architecture.get'>['history'][number];
 
 const HISTORY_LIMIT = 12;
+const MAX_SNAPSHOTS_PER_WINDOW = 20;
 
 const LATEST_ANY = 'FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1';
 const LATEST_BY_WINDOW = 'FROM architecture_snapshots WHERE window_days = ? ORDER BY scanned_at DESC, id DESC LIMIT 1';
@@ -17,12 +18,18 @@ const LATEST_SNAPSHOT_BY_WINDOW = `SELECT ${SNAPSHOT_COLS} ${LATEST_BY_WINDOW}`;
 const LATEST_SNAPSHOT_ANY = `SELECT ${SNAPSHOT_COLS} ${LATEST_ANY}`;
 const HISTORY_QUERY = `SELECT scanned_at AS scannedAt, commit_sha AS commitSha, health_pct AS healthPct,
   watch_pct AS watchPct, trouble_pct AS troublePct, trouble_count AS troubleCount,
-  watch_count AS watchCount, file_count AS fileCount
+  watch_count AS watchCount, finding_count AS findingCount, file_count AS fileCount
   FROM architecture_snapshots WHERE window_days = ? ORDER BY scanned_at DESC, id DESC LIMIT ${HISTORY_LIMIT}`;
 const INSERT_SNAPSHOT = `INSERT INTO architecture_snapshots
-  (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, finding_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const PRUNE_OLD_SNAPSHOTS = `DELETE FROM architecture_snapshots
+  WHERE window_days = ?1 AND id NOT IN (
+    SELECT id FROM architecture_snapshots WHERE window_days = ?1 ORDER BY scanned_at DESC, id DESC LIMIT ${MAX_SNAPSHOTS_PER_WINDOW}
+  ) RETURNING id`;
 const UPDATE_REVIEW = `UPDATE architecture_snapshots SET snapshot_json = json_set(snapshot_json, '$.review', json(?))
+  WHERE id IN (?, (SELECT id ${LATEST_BY_WINDOW}), (SELECT id ${LATEST_ANY})) RETURNING id`;
+const UPDATE_REVIEW_WITH_COUNT = `UPDATE architecture_snapshots SET snapshot_json = json_set(snapshot_json, '$.review', json(?)), finding_count = ?
   WHERE id IN (?, (SELECT id ${LATEST_BY_WINDOW}), (SELECT id ${LATEST_ANY})) RETURNING id`;
 const LATEST_VERSION_BY_WINDOW = `SELECT coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) AS version ${LATEST_BY_WINDOW}`;
 const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
@@ -130,12 +137,16 @@ export function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnaps
     const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn, scan.parts) };
     conn.prepare(INSERT_SNAPSHOT).run(
       id, payload.commitSha, payload.windowDays, payload.fileCount, payload.healthPct, payload.watchPct,
-      payload.troublePct, payload.troubleCount, payload.watchCount, payload.cycleCount, payload.outdatedDocCount,
-      JSON.stringify(payload), payload.scannedAt,
+      payload.troublePct, payload.troubleCount, payload.watchCount, payload.findings.length, payload.cycleCount,
+      payload.outdatedDocCount, JSON.stringify(payload), payload.scannedAt,
     );
     conn.changed('architecture_snapshots', id);
-    if (previousVersion === null || previousVersion >= SCANNER_VERSION) return;
-    for (const row of conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(scan.windowDays, SCANNER_VERSION) as { id: string }[]) {
+    if (previousVersion !== null && previousVersion < SCANNER_VERSION) {
+      for (const row of conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(scan.windowDays, SCANNER_VERSION) as { id: string }[]) {
+        conn.changed('architecture_snapshots', row.id);
+      }
+    }
+    for (const row of conn.prepare(PRUNE_OLD_SNAPSHOTS).all(scan.windowDays) as { id: string }[]) {
       conn.changed('architecture_snapshots', row.id);
     }
   });
@@ -146,9 +157,13 @@ export function updateSnapshotReview(
   id: string,
   windowDays: ArchitectureWindowDays,
   review: ArchitectureReviewData,
+  findingCount?: number,
 ): void {
   conn.transaction(() => {
-    for (const row of conn.prepare(UPDATE_REVIEW).all(JSON.stringify(review), id, windowDays) as { id: string }[]) {
+    const rows = findingCount === undefined
+      ? conn.prepare(UPDATE_REVIEW).all(JSON.stringify(review), id, windowDays)
+      : conn.prepare(UPDATE_REVIEW_WITH_COUNT).all(JSON.stringify(review), findingCount, id, windowDays);
+    for (const row of rows as { id: string }[]) {
       conn.changed('architecture_snapshots', row.id);
     }
   });
