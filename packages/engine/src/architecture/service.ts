@@ -86,7 +86,7 @@ const normalizeWindowDays = (value: number | undefined): ArchitectureWindowDays 
 
 function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgress, enabled: boolean): ArchitectureView {
   return {
-    enabled, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    enabled, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: false, truncated: false,
     windowDays, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0, watchCount: 0,
     cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
     changedPathsSinceReview: [], systemSummary: null, review: null, parts: [], links: [], tiers: [], roles: [], flows: [],
@@ -170,7 +170,7 @@ function buildView(
   const blueprint = resolveBlueprintView(stored, review, findings);
   return {
     enabled, hasSnapshot: true, commitSha: stored.commitSha, reviewCommitId: review?.reviewCommitId ?? null,
-    historyUnavailable: stored.historyUnavailable, truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
+    historyUnavailable: stored.historyUnavailable, hasBuildHistory: stored.hasBuildHistory ?? stored.files.some((f) => f.failedBuilds > 0), truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
     fileCount: stored.fileCount, healthPct: stored.healthPct, watchPct: stored.watchPct, troublePct: stored.troublePct,
     troubleCount: stored.troubleCount, watchCount: stored.watchCount, cycleCount: stored.cycleCount, cycles: stored.cycles,
     outdatedDocCount: stored.outdatedDocCount, outdatedDocs: stored.outdatedDocs, changedFiles: stored.changedFiles,

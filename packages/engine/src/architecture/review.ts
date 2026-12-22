@@ -90,27 +90,6 @@ const JARGON_REPLACEMENTS: readonly (readonly [RegExp, string])[] = [
   [/\bheuristics?\b/gi, 'checks'],
 ];
 
-const KNOWN_FOLDER_NAMES: Readonly<Record<string, string>> = {
-  views: 'Live Screens',
-  pipeline: 'Slice Pipeline',
-  acp: 'AI Sessions',
-  tools: 'Relay Tools',
-  git: 'Git & Worktrees',
-  files: 'Files & Docs',
-  routing: 'Model Routing',
-  release: 'Releases',
-  efficiency: 'Efficiency',
-  architecture: 'Architecture',
-  auth: 'Sign-In',
-  cli: 'Command Line',
-  migrations: 'Database Steps',
-  screens: 'Screens',
-  components: 'UI Parts',
-  layouts: 'Page Layouts',
-  transport: 'Live Connection',
-  rpc: 'API Contracts',
-};
-
 const toneRank = (tone: ArchitectureTone): number => (tone === 'trouble' ? 2 : tone === 'watch' ? 1 : 0);
 
 /** Strips Markdown syntax, replaces architecture jargon with plain English, collapses whitespace, and caps length. */
@@ -136,9 +115,7 @@ function capSentences(text: string, maxSentences: number): string {
 
 function humanizeFolder(folder: string): string {
   const leaf = folder.replace(/\/+$/, '').split('/').at(-1) ?? folder;
-  const known = KNOWN_FOLDER_NAMES[leaf.toLowerCase()];
-  if (known) return known;
-  return leaf.split(/[-_]+/).filter(Boolean).map((w) => (w[0] ? w[0].toUpperCase() + w.slice(1) : w)).join(' ') || 'Core';
+  return leaf.split(/[-_]+/).filter(Boolean).map((w) => (w[0] ? w[0].toUpperCase() + w.slice(1) : w)).join(' ') || 'Root';
 }
 
 function folderLabel(folder: string): string {

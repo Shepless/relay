@@ -178,12 +178,12 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
         text: JSON.stringify({
           systemSummary: 'Web App shows pages. Host Server handles sign-in.',
           parts: {
-            web: {
+            'packages/web': {
               summary: 'Screens and live updates',
               overview: 'Web App renders screens in the browser.',
               flowSteps: [{ folder: 'src/screens/', name: 'Screens', summary: 'Main pages' }],
             },
-            server: {
+            'packages/server': {
               summary: 'Sign-in and accounts',
               overview: 'Host Server checks user sign-in.',
               flowSteps: [{ folder: 'src/auth/', name: 'Sign-In', summary: 'Checks login' }],
@@ -205,8 +205,8 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(reviewed.reviewCommitId).toBe(firstCommit);
   expect(reviewed.systemSummary).toBe('Web App shows pages. Host Server handles sign-in.');
   expect(reviewed.changedFilesSinceReview).toBe(0);
-  expect(prompts[0]).toContain('id="web"');
-  expect(prompts[0]).toContain('id="server"');
+  expect(prompts[0]).toContain('id="packages/web"');
+  expect(prompts[0]).toContain('id="packages/server"');
 
   // Calling analyze again with nothing changed skips AI entirely.
   await service.analyze(30);
@@ -232,10 +232,10 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(leaseCalls).toBe(2);
   expect(incremental.reviewCommitId).toBe(secondCommit);
   expect(incremental.changedFilesSinceReview).toBe(0);
-  expect(prompts[1]).toContain('id="server"');
-  expect(prompts[1]).not.toContain('id="web"');
+  expect(prompts[1]).toContain('id="packages/server"');
+  expect(prompts[1]).not.toContain('id="packages/web"');
   // Prior web summary is preserved.
-  expect(incremental.parts.find((p) => p.id === 'web')?.summary).toBe('Screens and live updates');
+  expect(incremental.parts.find((p) => p.id === 'packages/web')?.summary).toBe('Screens and live updates');
 });
 
 test('PipelineCoordinator schedules a scan on a merged slice without losing an in-flight review', async () => {
@@ -312,8 +312,8 @@ test('a missing Git baseline retries reviewed parts even when they have no findi
   try {
     expect((await service.get()).changedFilesSinceReview).toBe(2);
     await service.analyze();
-    expect(prompts[1]).toContain('id="web"');
-    expect(prompts[1]).toContain('id="server"');
+    expect(prompts[1]).toContain('id="packages/web"');
+    expect(prompts[1]).toContain('id="packages/server"');
     expect(warn).toHaveBeenCalled();
   } finally {
     warn.mockRestore();
@@ -333,7 +333,7 @@ test('changed parts and findings omitted by the model are retried without redoin
   const service = new ArchitectureService({
     conn, repoDir, analyzeRunner: async ({ prompt }) => {
       prompts.push(prompt);
-      const review = { systemSummary: 'Shows pages.', parts: { web: { summary: 'Pages' }, server: { summary: 'Login' } },
+      const review = { systemSummary: 'Shows pages.', parts: { 'packages/web': { summary: 'Pages' }, 'packages/server': { summary: 'Login' } },
         findings: { [key]: 'Login checks are hard to follow.' } };
       return { model: null, text: JSON.stringify(prompts.length === 2 ? { parts: {}, findings: {} } : review) };
     },
@@ -345,9 +345,9 @@ test('changed parts and findings omitted by the model are retried without redoin
   await service.scan();
   await service.analyze();
   await service.analyze();
-  expect(prompts[2]).toContain('id="server"');
+  expect(prompts[2]).toContain('id="packages/server"');
   expect(prompts[2]).toContain(`key="${key}"`);
-  expect(prompts[2]).not.toContain('id="web"');
+  expect(prompts[2]).not.toContain('id="packages/web"');
 });
 
 const architectSnapshots = () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null } as const);
@@ -431,7 +431,7 @@ test('promptAssembler appends a compact, cache-stable # Project architecture exc
       model: 'claude/sonnet',
       text: JSON.stringify({
         systemSummary: 'Web App shows pages. Host Server handles sign-in.',
-        parts: { web: { summary: 'Screens and previews', overview: 'UI screens.', flowSteps: [] } },
+        parts: { 'packages/web': { summary: 'Screens and previews', overview: 'UI screens.', flowSteps: [] } },
         findings: {},
       }),
     }),
@@ -503,7 +503,7 @@ test('ArchitectureService heals legacy pre-v3 snapshots per window without ever 
       reviewedAt: 500,
       model: 'claude/sonnet',
       systemSummary: 'Preserved summary across v2 rescan.',
-      parts: { web: { summary: 'Preserved web summary', overview: 'UI screens.', flowSteps: [] } },
+      parts: { 'packages/web': { summary: 'Preserved web summary', overview: 'UI screens.', flowSteps: [] } },
       findings: {},
     },
   });
@@ -529,7 +529,7 @@ test('ArchitectureService heals legacy pre-v3 snapshots per window without ever 
   expect(healed.scannedAt).toBe(2_000);
   expect(healed.systemSummary).toBe('Preserved summary across v2 rescan.');
   expect(healed.reviewCommitId).toBe(firstCommit);
-  expect(healed.parts.find((p) => p.id === 'web')?.summary).toBe('Preserved web summary');
+  expect(healed.parts.find((p) => p.id === 'packages/web')?.summary).toBe('Preserved web summary');
   // Only the healed window's legacy rows are purged, in the same transaction as the v3 save.
   const afterThirty = rows() as { id: string; windowDays: number; v: number | null; summary: string }[];
   expect(afterThirty.map((row) => [row.windowDays, row.v])).toEqual([[7, null], [30, 3]]);

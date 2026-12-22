@@ -233,6 +233,7 @@ const architectureView = object({
   commitSha: nullable(string()),
   reviewCommitId: nullable(string()),
   historyUnavailable: boolean(),
+  hasBuildHistory: optional(boolean()),
   truncated: boolean(),
   windowDays,
   scannedAt: nullable(timestamp),

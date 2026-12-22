@@ -65,20 +65,20 @@ export const TILE_SUB_COLOR: Readonly<Record<ArchitectureTone, string | undefine
 };
 
 const PART_ICON_MATCHES: readonly (readonly [RegExp, IconName])[] = [
-  [/web|ui|front|client|app|dashboard|site/i, 'monitor'],
-  [/server|host|api|backend|gateway|http/i, 'server'],
-  [/engine|core|worker|runtime|pipeline/i, 'cpu'],
-  [/storage|db|data|sql|store|persist/i, 'database'],
-  [/contract|shared|types|schema|proto|common/i, 'braces'],
-  [/cli|bin|cmd|tool/i, 'terminal'],
+  [/(?:^|[\s\-_/])(?:web|ui|front|frontend|client|app|dashboard|site)(?:$|[\s\-_/])/i, 'monitor'],
+  [/(?:^|[\s\-_/])(?:server|host|api|backend|gateway|http)(?:$|[\s\-_/])/i, 'server'],
+  [/(?:^|[\s\-_/])(?:engine|core|worker|runtime|pipeline)(?:$|[\s\-_/])/i, 'cpu'],
+  [/(?:^|[\s\-_/])(?:storage|db|data|database|sql|store|persist)(?:$|[\s\-_/])/i, 'database'],
+  [/(?:^|[\s\-_/])(?:contract|shared|types|schema|proto|common)(?:$|[\s\-_/])/i, 'braces'],
+  [/(?:^|[\s\-_/])(?:cli|bin|cmd|tool|tools)(?:$|[\s\-_/])/i, 'terminal'],
 ];
 
 const EXTRA_ROLE_ICONS: readonly (readonly [RegExp, IconName])[] = [
-  [/docker|sidecar|container|infra/i, 'container'],
-  [/ai|runner|agent|claude|codex|cli|model/i, 'terminal'],
-  [/blob|sqlite|postgres|redis|database|storage/i, 'database'],
-  [/auth|shield|security/i, 'shield'],
-  [/mcp|plug|external|webhook/i, 'plug'],
+  [/(?:^|[\s\-_/])(?:docker|sidecar|container|infra)(?:$|[\s\-_/])/i, 'container'],
+  [/(?:^|[\s\-_/])(?:ai|runner|agent|claude|codex|cli|model)(?:$|[\s\-_/])/i, 'terminal'],
+  [/(?:^|[\s\-_/])(?:blob|sqlite|postgres|redis|database|storage)(?:$|[\s\-_/])/i, 'database'],
+  [/(?:^|[\s\-_/])(?:auth|shield|security)(?:$|[\s\-_/])/i, 'shield'],
+  [/(?:^|[\s\-_/])(?:mcp|plug|external|webhook)(?:$|[\s\-_/])/i, 'plug'],
 ];
 
 /** Optional or external roles draw with dashed borders and muted status pills. */

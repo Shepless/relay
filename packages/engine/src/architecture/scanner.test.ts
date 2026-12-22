@@ -105,14 +105,14 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
   expect(snap.scannerVersion).toBe(3);
-  expect(snap.parts.map((p) => p.id)).toEqual(['contract', 'engine', 'web', 'root']);
-  expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1 });
-  expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'root', folder: 'scripts' });
+  expect(snap.parts.map((p) => p.id)).toEqual(['packages/contract', 'packages/engine', 'packages/web', 'scripts']);
+  expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1, summary: '1 file' });
+  expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'scripts', folder: '.' });
   expect(snap.fileCount).toBe(4);
   expect(snap.links).toEqual([
-    { from: 'engine', to: 'contract', count: 1, busy: false },
-    { from: 'root', to: 'engine', count: 1, busy: false },
-    { from: 'web', to: 'contract', count: 1, busy: false },
+    { from: 'packages/engine', to: 'packages/contract', count: 1, busy: false },
+    { from: 'packages/web', to: 'packages/contract', count: 1, busy: false },
+    { from: 'scripts', to: 'packages/engine', count: 1, busy: false },
   ]);
   const runner = snap.files.find((f) => f.path === 'packages/engine/src/runner.ts');
   // Base 1 + 1 `if` + 1 `&&` = 3 (comment and string keywords excluded)
@@ -129,8 +129,8 @@ test('only marks unusually frequent links busy when several parts import the sam
   }
   const snap = await scanProjectArchitecture({ repoDir: repo });
   expect(snap.links).toEqual([
-    { from: 'api', to: 'core', count: 30, busy: true },
-    { from: 'web', to: 'core', count: 10, busy: false },
+    { from: 'src/api', to: 'src/core', count: 30, busy: true },
+    { from: 'src/web', to: 'src/core', count: 10, busy: false },
   ]);
 });
 
@@ -158,14 +158,14 @@ test('discovers single-package folders and extracts imports across Python, Go, R
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
-  expect(snap.parts.map((p) => p.id)).toEqual(['root', 'api', 'auth', 'core', 'store', 'web']);
+  expect(snap.parts.map((p) => p.id)).toEqual(['src', 'src/api', 'src/auth', 'src/core', 'src/store', 'src/web']);
   const byPath = new Map(snap.files.map((f) => [f.path, f]));
   expect(byPath.get('src/auth/login.py')?.imports).toEqual(['src/auth/tokens.py']);
   expect(byPath.get('src/auth/login.py')?.complexity).toBe(3);
   expect(byPath.get('src/api/server.go')?.imports).toEqual(['src/store/db.go']);
   expect(byPath.get('src/core/lib.rs')?.imports).toEqual(['src/core/helper.rs']);
   expect(byPath.get('src/web/App.java')?.imports).toEqual(['src/web/Util.java']);
-  expect(snap.links).toEqual([{ from: 'api', to: 'store', count: 1, busy: false }]);
+  expect(snap.links).toEqual([{ from: 'src/api', to: 'src/store', count: 1, busy: false }]);
 });
 
 test('detects circular imports via Tarjan SCC and surfaces plain-English findings', async () => {
@@ -309,6 +309,7 @@ test('correlates project.db failed slices with worktree path normalization, byst
 
   const byPath = new Map(snap.files.map((f) => [f.path, f]));
   expect(snap.historyUnavailable).toBe(false);
+  expect(snap.hasBuildHistory).toBe(true);
   expect(byPath.get('src/migrator.ts')).toMatchObject({ lines: 720, failedBuilds: 0, tone: 'calm', subtitle: '720 lines · Stable' });
   expect(byPath.get('src/runner.ts')).toMatchObject({ failedBuilds: 2, tone: 'trouble', subtitle: '640 lines · 2 failed builds' });
   expect(byPath.get('src/session.ts')).toMatchObject({ failedBuilds: 1, tone: 'watch' });
@@ -320,8 +321,8 @@ test('correlates project.db failed slices with worktree path normalization, byst
 
   expect(snap.healthPct + snap.watchPct + snap.troublePct).toBe(100);
   expect(snap.findings.find((f) => f.path === 'src/migrator.ts')).toBeUndefined();
-  expect(snap.findings.find((f) => f.path === 'src/runner.ts')?.label).toBe('Too much in one file');
-  expect(snap.findings.find((f) => f.path === 'src/session.ts')?.label).toBe('Mixed responsibilities');
+  expect(snap.findings.find((f) => f.path === 'src/runner.ts')?.label).toBe('Repeated repair history');
+  expect(snap.findings.find((f) => f.path === 'src/session.ts')?.label).toBe('Recent repair history');
   expectNoJargon(snap);
 });
 
@@ -356,26 +357,27 @@ test('flags zero-failure static monoliths, oversized tangled files, and high-imp
   expect(byPath.get('packages/small/src/tangled.ts')).toMatchObject({ failedBuilds: 0, tone: 'watch' });
 
   // 1 trouble in 37 files (2.7% < 4%) -> part tone is watch, statusLabel strictly counts troubleCount
-  expect(snap.parts.find((p) => p.id === 'big')).toMatchObject({
+  expect(snap.parts.find((p) => p.id === 'packages/big')).toMatchObject({
     troubleCount: 1,
     watchCount: 1,
     tone: 'watch',
     statusLabel: '1 trouble spot',
   });
   // 0 trouble, 1 watch -> statusLabel is "1 worth a look"
-  expect(snap.parts.find((p) => p.id === 'small')).toMatchObject({
+  expect(snap.parts.find((p) => p.id === 'packages/small')).toMatchObject({
     troubleCount: 0,
     watchCount: 1,
     tone: 'calm',
     statusLabel: '1 worth a look',
   });
 
-  expect(snap.findings.find((f) => f.path === 'packages/big/src/big-engine.ts')?.label).toBe('Too much in one file');
+  expect(snap.findings.find((f) => f.path === 'packages/big/src/big-engine.ts')?.label).toBe('Large complex file');
   expect(snap.findings.find((f) => f.path === 'packages/big/src/hub.ts')).toMatchObject({
-    label: 'Mixed responsibilities',
-    why: expect.stringContaining('35 parts'),
+    label: 'Many dependencies',
+    why: expect.stringContaining('35 local files'),
   });
-  expect(snap.findings.find((f) => f.path === 'packages/small/src/tangled.ts')?.label).toBe('Mixed responsibilities');
+  expect(snap.findings.find((f) => f.path === 'packages/small/src/tangled.ts')?.label).toBe('Large complex file');
+  expect(snap.findings.every((f) => f.label !== 'Mixed responsibilities')).toBe(true);
   // Findings are ranked by impact: severity first, then size (710-line tangled.ts before the 516-line hub despite key order)
   expect(snap.findings.map((f) => f.path)).toEqual([
     'packages/big/src/big-engine.ts',
@@ -413,7 +415,7 @@ test('checks doc paths outside the source inventory and reports only actual trun
   expect((await scanProjectArchitecture({ ...options, maxFiles: 2 })).truncated).toBe(false);
 });
 
-test('flags outdated Living Docs for migration count drift, missing paths, and stale modified references', async () => {
+test('flags outdated Living Docs for nested prefixes and polyglot extensions while skipping Relay migration prose and URLs', async () => {
   const repo = makeTemp('relay-arch-docs-repo-');
   const records = makeTemp('relay-arch-docs-rec-');
   const nowMs = Date.parse('2026-12-21T12:00:00Z');
@@ -423,24 +425,31 @@ test('flags outdated Living Docs for migration count drift, missing paths, and s
   write(repo, 'packages/storage/src/migrations/project/001_initial.ts', 'export default "";\n');
   write(repo, 'packages/storage/src/migrations/project/002_next.ts', 'export default "";\n');
   write(repo, 'packages/engine/src/live.ts', 'export const v = 1;\n');
+  write(repo, 'frontend/src/app.ts', 'export const app = 1;\n');
   commitAll(repo, 'initial', '2026-12-20T12:00:00Z');
 
   const docMigration = write(records, 'docs/storage.md', '---\ntitle: Storage\n---\n\nMigrations cover project 001-001.\n');
   const docMissing = write(records, 'docs/missing.md', '---\ntitle: Missing\n---\n\nSee `packages/engine/src/deleted.ts`.\n');
+  const docMissingCpp = write(records, 'docs/cpp.md', '---\ntitle: Native\n---\n\nSee `backend/native/removed.cpp` and https://example.com/a/b.ts.\n');
+  const docNestedOk = write(records, 'docs/nested.md', '---\ntitle: Nested\n---\n\nSee `frontend/src/app.ts`.\n');
   const docStale = write(records, 'docs/stale.md', '---\ntitle: Stale\n---\n\nSee `packages/engine/src/live.ts`.\n');
   const docFresh = write(records, 'docs/fresh.md', '---\ntitle: Fresh\n---\n\nSee `packages/engine/src/live.ts`.\n');
   utimesSync(docMigration, oldDate, oldDate);
   utimesSync(docMissing, oldDate, oldDate);
+  utimesSync(docMissingCpp, oldDate, oldDate);
   utimesSync(docStale, oldDate, oldDate);
   const freshDate = new Date(nowMs);
   utimesSync(docFresh, freshDate, freshDate);
+  utimesSync(docNestedOk, freshDate, freshDate);
 
   const snap = await scanProjectArchitecture({ repoDir: repo, recordsDir: records, nowMs });
 
   expect(snap.outdatedDocCount).toBe(3);
   const byPath = new Map(snap.outdatedDocs.map((d) => [d.path, d]));
-  expect(byPath.get('docs/storage.md')?.reason).toBe('Lists project migrations up to 001; the code now has 002.');
+  expect(byPath.has('docs/storage.md')).toBe(false);
+  expect(byPath.has('docs/nested.md')).toBe(false);
   expect(byPath.get('docs/missing.md')?.reason).toBe('References 1 file no longer in the code.');
+  expect(byPath.get('docs/cpp.md')?.reason).toBe('References 1 file no longer in the code.');
   expect(byPath.get('docs/stale.md')?.reason).toBe('Describes 1 file updated more recently than this doc.');
   expect(byPath.has('docs/fresh.md')).toBe(false);
   expect(snap.findings.filter((f) => f.kind === 'outdated_doc' && f.label === 'Outdated doc')).toHaveLength(3);
@@ -601,8 +610,12 @@ test('supports 18+ languages, SFC scripts, expanded workspace roots, and languag
   const byPath = new Map(snap.files.map((f) => [f.path, f]));
   const partIds = new Set(snap.parts.map((p) => p.id));
 
-  // Workspace parts discovered
-  for (const id of ['core', 'app', 'auth', 'util', 'server', 'web', 'jvm', 'native', 'dotnet', 'Kit', 'App', 'rb', 'php', 'ex', 'lua', 'sh']) {
+  // Workspace parts discovered with collision-free path-based IDs
+  for (const id of [
+    'crates/core', 'crates/app', 'internal/auth', 'pkg/util', 'cmd/server', 'modules/web',
+    'libs/jvm', 'libs/native', 'libs/dotnet', 'Sources/Kit', 'Sources/App', 'libs/rb',
+    'libs/php', 'libs/ex', 'libs/lua', 'libs/sh',
+  ]) {
     expect(partIds.has(id), `expected part ${id}`).toBe(true);
   }
   // Test files excluded
@@ -639,4 +652,126 @@ test('supports 18+ languages, SFC scripts, expanded workspace roots, and languag
   for (const file of ['modules/web/src/Card.vue', 'libs/rb/app.rb', 'libs/lua/main.lua', 'libs/sh/run.sh']) {
     expect(complexityOf(file), file).toBe(2);
   }
+});
+
+test('has zero Relay-specific part names or summaries', async () => {
+  const repo = makeTemp('relay-arch-no-relay-');
+  for (const name of ['web', 'server', 'engine', 'storage', 'contract']) {
+    write(repo, `packages/${name}/src/index.ts`, `export const ${name} = 1;\n`);
+  }
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  const text = snap.parts.map((p) => `${p.name}: ${p.summary}`).join('\n');
+  expect(text).not.toMatch(/Project Engine|Host Server|Web App|Database & Files|Shared Types|Builds slices|Sign-in, AI accounts|SQLite tables|Repo Tools/i);
+  expect(snap.parts.every((p) => p.summary === '1 file')).toBe(true);
+  expect(snap.hasBuildHistory).toBe(false);
+});
+
+test('discovers workspace manifests alongside sibling product folders with collision-free IDs and disambiguated names', async () => {
+  const repo = makeTemp('relay-arch-manifests-');
+  write(repo, 'packages/email/package.json', '{"name":"@acme/email"}');
+  write(repo, 'packages/email/src/send.ts', 'export const send = () => true;\n');
+  write(repo, 'backend/app/main.py', 'from app.routers import orders\n');
+  write(repo, 'backend/app/routers/orders.py', 'def list_orders():\n    return []\n');
+  write(repo, 'frontend/src/App.tsx', 'export const App = () => null;\n');
+  write(repo, 'manage.py', 'print("hi")\n');
+  const mixed = await scanProjectArchitecture({ repoDir: repo });
+  expect(mixed.parts.map((p) => p.id)).toEqual(['root', 'backend', 'frontend', 'packages/email']);
+  expect(mixed.parts.find((p) => p.id === 'root')?.name).toBe('Root');
+  expect(mixed.files.find((f) => f.path === 'backend/app/main.py')?.imports).toEqual(['backend/app/routers/orders.py']);
+
+  const collideRepo = makeTemp('relay-arch-collide-');
+  write(collideRepo, 'go.work', 'go 1.22\nuse (\n  ./cmd/api\n  ./internal/api\n)\n');
+  write(collideRepo, 'cmd/api/go.mod', 'module example.com/cmdapi\n');
+  write(collideRepo, 'cmd/api/main.go', 'package main\nfunc main() {}\n');
+  write(collideRepo, 'internal/api/go.mod', 'module example.com/internalapi\n');
+  write(collideRepo, 'internal/api/handler.go', 'package api\nfunc Handle() {}\n');
+  write(collideRepo, 'apps/web/src/index.ts', 'export const a = 1;\n');
+  write(collideRepo, 'packages/web/src/index.ts', 'export const b = 2;\n');
+  write(collideRepo, 'app/page.ts', 'export const p = 1;\n');
+  write(collideRepo, 'next.config.ts', 'export default {};\n');
+  const collided = await scanProjectArchitecture({ repoDir: collideRepo });
+  const ids = collided.parts.map((p) => p.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(collided.parts.find((p) => p.id === 'cmd/api')?.name).toBe('API (cmd)');
+  expect(collided.parts.find((p) => p.id === 'internal/api')?.name).toBe('API (internal)');
+  expect(collided.parts.find((p) => p.id === 'apps/web')?.name).toBe('Web (apps)');
+  expect(collided.parts.find((p) => p.id === 'packages/web')?.name).toBe('Web (packages)');
+  expect(collided.parts.find((p) => p.id === 'app')?.fileCount).toBe(1);
+  expect(collided.parts.find((p) => p.id === 'root')?.fileCount).toBe(1);
+
+  const manifestRepo = makeTemp('relay-arch-cargo-gradle-');
+  write(manifestRepo, 'Cargo.toml', '[workspace]\nmembers = ["components/*"]\n');
+  write(manifestRepo, 'components/alpha/Cargo.toml', '[package]\nname = "alpha"\n');
+  write(manifestRepo, 'components/alpha/src/lib.rs', 'pub fn go() {}\n');
+  write(manifestRepo, 'components/beta/Cargo.toml', '[package]\nname = "beta"\n');
+  write(manifestRepo, 'components/beta/src/main.rs', 'use alpha::go;\nfn main() { go(); }\n');
+  write(manifestRepo, 'settings.gradle.kts', 'include(":core:model")\n');
+  write(manifestRepo, 'core/model/Model.kt', 'class Model\n');
+  write(manifestRepo, 'pnpm-workspace.yaml', 'packages:\n  - "kits/*"\n');
+  write(manifestRepo, 'kits/ui/index.ts', 'export const ui = 1;\n');
+  const manifested = await scanProjectArchitecture({ repoDir: manifestRepo });
+  const mIds = new Set(manifested.parts.map((p) => p.id));
+  for (const id of ['components/alpha', 'components/beta', 'core/model', 'kits/ui']) {
+    expect(mIds.has(id), `expected ${id}`).toBe(true);
+  }
+  expect(manifested.files.find((f) => f.path === 'components/beta/src/main.rs')?.imports).toEqual(['components/alpha/src/lib.rs']);
+});
+
+test('resolves Python src/ layout, Vite aliases, nested go.mod, and skips ambiguous C/C++ includes', async () => {
+  const repo = makeTemp('relay-arch-resolvers-');
+  write(repo, 'src/shop/models.py', 'class User: pass\n');
+  write(repo, 'src/shop/views.py', 'from shop.models import User\n');
+  write(repo, 'web/vite.config.ts', "import path from 'node:path';\nexport default { resolve: { alias: { '@': path.resolve(__dirname, 'src') } } };\n");
+  write(repo, 'web/src/util.ts', 'export const u = 1;\n');
+  write(repo, 'web/src/main.ts', "import { u } from '@/util';\nexport const v = u;\n");
+  write(repo, 'svc/go.mod', 'module example.com/svc\n');
+  write(repo, 'svc/store/db.go', 'package store\nfunc Open() {}\n');
+  write(repo, 'svc/api/run.go', 'package api\nimport "example.com/svc/store"\nfunc Run() { store.Open() }\n');
+  write(repo, 'native/a/common.h', 'int a();\n');
+  write(repo, 'native/b/common.h', 'int b();\n');
+  write(repo, 'native/app/main.cpp', '#include "common.h"\nint main() { return 0; }\n');
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  const byPath = new Map(snap.files.map((f) => [f.path, f]));
+  expect(byPath.get('src/shop/views.py')?.imports).toEqual(['src/shop/models.py']);
+  expect(byPath.get('web/src/main.ts')?.imports).toEqual(['web/src/util.ts']);
+  expect(byPath.get('svc/api/run.go')?.imports).toEqual(['svc/store/db.go']);
+  expect(byPath.get('native/app/main.cpp')?.imports).toEqual([]);
+});
+
+test('strips comments before imports, ignores compile-time cycles, excludes generated/oversized files, and ignores TS optional ?', async () => {
+  const repo = makeTemp('relay-arch-clean-cycles-');
+  // Commented-out reverse import must not create a link or cycle
+  write(repo, 'src/cm_a.ts', "import { b } from './cm_b';\nexport const a = b;\n");
+  write(repo, 'src/cm_b.ts', "// import { a } from './cm_a';\nexport const b = 1;\n");
+  // TS type-only cycle must NOT count as a runtime cycle
+  write(repo, 'src/ts_a.ts', "import type { B } from './ts_b';\nexport interface A { b?: B; c? : string; }\nexport const x = (n: number) => (n > 0 ? 1 : 2);\n");
+  write(repo, 'src/ts_b.ts', "import { type A } from './ts_a';\nexport type { A as AA } from './ts_a';\nexport interface B { a?: A; }\n");
+  // Python TYPE_CHECKING block must NOT count as a runtime cycle
+  write(repo, 'src/py_a.py', 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .py_b import B\nclass A: pass\n');
+  write(repo, 'src/py_b.py', 'from .py_a import A\nclass B: pass\n');
+  // Rust parent mod declaration + child use crate:: must NOT count as a runtime cycle
+  write(repo, 'crates/demo/src/lib.rs', 'mod child;\npub fn parent() {}\n');
+  write(repo, 'crates/demo/src/child.rs', 'use crate::parent;\npub fn run() { parent(); }\n');
+  // Generated files must be excluded
+  for (const gen of ['src/a_generated.h', 'src/b.pb.go', 'src/c_pb2.py', 'src/d.g.dart', 'src/e.freezed.dart', 'src/Form.Designer.cs']) {
+    write(repo, gen, '// generated\n');
+  }
+  // Oversized (>512 KB) file must be excluded from fileCount/healthPct while setting truncated: true
+  write(repo, 'src/huge.ts', `export const big = "${'a'.repeat(520 * 1024)}";\n`);
+  // Empty DB -> hasBuildHistory: false
+  const dbDir = makeTemp('relay-arch-empty-db-');
+  const conn = openProjectDatabase(join(dbDir, 'project.db'));
+  const snap = await scanProjectArchitecture({ repoDir: repo, conn });
+  conn.db.close();
+
+  const byPath = new Map(snap.files.map((f) => [f.path, f]));
+  expect(byPath.get('src/cm_b.ts')?.imports).toEqual([]);
+  // Base 1 + 1 ternary `?` (optional `b?:` and `c? :` ignored) = 2
+  expect(byPath.get('src/ts_a.ts')?.complexity).toBe(2);
+  expect(snap.cycleCount).toBe(0);
+  expect(snap.truncated).toBe(true);
+  expect(snap.hasBuildHistory).toBe(false);
+  expect(byPath.has('src/huge.ts')).toBe(false);
+  expect(snap.fileCount).toBe(8);
+  expect(snap.findings.every((f) => !f.why.includes('Changed 0 times') && f.label !== 'Mixed responsibilities')).toBe(true);
 });

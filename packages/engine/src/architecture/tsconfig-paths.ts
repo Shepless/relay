@@ -19,6 +19,7 @@ export interface AliasConfig {
 
 const MAX_EXTENDS_DEPTH = 8;
 const CONFIG_FILENAMES = ['tsconfig.json', 'jsconfig.json'] as const;
+const VITE_CONFIG_FILENAMES = ['vite.config.ts', 'vite.config.mts', 'vite.config.cts', 'vite.config.js', 'vite.config.mjs', 'vite.config.cjs'] as const;
 
 function skipLineComment(src: string, start: number): number {
   const nl = src.indexOf('\n', start);
@@ -177,6 +178,129 @@ function loadTsconfigChain(repoDir: string, relConfig: string, visited: Set<stri
   return { baseUrl: effectiveBase, rules, hasPaths: hasOwnPaths || parent.hasPaths };
 }
 
+function normalizeViteTarget(rawExpr: string): string | null {
+  const urlMatch = /new\s+URL\(\s*['"]([^'"]+)['"]\s*,\s*import\.meta\.url\s*\)/.exec(rawExpr);
+  if (urlMatch?.[1]) return urlMatch[1];
+  const resolveMatch = /\b(?:path\.)?(?:resolve|join)\(\s*(?:__dirname|import\.meta\.dirname|process\.cwd\(\))\s*,\s*([^)]+)\)/.exec(rawExpr);
+  if (resolveMatch?.[1]) {
+    const parts = [...resolveMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1] ?? '').filter(Boolean);
+    return parts.length > 0 ? parts.join('/') : null;
+  }
+  const plainMatch = /^['"]([^'"]+)['"]$/.exec(rawExpr.trim());
+  return plainMatch?.[1]?.replace(/^\//, './') ?? null;
+}
+
+function addViteRule(rules: PathAliasRule[], find: string, rawTarget: string, baseDir: string): void {
+  const target = normalizeViteTarget(rawTarget);
+  if (!find || !target || target.startsWith('..')) return;
+  const cleanFind = find.replace(/\/+$/, '');
+  const cleanTarget = target.replace(/\/+$/, '');
+  rules.push({ pattern: cleanFind, targets: [cleanTarget], baseDir });
+  if (!cleanFind.includes('*')) rules.push({ pattern: `${cleanFind}/*`, targets: [`${cleanTarget}/*`], baseDir });
+}
+
+function readAnyQuoted(src: string, start: number): number {
+  const quote = src[start] ?? '';
+  let i = start + 1;
+  while (i < src.length) {
+    if (src[i] === '\\') { i += 2; continue; }
+    if (src[i] === quote) return i + 1;
+    i += 1;
+  }
+  return src.length;
+}
+
+const isQuote = (ch: string): boolean => ch === '"' || ch === '\'' || ch === '`';
+
+function extractBalanced(src: string, start: number, open: string, close: string): string | null {
+  let depth = 0;
+  let i = start;
+  while (i < src.length) {
+    const ch = src[i] ?? '';
+    if (isQuote(ch)) { i = readAnyQuoted(src, i); continue; }
+    if (ch === open) depth += 1;
+    else if (ch === close) { depth -= 1; if (depth === 0) return src.slice(start + 1, i); }
+    i += 1;
+  }
+  return null;
+}
+
+function splitTopLevelCommas(src: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i] ?? '';
+    if (isQuote(ch)) { i = readAnyQuoted(src, i); continue; }
+    if (ch === '(' || ch === '{' || ch === '[') depth += 1;
+    else if (ch === ')' || ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) { parts.push(src.slice(start, i)); start = i + 1; }
+    i += 1;
+  }
+  parts.push(src.slice(start));
+  return parts;
+}
+
+function extractViteObjectAliases(body: string, baseDir: string): PathAliasRule[] {
+  const rules: PathAliasRule[] = [];
+  for (const entry of splitTopLevelCommas(body)) {
+    const m = /^\s*(?:['"]([^'"]+)['"]|([A-Za-z_$][\w$]*))\s*:\s*([\s\S]+)$/.exec(entry);
+    const find = m?.[1] ?? m?.[2] ?? '';
+    const value = m?.[3]?.trim() ?? '';
+    if (find && value) addViteRule(rules, find, value, baseDir);
+  }
+  return rules;
+}
+
+function extractViteArrayAliases(body: string, baseDir: string): PathAliasRule[] {
+  const rules: PathAliasRule[] = [];
+  for (const m of body.matchAll(/\{([^}]*)\}/g)) {
+    const entry = m[1] ?? '';
+    const find = /\bfind\s*:\s*['"]([^'"]+)['"]/.exec(entry)?.[1];
+    const replacement = /\breplacement\s*:\s*([\s\S]+?)(?:,\s*(?:find|customResolver)\s*:|$)/.exec(entry)?.[1];
+    if (find && replacement) addViteRule(rules, find, replacement.trim(), baseDir);
+  }
+  return rules;
+}
+
+function stripSingleAndDoubleComments(src: string): string {
+  let out = '';
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i] ?? '';
+    const next = src[i + 1] ?? '';
+    if (isQuote(ch)) { const end = readAnyQuoted(src, i); out += src.slice(i, end); i = end; continue; }
+    if (ch === '/' && next === '/') { i = skipLineComment(src, i); continue; }
+    if (ch === '/' && next === '*') { i = skipBlockComment(src, i); continue; }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function parseViteConfigAliases(raw: string, cleanDir: string): PathAliasRule[] {
+  const stripped = stripSingleAndDoubleComments(raw);
+  const resolveIdx = stripped.search(/\bresolve\s*:\s*\{/);
+  const resolveOpen = resolveIdx === -1 ? -1 : stripped.indexOf('{', resolveIdx);
+  const resolveBody = resolveOpen === -1 ? null : extractBalanced(stripped, resolveOpen, '{', '}');
+  const aliasMatch = resolveBody ? /\balias\s*:\s*([\[{])/.exec(resolveBody) : null;
+  if (!resolveBody || !aliasMatch?.[1]) return [];
+  const open = aliasMatch[1];
+  const body = extractBalanced(resolveBody, aliasMatch.index + aliasMatch[0].length - 1, open, open === '{' ? '}' : ']');
+  if (!body) return [];
+  return open === '{' ? extractViteObjectAliases(body, cleanDir) : extractViteArrayAliases(body, cleanDir);
+}
+
+function loadViteAliases(repoDir: string, cleanDir: string): PathAliasRule[] {
+  for (const filename of VITE_CONFIG_FILENAMES) {
+    const full = join(repoDir, cleanDir ? `${cleanDir}/${filename}` : filename);
+    if (!existsSync(full)) continue;
+    try { return parseViteConfigAliases(readFileSync(full, 'utf8'), cleanDir); } catch { continue; }
+  }
+  return [];
+}
+
 function loadDirConfig(repoDir: string, dir: string): AliasConfig | null {
   const cleanDir = cleanPosix(dir);
   let baseUrl: string | null = null;
@@ -189,6 +313,7 @@ function loadDirConfig(repoDir: string, dir: string): AliasConfig | null {
     rules.push(...merged.rules);
     break;
   }
+  rules.push(...loadViteAliases(repoDir, cleanDir));
   const pkgRel = cleanDir ? `${cleanDir}/package.json` : 'package.json';
   const pkgJson = readJsonc(join(repoDir, pkgRel));
   const packageImports = pkgJson ? extractPackageImports(pkgJson.imports, cleanDir) : [];
