@@ -36,10 +36,10 @@ export function ModalClose(props: ComponentProps<typeof DialogPrimitive.Close>) 
   return <DialogPrimitive.Close {...props} />;
 }
 
-/** The standard header (a title, a screen-reader description, the caller's controls and Close), or the caller's own, which then renders the title, description and Close itself. */
+/** The standard header (an optional icon, a title over an optional subtitle, a screen-reader description, the caller's controls and Close), or the caller's own, which then renders the title, description and Close itself. */
 type ModalHeading =
-  | { readonly title: string; readonly description: string; readonly actions?: ReactNode; readonly header?: undefined }
-  | { readonly header: Exclude<ReactNode, undefined>; readonly title?: undefined; readonly description?: undefined; readonly actions?: undefined };
+  | { readonly title: string; readonly description: string; readonly icon?: ReactNode; readonly subtitle?: ReactNode; readonly actions?: ReactNode; readonly header?: undefined }
+  | { readonly header: Exclude<ReactNode, undefined>; readonly title?: undefined; readonly description?: undefined; readonly icon?: undefined; readonly subtitle?: undefined; readonly actions?: undefined };
 
 type ModalProps = ModalHeading & {
   readonly open: boolean;
@@ -52,13 +52,34 @@ type ModalProps = ModalHeading & {
   readonly onCloseAutoFocus?: ComponentProps<typeof DialogPrimitive.Content>['onCloseAutoFocus'];
 };
 
-function StandardHeader({ title, description, actions }: { readonly title: string; readonly description: string; readonly actions: ReactNode }) {
+type StandardHeaderProps = Pick<Extract<ModalHeading, { readonly title: string }>, 'title' | 'description' | 'icon' | 'subtitle' | 'actions'> & {
+  /** A `full` window reaches the top of the screen, so its header clears a standalone PWA's status bar. */
+  readonly safeTop: boolean;
+};
+
+/** One row that never wraps: the title block gives way (truncating), the actions and Close keep their width. */
+function StandardHeader({ title, description, icon, subtitle, actions, safeTop }: StandardHeaderProps) {
+  const hasActions = actions !== undefined && actions !== null && actions !== false;
   return (
-    <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5">
-      <ModalTitle className="text-sm font-semibold text-foreground">{title}</ModalTitle>
+    <header
+      className={cn(
+        'flex shrink-0 flex-nowrap items-center gap-2 border-b border-hairline px-4',
+        safeTop ? 'min-h-[calc(3rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] md:min-h-[calc(3.25rem+env(safe-area-inset-top))]' : 'min-h-12 md:min-h-13',
+      )}
+    >
+      {icon}
+      <div className="min-w-0 flex-1">
+        <ModalTitle className="truncate text-sm font-semibold text-foreground">{title}</ModalTitle>
+        {subtitle === undefined ? null : <div data-slot="modal-subtitle" className="truncate font-mono text-xs text-muted-foreground">{subtitle}</div>}
+      </div>
       <ModalDescription className="sr-only">{description}</ModalDescription>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">{actions}</div>
-      <ModalClose className="inline-flex size-7 cursor-pointer touch-target pointer-coarse:size-8 items-center justify-center rounded-sm text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+      {hasActions && (
+        <>
+          <div data-slot="modal-actions" className="flex shrink-0 items-center justify-end gap-1">{actions}</div>
+          <span aria-hidden className="h-4 w-px shrink-0 bg-hairline" />
+        </>
+      )}
+      <ModalClose className="inline-flex size-7 shrink-0 cursor-pointer touch-target pointer-coarse:size-8 items-center justify-center rounded-sm text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
         <Icon name="x" size={16} />
         <span className="sr-only">Close</span>
       </ModalClose>
@@ -67,8 +88,7 @@ function StandardHeader({ title, description, actions }: { readonly title: strin
 }
 
 /**
- * A modal window: a compact header (title, a screen-reader description, the caller's controls and Close) over a body that
- * fills the rest. Esc or Close dismisses it; `full` fades with `motion-fade`, while cards use `motion-modal` (and,
+ * A modal window: a compact single-row header over a body that fills the rest. Esc or Close dismisses it; `full` fades with `motion-fade`, while cards use `motion-modal` (and,
  * below `md`, dialogs and settings cards become draggable bottom sheets).
  */
 export function Modal({ open, onOpenChange, children, size = 'full', footer, onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
@@ -76,7 +96,7 @@ export function Modal({ open, onOpenChange, children, size = 'full', footer, onP
   const isDialog = size === 'dialog';
   const phone = useMediaQuery(BELOW_MD);
   const { contentRef, dragProps } = useSheetSwipe((isSettings || isDialog) && phone ? 'bottom' : null, onOpenChange);
-  const head = heading.header === undefined ? <StandardHeader title={heading.title} description={heading.description} actions={heading.actions} /> : heading.header;
+  const head = heading.header === undefined ? <StandardHeader {...heading} safeTop={size === 'full'} /> : heading.header;
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>

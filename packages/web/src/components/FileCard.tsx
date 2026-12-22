@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { formatBytes } from './files-grouping';
-import { fileKindOf, FileViewerModal, type FileKind, type FileMeta } from './FileViewerModal';
+import { fileKindOf, FileViewerModal, KIND_ICON, type FileKind, type FileMeta } from './FileViewerModal';
 import { chatSurface } from './InlineCard';
 import { Icon, Spinner, type IconName } from './relay/Icon';
 import { IconTile } from './relay/Panel';
@@ -15,17 +15,6 @@ const KIND_LABEL: Readonly<Record<FileKind, string>> = {
   audio: 'Audio',
   video: 'Video',
   binary: 'File',
-};
-
-const KIND_ICON: Readonly<Record<FileKind, IconName>> = {
-  markdown: 'file-text',
-  code: 'file-code',
-  image: 'image',
-  pdf: 'file-text',
-  html: 'app-window',
-  audio: 'music',
-  video: 'film',
-  binary: 'file',
 };
 
 const ARTIFACT_ROW = 'flex w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left';

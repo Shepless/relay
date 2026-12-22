@@ -1,12 +1,15 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Button } from '../ui/button';
+import { Button as UiButton } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ChatMarkdown } from './ChatMarkdown';
 import { HtmlFrame, openPreview, PreviewToolbar } from './InlineHtmlPreview';
-import { Icon, Spinner } from './relay/Icon';
+import { Button, IconButton } from './relay/Button';
+import { Icon, Spinner, type IconName } from './relay/Icon';
 import { messageOf } from '../transport/error';
 
 /** How a file is shown: decided by the type the file route sends it as, so the server's one MIME table is the only rule. */
@@ -34,6 +37,17 @@ export function fileKindOf(contentType: string): FileKind {
 /** At most this much of a text file is read into the viewer; past it, Open raw or Download has the rest. */
 const TEXT_CAP = 2 * 1024 * 1024;
 
+export const KIND_ICON: Readonly<Record<FileKind, IconName>> = {
+  markdown: 'file-text',
+  code: 'file-code',
+  image: 'image',
+  pdf: 'file-text',
+  html: 'app-window',
+  audio: 'music',
+  video: 'film',
+  binary: 'file',
+};
+
 interface FileViewerProps {
   readonly actions?: ReactNode;
   readonly note?: string | undefined;
@@ -51,8 +65,21 @@ interface FileViewerProps {
 /** A project file, full screen: shown as what it is, with Copy path, Download and Open raw in the header. */
 export function FileViewerModal({ open, onOpenChange, path, url, meta, line, actions, note }: FileViewerProps) {
   const name = path.split('/').at(-1) ?? path;
+  const phone = useMediaQuery(BELOW_MD);
+  // A web page has no Open raw, so it only ever runs inside the viewer's sandboxed frame.
+  const raw = meta.kind !== 'html';
+  const Toolbar = phone ? PhoneActions : DesktopActions;
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title={name} description={path} actions={<><FileActions path={path} note={note} url={url} raw={meta.kind !== 'html'} />{actions}</>}>
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      title={name}
+      description={path}
+      icon={<Icon name={KIND_ICON[meta.kind]} className="text-muted-foreground" />}
+      // A phone has no room for the path beside the actions: it is in the ⋯ menu there.
+      subtitle={phone ? undefined : <span title={path}>{note && <span className="text-foreground">{note} · </span>}{path}</span>}
+      actions={<><Toolbar path={path} note={note} url={url} raw={raw} />{actions}</>}
+    >
       <FileView url={url} name={name} meta={meta} line={line} />
     </Modal>
   );
@@ -60,9 +87,16 @@ export function FileViewerModal({ open, onOpenChange, path, url, meta, line, act
 
 const downloadUrl = (url: string): string => `${url}?download=1`;
 
-/** `raw` offers Open raw; a web page has none, so it only ever runs inside the viewer's sandboxed frame. */
-function FileActions({ path, url, raw, note }: { readonly note: string | undefined; readonly path: string; readonly url: string; readonly raw: boolean }) {
-  // The clipboard is missing outside a secure context (plain http on a host other than localhost): Copy then says it failed.
+interface FileActionsProps {
+  readonly path: string;
+  readonly url: string;
+  /** Offers Open raw. */
+  readonly raw: boolean;
+  readonly note: string | undefined;
+}
+
+/** Copy path and what it last said. The clipboard is missing outside a secure context (plain http off localhost): it then says it failed. */
+function useCopyPath(path: string) {
   const [copied, setCopied] = useState<boolean | 'failed'>(false);
   const copy = () => {
     const clipboard = navigator.clipboard as Clipboard | undefined;
@@ -76,26 +110,66 @@ function FileActions({ path, url, raw, note }: { readonly note: string | undefin
     );
   };
   const said = copied === 'failed' ? 'Copy failed' : copied ? 'Copied' : 'Copy path';
+  const icon: IconName = copied === true ? 'check' : 'copy';
+  return { said, icon, copy, reset: () => setCopied(false) };
+}
+
+function DesktopActions({ path, url, raw }: FileActionsProps) {
+  const { said, icon, copy, reset } = useCopyPath(path);
   return (
     <>
-      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={path}>
-        {note && <span className="block truncate text-foreground">{note}</span>}{path}
-      </span>
-      <Button variant="ghost" size="sm" aria-label={said} onClick={copy} onBlur={() => setCopied(false)}>
-        <Icon name={copied === true ? 'check' : 'copy'} size={14} /> <span className="hidden sm:inline">{said}</span>
+      <Button variant="ghost" size="sm" icon={icon} onClick={copy} onBlur={reset}>
+        {said}
       </Button>
-      <Button asChild variant="ghost" size="sm">
-        <a href={downloadUrl(url)} download aria-label="Download">
-          <Icon name="download" size={14} /> <span className="hidden sm:inline">Download</span>
+      <UiButton asChild variant="ghost" size="sm">
+        <a href={downloadUrl(url)} download>
+          <Icon name="download" size={14} /> Download
         </a>
-      </Button>
+      </UiButton>
       {raw && (
-        <Button asChild variant="ghost" size="sm">
-          <a href={url} target="_blank" rel="noreferrer" aria-label="Open raw">
-            <Icon name="external-link" size={14} /> <span className="hidden sm:inline">Open raw</span>
+        <UiButton asChild variant="ghost" size="sm">
+          <a href={url} target="_blank" rel="noreferrer">
+            <Icon name="external-link" size={14} /> Open raw
           </a>
-        </Button>
+        </UiButton>
       )}
+    </>
+  );
+}
+
+const MENU_ROW = 'w-full justify-start touch-row';
+
+/** Download stays in the header; the rest, with the full path, is behind ⋯. */
+function PhoneActions({ path, url, raw, note }: FileActionsProps) {
+  const { said, icon, copy, reset } = useCopyPath(path);
+  return (
+    <>
+      <UiButton asChild variant="ghost" size="icon-sm">
+        <a href={downloadUrl(url)} download aria-label="Download">
+          <Icon name="download" />
+        </a>
+      </UiButton>
+      <Popover onOpenChange={reset}>
+        <PopoverTrigger asChild>
+          <IconButton icon="ellipsis" label="More file actions" size="sm" />
+        </PopoverTrigger>
+        <PopoverContent variant="menu" align="end" aria-label="File actions" collisionPadding={10}>
+          <Button variant="ghost" icon={icon} onClick={copy} className={MENU_ROW}>
+            {said}
+          </Button>
+          {raw && (
+            <UiButton asChild variant="ghost" className={MENU_ROW}>
+              <a href={url} target="_blank" rel="noreferrer">
+                <Icon name="external-link" size={14} /> Open raw
+              </a>
+            </UiButton>
+          )}
+          <div className="mt-1 border-t border-edge px-2 pt-2 pb-1 text-xs break-all text-muted-foreground">
+            {note && <p className="text-foreground">{note}</p>}
+            <p className="font-mono">{path}</p>
+          </div>
+        </PopoverContent>
+      </Popover>
     </>
   );
 }
@@ -128,11 +202,11 @@ function FileView({ url, name, meta, line }: { readonly url: string; readonly na
       return (
         <Centred>
           <p className="text-sm text-muted-foreground">This file cannot be shown here.</p>
-          <Button asChild variant="primary" size="sm">
+          <UiButton asChild variant="primary" size="sm">
             <a href={downloadUrl(url)} download>
               <Icon name="download" size={14} /> Download {name}
             </a>
-          </Button>
+          </UiButton>
         </Centred>
       );
   }
@@ -146,7 +220,7 @@ function HtmlView({ html, name }: { readonly html: string; readonly name: string
   const [options, setOptions] = useState(openPreview);
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b bg-muted/40 px-2 py-1.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-sidebar px-2 py-1.5">
         <PreviewToolbar value={options} onChange={setOptions} />
       </div>
       {options.view === 'preview' ? (
@@ -206,7 +280,7 @@ function TextView({ url, size, children }: { readonly url: string; readonly size
   if (state.status === 'failed') return <Failed error={state.error} />;
   return (
     <>
-      {truncated && <p className="shrink-0 border-b bg-muted/40 px-4 py-1.5 text-xs text-muted-foreground">Showing the first 2 MB. Open raw or Download for the whole file.</p>}
+      {truncated && <p className="shrink-0 border-b border-hairline bg-sidebar px-4 py-1.5 text-xs text-muted-foreground">Showing the first 2 MB. Open raw or Download for the whole file.</p>}
       {children(state.value)}
     </>
   );
@@ -214,7 +288,7 @@ function TextView({ url, size, children }: { readonly url: string; readonly size
 
 function MarkdownView({ text }: { readonly text: string }) {
   return (
-    <div className="min-h-0 flex-1 overflow-auto">
+    <div className="min-h-0 flex-1 overflow-auto bg-background">
       <div className="mx-auto w-full max-w-3xl px-4 py-6 md:px-6">
         <ChatMarkdown text={text} streaming={false} renderCard={() => null} />
       </div>
@@ -236,7 +310,7 @@ function CodeLines({ text, line }: { readonly text: string; readonly line: numbe
   const rows = virtualizer.getVirtualItems();
   const gutter = `calc(${String(lines.length).length}ch + 1.5rem)`; // the digits, plus px-3 on both sides
   return (
-    <div ref={scroller} role="list" aria-label="Lines" className="min-h-0 flex-1 overflow-auto bg-muted/20 font-mono text-xs">
+    <div ref={scroller} role="list" aria-label="Lines" className="min-h-0 flex-1 overflow-auto bg-background font-mono text-xs tabular-nums">
       <div className="w-max min-w-full" style={{ height: virtualizer.getTotalSize(), paddingTop: rows[0]?.start ?? 0 }}>
         {rows.map((row) => (
           <div
@@ -246,7 +320,7 @@ function CodeLines({ text, line }: { readonly text: string; readonly line: numbe
             className={cn('flex whitespace-pre', row.index === target && 'bg-primary/15')}
             style={{ height: LINE_PX, lineHeight: `${LINE_PX}px` }}
           >
-            <span className="sticky left-0 shrink-0 border-r bg-muted px-3 text-right text-muted-foreground select-none" style={{ width: gutter }}>
+            <span className="sticky left-0 shrink-0 border-r border-edge bg-sidebar px-3 text-right text-muted-foreground select-none" style={{ width: gutter }}>
               {row.index + 1}
             </span>
             <span className="pr-4 pl-3">{lines[row.index]}</span>
@@ -261,7 +335,7 @@ function CodeLines({ text, line }: { readonly text: string; readonly line: numbe
 function ImageView({ url, name }: { readonly url: string; readonly name: string }) {
   const [fit, setFit] = useState(true);
   return (
-    <div className="flex min-h-0 flex-1 overflow-auto bg-muted/20 p-2">
+    <div className="flex min-h-0 flex-1 overflow-auto bg-sidebar p-2">
       <button type="button" aria-label={fit ? 'Show at full size' : 'Fit to screen'} onClick={() => setFit(!fit)} className={cn('m-auto shrink-0', fit ? 'flex h-full w-full cursor-zoom-in items-center justify-center' : 'cursor-zoom-out')}>
         <img src={url} alt={name} className={fit ? 'max-h-full max-w-full object-contain' : 'max-w-none'} />
       </button>
@@ -310,7 +384,7 @@ function PdfPages({ doc }: { readonly doc: PDFDocumentProxy }) {
   const virtualizer = useVirtualizer({ count: doc.numPages, getScrollElement: () => scroller.current, estimateSize: () => PAGE_PX, overscan: 1 });
   const rows = virtualizer.getVirtualItems();
   return (
-    <div ref={scroller} role="list" aria-label="Pages" className="min-h-0 flex-1 overflow-auto bg-muted/20">
+    <div ref={scroller} role="list" aria-label="Pages" className="min-h-0 flex-1 overflow-auto bg-sidebar">
       <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
         {rows.map((row) => (
           <div key={row.key} role="listitem" data-index={row.index} ref={virtualizer.measureElement} className="absolute left-0 w-full px-2 py-2" style={{ transform: `translateY(${row.start}px)` }}>

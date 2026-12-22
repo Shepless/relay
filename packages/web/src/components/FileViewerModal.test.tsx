@@ -6,6 +6,7 @@ import { AttachmentChips, useAttachments, type Upload } from './attachments';
 import type { ChatItem } from './chat-exchanges';
 import { ChatFeed, type ChatActions } from './ChatFeed';
 import { FileViewerModal, type FileKind } from './FileViewerModal';
+import { BELOW_MD } from '../ui/use-media-query';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 /** pdfjs-dist, faked: `imported` turns true only when something imports it, so a test can see it is loaded on demand. */
@@ -156,4 +157,32 @@ test('a picked image shows as a thumbnail while it uploads, and its object URL i
   expect(revoked).toEqual(['blob:shot']);
   expect(document.querySelector('img')).toBeNull();
   act(() => root.unmount());
+});
+
+test('the header offers the file actions in its one row on a desktop, and behind ⋯ on a phone', async () => {
+  const path = 'docs/notes.md';
+  const desktop = open('markdown', path);
+  const header = () => dialog()?.querySelector('header') as HTMLElement;
+  expect(header().querySelector('[data-slot="modal-subtitle"]')?.textContent).toBe(path);
+  expect(button('Download', header())?.getAttribute('href')).toBe(`${fileUrl(path)}?download=1`);
+  expect(button('Open raw', header())?.getAttribute('href')).toBe(fileUrl(path));
+  await act(async () => button('Copy path', header())?.click());
+  expect(writeText).toHaveBeenLastCalledWith(path);
+  expect(button('Copied', header())).toBeDefined();
+  act(() => desktop.unmount());
+
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} }));
+  const phone = open('markdown', path);
+  expect(header().querySelector('[data-slot="modal-subtitle"]')).toBeNull();
+  expect(button('Download', header())?.getAttribute('href')).toBe(`${fileUrl(path)}?download=1`);
+  expect(button('Copy path', header())).toBeUndefined();
+  expect(button('Open raw', header())).toBeUndefined();
+  await act(async () => button('More file actions', header())?.click());
+  const menu = document.querySelector<HTMLElement>('[aria-label="File actions"]') as HTMLElement;
+  expect(menu.textContent).toContain(path);
+  expect(button('Open raw', menu)?.getAttribute('href')).toBe(fileUrl(path));
+  writeText.mockRejectedValueOnce(new Error('denied'));
+  await act(async () => button('Copy path', menu)?.click());
+  expect(button('Copy failed', menu)).toBeDefined();
+  act(() => phone.unmount());
 });

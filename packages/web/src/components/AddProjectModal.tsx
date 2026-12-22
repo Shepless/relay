@@ -287,7 +287,7 @@ function Progress({ step, kind }: { readonly step: Step; readonly kind: ProjectK
   const total = kind === 'blank' ? 2 : 3;
   const at = step === 'start' ? 1 : step === 'review' ? 3 : 2;
   return (
-    <span className="ml-auto flex items-center gap-2">
+    <span className="flex items-center gap-2">
       <span aria-hidden className="flex gap-1">
         {Array.from({ length: total }, (_, index) => <span key={index} className={cn('h-[3px] w-[18px] rounded-full', index < at ? 'bg-primary' : 'bg-selected')} />)}
       </span>
