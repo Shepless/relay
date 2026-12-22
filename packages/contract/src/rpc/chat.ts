@@ -330,10 +330,10 @@ export const CHAT_PROCEDURES = {
   'chat.btw': procedure(object({ sessionId, question: string(1) }), object({ btwSessionId: sessionId })),
   /** Takes back an owner's message still waiting to be sent: it leaves the chat and its text is given back. */
   'chat.rewind': procedure(object({ sessionId, turnId: count }), object({ text: string() })),
-  /** Compacts the chat's context window: by the runner's own `/compact` when it offers one, else a fresh-start handoff. */
+  /** Compacts the chat's context window: by the runner's own `/compact` when it offers one, else a fresh-start handoff. Answers as soon as the turn is open, with `mode` only when the chat's runner is already up to say which. */
   'chat.compact': procedure(
     object({ sessionId, instructions: optional(string()) }),
-    object({ mode: oneOf(['native', 'handoff']), turnId: count }),
+    object({ mode: optional(oneOf(['native', 'handoff'])), turnId: count }),
   ),
   /** Searches the message text of one chat, newest first. */
   'chat.search': procedure(

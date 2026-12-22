@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { CardAction } from './BtwCard';
 import { BlockFrame } from './CodeBlock';
@@ -16,6 +16,8 @@ interface StatusCardProps {
   readonly context: ContextUse | null;
   /** Lead is replying: Quick Compact waits. */
   readonly running: boolean;
+  /** A compaction is under way: Quick Compact waits. */
+  readonly compacting: boolean;
   readonly providers: readonly Provider[];
   /** The chat's own route, as its pill shows it. */
   readonly route: LeadRoute;
@@ -34,7 +36,7 @@ const BASELINE: Readonly<Record<'passing' | 'failing' | 'unknown', { readonly to
  * Above the composer, from `/status`: the chat's context, the project's live work, how main's tests stand and the
  * chat's subscription, read from the views the screen already follows. Nothing is saved: it lives until dismissed.
  */
-export function StatusCard({ projectId, context, running, providers, route, onCompact, onDismiss }: StatusCardProps) {
+export function StatusCard({ projectId, context, running, compacting, providers, route, onCompact, onDismiss }: StatusCardProps) {
   const work = useRailWork(projectId);
   const baseline = useLastReady(useView({ name: 'baseline', projectId }));
   const provider = providers.find((each) => each.runner === route.runner);
@@ -64,7 +66,17 @@ export function StatusCard({ projectId, context, running, providers, route, onCo
           <dl className="small grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5">
         <Row term="Context">
           <span className="min-w-0 flex-1 truncate">{percent === null ? 'Not reported yet' : `${percent}% used`}</span>
-          {onCompact !== null && <QuickCompact running={running} onCompact={onCompact} />}
+          {onCompact !== null && (
+            <QuickCompact
+              disabled={running || compacting}
+              running={running}
+              onCompact={() => {
+                // closed so the feed, where the compaction shows, is in view
+                onDismiss();
+                void onCompact();
+              }}
+            />
+          )}
         </Row>
         <Row term="Work">
           {work === null ? (
@@ -111,14 +123,9 @@ function Row({ term, children }: { readonly term: string; readonly children: Rea
 }
 
 /** Compact from the card: waits while Lead replies, and while one is under way. */
-function QuickCompact({ running, onCompact }: { readonly running: boolean; readonly onCompact: () => Promise<unknown> }) {
-  const [compacting, setCompacting] = useState(false);
-  const compact = () => {
-    setCompacting(true);
-    void onCompact().finally(() => setCompacting(false));
-  };
+function QuickCompact({ disabled, running, onCompact }: { readonly disabled: boolean; readonly running: boolean; readonly onCompact: () => void }) {
   return (
-    <Button size="sm" icon="chevrons-up-down" className="shrink-0" disabled={running || compacting} title={running ? 'Lead is replying — compact once it finishes' : undefined} onClick={compact}>
+    <Button size="sm" icon="chevrons-up-down" className="shrink-0" disabled={disabled} title={running ? 'Lead is replying — compact once it finishes' : undefined} onClick={onCompact}>
       Quick Compact
     </Button>
   );

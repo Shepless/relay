@@ -55,10 +55,12 @@ interface ChatRunnerOptions {
 export interface ChatRoute { readonly agent: string; readonly primaryLead: number; readonly runner: string; readonly model: string | null; readonly effort: string | null; readonly thread: string | null }
 /** A chat's runner, the route and launch it was started on, when it started, and its earliest OAuth bearer expiry (or null). */
 interface Live { readonly acp: AcpSession; readonly route: string; readonly startedAt: number; readonly validUntil: number | null }
-/** A chat's one turn in flight, when it settles, and whether its prompt has been sent yet. */
-interface InFlight { readonly turnId: number; readonly done: Promise<void>; prompted: boolean }
+/** A chat's one turn in flight, when it settles, whether its prompt has been sent yet, and whether it compacts. */
+interface InFlight { readonly turnId: number; readonly done: Promise<void>; prompted: boolean; readonly compaction?: boolean }
 
 type Compacted = RpcOutput<'chat.compact'>;
+/** A compaction ready to prompt: its runner, what it is sent and how it carries the chat on. */
+interface Compaction { readonly acp: AcpSession; readonly prompt: string; readonly source: HandoffSource }
 /** How long a cancelled turn may take to answer before its runner is ended anyway. */
 const STOP_GRACE_MS = 5_000;
 /** Upper bound on the safety margin before a runner's OAuth bearer expires. */
@@ -159,15 +161,17 @@ export class ChatRunner {
   /** Chat `sessionId` was stopped, closed or deleted (its turns already marked stopped): a runner still starting is ended at once; the turn in flight is cancelled and, once answered (or after STOP_GRACE_MS), its runner is ended. A message sent meanwhile waits, then starts it again. */
   async stopped(sessionId: string): Promise<void> { await holding(this.retiring, sessionId, this.halt(sessionId)); }
 
-  /** Compacts chat `sessionId`'s context on its route (`compactPrompt`). Answers once that turn is open (a message sent meanwhile waits); a busy chat is refused. */
+  /**
+   * Compacts chat `sessionId`'s context on its route (`compactPrompt`). The turn and its pending divider are written before
+   * this returns, as `chat.send` does; the lease, runner and hand-over follow in the background (a message sent meanwhile
+   * waits). A busy chat is refused.
+   */
   compact(sessionId: string, instructions?: string): Promise<Compacted> {
-    if (this.busy(sessionId) || this.options.conn.prepare(BUSY).get(sessionId)) {
-      return Promise.reject(new Error('Wait until this chat has finished replying and its queue is empty'));
+    try {
+      return Promise.resolve(this.openCompact(sessionId, instructions));
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
-    return new Promise((resolve, reject) => {
-      const work = this.compactTurn(sessionId, instructions, resolve).catch(reject); // once open, a failure is said in the chat
-      this.pumps.set(sessionId, this.pump(sessionId, work));
-    });
   }
   onNotify(notify: (event: NotifyEvent) => void): void { this.notify = notify; }
 
@@ -184,7 +188,7 @@ export class ChatRunner {
 
   /** Gives chat `sessionId`'s waiting steers to its turn in flight: folded into its prompt while its runner starts; else to its runner when it takes them in; else (or for a system wake turn, which never folds owner steers) that turn is ended as interrupted and cancelled, so the steers are taken next. */
   private async steerInto(sessionId: string): Promise<void> {
-    const turn = this.inFlight.get(sessionId);
+    const turn = this.steerable(sessionId);
     const steers = turn ? this.queue.steers(sessionId) : null;
     if (!turn || !steers) return;
     if (!this.options.conn.prepare(SYSTEM_TURN).get(turn.turnId)) {
@@ -200,6 +204,12 @@ export class ChatRunner {
       }
     }
     if (this.inFlight.get(sessionId) === turn) await this.interrupt(sessionId, turn); // else it ended meanwhile
+  }
+
+  /** The turn in flight a steer can join: not a compaction whose prompt has yet to go out, which takes none, so the steer waits in the queue. */
+  private steerable(sessionId: string): InFlight | undefined {
+    const turn = this.inFlight.get(sessionId);
+    return turn?.compaction && !turn.prompted ? undefined : turn;
   }
 
   /** Ends turn `turn`, whose prompt was sent, as interrupted by a steer, so the steer is taken next. */
@@ -324,62 +334,92 @@ export class ChatRunner {
       || rows.some((row) => row.hash !== null && (payloadOf(this.readBlob(row.hash)).state ?? 'open') === 'open');
   }
 
-  /** Opens and runs chat `sessionId`'s compacting turn, telling `opened` how once it is open; a stop, close or delete meanwhile leaves none (a new runner would write a deleted chat back). */
-  private async compactTurn(sessionId: string, instructions: string | undefined, opened: (compacted: Compacted) => void): Promise<void> {
+  /** Opens chat `sessionId`'s compacting turn and starts its work, answering how it will compact when its runner is already up. */
+  private openCompact(sessionId: string, instructions: string | undefined): Compacted {
     const { conn } = this.options;
-    const chat = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
-    const route = chat ? routeOf(chat) : `No chat ${sessionId}`;
-    if (!chat || typeof route === 'string') throw new Error(route as string);
-    const halted = (): boolean => this.closed || this.retiring.has(sessionId) || !conn.prepare(STILL_OPEN).get(sessionId);
-    await this.withChatLease(sessionId, async () => {
-      if (halted()) throw new Error(HALTED);
-      let acp = await this.sessionFor(sessionId, chat, route);
-      const mode = acp.supportsCommand('compact') ? 'native' : 'handoff';
-      const summary = mode === 'handoff' ? handoffSummaryWithMeta(conn, this.readBlob, sessionId, null) : { text: '', carriedTurns: 0 };
-      const prompt = compactPrompt(summary.text, mode, instructions);
-      let attachedDocs: readonly string[] = [];
-      if (mode === 'handoff') {
-        await this.retire(sessionId, acp);
-        if (halted()) throw new Error(HALTED);
-        acp = await this.sessionFor(sessionId, { ...chat, thread: null }, route, true);
-      }
-      const at = this.now();
-      const turnId = conn.transaction(() => {
-        if (halted()) return null;
-        const id = Number((conn.prepare(OPEN_COMPACT).get(sessionId, at) as { id: number }).id);
-        conn.changed('turns', id);
-        this.setState(TO_RUNNING, sessionId, at);
-        markSwitched(conn, sessionId, id, at);
-        addCompacting(conn, sessionId, id, route, at);
-        return id;
-      });
-      if (turnId === null) { await this.retire(sessionId, acp); throw new Error(HALTED); }
-      opened({ mode, turnId });
-      let saved = mode !== 'handoff';
-      const send = async (): Promise<void> => {
-        const sent = mode === 'handoff' ? await framed(sessionId, chat, prompt, true, this.options, (docs) => { attachedDocs = docs; }) : prompt;
-        if (halted() || !conn.prepare(STILL_RUNNING).get(turnId)) return;
-        const end = await acp.prompt(sent, 'compact', turnId);
-        if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
-        else if (end.state === 'done' && !halted() && conn.prepare(TURN_DONE).get(turnId)) {
-          if (mode === 'handoff') { acp.saveThread(); saved = true; }
-          const source: HandoffSource = mode === 'native' ? { strategy: 'native_compact', turnId } : { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs };
-          const blob = handoffBlob(this.options.blobs, source); // written before the transaction that keeps it
-          conn.transaction(() => completeCompacted(conn, turnId, this.now(), prepareHandoff(conn, sessionId, source, blob)));
-        }
-      };
-      const done = send().catch((error: unknown) => this.fail(sessionId, turnId, reasonOf(error)));
-      this.inFlight.set(sessionId, { turnId, done, prompted: true });
-      await done.finally(async () => {
-        this.inFlight.delete(sessionId);
-        if (!saved) await this.retire(sessionId, acp);
-        conn.transaction(() => {
-          this.setState(TO_IDLE, sessionId, this.now());
-          // Failed and stopped turns already settled the divider through their turn update.
-          discardCompacting(conn, turnId);
-        });
-      });
+    if (this.busy(sessionId) || conn.prepare(BUSY).get(sessionId)) throw new Error('Wait until this chat has finished replying and its queue is empty');
+    const row = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
+    if (!row) throw new Error(`No chat ${sessionId}`);
+    if (!conn.prepare(STILL_OPEN).get(sessionId)) throw new Error(HALTED);
+    const chat = this.withDefaultRoute(sessionId, row);
+    const route = routeOf(chat);
+    if (typeof route === 'string') throw new Error(route);
+    const at = this.now();
+    const turnId = conn.transaction(() => {
+      const id = Number((conn.prepare(OPEN_COMPACT).get(sessionId, at) as { id: number }).id);
+      conn.changed('turns', id);
+      this.setState(TO_RUNNING, sessionId, at);
+      markSwitched(conn, sessionId, id, at);
+      addCompacting(conn, sessionId, id, route, at);
+      return id;
     });
+    const warm = chat.thread === null ? undefined : this.live.get(sessionId)?.acp;
+    const done = this.compactTurn(sessionId, turnId, chat, route, instructions);
+    this.inFlight.set(sessionId, { turnId, done, prompted: false, compaction: true });
+    this.pumps.set(sessionId, this.pump(sessionId, done));
+    return { turnId, ...(warm ? { mode: compactMode(warm) } : {}) };
+  }
+
+  /**
+   * Runs compacting turn `turnId`. A hand-over's runner is kept only once it has compacted. Never rejects for a failed
+   * compaction: that is said in the chat.
+   */
+  private async compactTurn(sessionId: string, turnId: number, chat: ChatRoute, route: StepSlotConfig, instructions: string | undefined): Promise<void> {
+    const { conn } = this.options;
+    let unsaved: AcpSession | null = null;
+    try {
+      await this.withChatLease(sessionId, async () => {
+        const ready = await this.readyCompaction(sessionId, turnId, chat, route, instructions, (fresh) => { unsaved = fresh; });
+        if (!ready) return;
+        const flight = this.inFlight.get(sessionId);
+        if (flight?.turnId === turnId) flight.prompted = true;
+        const end = await ready.acp.prompt(ready.prompt, 'compact', turnId);
+        if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
+        else if (end.state === 'done' && this.compacted(sessionId, turnId, ready)) unsaved = null;
+      });
+    } catch (error) {
+      this.fail(sessionId, turnId, reasonOf(error));
+    } finally {
+      this.inFlight.delete(sessionId);
+      if (unsaved) await this.retire(sessionId, unsaved);
+      conn.transaction(() => {
+        this.setState(TO_IDLE, sessionId, this.now());
+        // Failed and stopped turns already settled the divider through their turn update.
+        discardCompacting(conn, turnId);
+      });
+    }
+  }
+
+  /**
+   * What compacting turn `turnId` prompts, and on which runner: a hand-over starts a fresh one (told to `fresh`). Null once
+   * a stop, close, delete, steer or drain means nothing more is sent (a new runner would write a deleted chat back).
+   */
+  private async readyCompaction(sessionId: string, turnId: number, chat: ChatRoute, route: StepSlotConfig, instructions: string | undefined, fresh: (acp: AcpSession) => void): Promise<Compaction | null> {
+    const { conn } = this.options;
+    const wanted = (): boolean => !this.closed && !this.retiring.has(sessionId) && conn.prepare(STILL_RUNNING).get(turnId) !== undefined;
+    if (!wanted()) return null;
+    const acp = await this.sessionFor(sessionId, chat, route);
+    if (!(await this.stillRunning(sessionId, turnId, acp))) return null;
+    if (compactMode(acp) === 'native') return { acp, prompt: compactPrompt('', 'native', instructions), source: { strategy: 'native_compact', turnId } };
+    const summary = handoffSummaryWithMeta(conn, this.readBlob, sessionId, null);
+    await this.retire(sessionId, acp);
+    if (!wanted()) return null;
+    const next = await this.sessionFor(sessionId, { ...chat, thread: null }, route, true);
+    fresh(next);
+    let attachedDocs: readonly string[] = [];
+    const prompt = await framed(sessionId, chat, compactPrompt(summary.text, 'handoff', instructions), true, this.options, (docs) => { attachedDocs = docs; });
+    if (!(await this.stillRunning(sessionId, turnId, next))) return null;
+    return { acp: next, prompt, source: { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs } };
+  }
+
+  /** Keeps an answered compaction: a hand-over's thread is saved and the divider records how the chat was carried on. False when the turn did not finish. */
+  private compacted(sessionId: string, turnId: number, { acp, source }: Compaction): boolean {
+    const { conn, blobs } = this.options;
+    if (this.closed || this.retiring.has(sessionId) || !conn.prepare(TURN_DONE).get(turnId)) return false;
+    if (source.strategy === 'fresh_handoff') acp.saveThread();
+    const blob = handoffBlob(blobs, source); // written before the transaction that keeps it
+    conn.transaction(() => completeCompacted(conn, turnId, this.now(), prepareHandoff(conn, sessionId, source, blob)));
+    return true;
   }
 
   private async withChatLease<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
@@ -453,6 +493,9 @@ export class ChatRunner {
     if (Number(this.options.conn.prepare(sql).run(at, sessionId).changes) > 0) this.options.conn.changed('sessions', sessionId);
   }
 }
+
+/** How `acp` compacts: its own `/compact` when it offers one, else a fresh session told the chat so far. */
+const compactMode = (acp: AcpSession): 'native' | 'handoff' => (acp.supportsCommand('compact') ? 'native' : 'handoff');
 
 /** What a chat's live runner is keyed on: its route, launch and plaintext env, with its secrets and external MCP servers by fingerprint, so a change to any restarts it (including how it reaches Relay's tools). */
 function routeKey(route: StepSlotConfig, { launch, providerKey, toolBridge }: RunnerLaunch, secretEnv: Readonly<Record<string, string>> | undefined, externalFingerprint: string): string {

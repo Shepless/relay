@@ -1,5 +1,4 @@
 import type { RpcOutput } from '@relay-v3/contract';
-import { useState } from 'react';
 import { Button as UiButton } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import type { ModelSwitchItem, TurnMeta } from './chat-exchanges';
@@ -128,8 +127,6 @@ function meterDisplay(context: MeterContext) {
 
 export function ContextMeter({ context, activeCompact = false, running, onCompact, threadUsage, onOpenUsage }: ContextMeterProps) {
   const popover = useHoverPopover();
-  const [starting, setCompacting] = useState(false);
-  const compacting = starting || activeCompact;
   const display = meterDisplay(context);
   if (!display) return null;
   const { percent, label, summary } = display;
@@ -139,13 +136,10 @@ export function ContextMeter({ context, activeCompact = false, running, onCompac
     popover.root.onOpenChange(false);
     onOpenUsage();
   };
+  // closed so the feed, where the compaction shows, is in view
   const compact = () => {
-    setCompacting(true);
-    // the screen says why it failed; the meter only stops waiting
-    onCompact().then(
-      () => setCompacting(false),
-      () => setCompacting(false),
-    );
+    popover.root.onOpenChange(false);
+    void onCompact();
   };
   return (
     <Popover {...popover.root}>
@@ -165,8 +159,8 @@ export function ContextMeter({ context, activeCompact = false, running, onCompac
       </PopoverTrigger>
       <PopoverContent side="top" className="small flex flex-col items-start gap-1.5 tabular-nums" {...popover.content}>
         {summary}
-        <Button size="sm" disabled={running || compacting} onClick={compact}>
-          <Icon name="minimize-2" size={14} /> {compacting ? 'Compacting…' : 'Compact'}
+        <Button size="sm" disabled={running || activeCompact} onClick={compact}>
+          <Icon name="minimize-2" size={14} /> {activeCompact ? 'Compacting…' : 'Compact'}
         </Button>
         {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThreadTotals usage={threadUsage} onOpenUsage={openUsage} />}
       </PopoverContent>

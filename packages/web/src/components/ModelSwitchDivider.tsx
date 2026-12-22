@@ -11,10 +11,13 @@ import { brandOfProvider } from './relay/brands';
 import { Icon, Spinner } from './relay/Icon';
 import { formatModelName } from './relay/StepRunner';
 
+/** The live pill of a compaction under way, on the hairline. */
+const PILL = 'inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/5 px-3 py-1 text-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-150';
+
 function SwitchLabel({ item }: { readonly item: ModelSwitchItem }) {
   if (item.reason === 'compacted') {
     return item.status === 'pending'
-      ? <><Spinner size={14} />Compacting conversation…</>
+      ? <span className={PILL}><Spinner size={14} />Compacting conversation…</span>
       : <>Compacted</>;
   }
   const status = item.status === 'pending' ? 'Context handoff pending' : `Switched to ${formatModelName(item.toModel ?? item.toRunner)}`;

@@ -789,6 +789,7 @@ test('a chat keeps drafts, unread state, scoped history and moves with effort, a
   expect(update.safeParse({ set: 'move', sessionId: SESSION, runner: 'codex', reason: 'compacted' })).toMatchObject({ ok: false, issues: [{ path: '$.reason' }] });
 
   expect(RPC_CATALOG['chat.compact'].output.parse({ mode: 'handoff', turnId: 4 })).toEqual({ mode: 'handoff', turnId: 4 });
+  expect(RPC_CATALOG['chat.compact'].output.parse({ turnId: 4 })).toEqual({ turnId: 4 });
   const found = { matches: [{ itemId: 7, ordinal: 7, turnId: 1, kind: 'assistant_message', at: 2, snippet: '…Done…' }], total: 1 };
   expect(RPC_CATALOG['chat.search'].output.parse(found)).toEqual(found);
   expect(RPC_CATALOG['chat.search'].input.safeParse({ sessionId: SESSION, query: 'x', limit: 0 })).toMatchObject({ ok: false, issues: [{ path: '$.limit' }] });

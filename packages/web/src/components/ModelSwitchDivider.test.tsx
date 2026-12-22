@@ -36,6 +36,15 @@ test('a summary kept in a blob is read once on first open, shows its preview mea
   expect(load).toHaveBeenCalledTimes(2);
 });
 
+test('a compaction under way is a live pill with a spinner, which settles into a plain line', () => {
+  const pending = draw(item({ reason: 'compacted', status: 'pending', streaming: true })).host;
+  expect(pending.querySelector('[data-model-switch="pending"]')?.textContent).toBe('Compacting conversation…');
+  expect(pending.querySelector('[class~="rounded-full"] [class~="motion-safe:animate-spin"]')).not.toBeNull();
+  const done = draw(item({ reason: 'compacted' })).host;
+  expect(done.textContent).toBe('Compacted');
+  expect(done.querySelector('[class~="rounded-full"]')).toBeNull();
+});
+
 test.each([
   ['native_compact', 'Compacted by the model itself'],
   ['same_provider_switch', 'Same provider, context kept'],

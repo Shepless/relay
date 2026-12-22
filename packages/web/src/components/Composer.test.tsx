@@ -120,16 +120,13 @@ test('the context meter follows the latest turn that reported its context, warns
   expect(meter({ used: 0, size: 0, quality: 'full' }).querySelector('[data-context-meter]')).toBeNull();
   const level = (used: number) => meter({ used, size: 100, quality: 'full' }).querySelector('[data-context-meter]')!.getAttribute('data-context-meter');
   expect([level(69), level(70), level(89), level(90)]).toEqual(['neutral', 'warning', 'warning', 'destructive']);
-  let finish = () => {};
-  const onCompact = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+  const onCompact = vi.fn(async () => undefined);
   const host = meter({ used: 42_000, size: 200_000, quality: 'partial' }, false, onCompact);
   act(() => (host.querySelector('[data-context-meter]') as HTMLButtonElement).click());
   const compact = () => Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.includes('Compact'))!;
   act(() => compact().click());
   expect(onCompact).toHaveBeenCalledTimes(1);
-  expect(compact().disabled).toBe(true); // once, until it is done
-  await act(async () => finish());
-  expect(compact().disabled).toBe(false);
+  expect(compact()).toBeUndefined(); // the popover closes, leaving the feed in view
   const busy = meter({ used: 1, size: 2, quality: 'full' }, true);
   act(() => (busy.querySelector('[data-context-meter]') as HTMLButtonElement).click());
   expect(Array.from(document.querySelectorAll('button')).filter((button) => button.textContent?.includes('Compact')).at(-1)!.disabled).toBe(true);

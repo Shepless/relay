@@ -1005,3 +1005,32 @@ test('a stop while the chat\'s external MCP servers are still resolving starts n
   expect(live.calls).toEqual([]);
   expect(engine.read('SELECT count(*) AS n FROM active_processes WHERE session_id = ?')).toEqual({ n: 0 });
 });
+
+test('compact opens its turn and pending divider at once, before the runner is up, and a failed or stopped start settles it', async () => {
+  for (const how of ['fail', 'stop'] as const) {
+    let starts = 0;
+    let settle: { resolve: () => void; reject: (error: Error) => void } | null = null;
+    const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }), () => (++starts === 1
+      ? Promise.resolve()
+      : new Promise<void>((resolve, reject) => { settle = { resolve, reject }; })));
+    const engine = await liveEngine(live.spawn);
+    const { lead, read } = engine;
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
+    await engine.runner.sent(lead);
+    await engine.runner.stopped(lead); // cold again
+
+    const answer = await rpc(engine, 'chat.compact', { sessionId: lead });
+    expect(answer).toEqual({ turnId: answer.turnId }); // no mode: nothing is up to say how it compacts
+    expect(read('SELECT state FROM sessions WHERE id = ?')).toEqual({ state: 'running' });
+    expect(await switches(engine, lead)).toMatchObject([{ turnId: answer.turnId, reason: 'compacted', status: 'pending', streaming: true }]);
+    await until(() => settle !== null);
+
+    if (how === 'fail') settle!.reject(new Error('cold boom'));
+    else await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+    await engine.runner.sent(lead);
+    expect(engine.conn.prepare('SELECT state FROM turns WHERE id = ?').get(answer.turnId)).toEqual({ state: how === 'fail' ? 'failed' : 'stopped' });
+    expect(read('SELECT state, external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ state: 'idle', thread: 'thread-1' });
+    expect(await switches(engine, lead)).toMatchObject([{ status: 'pending', streaming: false }]);
+    expect(live.prompts).toEqual(['Hello']);
+  }
+});

@@ -1,7 +1,7 @@
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
-import { findAbTestRun, findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
+import { findAbTestRun, findPlaybookRun, type ChatItem, type ModelSwitchItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
@@ -61,7 +61,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked);
-  const { draft, savedDraft, history, context, statusContext, activeCompact, threadUsage, compact } = useComposerChat(socket, projectId, opened, picked.item, stream, fail, clearError);
+  const { draft, savedDraft, history, context, statusContext, activeCompact, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   const needJump = useNeedJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
@@ -144,6 +144,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     },
     sessionFor,
     newChat,
+    compact: startCompact,
     fail,
   });
   const rail = {
@@ -198,6 +199,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
                   route={picked.route}
                   opened={opened}
                   compact={compact}
+                  compacting={activeCompact}
                   workflows={workflows}
                   abTestPicker={abTestPicker}
                   onProvidersOpen={onOpenChange}
@@ -209,10 +211,10 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       >
         <SearchBar search={search} />
         {/* catch-up pages are held until the last arrives, so the feed opens once, at the bottom, never walking down */}
-        {!ready || stream.items.length === 0 ? (
+        {!ready || feed.length === 0 ? (
           <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} />
+          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} />
         )}
       </WorkspaceSplit>
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
@@ -260,23 +262,64 @@ function useComposerChat(
   socket: RelaySocket,
   projectId: string,
   opened: SessionId | null,
-  item: ReturnType<typeof useLeadRoute>['item'],
-  { turns, compacted, activeCompact }: ReturnType<typeof useChatItems>,
+  { item, route }: ReturnType<typeof useLeadRoute>,
+  stream: ReturnType<typeof useChatItems>,
   fail: (failure: unknown) => void,
   clearError: () => void,
 ) {
+  const { turns, compacted } = stream;
   const draft = useDraftSaver(socket, projectId, opened, fail);
   const history = useSentHistory(socket, projectId, opened, fail);
   const read = item === null ? null : item.context;
   const context = useMemo(() => latestContext(turns, read, compacted), [turns, read, compacted]);
   const readUsage = item === null ? undefined : item.threadUsage;
   const threadUsage = useMemo(() => mergeThreadUsage(readUsage, turns), [turns, readUsage]);
+  const { activeCompact, feed, start: startCompact } = useCompaction(socket, projectId, opened, route, stream);
   const compact = async () => {
     if (opened === null) return;
     clearError();
-    await socket.call('chat.compact', { sessionId: opened }, projectId).catch(fail);
+    await startCompact(opened).catch(fail);
   };
-  return { draft, savedDraft: item === null ? null : item.draftText, history, context, statusContext: typeof context === 'string' ? null : context, activeCompact, threadUsage, compact };
+  return { draft, savedDraft: item === null ? null : item.draftText, history, context, statusContext: typeof context === 'string' ? null : context, activeCompact, feed, threadUsage, compact, startCompact };
+}
+
+/** Whether the server's compaction past ordinal `since` is in: it may already have settled (or failed) by the time it is drawn. */
+function compactionArrived({ activeCompact, compacted, items }: ReturnType<typeof useChatItems>, since: number): boolean {
+  return activeCompact || (compacted?.ordinal ?? 0) > since || items.some((row) => row.kind === 'model_switch' && row.reason === 'compacted' && row.ordinal > since);
+}
+
+/**
+ * Compacting the open chat, shown at once: a stand-in pending divider ends the feed until the server's own item arrives,
+ * the call fails or the chat changes. A feed moved back is returned to its newest end, where the divider is.
+ */
+function useCompaction(socket: RelaySocket, projectId: string, opened: SessionId | null, route: LeadRoute, stream: ReturnType<typeof useChatItems>) {
+  const { items, newest, hasGapAfter, showLatest } = stream;
+  const [pending, setPending] = useState<{ readonly chat: SessionId; readonly since: number; readonly item: ModelSwitchItem } | null>(null);
+  const arrived = pending !== null && compactionArrived(stream, pending.since);
+  if (pending !== null && (pending.chat !== opened || arrived)) setPending(null);
+  const waiting = pending !== null && pending.chat === opened && !arrived ? pending.item : null;
+  const feed = useMemo(() => (waiting === null || hasGapAfter ? items : [...items, waiting]), [items, waiting, hasGapAfter]);
+  const start = async (chat: SessionId): Promise<void> => {
+    if (waiting !== null) return;
+    const since = newest?.ordinal ?? 0;
+    const mine = {
+      chat,
+      since,
+      item: {
+        kind: 'model_switch', id: -1, ordinal: since + 1, turnId: null, at: Date.now(), streaming: true, reason: 'compacted', status: 'pending',
+        fromRunner: route.runner, fromModel: route.model, toRunner: route.runner, toModel: route.model,
+      } satisfies ModelSwitchItem,
+    };
+    setPending(mine);
+    showLatest();
+    try {
+      await socket.call('chat.compact', { sessionId: chat }, projectId);
+    } catch (failure) {
+      setPending((now) => (now === mine ? null : now));
+      throw failure;
+    }
+  };
+  return { activeCompact: stream.activeCompact || waiting !== null, feed, start };
 }
 
 /**
@@ -628,6 +671,8 @@ interface SlashRuns {
   readonly before: () => void;
   readonly sessionFor: () => Promise<SessionId>;
   readonly newChat: () => void;
+  /** Compacts chat `sessionId`, showing its divider at once. */
+  readonly compact: (sessionId: SessionId) => Promise<void>;
   readonly fail: (failure: unknown) => void;
 }
 
@@ -667,7 +712,7 @@ function useSlashSource(
           return;
         }
         case 'compact':
-          await socket.call('chat.compact', { sessionId: started('there is nothing to compact') }, projectId);
+          await runs.compact(started('there is nothing to compact'));
           return;
         case 'status':
           cards.showStatus();

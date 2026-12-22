@@ -707,13 +707,25 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   act(() => (meter() as HTMLButtonElement).click());
   expect(document.querySelector('[data-thread-usage]')!.textContent).toContain('Thread total · 12k in / 2k out');
   expect(Array.from(document.querySelectorAll('button')).some((each) => each.textContent === 'View usage')).toBe(true);
-  act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('Compact'))!.click());
+  const compact = () => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('Compact'))!;
+  const dividers = () => Array.from(document.querySelectorAll('[data-model-switch]')).map((each) => each.textContent);
+  act(() => compact().click());
   expect(calls('chat.compact')).toEqual([{ sessionId: CHAT }]);
-  await screen.answer('chat.compact', { mode: 'native', turnId: 2 });
+  // shown before the call is answered, with the popover out of the way; a refusal takes it back
+  expect(dividers()).toEqual(['Compacting conversation…']);
+  expect(document.querySelector('[data-thread-usage]')).toBeNull();
+  await act(async () => void screen.say({ type: 'rpc.error', callId: screen.callOf('chat.compact')?.callId, error: { code: 'failed', message: 'no slot' } }));
+  expect(dividers()).toEqual([]);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('no slot');
+  act(() => (meter() as HTMLButtonElement).click());
+  act(() => compact().click());
+  await screen.answer('chat.compact', { turnId: 2 });
+  expect(dividers()).toEqual(['Compacting conversation…']);
   const pending = compacting(2, 2);
   streamChunk(screen, 2, [pending], [{ ...turnMeta(2), state: 'running' }]);
   expect(document.querySelector('[data-model-switch]')?.textContent).toBe('Compacting conversation…');
-  expect(document.querySelector('[data-model-switch] [class~="motion-safe:animate-spin"]')).not.toBeNull();
+  expect(dividers()).toHaveLength(1);
+  act(() => (meter() as HTMLButtonElement).click());
   expect(textButton('Compacting…').disabled).toBe(true);
   const done = { ...pending, streaming: false, status: 'switched', handoff: nativeHandoff };
   streamChunk(screen, 3, [done], [turnMeta(2)]);
@@ -1207,8 +1219,8 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   expect(sent.filter((message) => message.call !== undefined)).toHaveLength(calls);
   act(() => textButton('Quick Compact').click());
   expect(callOf('chat.compact')?.call?.input).toEqual({ sessionId: CHAT });
-  act(() => button('Dismiss (Esc)').click());
   expect(status()).toBeNull();
+  expect(feedText()).toContain('Compacting conversation…');
   await press(type('/usage'));
   expect(callOf('global.usage.summary')).toMatchObject({ call: { input: { days: 7 } } });
   act(() => textButton('30d').click());
