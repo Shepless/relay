@@ -97,14 +97,15 @@ export interface ToastItem {
 const TOAST_MAX = 4;
 
 /** How long a live view outlives its last reader, so a screen returned to within it shows live data at once. */
-const LINGER_MS = 30_000;
-/** At most this many views linger; the oldest is released as soon as one more would. */
-const LINGER_MAX = 16;
+const LINGER_MS = 5 * 60_000;
+/** At most this many views linger (one screen holds about 14, so a few projects fit); the oldest is released as soon as one more would. */
+const LINGER_MAX = 64;
 /**
  * Views that never linger: `source` holds a repo watcher in the engine per subscription, and only a new subscription
- * re-reads a snapshot that failed, which is how its screen retries.
+ * re-reads a snapshot that failed, which is how its screen retries. `server` makes the host poll every 5 s while
+ * subscribed, so it ends with its last reader.
  */
-const UNLINGERED = new Set<ViewName>(['source']);
+const UNLINGERED = new Set<ViewName>(['source', 'server']);
 
 const browserTimer: Timer = (callback, ms) => {
   const handle = setTimeout(callback, ms);

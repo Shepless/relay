@@ -3,12 +3,12 @@ import { expect, test } from 'vitest';
 import type { FrameScheduler } from './raf-batcher';
 import { RelaySocket, type StreamChunk } from './ws';
 
-const LINGER_MS = 30_000;
+const LINGER_MS = 5 * 60_000;
 
 /**
  * A socket on a fake wire: what it sends lands in `sent`; `say` delivers a server message on the latest connection;
  * `tick` runs one frame; `lose` drops the connection and `wait` runs the reconnect the socket booked (its delay in `waits`);
- * the 30 s timers of lingering views are kept apart (`lingers`), and `expire` runs them.
+ * the 5 min timers of lingering views are kept apart (`lingers`), and `expire` runs them.
  */
 function connect() {
   const sent: Record<string, unknown>[] = [];
@@ -101,7 +101,7 @@ test('typed RPC checks input before sending and answers against the contract; vi
 const patched = (subId: string, rev: number, title: string) => ({ type: 'view.patch', subId, rev, view: { name: 'projects', value: { projects: [project(title)] } } });
 const unsubs = (sent: readonly Record<string, unknown>[]) => sent.filter((message) => message['type'] === 'view.unsub');
 
-test('a live view outlives its last reader for 30 s: returning sends nothing and shows what arrived meanwhile; expiry ends it and ignores late patches', () => {
+test('a live view outlives its last reader for 5 min: returning sends nothing and shows what arrived meanwhile; expiry ends it and ignores late patches', () => {
   const { socket, sent, say, lingers, expire } = connect();
   const subId = socket.subscribeView({ name: 'projects' });
   say(patched(subId, 1, 'one'));
@@ -123,19 +123,19 @@ test('a live view outlives its last reader for 30 s: returning sends nothing and
   expect(socket.views.get()).toEqual({});
 });
 
-test('at most 16 views linger: the 17th to lose its last reader releases the oldest at once', () => {
+test('at most 64 views linger: the 65th to lose its last reader releases the oldest at once', () => {
   const { socket, sent, lingers } = connect();
-  const ids = Array.from({ length: 17 }, (_, at) => socket.subscribeView({ name: 'projectWorkflows', projectId: `p${at}` }));
+  const ids = Array.from({ length: 65 }, (_, at) => socket.subscribeView({ name: 'projectWorkflows', projectId: `p${at}` }));
   ids.forEach((subId, at) => {
     socket.unsubscribeView(subId);
-    expect(unsubs(sent)).toHaveLength(Math.max(0, at - 15));
+    expect(unsubs(sent)).toHaveLength(Math.max(0, at - 63));
   });
   expect(unsubs(sent)).toEqual([{ type: 'view.unsub', subId: ids[0] }]);
-  expect(lingers.size).toBe(16);
+  expect(lingers.size).toBe(64);
   expect(Object.keys(socket.views.get())).toEqual(ids.slice(1));
 });
 
-test('only a live view lingers: an ended one, an errored one and a source view are released, so a returning reader subscribes afresh', () => {
+test('only a live view lingers: an ended one, an errored one, a source view and the server view are released, so a returning reader subscribes afresh', () => {
   const { socket, sent, say } = connect();
   const subs = () => sent.filter((message) => message['type'] === 'view.sub');
 
@@ -153,9 +153,14 @@ test('only a live view lingers: an ended one, an errored one and a source view a
   expect(sent.at(-1)).toEqual({ type: 'view.unsub', subId: fresh });
   expect(socket.views.get()).toEqual({});
 
-  const source = socket.subscribeView({ name: 'source', projectId: 'p-a' });
-  socket.unsubscribeView(source);
-  expect(sent.at(-1)).toEqual({ type: 'view.unsub', subId: source });
+  for (const view of [{ name: 'source', projectId: 'p-a' }, { name: 'server' }] as const) {
+    const subId = socket.subscribeView(view);
+    socket.subscribeView(view);
+    socket.unsubscribeView(subId); // one reader remains
+    expect(sent.at(-1)).toMatchObject({ type: 'view.sub', subId });
+    socket.unsubscribeView(subId);
+    expect(sent.at(-1)).toEqual({ type: 'view.unsub', subId });
+  }
 });
 
 test('a lost connection forgets lingering views without resubscribing them, and still shows a view with a reader why; close() cancels every linger timer', () => {

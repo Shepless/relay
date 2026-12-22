@@ -51,7 +51,7 @@ export function openWire<Frame>() {
     timer: (callback) => (booked.add(callback), () => void booked.delete(callback)),
   });
   act(() => events?.opened());
-  /** Lets every booked timer (a lingering view's 30 s, a reconnect wait) run now. */
+  /** Lets every booked timer (a lingering view's 5 min, a reconnect wait) run now. */
   const elapse = () => act(() => [...booked].forEach((callback) => (booked.delete(callback), callback())));
   return { sent, events, socket, elapse };
 }

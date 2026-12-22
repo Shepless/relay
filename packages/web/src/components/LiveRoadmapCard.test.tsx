@@ -89,7 +89,7 @@ test('a card holds one roadmapScope subscription for its sorted ids, updates in 
   expect(text()).toContain('19 of 19 merged');
   const subId = card.subs()[0]?.subId;
   card.unmount();
-  card.elapse(); // the view lingers 30 s after its card
+  card.elapse(); // the view lingers 5 min after its card
   expect(card.sent.filter((message) => message.type === 'view.unsub')).toEqual([{ type: 'view.unsub', subId }]);
 });
 test('a growing exchange keeps its new entities marked as theirs while their view loads, and changes netting to nothing hold no view', async () => {
