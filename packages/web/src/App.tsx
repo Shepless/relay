@@ -1,5 +1,5 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { BUNDLE_VERSION, bundleIsBehind } from './build-version';
 import { FirstRunWizard } from './components/FirstRunWizard';
 import { QuickSwitcher } from './components/QuickSwitcher';
@@ -11,6 +11,7 @@ import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, seedProjectHierarchy, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
 import { SettingsModal } from './layouts/SettingsModal';
+import { lazyScreen, preloadWhenIdle } from './lazy-screen';
 // Not lazy: it shows while the server is going away, when no chunk can be fetched.
 import { UpdateSplash } from './components/UpdateSplash';
 import { TransportProvider, useLastReady, useRetryView, useView, type TypedViewEntry } from './transport/react';
@@ -18,21 +19,23 @@ import { useStore } from './transport/store';
 import type { RelaySocket, ViewValue } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 
-// Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
-const Home = lazy(() => import('./screens/Home').then((module) => ({ default: module.Home })));
-const LeadChat = lazy(() => import('./screens/LeadChat').then((module) => ({ default: module.LeadChat })));
-const Work = lazy(() => import('./screens/Work').then((module) => ({ default: module.Work })));
-const Releases = lazy(() => import('./screens/Releases').then((module) => ({ default: module.Releases })));
-const Preview = lazy(() => import('./screens/Preview').then((module) => ({ default: module.Preview })));
-const Subscriptions = lazy(() => import('./screens/Subscriptions').then((module) => ({ default: module.Subscriptions })));
-const Integrations = lazy(() => import('./screens/Integrations').then((module) => ({ default: module.Integrations })));
-const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ default: module.Workflows })));
-const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
-const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((module) => ({ default: module.ProjectSettings })));
-const Documents = lazy(() => import('./screens/Documents').then((module) => ({ default: module.Documents })));
-const Architecture = lazy(() => import('./screens/Architecture').then((module) => ({ default: module.Architecture })));
-const Triggers = lazy(() => import('./screens/Triggers').then((module) => ({ default: module.Triggers })));
-const Efficiency = lazy(() => import('./screens/Efficiency').then((module) => ({ default: module.Efficiency })));
+// Each screen is its own chunk: the shell paints without any screen's code, and the rest are fetched once the browser is idle.
+const Home = lazyScreen(() => import('./screens/Home').then((module) => module.Home));
+const LeadChat = lazyScreen(() => import('./screens/LeadChat').then((module) => module.LeadChat));
+const Work = lazyScreen(() => import('./screens/Work').then((module) => module.Work));
+const Releases = lazyScreen(() => import('./screens/Releases').then((module) => module.Releases));
+const Preview = lazyScreen(() => import('./screens/Preview').then((module) => module.Preview));
+const Subscriptions = lazyScreen(() => import('./screens/Subscriptions').then((module) => module.Subscriptions));
+const Integrations = lazyScreen(() => import('./screens/Integrations').then((module) => module.Integrations));
+const Workflows = lazyScreen(() => import('./screens/Workflows').then((module) => module.Workflows));
+const SystemSettings = lazyScreen(() => import('./screens/SystemSettings').then((module) => module.SystemSettings));
+const ProjectSettings = lazyScreen(() => import('./screens/ProjectSettings').then((module) => module.ProjectSettings));
+const Documents = lazyScreen(() => import('./screens/Documents').then((module) => module.Documents));
+const Architecture = lazyScreen(() => import('./screens/Architecture').then((module) => module.Architecture));
+const Triggers = lazyScreen(() => import('./screens/Triggers').then((module) => module.Triggers));
+const Efficiency = lazyScreen(() => import('./screens/Efficiency').then((module) => module.Efficiency));
+/** Preload order: the pages an owner opens most come first. */
+const SCREENS = [Home, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workflows];
 
 // Module-scoped so its identity is stable: the sign-out effect depends on it and must not re-run on every render.
 const reloadPage = () => window.location.reload();
@@ -175,6 +178,8 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
   }, [target, location, projectId]);
   const [unreadScreens, markUnread] = useUnreadScreens();
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  // Here rather than in `App`, so it stops with the workspace: the update splash has no server to fetch from.
+  useEffect(() => preloadWhenIdle(SCREENS), []);
   // Nothing of the app paints before the host answers: on a fresh install the first thing seen is the wizard, never Home.
   if (host === null) return <HostPending entry={hostView} onRetry={retryHost} />;
   const updateTo = host.updateAvailable;

@@ -20,6 +20,11 @@ vi.mock('./screens/Workflows', async () => {
   await workflowsChunk.loaded;
   return { Workflows: () => <p>Workflows page</p> };
 });
+const workChunk = vi.hoisted(() => ({ fetched: false }));
+vi.mock('./screens/Work', () => {
+  workChunk.fetched = true;
+  return { Work: () => null };
+});
 type Sent = { readonly type: string; readonly subId?: string; readonly view?: { readonly name: string } };
 afterEach(() => { document.body.innerHTML = ''; window.history.replaceState(null, '', '#'); });
 
@@ -57,6 +62,22 @@ function renderApp(hash: string, { host = true, bundleVersion }: { readonly host
 
 /** Lets lazy pages load. */
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+test('screens not yet visited are preloaded only once the browser is idle', async () => {
+  const idle: IdleRequestCallback[] = [];
+  vi.stubGlobal('requestIdleCallback', (run: IdleRequestCallback) => idle.push(run));
+  vi.stubGlobal('cancelIdleCallback', () => undefined);
+  const app = renderApp('#/home');
+  expect(document.querySelector('header')).not.toBeNull();
+  expect(workChunk.fetched).toBe(false);
+  await vi.waitFor(() =>
+    act(async () => {
+      idle.shift()?.({ didTimeout: false, timeRemaining: () => 50 });
+      expect(workChunk.fetched).toBe(true);
+    }),
+  );
+  act(() => app.root.unmount());
+  vi.unstubAllGlobals();
+});
 test('bare #/ lands on Home, replacing the entry rather than adding one', async () => {
   const length = window.history.length;
   const app = renderApp('#/');
