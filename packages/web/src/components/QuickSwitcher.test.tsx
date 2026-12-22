@@ -12,7 +12,8 @@ import { buildQuickSwitcherItems, filterQuickSwitcherItems } from './quick-switc
 import type { ThemePreference } from './theme-preference';
 vi.mock('../screens/Home', () => ({ Home: () => null }));
 vi.mock('../screens/LeadChat', () => ({ LeadChat: function LeadChat({ projectId }: { projectId: string }) { return <output>{useLeadThread(projectId).opened}</output>; } }));
-const PROJECTS = [project('p1', 'Alpha', 2), project('p2', '', 0)];
+const ALPHA_ICON = '/api/projects/p1/icon?v=a';
+const PROJECTS = [{ ...project('p1', 'Alpha', 2), iconUrl: ALPHA_ICON }, project('p2', '', 0)];
 function project(projectId: string, title: string, needs: number) {
   return { projectId, engine: 'cold', summary: { title, active: 0, queued: 0, needs, releaseReady: 0, updatedAt: 1 } };
 }
@@ -120,6 +121,7 @@ test('arrows, Home and End move the selection (wrapping), and Enter navigates an
   press('Home');
   press('ArrowDown');
   expect(selected()).toContain('Alpha');
+  expect(document.querySelector('[role="option"][aria-selected="true"] img')?.getAttribute('src')).toBe(ALPHA_ICON);
   press('End');
   expect(selected()).toBe('Update to v3.21.0');
   press('Enter');

@@ -366,6 +366,10 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
   clickButton(Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Projects"] [role="menuitem"]'))[0]);
   expect(window.location.hash).toBe('#/home');
 
+  // the trigger shows the open project's own icon
+  unmountPages();
+  renderShell(<PageHeader title="Work" />, { projectChoices, projectTitle: 'Docs Site', location: { ...WORK_LOC, projectId: 'p2' } });
+  expect(buttonsByLabel('Switch project: Docs Site')[0]!.querySelector('img')?.getAttribute('src')).toBe('/api/projects/p2/icon?v=a');
 });
 
 test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables Search when unavailable, and renders loading/empty/error states', () => {

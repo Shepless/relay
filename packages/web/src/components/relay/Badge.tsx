@@ -35,7 +35,8 @@ export function ProjectIconImage({ iconUrl, fallback }: { readonly iconUrl: stri
   // the failed address, not a flag: a new icon gets its own try without an effect to reset it
   const [failed, setFailed] = useState<string | null>(null);
   if (!iconUrl || iconUrl === failed) return fallback;
-  return <img src={iconUrl} alt="" draggable={false} onError={() => setFailed(iconUrl)} className="size-full rounded-[inherit] object-contain" />;
+  // min-h-0: without it a tall icon stretches the tile's auto grid row and is cropped instead of fitted
+  return <img src={iconUrl} alt="" draggable={false} onError={() => setFailed(iconUrl)} className="size-full min-h-0 rounded-[inherit] object-contain" />;
 }
 
 interface MonogramProps {
