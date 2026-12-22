@@ -1,4 +1,4 @@
-// A part on the System Map: the card React Flow draws on desktop and the phone's stacked column reuses.
+// A part on the System Map: the card React Flow draws.
 import { Handle, Position, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
 import { memo } from 'react';
 import { cn } from '../../ui/cn';
@@ -38,7 +38,7 @@ function SubModuleChips({ role }: { readonly role: BlueprintRole }) {
   );
 }
 
-export function PartCard({ role, subModules, short, selected, onSelect, className }: PartNodeData & { readonly className?: string }) {
+function PartCard({ role, subModules, short, selected, onSelect }: PartNodeData) {
   const external = role.kind === 'external';
   const path = role.paths[0] ?? (external ? role.summary : '');
   return (
@@ -50,7 +50,6 @@ export function PartCard({ role, subModules, short, selected, onSelect, classNam
         'flex size-full min-w-0 cursor-pointer flex-col items-stretch justify-start overflow-hidden rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
         external ? 'border-dashed border-foreground/30 bg-background hover:bg-card' : 'border-foreground/12 bg-card hover:bg-secondary',
         selected && 'border-primary ring-3 ring-primary/25',
-        className,
       )}
     >
       <span className="flex h-5 items-center gap-2">

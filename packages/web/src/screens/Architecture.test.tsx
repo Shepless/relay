@@ -202,6 +202,7 @@ test('three tabs follow the URL, count open issues and never show a coverage not
   expect(tabLabels()).toEqual(['System Map', 'Design & Patterns', 'Issues1']);
   expect(text()).not.toContain("What this map doesn't cover");
   expect(document.body.querySelector('[data-map-layout="canvas"]')).not.toBeNull();
+  expect(document.body.querySelector('[aria-label="Legend"]')).not.toBeNull();
   press(tab('Design'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?tab=patterns');
   expect(document.body.querySelector('[data-pattern-id="push-views"]')).not.toBeNull();
@@ -210,15 +211,15 @@ test('three tabs follow the URL, count open issues and never show a coverage not
   expect(document.body.querySelector('[data-finding-key="sub-trouble"]')).not.toBeNull();
 });
 
-test('phones label the tabs briefly and read the map as one column, with the part in a bottom sheet', async () => {
+test('phones label the tabs briefly and pan the same canvas, with the part in a bottom sheet', async () => {
   const screen = renderPage(true);
   await screen.answer('architecture.get', sampleView());
 
   expect(tabLabels()).toEqual(['Map', 'Patterns', 'Issues1']);
   expect(document.body.querySelector('[data-slot="mobile-tab-bar"]')).not.toBeNull();
-  expect(document.body.querySelector('[data-map-layout="canvas"]')).toBeNull();
-  expect(body('[data-map-layout="stack"] [data-role-node]')).toHaveLength(7);
-  expect(document.body.querySelector('[data-map-layout="stack"]')?.textContent).toContain('Project Engine · Supervised IPC + leases');
+  expect(body('[data-map-layout="canvas"] [data-role-node]')).toHaveLength(7);
+  expect(document.body.querySelector('[aria-label="Map controls"]')?.textContent).toContain('FitSub-modules');
+  expect(document.body.querySelector('[aria-label="Legend"]')).toBeNull();
   click(node('engine'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
   const sheet = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
@@ -230,15 +231,6 @@ test('phones label the tabs briefly and read the map as one column, with the par
   await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture')));
   // Still mounted, playing its exit.
   expect(sheet()?.dataset.state).toBe('closed');
-});
-
-test('a shared part selected on a phone leaves no dangling separator on its unlabelled lines', async () => {
-  const view = sampleView();
-  const uses = (from: string) => ({ id: `${from}->contract`, fromRoleId: from, toRoleId: 'contract', label: '3 links', busy: false, verified: true });
-  const screen = renderPage(true, '?part=contract');
-  await screen.answer('architecture.get', { ...view, flows: [...view.flows!, uses('web'), uses('engine')] });
-  const lines = body('[data-map-layout="stack"] li > span').map((el) => el.textContent).filter((line) => line?.startsWith('Shared Contract'));
-  expect(lines.sort()).toEqual(['Shared Contract', 'Shared Contract · Shared types used by 2']);
 });
 
 test.each([['docked beside', true], ['floating over', false]])('details %s the map re-fit it clear of the panel, and moving between parts keeps the zoom', async (_, docks) => {

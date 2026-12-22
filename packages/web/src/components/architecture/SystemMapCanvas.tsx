@@ -1,4 +1,4 @@
-// The System Map: the parts laid out by tier on a dotted grid, or one stacked column on a phone.
+// The System Map: the parts laid out by tier on a dotted grid that pans and zooms at every width.
 import { Background, BackgroundVariant, Panel, ReactFlow, useReactFlow, useViewport, type Edge, type EdgeTypes, type Node, type NodeTypes } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -8,7 +8,7 @@ import { Button, IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { layoutMap, mapEdges, type MapData, type MapNode } from './system-map-layout';
 import { FlowEdge, MapEdgeMarkers, type MapEdgeData } from './SystemMapEdges';
-import { declaredHandles, PartCard, PartNode, type PartNodeData } from './SystemMapNodes';
+import { declaredHandles, PartNode, type PartNodeData } from './SystemMapNodes';
 
 interface SystemMapCanvasProps {
   readonly data: MapData;
@@ -82,13 +82,13 @@ function MapControls({ subModules, onToggle, panelOpen, fit }: MapControlsProps)
   );
 }
 
-function Legend({ className }: { readonly className?: string }) {
+function Legend() {
   const items = [
     ['Internal part', 'h-2.5 rounded-[3px] border border-foreground/40 bg-card'], ['Direct import', 'border-t-[1.5px] border-muted-foreground'],
     ['External', 'h-2.5 rounded-[3px] border border-dashed border-muted-foreground'], ['Runtime boundary', 'border-t-[1.5px] border-dashed border-muted-foreground'],
   ] as const;
   return (
-    <ul aria-label="Legend" className={cn('m-0 grid list-none grid-cols-2 gap-x-3.5 gap-y-0.5 rounded-sm bg-background px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground', className)}>
+    <ul aria-label="Legend" className="m-0 grid list-none grid-cols-2 gap-x-3.5 gap-y-0.5 rounded-sm bg-background px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground">
       {items.map(([label, mark]) => (
         <li key={label} className="flex items-center gap-2 whitespace-nowrap"><i aria-hidden="true" className={cn('w-4 shrink-0', mark)} />{label}</li>
       ))}
@@ -96,41 +96,12 @@ function Legend({ className }: { readonly className?: string }) {
   );
 }
 
-/** Phones read the same parts as one column, each naming what it connects to, instead of a pinched canvas. */
-function StackedMap({ data, selectedId, onSelect, subModules, onToggle }: SystemMapCanvasProps & { readonly subModules: boolean; readonly onToggle: () => void }) {
-  const nodes = layoutMap(data, subModules);
-  const names = new Map(data.roles.map((role) => [role.id, role.name]));
-  const edges = mapEdges(data, nodes, selectedId);
-  const ordered = [...nodes].sort((a, b) => Number(a.kind === 'footer') - Number(b.kind === 'footer') || a.y - b.y || a.x - b.x);
-  return (
-    <div data-map-layout="stack" className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-      <ol className="m-0 flex list-none flex-col gap-2 p-0">
-        {ordered.map((node) => {
-          const out = edges.filter((edge) => edge.source === node.role.id);
-          return (
-            <li key={node.role.id} className="flex min-w-0 flex-col gap-1">
-              <PartCard role={node.role} subModules={subModules} short={node.kind !== 'main'} selected={node.role.id === selectedId} onSelect={onSelect} />
-              {out.map((edge) => (
-                <span key={edge.id} className={cn('ml-4 flex min-w-0 items-baseline gap-1.5 border-l pl-3 text-[11px] leading-4', edge.runtime && 'border-dashed', edge.on ? 'border-primary text-foreground' : 'border-foreground/30 text-muted-foreground')}>
-                  <Icon name="arrow-right" size={12} className="shrink-0 self-center" />
-                  <span className="min-w-0 wrap-anywhere">{names.get(edge.target)}{edge.label && ` · ${edge.label}`}{edge.note && ` ${edge.note}`}</span>
-                </span>
-              ))}
-            </li>
-          );
-        })}
-      </ol>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <SubModulesToggle on={subModules} onToggle={onToggle} />
-        <Legend />
-      </div>
-    </div>
-  );
-}
-
-function DesktopMap({ data, selectedId, onSelect, subModules, onToggle }: SystemMapCanvasProps & { readonly subModules: boolean; readonly onToggle: () => void }) {
+export function SystemMapCanvas({ data, selectedId, onSelect }: SystemMapCanvasProps) {
+  const [subModules, setSubModules] = useState(true);
+  const phone = useMediaQuery(BELOW_MD);
   const docks = useMediaQuery(PANEL_DOCKS);
-  const panelOpen = selectedId !== null;
+  // A phone's details are a bottom sheet over the whole map, so opening them leaves the picture as the owner left it.
+  const panelOpen = !phone && selectedId !== null;
   const fit = panelOpen && !docks ? FIT_BESIDE_PANEL : FIT;
   // The screen's callback changes on every render; nodes call it through a stable wrapper.
   const latest = useRef(onSelect);
@@ -151,20 +122,13 @@ function DesktopMap({ data, selectedId, onSelect, subModules, onToggle }: System
       <ReactFlow<CanvasNode, CanvasEdge>
         proOptions={PRO_OPTIONS} nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
         nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} deleteKeyCode={null}
-        minZoom={0.3} maxZoom={2} fitView fitViewOptions={fit} className="dark" style={THEME}
+        minZoom={phone ? 0.2 : 0.3} maxZoom={2} fitView fitViewOptions={fit} className="dark" style={THEME}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} bgColor="var(--background)" color={DOT} />
         <MapEdgeMarkers />
-        <MapControls subModules={subModules} onToggle={onToggle} panelOpen={panelOpen} fit={fit} />
-        <Panel position="bottom-right" className="pointer-events-none"><Legend /></Panel>
+        <MapControls subModules={subModules} onToggle={() => setSubModules((on) => !on)} panelOpen={panelOpen} fit={fit} />
+        {!phone && <Panel position="bottom-right" className="pointer-events-none"><Legend /></Panel>}
       </ReactFlow>
     </div>
   );
-}
-
-export function SystemMapCanvas(props: SystemMapCanvasProps) {
-  const phone = useMediaQuery(BELOW_MD);
-  const [subModules, setSubModules] = useState(true);
-  const Layout = phone ? StackedMap : DesktopMap;
-  return <Layout {...props} subModules={subModules} onToggle={() => setSubModules((on) => !on)} />;
 }
