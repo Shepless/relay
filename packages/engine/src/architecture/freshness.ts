@@ -49,7 +49,7 @@ export const isReviewVersionStale = (review: ArchitectureReviewData | null): boo
   review !== null && (review.blueprintVersion ?? 0) < BLUEPRINT_VERSION;
 
 const filesOf = (finding: Finding): string[] => [finding.path, ...finding.linkedFiles];
-const patternFiles = (pattern: ArchitecturePattern): string[] => [...pattern.files, ...pattern.driftingFiles];
+const patternFiles = (pattern: ArchitecturePattern): string[] => [...pattern.files, ...pattern.driftingFiles, ...(pattern.interfaceFiles ?? [])];
 
 /** Everything a merge could touch that the review or the next one cares about, deleted files included. */
 export function reviewedPaths(

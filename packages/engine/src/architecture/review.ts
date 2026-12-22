@@ -200,6 +200,13 @@ const slimFile = (file: FileInput): FileInput => ({ ...file, imports: [] });
 const byRisk = (a: FileInput, b: FileInput): number =>
   toneRank(b.tone) - toneRank(a.tone) || b.failedBuilds - a.failedBuilds || b.lines - a.lines || a.path.localeCompare(b.path);
 
+/** A part's scanned file counts by folder name; `src/test` and `test` share a name, so their counts add up. */
+function folderCountsOf(partId: string, folders: readonly ArchitectureFolderCount[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const f of folders) if (f.partId === partId) counts.set(f.name, (counts.get(f.name) ?? 0) + f.fileCount);
+  return counts;
+}
+
 function folderSummariesFor(
   files: readonly FileInput[], exact: ReadonlyMap<string, number>, limit: number, filesPerFolder: number,
 ): FolderSummary[] {
@@ -250,9 +257,7 @@ export function compactPartsView(
       ...part, summary: ai?.summary || part.summary, ...(ai?.overview ? { overview: ai.overview } : {}),
       topFiles: owned.slice(0, maxTop).map(slimFile),
       keyFiles: owned.slice(0, maxKey).map(slimFile),
-      folderSummaries: folderSummariesFor(
-        owned, new Map(folders.filter((f) => f.partId === part.id).map((f) => [f.name, f.fileCount])), maxFolders, perFolder,
-      ),
+      folderSummaries: folderSummariesFor(owned, folderCountsOf(part.id, folders), maxFolders, perFolder),
     };
   });
 }

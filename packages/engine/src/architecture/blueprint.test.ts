@@ -8,7 +8,7 @@ import {
   extractToolCallLabel, fuseFindings, mergeBlueprintData, normalizeRepoPath,
   parseBlueprintResponse, resolveBlueprintView,
 } from './blueprint';
-import { boundViewSize } from './review';
+import { boundViewSize, compactPartsView } from './review';
 import type { ArchitectureScanSnapshot } from './scanner';
 
 const cleanups: (() => void)[] = [];
@@ -88,16 +88,42 @@ test('the map carries counted sub-modules, linked patterns, typed flows and the 
         { name: 'Ghost', path: 'packages/web/ghost' },
       ] },
       { id: 'server', partId: 'server', name: 'Server' },
+      { id: 'server-auth', partId: 'server', name: 'Sign-in' },
+      { id: 'vendor', kind: 'external', name: 'Payment vendor' },
     ],
     flows: [
       { fromRoleId: 'web', toRoleId: 'server', label: 'Imports', kind: 'import' },
       { fromRoleId: 'server', toRoleId: 'web', label: 'Pushes live updates', kind: 'runtime' },
       { fromRoleId: 'server', toRoleId: 'web', id: 'claimed', label: 'Claims an import', kind: 'import' },
+      { fromRoleId: 'server', toRoleId: 'vendor', label: 'Uses the vendor kit', kind: 'import' },
+      { fromRoleId: 'server', toRoleId: 'server-auth', label: 'Checks sign-in', kind: 'import' },
     ],
   }), new Set(['web', 'server']), new Set(), inventory)!;
   const view = resolveBlueprintView(stored, { ...base, roles: map.roles, flows: map.flows }, []);
   expect(view.roles[0]?.subModules).toEqual([{ name: 'App shell', path: 'packages/web/src/App.tsx', fileCount: 1, summary: 'Starts the screens' }]);
-  expect(view.flows.map((f) => [f.kind, f.verified])).toEqual([['import', true], ['runtime', true], ['import', false]]);
+  expect(view.flows.map((f) => [f.kind, f.verified])).toEqual([
+    ['import', true], ['runtime', true], ['import', false],
+    // Outside the repo is a runtime boundary; within one part no link is ever scanned, so its absence proves nothing.
+    ['runtime', true], ['import', true],
+  ]);
+});
+
+test('a part leaves the patterns and findings of a part nested inside it to that part', () => {
+  const part = (id: string) => ({ ...SAMPLE_PARTS[2]!, id, path: id });
+  const pattern = { id: 'sign-in', category: 'Security', title: 'Sign-in', rule: '', files: ['src/auth/token.ts'], status: 'good' as const, driftCount: 0, driftingFiles: [] };
+  const finding = { key: 'f', kind: 'fragile' as const, label: 'Fragile', severity: 'trouble' as const, subject: 'token.ts', path: 'src/auth/token.ts', partId: 'src/auth', why: '', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead' as const, keptAsIs: false };
+  const review = { reviewCommitId: null, reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, patterns: [pattern] };
+  const view = resolveBlueprintView({ parts: [part('src'), part('src/auth')], links: [] }, review, [finding]);
+  expect(view.roles.map((r) => [r.id, r.patternIds, r.tone])).toEqual([['src', [], 'calm'], ['src/auth', ['sign-in'], 'trouble']]);
+});
+
+test('folders sharing a name inside one part add up their exact counts', () => {
+  const file = (path: string) => ({ ...SAMPLE_FILES[0]!, path, folder: 'test' });
+  const [web] = compactPartsView([SAMPLE_PARTS[0]!], [file('packages/web/src/test/a.ts'), file('packages/web/test/b.ts')], null, [
+    { partId: 'web', name: 'test', path: 'packages/web/src/test', fileCount: 5 },
+    { partId: 'web', name: 'test', path: 'packages/web/test', fileCount: 1 },
+  ]);
+  expect(web?.folderSummaries?.map((f) => [f.folder, f.fileCount])).toEqual([['test/', 6]]);
 });
 
 test('buildBlueprintPrompt is domain-neutral, only draws the map, and includes compact prior context', () => {
@@ -198,19 +224,50 @@ test('fusion ranks every Architect finding ahead of static ones, re-grades neith
   ]);
 });
 
+const BASE_VIEW: RpcOutput<'architecture.get'> = {
+  enabled: true, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: true, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: true,
+  truncated: false, windowDays: 30, scannedAt: 1, fileCount: 42, healthPct: 0, watchPct: 2, troublePct: 98, troubleCount: 41,
+  watchCount: 1, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
+  changedPathsSinceReview: [], systemSummary: null, review: null, parts: SAMPLE_PARTS, links: SAMPLE_LINKS,
+  coChangeGroups: [], findings: [], history: [], checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+};
+
+test('a full view between the old 38 KB budget and 96 KB comes back whole', () => {
+  const ids = Array.from({ length: 18 }, (_, i) => `role-${i}`);
+  const text = 'Plain words describing what this does for the owner. '.repeat(3);
+  const bounds = Array.from({ length: 5 }, (_, i) => ({ label: `Bound ${i}`, detail: text }));
+  const view: RpcOutput<'architecture.get'> = {
+    ...BASE_VIEW,
+    roles: ids.map((id) => ({
+      id, tierId: 'ui', kind: 'internal', optional: false, name: id, summary: text, paths: ['packages/web'], owns: bounds, staysOutOf: bounds,
+      flowSteps: [{ order: 1, title: 'Render', summary: text, file: null }], patternIds: ['pattern-0'], partId: 'web',
+      troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean',
+      subModules: Array.from({ length: 6 }, (_, i) => ({ name: `Module ${i}`, path: `packages/web/src/m${i}`, fileCount: 4, summary: text })),
+    })),
+    patterns: Array.from({ length: 10 }, (_, i) => ({
+      id: `pattern-${i}`, category: 'Interfaces', title: `Pattern ${i}`, rule: text, files: ['packages/web/src/App.tsx'], status: 'mixed', driftCount: 1,
+      driftingFiles: ['packages/server/src/main.ts'], interfaceFiles: ['packages/contract/src/index.ts'], usedBy: ['Web App', 'Host Server'], driftNote: text,
+    })),
+    findings: Array.from({ length: 8 }, (_, i) => ({
+      key: `quality:${i}`, kind: 'fragile', label: 'Fragile', severity: 'watch', subject: 'main.ts', path: 'packages/server/src/main.ts', partId: 'server',
+      why: text, stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null, source: 'architect', quote: 'const retries = Infinity;', quoteLine: 1,
+    })),
+  };
+  const bytes = Buffer.byteLength(JSON.stringify(view));
+  expect(bytes).toBeGreaterThan(60_000);
+  expect(bytes).toBeLessThan(96_000);
+  const bounded = boundViewSize(view);
+  expect(bounded).toEqual(view);
+  expect(bounded.truncated).toBe(false);
+});
+
 test.each([2_000, 4_000])('both response limits keep open fixes ahead of kept trouble spots (%i bytes per note)', (size) => {
   const findings: RpcOutput<'architecture.get'>['findings'] = Array.from({ length: 42 }, (_, i) => ({
     key: `file:${i}`, kind: 'hard_to_change_safely', label: 'Repeated repair history',
     severity: i < 41 ? 'trouble' : 'watch', subject: `${i}.ts`, path: `${i}.ts`, partId: 'server',
     why: 'Static text.', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: i < 41, note: 'x'.repeat(size),
   }));
-  const view = boundViewSize({
-    enabled: true, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: true, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: true,
-    truncated: false, windowDays: 30, scannedAt: 1, fileCount: 42, healthPct: 0, watchPct: 2, troublePct: 98, troubleCount: 41,
-    watchCount: 1, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
-    changedPathsSinceReview: [], systemSummary: null, review: null, parts: SAMPLE_PARTS, links: SAMPLE_LINKS,
-    coChangeGroups: [], findings, history: [], checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
-  });
+  const view = boundViewSize({ ...BASE_VIEW, findings });
   expect(view.truncated).toBe(true);
   expect(view.findings[0]?.key).toBe('file:41');
 

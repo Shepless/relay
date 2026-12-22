@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import {
-  isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, scopeReview, shouldAutoRefreshDaily,
+  isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
 } from './freshness';
 import type { ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
 
@@ -69,4 +69,14 @@ test('a scoped refresh asks only about touched items and keeps the rest', () => 
   expect(scope.candidates.map((c) => c.path)).toEqual(['a.ts']);
   const merged = mergeScopedQuality(scope, { semanticFindings: [finding('new', 'a.ts', { severity: 'trouble' })], patterns: [] });
   expect(merged.semanticFindings.map((f) => f.key)).toEqual(['new', 'untouched']);
+
+  // A merge that changes only an approach's interface file asks about that approach again.
+  const pattern = (id: string, interfaceFiles: string[]) => (
+    { id, category: 'Interfaces', title: id, rule: '', files: [`${id}.ts`], status: 'good' as const, driftCount: 0, driftingFiles: [], interfaceFiles }
+  );
+  const withPatterns = review({ patterns: [pattern('adapter', ['port.ts']), pattern('other', [])] });
+  expect(reviewedPaths(withPatterns, [], [])).toContain('port.ts');
+  const patternScope = scopeReview(withPatterns, [], ['port.ts']);
+  expect(patternScope.promptReview.patterns.map((p) => p.id)).toEqual(['adapter']);
+  expect(patternScope.keptPatterns.map((p) => p.id)).toEqual(['other']);
 });

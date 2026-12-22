@@ -350,12 +350,16 @@ function mergeRecord<T>(prior: Readonly<Record<string, T>> | undefined, next: Re
   for (const [key, value] of Object.entries(prior ?? {})) if (validKeys.has(key)) merged[key] = value;
   return { ...merged, ...next };
 }
-/** A scanned link proves an import. Anything else is a runtime boundary, which imports cannot show; only a flow that
- *  claims to be an import and has no link behind it stays unproven. */
-function verifyFlow(flow: ArchitectureFlow, linkCount: number | undefined): ArchitectureFlow {
-  const kind = flow.kind ?? (linkCount === undefined ? 'runtime' : 'import');
-  const verified = kind === 'runtime' || linkCount !== undefined;
-  return { ...flow, kind, verified, ...(linkCount === undefined ? {} : { count: linkCount }) };
+
+const isOutsideRepo = (role: StoredBlueprintRole): boolean => role.kind === 'external' || !role.partId;
+
+/** A scanned link proves an import. Without one, a flow is a runtime boundary, which imports cannot show, and so is any
+ *  flow to something outside the repo. Links are only scanned between parts, so a missing one says nothing about two
+ *  roles in the same part; only an import claimed between two different parts stays unproven. */
+function verifyFlow(flow: ArchitectureFlow, from: StoredBlueprintRole, to: StoredBlueprintRole, linkCount: number | undefined): ArchitectureFlow {
+  if (linkCount !== undefined) return { ...flow, kind: flow.kind ?? 'import', verified: true, count: linkCount };
+  const kind = isOutsideRepo(from) || isOutsideRepo(to) ? 'runtime' : flow.kind ?? 'runtime';
+  return { ...flow, kind, verified: kind === 'runtime' || from.partId === to.partId };
 }
 
 function verifyFlows(flows: readonly ArchitectureFlow[], roles: readonly StoredBlueprintRole[], links: readonly LinkInput[]): ArchitectureFlow[] {
@@ -366,7 +370,7 @@ function verifyFlows(flows: readonly ArchitectureFlow[], roles: readonly StoredB
     const toRole = roleById.get(flow.toRoleId);
     if (!fromRole || !toRole) return [];
     const linkCount = fromRole.partId && toRole.partId ? linkCounts.get(`${fromRole.partId}\0${toRole.partId}`) : undefined;
-    return [verifyFlow(flow, linkCount)];
+    return [verifyFlow(flow, fromRole, toRole, linkCount)];
   });
 }
 
@@ -442,11 +446,19 @@ export function fuseFindings(
   return [...reviewed.sort(bySeverity), ...scanned.sort(bySeverity)];
 }
 
-function roleHealth(role: StoredBlueprintRole, partById: ReadonlyMap<string, PartInput>, findings: readonly ViewFinding[]) {
-  const part = role.partId ? partById.get(role.partId) : undefined;
+/** Whether a file belongs to a role. A role covering its whole part leaves out files of other parts nested inside it. */
+function roleCovers(role: StoredBlueprintRole, part: PartInput | undefined, parts: readonly PartInput[]): (file: string) => boolean {
+  const scopes = role.paths.length > 0 ? role.paths : part ? [part.path] : [];
+  const nested = part ? parts.filter((p) => p.path.startsWith(`${part.path}/`)) : [];
+  return (file) => scopes.some((scope) => (
+    isWithin(file, scope) && !(scope === part?.path && nested.some((p) => isWithin(file, p.path)))
+  ));
+}
+
+function roleHealth(role: StoredBlueprintRole, part: PartInput | undefined, covers: (file: string) => boolean, findings: readonly ViewFinding[]) {
   const wholePart = part && (role.paths.length === 0 || role.paths.includes(part.path)) ? part : undefined;
   const matching = findings.filter((f) => !f.keptAsIs && f.status !== 'may_be_fixed' && f.severity !== 'info' && (
-    (wholePart && f.partId === wholePart.id) || role.paths.some((p) => f.path === p || f.path.startsWith(`${p}/`))
+    (wholePart && f.partId === wholePart.id) || covers(f.path)
   ));
   const troubleCount = matching.filter((f) => f.severity === 'trouble').length;
   const watchCount = matching.filter((f) => f.severity === 'watch').length;
@@ -468,11 +480,8 @@ function roleModules(role: StoredBlueprintRole, part: PartInput | undefined, fol
   return role.subModules.map((m) => ({ ...m, fileCount: (m.path === undefined ? undefined : counts.get(m.path)) ?? m.fileCount }));
 }
 
-function rolePatternIds(role: StoredBlueprintRole, part: PartInput | undefined, patterns: readonly ArchitecturePattern[]): string[] {
-  const scopes = role.paths.length > 0 ? role.paths : part ? [part.path] : [];
-  const touches = (files: readonly string[]): boolean => files.some((file) => scopes.some((scope) => isWithin(file, scope)));
-  return patterns.filter((p) => touches([...p.files, ...p.driftingFiles, ...(p.interfaceFiles ?? [])])).map((p) => p.id);
-}
+const rolePatternIds = (covers: (file: string) => boolean, patterns: readonly ArchitecturePattern[]): string[] =>
+  patterns.filter((p) => [...p.files, ...p.driftingFiles, ...(p.interfaceFiles ?? [])].some(covers)).map((p) => p.id);
 
 /** Resolves the unified v3 blueprint view (falling back deterministically to discovered parts+links when no AI blueprint exists). */
 export function resolveBlueprintView(
@@ -486,9 +495,10 @@ export function resolveBlueprintView(
   const roles = base.roles.map((role) => {
     if (!tierIds.has(role.tierId)) { tiers.push({ id: role.tierId, order: tiers.length + 1, label: role.tierId, subtitle: '' }); tierIds.add(role.tierId); }
     const part = role.partId ? partById.get(role.partId) : undefined;
+    const covers = roleCovers(role, part, stored.parts);
     return {
-      ...role, ...roleHealth(role, partById, findings),
-      subModules: roleModules(role, part, stored.folders ?? []), patternIds: rolePatternIds(role, part, patterns),
+      ...role, ...roleHealth(role, part, covers, findings),
+      subModules: roleModules(role, part, stored.folders ?? []), patternIds: rolePatternIds(covers, patterns),
     };
   });
   const flows = verifyFlows(base.flows, base.roles, stored.links);
