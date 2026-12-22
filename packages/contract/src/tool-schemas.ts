@@ -392,6 +392,7 @@ const ACTION_SETS = {
       set: { does: 'Schedule a durable one-shot (at or afterSeconds) or recurring (cron) reminder that returns at once and wakes this chat when due.', needs: ['note'], takes: ['at', 'afterSeconds', 'cron'] },
       list: { does: 'List active reminders (or all, including fired and disabled ones, with includeFired: true); non-Lead chats see only their own.', takes: ['includeFired'] },
       cancel: { does: 'Cancel and remove a reminder by id; non-Lead chats may cancel only their own.', needs: ['reminderId'] },
+      clear_sent: { does: 'Delete every already-fired and disabled reminder; non-Lead chats clear only their own.' },
     },
   },
   preview_read: {
@@ -708,7 +709,7 @@ export const TOOL_SCHEMAS = {
     before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
   }),
   chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, rename, archive or unarchive chats, or ask to delete them.', ACTION_SETS.chat),
-  reminder: actionTool('Reminder', 'Schedule durable one-shot or recurring reminders that persist across restarts and wake this chat when due, list them, or cancel one.', ACTION_SETS.reminder),
+  reminder: actionTool('Reminder', 'Schedule durable one-shot or recurring reminders that persist across restarts and wake this chat when due, list them, cancel one, or clear the sent ones.', ACTION_SETS.reminder),
   files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases

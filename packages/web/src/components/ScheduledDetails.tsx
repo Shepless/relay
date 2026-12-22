@@ -6,7 +6,7 @@ import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
 import { Switch } from './relay/Form';
-import { EmptyState, FlatList, FlatListRow, SettingRow } from './relay/Panel';
+import { EmptyState, FlatGroup, FlatList, FlatListRow, SettingRow } from './relay/Panel';
 import { describeCron, utcText } from './trigger-schedule';
 
 type Listed = RpcOutput<'triggers.list'>;
@@ -111,35 +111,50 @@ export function RemindersDetail({ projectId, reminders, phone }: { readonly proj
   if (reminders.length === 0) {
     return <EmptyState size="panel" icon="clock" title="Nothing scheduled" description="Ask Lead to report back on something at a time, and it is listed here." />;
   }
+  const upcoming = reminders.filter((reminder) => reminder.enabled);
+  const sent = reminders.filter((reminder) => !reminder.enabled);
+  const rows = (label: string, listed: readonly Reminder[]) => (
+    <FlatList aria-label={label}>
+      {listed.map((reminder) => (
+        <FlatListRow key={reminder.reminderId}>
+          <div className="flex min-w-0 flex-col gap-2 px-4 py-2 md:flex-row md:items-center">
+            <div className="flex min-w-0 flex-1 flex-col tabular-nums">
+              <span className={reminder.enabled ? 'line-clamp-2 text-sm wrap-anywhere' : 'line-clamp-2 text-sm text-muted-foreground wrap-anywhere'}>{plain(reminder.note)}</span>
+              <span className="truncate text-xs text-muted-foreground">{reminder.sessionTitle || 'Untitled chat'}</span>
+              <span className="text-xs text-muted-foreground">{statusText(reminder)}</span>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Button variant="ghost" size={phone ? 'md' : 'sm'} icon="message-square" onClick={() => navigate(projectHref(projectId, 'lead', { chat: reminder.sessionId }))}>Open chat</Button>
+              <Button
+                variant={reminder.enabled ? 'outline' : 'ghost'}
+                size={phone ? 'md' : 'sm'}
+                disabled={busy === reminder.reminderId}
+                onClick={() => run(reminder.reminderId, () => socket.call('triggers.cancelReminder', { reminderId: reminder.reminderId }, projectId), reminder.enabled ? 'Not cancelled' : 'Not dismissed')}
+              >
+                {reminder.enabled ? 'Cancel' : 'Dismiss'}
+              </Button>
+            </div>
+          </div>
+        </FlatListRow>
+      ))}
+    </FlatList>
+  );
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <ErrorLine error={error} />
-      <FlatList aria-label={REMINDERS_TITLE}>
-        {reminders.map((reminder) => (
-          <FlatListRow key={reminder.reminderId}>
-            <div className="flex min-w-0 flex-col gap-2 px-4 py-2 md:flex-row md:items-center">
-              <div className="flex min-w-0 flex-1 flex-col tabular-nums">
-                <span className={reminder.enabled ? 'line-clamp-2 text-sm wrap-anywhere' : 'line-clamp-2 text-sm text-muted-foreground wrap-anywhere'}>{plain(reminder.note)}</span>
-                <span className="truncate text-xs text-muted-foreground">{reminder.sessionTitle || 'Untitled chat'}</span>
-                <span className="text-xs text-muted-foreground">{statusText(reminder)}</span>
-              </div>
-              <div className="flex shrink-0 gap-2">
-                <Button variant="ghost" size={phone ? 'md' : 'sm'} icon="message-square" onClick={() => navigate(projectHref(projectId, 'lead', { chat: reminder.sessionId }))}>Open chat</Button>
-                {reminder.enabled && (
-                  <Button
-                    variant="outline"
-                    size={phone ? 'md' : 'sm'}
-                    disabled={busy === reminder.reminderId}
-                    onClick={() => run(reminder.reminderId, () => socket.call('triggers.cancelReminder', { reminderId: reminder.reminderId }, projectId), 'Not cancelled')}
-                  >
-                    Cancel
-                  </Button>
-                )}
-              </div>
-            </div>
-          </FlatListRow>
-        ))}
-      </FlatList>
+      {upcoming.length > 0 && <FlatGroup label="Upcoming" count={upcoming.length}>{rows('Upcoming', upcoming)}</FlatGroup>}
+      {sent.length > 0 && (
+        <FlatGroup
+          label="Recently sent"
+          actions={(
+            <Button variant="ghost" size="sm" disabled={busy === 'clear'} onClick={() => run('clear', () => socket.call('triggers.clearSentReminders', {}, projectId), 'Not cleared')}>
+              Clear sent
+            </Button>
+          )}
+        >
+          {rows('Recently sent', sent)}
+        </FlatGroup>
+      )}
     </div>
   );
 }

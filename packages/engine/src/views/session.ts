@@ -205,7 +205,7 @@ export interface EngineSessionOptions {
    * Durable chat reminders: listed and cancelled with the triggers, and their earliest due time is merged into
    * `sync.triggers` so hibernated engines wake on time.
    */
-  readonly reminders?: Pick<ReminderEngine, 'nextScheduleAt' | 'scheduled' | 'cancel' | 'close'>;
+  readonly reminders?: Pick<ReminderEngine, 'nextScheduleAt' | 'scheduled' | 'cancel' | 'clearSent' | 'close'>;
   /** Codebase architecture scanner & incremental AI review service; closed with the drain. */
   readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'close'>;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */

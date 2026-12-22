@@ -226,6 +226,20 @@ test('the view lists the audit schedule only while the map is on, and reminders 
   expect(e.view()).toMatchObject({ value: { architectureSchedule: null, reminders: [] } });
 });
 
+test('clearing sent reminders removes them from the live view and keeps pending ones', async () => {
+  const e = engine();
+  const chat = randomUUID();
+  e.conn.prepare(CHAT).run(chat);
+  const { reminderId } = e.reminders.set(chat, { note: 'Pending', afterSeconds: 60 });
+  e.conn.prepare("INSERT INTO chat_reminders (id, session_id, note, enabled, created_at, updated_at) VALUES ('sent', ?, 'Sent', 0, 1, 1)").run(chat);
+  await e.session.receive({ type: 'view.sub', subId: 't', view: { name: 'triggers', projectId: 'p1' } });
+  expect(e.view()).toMatchObject({ value: { reminders: [{ reminderId }, { reminderId: 'sent' }] } });
+
+  expect(await e.rpc('triggers.clearSentReminders', {})).toEqual({ ok: true });
+  await settle();
+  expect(e.view()).toMatchObject({ value: { reminders: [{ reminderId }] } });
+});
+
 test('a chat renamed then deleted takes its reminder along in the live view, and its other activity sends nothing', async () => {
   const e = engine();
   const chat = randomUUID();

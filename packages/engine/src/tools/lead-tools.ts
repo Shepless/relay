@@ -263,6 +263,7 @@ function reminderTools(reminders: LeadAssemblyPlaces['reminders']): ToolParts {
         reminders: reminders.list(caller.role === 'lead' ? null : caller.sessionId, { includeFired: args.includeFired === true }),
       }),
       cancel: (args, caller) => reminders.cancel(text(args, 'reminderId'), caller.role === 'lead' ? null : caller.sessionId),
+      clear_sent: (_args, caller) => reminders.clearSent(caller.role === 'lead' ? null : caller.sessionId),
     },
   };
 }
@@ -558,7 +559,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly worktrees: Pick<Worktrees, 'remove'>;
   /** Global concurrency leases `tests_run` runs the project check under. */
   readonly leases?: LeaseClient;
-  readonly reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel'>;
+  readonly reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel' | 'clearSent'>;
 }
 
 /** Every Lead tool, the drain that ends the project checks they started, and the run of approved cards. */

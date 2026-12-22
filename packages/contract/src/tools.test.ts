@@ -156,7 +156,7 @@ test('workflow save_trigger takes an event kind or a cron, a name and a cooldown
   for (const action of ['remove_trigger', 'toggle_trigger', 'test_trigger', 'trigger_runs', 'mark_trigger_read']) expect(issues('workflow', { action, enabled: true })?.[0], action).toContain('triggerId');
 });
 
-test('reminder is lazy-loaded for lead and chat, non-open-world, and validates set, list and cancel', () => {
+test('reminder is lazy-loaded for lead and chat, non-open-world, and validates set, list, cancel and clear_sent', () => {
   expect(authorizeTool('reminder', { role: 'lead' }).ok).toBe(true);
   expect(authorizeTool('reminder', { role: 'chat' }).ok).toBe(true);
   expect(authorizeTool('reminder', { role: 'worker' }).ok).toBe(false);
@@ -174,6 +174,7 @@ test('reminder is lazy-loaded for lead and chat, non-open-world, and validates s
   expect(issues('reminder', { action: 'list' })).toBeNull();
   expect(issues('reminder', { action: 'list', includeFired: true })).toBeNull();
   expect(issues('reminder', { action: 'cancel', reminderId: 'rem-1' })).toBeNull();
+  expect(issues('reminder', { action: 'clear_sent' })).toBeNull();
   expect(issues('reminder', { action: 'cancel' })?.[0]).toContain('action "cancel" with reminderId');
   expect(mcpInstructions({ role: 'lead' })).toContain('`reminder`');
   expect(mcpInstructions({ role: 'chat' })).toContain('`reminder`');

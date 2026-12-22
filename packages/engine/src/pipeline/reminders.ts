@@ -2,7 +2,8 @@
 // their owning chat via `agent_mail` (`kind: 'reminder'`) and `WakeScheduler`. Each firing commits the mail and the
 // one-shot completion (or cron advance to the next future slot strictly after `now`) in one transaction, so a crash
 // never drops or duplicates a delivery and offline cron slots catch up at most once. The timer is unref'd and capped
-// at 60 s; the connection's `onChange` feed on `chat_reminders` re-arms it whenever reminders change.
+// at 60 s; the connection's `onChange` feed on `chat_reminders` re-arms it whenever reminders change. Finished rows are
+// pruned by age and count as each one finishes, so the history stays bounded.
 import { nextCronRun, parseCron } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -71,6 +72,8 @@ interface DueRow {
 
 const MAX_NOTE_CHARS = 4_000;
 const MAX_TIMER_MS = 60_000;
+const FINISHED_MAX_AGE_MS = 30 * 86_400_000;
+const FINISHED_MAX_COUNT = 25;
 const ISO_WITH_OFFSET = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|([+-])(\d{2}):(\d{2}))$/;
 
 const COLS = `id, session_id AS sessionId, note, cron_expr AS cronExpr, due_at AS dueAt, enabled,
@@ -87,8 +90,8 @@ const TITLED = `SELECT r.id, r.session_id AS sessionId, r.note, r.cron_expr AS c
   r.fire_count AS fireCount, r.last_fired_at AS lastFiredAt, r.created_at AS createdAt, r.updated_at AS updatedAt,
   coalesce(s.title, '') AS sessionTitle FROM chat_reminders r LEFT JOIN sessions s ON s.id = r.session_id`;
 const SCHEDULED_PENDING = `${TITLED} WHERE r.enabled = 1 AND r.due_at IS NOT NULL ORDER BY r.due_at ASC, r.id ASC LIMIT ${SCHEDULED_PENDING_MAX}`;
-// Most recently created first (by rowid, not by when they finished), so the read stops at its limit without sorting the finished history.
-const SCHEDULED_DONE = `${TITLED} WHERE r.enabled = 0 ORDER BY r.rowid DESC LIMIT ${SCHEDULED_DONE_MAX}`;
+// Most recently finished first; retention keeps the finished history small enough to sort.
+const SCHEDULED_DONE = `${TITLED} WHERE r.enabled = 0 ORDER BY r.updated_at DESC, r.rowid DESC LIMIT ${SCHEDULED_DONE_MAX}`;
 // Predicates match `chat_reminders_due` exactly so due and next-schedule queries never scan.
 const ACTIVE = 'FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL';
 const DUE = `SELECT id ${ACTIVE} AND due_at <= ? ORDER BY due_at ASC, id ASC`;
@@ -104,6 +107,11 @@ const DISABLE = 'UPDATE chat_reminders SET enabled = 0, due_at = NULL, updated_a
 const COMPLETE_ONE_SHOT = 'UPDATE chat_reminders SET enabled = 0, due_at = NULL, fire_count = fire_count + 1, last_fired_at = ?2, updated_at = ?2 WHERE id = ?1';
 const ADVANCE_CRON = 'UPDATE chat_reminders SET due_at = ?2, fire_count = fire_count + 1, last_fired_at = ?3, updated_at = ?3 WHERE id = ?1';
 const REMOVE = 'DELETE FROM chat_reminders WHERE id = ?';
+// A finished row's `updated_at` is when it finished.
+const PRUNE_FINISHED = `DELETE FROM chat_reminders WHERE enabled = 0 AND (updated_at < ?1 OR id NOT IN (
+  SELECT id FROM chat_reminders WHERE enabled = 0 ORDER BY updated_at DESC, rowid DESC LIMIT ${FINISHED_MAX_COUNT}))`;
+const CLEAR_SENT = 'DELETE FROM chat_reminders WHERE enabled = 0 RETURNING id';
+const CLEAR_SESSION_SENT = 'DELETE FROM chat_reminders WHERE session_id = ? AND enabled = 0 RETURNING id';
 
 const itemOf = (row: Row): ReminderItem => ({
   reminderId: row.id, sessionId: row.sessionId, note: row.note, cron: row.cronExpr, dueAt: row.dueAt,
@@ -219,6 +227,16 @@ export class ReminderEngine {
     return { reminderId, cancelled: true };
   }
 
+  /** Deletes finished reminders; non-null `sessionId` restricts deletion to that session's own. */
+  clearSent(sessionId: string | null): { removed: number } {
+    const removed = this.conn.transaction(() => {
+      const rows = (sessionId === null ? this.conn.prepare(CLEAR_SENT).all() : this.conn.prepare(CLEAR_SESSION_SENT).all(sessionId)) as { id: string }[];
+      for (const { id } of rows) this.conn.changed('chat_reminders', id);
+      return rows.length;
+    });
+    return { removed };
+  }
+
   /** Earliest active reminder due timestamp (epoch ms), or null when none are active. */
   nextScheduleAt(): number | null {
     if (!this.conn.db.isOpen) return null;
@@ -288,23 +306,27 @@ export class ReminderEngine {
       const row = this.conn.prepare(ONE_WITH_SESSION).get(id) as unknown as DueRow | undefined;
       if (!row || row.enabled !== 1 || row.dueAt === null || row.dueAt > at) return null;
       if (row.endedAt !== null) {
-        this.conn.prepare(DISABLE).run(id, at);
-        this.conn.changed('chat_reminders', id);
+        this.finish(DISABLE, id, at);
         return null;
       }
       if (row.cronExpr !== null) return this.fireCron(row, at);
       keepMail(this.conn, { runId: null, from: null, to: row.sessionId, kind: 'reminder', body: row.note, at }, this.options.blobs);
-      this.conn.prepare(COMPLETE_ONE_SHOT).run(id, at);
-      this.conn.changed('chat_reminders', id);
+      this.finish(COMPLETE_ONE_SHOT, id, at);
       return row.sessionId;
     });
+  }
+
+  /** Ends `id` with `sql` and prunes old finished rows; runs inside the caller's transaction. */
+  private finish(sql: string, id: string, at: number): void {
+    this.conn.prepare(sql).run(id, at);
+    this.conn.prepare(PRUNE_FINISHED).run(at - FINISHED_MAX_AGE_MS);
+    this.conn.changed('chat_reminders', id);
   }
 
   private fireCron(row: DueRow, at: number): string | null {
     const parsed = parseCron(row.cronExpr ?? '');
     if (!parsed.ok) {
-      this.conn.prepare(DISABLE).run(row.id, at);
-      this.conn.changed('chat_reminders', row.id);
+      this.finish(DISABLE, row.id, at);
       console.error(`relay-engine: disabled reminder ${row.id} with invalid cron: ${parsed.error}`);
       return null;
     }

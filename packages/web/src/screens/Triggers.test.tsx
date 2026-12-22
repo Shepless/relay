@@ -398,5 +398,22 @@ test('mobile pushes the reminders as their own page, without the audit while Arc
   await press(flatRows('Schedules')[0]);
   expect(document.body.textContent).toContain('Sent 2026-12-10 01:00 UTC');
   expect(() => button('Cancel')).toThrow();
+  expect(document.querySelector('section[aria-label="Upcoming"]')).toBeNull();
   expect(button('Back to Triggers & Schedules')).toBeDefined();
+});
+
+test('reminders are grouped into upcoming and recently sent; a sent one is dismissed, or all are cleared', async () => {
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  const sent = { ...REMINDER, reminderId: 'rem-2', note: 'Already told', enabled: false, dueAt: null, lastFiredAt: NOW };
+  await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: null, reminders: [REMINDER, sent] });
+  const group = (label: string) => document.querySelector(`section[aria-label="${label}"]`) as HTMLElement;
+  expect(group('Upcoming').textContent).toContain('Report back');
+  expect(group('Upcoming').textContent).not.toContain('Already told');
+  expect(group('Recently sent').textContent).toContain('Already told');
+  expect(() => button('Dismiss', group('Upcoming'))).toThrow();
+  click('Dismiss', group('Recently sent'));
+  expect(screen.calls('triggers.cancelReminder')).toEqual([{ input: { reminderId: 'rem-2' }, projectId: 'p1' }]);
+  click('Clear sent');
+  expect(screen.calls('triggers.clearSentReminders')).toEqual([{ input: {}, projectId: 'p1' }]);
 });

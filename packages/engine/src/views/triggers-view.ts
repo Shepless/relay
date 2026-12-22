@@ -9,8 +9,8 @@ import type { Changes, ViewSource } from './hub';
 
 type TriggersValue = RpcOutput<'triggers.list'>;
 type Listed = TriggersValue['triggers'][number];
-type TriggerHandlers = Pick<RpcHandlerMap, 'triggers.list' | 'triggers.save' | 'triggers.remove' | 'triggers.toggle' | 'triggers.test' | 'triggers.runs' | 'triggers.markRead' | 'triggers.cancelReminder'>;
-type Reminders = Pick<ReminderEngine, 'scheduled' | 'cancel'>;
+type TriggerHandlers = Pick<RpcHandlerMap, 'triggers.list' | 'triggers.save' | 'triggers.remove' | 'triggers.toggle' | 'triggers.test' | 'triggers.runs' | 'triggers.markRead' | 'triggers.cancelReminder' | 'triggers.clearSentReminders'>;
+type Reminders = Pick<ReminderEngine, 'scheduled' | 'cancel' | 'clearSent'>;
 /** What is listed beside the triggers: the Architecture audit schedule and the chats' reminders. */
 interface Scheduled {
   architecture(): TriggersValue['architectureSchedule'];
@@ -109,6 +109,7 @@ export function triggerHandlers(triggers: Triggers, scheduled: Scheduled, remind
       reminders.cancel(reminderId, null);
       return { ok: true as const };
     }),
+    'triggers.clearSentReminders': () => settled(() => (reminders?.clearSent(null), { ok: true as const })),
     'triggers.save': ({ triggerId, name, workflowSlug, objective, enabled, cooldownMs, ...firing }) => settled(() => ({
       triggerId: triggers.save({
         workflowSlug, objective,

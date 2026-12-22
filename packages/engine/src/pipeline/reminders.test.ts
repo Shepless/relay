@@ -168,6 +168,52 @@ test('a failed blob write leaves only that reminder due and still wakes chats be
   expect(timers.active()[0]?.delay).toBe(MINUTE);
 });
 
+const DAY = 24 * HOUR;
+
+test('finishing or disabling a reminder prunes finished rows past 30 days or beyond the newest 25, and never pending ones', () => {
+  const { conn, clock, engine } = setup();
+  const finished = (id: string, at: number): void => {
+    conn.prepare("INSERT INTO chat_reminders (id, session_id, note, enabled, created_at, updated_at) VALUES (?, ?, 'Done', 0, 1, ?)").run(id, LEAD, at);
+  };
+  const ids = (): string[] => engine.list(null, { includeFired: true }).filter((r) => !r.enabled).map((r) => r.reminderId);
+  const pending = engine.set(LEAD, { note: 'Far off', afterSeconds: 90 * 86_400 });
+  finished('stale', T0 - 31 * DAY);
+  finished('recent', T0 - 29 * DAY);
+
+  const first = engine.set(LEAD, { note: 'First', afterSeconds: 1 });
+  clock.add(1000);
+  engine.tick();
+  expect(ids().sort()).toEqual([first.reminderId, 'recent'].sort());
+
+  for (let index = 0; index < 24; index += 1) finished(`row-${index}`, T0 - DAY + index);
+  const orphan = engine.set(CHAT, { note: 'Ended', afterSeconds: 1 });
+  conn.prepare('UPDATE sessions SET ended_at = ? WHERE id = ?').run(T0, CHAT);
+  clock.add(1000);
+  engine.tick();
+  expect(ids()).toHaveLength(25);
+  expect(ids()).toContain(orphan.reminderId);
+  expect(ids()).not.toContain('recent');
+  expect(engine.list(LEAD)).toEqual([pending]);
+});
+
+test('clearSent deletes only finished rows, of one chat or of all', () => {
+  const { conn, clock, engine } = setup();
+  engine.set(LEAD, { note: 'Lead sent', afterSeconds: 1 });
+  engine.set(CHAT, { note: 'Chat sent', afterSeconds: 1 });
+  const pending = engine.set(LEAD, { note: 'Pending', afterSeconds: 3600 });
+  clock.add(1000);
+  engine.tick();
+  const changed: unknown[] = [];
+  cleanups.push(conn.onChange((change) => changed.push(change.table)));
+
+  expect(engine.clearSent(CHAT)).toEqual({ removed: 1 });
+  expect(engine.clearSent(null)).toEqual({ removed: 1 });
+  expect(changed).toEqual(['chat_reminders', 'chat_reminders']);
+  expect(engine.clearSent(null)).toEqual({ removed: 0 });
+  expect(changed).toHaveLength(2);
+  expect(engine.list(null, { includeFired: true })).toEqual([pending]);
+});
+
 test('conn.onChange re-arms the precise timer capped at 60s when reminders are added or cancelled', () => {
   const { conn, clock, timers, engine, mailed } = setup();
   engine.start(conn);

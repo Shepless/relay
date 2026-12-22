@@ -133,4 +133,6 @@ export const TRIGGER_PROCEDURES = {
   'triggers.markRead': procedure(object({ triggerId }), done),
   /** Cancels and deletes a chat's scheduled reminder. */
   'triggers.cancelReminder': procedure(object({ reminderId: name }), done),
+  /** Deletes every finished reminder. */
+  'triggers.clearSentReminders': procedure(none, done),
 } as const;

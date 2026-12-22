@@ -300,6 +300,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
   { name: 'triggers.markRead', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
   { name: 'triggers.cancelReminder', input: { reminderId: 'rem-1' }, output: { ok: true }, bad: { reminderId: '' }, badPath: '$.reminderId' },
+  { name: 'triggers.clearSentReminders', input: {}, output: { ok: true }, bad: { verbose: true }, badPath: '$.verbose' },
   {
     name: 'files.list',
     input: { kind: 'report' },
@@ -950,8 +951,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 107, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(107);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 108, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(108);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },
