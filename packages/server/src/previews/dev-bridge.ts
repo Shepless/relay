@@ -17,13 +17,13 @@ export const MAX_BRIDGE_HTML_BYTES = 4 * 1024 * 1024;
  * window's origin (never `'*'`) and acts only on messages from that origin's window. The parent origin is only ever the
  * one the proxy checked against Relay's own origins and wrote on the script tag (or kept from an earlier page of the
  * tab); the browser's `ancestorOrigins`, where it has them, can only confirm it, never name a parent of their own.
- * A page opened in a tab of its own (no parent window) talks to no one: it keeps its latest errors and shows a floating
- * Shadow-DOM pill (`ANNOTATOR_SCRIPT`), which posts the owner's pins and a live capture to the preview's own origin (`BRIDGE_ANNOTATE_PATH`).
+ * A page opened in a tab of its own (no parent window) talks to no one: it keeps its latest errors and shows a draggable
+ * Shadow-DOM orb (`ANNOTATOR_SCRIPT`), which posts the owner's pins and a live capture to the preview's own origin (`BRIDGE_ANNOTATE_PATH`).
  */
 export const BRIDGE_SCRIPT = `(function () {
   'use strict';
   if (window.__relayDevBridgeLoaded) return;
-  // opened in a tab of its own there is no Relay page to talk to: the owner annotates through a floating pill instead
+  // opened in a tab of its own there is no Relay page to talk to: the owner annotates through a floating orb instead
   var standalone = window.parent === window;
   var tag = document.currentScript;
   var parentOrigin = '';
@@ -209,7 +209,7 @@ export const BRIDGE_SCRIPT = `(function () {
   }
   function onHover(event) { if (!ownUi(event.target)) highlight(event.target); }
   function onPick(event) {
-    // the pill and its popover are the bridge's own: their clicks are theirs, whatever is being picked
+    // the orb, its toolbar and note sheet are the bridge's own: their clicks are theirs, whatever is being picked
     if (ownUi(event.target)) return;
     event.preventDefault();
     event.stopPropagation();

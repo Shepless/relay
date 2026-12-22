@@ -255,7 +255,7 @@ async function framedBridge({ origin = 'https://relay.example.test' as string | 
     console: { error: (...args: unknown[]) => void errors.push(args), warn: () => undefined }, performance: { getEntriesByType: () => [] },
     document: {
       title: 'T', currentScript: { getAttribute: (name: string) => (name === 'src' ? '/preview/p-a/__relay_dev_bridge.js' : origin) }, styleSheets, documentElement: page, body: page['querySelector'] ? (page['querySelector'] as (s: string) => unknown)('body') : null,
-      createElement: (tag: string) => (tag === 'canvas' ? canvas : el(tag)), ...listeners(documentHandlers),
+      createElement: (tag: string) => (tag === 'canvas' ? canvas : el(tag)), createElementNS: (_ns: string, tag: string) => el(tag), ...listeners(documentHandlers),
     },
     XMLSerializer: class { serializeToString(node: FakeNode) { return serialize(node); } },
     // an image that loads (or fails) once its source is set, as a browser's does
@@ -514,6 +514,8 @@ const buttonOf = (root: FakeNode, label: RegExp): FakeNode => shown(root).find((
 const pressed = (root: FakeNode, label: RegExp): string | undefined => buttonOf(root, label).attrs['aria-pressed'];
 const ui = (page: FakeNode): FakeNode => page.children.find((child) => 'shadow' in child)!;
 const shadowOf = (page: FakeNode): FakeNode => ui(page)['shadow'] as FakeNode;
+const orbOf = (shadow: FakeNode): FakeNode => shown(shadow).find((node) => node.attrs['aria-label'] === 'Relay Annotate')!;
+const open = (shadow: FakeNode): void => click(orbOf(shadow));
 const overlayOf = (page: FakeNode): FakeNode | undefined => page.children.find((child) => child.style.cssText?.includes('z-index:2147483646'));
 
 const READABLE = 'data:image/png;base64,PIXELS';
@@ -537,7 +539,7 @@ const addNote = (shadow: FakeNode, category: RegExp, text: string): void => {
   click(buttonOf(shadow, /Add pin/));
 };
 
-test('a page in a tab of its own gets a floating pill, kept out of captures, to pin elements and send them with its recent errors and a live capture; Relay’s iframe gets none', async () => {
+test('a page in a tab of its own gets a floating Relay orb, kept out of captures, to pin elements and send them with its recent errors and a live capture; Relay’s iframe gets none', async () => {
   const requests: { url: string; init: RequestInit }[] = [];
   const fetch = async (url: string, init: RequestInit) => {
     requests.push({ url, init });
@@ -547,14 +549,17 @@ test('a page in a tab of its own gets a floating pill, kept out of captures, to 
   const bridge = await framedBridge({ setup: standalonePage(fetch), page });
   const shadow = shadowOf(page);
   expect(bridge.posted).toEqual([]);
-  expect(textsOf(shadow)).toEqual(['Relay · Annotate', '↑']);
+  // idle, the orb alone: the Relay ring mark, no text
+  expect(textsOf(shadow)).toEqual([]);
+  expect(shown(shadow).filter((node) => node.tagName === 'BUTTON')).toEqual([orbOf(shadow)]);
+  expect(shown(orbOf(shadow)).filter((node) => node.tagName === 'PATH').map((node) => node.attrs['transform'])).toEqual(['rotate(240 50 50)', 'rotate(0 50 50)', 'rotate(120 50 50)']);
 
   // what the page logs and fails to load meanwhile travels with the annotation
   bridge.console.error('boom');
   await (bridge.sandbox['fetch'] as (url: string) => Promise<unknown>)('/api/x');
-  click(buttonOf(shadow, /Annotate/));
+  open(shadow);
   // a page without canvas or iframe picks elements
-  expect(textsOf(shadow)).toEqual(['Tap an element to pin a note on it.', 'Box', 'Element', '↑', 'Cancel']);
+  expect(textsOf(shadow)).toEqual(['Element', 'Box', '×']);
   expect([pressed(shadow, /^Box/), pressed(shadow, /^Element/)]).toEqual(['false', 'true']);
 
   // a click in the pill itself is the pill's; one on the page picks the element, and drafting hides the picking bar and the hover highlight
@@ -567,12 +572,19 @@ test('a page in a tab of its own gets a floating pill, kept out of captures, to 
   pick(target);
   expect(prevented).toBe(1);
   expect(page.children.filter((child) => 'data-relay-bridge-ui' in child.attrs)).toHaveLength(1);
-  expect(textsOf(shadow)).toEqual(['layout', 'bug', 'performance', 'copy', 'Add pin', 'Discard']);
+  expect(textsOf(shadow)).toEqual(['layout', 'bug', 'performance', 'copy', 'Discard', 'Add pin']);
   expect(shown(shadow).filter((node) => node.tagName === 'SELECT')).toEqual([]);
   click(buttonOf(shadow, /bug/));
   expect(['layout', 'bug'].map((name) => pressed(shadow, new RegExp(`^${name}`)))).toEqual(['false', 'true']);
   addNote(shadow, /bug/, 'Too tight');
-  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['1', '1 pinned. Tap an element to pin a note on it.', 'Send 1']));
+  expect(textsOf(shadow)).toEqual(['1', 'Element', 'Box', 'Send 1', '×']);
+
+  // the orb folds the toolbar and its markers away, and keeps the pins for the next opening
+  open(shadow);
+  expect(textsOf(shadow)).toEqual([]);
+  expect(bridge.documentHandlers['click']).toBeDefined();
+  open(shadow);
+  expect(textsOf(shadow)).toEqual(['1', 'Element', 'Box', 'Send 1', '×']);
 
   click(buttonOf(shadow, /Send 1/));
   expect(textsOf(shadow)).toEqual(['1', 'Sending…']);
@@ -584,25 +596,71 @@ test('a page in a tab of its own gets a floating pill, kept out of captures, to 
   expect(() => RPC_CATALOG['preview.annotate'].input.parse(sent)).not.toThrow();
   expect(bridge.drawn).toContain('fillText:1');
   expect(bridge.drawnSvg[0]).not.toMatch(/Annotate|data-relay-bridge-ui/);
-  expect(textsOf(shadow)).toEqual(['Sent to Lead Chat.', 'Relay · Annotate', '↑']);
+  expect(textsOf(shadow)).toEqual(['Sent to Lead Chat.']);
 });
 
-test('the note sheet is a stacked mobile sheet with 16px input and the pill docks top or bottom, kept for the tab', async () => {
-  const stored: Record<string, string> = { __relayDevBridgeDock: 'top' };
+/** A standalone tab whose storage holds `stored`, with its orb and the pointer and click events a browser sends it. */
+async function orbPage(stored: Record<string, string> = {}) {
   const sessionStorage = { getItem: (key: string) => stored[key] ?? null, setItem: (key: string, value: string) => void (stored[key] = value) };
   const page = tab();
-  await framedBridge({ setup: (sandbox) => { standalonePage(async () => okAnswer)(sandbox); sandbox['sessionStorage'] = sessionStorage; }, page });
+  const bridge = await framedBridge({ setup: (sandbox) => { standalonePage(async () => okAnswer)(sandbox); sandbox['sessionStorage'] = sessionStorage; }, page });
   const shadow = shadowOf(page);
-  const style = descendants(shadow).find((node) => node.tagName === 'STYLE')!.textContent;
-  expect(style).toMatch(/textarea\{[^}]*font:16px/);
-  expect(style).toMatch(/@media \(max-width:600px\)\{\.sheet\{position:fixed;left:0;right:0;bottom:0;width:auto/);
+  const orb = orbOf(shadow);
+  const pointer = (type: string, clientX: number, clientY: number) => fire(orb, type, { clientX, clientY, button: 0, pointerType: 'mouse', pointerId: 1 });
+  /** Press, move and release, followed by the click a browser then fires on the orb. */
+  const drag = (from: [number, number], to: [number, number]) => {
+    pointer('pointerdown', ...from);
+    pointer('pointermove', ...to);
+    pointer('pointerup', ...to);
+    click(orb, { detail: 1 });
+  };
+  const at = () => [ui(page).style['left'], ui(page).style['top']].map((css) => Number(/min\((-?\d+)px/.exec(css!)![1]));
+  const panel = shadow.children.at(-1)!;
+  return { bridge, page, shadow, orb, drag, at, panel, stored };
+}
 
-  // the choice made on an earlier page of the tab holds, and flips with the button
-  expect(ui(page).style.cssText).toMatch(/right:16px;top:calc\(16px/);
-  click(buttonOf(shadow, /↓/));
-  expect(ui(page).style.cssText).toMatch(/right:16px;bottom:calc\(16px/);
-  expect(stored['__relayDevBridgeDock']).toBe('bottom');
-  expect(buttonOf(shadow, /↑/).attrs['aria-label']).toBe('Dock at the top');
+test('the orb drags past a 6px threshold, stays inside the viewport and where it was parked, and a plain click opens and closes it', async () => {
+  const first = await orbPage();
+  // the viewport is 800×600: bottom right until parked
+  expect(first.at()).toEqual([740, 540]);
+  first.drag([760, 560], [764, 563]);
+  expect([first.at(), first.orb.attrs['aria-expanded'], first.stored]).toEqual([[740, 540], 'true', {}]);
+  click(first.orb, { detail: 1 });
+  expect(first.orb.attrs['aria-expanded']).toBe('false');
+
+  first.drag([760, 560], [120, 90]);
+  expect([first.at(), first.orb.attrs['aria-expanded']]).toEqual([[100, 70], 'false']);
+  expect(first.stored).toEqual({ __relayDevBridgePos: '{"x":100,"y":70}' });
+  first.drag([120, 90], [-500, 5000]);
+  expect(first.at()).toEqual([8, 548]);
+
+  const next = await orbPage({ __relayDevBridgePos: '{"x":700,"y":500}' });
+  expect(next.at()).toEqual([700, 500]);
+  // a smaller window holds it inside, and a larger one gives it its spot back
+  next.bridge.sandbox['innerWidth'] = 390;
+  next.bridge.handlers['resize']?.forEach((fn) => fn({}));
+  expect(next.at()).toEqual([338, 500]);
+  next.bridge.sandbox['innerWidth'] = 800;
+  next.bridge.handlers['resize']?.forEach((fn) => fn({}));
+  expect(next.at()).toEqual([700, 500]);
+});
+
+test('the toolbar and note sheet open toward the middle of the viewport, and on a narrow screen the sheet is a bottom sheet with 16px input', async () => {
+  const low = await orbPage();
+  low.panel['offsetWidth'] = 300;
+  open(low.shadow);
+  // bottom right: the panel ends at the orb's right edge, above it
+  expect(low.panel.style['left']).toContain('min(484px');
+  expect([low.panel.style['top'], low.panel.style['bottom']]).toEqual(['auto', '68px']);
+
+  const high = await orbPage({ __relayDevBridgePos: '{"x":20,"y":30}' });
+  high.panel['offsetWidth'] = 300;
+  open(high.shadow);
+  expect(high.panel.style['left']).toContain('min(20px');
+  expect([high.panel.style['top'], high.panel.style['bottom']]).toEqual(['82px', 'auto']);
+
+  const style = descendants(low.shadow).find((node) => node.tagName === 'STYLE')!.textContent;
+  expect(style).toMatch(/@media \(max-width:599px\)\{.*textarea\{font-size:16px\}\.sheet\{position:fixed;left:0;right:0;bottom:0;width:auto.*env\(safe-area-inset-bottom/);
 });
 
 test('a page with a canvas or iframe annotates with a Box overlay above it: a drag or a tap pins a box, and Element mode is one toggle away', async () => {
@@ -611,9 +669,8 @@ test('a page with a canvas or iframe annotates with a Box overlay above it: a dr
   const page = tab(canvasEl());
   const bridge = await framedBridge({ setup: standalonePage(fetch), page });
   const shadow = shadowOf(page);
-  click(buttonOf(shadow, /Annotate/));
+  open(shadow);
   expect([pressed(shadow, /^Box/), pressed(shadow, /^Element/)]).toEqual(['true', 'false']);
-  expect(textsOf(shadow)).toContain('Drag a box, or tap, to pin a note.');
   // the overlay, not the page's own click handlers, takes the gesture
   const overlay = overlayOf(page)!;
   expect(overlay.attrs).toHaveProperty('data-relay-bridge-ui');
@@ -623,12 +680,18 @@ test('a page with a canvas or iframe annotates with a Box overlay above it: a dr
   // a drag in page coordinates (scrolled 12px), then a tap, each opening the sheet while the overlay steps aside
   sweep(overlay, [10, 20], [110, 80]);
   expect(overlay.style['display']).toBe('none');
-  expect(textsOf(shadow)).toEqual(['layout', 'bug', 'performance', 'copy', 'Add pin', 'Discard']);
+  expect(textsOf(shadow)).toEqual(['layout', 'bug', 'performance', 'copy', 'Discard', 'Add pin']);
   addNote(shadow, /copy/, 'Wrong label');
   expect(overlay.style['display']).toBe('block');
   sweep(overlay, [100, 100], [102, 101]);
-  addNote(shadow, /layout/, 'Off by one');
-  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['1', '2', '2 pinned. Drag a box, or tap, to pin a note.']));
+  // Cmd/Ctrl+Enter in the note adds the pin, a bare Enter does not
+  click(buttonOf(shadow, /layout/));
+  const note = shown(shadow).find((node) => node.tagName === 'TEXTAREA')!;
+  note['value'] = 'Off by one';
+  fire(note, 'keydown', { key: 'Enter', preventDefault: () => undefined });
+  expect(textsOf(shadow)).toContain('Add pin');
+  fire(note, 'keydown', { key: 'Enter', ctrlKey: true, preventDefault: () => undefined });
+  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['1', '2', 'Send 2']));
 
   click(buttonOf(shadow, /^Element/));
   expect(overlay.style['display']).toBe('none');
@@ -645,7 +708,7 @@ test('a page with a canvas or iframe annotates with a Box overlay above it: a dr
   expect(sent.screenshotDataUrl).toBe('data:image/png;base64,iVBORw0KGgo=');
 });
 
-test('a standalone annotation the proxy refuses is shown and kept, Escape closes the note sheet and then cancels, and an iframe has no pill', async () => {
+test('a standalone annotation the proxy refuses is shown and kept, Escape closes the note sheet and then cancels, and an iframe has no orb', async () => {
   const fetch = async () => ({ ok: false, status: 403, json: async () => ({ error: 'Forbidden' }) });
   const page = tab();
   const bridge = await framedBridge({ setup: standalonePage(fetch), page });
@@ -653,21 +716,21 @@ test('a standalone annotation the proxy refuses is shown and kept, Escape closes
   const escape = () => bridge.documentHandlers['keydown']?.forEach((fn) => fn({ key: 'Escape' }));
   const pick = () => bridge.documentHandlers['click']?.forEach((fn) => fn({ target, preventDefault: () => undefined, stopPropagation: () => undefined }));
 
-  click(buttonOf(shadow, /Annotate/));
+  open(shadow);
   pick();
   expect(shown(shadow).some((node) => node.tagName === 'TEXTAREA')).toBe(true);
   escape();
   expect(shown(shadow).some((node) => node.tagName === 'TEXTAREA')).toBe(false);
-  expect(textsOf(shadow)).toContain('Cancel');
+  expect(textsOf(shadow)).toContain('×');
 
   pick();
   click(buttonOf(shadow, /Add pin/));
   click(buttonOf(shadow, /Send 1/));
   await flush();
-  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['Not sent: Forbidden', 'Send 1', 'Cancel']));
+  expect(textsOf(shadow)).toEqual(expect.arrayContaining(['Not sent: Forbidden', 'Send 1', '×']));
 
   escape();
-  expect(textsOf(shadow)).toEqual(['Relay · Annotate', '↑']);
+  expect(textsOf(shadow)).toEqual([]);
 
   const framedPage = tab();
   await framedBridge({ page: framedPage });
@@ -700,13 +763,13 @@ test('a capture inlines a readable canvas as an image, and answers null for an i
 async function liveTabPage({ videoWidth = 800 as number | undefined, coarse = false, secure = undefined as boolean | undefined, attached = false, answerWith = okAnswer as ReturnType<typeof answer> } = {}) {
   const stopped = vi.fn();
   const getDisplayMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopped }] }));
-  const requests: { init: RequestInit; panelHidden: string | undefined; markersHidden: string | undefined }[] = [];
+  const requests: { init: RequestInit; panelHidden: string | undefined; markersHidden: string | undefined; orbHidden: string | undefined }[] = [];
   const bindingCalls: string[] = [];
   const page = tab(el('iframe'));
   const bridge = await framedBridge({
     page,
     setup: (sandbox) => {
-      standalonePage(async (_url, init) => (requests.push({ init, panelHidden: panel()?.style['visibility'], markersHidden: markers()?.style['visibility'] }), answerWith))(sandbox);
+      standalonePage(async (_url, init) => (requests.push({ init, panelHidden: panel()?.style['visibility'], markersHidden: markers()?.style['visibility'], orbHidden: orbOf(shadowOf(page)).style['visibility'] }), answerWith))(sandbox);
       sandbox['navigator'] = { mediaDevices: { getDisplayMedia } };
       sandbox['matchMedia'] = () => ({ matches: coarse });
       sandbox['crypto'] = { getRandomValues: (bytes: Uint8Array) => bytes.map((_, index) => index * 17) };
@@ -718,11 +781,11 @@ async function liveTabPage({ videoWidth = 800 as number | undefined, coarse = fa
     },
   });
   const shadow = shadowOf(page);
-  // the pill's panel and marker layers are the shadow root's last two children
+  // the panel and marker layers are the shadow root's last two children
   const panel = (): FakeNode | undefined => shadow.children.at(-1);
   const markers = (): FakeNode | undefined => shadow.children.at(-2);
   const annotate = async (afterPin: () => void = () => undefined) => {
-    click(buttonOf(shadow, /Annotate/));
+    open(shadow);
     expect(pressed(shadow, /^Box/)).toBe('true');
     sweep(overlayOf(page)!, [10, 20], [110, 80]);
     addNote(shadow, /bug/, 'Wrong sprite');
@@ -735,12 +798,12 @@ async function liveTabPage({ videoWidth = 800 as number | undefined, coarse = fa
   return { bridge, shadow, page, stopped, getDisplayMedia, bindingCalls, annotate, panel, markers };
 }
 
-test('live tab capture is on by default for a page the bridge cannot draw, in a secure context even with touch emulation, and takes the browser\'s picture with the pill out of the frame', async () => {
+test('live tab capture is on by default for a page the bridge cannot draw, in a secure context even with touch emulation, and takes the browser\'s picture with the orb out of the frame', async () => {
   const live = await liveTabPage({ coarse: true });
   // Device Mode of a desktop browser reports a coarse pointer, which no longer hides the toggle
-  click(buttonOf(live.shadow, /Annotate/));
-  expect(pressed(live.shadow, /Live tab capture/)).toBe('true');
-  click(buttonOf(live.shadow, /Cancel/));
+  open(live.shadow);
+  expect(pressed(live.shadow, /Live tab/)).toBe('true');
+  click(buttonOf(live.shadow, /×/));
 
   const sent = await live.annotate();
   expect(sent.body['screenshotDataUrl']).toBe('data:image/png;base64,iVBORw0KGgo=');
@@ -754,21 +817,21 @@ test('live tab capture is on by default for a page the bridge cannot draw, in a 
 
 test('switching live tab capture off sends the pins with no screenshot and says so; an insecure page never offers it', async () => {
   const off = await liveTabPage({ answerWith: answer(null) });
-  const sent = await off.annotate(() => click(buttonOf(off.shadow, /Live tab capture/)));
+  const sent = await off.annotate(() => click(buttonOf(off.shadow, /Live tab/)));
   expect(sent.body).not.toHaveProperty('screenshotDataUrl');
   expect(off.getDisplayMedia).not.toHaveBeenCalled();
   expect(textsOf(off.shadow)).toContain('Sent to Lead Chat (no screenshot).');
 
   const insecure = await liveTabPage({ secure: false });
-  click(buttonOf(insecure.shadow, /Annotate/));
-  expect(shown(insecure.shadow).some((node) => /Live tab capture/.test(node.textContent))).toBe(false);
+  open(insecure.shadow);
+  expect(shown(insecure.shadow).some((node) => /Live tab/.test(node.textContent))).toBe(false);
 });
 
 test('a live capture whose video never decodes a frame within the bound is sent with no screenshot, never a blank one', async () => {
   vi.useFakeTimers();
   try {
     const live = await liveTabPage({ videoWidth: 0 });
-    click(buttonOf(live.shadow, /Annotate/));
+    open(live.shadow);
     sweep(overlayOf(live.page)!, [10, 20], [110, 80]);
     addNote(live.shadow, /bug/, 'Blank');
     click(buttonOf(live.shadow, /Send 1/));
@@ -781,16 +844,17 @@ test('a live capture whose video never decodes a frame within the bound is sent 
   }
 });
 
-test('inside Relay\'s Preview Browser the toggle is gone: Send calls the binding with a 32-hex nonce, hides only the panel, posts the nonce at once and restores the panel on the answer', async () => {
+test('inside Relay\'s Preview Browser the toggle is gone: Send calls the binding with a 32-hex nonce, hides only the orb and panel, posts the nonce at once and restores the panel on the answer', async () => {
   const live = await liveTabPage({ attached: true, answerWith: answer('qa/annotate-2.png') });
-  click(buttonOf(live.shadow, /Annotate/));
-  expect(shown(live.shadow).some((node) => /Live tab capture/.test(node.textContent))).toBe(false);
-  click(buttonOf(live.shadow, /Cancel/));
+  open(live.shadow);
+  expect(shown(live.shadow).some((node) => /Live tab/.test(node.textContent))).toBe(false);
+  click(buttonOf(live.shadow, /×/));
 
   const sent = await live.annotate();
   expect(live.bindingCalls).toEqual(['00112233445566778899aabbccddeeff']);
   expect(sent.headers['x-relay-capture-nonce']).toBe('00112233445566778899aabbccddeeff');
   expect(sent.panelHidden).toBe('hidden');
+  expect(sent.orbHidden).toBe('hidden');
   expect(sent.markersHidden).toBeUndefined();
   expect(sent.body).not.toHaveProperty('screenshotDataUrl');
   expect(live.getDisplayMedia).not.toHaveBeenCalled();

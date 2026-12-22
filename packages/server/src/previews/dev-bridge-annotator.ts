@@ -1,15 +1,18 @@
-// The standalone-tab half of the Dev Bridge script: the floating Shadow-DOM pill, its mobile-first note sheet, the `Box` | `Element`
-// pickers and the live-tab capture. It is not a script of its own: `BRIDGE_SCRIPT` splices it into its IIFE, where it shares the
+// The standalone-tab half of the Dev Bridge script: the draggable Shadow-DOM Relay orb, the toolbar and note sheet it opens, the
+// `Element` | `Box` pickers and the live-tab capture. It is not a script of its own: `BRIDGE_SCRIPT` splices it into its IIFE, where it shares the
 // bridge's scope (`tag`, `realFetch`, `recent`, `selectorOf`, `setPicker`, `capture`, `drawPins`, `encode`, ...), and the bridge's
 // element picker calls back into `ownUi` and `draftPin`. Plain ES5, as it runs in whatever browser shows the preview.
 export const ANNOTATOR_SCRIPT = `
-  // Standalone tab: a Shadow-DOM pill (marked, so a live capture leaves it out) to pin notes on elements or free boxes and send
-  // the lot to Lead Chat through the proxy that served this script, same-origin. One panel shows at a time: the pill, the picking
-  // bar, or the note sheet (a bottom sheet on a narrow screen).
+  // Standalone tab: a Shadow-DOM orb (marked, so a live capture leaves it out) to pin notes on elements or free boxes and send
+  // the lot to Lead Chat through the proxy that served this script, same-origin. The orb stays put; beside it shows the toolbar
+  // or the note sheet (a bottom sheet on a narrow screen), and a status toast.
   var CATEGORIES = ['layout', 'bug', 'performance', 'copy'];
   var MAX_PINS = 20;
   var ANNOTATE_PATH = '/__relay_dev_bridge/annotate';
-  var DOCK_KEY = '__relayDevBridgeDock';
+  var POS_KEY = '__relayDevBridgePos';
+  var ORB_SIZE = 44;
+  var EDGE = 8;
+  var HOME_EDGE = 16;
   var BINDING_NAME = '__relayCdpAnnotate';
   var NONCE_HEADER = 'x-relay-capture-nonce';
   var MAX_VIEWPORT = 16384;
@@ -18,20 +21,38 @@ export const ANNOTATOR_SCRIPT = `
   var MIN_DRAG = 6;
   var STYLE = [
     '*{box-sizing:border-box}',
-    '.card{font:14px/1.4 system-ui,sans-serif;color:#ececf1;background:#191920;border:1px solid #3d3d48;border-radius:12px;padding:10px;box-shadow:0 4px 16px rgba(0,0,0,.4);max-width:calc(100vw - 32px)}',
-    '.stack>*+*{margin-top:8px}',
-    '.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}',
-    'button{font:inherit;color:inherit;background:#26262d;border:1px solid #3d3d48;border-radius:8px;padding:8px 12px;margin:0;min-height:44px;cursor:pointer}',
-    'button[aria-pressed=true]{background:#9b85d0;border-color:#9b85d0;color:#191919}',
+    'button{font:500 13px/1 system-ui,sans-serif;color:#ececf1;background:transparent;border:0;border-radius:9999px;margin:0;padding:0 12px;min-height:32px;cursor:pointer;white-space:nowrap}',
     'button:focus-visible,textarea:focus-visible{outline:2px solid #9b85d0;outline-offset:2px}',
-    '.grow{flex:1}',
-    '.sheet{width:340px}',
-    'textarea{display:block;width:100%;height:96px;margin:0;padding:10px;resize:none;cursor:text;font:16px/1.4 system-ui,sans-serif;color:#ececf1;background:#26262d;border:1px solid #3d3d48;border-radius:8px}',
+    '.orb{display:flex;align-items:center;justify-content:center;width:44px;height:44px;min-height:44px;padding:0;background:rgba(25,25,30,.88);border:1px solid rgba(255,255,255,.12);box-shadow:0 6px 20px rgba(0,0,0,.35);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}',
+    '.orb:active{cursor:grabbing}',
+    '.orb svg{width:26px;height:26px;pointer-events:none}',
+    '.dock{position:fixed;display:flex;flex-direction:column;align-items:flex-start;gap:6px;width:max-content;max-width:calc(100vw - 16px)}',
+    '.card,.toast{font:13px/1.4 system-ui,sans-serif;color:#ececf1;background:#1a191e;border:1px solid rgba(255,255,255,.1);box-shadow:0 8px 28px rgba(0,0,0,.4)}',
+    '.bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:4px;border-radius:9999px;max-width:100%}',
+    '.seg{display:flex;padding:2px;background:#101014;border-radius:9999px}',
+    '.seg>button,.chip,.ghost{color:#aeafb6}',
+    'button[aria-pressed=true]{background:#39393f;color:#ececf1}',
+    '.primary{background:#9b85d0;color:#19191e;font-weight:600}',
+    '.icon{width:32px;padding:0;font-size:18px;color:#aeafb6}',
+    '.toast{padding:6px 12px;border-radius:9999px;max-width:100%}',
+    '.sheet{width:320px;max-width:100%;max-height:calc(50vh - 8px);overflow:auto;padding:12px;border-radius:14px}',
+    '.sheet>*+*{margin-top:10px}',
+    '.grab{display:none;width:36px;height:4px;margin:0 auto;border-radius:9999px;background:rgba(255,255,255,.18)}',
+    '.sheet>.grab+*{margin-top:0}',
+    '.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}',
+    '.end{justify-content:flex-end}',
+    '.chip{min-height:28px;padding:0 10px;font-size:12px;border:1px solid rgba(255,255,255,.1)}',
+    'textarea{display:block;width:100%;height:88px;margin-left:0;margin-right:0;margin-bottom:0;padding:10px;resize:none;cursor:text;font:14px/1.4 system-ui,sans-serif;color:#ececf1;background:#101014;border:1px solid rgba(255,255,255,.1);border-radius:10px}',
     '.outline{position:fixed;pointer-events:none;border:2px solid #9b85d0;background:rgba(155,133,208,.12);border-radius:2px}',
     '.outline.draft{border-style:dashed}',
     '.badge{position:absolute;left:-2px;top:-2px;min-width:22px;height:22px;padding:0 4px;border-radius:0 0 8px 0;background:#9b85d0;color:#191919;font:700 13px/22px sans-serif;text-align:center}',
-    '@media (max-width:600px){.sheet{position:fixed;left:0;right:0;bottom:0;width:auto;max-width:none;border-width:1px 0 0;border-radius:16px 16px 0 0;padding:14px 16px calc(14px + env(safe-area-inset-bottom,0px))}.sheet .row>button{flex:1}}'
+    '@media (pointer:coarse){.bar button,.sheet button{min-height:44px}.icon{width:44px}textarea{font-size:16px}}',
+    '@media (max-width:599px){.bar button,.sheet button{min-height:44px}.icon{width:44px}textarea{font-size:16px}.sheet{position:fixed;left:0;right:0;bottom:0;width:auto;max-height:85vh;border-width:1px 0 0;border-radius:14px 14px 0 0;padding:8px 16px calc(14px + env(safe-area-inset-bottom,0px))}.grab{display:block}.sheet>.grab+*{margin-top:10px}.sheet .end>button{flex:1}}'
   ].join('');
+  // the Relay ring mark of the web app's logo: one tapered arc and its dot per brand colour, turned a third of a turn apart
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var ARC = 'M 67.3 11.2 A 40.5 40.5 0 0 1 88.2 55.4 A 2.6 2.6 0 0 1 83.1 54.6 A 31.5 31.5 0 0 0 62.0 23.1 A 6.5 6.5 0 0 1 67.3 11.2 Z';
+  var ARMS = [['#9b7bff', 240, 50, 14], ['#f59e1b', 0, 81.2, 68], ['#2cb5f6', 120, 18.8, 68]];
   var src = (tag && tag.getAttribute('src')) || '';
   var endpoint = (/^\\/[^?#]*$/.test(src) ? src.replace(/\\/__relay_dev_bridge\\.js$/, '') : '') + ANNOTATE_PATH;
   var ui = null;
@@ -46,7 +67,9 @@ export const ANNOTATOR_SCRIPT = `
   var draft = null;
   var draftNote = null;
   var mode = 'element';
-  var dock = 'bottom';
+  var parked = null;
+  var orbDrag = null;
+  var dragged = false;
   var liveOffered = false;
   var liveTab = false;
 
@@ -100,80 +123,157 @@ export const ANNOTATOR_SCRIPT = `
     render();
   }
 
-  function readDock() { try { return sessionStorage.getItem(DOCK_KEY) === 'top' ? 'top' : 'bottom'; } catch (e) { return 'bottom'; } }
-  function placeHost() {
-    var edge = dock === 'top' ? 'top:calc(16px + env(safe-area-inset-top,0px))' : 'bottom:calc(16px + env(safe-area-inset-bottom,0px))';
-    ui.host.style.cssText = 'all:initial;display:block;position:fixed;right:16px;' + edge + ';z-index:2147483647';
+  function screenSize() {
+    var root = document.documentElement;
+    return { width: root.clientWidth || window.innerWidth, height: root.clientHeight || window.innerHeight };
   }
-  function toggleDock() {
-    dock = dock === 'top' ? 'bottom' : 'top';
-    try { sessionStorage.setItem(DOCK_KEY, dock); } catch (e) { /* storage off: the pill is docked for this page only */ }
-    placeHost();
-    render();
+  function within(value, size, limit) { return Math.round(Math.max(EDGE, Math.min(value, limit - size - EDGE))); }
+  // where the orb shows: where it was parked, else bottom right, held inside the viewport as it is now
+  function orbPos() {
+    var screen = screenSize();
+    var at = parked || { x: screen.width - ORB_SIZE - HOME_EDGE, y: screen.height - ORB_SIZE - HOME_EDGE };
+    return { x: within(at.x, ORB_SIZE, screen.width), y: within(at.y, ORB_SIZE, screen.height) };
   }
-  function dockButton() {
-    var label = dock === 'top' ? 'Dock at the bottom' : 'Dock at the top';
-    var node = control(dock === 'top' ? '↓' : '↑', toggleDock);
-    node.setAttribute('aria-label', label);
-    node.setAttribute('title', label);
-    return node;
+  function readPos() {
+    try {
+      var at = JSON.parse(sessionStorage.getItem(POS_KEY));
+      return at && isFinite(at.x) && isFinite(at.y) ? { x: Number(at.x), y: Number(at.y) } : null;
+    } catch (e) { return null; }
+  }
+  // CSS holds what JS cannot read: the safe-area insets of a notched screen
+  function safe(at, size, near, far, gap) {
+    var inset = function (edge) { return 'env(safe-area-inset-' + edge + ',0px)'; };
+    return 'max(calc(' + gap + 'px + ' + inset(near) + '),min(' + at + 'px,calc(100% - ' + (size + gap) + 'px - ' + inset(far) + ')))';
+  }
+  // the orb goes to its spot, and the panel opens from it toward the middle of the viewport, so it never leaves the screen
+  function place() {
+    var screen = screenSize();
+    var at = orbPos();
+    ui.host.style.left = safe(at.x, ORB_SIZE, 'left', 'right', 0);
+    ui.host.style.top = safe(at.y, ORB_SIZE, 'top', 'bottom', 0);
+    var width = ui.panel.offsetWidth || 0;
+    var rightHalf = at.x + ORB_SIZE / 2 > screen.width / 2;
+    var bottomHalf = at.y + ORB_SIZE / 2 > screen.height / 2;
+    ui.panel.style.left = safe(within(rightHalf ? at.x + ORB_SIZE - width : at.x, width, screen.width), width, 'left', 'right', EDGE);
+    ui.panel.style.top = bottomHalf ? 'auto' : (at.y + ORB_SIZE + EDGE) + 'px';
+    ui.panel.style.bottom = bottomHalf ? (screen.height - at.y + EDGE) + 'px' : 'auto';
+    ui.panel.style.flexDirection = bottomHalf ? 'column-reverse' : 'column';
+    ui.panel.style.alignItems = rightHalf ? 'flex-end' : 'flex-start';
+  }
+  function onOrbDown(event) {
+    dragged = false;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    orbDrag = { x: event.clientX, y: event.clientY, from: orbPos(), moved: false };
+    try { ui.orb.setPointerCapture(event.pointerId); } catch (e) { /* no capture: a fast drag may slip off the orb */ }
+  }
+  function onOrbMove(event) {
+    if (!orbDrag) return;
+    var dx = event.clientX - orbDrag.x;
+    var dy = event.clientY - orbDrag.y;
+    if (!orbDrag.moved && Math.abs(dx) < MIN_DRAG && Math.abs(dy) < MIN_DRAG) return;
+    orbDrag.moved = true;
+    parked = { x: orbDrag.from.x + dx, y: orbDrag.from.y + dy };
+    parked = orbPos();
+    place();
+  }
+  function onOrbUp() {
+    if (!orbDrag) return;
+    dragged = orbDrag.moved;
+    orbDrag = null;
+    if (!dragged) return;
+    try { sessionStorage.setItem(POS_KEY, JSON.stringify(parked)); } catch (e) { /* storage off: parked for this page only */ }
+  }
+  function onOrbClick(event) {
+    // the click that ends a drag is not a press; a keyboard's click (detail 0) always is
+    var wasDrag = dragged && event.detail !== 0;
+    dragged = false;
+    if (wasDrag || busy) return;
+    if (annotating) collapse();
+    else start();
   }
 
-  function hint() {
-    var action = mode === 'box' ? 'Drag a box, or tap, to pin a note.' : 'Tap an element to pin a note on it.';
-    return (pins.length ? pins.length + ' pinned. ' : '') + action;
+  function svgNode(name, attrs) {
+    var node = document.createElementNS(SVG_NS, name);
+    Object.keys(attrs).forEach(function (key) { node.setAttribute(key, String(attrs[key])); });
+    return node;
   }
-  function modeRow() {
-    var row = make('div', 'row');
-    row.appendChild(toggle('Box', mode === 'box', function () { setMode('box'); }, 'grow'));
-    row.appendChild(toggle('Element', mode === 'element', function () { setMode('element'); }, 'grow'));
-    row.appendChild(dockButton());
-    return row;
+  function logo() {
+    var svg = svgNode('svg', { viewBox: '0 0 100 100', 'aria-hidden': 'true' });
+    ARMS.forEach(function (arm) {
+      var group = svgNode('g', { fill: arm[0] });
+      group.appendChild(svgNode('path', { d: ARC, transform: 'rotate(' + arm[1] + ' 50 50)' }));
+      group.appendChild(svgNode('circle', { cx: arm[2], cy: arm[3], r: 4.8 }));
+      svg.appendChild(group);
+    });
+    return svg;
   }
+  function orbButton() {
+    var orb = control('', onOrbClick, 'orb');
+    orb.setAttribute('aria-label', 'Relay Annotate');
+    orb.setAttribute('title', 'Relay Annotate');
+    orb.addEventListener('pointerdown', onOrbDown);
+    orb.addEventListener('pointermove', onOrbMove);
+    orb.addEventListener('pointerup', onOrbUp);
+    orb.addEventListener('pointercancel', onOrbUp);
+    orb.appendChild(logo());
+    return orb;
+  }
+
   function barView() {
-    var card = make('div', 'card stack');
-    if (notice) card.appendChild(make('div', '', notice));
-    if (!annotating) {
-      var idle = make('div', 'row');
-      idle.appendChild(control('Relay · Annotate', start, 'grow'));
-      idle.appendChild(dockButton());
-      card.appendChild(idle);
-      return card;
+    var bar = make('div', 'card bar');
+    var modes = make('div', 'seg');
+    modes.appendChild(toggle('Element', mode === 'element', function () { setMode('element'); }));
+    modes.appendChild(toggle('Box', mode === 'box', function () { setMode('box'); }));
+    bar.appendChild(modes);
+    if (liveOffered) {
+      var live = toggle('Live tab', liveTab, function () { liveTab = !liveTab; render(); }, 'ghost');
+      live.setAttribute('title', 'Live tab capture');
+      bar.appendChild(live);
     }
-    if (!notice) card.appendChild(make('div', '', hint()));
-    if (busy) return card;
-    card.appendChild(modeRow());
-    if (liveOffered) card.appendChild(toggle('Live tab capture', liveTab, function () { liveTab = !liveTab; render(); }));
-    var row = make('div', 'row');
-    if (pins.length) row.appendChild(control('Send ' + pins.length, sendAnnotation, 'grow'));
-    row.appendChild(control('Cancel', cancel, 'grow'));
-    card.appendChild(row);
-    return card;
+    if (pins.length) bar.appendChild(control('Send ' + pins.length, sendAnnotation, 'primary'));
+    var close = control('×', cancel, 'icon');
+    close.setAttribute('aria-label', 'Cancel');
+    close.setAttribute('title', 'Cancel');
+    bar.appendChild(close);
+    return bar;
   }
   function draftView() {
-    var card = make('div', 'card sheet stack');
+    var card = make('div', 'card sheet');
     var categories = make('div', 'row');
     var chips = CATEGORIES.map(function (name) {
       var chip = toggle(name, name === draft.category, function () {
         draft.category = name;
         chips.forEach(function (other) { other.setAttribute('aria-pressed', other === chip ? 'true' : 'false'); });
-      });
+      }, 'chip');
       categories.appendChild(chip);
       return chip;
     });
-    // 16px: below it iOS zooms the page when the field is focused
+    // 16px on a narrow screen: below it iOS zooms the page when the field is focused
     draftNote = make('textarea');
     draftNote.setAttribute('placeholder', 'What should change here?');
     draftNote.setAttribute('aria-label', 'Note');
-    var row = make('div', 'row');
-    row.appendChild(control('Add pin', function () { addPin(draftNote.value); }, 'grow'));
-    row.appendChild(control('Discard', closeDraft, 'grow'));
-    [categories, draftNote, row].forEach(function (part) { card.appendChild(part); });
+    draftNote.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
+      event.preventDefault();
+      addPin(draftNote.value);
+    });
+    var row = make('div', 'row end');
+    row.appendChild(control('Discard', closeDraft, 'ghost'));
+    row.appendChild(control('Add pin', function () { addPin(draftNote.value); }, 'primary'));
+    [make('div', 'grab'), categories, draftNote, row].forEach(function (part) { card.appendChild(part); });
     return card;
   }
   function render() {
     empty(ui.panel);
-    ui.panel.appendChild(draft ? draftView() : barView());
+    if (draft) ui.panel.appendChild(draftView());
+    else if (annotating && !busy) ui.panel.appendChild(barView());
+    if (notice && !draft) {
+      var toast = make('div', 'toast', notice);
+      toast.setAttribute('role', 'status');
+      ui.panel.appendChild(toast);
+    }
+    ui.orb.setAttribute('aria-expanded', annotating ? 'true' : 'false');
+    place();
     if (draft) draftNote.focus();
   }
   function outline(r, label, isDraft) {
@@ -184,6 +284,7 @@ export const ANNOTATOR_SCRIPT = `
   }
   function renderMarkers() {
     empty(ui.markers);
+    if (!annotating) return;
     pins.forEach(function (pin, index) { ui.markers.appendChild(outline(rectOfTarget(pin.target), String(index + 1), false)); });
     if (draft) ui.markers.appendChild(outline(rectOfTarget(draft.target), '', true));
   }
@@ -271,23 +372,24 @@ export const ANNOTATOR_SCRIPT = `
     applyTarget();
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('scroll', renderMarkers, true);
-    window.addEventListener('resize', renderMarkers);
+    renderMarkers();
     render();
   }
-  function stop() {
+  // closes the toolbar and keeps the pins for when the orb opens it again
+  function collapse() {
     annotating = false;
-    pins = [];
     draft = null;
     draftNote = null;
+    notice = '';
     applyTarget();
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('scroll', renderMarkers, true);
-    window.removeEventListener('resize', renderMarkers);
     renderMarkers();
+    render();
   }
   function cancel() {
-    stop();
-    say('');
+    pins = [];
+    collapse();
   }
   function onKey(event) {
     if (event.key !== 'Escape' || busy) return;
@@ -321,7 +423,8 @@ export const ANNOTATOR_SCRIPT = `
   function finish(text, sent) {
     busy = false;
     ui.panel.style.visibility = '';
-    if (sent) stop();
+    ui.orb.style.visibility = '';
+    if (sent) cancel();
     else applyTarget();
     say(text);
     if (sent) setTimeout(function () { if (notice === text) say(''); }, 4000);
@@ -389,7 +492,7 @@ export const ANNOTATOR_SCRIPT = `
       ui.host.style.visibility = '';
       done(url);
     }
-    // the bridge's own pill is part of what the browser sees, so it steps aside for two frames
+    // the bridge's own orb is part of what the browser sees, so it steps aside for two frames
     navigator.mediaDevices.getDisplayMedia({ video: true, preferCurrentTab: true }).then(function (media) {
       stream = media;
       var video = document.createElement('video');
@@ -410,13 +513,14 @@ export const ANNOTATOR_SCRIPT = `
       scrollY: Math.max(0, Math.round(window.scrollY)), pins: payload, consoleErrors: recent.console.slice(), networkErrors: recent.network.slice()
     };
   }
-  // Inside Relay's Preview Browser the host captures the tab itself on this request, so only the panel steps aside: the markers
+  // Inside Relay's Preview Browser the host captures the tab itself on this request, so only the orb and panel step aside: the markers
   // are the callouts, and the compositor draws them where they are. The nonce ties the request to this tab's binding call.
   function sendAttached(payload) {
     renderMarkers();
     var nonce = randomNonce();
     window[BINDING_NAME](nonce);
     ui.panel.style.visibility = 'hidden';
+    ui.orb.style.visibility = 'hidden';
     post(annotationBody(payload), nonce);
   }
   function sendAnnotation() {
@@ -440,12 +544,13 @@ export const ANNOTATOR_SCRIPT = `
     var root = host.attachShadow({ mode: 'closed' });
     var style = make('style');
     style.textContent = STYLE;
-    ui = { host: host, markers: make('div'), panel: make('div') };
-    dock = readDock();
-    placeHost();
+    ui = { host: host, orb: orbButton(), markers: make('div'), panel: make('div', 'dock') };
+    parked = readPos();
+    host.style.cssText = 'all:initial;display:block;position:fixed;z-index:2147483647';
     ['keydown', 'keyup', 'keypress'].forEach(function (type) { root.addEventListener(type, function (event) { event.stopPropagation(); }); });
-    [style, ui.markers, ui.panel].forEach(function (part) { root.appendChild(part); });
+    [style, ui.orb, ui.markers, ui.panel].forEach(function (part) { root.appendChild(part); });
     document.documentElement.appendChild(host);
+    window.addEventListener('resize', function () { place(); renderMarkers(); });
     render();
   }
 `;
