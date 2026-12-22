@@ -515,7 +515,11 @@ export class AcpSession {
       options?: { optionId: string; kind: string }[]; toolCall?: { kind?: string };
     };
     const readOnly = this.options.permissions === 'read-only';
-    if (readOnly && !READ_ONLY_KINDS.has(toolCall?.kind ?? '')) return { outcome: { outcome: 'cancelled' } };
+    if (readOnly && !READ_ONLY_KINDS.has(toolCall?.kind ?? '')) {
+      // A rejection lets the turn carry on without the call; `cancelled` ends it.
+      const reject = options.find((option) => option.kind === 'reject_once');
+      return { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } };
+    }
     // A persistent grant could bypass the kind check on a later call.
     const always = readOnly ? undefined : options.find((option) => option.kind === 'allow_always');
     const chosen = always ?? options.find((option) => option.kind === 'allow_once');

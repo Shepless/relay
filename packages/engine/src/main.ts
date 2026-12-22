@@ -83,13 +83,6 @@ const onAuthFailed = (subscriptionId: string, reason: string): void => {
 };
 // Fire-and-forget: a finished turn's usage for the host's ledger; `send` drops it once the server is gone (the next wake backfills it).
 const onTurnUsage: AcpSessionOptions['onTurnUsage'] = (event) => send({ type: 'usage.turn', ...event });
-const architecture = new ArchitectureService({
-  conn, blobs, repoDir, recordsDir,
-  snapshots: () => session.snapshots,
-  lease: leasedBy(leases, 'agent'),
-  onAuthFailed,
-  onTurnUsage,
-});
 const runner = new ChatRunner({
   conn, blobs, spawn: spawnRunner, cwd: repoDir,
   // Each chat's runner starts on its subscription's launch, as the host last pushed them.
@@ -127,6 +120,13 @@ const worktrees = new Worktrees(conn, {
 }, Date.now, {
   // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.
   lease: leasedBy(leases, 'test'),
+});
+const architecture = new ArchitectureService({
+  conn, blobs, repoDir, recordsDir, worktrees,
+  snapshots: () => session.snapshots,
+  lease: leasedBy(leases, 'agent'),
+  onAuthFailed,
+  onTurnUsage,
 });
 const integrations = new ProjectIntegrationsStore(conn);
 // Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.

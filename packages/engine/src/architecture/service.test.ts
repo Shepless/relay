@@ -611,6 +611,75 @@ test('an ACP architecture review grants only one-time reads and stays out of cha
   expect(roles).toEqual(['other', 'other']);
 });
 
+test('an ACP review runs in a disposable worktree of the scanned commit, unrestricted there, and removes it on success, failure and cancel', async () => {
+  const { root, repoDir, conn, firstCommit } = makeFixture();
+  const worktrees = testWorktrees(conn, root, repoDir);
+  const live = () => git(repoDir, 'worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).length - 1;
+  let outcome: 'cancelled' | 'error' | 'hang' | 'ok' = 'cancelled';
+  const { entered, started } = runnerEntry();
+  const seen: { cwd: string; head: string; answer: unknown }[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir, worktrees, blobs: new BlobStore(join(root, 'blobs')), snapshots: architectSnapshots,
+    spawn: () => {
+      let cwd = '';
+      const runner = mockRunner(7003, {
+        notification: () => undefined,
+        request: async (method, params) => {
+          if (method === 'session/new') {
+            ({ cwd } = params as { cwd: string });
+            return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
+          }
+          if (method !== 'session/prompt') return {};
+          const answer = await runner.peer.request('session/request_permission', {
+            sessionId: 'review', toolCall: { toolCallId: 'ls', kind: 'execute' }, options: [{ optionId: 'once', kind: 'allow_once' }],
+          });
+          seen.push({ cwd, head: git(cwd, 'rev-parse', 'HEAD'), answer });
+          if (outcome === 'cancelled') return { stopReason: 'cancelled' };
+          if (outcome === 'error') throw new Error('runner broke');
+          if (outcome === 'hang') {
+            entered();
+            await new Promise<void>((resolve) => runner.child.once('exit', resolve));
+          }
+          const path = join(cwd, HOME);
+          runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'tool_call', toolCallId: 'read-home', title: `Read ${path}`, kind: 'read', locations: [{ path }], status: 'completed' } });
+          runner.peer.notify('session/update', { sessionId: 'review', update: {
+            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, findings: [], approaches: [] }) },
+          } });
+          return CAPTURED.claude.promptResult;
+        },
+      });
+      return runner.child;
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  await service.scan();
+  // A merge landing after the scan must not move the code under the review.
+  writeFiles(repoDir, { 'later.txt': 'later\n' });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'later');
+
+  await expect(service.analyze()).rejects.toThrow('Architecture review was cancelled');
+  expect(live()).toBe(0);
+  outcome = 'error';
+  await expect(service.analyze()).rejects.toThrow('runner broke');
+  expect(live()).toBe(0);
+  outcome = 'hang';
+  const running = service.analyze();
+  await started;
+  expect(live()).toBe(1);
+  await service.cancel();
+  await running;
+  expect(live()).toBe(0);
+  outcome = 'ok';
+  expect((await service.analyze()).review).toMatchObject({ filesRead: 1 });
+  expect(live()).toBe(0);
+
+  for (const each of seen) {
+    expect(each.cwd).not.toBe(repoDir);
+    expect(each).toMatchObject({ head: firstCommit, answer: { outcome: { outcome: 'selected', optionId: 'once' } } });
+  }
+});
+
 test('ArchitectureService rejects invalid JSON, empty {}, and missing-role replies while preserving prior review and reviewCommitId', async () => {
   const { repoDir, recordsDir, conn, firstCommit } = makeFixture();
   let reply = 'not json at all';

@@ -106,7 +106,7 @@ type Caller = Parameters<typeof AcpSession.start>[0]['caller'];
 async function permissions(
   caller: Caller,
   requests: readonly { toolCall: Record<string, unknown>; options: { optionId: string; kind: string }[] }[],
-  extra: { announced?: readonly Record<string, unknown>[]; ended?: readonly string[] } = {},
+  extra: { announced?: readonly Record<string, unknown>[]; ended?: readonly string[]; mode?: 'read-only' } = {},
 ) {
   const conn = dispatchProject();
   const answers: unknown[] = [];
@@ -128,7 +128,7 @@ async function permissions(
   const session = await AcpSession.start({
     conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
     route: { runner: 'claude', model: 'opus' }, agentName: caller.role === 'lead' ? 'Lead' : 'Reviewer', caller,
-    cwd: '/wt/1', command: ['claude-acp'],
+    cwd: '/wt/1', command: ['claude-acp'], ...(extra.mode ? { permissions: extra.mode } : {}),
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   });
   await session.prompt('Go', 'step');
@@ -163,6 +163,15 @@ test('every session auto-approves session/request_permission (preferring allow_a
     expect(answers).toEqual(expected);
     expect(conn.prepare('SELECT count(*) AS n FROM file_changes').get()).toEqual({ n: 0 });
   }
+});
+
+test('a read-only session rejects a call it may not make, so the turn carries on, and cancels only when it cannot reject', async () => {
+  const toolCall = { toolCallId: 'x', kind: 'execute' };
+  const { answers } = await permissions({ role: 'worker', sessionId: 'w', dispatchId: DISPATCH }, [
+    { toolCall, options: [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] },
+    { toolCall, options: [{ optionId: 'once', kind: 'allow_once' }] },
+  ], { mode: 'read-only' });
+  expect(answers).toEqual([{ outcome: { outcome: 'selected', optionId: 'no' } }, { outcome: { outcome: 'cancelled' } }]);
 });
 
 /** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */

@@ -9,6 +9,7 @@ import { AcpSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { runGit } from '../git/git';
+import type { Worktrees } from '../git/worktrees';
 import type { Leased } from '../pipeline/containment';
 import { architectureRoute } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
@@ -57,6 +58,9 @@ interface AnalyzePromptRequest {
   readonly depth: ReviewDepth;
   readonly prompt: string;
   readonly files: readonly string[];
+  /** Where the model reads the code: a disposable worktree when `isolated`, else the repository itself. */
+  readonly cwd: string;
+  readonly isolated: boolean;
   readonly signal: AbortSignal;
   readonly onProgress?: (update: AnalyzeProgressUpdate) => void;
 }
@@ -74,6 +78,8 @@ type ChangeBusConn = SqlConnection & {
 interface ArchitectureServiceOptions {
   readonly conn: ChangeBusConn;
   readonly repoDir: string;
+  /** Gives each AI review a throwaway checkout of the scanned commit; without it the review reads `repoDir` read-only. */
+  readonly worktrees?: Pick<Worktrees, 'createReplay' | 'remove'>;
   readonly recordsDir?: string;
   readonly blobs?: BlobStore;
   readonly snapshots?: () => AnalyzeSnapshots;
@@ -98,6 +104,8 @@ interface AnalyzePassParams {
   readonly scoped: boolean;
   /** Every path read by any pass of this review so far. */
   readonly reads: string[];
+  readonly cwd: string;
+  readonly isolated: boolean;
 }
 
 const idleChecking = (): CheckingProgress => ({
@@ -565,26 +573,26 @@ export class ArchitectureService {
   }
 
   private async runQualityPass(params: AnalyzePassParams) {
-    const { stored, priorReview, signal, depth } = params;
+    const { stored, priorReview, signal, depth, cwd } = params;
     const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths) : null;
     const passes = planPasses(params, scope);
     const { replies, model, failed, incomplete } = await this.runQualityPasses(params, passes, scope !== null);
     const quality = depth === 'deep'
-      ? await finishQualityReview(this.options.repoDir, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
-      : await finishQualityReview(this.options.repoDir, replies[0]!, priorReview?.semanticFindings);
+      ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
+      : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings);
     signal.throwIfAborted();
     const kept = depth === 'deep' ? unjudgedResults(stored, priorReview, passes, failed) : scope;
     return { quality: kept ? mergeScopedQuality(kept, quality) : quality, model, incomplete };
   }
 
   private async runPass(
-    { stored, files, windowDays, signal, depth, reads }: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string,
+    { stored, files, windowDays, signal, depth, reads, cwd, isolated }: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string,
     label: string, pct?: number,
   ): Promise<AnalyzePromptResult> {
     signal.throwIfAborted();
     this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', label, pct ?? 50);
     const response = await this.invokeAnalyze({
-      pass, depth, prompt, files: files.map((file) => file.path), signal,
+      pass, depth, prompt, files: files.map((file) => file.path), cwd, isolated, signal,
       onProgress: (update) => {
         if (!this.checking.active || signal.aborted) return;
         this.updateCheckingSteps(stored.fileCount, windowDays, update.stage ?? 'reading', update.label ?? label, pct ?? update.progressPct ?? 58);
@@ -637,7 +645,7 @@ export class ArchitectureService {
     const { quality, model, incomplete } = await this.runQualityPass(params);
     this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
     const scanned = new Set(stored.files.map((file) => file.path));
-    const filesRead = readCoverage(params.reads, this.options.repoDir, scanned);
+    const filesRead = readCoverage(params.reads, params.cwd, scanned);
     await this.saveReview(params, {
       ...this.mergePasses(params, map, quality, model), depth, filesRead, includesAudit: depth === 'deep' || scoped,
       // Parts still owed a verdict keep the review due, measured from the last commit that was judged in full.
@@ -690,7 +698,9 @@ export class ArchitectureService {
       const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
       this.checking = { ...this.checking, active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
-      const execute = () => this.runAnalyzePasses({ rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, reads: [] }, due.map);
+      const execute = () => this.withAnalysisDir(stored.commitSha, (dir) => this.runAnalyzePasses(
+        { rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, reads: [], ...dir }, due.map,
+      ));
       return this.options.lease ? await this.options.lease(execute, signal) : await execute();
     } catch (error) {
       if (signal.aborted) return this.get(windowDays);
@@ -698,6 +708,22 @@ export class ArchitectureService {
       this.updateCheckingSteps(fileCount, windowDays, 'failed');
       this.checking = { ...this.checking, active: false, error: error instanceof Error ? error.message : String(error) };
       throw error;
+    }
+  }
+
+  /**
+   * A runner may need to run shell commands just to read (Codex without a sandbox), so the review gets a throwaway detached
+   * checkout of the scanned commit where nothing it does reaches the repository, and merges cannot move the code under it.
+   */
+  private async withAnalysisDir<T>(commitSha: string | null, work: (dir: Pick<AnalyzePassParams, 'cwd' | 'isolated'>) => Promise<T>): Promise<T> {
+    const { worktrees, repoDir } = this.options;
+    if (!worktrees || !commitSha) return work({ cwd: repoDir, isolated: false });
+    const tree = await worktrees.createReplay(null, commitSha, { install: false });
+    try {
+      return await work({ cwd: tree.path, isolated: true });
+    } finally {
+      // A leftover is swept by worktree recovery, so failing to remove it must not replace the review's outcome.
+      await worktrees.remove(tree).catch((error: unknown) => console.warn('relay-engine: removing the architecture review worktree failed', error));
     }
   }
 
@@ -750,13 +776,13 @@ export class ArchitectureService {
       if (!callRow || callRow.id === lastCallId) return;
       lastCallId = callRow.id;
       seenCalls = Math.min(seenCalls + 1, 8);
-      const label = extractToolCallLabel(payloadOf(new ItemPayloads(conn, blobs).read(callRow.id)), this.options.repoDir);
+      const label = extractToolCallLabel(payloadOf(new ItemPayloads(conn, blobs).read(callRow.id)), request.cwd);
       if (label) request.onProgress({ label, progressPct: 35 + seenCalls * 6, stage: 'reading' });
     }) ?? (() => undefined);
     try {
       const acp = await AcpSession.start({
-        conn, blobs, spawn: this.options.spawn ?? spawnRunner, cwd: this.options.repoDir, route, now: this.now, resume: null, deferThreadSave: true,
-        env: launch.launch.env, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', permissions: 'read-only', onActivity,
+        conn, blobs, spawn: this.options.spawn ?? spawnRunner, cwd: request.cwd, route, now: this.now, resume: null, deferThreadSave: true,
+        env: launch.launch.env, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', ...(request.isolated ? {} : { permissions: 'read-only' as const }), onActivity,
         command: [launch.launch.command, ...launch.launch.args], caller: { role: 'chat', sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
@@ -766,6 +792,7 @@ export class ArchitectureService {
         abort.signal.throwIfAborted();
         const end = await acp.prompt(request.prompt, 'system');
         abort.signal.throwIfAborted();
+        if (end.stopReason === 'cancelled') throw new Error('Architecture review was cancelled');
         if (end.state === 'failed') throw new Error(end.stopReason ?? 'Architecture review failed');
         const row = conn.prepare(LAST_ASSISTANT_ITEM).get(sessionId) as { id: number } | undefined;
         const payloads = new ItemPayloads(conn, blobs);
