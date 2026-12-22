@@ -293,6 +293,9 @@ export function compactPartsView(
 const byPartPriority = (a: { readonly troubleCount: number; readonly watchCount: number }, b: { readonly troubleCount: number; readonly watchCount: number }): number =>
   b.troubleCount - a.troubleCount || b.watchCount - a.watchCount;
 
+const severityRank = (severity: ArchView['findings'][number]['severity']): number =>
+  severity === 'trouble' ? 2 : severity === 'watch' ? 1 : 0;
+
 const fitsView = (view: ArchView): boolean => Buffer.byteLength(JSON.stringify(view)) <= MAX_VIEW_BYTES;
 
 function sampleParts(parts: ArchView['parts'], limit: number): ArchView['parts'] {
@@ -300,6 +303,56 @@ function sampleParts(parts: ArchView['parts'], limit: number): ArchView['parts']
     ...part, topFiles: [], keyFiles: (part.keyFiles ?? part.topFiles).slice(0, limit),
     folderSummaries: (part.folderSummaries ?? []).map((folder) => ({ ...folder, topFiles: [] })),
   }));
+}
+
+function trimPartSecondary(parts: ArchView['parts'], keyLimit: number): ArchView['parts'] {
+  return sampleParts(parts, keyLimit).map((part) => ({
+    ...part, flowSteps: [], folderSummaries: (part.folderSummaries ?? []).slice(0, 1),
+  }));
+}
+
+function trimRoleDetails(roles: readonly ArchitectureRole[], boundsLimit: number, stepLimit: number): ArchitectureRole[] {
+  return roles.map((role) => ({
+    ...role,
+    owns: role.owns.slice(0, boundsLimit),
+    staysOutOf: role.staysOutOf.slice(0, boundsLimit),
+    flowSteps: role.flowSteps.slice(0, stepLimit),
+  }));
+}
+
+function trimPartsToFit(sampled: ArchView): ArchView | null {
+  if (sampled.parts.length <= 20) {
+    for (const limit of [12, 6, 3, 1]) {
+      const candidate = { ...sampled, parts: sampleParts(sampled.parts, limit) };
+      if (fitsView(candidate)) return candidate;
+    }
+  }
+  const keyLimits = sampled.parts.length <= 20 ? [3, 1] : [1];
+  for (const keyLimit of keyLimits) {
+    const candidate = { ...sampled, parts: trimPartSecondary(sampled.parts, keyLimit) };
+    if (fitsView(candidate)) return candidate;
+  }
+  return null;
+}
+
+function trimFindingsAndRolesToFit(sampled: ArchView): ArchView | null {
+  const base: ArchView = { ...sampled, parts: trimPartSecondary(sampled.parts, 1) };
+  const sorted = [...base.findings]
+    .filter((finding) => Buffer.byteLength(finding.key) < MAX_VIEW_BYTES)
+    .sort((a, b) => severityRank(b.severity) - severityRank(a.severity));
+  for (const limit of [30, 20, 10]) {
+    const findings = sorted.slice(0, limit);
+    const candidate: ArchView = { ...base, findings, truncated: base.truncated || findings.length < base.findings.length };
+    if (fitsView(candidate)) return candidate;
+  }
+  const capped: ArchView = { ...base, findings: sorted.slice(0, 10), truncated: true };
+  if (capped.roles && capped.roles.length > 0) {
+    for (const [boundsLimit, stepLimit] of [[3, 2], [2, 0], [1, 0]] as const) {
+      const candidate: ArchView = { ...capped, roles: trimRoleDetails(capped.roles, boundsLimit, stepLimit) };
+      if (fitsView(candidate)) return candidate;
+    }
+  }
+  return null;
 }
 
 function reduceView(view: ArchView, limit: number): ArchView {
@@ -331,18 +384,13 @@ export function boundViewSize(view: ArchView): ArchView {
     findings: view.findings.map((finding) => ({ ...finding, linkedFiles: finding.linkedFiles.slice(0, 10) })),
     changedPathsSinceReview: view.changedPathsSinceReview.slice(0, 20),
   };
-  if (view.parts.length <= 20) {
-    for (const limit of [12, 6, 3, 1]) {
-      const candidate = { ...sampled, parts: sampleParts(view.parts, limit) };
-      if (fitsView(candidate)) return candidate;
-    }
-  }
+  const trimmed = trimPartsToFit(sampled) ?? trimFindingsAndRolesToFit(sampled);
+  if (trimmed) return trimmed;
   const compact: ArchView = {
     ...sampled,
     // A cycle key contains all member paths. Never shorten an identifier used by Keep as-is.
     findings: sampled.findings.filter((finding) => Buffer.byteLength(finding.key) < MAX_VIEW_BYTES),
-    parts: sampleParts([...view.parts].sort(byPartPriority).slice(0, 40), 1)
-      .map((part) => ({ ...part, flowSteps: [], folderSummaries: (part.folderSummaries ?? []).slice(0, 1) })),
+    parts: trimPartSecondary([...view.parts].sort(byPartPriority).slice(0, 40), 1),
     roles: [...(view.roles ?? [])].sort(byPartPriority).slice(0, 40)
       .map((role) => ({ ...role, owns: [], staysOutOf: [], flowSteps: [], patternIds: [] })),
   };

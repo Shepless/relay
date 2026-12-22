@@ -697,6 +697,93 @@ test('seven parts retain trouble files and real folder totals under 40 KB in the
   expect(summary.parts[0]).not.toHaveProperty('keyFiles');
 });
 
+test('seven parts with 10 AI roles and 42 findings stay under 40 KB without wiping role responsibilities', async () => {
+  const fixture = makeFixture();
+  const base = packageSnapshot(7, 60);
+  const findings = Array.from({ length: 42 }, (_, i) => {
+    const file = base.files[(i * 9) % base.files.length]!;
+    const severity = i < 14 ? 'trouble' as const : 'watch' as const;
+    return {
+      key: `file:${file.path}:${i}`, kind: 'too_much_in_one_file' as const,
+      label: severity === 'trouble' ? 'Too much in one file' : 'Hard to change safely',
+      severity, subject: file.name, path: file.path, partId: file.partId,
+      why: `Module ${file.name} combines unrelated routing, validation, and persistence work in one file so edits trigger regressions.`,
+      stats: '640 lines · 18 callers · 3 failed builds',
+      linkedFiles: base.files.slice(0, 4).map((f) => f.path), actionLabel: 'Fix with Lead' as const,
+    };
+  });
+  const links = base.parts.slice(1).map((part) => ({ from: base.parts[0]!.id, to: part.id, count: 6, busy: false }));
+  saveSnapshotRow(fixture.conn, {
+    ...base, commitSha: fixture.firstCommit, troubleCount: 14, watchCount: 28, links, findings,
+  });
+
+  const tiers = [
+    { id: 'client', order: 1, label: 'Client', subtitle: 'Browser screens' },
+    { id: 'service', order: 2, label: 'Services', subtitle: 'APIs & control' },
+    { id: 'core', order: 3, label: 'Core', subtitle: 'Execution' },
+    { id: 'foundation', order: 4, label: 'Foundation', subtitle: 'Data & types' },
+  ];
+  const roles = Array.from({ length: 10 }, (_, i) => {
+    const part = base.parts[i % base.parts.length]!;
+    const sampleFile = base.files.find((f) => f.partId === part.id)!.path;
+    return {
+      id: `role-${i}`, tierId: tiers[i % tiers.length]!.id, kind: 'internal', optional: false,
+      name: `Role ${i}`, summary: `Coordinates domain ${i} workflows and state changes.`,
+      overview: `Role ${i} owns request validation, state transitions, and downstream events for ${part.name}.`,
+      paths: [part.path], partId: part.id, patternIds: [`pat-${i % 4}`],
+      owns: [
+        { label: `Primary workflow ${i}`, detail: part.path },
+        { label: `Boundary validation ${i}`, detail: 'Input schemas' },
+        { label: `Status reporting ${i}`, detail: 'Live updates' },
+      ],
+      staysOutOf: [
+        { label: `Direct SQL writes ${i}`, detail: 'Storage layer' },
+        { label: `External credentials ${i}`, detail: 'Host service' },
+      ],
+      flowSteps: [
+        { order: 1, title: `Receive ${i}`, summary: 'Validates incoming commands.', file: sampleFile },
+        { order: 2, title: `Process ${i}`, summary: 'Applies rules and updates state.', file: sampleFile },
+        { order: 3, title: `Publish ${i}`, summary: 'Emits compact change events.', file: sampleFile },
+      ],
+    };
+  });
+  const patterns = Array.from({ length: 4 }, (_, i) => ({
+    id: `pat-${i}`, category: 'Boundaries', title: `Convention ${i}`,
+    rule: `Every module in group ${i} goes through one typed entry point.`,
+    files: [base.files[i]!.path], status: 'consistent', driftingFiles: [],
+  }));
+  const flows = roles.slice(1, 8).map((r) => ({
+    id: `role-0->${r.id}`, fromRoleId: 'role-0', toRoleId: r.id, label: `Sends commands to ${r.name}`, busy: false, dashed: false,
+  }));
+
+  const service = new ArchitectureService({
+    ...fixture,
+    analyzeRunner: async () => ({
+      model: 'claude/sonnet',
+      text: JSON.stringify({ systemSummary: 'Seven packages split UI, services, execution, and shared storage cleanly.', tiers, roles, flows, patterns }),
+    }),
+  });
+  cleanups.push(() => { void service.close(); });
+
+  const view = await service.analyze(30);
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(40_000);
+  expect(view.parts).toHaveLength(7);
+  for (const part of view.parts) expect(part.keyFiles?.length).toBeGreaterThan(0);
+  expect(view.roles).toHaveLength(10);
+  for (const role of view.roles ?? []) {
+    expect(role.owns.length).toBeGreaterThan(0);
+    expect(role.staysOutOf.length).toBeGreaterThan(0);
+    expect(role.flowSteps.length).toBeGreaterThan(0);
+  }
+  expect(view.findings.length).toBeGreaterThanOrEqual(14);
+  expect(view.findings.slice(0, 14).every((f) => f.severity === 'trouble')).toBe(true);
+
+  const read = architectureReader(fixture, service);
+  const full = await read({ detail: 'full' }) as typeof view;
+  expect(full.roles?.every((role) => role.owns.length > 0 && role.staysOutOf.length > 0)).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(await read({})))).toBeLessThan(16_000);
+});
+
 test('4,000 files, large cycles, groups, links and docs fit both UTF-8 payload budgets', async () => {
   const fixture = makeFixture();
   const scan = packageSnapshot(100, 40);
