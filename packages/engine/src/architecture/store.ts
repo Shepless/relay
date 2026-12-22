@@ -38,6 +38,10 @@ const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
 const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
 const ARCH_ENABLED_QUERY = 'SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1';
 const SET_ARCH_ENABLED = 'UPDATE project_settings SET architecture_enabled = ? WHERE id = 1';
+const AUTO_REFRESH_QUERY = `SELECT architecture_auto_refresh AS enabled, architecture_last_auto_refresh_at AS lastAt
+  FROM project_settings WHERE id = 1`;
+const SET_AUTO_REFRESH = 'UPDATE project_settings SET architecture_auto_refresh = ? WHERE id = 1';
+const SET_LAST_AUTO_REFRESH = 'UPDATE project_settings SET architecture_last_auto_refresh_at = ? WHERE id = 1';
 const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?) ON CONFLICT(finding_key) DO UPDATE SET kept_as_is = excluded.kept_as_is, note = excluded.note, updated_at = excluded.updated_at`;
 
@@ -72,6 +76,11 @@ export const parseStoredSnapshot = (raw: string): StoredSnapshot | null => {
 export const readSuppressions = (conn: Pick<SqlConnection, 'prepare'>): Map<string, SuppressionEntry> => {
   const rows = conn.prepare(SUPPRESSIONS_QUERY).all() as { key: string; keptAsIs: number; note: string | null }[];
   return new Map(rows.map((row) => [row.key, { keptAsIs: row.keptAsIs === 1, note: row.note }]));
+};
+
+export const latestReview = (conn: Pick<SqlConnection, 'prepare'>): ArchitectureReviewData | null => {
+  const row = latestAnySnapshotRow(conn);
+  return (row ? parseStoredSnapshot(row.snapshotJson)?.review : null) ?? null;
 };
 
 export const latestSnapshotRow = (conn: Pick<SqlConnection, 'prepare'>, windowDays: ArchitectureWindowDays) =>
@@ -110,12 +119,23 @@ export const readHistory = (conn: Pick<SqlConnection, 'prepare'>, windowDays: nu
 export const isArchitectureEnabled = (conn: Pick<SqlConnection, 'prepare'>): boolean =>
   (conn.prepare(ARCH_ENABLED_QUERY).get() as { enabled: number } | undefined)?.enabled === 1;
 
-export const setArchitectureEnabled = (conn: SqlConnection, enabled: boolean): void => {
+export const readAutoRefresh = (conn: Pick<SqlConnection, 'prepare'>): { autoRefresh: boolean; lastAutoRefreshAt: number | null } => {
+  const row = conn.prepare(AUTO_REFRESH_QUERY).get() as { enabled: number; lastAt: number | null } | undefined;
+  return { autoRefresh: row?.enabled === 1, lastAutoRefreshAt: row?.lastAt ?? null };
+};
+
+const updateSettings = (conn: SqlConnection, sql: string, value: number): void => {
   conn.transaction(() => {
-    conn.prepare(SET_ARCH_ENABLED).run(enabled ? 1 : 0);
+    conn.prepare(sql).run(value);
     conn.changed('project_settings', 1);
   });
 };
+
+export const setArchitectureEnabled = (conn: SqlConnection, enabled: boolean): void => updateSettings(conn, SET_ARCH_ENABLED, enabled ? 1 : 0);
+
+export const setAutoRefresh = (conn: SqlConnection, enabled: boolean): void => updateSettings(conn, SET_AUTO_REFRESH, enabled ? 1 : 0);
+
+export const recordAutoRefresh = (conn: SqlConnection, at: number): void => updateSettings(conn, SET_LAST_AUTO_REFRESH, at);
 
 export const upsertSuppression = (
   conn: SqlConnection,
@@ -132,14 +152,18 @@ export const latestScannerVersion = (conn: Pick<SqlConnection, 'prepare'>, windo
   (conn.prepare(LATEST_VERSION_BY_WINDOW).get(windowDays) as { version: number } | undefined)?.version ?? null;
 
 export function listedFindingCount(findings: StoredSnapshot['findings'], review: ArchitectureReviewData | null): number {
-  return findings.length + (review?.semanticFindings?.length ?? 0);
+  return findings.length + (review?.semanticFindings?.filter((finding) => finding.status !== 'may_be_fixed').length ?? 0);
 }
 
-export function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnapshot): void {
+/** `refreshReview` re-marks the carried-over review against the files just scanned. */
+export function saveSnapshotRow(
+  conn: SqlConnection, scan: ArchitectureScanSnapshot, refreshReview: (review: ArchitectureReviewData) => ArchitectureReviewData = (review) => review,
+): void {
   const id = randomUUID();
   conn.transaction(() => {
     const previousVersion = latestScannerVersion(conn, scan.windowDays);
-    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn, scan.parts) };
+    const carried = readLatestReview(conn, scan.parts);
+    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: carried ? refreshReview(carried) : null };
     conn.prepare(INSERT_SNAPSHOT).run(
       id, payload.commitSha, payload.windowDays, payload.fileCount, payload.healthPct, payload.watchPct,
       payload.troublePct, payload.troubleCount, payload.watchCount, listedFindingCount(payload.findings, payload.review), payload.cycleCount,

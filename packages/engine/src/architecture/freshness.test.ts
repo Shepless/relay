@@ -1,0 +1,70 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import {
+  isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, scopeReview, shouldAutoRefreshDaily,
+} from './freshness';
+import type { ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
+
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+const finding = (key: string, path: string, extra: Partial<ArchitectureSemanticFinding> = {}): ArchitectureSemanticFinding => (
+  { key, kind: 'fragile', label: 'Fragile', severity: 'watch', subject: key, path, why: 'why', linkedFiles: [], status: 'open', ...extra }
+);
+const review = (extra: Partial<ArchitectureReviewData> = {}): ArchitectureReviewData => (
+  { reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, blueprintVersion: 5, ...extra }
+);
+
+test('stored quotes are re-checked on disk: moved stays open, changed or deleted may be fixed, restored reopens', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-arch-fresh-'));
+  dirs.push(dir);
+  const quoted = { quote: 'const retries = Infinity;', quoteLine: 1 };
+  writeFileSync(join(dir, 'moved.ts'), '// header\n  const retries = Infinity;\n');
+  writeFileSync(join(dir, 'fixed.ts'), 'const retries = 3;\n');
+  writeFileSync(join(dir, 'back.ts'), 'const retries = Infinity;\n');
+  const stored = review({ semanticFindings: [
+    finding('moved', 'moved.ts', quoted), finding('fixed', 'fixed.ts', quoted), finding('gone', 'gone.ts', quoted),
+    finding('back', 'back.ts', { ...quoted, status: 'may_be_fixed' }), finding('legacy', 'gone.ts'),
+  ] });
+  const refresh = await reverifyStoredReviewQuotes(dir, stored);
+  expect(refresh(stored).semanticFindings?.map((f) => [f.key, f.status, f.quoteLine])).toEqual([
+    ['moved', 'open', 2], ['fixed', 'may_be_fixed', 1], ['gone', 'may_be_fixed', 1], ['back', 'open', 1], ['legacy', 'may_be_fixed', undefined],
+  ]);
+  // A review saved meanwhile with other evidence under the same key is left as it is.
+  const newer = review({ semanticFindings: [finding('fixed', 'fixed.ts', { quote: 'const retries = 3;', quoteLine: 1 })] });
+  expect(refresh(newer).semanticFindings).toEqual(newer.semanticFindings);
+});
+
+test('reviews older than the current blueprint version are stale', () => {
+  expect(isReviewVersionStale(review({ blueprintVersion: 4 }))).toBe(true);
+  expect(isReviewVersionStale(review({ blueprintVersion: 5 }))).toBe(false);
+  expect(isReviewVersionStale(null)).toBe(false);
+});
+
+test('the daily refresh waits 24 hours, needs both switches, a first review and something new to judge', () => {
+  const day = 24 * 60 * 60 * 1_000;
+  const base = {
+    enabled: true, autoRefresh: true, lastAutoRefreshAt: 1_000, nowMs: 1_000 + day, review: review(),
+    changedPaths: ['a.ts'], trackedPaths: new Set(['a.ts']), mapChanged: false,
+  };
+  expect(shouldAutoRefreshDaily(base)).toBe(true);
+  expect(shouldAutoRefreshDaily({ ...base, nowMs: base.nowMs - 1 })).toBe(false);
+  expect(shouldAutoRefreshDaily({ ...base, autoRefresh: false })).toBe(false);
+  expect(shouldAutoRefreshDaily({ ...base, enabled: false })).toBe(false);
+  expect(shouldAutoRefreshDaily({ ...base, review: null })).toBe(false);
+  expect(shouldAutoRefreshDaily({ ...base, changedPaths: ['notes.txt'] })).toBe(false);
+  expect(shouldAutoRefreshDaily({ ...base, changedPaths: [], mapChanged: true })).toBe(true);
+  expect(shouldAutoRefreshDaily({ ...base, changedPaths: [], review: review({ blueprintVersion: 4 }) })).toBe(true);
+});
+
+test('a scoped refresh asks only about touched items and keeps the rest', () => {
+  const prior = review({ semanticFindings: [finding('touched', 'a.ts'), finding('untouched', 'b.ts')] });
+  const candidate = (path: string) => ({ kind: 'spot_check' as const, path, partId: 'p', detail: '', linkedFiles: [] });
+  const scope = scopeReview(prior, [candidate('a.ts'), candidate('b.ts')], ['a.ts']);
+  expect(scope.promptReview.semanticFindings.map((f) => f.key)).toEqual(['touched']);
+  expect(scope.candidates.map((c) => c.path)).toEqual(['a.ts']);
+  const merged = mergeScopedQuality(scope, { semanticFindings: [finding('new', 'a.ts', { severity: 'trouble' })], patterns: [] });
+  expect(merged.semanticFindings.map((f) => f.key)).toEqual(['new', 'untouched']);
+});

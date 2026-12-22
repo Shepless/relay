@@ -150,7 +150,7 @@ const pipeline = new PipelineCoordinator({
   playbooks,
   abTests,
   onNotify: (event) => send({ type: 'notify.event', ...event }),
-  onMerged: () => architecture.scheduleScan(),
+  onMerged: () => architecture.onPostMerge(),
   onReleased: (release, milestoneIds) => {
     send({ type: 'notify.event', ...milestoneReleasedEvent(release) });
     triggers.onEvent('release_shipped', { releaseId: release.id, milestoneIds: milestoneIds.join(','), version: release.version });

@@ -230,6 +230,9 @@ const architectureReviewMeta = object({
 
 const architectureView = object({
   enabled: boolean(),
+  /** Whether merges may start the daily AI refresh, and when one last started. */
+  autoRefresh: boolean(),
+  lastAutoRefreshAt: nullable(timestamp),
   hasSnapshot: boolean(),
   commitSha: nullable(string()),
   reviewCommitId: nullable(string()),
@@ -280,6 +283,7 @@ export const ARCHITECTURE_PROCEDURES = {
       object({ op: literal('cancel'), windowDays: optional(windowDays) }),
       object({ op: literal('keepAsIs'), findingKey: string(1), keptAsIs: boolean(), note: optional(nullable(string())), windowDays: optional(windowDays) }),
       object({ op: literal('setEnabled'), enabled: boolean(), windowDays: optional(windowDays) }),
+      object({ op: literal('setAutoRefresh'), enabled: boolean(), windowDays: optional(windowDays) }),
     ),
     architectureView,
   ),

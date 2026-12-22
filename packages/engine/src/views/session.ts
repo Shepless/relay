@@ -202,7 +202,7 @@ export interface EngineSessionOptions {
   /** Durable chat reminders: their earliest due time is merged into `sync.triggers` so hibernated engines wake on time. */
   readonly reminders?: { nextScheduleAt(): number | null; close(): void };
   /** Codebase architecture scanner & incremental AI review service; closed with the drain. */
-  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'close'>;
+  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'close'>;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the project checks they started (after the chats' runners). */

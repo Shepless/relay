@@ -134,3 +134,14 @@ test('034 adds finding_count (backfilled from snapshot_json) and indexes archite
     .toContain('SEARCH architecture_snapshots USING INDEX architecture_snapshots_window_scanned');
   db.close();
 });
+
+test('035 turns the daily architecture refresh on by default, unstarted, checks 0/1 and migrates once', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 34));
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 34);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(0);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('SELECT architecture_auto_refresh AS enabled, architecture_last_auto_refresh_at AS lastAt FROM project_settings WHERE id = 1').get())
+    .toEqual({ enabled: 1, lastAt: null });
+  expect(() => db.exec('UPDATE project_settings SET architecture_auto_refresh = 2 WHERE id = 1')).toThrow(/CHECK/);
+  db.close();
+});

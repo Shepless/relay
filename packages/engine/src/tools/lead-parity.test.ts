@@ -219,7 +219,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'files.readDoc': { path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Be plain', bytes: 8, mtimeMs: 1 },
   'architecture.get': {
     enabled: false,
-    hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
@@ -228,7 +228,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   },
   'architecture.act': {
     enabled: true,
-    hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
@@ -604,6 +604,7 @@ const PLAN: readonly Plan[] = [
     tool: 'architecture',
     calls: () => [
       { action: 'set_enabled', enabled: true, windowDays: 30 },
+      { action: 'set_auto_refresh', enabled: false, windowDays: 30 },
       { action: 'scan', windowDays: 30 },
       { action: 'analyze', windowDays: 30 },
       { action: 'cancel', windowDays: 30 },

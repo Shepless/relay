@@ -90,7 +90,7 @@ test('General keeps the auto-clean window in Project defaults: Off or days, save
 test('General renders the Architecture map switch and toggles architecture.act setEnabled', async () => {
   const screen = renderSettings();
   const archView = (enabled: boolean) => ({
-    enabled, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    enabled, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,

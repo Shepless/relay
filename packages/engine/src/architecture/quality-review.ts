@@ -21,8 +21,9 @@ const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonl
   fragile: { label: 'Fragile', meaning: 'hidden failures, or timing, state or clean-up that can go wrong' },
 };
 
-const MAX_FINDINGS = 8;
-const MAX_APPROACHES = 6;
+export const MAX_FINDINGS = 8;
+export const MAX_APPROACHES = 6;
+const MAX_SCOPED_PATHS = 60;
 const MAX_APPROACH_FILES = 8;
 /** Shorter quotes (a brace, a lone keyword) appear everywhere and prove nothing. */
 const MIN_QUOTE_CHARS = 12;
@@ -53,6 +54,8 @@ interface QualityReviewReply {
 export function buildQualityReviewPrompt(input: {
   readonly inventory: RepoInventory; readonly candidates: readonly ArchitectureCandidate[];
   readonly changedPaths: readonly string[]; readonly priorReview?: ArchitectureReviewData | null;
+  /** A daily refresh: only the changed code is judged, and everything else already stored is kept. */
+  readonly scoped?: boolean;
 }): string {
   const priorFindings = (input.priorReview?.semanticFindings ?? []).slice(0, MAX_FINDINGS)
     .map((f) => `- id="${f.key}" kind="${f.kind}" path="${f.path}"${f.quoteLine ? ` line=${f.quoteLine}` : ''}: ${f.why}`);
@@ -61,10 +64,11 @@ export function buildQualityReviewPrompt(input: {
   return [
     'You are reviewing the quality of this codebase for its owner. Work in strict read-only mode: NEVER edit, create, or delete files.',
     ...(input.inventory.docs.length > 0 ? [`Living Docs (context only, never cite them): ${input.inventory.docs.join(', ')}`] : []),
+    ...(input.scoped ? ['This is an incremental review: report only problems in the changed files listed below or in the items listed here.'] : []),
     '',
     'Candidates below were picked by simple counting. None is a problem until you have read the code: confirm it, reject it, or replace it with something worse you found while reading.',
     ...input.candidates.map((c) => `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`),
-    ...(input.changedPaths.length > 0 ? ['', `Changed since the last review: ${input.changedPaths.slice(0, 16).join(', ')}`] : []),
+    ...(input.changedPaths.length > 0 ? ['', `Changed since the last review: ${input.changedPaths.slice(0, input.scoped ? MAX_SCOPED_PATHS : 16).join(', ')}`] : []),
     ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again with the same kind, path and quote only if it still holds:', ...priorFindings] : []),
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
     '',
@@ -181,12 +185,14 @@ function occurrencesOf(content: readonly string[], quote: readonly string[]): nu
   return starts;
 }
 
-async function readLines(path: string): Promise<string[] | null> {
+/** A file's lines ready for quote matching; null when it is gone or too large to have been quoted. */
+export async function readQuotableLines(path: string): Promise<string[] | null> {
   try {
     const info = await stat(path);
     return info.isFile() && info.size <= MAX_FILE_BYTES ? trimmedLines(await readFile(path, 'utf8')) : null;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
     throw error;
   }
 }
@@ -198,6 +204,12 @@ interface VerifiedClaim extends ClaimedFinding {
   readonly content: readonly string[];
 }
 
+/** Where the quote now starts, taking the occurrence nearest `near`; null when the code is no longer there. */
+export function findQuoteLine(content: readonly string[], quote: string, near: number): number | null {
+  const starts = occurrencesOf(content, trimmedLines(quote.trim()));
+  return starts.length === 0 ? null : starts.reduce((best, at) => (Math.abs(at - near) < Math.abs(best - near) ? at : best));
+}
+
 /** Drops every claim whose quote is not in its file, and corrects `quoteLine` to where the quote really starts. */
 async function verifyFindingQuotes(repoDir: string, claims: readonly ClaimedFinding[]): Promise<VerifiedClaim[]> {
   const contents = new Map<string, string[] | null>();
@@ -205,7 +217,7 @@ async function verifyFindingQuotes(repoDir: string, claims: readonly ClaimedFind
   for (const claim of claims) {
     const quote = trimmedLines(claim.quote.trim());
     if (quote.join('').length < MIN_QUOTE_CHARS) continue;
-    if (!contents.has(claim.path)) contents.set(claim.path, await readLines(join(repoDir, claim.path)));
+    if (!contents.has(claim.path)) contents.set(claim.path, await readQuotableLines(join(repoDir, claim.path)));
     const content = contents.get(claim.path);
     const starts = content ? occurrencesOf(content, quote) : [];
     if (!content || starts.length === 0) continue;

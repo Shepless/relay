@@ -21,7 +21,7 @@ type ViewFinding = RpcOutput<'architecture.get'>['findings'][number];
 type PatternSummary = NonNullable<RpcOutput<'architecture.get'>['patternSummary']>;
 type CheckingStep = NonNullable<RpcOutput<'architecture.get'>['checking']['steps']>[number];
 
-const BLUEPRINT_VERSION = 5;
+export const BLUEPRINT_VERSION = 5;
 const MAX_TIERS = 4;
 const MAX_ROLES = 12;
 const MAX_FLOWS = 20;
@@ -394,7 +394,7 @@ export function fuseFindings(
 function roleHealth(role: StoredBlueprintRole, partById: ReadonlyMap<string, PartInput>, findings: readonly ViewFinding[]) {
   const part = role.partId ? partById.get(role.partId) : undefined;
   const wholePart = part && (role.paths.length === 0 || role.paths.includes(part.path)) ? part : undefined;
-  const matching = findings.filter((f) => !f.keptAsIs && f.severity !== 'info' && (
+  const matching = findings.filter((f) => !f.keptAsIs && f.status !== 'may_be_fixed' && f.severity !== 'info' && (
     (wholePart && f.partId === wholePart.id) || role.paths.some((p) => f.path === p || f.path.startsWith(`${p}/`))
   ));
   const troubleCount = wholePart ? wholePart.troubleCount : matching.filter((f) => f.severity === 'trouble').length;

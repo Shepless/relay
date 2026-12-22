@@ -164,7 +164,7 @@ test.each([2_000, 4_000])('both response limits keep open fixes ahead of kept tr
     why: 'Static text.', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: i < 41, note: 'x'.repeat(size),
   }));
   const view = boundViewSize({
-    enabled: true, hasSnapshot: true, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: true,
+    enabled: true, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: true, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: true,
     truncated: false, windowDays: 30, scannedAt: 1, fileCount: 42, healthPct: 0, watchPct: 2, troublePct: 98, troubleCount: 41,
     watchCount: 1, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
     changedPathsSinceReview: [], systemSummary: null, review: null, parts: SAMPLE_PARTS, links: SAMPLE_LINKS,

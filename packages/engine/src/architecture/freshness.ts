@@ -1,0 +1,107 @@
+// Keeps stored AI findings fresh: a zero-token quote re-check on every scan, and the rules for the daily AI refresh that
+// judges only what merges changed while keeping the rest of the review.
+import { join } from 'node:path';
+import { BLUEPRINT_VERSION } from './blueprint';
+import type { ArchitectureCandidate } from './candidates';
+import { findQuoteLine, MAX_APPROACHES, MAX_FINDINGS, readQuotableLines } from './quality-review';
+import type { ArchitecturePattern, ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
+
+const AUTO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+
+type Finding = ArchitectureSemanticFinding;
+interface QuoteCheck { readonly quote: string | undefined; readonly quoteLine: number | undefined; readonly status: 'open' | 'may_be_fixed' }
+
+async function checkQuote(repoDir: string, finding: Finding, files: Map<string, string[] | null>): Promise<QuoteCheck> {
+  if (!files.has(finding.path)) files.set(finding.path, await readQuotableLines(join(repoDir, finding.path)));
+  const content = files.get(finding.path);
+  const { quote, quoteLine } = finding;
+  if (!content) return { quote, quoteLine, status: 'may_be_fixed' };
+  // Findings stored before quotes were verified can only be told apart by their file still being there.
+  if (quote === undefined) return { quote, quoteLine, status: 'open' };
+  const line = findQuoteLine(content, quote, quoteLine ?? 1);
+  return line === null ? { quote, quoteLine, status: 'may_be_fixed' } : { quote, quoteLine: line, status: 'open' };
+}
+
+/**
+ * Reads each stored finding's file once, at no token cost, and returns how to re-mark a review: code that is gone or
+ * changed reads "May be fixed", and reads open again if it comes back. Applied to whichever review is latest when saved.
+ */
+export async function reverifyStoredReviewQuotes(
+  repoDir: string, review: ArchitectureReviewData | null,
+): Promise<(latest: ArchitectureReviewData) => ArchitectureReviewData> {
+  const files = new Map<string, string[] | null>();
+  const checks = new Map<string, QuoteCheck>();
+  for (const finding of review?.semanticFindings ?? []) checks.set(finding.key, await checkQuote(repoDir, finding, files));
+  return (latest) => (latest.semanticFindings ? {
+    ...latest,
+    semanticFindings: latest.semanticFindings.map((finding) => {
+      const check = checks.get(finding.key);
+      if (!check || check.quote !== finding.quote) return finding;
+      return { ...finding, status: check.status, ...(check.quoteLine === undefined ? {} : { quoteLine: check.quoteLine }) };
+    }),
+  } : latest);
+}
+
+/** A review written by an older reviewer, due to be redone in full. */
+export const isReviewVersionStale = (review: ArchitectureReviewData | null): boolean =>
+  review !== null && (review.blueprintVersion ?? 0) < BLUEPRINT_VERSION;
+
+const filesOf = (finding: Finding): string[] => [finding.path, ...finding.linkedFiles];
+const patternFiles = (pattern: ArchitecturePattern): string[] => [...pattern.files, ...pattern.driftingFiles];
+
+/** Everything a merge could touch that the review or the next one cares about, deleted files included. */
+export function reviewedPaths(
+  review: ArchitectureReviewData, files: readonly { readonly path: string }[], candidates: readonly ArchitectureCandidate[],
+): Set<string> {
+  return new Set([
+    ...files.map((file) => file.path),
+    ...candidates.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]),
+    ...(review.semanticFindings ?? []).flatMap(filesOf),
+    ...(review.patterns ?? []).flatMap(patternFiles),
+  ]);
+}
+
+/** A first review is never started here; after it, at most one a day, and only when there is something new to judge. */
+export function shouldAutoRefreshDaily(input: {
+  readonly enabled: boolean; readonly autoRefresh: boolean; readonly lastAutoRefreshAt: number | null; readonly nowMs: number;
+  readonly review: ArchitectureReviewData | null; readonly changedPaths: readonly string[];
+  readonly trackedPaths: ReadonlySet<string>; readonly mapChanged: boolean;
+}): boolean {
+  const { review, lastAutoRefreshAt } = input;
+  if (!input.enabled || !input.autoRefresh || !review?.reviewCommitId) return false;
+  if (lastAutoRefreshAt !== null && input.nowMs - lastAutoRefreshAt < AUTO_REFRESH_INTERVAL_MS) return false;
+  return isReviewVersionStale(review) || input.mapChanged || input.changedPaths.some((path) => input.trackedPaths.has(path));
+}
+
+/** Splits a review and its candidates into what a daily refresh asks about again and what it keeps untouched. */
+export function scopeReview(
+  review: ArchitectureReviewData, candidates: readonly ArchitectureCandidate[], changedPaths: readonly string[],
+) {
+  const changed = new Set(changedPaths);
+  const touches = (paths: readonly string[]): boolean => paths.some((path) => changed.has(path));
+  const findings = review.semanticFindings ?? [];
+  const patterns = review.patterns ?? [];
+  const asked = findings.filter((finding) => finding.status === 'may_be_fixed' || touches(filesOf(finding)));
+  const askedPatterns = patterns.filter((pattern) => touches(patternFiles(pattern)));
+  return {
+    promptReview: { ...review, semanticFindings: asked, patterns: askedPatterns },
+    candidates: candidates.filter((candidate) => touches([candidate.path, ...candidate.linkedFiles])),
+    keptFindings: findings.filter((finding) => !asked.includes(finding)),
+    keptPatterns: patterns.filter((pattern) => !askedPatterns.includes(pattern)),
+  };
+}
+
+/** New verdicts win; a finding or approach that was asked about and not repeated is dropped. */
+export function mergeScopedQuality(
+  scope: Pick<ReturnType<typeof scopeReview>, 'keptFindings' | 'keptPatterns'>,
+  quality: { readonly semanticFindings: readonly Finding[]; readonly patterns: readonly ArchitecturePattern[] },
+): { semanticFindings: Finding[]; patterns: ArchitecturePattern[] } {
+  const keys = new Set(quality.semanticFindings.map((finding) => finding.key));
+  const ids = new Set(quality.patterns.map((pattern) => pattern.id));
+  const trouble = (finding: Finding): number => Number(finding.severity === 'trouble');
+  return {
+    semanticFindings: [...quality.semanticFindings, ...scope.keptFindings.filter((finding) => !keys.has(finding.key))]
+      .sort((a, b) => trouble(b) - trouble(a)).slice(0, MAX_FINDINGS),
+    patterns: [...quality.patterns, ...scope.keptPatterns.filter((pattern) => !ids.has(pattern.id))].slice(0, MAX_APPROACHES),
+  };
+}

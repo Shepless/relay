@@ -304,6 +304,59 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
   }
 });
 
+test('merges start at most one scoped AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
+  const { repoDir, conn } = makeFixture();
+  const home = 'packages/web/src/screens/Home.ts';
+  const login = 'packages/server/src/auth/login.ts';
+  const claim = (path: string, quote: string) => ({
+    kind: 'fragile', path, quote, quoteLine: 1, why: 'Breaks easily.', costToOwner: 'Bugs.', simplerAlternative: 'Simplify it.',
+  });
+  const prompts: string[] = [];
+  let tick = 1_000;
+  const service = new ArchitectureService({
+    conn, repoDir, now: () => ++tick, debounceMs: 0,
+    analyzeRunner: async ({ pass, prompt }) => {
+      if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
+      prompts.push(prompt);
+      return { model: null, text: prompts.length > 1 ? NO_QUALITY : JSON.stringify({ approaches: [], findings: [
+        claim(home, 'export const home = () => "ok";'), claim(login, 'export const login = (x: number) => (x > 0 ? x : 0);'),
+      ] }) };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  await service.analyze();
+  const merge = async (content: string): Promise<void> => {
+    writeFiles(repoDir, { [login]: content });
+    git(repoDir, 'commit', '-am', 'merge');
+    const saved = nextSnapshot(conn);
+    service.onPostMerge();
+    await saved;
+  };
+
+  await service.setAutoRefresh(false);
+  await merge('export const login = 1;\n');
+  // The changed quote is marked at once, without asking the AI.
+  const marked = await service.get();
+  expect(marked.findings.map((f) => [f.path, f.status]).sort()).toEqual([[login, 'may_be_fixed'], [home, 'open']]);
+  expect(marked).toMatchObject({ autoRefresh: false, lastAutoRefreshAt: null });
+  expect(prompts).toHaveLength(1);
+
+  await service.setAutoRefresh(true);
+  await merge('export const login = 2;\n');
+  await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
+  const refreshed = await service.get();
+  expect(refreshed.lastAutoRefreshAt).toBeGreaterThan(1_000);
+  expect(prompts[1]).toContain('This is an incremental review');
+  expect(prompts[1]).toContain(`path="${login}"`);
+  expect(prompts[1]).not.toContain(`path="${home}"`);
+  expect(refreshed.findings.map((f) => f.path)).toEqual([home]);
+
+  tick += 60_000;
+  await merge('export const login = 3;\n');
+  expect((await service.get()).lastAutoRefreshAt).toBe(refreshed.lastAutoRefreshAt);
+  expect(prompts).toHaveLength(2);
+});
+
 test('concurrent scans and reviews return only snapshots for their requested windows', async () => {
   const { repoDir, conn } = makeFixture();
   const service = new ArchitectureService({

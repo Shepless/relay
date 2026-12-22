@@ -267,7 +267,7 @@ const MAX_ARCH_SUMMARY_BYTES = 15_500;
 
 function compactArchitectureSummary(view: RpcOutput<'architecture.get'>) {
   const base = {
-    enabled: view.enabled, hasSnapshot: view.hasSnapshot, commitSha: view.commitSha, reviewCommitId: view.reviewCommitId,
+    enabled: view.enabled, autoRefresh: view.autoRefresh, lastAutoRefreshAt: view.lastAutoRefreshAt, hasSnapshot: view.hasSnapshot, commitSha: view.commitSha, reviewCommitId: view.reviewCommitId,
     historyUnavailable: view.historyUnavailable, hasBuildHistory: view.hasBuildHistory ?? false, truncated: view.truncated,
     windowDays: view.windowDays, scannedAt: view.scannedAt, fileCount: view.fileCount,
     healthPct: view.healthPct, watchPct: view.watchPct, troublePct: view.troublePct,
@@ -326,6 +326,7 @@ function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'ar
     },
     architecture: {
       set_enabled: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setEnabled', ...args })),
+      set_auto_refresh: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setAutoRefresh', ...args })),
       scan: (args) => procedures['architecture.act'](input('architecture.act', { op: 'scan', ...args })),
       analyze: (args) => procedures['architecture.act'](input('architecture.act', { op: 'analyze', ...args })),
       cancel: (args) => procedures['architecture.act'](input('architecture.act', { op: 'cancel', ...args })),

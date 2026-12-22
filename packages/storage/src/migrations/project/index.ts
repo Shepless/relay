@@ -33,6 +33,7 @@ import chatReminders from './031_chat_reminders';
 import projectArchitecture from './032_project_architecture';
 import architectureOptIn from './033_architecture_opt_in';
 import architectureSnapshotIndex from './034_architecture_snapshot_index';
+import architectureAutoRefresh from './035_architecture_auto_refresh';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -70,4 +71,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 32, name: 'project_architecture', sql: projectArchitecture },
   { version: 33, name: 'architecture_opt_in', sql: architectureOptIn },
   { version: 34, name: 'architecture_snapshot_index', sql: architectureSnapshotIndex },
+  { version: 35, name: 'architecture_auto_refresh', sql: architectureAutoRefresh },
 ];
