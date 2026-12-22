@@ -7,7 +7,7 @@ import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { Button } from './relay/Button';
 import { LocateStep, type LocateDraft } from './AddProjectStepLocate';
-import { defaultChoices, ReviewSkeleton, ReviewStep, setupOf, startsOnboarding, type ReviewChoices } from './AddProjectStepReview';
+import { defaultChoices, ReviewStep, setupOf, startsOnboarding, type ReviewChoices } from './AddProjectStepReview';
 import { BlankStep, KindStep, type BlankDraft, type ProjectKind } from './AddProjectStepStart';
 import { useFolderInspection, type FolderInspection, type RepositoryInspection } from './FolderInspectionCallout';
 import { FolderPicker, joinPath } from './FolderPicker';
@@ -190,7 +190,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
 
 /** The current step's fields. */
 function StepBody({ wizard, headingRef, onBrowse }: { readonly wizard: Wizard; readonly headingRef: Ref<HTMLHeadingElement>; readonly onBrowse: () => void }) {
-  const { step, submit, local, adder } = wizard;
+  const { step, submit, local, adder, found, choices } = wizard;
   if (step === 'locate') {
     return (
       <LocateStep
@@ -201,7 +201,7 @@ function StepBody({ wizard, headingRef, onBrowse }: { readonly wizard: Wizard; r
         onChange={wizard.editLocate}
         projectsDir={wizard.projectsDir}
         hostLoaded={wizard.host !== null}
-        folderProblem={local.status === 'error' ? local.message : null}
+        folderProblem={local.status === 'error' ? local : null}
         clone={wizard.cloneState}
         canClone={wizard.canClone}
         onRetry={wizard.clone}
@@ -213,19 +213,23 @@ function StepBody({ wizard, headingRef, onBrowse }: { readonly wizard: Wizard; r
     <form id={FORM} onSubmit={submit} className="flex flex-col text-sm">
       {step === 'start' && <KindStep headingRef={headingRef} kind={wizard.kind} onKind={wizard.setKind} />}
       {step === 'blank' && <BlankStep headingRef={headingRef} draft={wizard.blank} onChange={wizard.changeBlank} onBrowse={onBrowse} />}
-      {step === 'review' && <Review wizard={wizard} headingRef={headingRef} />}
-      {adder.failure !== null && <p role="alert" className="m-0 px-4 pb-3 text-xs leading-[18px] text-destructive wrap-anywhere">{adder.failure}</p>}
+      {step === 'review' && (
+        <ReviewStep
+          headingRef={headingRef}
+          name={folderOf(wizard.locate.folder)}
+          review={found === null || choices === null ? null : { found, choices }}
+          problem={local.status === 'error' ? local.message : null}
+          disabled={adder.adding}
+          onChange={wizard.change}
+        />
+      )}
+      {adder.failure !== null && <p ref={reveal} role="alert" className="m-0 px-4 pb-3 text-xs leading-[18px] text-destructive wrap-anywhere">{adder.failure}</p>}
     </form>
   );
 }
 
-/** Step 3, or what stands in for it while the folder is still being read or turned out not to be a repository. */
-function Review({ wizard, headingRef }: { readonly wizard: Wizard; readonly headingRef: Ref<HTMLHeadingElement> }) {
-  const { found, choices, local, adder } = wizard;
-  if (found !== null && choices !== null) return <ReviewStep headingRef={headingRef} found={found} choices={choices} disabled={adder.adding} onChange={wizard.change} />;
-  if (local.status === 'error') return <p role="alert" className="m-0 p-4 text-[13px] text-destructive wrap-anywhere">{local.message}</p>;
-  return <ReviewSkeleton headingRef={headingRef} name={folderOf(wizard.locate.folder)} />;
-}
+/** Brings a refusal into view as it appears: the button it answers sits in the fixed footer, whatever is scrolled above. */
+const reveal = (alert: HTMLElement | null): void => alert?.scrollIntoView?.({ block: 'nearest' });
 
 /** Moves focus to the new step's heading; the first step keeps the dialog's own autofocus. */
 function useStepFocus(step: Step) {

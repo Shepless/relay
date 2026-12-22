@@ -5,6 +5,7 @@ import { Field, Input } from './relay/Form';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusIcon } from './relay/Status';
 import { StepHeading } from './AddProjectStepStart';
+import type { FolderProblem } from './FolderInspectionCallout';
 import { FolderPicker, joinPath } from './FolderPicker';
 import type { CloneState } from './useStagedClone';
 
@@ -30,7 +31,7 @@ interface LocateStepProps {
   /** Whether the host view has arrived, so an unset `projectsDir` means the host has none rather than still loading. */
   readonly hostLoaded: boolean;
   /** Why the typed folder cannot be added; null while nothing is wrong. */
-  readonly folderProblem: string | null;
+  readonly folderProblem: FolderProblem | null;
   readonly clone: CloneState;
   readonly canClone: boolean;
   readonly onRetry: () => void;
@@ -52,7 +53,8 @@ export function LocateStep({ headingRef, formId, onSubmit, draft, onChange, proj
             </Field>
             {folderProblem !== null && (
               <p role="alert" className="m-0 text-xs leading-[18px] text-destructive wrap-anywhere">
-                {folderProblem} Choose a folder that contains .git, or <TextLink onClick={onStartBlank}>start blank</TextLink> instead.
+                {folderProblem.message}
+                {folderProblem.notRepository && <> Choose a folder that contains .git, or <TextLink onClick={onStartBlank}>start blank</TextLink> instead.</>}
               </p>
             )}
           </div>

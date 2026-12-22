@@ -36,7 +36,7 @@ export function renderOnWire(page: ReactNode) {
     views: () => sent.flatMap((message) => (message.view === undefined ? [] : [message.view.name])),
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object, index = -1) => say({ type: 'rpc.answer', callId: named(name).at(index)?.callId, answer: { name, output } }),
-    fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
+    fail: (name: string, message: string, code = 'failed') => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code, message } }),
     show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.findLast((message) => message.view?.name === name)?.subId, rev: revs.set(name, (revs.get(name) ?? 0) + 1).get(name), view: { name, value } }),
     failView: (name: string, message: string) => say({ type: 'sub.error', subId: sent.findLast((each) => each.view?.name === name)?.subId, error: { code: 'failed', message } }),
   };

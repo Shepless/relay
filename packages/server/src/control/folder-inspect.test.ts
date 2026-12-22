@@ -48,7 +48,7 @@ test('expands ~ against the home folder and refuses a folder that is not a git r
   expect(expandHome('/abs')).toBe('/abs');
   expect((await inspectFolder('~/repo', dir)).path).toBe(root);
   mkdirSync(join(dir, 'plain'));
-  await expect(inspectFolder(join(dir, 'plain'))).rejects.toThrow();
+  await expect(inspectFolder(join(dir, 'plain'))).rejects.toMatchObject({ code: 'notFound', message: `No git repository at ${join(dir, 'plain')}.` });
 });
 
 const npmTest = JSON.stringify({ name: 'sub', scripts: { test: 'y' } });

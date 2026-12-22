@@ -53,37 +53,57 @@ export function setupOf(found: RepositoryInspection, choices: ReviewChoices): Pr
 
 interface ReviewStepProps {
   readonly headingRef: Ref<HTMLHeadingElement>;
-  readonly found: RepositoryInspection;
-  readonly choices: ReviewChoices;
+  /** What to call the folder until its repository has been read. */
+  readonly name: string;
+  /** The repository and the choices made for it; null while it is being read or once that failed. */
+  readonly review: { readonly found: RepositoryInspection; readonly choices: ReviewChoices } | null;
+  /** Why the folder could not be read. */
+  readonly problem: string | null;
   readonly onChange: (change: Partial<ReviewChoices>) => void;
   readonly disabled: boolean;
 }
 
-/** Step 3: only what Relay found is listed, already filled in. */
-export function ReviewStep({ headingRef, found, choices, onChange, disabled }: ReviewStepProps) {
+function titleOf({ name, review, problem }: ReviewStepProps): string {
+  if (review !== null) return `Review ${review.found.name}`;
+  return problem === null ? `Inspecting ${name}` : `Could not inspect ${name}`;
+}
+
+/** Step 3. One heading stays mounted while the folder is read, found or refused, so the focus it holds is never lost. */
+export function ReviewStep(props: ReviewStepProps) {
+  const { headingRef, review, problem, onChange, disabled } = props;
   return (
     <div className="flex flex-col gap-3 p-4">
-      <div className="min-w-0">
-        <StepHeading ref={headingRef}>Review {found.name}</StepHeading>
-        <p className="m-0 mt-0.5 font-mono text-xs text-muted-foreground wrap-anywhere">{found.path}</p>
+      <div role="status" className="min-w-0">
+        <StepHeading ref={headingRef}>{titleOf(props)}</StepHeading>
+        {review !== null && <p className="m-0 mt-0.5 font-mono text-xs text-muted-foreground wrap-anywhere">{review.found.path}</p>}
       </div>
-      {found.legacyRelay !== null && <LegacyChoice legacy={found.legacyRelay} mode={choices.legacyMode} disabled={disabled} onMode={(legacyMode) => onChange({ legacyMode })} />}
-      <Detected found={found} branch={choices.targetBranch} disabled={disabled} onBranch={(targetBranch) => onChange({ targetBranch })} />
-      <Settings found={found} choices={choices} disabled={disabled} onChange={onChange} />
-      <OneTime found={found} choices={choices} disabled={disabled} onChange={onChange} />
+      {review !== null && <ReviewFields {...review} disabled={disabled} onChange={onChange} />}
+      {review === null && problem === null && <ReviewSkeleton />}
+      {review === null && problem !== null && <p role="alert" className="m-0 text-[13px] text-destructive wrap-anywhere">{problem}</p>}
     </div>
   );
 }
 
-/** While the folder is being read: the shape of the review. */
-export function ReviewSkeleton({ headingRef, name }: { readonly headingRef: Ref<HTMLHeadingElement>; readonly name: string }) {
+/** Only what Relay found is listed, already filled in. */
+function ReviewFields({ found, choices, disabled, onChange }: ChoiceProps) {
   return (
-    <div role="status" className="flex flex-col gap-3 p-4">
-      <StepHeading ref={headingRef}>Inspecting {name}</StepHeading>
+    <>
+      {found.legacyRelay !== null && <LegacyChoice legacy={found.legacyRelay} mode={choices.legacyMode} disabled={disabled} onMode={(legacyMode) => onChange({ legacyMode })} />}
+      <Detected found={found} branch={choices.targetBranch} disabled={disabled} onBranch={(targetBranch) => onChange({ targetBranch })} />
+      <Settings found={found} choices={choices} disabled={disabled} onChange={onChange} />
+      <OneTime found={found} choices={choices} disabled={disabled} onChange={onChange} />
+    </>
+  );
+}
+
+/** While the folder is being read: the shape of the review. */
+function ReviewSkeleton() {
+  return (
+    <>
       <Skeleton className="h-9 w-full" />
       <Skeleton className="h-14 w-full" />
       <Skeleton className="h-14 w-full" />
-    </div>
+    </>
   );
 }
 

@@ -47,7 +47,8 @@ const inspection = (over: object = {}) => ({
 const inspected = (over: object = {}) => ({ path: '/home/me/dev/shop', entries: [], inspection: inspection(over) });
 type Wire = ReturnType<typeof renderOnWire>;
 const settle = () => act(async () => void vi.advanceTimersByTime(300));
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); unmountPages(); window.location.hash = ''; });
+// jsdom has no scrollIntoView, so a test that gives it one takes it away again.
+afterEach(() => { Reflect.deleteProperty(Element.prototype, 'scrollIntoView'); vi.useRealTimers(); vi.unstubAllGlobals(); unmountPages(); window.location.hash = ''; });
 // Radix's Checkbox and Switch measure themselves inside a form, which jsdom cannot.
 beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
 const open = async () => {
@@ -122,11 +123,42 @@ test('a folder that is not a repository is said under the field and cannot be co
   expect(button('Continue').disabled).toBe(true);
   type(field('Folder'), '/work/plain');
   await settle();
-  await wire.answer('global.projects.browse', { path: '/work/plain', entries: [] });
-  expect(alert()).toContain('No git repository at /work/plain.');
+  await wire.fail('global.projects.browse', 'connection lost');
+  expect(alert()).toBe('connection lost');
+  type(field('Folder'), '/work/plain/');
+  await settle();
+  await wire.fail('global.projects.browse', 'No git repository at /work/plain/.', 'notFound');
+  expect(alert()).toBe('No git repository at /work/plain/. Choose a folder that contains .git, or start blank instead.');
   expect(button('Continue').disabled).toBe(true);
   click('start blank');
   expect(heading()).toBe('Name your project');
+});
+
+test('a typed repository that is already a project is refused under the field', async () => {
+  const wire = await open();
+  vi.useFakeTimers();
+  click('Continue');
+  type(field('Folder'), '~/dev/shop');
+  await settle();
+  await wire.answer('global.projects.browse', { ...inspected(), alreadyAdded: true });
+  expect(alert()).toBe('/home/me/dev/shop is already a project.');
+  expect(button('Continue').disabled).toBe(true);
+});
+
+test.each([
+  ['found', 'Review shop', (wire: Wire) => wire.answer('global.projects.browse', inspected())],
+  ['refused', 'Could not inspect shop', (wire: Wire) => wire.fail('global.projects.browse', 'No git repository at /home/me/dev/shop.', 'notFound')],
+])('continuing before the folder is read keeps focus on the review heading once it is %s', async (_, title, settleInspection) => {
+  const wire = await open();
+  vi.useFakeTimers();
+  click('Continue');
+  type(field('Folder'), '~/dev/shop');
+  click('Continue');
+  expect(document.activeElement?.textContent).toBe('Inspecting shop');
+  await settle();
+  await settleInspection(wire);
+  expect(document.activeElement?.tagName).toBe('H3');
+  expect(document.activeElement?.textContent).toBe(title);
 });
 
 test('a clean repository is reviewed with its defaults, and the chosen setup is what gets added', async () => {
@@ -148,8 +180,11 @@ test('a clean repository is reviewed with its defaults, and the chosen setup is 
     path: '/home/me/dev/shop',
     setup: { targetBranch: 'main', checks: [{ cwd: '.', command: 'npm test' }], copyEnvFiles: true, importAiDoc: 'CLAUDE.md', enableArchitecture: true, startOnboarding: true },
   }]);
+  const revealed: unknown[] = [];
+  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { revealed.push(this.textContent); };
   await wire.fail('global.projects.add', '/home/me/dev/shop is already a project (shop)');
   expect(alert()).toContain('already a project');
+  expect(revealed).toEqual([alert()]);
   click('Add & start onboarding');
   await wire.answer('global.projects.add', { projectId: 'p2', said: null });
   expect(window.location.hash).toBe('#/p/p2/lead');
@@ -217,9 +252,28 @@ test('closing discards a finished clone, and one still running is discarded when
   expect(discards()).toHaveLength(2);
 });
 
-test('on a phone the dialog is a draggable sheet whose actions stay outside the scrolling body', async () => {
-  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} }));
+/** Opens the wizard on a phone or a desktop and drags its head 200px down: past half of the 320px a sheet without layout counts as. */
+const dragHeadDown = async (phone: boolean) => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: phone && query === BELOW_MD, addEventListener() {}, removeEventListener() {} }));
   await open();
-  expect(dialog()?.querySelector('[data-slot="sheet-head"]')).not.toBeNull();
+  vi.useFakeTimers();
+  const head = dialog()?.querySelector('[data-slot="sheet-head"]');
+  const pointer = (kind: string, clientY: number) => head?.dispatchEvent(new MouseEvent(kind, { bubbles: true, cancelable: true, button: 0, clientY }));
+  act(() => {
+    pointer('pointerdown', 100);
+    pointer('pointermove', 300);
+    pointer('pointerup', 300);
+  });
+  act(() => void vi.advanceTimersByTime(1000));
+};
+
+test('on a phone the dialog is a sheet: dragging its head past half its height closes it', async () => {
+  await dragHeadDown(true);
+  expect(dialog()).toBeNull();
+  expect(window.location.hash).toBe('#/home');
+});
+
+test('from md up the dialog is no sheet: dragging its head leaves it open', async () => {
+  await dragHeadDown(false);
   expect(dialog()?.querySelector('footer')?.contains(button('Continue'))).toBe(true);
 });

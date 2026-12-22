@@ -6,15 +6,17 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { withoutHostSecrets } from '../providers/launch';
+import { CodedError } from '../ws/project-served';
 
 const run = promisify(execFile);
 
 /**
  * Runs git in `cwd` without a shell or a credential prompt; a failure throws with git's own message. The repository may
- * be one the owner is only looking at, so its own `core.fsmonitor` command never runs.
+ * be one the owner is only looking at, so its own `core.fsmonitor` command never runs. Messages are always git's English
+ * ones, so a caller can recognise a failure whatever the host's language.
  */
 export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await run('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0' }, encoding: 'utf8' });
+  const { stdout } = await run('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }, encoding: 'utf8' });
   return stdout;
 }
 
@@ -78,11 +80,15 @@ export async function makeFolder(path: string): Promise<void> {
 
 /**
  * The repository's top folder with links and trailing slashes resolved, so one repository is one path however it was
- * named; refuses a path that is not an existing git repository's top folder.
+ * named; refuses a path that is not an existing git repository's top folder (`notFound` when no repository is there).
  */
 export async function checkRepository(path: string): Promise<string> {
   const real = await realpath(absolute(path));
-  const top = (await git(real, 'rev-parse', '--show-toplevel')).trim();
+  const shown = await git(real, 'rev-parse', '--show-toplevel').catch((error: unknown) => {
+    if (/not a git repository/.test(String((error as { stderr?: unknown }).stderr))) throw new CodedError('notFound', `No git repository at ${path}.`);
+    throw error;
+  });
+  const top = shown.trim();
   if (top !== real) throw new Error(`${path} is inside the repository at ${top}, not its top folder`);
   return top;
 }
