@@ -193,7 +193,7 @@ async function readLines(path: string): Promise<string[] | null> {
 type VerifiedClaim = ClaimedFinding & { readonly endLine: number };
 
 /** Drops every claim whose quote is not in its file, and corrects `quoteLine` to where the quote really starts. */
-export async function verifyFindingQuotes(repoDir: string, claims: readonly ClaimedFinding[]): Promise<VerifiedClaim[]> {
+async function verifyFindingQuotes(repoDir: string, claims: readonly ClaimedFinding[]): Promise<VerifiedClaim[]> {
   const contents = new Map<string, string[] | null>();
   const verified: VerifiedClaim[] = [];
   for (const claim of claims) {
