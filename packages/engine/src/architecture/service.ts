@@ -164,6 +164,9 @@ function pickReviewTargets(
 const isMapDue = (stored: StoredSnapshot, review: ArchitectureReviewData | null): boolean =>
   !review?.systemSummary || !review.roles?.length || review.mapSignature !== mapSignature(stored.parts, stored.links);
 
+/** What a map saved before any quality review carries in place of quality results. */
+const NO_QUALITY_YET = { patterns: [], semanticFindings: [], reviewCommitId: null, reviewedAt: 0, model: null, blueprintVersion: 0 };
+
 /** The map is redrawn only when it is missing or the parts or their links changed; quality follows any code change. */
 function duePasses(stored: StoredSnapshot, review: ArchitectureReviewData | null, changedPaths: readonly string[]) {
   const map = isMapDue(stored, review);
@@ -535,12 +538,10 @@ export class ArchitectureService {
   /** Saves a new map at once, so a quality review that fails or is cancelled cannot discard it. The earlier quality
    *  results and their baseline stay as they were. */
   private async checkpointMap(params: AnalyzePassParams, map: Awaited<ReturnType<ArchitectureService['runMapPass']>>): Promise<void> {
-    const prior = params.priorReview;
-    const quality = { patterns: prior?.patterns ?? [], semanticFindings: prior?.semanticFindings ?? [] };
+    const { patterns, semanticFindings, reviewCommitId, reviewedAt, model, blueprintVersion } = { ...NO_QUALITY_YET, ...params.priorReview };
     await this.saveReview(params, {
-      ...this.mergePasses(params, map, quality, null),
-      reviewCommitId: prior?.reviewCommitId ?? null, reviewedAt: prior?.reviewedAt ?? 0, model: prior?.model ?? null,
-      blueprintVersion: prior?.blueprintVersion ?? 0, qualityPending: true,
+      ...this.mergePasses(params, map, { patterns, semanticFindings }, null),
+      reviewCommitId, reviewedAt, model, blueprintVersion, qualityPending: true,
     });
   }
 
