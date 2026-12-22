@@ -18,7 +18,7 @@ import {
   fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse } from './quality-review';
-import { boundViewSize, compactPartsView, type ArchitectureReviewData } from './review';
+import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
   ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM,
@@ -82,7 +82,7 @@ interface ArchitectureServiceOptions {
 
 interface AnalyzePassParams {
   readonly rowId: string; readonly stored: StoredSnapshot; readonly priorReview: ArchitectureReviewData | null;
-  readonly targets: Pick<ReturnType<typeof pickReviewTargets>, 'targetParts' | 'targetFindings'>;
+  readonly targets: ReturnType<typeof pickReviewTargets>;
   readonly changedPaths: readonly string[]; readonly inventory: RepoInventory; readonly files: readonly CheckingFile[];
   readonly windowDays: ArchitectureWindowDays; readonly signal: AbortSignal;
 }
@@ -147,7 +147,7 @@ function pickReviewTargets(
     if (suppressions.get(finding.key)?.keptAsIs) return false;
     return !review?.findings[finding.key] || changedSet.has(finding.path) || finding.linkedFiles.some((file) => changedSet.has(file));
   });
-  return { targetParts, targetFindings };
+  return { targetParts, targetFindings, changedPaths };
 }
 
 /** The map is redrawn only when it is missing or the parts or their links changed; quality follows any code change. */
@@ -376,10 +376,10 @@ export class ArchitectureService {
   }
 
   private async runMapPass(params: AnalyzePassParams) {
-    const { stored, priorReview, targets, changedPaths, inventory, signal } = params;
+    const { stored, priorReview, targets, inventory, signal } = params;
     const readingLabel = targets.targetParts[0] ? `Reading ${targets.targetParts[0].path}…` : 'Reading codebase…';
     const prompt = buildBlueprintPrompt({
-      inventory, repoParts: stored.parts, targetFiles: stored.files, links: stored.links, changedPaths,
+      inventory, repoParts: stored.parts, targetFiles: stored.files, links: stored.links, changedPaths: targets.changedPaths,
       isIncremental: Boolean(priorReview?.reviewCommitId), priorReview,
       targetParts: targets.targetParts, targetFindings: targets.targetFindings,
     });
@@ -446,6 +446,17 @@ export class ArchitectureService {
     return this.get(windowDays);
   }
 
+  /** What the map must describe again: everything changed since it was drawn, which quality-only reviews may have moved past. */
+  private async pickMapTargets(
+    stored: StoredSnapshot, review: ArchitectureReviewData | null, changedPaths: readonly string[],
+    suppressions: ReadonlyMap<string, SuppressionEntry>, signal: AbortSignal,
+  ) {
+    const drawnAt = mapBaseline(review);
+    const sinceDrawn = drawnAt === (review?.reviewCommitId ?? null)
+      ? changedPaths : await computeChangedSinceReview(this.options.repoDir, stored, drawnAt, suppressions, signal);
+    return pickReviewTargets(stored, review, sinceDrawn, suppressions);
+  }
+
   private async performAnalyze(windowDays: ArchitectureWindowDays, signal: AbortSignal): Promise<ArchitectureView> {
     let fileCount = 0;
     try {
@@ -463,11 +474,14 @@ export class ArchitectureService {
       const changedPaths = await computeChangedSinceReview(this.options.repoDir, stored, priorReview?.reviewCommitId ?? null, suppressions, signal);
       signal.throwIfAborted();
       const due = duePasses(stored, priorReview, changedPaths);
-      const targets = due.map ? pickReviewTargets(stored, priorReview, changedPaths, suppressions) : { targetParts: [], targetFindings: [] };
       if (!due.quality) {
         this.checking = { ...this.checking, active: false };
         return this.get(windowDays);
       }
+      const targets = due.map
+        ? await this.pickMapTargets(stored, priorReview, changedPaths, suppressions, signal)
+        : { targetParts: [], targetFindings: [], changedPaths };
+      signal.throwIfAborted();
       const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
       this.checking = { active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };

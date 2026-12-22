@@ -6,7 +6,7 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
-  extractJsonObject, normalizePatternStatus, parseReviewResponse, sanitizePlainEnglish,
+  extractJsonObject, mapBaseline, normalizePatternStatus, parseReviewResponse, sanitizePlainEnglish,
   type ArchitectureFlow, type ArchitecturePartReview, type ArchitecturePattern,
   type ArchitectureReviewData, type ArchitectureRole, type ArchitectureSemanticFinding,
   type ArchitectureTier, type StoredBlueprintRole,
@@ -345,8 +345,8 @@ export function mergeBlueprintData(params: {
     parts: mergeRecord(prior?.parts, map.parts, params.unchangedPartIds),
     findings: mergeRecord(prior?.findings, map.findings, params.unchangedFindingKeys),
     tiers: map.tiers, roles: map.roles, flows: verifyFlows(map.flows, map.roles, params.links),
-    mapSignature: mapSignature(params.parts, params.links),
-  } : { systemSummary: '', parts: {}, findings: {}, ...prior };
+    mapSignature: mapSignature(params.parts, params.links), mapCommitId: keep(params.nextCommitSha, mapBaseline(prior), null),
+  } : { systemSummary: '', parts: {}, findings: {}, ...prior, mapCommitId: mapBaseline(prior) };
   return {
     ...drawn, reviewCommitId: keep(params.nextCommitSha, prior?.reviewCommitId, null), reviewedAt: params.reviewedAt,
     model: keep(params.model, prior?.model, null), blueprintVersion: BLUEPRINT_VERSION,

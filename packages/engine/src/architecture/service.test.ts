@@ -247,6 +247,18 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(prompts[2]).not.toContain('id="packages/server"');
   // Prior web summary is preserved.
   expect(incremental.parts.find((p) => p.id === 'packages/web')?.summary).toBe('Screens and live updates');
+
+  // A later redraw still rewrites the server's note, because its code changed after the map was last drawn.
+  writeFiles(repoDir, { 'packages/tools/src/pack.ts': 'export const pack = 1;\n' });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'add tools');
+  await service.scan(30);
+  await service.analyze(30);
+  expect(prompts).toHaveLength(5);
+  expect(prompts[3]).toContain('id="packages/tools"');
+  expect(prompts[3]).toContain('id="packages/server"');
+  expect(prompts[3]).not.toContain('id="packages/web"');
+  expect(prompts[4]).toContain('Changed since the last review: packages/tools/src/pack.ts');
 });
 
 test('PipelineCoordinator schedules a scan on a merged slice without losing an in-flight review', async () => {

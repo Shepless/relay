@@ -60,6 +60,8 @@ export interface ArchitectureReviewData {
   readonly parts: Readonly<Record<string, ArchitecturePartReview>>;
   readonly findings: Readonly<Record<string, string>>;
   readonly blueprintVersion?: number;
+  /** The commit the map was drawn at, which a quality-only review leaves behind; absent on older reviews, where the two match. */
+  readonly mapCommitId?: string | null;
   /** The parts and links the map was drawn from. */
   readonly mapSignature?: string;
   readonly tiers?: readonly ArchitectureTier[];
@@ -121,6 +123,10 @@ function humanizeFolder(folder: string): string {
 function folderLabel(folder: string): string {
   return !folder || folder === '.' ? 'root' : folder.endsWith('/') ? folder : `${folder}/`;
 }
+
+/** The commit to compare against when choosing which map notes to rewrite. */
+export const mapBaseline = (review: ArchitectureReviewData | null): string | null =>
+  (review?.mapCommitId === undefined ? review?.reviewCommitId : review.mapCommitId) ?? null;
 
 /** Reads a verdict as written now or as stored before verdicts (`consistent`/`drifting`); null when it is neither. */
 export function normalizePatternStatus(raw: unknown): ArchitecturePattern['status'] | null {
@@ -244,9 +250,6 @@ export function compactPartsView(
 const byPartPriority = (a: { readonly troubleCount: number; readonly watchCount: number }, b: { readonly troubleCount: number; readonly watchCount: number }): number =>
   b.troubleCount - a.troubleCount || b.watchCount - a.watchCount;
 
-const severityRank = (severity: ArchView['findings'][number]['severity']): number =>
-  severity === 'trouble' ? 2 : severity === 'watch' ? 1 : 0;
-
 const fitsView = (view: ArchView): boolean => Buffer.byteLength(JSON.stringify(view)) <= MAX_VIEW_BYTES;
 
 function sampleParts(parts: ArchView['parts'], limit: number): ArchView['parts'] {
@@ -334,10 +337,11 @@ export function boundViewSize(view: ArchView): ArchView {
   };
   const partsOnly = trimPartsToFit(sampled);
   if (partsOnly) return partsOnly;
-  // Both limits take a prefix. Keep open fixes first and never shorten a key used by Keep as-is.
+  // Both limits take a prefix. Put open fixes first, otherwise in the ranked order they arrive in (Architect findings
+  // ahead of static ones), and never shorten a key used by Keep as-is.
   const findings = sampled.findings
     .filter((finding) => Buffer.byteLength(finding.key) < MAX_VIEW_BYTES)
-    .sort((a, b) => Number(a.keptAsIs) - Number(b.keptAsIs) || severityRank(b.severity) - severityRank(a.severity));
+    .sort((a, b) => Number(a.keptAsIs) - Number(b.keptAsIs));
   const ranked = { ...sampled, findings, truncated: sampled.truncated || findings.length < sampled.findings.length };
   const trimmed = trimFindingsAndRolesToFit(ranked);
   if (trimmed) return trimmed;

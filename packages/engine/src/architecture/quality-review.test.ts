@@ -22,7 +22,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(repoDir, { recursive: true, force: true }));
 
-const inventory = () => buildRepoInventory(repoDir, [{ path: FILE } as never], []);
+const inventory = () => buildRepoInventory(repoDir, [{ path: FILE } as never, { path: 'src/guards.ts' } as never], []);
 const claim = (over: Record<string, unknown>) => ({
   kind: 'fragile', severity: 'watch', path: FILE, symbol: 'start', quoteLine: 2, quote: 'const timer = setTimeout(() => child.kill(), 5_000);',
   why: 'The timer is never cleared.', costToOwner: 'Finished runs get killed.', simplerAlternative: 'Clear it on exit.', ...over,
@@ -62,11 +62,36 @@ test('a finding keeps its ID across runs, while different code in the same funct
   expect(other!.key).not.toBe(first!.key);
 });
 
+test('an ID is never shared: not by a common line in another function, nor by identical lines in one review', async () => {
+  const guard = ['if (!x) {', '  log(x);', '  return null;'];
+  const path = 'src/guards.ts';
+  writeFileSync(join(repoDir, path), [
+    'function first(x) {', ...guard, '}}', 'function second(y) {', '  return null;', '}', 'function last() {', '  retry(job, 3);', '  wait();', '  retry(job, 3);', '}',
+  ].join('\n'));
+  const wide = claim({ path, symbol: 'first', quoteLine: 2, quote: guard.join('\n') });
+  const line = { path, quote: 'return null;' };
+  for (const symbol of ['first', undefined]) {
+    const [kept] = await review([{ ...wide, symbol }]);
+    const later = await review([claim({ ...line, symbol: 'second', quoteLine: 7 }), claim({ ...line, symbol, quoteLine: 7 })], [kept!]);
+    expect(later.map((f) => f.quoteLine)).toEqual([7]);
+    const [unnamed] = await review([claim({ ...line, symbol, quoteLine: 7 })], [kept!]);
+    expect([later[0]!.key, unnamed!.key]).not.toContain(kept!.key);
+  }
+
+  const retry = (quoteLine: number) => claim({ path, symbol: undefined, quote: 'retry(job, 3);', quoteLine });
+  const both = await review([retry(10), retry(12)]);
+  expect(new Set(both.map((f) => f.key)).size).toBe(2);
+  // Each keeps its own ID when reported again, in any order or alone.
+  const again = await review([retry(12), retry(10)], both);
+  expect(again.map((f) => f.key)).toEqual([both[1]!.key, both[0]!.key]);
+  expect((await review([retry(12)], both))[0]!.key).toBe(both[1]!.key);
+});
+
 test('a bad approach used everywhere is flagged, unverified drift leaves a good one good, and old verdicts still read', () => {
   const approach = (id: string, status: string, driftingFiles: string[] = []) => ({ id, title: id, files: [FILE], status, driftingFiles });
   const reply = parseQualityReviewResponse(JSON.stringify({ findings: [], approaches: [
     approach('everywhere', 'rethink'), approach('ghost-drift', 'good', ['src/ghost.ts']),
-    approach('real-drift', 'good', [FILE]), approach('no-verdict', 'fine'),
+    approach('real-drift', 'good', [FILE]), approach('no-verdict', 'fine'), approach('unproven-mix', 'mixed', ['src/ghost.ts']),
   ] }), inventory());
   expect(reply?.approaches.map((a) => [a.id, a.status])).toEqual([['everywhere', 'rethink'], ['ghost-drift', 'good'], ['real-drift', 'mixed']]);
   expect(computePatternSummary(reply!.approaches)).toEqual({ goodCount: 1, rethinkCount: 1, mixedCount: 1, totalCount: 3 });

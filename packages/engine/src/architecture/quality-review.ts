@@ -26,7 +26,8 @@ const MAX_APPROACHES = 6;
 const MAX_APPROACH_FILES = 8;
 /** Shorter quotes (a brace, a lone keyword) appear everywhere and prove nothing. */
 const MIN_QUOTE_CHARS = 12;
-const MAX_QUOTE_CHARS = 600;
+/** Room for the longest quote the prompt allows, at 150 characters a line. */
+const MAX_QUOTE_CHARS = 1_200;
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_TEXT_CHARS = 220;
 
@@ -73,7 +74,7 @@ export function buildQualityReviewPrompt(input: {
     `Report 0-${MAX_FINDINGS} findings. There is no minimum: an empty list is a good answer when nothing qualifies.`,
     'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',
     'severity: "trouble" is a realistic bug or repeated double work today; everything else is "watch".',
-    'quote: 1-8 whole lines copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is not in that file is thrown away.',
+    `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
     'costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
     '',
     `Also judge 0-${MAX_APPROACHES} approaches the code takes (again, no minimum). Judge whether the idea is sound before whether it is followed:`,
@@ -139,7 +140,9 @@ function parseApproach(item: unknown, inventory: RepoInventory): ArchitecturePat
   const files = filePaths(entry.files, inventory);
   const driftingFiles = filePaths(entry.driftingFiles, inventory);
   if (!id || !title || !verdict || (files.length === 0 && driftingFiles.length === 0)) return null;
-  // Only a file that exists can make a good approach mixed; a bad approach stays bad however widely it is followed.
+  // Only a file that exists can show an approach is mixed: "good" is then corrected, and "mixed" without one is unproven
+  // and dropped. A bad approach stays bad however widely it is followed.
+  if (verdict === 'mixed' && driftingFiles.length === 0) return null;
   const status = verdict === 'good' && driftingFiles.length > 0 ? 'mixed' : verdict;
   return {
     id, title, category: sanitizePlainEnglish(entry.category, 32, 1) || 'Approach', rule: sanitizePlainEnglish(entry.rule, 180, 1),
@@ -164,8 +167,8 @@ export function parseQualityReviewResponse(raw: string, inventory: RepoInventory
 
 const trimmedLines = (code: string): string[] => code.split('\n').map((line) => line.trim());
 
-/** The 1-based start line of the occurrence nearest `claimed`, ignoring only indentation; null when the quote is absent. */
-function locateQuote(content: readonly string[], quote: readonly string[], claimed: number): number | null {
+/** The 1-based start line of every place the quote occurs, ignoring only indentation. */
+function occurrencesOf(content: readonly string[], quote: readonly string[]): number[] {
   const last = quote.length - 1;
   const matchesAt = (start: number): boolean => quote.every((line, i) => {
     const actual = content[start + i] ?? '';
@@ -173,11 +176,9 @@ function locateQuote(content: readonly string[], quote: readonly string[], claim
     if (i === 0) return actual.endsWith(line);
     return i === last ? actual.startsWith(line) : actual === line;
   });
-  let best: number | null = null;
-  for (let start = 0; start + last < content.length; start += 1) {
-    if (matchesAt(start) && (best === null || Math.abs(start + 1 - claimed) < Math.abs(best - claimed))) best = start + 1;
-  }
-  return best;
+  const starts: number[] = [];
+  for (let start = 0; start + last < content.length; start += 1) if (matchesAt(start)) starts.push(start + 1);
+  return starts;
 }
 
 async function readLines(path: string): Promise<string[] | null> {
@@ -190,7 +191,12 @@ async function readLines(path: string): Promise<string[] | null> {
   }
 }
 
-type VerifiedClaim = ClaimedFinding & { readonly endLine: number };
+interface VerifiedClaim extends ClaimedFinding {
+  readonly endLine: number;
+  /** Which of the quote's occurrences in the file this is, from 1. */
+  readonly occurrence: number;
+  readonly content: readonly string[];
+}
 
 /** Drops every claim whose quote is not in its file, and corrects `quoteLine` to where the quote really starts. */
 async function verifyFindingQuotes(repoDir: string, claims: readonly ClaimedFinding[]): Promise<VerifiedClaim[]> {
@@ -201,8 +207,13 @@ async function verifyFindingQuotes(repoDir: string, claims: readonly ClaimedFind
     if (quote.join('').length < MIN_QUOTE_CHARS) continue;
     if (!contents.has(claim.path)) contents.set(claim.path, await readLines(join(repoDir, claim.path)));
     const content = contents.get(claim.path);
-    const start = content ? locateQuote(content, quote, claim.quoteLine) : null;
-    if (start !== null) verified.push({ ...claim, quote: claim.quote.replace(/^\s*\n|\s+$/g, ''), quoteLine: start, endLine: start + quote.length - 1 });
+    const starts = content ? occurrencesOf(content, quote) : [];
+    if (!content || starts.length === 0) continue;
+    const start = starts.reduce((best, at) => (Math.abs(at - claim.quoteLine) < Math.abs(best - claim.quoteLine) ? at : best));
+    verified.push({
+      ...claim, content, quote: claim.quote.replace(/^\s*\n|\s+$/g, ''),
+      quoteLine: start, endLine: start + quote.length - 1, occurrence: starts.indexOf(start) + 1,
+    });
   }
   return verified;
 }
@@ -219,20 +230,31 @@ function mergeOverlaps(claims: readonly VerifiedClaim[]): VerifiedClaim[] {
 
 const flatten = (code: string): string => trimmedLines(code).join('\n').trim();
 
-/** The quote hash keeps a later, different problem in the same function from inheriting "Keep as-is". */
-function findingKey(claim: ClaimedFinding): string {
+/** The quote hash keeps a later, different problem in the same function from inheriting "Keep as-is"; the occurrence
+ *  tells apart two problems quoting identical lines. */
+function findingKey(claim: VerifiedClaim, taken: ReadonlySet<string>): string {
   const hash = createHash('sha256').update(flatten(claim.quote)).digest('hex').slice(0, 12);
-  return ['quality', claim.kind, claim.path, ...(claim.symbol ? [claim.symbol] : []), hash].join(':');
+  const base = ['quality', claim.kind, claim.path, ...(claim.symbol ? [claim.symbol] : []), hash].join(':');
+  let occurrence = claim.occurrence;
+  const key = (): string => (occurrence === 1 ? base : `${base}:${occurrence}`);
+  while (taken.has(key())) occurrence += 1;
+  return key();
 }
 
-/** An earlier finding quoting the same code keeps its ID, even when this review quoted more or less of it. */
-function priorKey(claim: ClaimedFinding, prior: readonly ArchitectureSemanticFinding[], taken: ReadonlySet<string>): string | null {
+/** Whether both quotes are the same code: one holds the other, and the shared text occurs only once in the file, so a
+ *  common line elsewhere never matches. Without a symbol to confirm the place, the quotes must be identical. */
+function quotesSameCode(claim: VerifiedClaim, earlierQuote: string): boolean {
   const quote = flatten(claim.quote);
-  const match = prior.find((p) => {
-    if (p.kind !== claim.kind || p.path !== claim.path || !p.quote || taken.has(p.key)) return false;
-    const earlier = flatten(p.quote);
-    return earlier.includes(quote) || quote.includes(earlier);
-  });
+  const earlier = flatten(earlierQuote);
+  const [shorter, longer] = quote.length <= earlier.length ? [quote, earlier] : [earlier, quote];
+  if (claim.symbol ? !longer.includes(shorter) : longer !== shorter) return false;
+  return occurrencesOf(claim.content, shorter.split('\n')).length === 1;
+}
+
+/** An earlier finding about the same code keeps its ID, even when this review quoted more or less of it. */
+function priorKey(claim: VerifiedClaim, prior: readonly ArchitectureSemanticFinding[], taken: ReadonlySet<string>): string | null {
+  const match = prior.find((p) => p.kind === claim.kind && p.path === claim.path && (p.symbol ?? '') === claim.symbol
+    && p.quote !== undefined && !taken.has(p.key) && quotesSameCode(claim, p.quote));
   return match?.key ?? null;
 }
 
@@ -242,7 +264,7 @@ export async function finishQualityReview(
 ): Promise<{ semanticFindings: ArchitectureSemanticFinding[]; patterns: readonly ArchitecturePattern[] }> {
   const taken = new Set<string>();
   const semanticFindings = mergeOverlaps(await verifyFindingQuotes(repoDir, reply.findings)).slice(0, MAX_FINDINGS).map((claim) => {
-    const key = priorKey(claim, priorFindings, taken) ?? findingKey(claim);
+    const key = priorKey(claim, priorFindings, taken) ?? findingKey(claim, taken);
     taken.add(key);
     const { kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles } = claim;
     return {

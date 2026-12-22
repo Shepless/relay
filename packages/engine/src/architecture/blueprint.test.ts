@@ -172,4 +172,12 @@ test.each([2_000, 4_000])('both response limits keep open fixes ahead of kept tr
   });
   expect(view.truncated).toBe(true);
   expect(view.findings[0]?.key).toBe('file:41');
+
+  // An open Architect "watch" ranked first stays first, ahead of every open static trouble spot.
+  const ranked = boundViewSize({ ...view, truncated: false, parts: SAMPLE_PARTS, findings: [
+    { ...findings[41]!, key: 'quality:watch', source: 'architect' },
+    ...findings.slice(0, 41).map((f) => ({ ...f, keptAsIs: false, source: 'static' as const })),
+  ] });
+  expect(ranked.findings.length).toBeLessThan(42);
+  expect(ranked.findings[0]?.key).toBe('quality:watch');
 });
