@@ -147,13 +147,21 @@ function serviceFor(files: Readonly<Record<string, string>>, analyzeRunner?: () 
 test('a game repo with engine, server and tools folders is never described as Relay, nor given invented steps', async () => {
   const { service } = serviceFor({
     'package.json': '{"name":"orbit-game"}',
+    'src/main.ts': "import { serve } from './server/net';\nserve();\n",
     'src/engine/loop.ts': 'export const tick = () => 1;\n',
     'src/server/net.ts': "import { tick } from '../engine/loop';\nexport const serve = () => tick();\n",
     'src/tools/pack.ts': 'export const pack = () => 2;\n',
   });
   const view = await service.scan(30);
 
-  expect(view.parts.map((p) => p.name)).toEqual(['Engine', 'Server', 'Tools']);
+  // `src/main.ts` makes `src` a part around the others; each file still belongs to its deepest part only.
+  expect(Object.fromEntries(view.parts.map((p) => [p.id, p.topFiles.map((f) => [f.path, f.partId])]))).toEqual({
+    src: [['src/main.ts', 'src']],
+    'src/engine': [['src/engine/loop.ts', 'src/engine']],
+    'src/server': [['src/server/net.ts', 'src/server']],
+    'src/tools': [['src/tools/pack.ts', 'src/tools']],
+  });
+  expect(view.parts.map((p) => p.name)).toEqual(expect.arrayContaining(['Engine', 'Server', 'Tools']));
   expect(JSON.stringify(view)).not.toMatch(/relay|slice|lead chat|AI accounts|web sockets|SQLite|saved project files/i);
   expect(view.roles?.flatMap((r) => [...r.owns, ...r.flowSteps])).toEqual([]);
 });

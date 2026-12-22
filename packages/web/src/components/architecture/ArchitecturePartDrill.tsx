@@ -73,17 +73,22 @@ export function resolveDrillTarget(view: ArchitectureView | null, id: string | n
   return { role, part, roles: [...roles, role] };
 }
 
-/** Whether a path belongs to this part: its own paths, plus the whole scanned folder when it claims all of it. */
+/** The scanned part a path belongs to: parts can nest, so the deepest one wins, and `.` takes whatever is left. */
+function owningPartId(view: ArchitectureView, path: string): string | null {
+  let owner = view.parts.find((p) => p.path === '.') ?? null;
+  for (const part of view.parts) {
+    if (isUnder(path, part.path) && (owner === null || owner.path === '.' || part.path.length > owner.path.length)) owner = part;
+  }
+  return owner?.id ?? null;
+}
+
+/** Whether a path belongs to this part: the scanned part's own files when it claims all of it, plus any other paths it names. */
 function ownershipOf(view: ArchitectureView, role: BlueprintRole, part: ArchitecturePart | null) {
   const wholePart = part !== null && (role.paths.length === 0 || role.paths.includes(part.path)) ? part : null;
-  // The top-level `.` part owns whatever no other folder does, so its path alone cannot say.
-  const inRoot = (path: string): boolean => !view.parts.some((p) => isUnder(path, p.path));
-  return (path: string, partId?: string | null): boolean => {
-    if (role.paths.some((dir) => isUnder(path, dir))) return true;
-    if (wholePart === null) return false;
-    if (partId !== undefined) return partId === wholePart.id;
-    return wholePart.path === '.' ? inRoot(path) : isUnder(path, wholePart.path);
-  };
+  const otherPaths = role.paths.filter((dir) => dir !== wholePart?.path);
+  return (path: string, partId?: string | null): boolean =>
+    otherPaths.some((dir) => isUnder(path, dir))
+    || (wholePart !== null && (partId ?? owningPartId(view, path)) === wholePart.id);
 }
 
 function keyFilesOf(view: ArchitectureView, owns: ReturnType<typeof ownershipOf>): readonly ArchitectureFileMetric[] {

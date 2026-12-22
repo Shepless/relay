@@ -666,6 +666,39 @@ test('?part=root shows only findings and patterns belonging to Repo Tools', asyn
   expect(body('[data-role-pattern]').map((el) => el.dataset.rolePattern)).toEqual(['release-checks']);
 });
 
+test('a part with another part nested inside it lists only its own files, conventions and fixes', async () => {
+  const view = sampleView();
+  const [main, big] = ['src/index.ts', 'src/ui/big.ts'];
+  const base = view.parts[0]!;
+  const nested: ArchView = {
+    ...view,
+    roles: [],
+    parts: [
+      { ...base, id: 'src', name: 'Source', path: 'src', topFiles: [fileMetric(main, 'index.ts', 'src', '', 20, 1, 0, 'calm', '20 lines')] },
+      { ...base, id: 'src/ui', name: 'UI', path: 'src/ui', topFiles: [fileMetric(big, 'big.ts', 'src/ui', '', 900, 5, 3, 'trouble', '900 lines')] },
+    ],
+    patterns: [{ ...view.patterns![0]!, id: 'entry', files: [main] }, { ...view.patterns![0]!, id: 'views', files: [big] }],
+    findings: [
+      { ...view.findings[0]!, key: 'big', path: big, partId: 'src/ui' },
+      { ...view.findings[0]!, key: 'index-doc', path: 'src/README.md', partId: null },
+      { ...view.findings[0]!, key: 'ui-doc', path: 'src/ui/README.md', partId: null },
+    ],
+  };
+  const shown = () => ({
+    files: body('[data-key-file]').map((el) => el.dataset.keyFile),
+    conventions: body('[data-role-pattern]').map((el) => el.dataset.rolePattern),
+    fixes: body('[data-finding-key]').map((el) => el.dataset.findingKey),
+  });
+  setPhone(false);
+  window.location.hash = '#/p/p-a/architecture?part=src';
+  const screen = renderOnWire(<Architecture projectId="p-a" />);
+  await screen.answer('architecture.get', nested);
+  expect(shown()).toEqual({ files: [main], conventions: ['entry'], fixes: ['index-doc'] });
+
+  click(body('aside[aria-label="Parts"] [role="option"]').find((el) => el.textContent?.includes('UI')));
+  expect(shown()).toEqual({ files: [big], conventions: ['views'], fixes: ['big', 'ui-doc'] });
+});
+
 test('renders first-run, disabled and load-failure states', async () => {
   const firstRun = renderPage(false);
   await firstRun.answer('architecture.get', emptyView());
