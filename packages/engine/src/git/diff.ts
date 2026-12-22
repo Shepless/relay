@@ -1,4 +1,4 @@
-// `git.diff`: project changes, what a slice changed (its live copy with uncommitted and untracked files, or the commits it landed) or what a
+// `git.diff`: project changes, a milestone's integration worktree, what a slice changed (its live copy with uncommitted and untracked files, or the commits it landed) or what a
 // release ships, read from git and held to `DIFF_LIMITS`. Every command goes through the Git runner (so the safe git config, no
 // external diff, and the worktree back-link proof) with a hard timeout, and the owner's `path` only ever follows `--`, as a
 // literal pathspec, after it is proven a relative path inside the repository.
@@ -315,9 +315,35 @@ export function activeBuilds(conn: SqlConnection) {
   }));
 }
 
-async function workingTree(git: Git, cwd: string, conn: SqlConnection) {
+// A milestone worktree keeps the id `milestone-<milestoneId>`: the id range reads only those rows, by primary key.
+const MILESTONE_WORKTREES = `SELECT m.id AS milestoneId, m.code, m.title, w.branch, w.path, w.base_commit AS baseCommit
+  FROM worktrees w JOIN milestones m ON m.id = substr(w.id, length('milestone-') + 1)
+  WHERE w.id >= 'milestone-' AND w.id < 'milestone.' AND w.removed_at IS NULL AND w.state <> 'creating'
+  ORDER BY m.position, m.id`;
+
+type MilestoneWorktree = NonNullable<Diff['milestoneWorktrees']>[number];
+type MilestoneCopy = Omit<MilestoneWorktree, 'code'> & { code: string | null; path: string; baseCommit: string };
+
+/** The milestone integration worktrees still on disk, with where each is and what it was made from. */
+function milestoneCopies(conn: SqlConnection): MilestoneCopy[] {
+  return (conn.prepare(MILESTONE_WORKTREES).all() as unknown as MilestoneCopy[]).filter(({ path }) => existsSync(path));
+}
+
+export const milestoneCopyPath = (conn: SqlConnection, milestoneId: string): string | undefined =>
+  milestoneCopies(conn).find((copy) => copy.milestoneId === milestoneId)?.path;
+
+export function activeMilestoneWorktrees(conn: SqlConnection): MilestoneWorktree[] {
+  return milestoneCopies(conn).map(({ milestoneId, code, title, branch }) => ({ milestoneId, code: code || milestoneId.slice(0, 8), title, branch }));
+}
+
+/** Every tracked and non-ignored untracked path of the checkout at `cwd`, bounded. */
+async function treePaths(git: Git, cwd: string) {
   const { records, count } = await git.records(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '--deduplicate', '-z'], DIFF_LIMITS.maxPaths + 1);
-  return { worktrees: activeBuilds(conn), paths: records.slice(0, DIFF_LIMITS.maxPaths), truncatedPaths: count > DIFF_LIMITS.maxPaths };
+  return { paths: records.slice(0, DIFF_LIMITS.maxPaths), truncatedPaths: count > DIFF_LIMITS.maxPaths };
+}
+
+async function workingTree(git: Git, cwd: string, conn: SqlConnection) {
+  return { worktrees: activeBuilds(conn), milestoneWorktrees: activeMilestoneWorktrees(conn), ...await treePaths(git, cwd) };
 }
 
 async function recentCommits(git: Git, cwd: string, head: string | null) {
@@ -355,6 +381,26 @@ async function liveSliceDiff(git: Git, build: { path: string; branch: string | n
   const head = await git.run(build.path, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).then((out) => out.trim(), () => null);
   const changes = await readChanges(git, build.path, [build.baseCommit], path, 'slice', fullFile);
   return { source: 'worktree', baseCommit: build.baseCommit, headCommit: head, worktree: { path: build.path, branch: build.branch }, slices: [], ...changes };
+}
+
+/** A milestone's integration worktree: everything it holds since its base, committed or not, and its recent commits. */
+export async function readMilestoneDiff(places: DiffPlaces, milestoneId: string, rawPath?: string, includeTree = false, fullFile = false): Promise<Diff> {
+  const copy = milestoneCopies(places.conn).find((each) => each.milestoneId === milestoneId);
+  if (!copy) throw new Error('This milestone has no integration worktree on disk.');
+  const git = gitOf(places);
+  const path = await workingPath(copy.path, rawPath);
+  const head = (await git.run(copy.path, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+  // A worktree re-made after its folder was lost records the target's tip of that day, which the branch may not hold: diff from where they met.
+  const base = (await git.run(copy.path, ['merge-base', copy.baseCommit, head])).trim();
+  const [changes, tree, commits] = await Promise.all([
+    readChanges(git, copy.path, [base], path, 'slice', fullFile),
+    includeTree ? treePaths(git, copy.path) : {},
+    recentCommits(git, copy.path, head),
+  ]);
+  return {
+    source: 'worktree', baseCommit: base, headCommit: head, worktree: { path: copy.path, branch: copy.branch }, slices: [],
+    ...changes, ...tree, commits, milestoneWorktrees: activeMilestoneWorktrees(places.conn),
+  };
 }
 
 /** What a slice landed, as far as git still knows it: its recorded range, else its landing commit alone, else its last run's own commits. */

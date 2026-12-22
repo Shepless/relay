@@ -1,4 +1,4 @@
-import type { SliceId } from '@relay-v3/contract';
+import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useTransport } from '../../transport/react';
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '../relay/Button';
@@ -9,10 +9,11 @@ import { Sheet } from '../relay/Templates';
 import { DiffStat, hasChanges } from './DiffFile';
 import type { DiffFileData } from './diff-state';
 
-/** What a diff reads: one slice's changes, one release's, or the project working tree. Callers keep it stable (memoised). */
+/** What a diff reads: one slice's changes, one release's, a milestone worktree's, or the project working tree. Callers keep it stable (memoised). */
 export type DiffRef =
   | { readonly target: 'slice'; readonly sliceId: SliceId }
   | { readonly target: 'release'; readonly releaseId: string }
+  | { readonly target: 'milestone'; readonly milestoneId: MilestoneId }
   | { readonly target: 'working' };
 
 export function useLoadFullFile(projectId: string, ref: DiffRef) {

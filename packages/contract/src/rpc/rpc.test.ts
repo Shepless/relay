@@ -435,7 +435,22 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
 ];
 
-test('git.diff accepts tree requests only for the working target', () => {
+test('git.diff accepts a milestone target and lists milestone worktrees, and the source view names one', () => {
+  const { input, output } = RPC_CATALOG['git.diff'];
+  const milestoneId = '00000000-0000-4000-8000-000000000001';
+  const request = { target: 'milestone', milestoneId, path: 'src/a.ts', includeTree: true, fullFile: true };
+  expect(input.parse(request)).toEqual(request);
+  expect(() => input.parse({ target: 'milestone' })).toThrow(SchemaError);
+  const answer = {
+    source: 'worktree', baseCommit: 'abc', headCommit: 'def', worktree: null, totalFiles: 0, truncatedFiles: false, totalAdditions: 0, totalDeletions: 0, slices: [], files: [],
+    milestoneWorktrees: [{ milestoneId, code: 'M3', title: 'Engine', branch: 'relay/milestone-M3' }],
+  };
+  expect(output.parse(answer)).toEqual(answer);
+  const sub = { type: 'view.sub', subId: 'v', view: { name: 'source', projectId: 'p', milestoneId } };
+  expect(viewSub.parse(sub)).toEqual(sub);
+});
+
+test('git.diff accepts tree requests only for the working and milestone targets', () => {
   const { input } = RPC_CATALOG['git.diff'];
   const request = { target: 'working', path: 'src/a.ts', includeTree: true };
   expect(input.parse(request)).toEqual(request);

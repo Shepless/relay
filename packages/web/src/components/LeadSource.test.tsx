@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { SliceId } from '@relay-v3/contract';
+import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { act, type ComponentProps } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
@@ -8,7 +8,7 @@ import { LeadSource } from './LeadSource';
 import { useLoadFullFile } from './diff/SourceDiffSheet';
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); });
 function Source(input: Omit<ComponentProps<typeof LeadSource>, 'loadFullFile'>) {
-  const loadFullFile = useLoadFullFile(input.projectId, input.sliceId === null ? { target: 'working' } : { target: 'slice', sliceId: input.sliceId });
+  const loadFullFile = useLoadFullFile(input.projectId, input.target);
   return <LeadSource {...input} loadFullFile={loadFullFile} />;
 }
 const file: DiffFileData = {
@@ -19,7 +19,7 @@ const file: DiffFileData = {
   }],
 };
 const sliceId = '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f' as SliceId;
-const props = { projectId: 'p', active: [], sliceId: null, onTarget: () => undefined, refresh: () => undefined };
+const props = { projectId: 'p', active: [], milestones: [], target: { target: 'working' as const }, onTarget: () => undefined, refresh: () => undefined };
 const snapshot: Diff = {
   source: 'worktree', baseCommit: null, headCommit: null, worktree: { path: '/repo', branch: 'main' },
   totalFiles: 3, totalAdditions: 2, totalDeletions: 2, truncatedFiles: false, slices: [],
@@ -58,7 +58,7 @@ test('Files reads an unchanged file and returns focus after close', async () => 
   } finally { vi.useRealTimers(); }
 });
 test('a slice lists changed paths and loads the full diff from the same worktree', async () => {
-  const wire = renderOnWire(<Source {...props} sliceId={sliceId} source={{ ...snapshot, truncatedFiles: true, files: [{ ...file, truncated: true }] }} />);
+  const wire = renderOnWire(<Source {...props} target={{ target: 'slice', sliceId }} source={{ ...snapshot, truncatedFiles: true, files: [{ ...file, truncated: true }] }} />);
   expect(document.querySelector('[aria-label="src"]')).toBeNull();
   click('[aria-label="web"]');
   click('[aria-label="src"]');
@@ -70,4 +70,20 @@ test('a slice lists changed paths and loads the full diff from the same worktree
   expect(dialog()?.querySelectorAll('button')).toHaveLength(1);
   close();
   expect(document.querySelector(row)).not.toBeNull();
+});
+test('the dropdown picks a milestone worktree, which then lists its whole tree and reads files from it', async () => {
+  const milestoneId = '2c6d4b2f-8e3a-4f9b-8d7c-2b3c4d5e6f7a' as MilestoneId;
+  const milestones = [{ milestoneId, code: 'M3', title: 'Engine', branch: 'relay/milestone-M3' }];
+  const onTarget = vi.fn();
+  renderOnWire(<Source {...props} milestones={milestones} onTarget={onTarget} source={snapshot} />);
+  act(() => { document.querySelector<HTMLElement>('[aria-label="Branch / Worktree: main"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); });
+  const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+  act(() => items.find(item => item.textContent === 'M3 · relay/milestone-M3')!.click());
+  expect(onTarget).toHaveBeenCalledWith({ target: 'milestone', milestoneId });
+  unmountPages();
+
+  const wire = renderOnWire(<Source {...props} milestones={milestones} target={{ target: 'milestone', milestoneId }} source={{ ...snapshot, paths: ['notes.txt'] }} />);
+  expect(document.querySelector('[aria-label="Branch / Worktree: M3 · relay/milestone-M3"]')).not.toBeNull();
+  click('[aria-label="notes.txt"]');
+  expect(wire.calls('git.diff')).toEqual([{ target: 'milestone', milestoneId, path: 'notes.txt', fullFile: true }]);
 });

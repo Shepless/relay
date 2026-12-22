@@ -731,13 +731,14 @@ export const TOOL_SCHEMAS = {
   }),
   // Git, health and efficiency
   git_status: tool('Git status', 'What git holds, for the project or one slice; with includeDiff or a releaseId, what changed.', {}, {
-    target: choice(['working'], 'Read the project working diff, branch and recent commits. Omit sliceId and releaseId.'),
-    includeTree: bool('With target working, also list active worktrees and tracked and non-ignored untracked paths.'),
-    fullFile: bool('With path and target working, sliceId or releaseId, include the entire file with inline changes within the single-file limits.'),
+    target: choice(['working', 'milestone'], 'working: the project\'s diff, branch and recent commits. milestone: a milestone integration worktree\'s. Omit sliceId and releaseId.'),
+    milestoneId: str('With target milestone: the milestone, as milestoneWorktrees lists it.'),
+    includeTree: bool('With target working or milestone, also list tracked and non-ignored untracked paths (working: and the active worktrees).'),
+    fullFile: bool('With path and target, sliceId or releaseId, include the entire file with inline changes within the single-file limits.'),
     sliceId: text('Only this slice\'s worktree.'),
     releaseId: text('Read the combined diff for this release.'),
     includeDiff: bool('When true with sliceId, returns the structured diff (changed files, stats and hunks).'),
-    path: text('With working, includeDiff or releaseId: return only this relative file path\'s diff.'),
+    path: text('With target, includeDiff or releaseId: return only this relative file path\'s diff.'),
   }),
   git_tidy: actionTool('Tidy git', 'Tidy git: drop a stash, remove a copy, or commit first.', ACTION_SETS.git_tidy),
   relay_health: tool('Relay health', 'What Relay noticed going wrong with itself.', {}, { dismiss: bool('Dismiss what it shows now.'), refreshProbe: bool('Scan the host\'s tools (AI CLIs, git, gh, Docker) again instead of reading the last scan.') }),

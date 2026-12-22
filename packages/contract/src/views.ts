@@ -34,7 +34,7 @@ const systemView = <const N extends string, V>(view: N, value: Schema<V>) => ({
   value: object({ name: literal(view), value }),
 });
 
-const source = projectView('source', { sliceId: optional(sliceId) }, RPC_CATALOG['git.diff'].output);
+const source = projectView('source', { sliceId: optional(sliceId), milestoneId: optional(milestoneId) }, RPC_CATALOG['git.diff'].output);
 const plan = projectView('plan', {}, RPC_CATALOG['roadmap.get'].output);
 const slice = projectView('slice', { sliceId }, RPC_CATALOG['pipeline.slice'].output);
 const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);

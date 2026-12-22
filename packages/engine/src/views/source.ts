@@ -1,25 +1,45 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
-import { activeBuilds, emptyDiff, readSliceDiff, readWorkingDiff, sliceBuild } from '../git/diff';
+import {
+  activeBuilds, activeMilestoneWorktrees, emptyDiff, milestoneCopyPath, readMilestoneDiff, readSliceDiff, readWorkingDiff, sliceBuild, type DiffPlaces,
+} from '../git/diff';
 import { RepoWatcher } from '../git/watcher';
 import type { Worktrees } from '../git/worktrees';
 import type { ViewSources } from './hub';
 
-/** The live build list, or none when it cannot be read: a failed read of one target must still say which targets exist. */
-function liveBuilds(conn: SqlConnection): RpcOutput<'git.diff'>['worktrees'] {
+type Diff = RpcOutput<'git.diff'>;
+type Target = { readonly sliceId?: string | undefined; readonly milestoneId?: string | undefined };
+
+/** Every live checkout a target can name, besides the primary one. */
+const targets = (conn: SqlConnection) => ({ worktrees: activeBuilds(conn), milestoneWorktrees: activeMilestoneWorktrees(conn) });
+
+/** The live lists, or none when they cannot be read: a failed read of one target must still say which targets exist. */
+function liveTargets(conn: SqlConnection): Partial<ReturnType<typeof targets>> {
   try {
-    return activeBuilds(conn);
+    return targets(conn);
   } catch (error) {
     console.error('relay-engine: listing live worktrees failed', error);
-    return undefined;
+    return {};
   }
+}
+
+function checkoutPath(places: DiffPlaces, { sliceId, milestoneId }: Target): string | undefined {
+  if (sliceId) return sliceBuild(places, sliceId).build?.path;
+  return milestoneId ? milestoneCopyPath(places.conn, milestoneId) : places.repoDir;
+}
+
+// A primary read carries the lists already; the others add them so the menu can tell which targets have a checkout.
+async function readTarget(places: DiffPlaces, { sliceId, milestoneId }: Target): Promise<Diff> {
+  if (sliceId) return { ...await readSliceDiff(places, sliceId), ...targets(places.conn) };
+  if (milestoneId) return { ...await readMilestoneDiff(places, milestoneId, undefined, true), ...targets(places.conn) };
+  return readWorkingDiff(places, undefined, true);
 }
 
 export function liveSource(
   conn: SqlConnection, worktrees: Worktrees, repoDir: string, drain: AbortSignal, track: (call: Promise<void>) => Promise<void>,
 ): NonNullable<ViewSources['source']> {
-  return ({ sliceId }) => ({
+  return (target) => ({
     follow(publish) {
       const stop = new AbortController();
       const places = { conn, worktrees, repoDir, signal: stop.signal };
@@ -31,7 +51,7 @@ export function liveSource(
       let failed = false;
 
       async function read() {
-        const next = sliceId ? sliceBuild(places, sliceId).build?.path : repoDir;
+        const next = checkoutPath(places, target);
         if (next !== path) {
           watcher?.close();
           path = next;
@@ -41,8 +61,7 @@ export function liveSource(
           }
         }
         stop.signal.throwIfAborted();
-        // A primary read carries the list already; a slice read adds it so the menu can tell which targets have a checkout.
-        return sliceId ? { ...await readSliceDiff(places, sliceId), worktrees: activeBuilds(conn) } : readWorkingDiff(places, undefined, true);
+        return readTarget(places, target);
       }
 
       // One in-flight read and one trailing refresh, even during a burst of lifecycle events.
@@ -55,8 +74,7 @@ export function liveSource(
             const value = await read().catch((error: unknown) => {
               failed = true;
               if (!stop.signal.aborted) console.error('relay-engine: reading Source failed', error);
-              const worktrees = liveBuilds(conn);
-              return { ...emptyDiff('none', null, null), ...(worktrees ? { worktrees } : {}) };
+              return { ...emptyDiff('none', null, null), ...liveTargets(conn) };
             });
             if (!stop.signal.aborted && !isDeepStrictEqual(previous, value)) {
               previous = value;

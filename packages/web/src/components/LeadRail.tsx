@@ -1,5 +1,5 @@
 import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
@@ -15,8 +15,8 @@ import { Button, IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import type { Diff } from './diff/diff-state';
-import { LeadSource } from './LeadSource';
-import { useLoadFullFile, type DiffRef } from './diff/SourceDiffSheet';
+import { LeadSource, type SourcePick } from './LeadSource';
+import { useLoadFullFile } from './diff/SourceDiffSheet';
 import { plainTitle } from './display-subject';
 import { useCardAction } from './InlineCard';
 import { duration } from './SliceStepTrack';
@@ -283,52 +283,71 @@ interface SourceCache {
   remember: (snapshot: { projectId: string; diff: Diff }) => void;
 }
 
-const buildIds = (worktrees: readonly { sliceId: SliceId }[]): ReadonlySet<SliceId> => new Set(worktrees.map(build => build.sliceId));
+const WORKING: SourcePick = { target: 'working' };
+interface Lists { worktrees?: Diff['worktrees'] | undefined; milestoneWorktrees?: Diff['milestoneWorktrees'] | undefined }
+
+/** Whether the latest lists still hold the picked checkout: only a list that omits it confirms it is gone, never an unknown one. */
+function isGone(pick: SourcePick, { worktrees, milestoneWorktrees }: Lists): boolean {
+  if (pick.target === 'slice') return !!worktrees && !worktrees.some(build => build.sliceId === pick.sliceId);
+  return pick.target === 'milestone' && !!milestoneWorktrees && !milestoneWorktrees.some(copy => copy.milestoneId === pick.milestoneId);
+}
 
 function LiveSource({ projectId, ...cache }: SourceCache & { projectId: string }) {
   const work = useLastReady(useView({ name: 'workRail', projectId }));
-  const [selected, select] = useState<SliceId | null>(null);
-  // The engine's on-disk builds, from the last Source snapshot (null until one arrives). The rail only labels and orders them:
+  const [selected, select] = useState<SourcePick>(WORKING);
+  // The engine's on-disk checkouts, from the last Source snapshot. The rail only labels and orders the builds:
   // a held planned or queued slice is on the rail but has no checkout to read.
-  const [live, setLive] = useState<ReadonlySet<SliceId> | null>(() => cache.cached?.worktrees ? buildIds(cache.cached.worktrees) : null);
-  const active = useMemo(() => (work?.active ?? []).filter(slice => live?.has(slice.sliceId)), [work, live]);
-  const sliceId = active.find(slice => slice.sliceId === selected)?.sliceId ?? null;
-  const gone = selected !== null && live !== null && !live.has(selected);
-  // Only a list that omits the selected build confirms it is gone; loading or an unknown list keeps the selection.
+  const [lists, setLists] = useState<Lists>(() => ({ worktrees: cache.cached?.worktrees, milestoneWorktrees: cache.cached?.milestoneWorktrees }));
+  const onLists = useCallback((next: Lists) => setLists(last => ({
+    worktrees: next.worktrees ?? last.worktrees, milestoneWorktrees: next.milestoneWorktrees ?? last.milestoneWorktrees,
+  })), []);
+  const active = useMemo(() => {
+    const live = new Set(lists.worktrees?.map(build => build.sliceId));
+    return (work?.active ?? []).filter(slice => live.has(slice.sliceId));
+  }, [work, lists.worktrees]);
+  const gone = isGone(selected, lists);
   useEffect(() => {
-    if (gone) select(null);
+    if (gone) select(WORKING);
   }, [gone]);
+  // A build the rail does not list cannot be shown, though its selection is kept until the engine says it is gone.
+  const hidden = selected.target === 'slice' && !active.some(slice => slice.sliceId === selected.sliceId);
   const [attempt, retry] = useState(0);
-  return <SourceSubscription {...cache} key={attempt} projectId={projectId} active={active} sliceId={gone ? null : sliceId} onTarget={select}
-    onLive={setLive} refresh={() => retry(value => value + 1)} />;
+  return <SourceSubscription {...cache} key={attempt} projectId={projectId} active={active} milestones={lists.milestoneWorktrees ?? []}
+    target={gone || hidden ? WORKING : selected} onTarget={select} onLists={onLists} refresh={() => retry(value => value + 1)} />;
 }
 
 type SourceSubscriptionProps = SourceCache & Omit<React.ComponentProps<typeof LeadSource>, 'source' | 'loadFullFile'>
-  & { onLive: (live: ReadonlySet<SliceId>) => void };
+  & { onLists: (lists: Lists) => void };
 
-function SourceSubscription({ cached, remember, onLive, ...props }: SourceSubscriptionProps) {
+/** The `source` view's parameters for a pick: the primary checkout names none. */
+function viewTarget(pick: SourcePick) {
+  if (pick.target === 'slice') return { sliceId: pick.sliceId };
+  return pick.target === 'milestone' ? { milestoneId: pick.milestoneId } : {};
+}
+
+function SourceSubscription({ cached, remember, onLists, ...props }: SourceSubscriptionProps) {
   const { projectId } = props;
   // Keep the first checkout subscription alive even if workRail offers a slice before its patch arrives.
-  const [readingPrimary, setReadingPrimary] = useState(!cached && props.sliceId === null);
-  const sliceId = readingPrimary ? null : props.sliceId;
-  const entry = useView({ name: 'source', projectId, ...(sliceId ? { sliceId } : {}) });
+  const [readingPrimary, setReadingPrimary] = useState(!cached && props.target.target === 'working');
+  const target = readingPrimary ? WORKING : props.target;
+  const primary = target.target === 'working';
+  const entry = useView({ name: 'source', projectId, ...viewTarget(target) });
   // Reopening always starts on the project tree. Never substitute a slice's diff for it.
   const ready = entry.status === 'ready' && entry.value.source !== 'none' ? entry.value : null;
   useEffect(() => {
-    if (sliceId !== null || entry.status === 'loading') return;
+    if (!primary || entry.status === 'loading') return;
     if (ready) remember({ projectId, diff: ready });
     setReadingPrimary(false);
-  }, [projectId, sliceId, entry.status, ready, remember]);
-  // A failed read of an existing target still lists the builds, so Retry stays on it; a snapshot without the list changes nothing.
-  const worktrees = entry.status === 'ready' ? entry.value.worktrees : undefined;
+  }, [projectId, primary, entry.status, ready, remember]);
+  // A failed read of an existing target still lists the checkouts, so Retry stays on it; a snapshot without a list changes nothing.
+  const value = entry.status === 'ready' ? entry.value : undefined;
   useEffect(() => {
-    if (worktrees) onLive(buildIds(worktrees));
-  }, [worktrees, onLive]);
-  const ref = useMemo<DiffRef>(() => (sliceId === null ? { target: 'working' } : { target: 'slice', sliceId }), [sliceId]);
-  const loadFullFile = useLoadFullFile(projectId, ref);
-  const fallback = sliceId === null ? cached : undefined;
+    if (value) onLists(value);
+  }, [value, onLists]);
+  const loadFullFile = useLoadFullFile(projectId, target);
+  const fallback = primary ? cached : undefined;
   const source = entry.status === 'loading' ? fallback ?? 'loading' : ready ?? 'error';
-  return <LeadSource {...props} sliceId={sliceId} cachedWorktree={cached?.worktree} loadFullFile={loadFullFile} source={source} />;
+  return <LeadSource {...props} target={target} cachedWorktree={cached?.worktree} loadFullFile={loadFullFile} source={source} />;
 }
 
 function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {

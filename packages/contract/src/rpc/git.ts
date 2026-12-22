@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, name, procedure, sliceId, timestamp, toSlice } from './common';
+import { count, name, procedure, milestoneId, sliceId, timestamp, toMilestone, toSlice } from './common';
 
 /** The bounds of one `git.diff` answer: what is cut (`truncated`) never reaches the wire, and no git command runs longer than `gitTimeoutMs`. */
 export const DIFF_LIMITS = {
@@ -35,7 +35,7 @@ const diffFile = object({
 /** Git's own changes, read for review. */
 export const GIT_PROCEDURES = {
   /**
-   * What the project working tree changed, what a slice changed (its live copy, uncommitted and untracked files included, or what it landed) or a release
+   * What the project working tree changed, what a milestone's integration worktree holds since its base, what a slice changed (its live copy, uncommitted and untracked files included, or what it landed) or a release
    * ships, as parsed hunks within `DIFF_LIMITS`. `path` answers that one file alone, with the larger single-file bounds.
    * With a path, fullFile includes unchanged context. A context-only file uses modified with zero additions and deletions.
    */
@@ -44,6 +44,7 @@ export const GIT_PROCEDURES = {
       object({ ...toSlice.shape, ...fileSelection }),
       object({ target: literal('release'), releaseId: name, ...fileSelection }),
       object({ target: literal('working'), ...fileSelection, includeTree: optional(boolean()) }),
+      object({ ...toMilestone.shape, ...fileSelection, includeTree: optional(boolean()) }),
     ),
     object({
       source: oneOf(['worktree', 'merged', 'release', 'none']),
@@ -57,6 +58,7 @@ export const GIT_PROCEDURES = {
       slices: array(diffSliceTag),
       files: array(diffFile),
       worktrees: optional(array(object({ ...diffSliceTag.shape, branch: nullable(name) }))),
+      milestoneWorktrees: optional(array(object({ milestoneId, code: name, title: string(), branch: name }))),
       paths: optional(array(name)),
       truncatedPaths: optional(boolean()),
       commits: optional(array(object({ sha: name, subject: string(), committedAt: timestamp }))),

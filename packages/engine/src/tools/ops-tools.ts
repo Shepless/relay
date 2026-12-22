@@ -80,23 +80,29 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
   const efficiency = projectHandlers(conn, now);
 
   const diffOf = (args: Parameters<ToolHandler>[0]) => {
-    const { sliceId, releaseId, path, includeTree, fullFile } = args;
+    const { sliceId, releaseId, milestoneId, path, includeTree, fullFile } = args;
     const schema = RPC_CATALOG['git.diff'].input;
-    if (args.target === 'working') {
-      if (sliceId !== undefined || releaseId !== undefined) throw new Error('Working diff cannot take sliceId or releaseId');
-      return places.procedures['git.diff'](schema.parse({ target: 'working', path, includeTree, fullFile }));
+    if (milestoneId !== undefined && args.target !== 'milestone') throw new Error('milestoneId needs target milestone');
+    // A named target reads a checkout: the working tree, or a milestone's.
+    if (args.target !== undefined) {
+      if (sliceId !== undefined || releaseId !== undefined) throw new Error('A target diff cannot take sliceId or releaseId');
+      return places.procedures['git.diff'](schema.parse({ target: args.target, ...(milestoneId === undefined ? {} : { milestoneId }), path, includeTree, fullFile }));
     }
-    if (includeTree !== undefined) throw new Error('includeTree needs target working');
+    if (includeTree !== undefined) throw new Error('includeTree needs a target');
     if (releaseId === undefined && sliceId === undefined) throw new Error('includeDiff needs a sliceId');
     const target = releaseId === undefined ? { target: 'slice', sliceId, fullFile } : { target: 'release', releaseId, fullFile };
     return places.procedures['git.diff'](schema.parse({ ...target, path }));
   };
 
+  /** Whether the call asks for a diff rather than a status. */
+  const asksDiff = (args: Parameters<ToolHandler>[0]) =>
+    [args.target, args.milestoneId, args.includeTree, args.fullFile, args.releaseId].some((value) => value !== undefined) || args.includeDiff === true;
+
   const gitStatus: ToolHandler = async (args) => {
     const sliceId = optionalId(args, 'sliceId', 'slice');
     const releaseId = optionalText(args, 'releaseId');
     if (sliceId !== undefined && releaseId !== undefined) throw new Error('Give a sliceId or a releaseId, not both');
-    if (args.target === 'working' || args.includeTree !== undefined || args.fullFile !== undefined || releaseId !== undefined || args.includeDiff === true) return diffOf(args);
+    if (asksDiff(args)) return diffOf(args);
     if (sliceId !== undefined) {
       const copy = conn.prepare(SLICE_COPY).get(sliceId) as Worktree | undefined;
       if (!copy) return { sliceId, copy: null };

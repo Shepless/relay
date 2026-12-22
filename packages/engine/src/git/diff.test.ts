@@ -1,4 +1,4 @@
-import { DIFF_LIMITS, RPC_CATALOG, viewSub, viewPatch, type ViewPatch } from '@relay-v3/contract';
+import { DIFF_LIMITS, RPC_CATALOG, viewSub, viewPatch, type MilestoneId, type ViewPatch } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -486,4 +486,34 @@ test('Source snapshots of a slice list the live builds, also when reading that s
   const builds = [{ sliceId: S1, title: 'One', code: 'M1/01', branch: 'relay/one' }];
   expect(sent.find(patch => patch.subId === 'built')?.view.value).toMatchObject({ source: 'worktree', worktrees: builds });
   expect(sent.find(patch => patch.subId === 'gone')?.view.value).toMatchObject({ source: 'none', worktrees: builds });
+});
+
+test('a milestone worktree is listed, read with its tree, cumulative changes and commits, served to the source view, and gone once removed', async () => {
+  const { repo, conn, worktrees, places } = project();
+  const copy = await worktrees.ensureMilestoneWorktree(M1, 'relay/milestone-M1', sh(repo, 'rev-parse', 'HEAD'));
+  const head = commit(copy.path, { 'landed.txt': 'landed\n' }, 'land one');
+  writeFileSync(join(copy.path, 'new.txt'), 'new\n');
+  const listed = [{ milestoneId: M1, code: 'M1', title: 'Engine', branch: 'relay/milestone-M1' }];
+  expect((await readWorkingDiff(places, undefined, true)).milestoneWorktrees).toEqual(listed);
+
+  const diff = RPC_CATALOG['git.diff'].output.parse(await gitHandlers(places)['git.diff'](
+    RPC_CATALOG['git.diff'].input.parse({ target: 'milestone', milestoneId: M1, includeTree: true })));
+  expect(diff).toMatchObject({ source: 'worktree', baseCommit: copy.baseCommit, headCommit: head, milestoneWorktrees: listed, totalFiles: 2 });
+  expect(diff.files.map((file) => file.path)).toEqual(['landed.txt', 'new.txt']);
+  expect(diff.paths?.toSorted()).toEqual(['landed.txt', 'new.txt', 'shared.txt']);
+  expect(diff.commits?.map((each) => each.subject)).toEqual(['land one', 'initial']);
+  const full = await gitHandlers(places)['git.diff']({ target: 'milestone', milestoneId: M1 as MilestoneId, path: 'shared.txt', fullFile: true });
+  expect(full.files[0]?.hunks[0]?.lines.map((line) => line.text)).toEqual(['one', 'two', 'three']);
+
+  const reads: Promise<void>[] = [];
+  const sent: ViewPatch[] = [];
+  const hub = new ViewHub(conn, { source: liveSource(conn, worktrees, repo, new AbortController().signal, call => (reads.push(call), call)) }, patch => sent.push(viewPatch.parse(patch)));
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  cleanups.unshift(() => { hub.close(); log.mockRestore(); });
+  hub.subscribe('m', viewSub.parse({ type: 'view.sub', subId: 'm', view: { name: 'source', projectId: 'p', milestoneId: M1 } }).view);
+  await Promise.all(reads);
+  expect(sent.at(-1)?.view.value).toMatchObject({ source: 'worktree', headCommit: head, milestoneWorktrees: listed, worktrees: [] });
+  await worktrees.removeMilestoneWorktree(M1);
+  await Promise.all(reads);
+  expect(sent.at(-1)?.view.value).toMatchObject({ source: 'none', milestoneWorktrees: [] });
 });
