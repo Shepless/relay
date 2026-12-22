@@ -52,6 +52,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 31, name: 'mcp_oauth_granted_at' },
     { version: 32, name: 'notify_high_load' },
     { version: 33, name: 'project_architecture_enabled' },
+    { version: 34, name: 'architecture_models' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);

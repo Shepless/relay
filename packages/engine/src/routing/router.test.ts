@@ -1,6 +1,6 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, type QuotaWindow, type StepSlotConfig, type Workflow } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { preflight, routeLead, routeStep, type Availability } from '../index';
+import { architectureRoute, preflight, routeLead, routeStep, type Availability } from '../index';
 import { AGY_SONNET, GEMINI, GPT, host, OPUS, SONNET, step, subscription } from './fixture';
 
 /** Feature with the given build, review and repair slots; its disabled knowledge step lists a retired model. */
@@ -126,4 +126,19 @@ test('a review route that failed to run is skipped outright, even by a later slo
   expect(review([GPT], [], [{ ...GPT, effort: 'low' }])).toMatchObject({ kind: 'dispatch', route: GPT });
   // every listed route failed to run: escalation_exhausted
   expect(review([OPUS, SONNET, GPT], [GPT, SONNET, OPUS], [GPT, SONNET, OPUS])).toMatchObject({ kind: 'hold', hold: { code: 'escalation_exhausted', detail: { attempts: 3 } } });
+});
+
+test('an Architecture review runs on its own pick, else the Lead default, passing over a pick that is retired or signed out', () => {
+  const { catalog, subscriptions } = host([OPUS, SONNET, GPT], { codex: 100 }, [GEMINI]);
+  const route = (settings: { architectureModel?: StepSlotConfig | null; architectureDeepModel?: StepSlotConfig | null }, depth: 'fast' | 'deep') =>
+    architectureRoute({ config: { settings: { leadDefault: OPUS, ...settings } }, workflows: { catalog }, quota: { subscriptions } }, depth);
+
+  expect(route({ architectureModel: null }, 'fast')).toEqual(OPUS);
+  expect(route({}, 'deep')).toEqual(OPUS);
+  expect(route({ architectureModel: SONNET, architectureDeepModel: GPT }, 'fast')).toEqual(SONNET);
+  // over quota is still the owner's pick: never silently swapped
+  expect(route({ architectureModel: SONNET, architectureDeepModel: GPT }, 'deep')).toEqual(GPT);
+  expect(route({ architectureModel: SONNET }, 'deep')).toEqual(SONNET);
+  expect(route({ architectureModel: SONNET, architectureDeepModel: GEMINI }, 'deep')).toEqual(SONNET);
+  expect(route({ architectureModel: GEMINI }, 'fast')).toEqual(OPUS);
 });

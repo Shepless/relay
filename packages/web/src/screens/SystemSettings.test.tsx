@@ -145,7 +145,7 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
       models: [{ id: 'opus', label: 'Opus' }], version: DEFAULT_VERSION, quotaWindows: [],
     }],
   });
-  const pill = button('Model and effort');
+  const pill = button('Model and effort'); // the first is the Lead default's
   act(() => pill.click());
   const menu = document.querySelector('[role="dialog"]') as HTMLElement;
   act(() => (menu.querySelector('[role="radiogroup"][aria-label="Effort"] [role="radio"]:last-child') as HTMLButtonElement).click());
@@ -179,6 +179,17 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   await screen.fail('global.settings.set', 'disk full');
   expect(button('Push notifications').getAttribute('aria-checked')).toBe('true');
   expect(alerts(region('Delivery'))).toEqual(['Not saved: disk full']);
+});
+
+test('the Architecture models say what applies while unset, save a pick and reset to unset', async () => {
+  const screen = renderSettings('general', 'lead');
+  await screen.answer('global.settings.get', { settings: { ...SETTINGS, architectureModel: null, architectureDeepModel: { runner: 'work', model: 'opus' } } });
+  const pills = () => Array.from(document.querySelectorAll('button[aria-label="Model and effort"]'), (pill) => pill.textContent);
+  expect(pills()[1]).toBe('Lead default');
+  expect(button('Reset Architecture model to Lead default').disabled).toBe(true);
+  click('Reset Architecture deep model to Same as Architecture model');
+  expect(screen.calls('global.settings.set')).toEqual([{ changes: { architectureDeepModel: null } }]);
+  expect(pills()[2]).toBe('Same as Architecture model');
 });
 
 /** A browser that can take push messages: its permission answer, its subscription, and the server's push routes. */

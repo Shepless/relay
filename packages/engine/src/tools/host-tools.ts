@@ -61,12 +61,18 @@ const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>
   accent: (value) => ({ accent: value.trim() as NonNullable<SettingsChanges['accent']> }),
   notify: (value) => ({ notify: onOff(value) }),
   spillWatermarkPercent: (value) => ({ spillWatermarkPercent: wholeNumber(value, 1) }),
-  leadDefault: (value) => ({ leadDefault: JSON.parse(value) as NonNullable<SettingsChanges['leadDefault']> | null }),
+  leadDefault: (value) => ({ leadDefault: slotOrNull(value) }),
+  architectureModel: (value) => ({ architectureModel: slotOrNull(value) }),
+  architectureDeepModel: (value) => ({ architectureDeepModel: slotOrNull(value) }),
   governorReservedCores: (value) => ({ governorReservedCores: autoOr(value, 0) }),
   governorTestSlots: (value) => ({ governorTestSlots: autoOr(value, 1) }),
   governorCoresPerTest: (value) => ({ governorCoresPerTest: autoOr(value, 1) }),
   updateConnectionId: (value) => ({ updateConnectionId: orNone(value) }),
 };
+/** A model setting's JSON; `null` clears it. The contract checks its shape before it is sent. */
+function slotOrNull(value: string): NonNullable<SettingsChanges['leadDefault']> | null {
+  return JSON.parse(value) as NonNullable<SettingsChanges['leadDefault']> | null;
+}
 /** The delivery and release settings, each answered by `release.settings` (which checks the branch and GitHub). */
 const DELIVERY_SETTINGS: Readonly<Record<string, (value: string) => ReleaseChanges>> = {
   target_branch: (value) => ({ targetBranch: value.trim() }),

@@ -50,6 +50,8 @@ interface ModelPickerProps {
   readonly switching?: boolean;
   /** The menu opened or closed: while open, the screen reads the models it does not have yet. */
   readonly onOpenChange: (open: boolean) => void;
+  /** What the pill says while `route` names no model, in place of a model and effort. */
+  readonly placeholder?: string;
 }
 
 /**
@@ -100,13 +102,18 @@ interface ModelPickerPanelProps {
 const DEFAULT_EFFORT: AcpOptionValue = { id: 'default', label: 'Default' };
 
 /** The `Model · Effort` pill that opens the picker. A trigger's props (a Radix `asChild` hands them on) land on the button. */
-function Pill({ current, route, labels, ...props }: ComponentProps<'button'> & { readonly current: Provider | undefined; readonly route: LeadRoute; readonly labels: ReturnType<typeof routeLabels> }) {
+function Pill({ current, route, labels, placeholder, ...props }: ComponentProps<'button'> & { readonly current: Provider | undefined; readonly route: LeadRoute; readonly labels: ReturnType<typeof routeLabels>; readonly placeholder: string | undefined }) {
+  const unset = placeholder !== undefined && route.model === '';
   return (
     <Button variant="ghost" size="sm" className="min-w-0 max-w-full shrink gap-1 px-2 text-xs font-normal md:max-w-[min(100%,18rem)]" aria-label="Model and effort" {...props}>
       <PillLogo current={current} runner={route.runner} />
-      <span className="truncate font-medium">{labels.model}</span>
-      <span className="text-muted-foreground @max-[12rem]/composer:hidden">·</span>
-      <span className="shrink-0 text-muted-foreground capitalize @max-[12rem]/composer:hidden">{labels.effort}</span>
+      <span className="truncate font-medium">{unset ? placeholder : labels.model}</span>
+      {!unset && (
+        <>
+          <span className="text-muted-foreground @max-[12rem]/composer:hidden">·</span>
+          <span className="shrink-0 text-muted-foreground capitalize @max-[12rem]/composer:hidden">{labels.effort}</span>
+        </>
+      )}
       <Icon name="chevron-down" size={12} className="text-muted-foreground" />
     </Button>
   );
@@ -117,13 +124,13 @@ function Pill({ current, route, labels, ...props }: ComponentProps<'button'> & {
  * It opens on the route's subscription, else the first. On a fresh chat a pick is passed on at once; on a started one
  * (`switching`) it waits for Switch.
  */
-export function ModelPicker({ providers, route, onChange, onOpenChange, switching = false }: ModelPickerProps) {
+export function ModelPicker({ providers, route, onChange, onOpenChange, switching = false, placeholder }: ModelPickerProps) {
   const [open, setOpen] = useState(false);
   const [held, setHeld] = useState<LeadRoute | null>(null);
   const phone = useMediaQuery(BELOW_MD);
   const content = useRef<HTMLDivElement>(null);
   const current = providers.find((provider) => provider.runner === route.runner);
-  const pill = { current, route, labels: routeLabels(providers, route) };
+  const pill = { current, route, labels: routeLabels(providers, route), placeholder };
   // a pick is held only while the chat is started: one held as it turns out empty is dropped, never left showing
   const pending = switching ? held : null;
   const toggle = (next: boolean) => {

@@ -32,6 +32,8 @@ interface Stored {
   notify: boolean;
   notifyEvents: Record<NotifyEvent, boolean>;
   leadDefault: Slot | null;
+  architectureModel: Slot | null;
+  architectureDeepModel: Slot | null;
   spillWatermarkPercent: number;
   governorReservedCores: number | null;
   governorTestSlots: number | null;
@@ -49,8 +51,16 @@ type GovernorField = keyof typeof GOVERNOR_COLUMN;
 const GOVERNOR_COLUMNS = Object.entries(GOVERNOR_COLUMN) as [GovernorField, string][];
 
 const EVENT_COLUMNS = Object.entries(EVENT_COLUMN) as [NotifyEvent, string][];
-const LEAD_COLUMNS = ['lead_default_runner', 'lead_default_model', 'lead_default_effort', 'lead_default_speed'];
-const COLUMNS = ['theme', 'accent', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...LEAD_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column), 'update_connection_id'];
+/** Each model setting's column prefix: it is held as `<prefix>_runner`, `_model`, `_effort` and `_speed`. */
+const SLOT_PREFIX = {
+  leadDefault: 'lead_default',
+  architectureModel: 'architecture_model',
+  architectureDeepModel: 'architecture_deep_model',
+} as const satisfies Partial<Record<keyof Settings, string>>;
+type SlotField = keyof typeof SLOT_PREFIX;
+const SLOT_FIELDS = Object.keys(SLOT_PREFIX) as SlotField[];
+const SLOT_COLUMNS = SLOT_FIELDS.flatMap((field) => ['runner', 'model', 'effort', 'speed'].map((part) => `${SLOT_PREFIX[field]}_${part}`));
+const COLUMNS = ['theme', 'accent', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...SLOT_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column), 'update_connection_id'];
 const SELECT_ROW = `SELECT ${COLUMNS.join(', ')} FROM settings WHERE id = 1`;
 const UPDATE_ROW = `UPDATE settings SET ${COLUMNS.map((column) => `${column} = ?`).join(', ')} WHERE id = 1`;
 
@@ -63,22 +73,21 @@ export class SettingsStore {
   }
 
   /**
-   * Applies `changes`; a field left out is left as it is, and a `leadDefault`, governor override or update connection
+   * Applies `changes`; a field left out is left as it is, and a model, governor override or update connection
    * of null clears it. An update connection that is not stored is refused by its foreign key.
    */
   set(changes: Settings): void {
     this.conn.transaction(() => {
       const next = merge(this.stored(), changes);
-      const lead = next.leadDefault;
       this.conn.prepare(UPDATE_ROW).run(
         next.theme,
         next.accent,
         flag(next.notify),
         ...EVENT_COLUMNS.map(([event]) => flag(next.notifyEvents[event])),
-        lead?.runner ?? null,
-        lead?.model ?? null,
-        lead?.effort ?? null,
-        lead?.speed ?? null,
+        ...SLOT_FIELDS.flatMap((field) => {
+          const slot = next[field];
+          return [slot?.runner ?? null, slot?.model ?? null, slot?.effort ?? null, slot?.speed ?? null];
+        }),
         next.spillWatermarkPercent,
         ...GOVERNOR_COLUMNS.map(([field]) => next[field]),
         next.updateConnectionId,
@@ -95,7 +104,7 @@ export class SettingsStore {
       accent: row['accent'] as Accent,
       notify: row['notify'] === 1,
       notifyEvents: mapValues(EVENT_COLUMN, (column) => row[column] === 1),
-      leadDefault: leadDefault(row),
+      ...mapValues(SLOT_PREFIX, (prefix) => storedSlot(row, prefix)),
       spillWatermarkPercent: row['spill_watermark_percent'] as number,
       ...mapValues(GOVERNOR_COLUMN, (column) => row[column] as number | null),
       updateConnectionId: row['update_connection_id'] as string | null,
@@ -103,12 +112,12 @@ export class SettingsStore {
   }
 }
 
-/** The Lead default the row holds; null when it holds none. */
-function leadDefault(row: Record<string, SQLOutputValue>): Slot | null {
-  const runner = row['lead_default_runner'] as Slot['runner'] | null;
-  const model = row['lead_default_model'] as string | null;
+/** The model the row holds under `prefix`; null when it holds none. */
+function storedSlot(row: Record<string, SQLOutputValue>, prefix: string): Slot | null {
+  const runner = row[`${prefix}_runner`] as Slot['runner'] | null;
+  const model = row[`${prefix}_model`] as string | null;
   if (runner === null || model === null) return null;
-  return slotOf(runner, model, row['lead_default_effort'] as NonNullable<Slot['effort']> | null, row['lead_default_speed'] as NonNullable<Slot['speed']> | null);
+  return slotOf(runner, model, row[`${prefix}_effort`] as NonNullable<Slot['effort']> | null, row[`${prefix}_speed`] as NonNullable<Slot['speed']> | null);
 }
 
 /** `record` with each value replaced by `map(value)`, keeping every key its type names. */
@@ -124,7 +133,7 @@ function merge(current: Stored, changes: Settings): Stored {
     accent: changes.accent ?? current.accent,
     notify: changes.notify ?? current.notify,
     notifyEvents: { ...current.notifyEvents, ...definedOnly(changes.notifyEvents) },
-    leadDefault: changes.leadDefault === undefined ? current.leadDefault : changes.leadDefault,
+    ...mapValues(SLOT_PREFIX, (_, field) => (changes[field] === undefined ? current[field] : changes[field])),
     spillWatermarkPercent: changes.spillWatermarkPercent ?? current.spillWatermarkPercent,
     ...mapValues(GOVERNOR_COLUMN, (_, field) => (changes[field] === undefined ? current[field] : changes[field])),
     updateConnectionId: changes.updateConnectionId === undefined ? current.updateConnectionId : changes.updateConnectionId,

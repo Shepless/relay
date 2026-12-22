@@ -243,25 +243,50 @@ function General({ tab, themePreference, settings }: { readonly tab: string; rea
   return <ThemeControls preference={themePreference} />;
 }
 
-function LeadPanel({ state }: { readonly state: SettingsState }) {
-  const socket = useTransport();
-  const { providers, onOpenChange } = useProviders(socket);
-  const slot = state.settings?.leadDefault;
+/** The model settings, in the order shown; an override that can be cleared names what applies while it is unset. */
+const MODEL_SETTINGS = [
+  { field: 'leadDefault', label: 'Default model' },
+  { field: 'architectureModel', label: 'Architecture model', unset: 'Lead default', hint: 'Runs Architecture reviews' },
+  { field: 'architectureDeepModel', label: 'Architecture deep model', unset: 'Same as Architecture model', hint: 'Runs Deep audits' },
+] as const;
+
+function ModelRow({ state, providers, onOpenChange, setting }: {
+  readonly state: SettingsState;
+  readonly providers: ReturnType<typeof useProviders>['providers'];
+  readonly onOpenChange: (open: boolean) => void;
+  readonly setting: (typeof MODEL_SETTINGS)[number];
+}) {
+  const { field, label } = setting;
+  const unset = 'unset' in setting ? setting.unset : undefined;
+  const slot = state.settings?.[field];
   const route: LeadRoute = slot == null ? DEFAULT_ROUTE : { runner: slot.runner, model: slot.model, effort: slot.effort ?? DEFAULT_ROUTE.effort };
-  const chooseLead = (next: LeadRoute) => {
+  const choose = (next: LeadRoute) => {
     // an effort picked before any model is not a route yet: nothing is saved until a model is chosen
     if (next.runner === '' || next.model === '') return;
     const effort = EFFORTS.find((each) => each === next.effort);
-    state.save({ leadDefault: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }) } });
+    state.save({ [field]: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }) } });
   };
+  return (
+    <FlatSettingRow
+      label={label}
+      description={described('hint' in setting ? setting.hint : undefined, errorFor(state, field))}
+      control={state.settings === null ? <Pending /> : (
+        <>
+          <ModelPicker providers={providers} route={route} onChange={choose} onOpenChange={onOpenChange} {...(unset === undefined ? {} : { placeholder: unset })} />
+          {unset !== undefined && <IconButton icon="rotate-ccw" label={`Reset ${label} to ${unset}`} disabled={slot == null} onClick={() => state.save({ [field]: null })} />}
+        </>
+      )}
+    />
+  );
+}
+
+function LeadPanel({ state }: { readonly state: SettingsState }) {
+  const socket = useTransport();
+  const { providers, onOpenChange } = useProviders(socket);
   const watermark = state.settings?.spillWatermarkPercent;
   return (
     <section aria-label="Lead defaults" className="flex min-w-0 flex-col">
-      <FlatSettingRow
-        label="Default model"
-        description={described(undefined, errorFor(state, 'leadDefault'))}
-        control={state.settings === null ? <Pending /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
-      />
+      {MODEL_SETTINGS.map((setting) => <ModelRow key={setting.field} state={state} providers={providers} onOpenChange={onOpenChange} setting={setting} />)}
       <FlatSettingRow
         label="Spill watermark"
         description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}

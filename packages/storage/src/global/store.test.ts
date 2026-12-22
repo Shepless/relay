@@ -34,7 +34,7 @@ test('the global store reads back what it writes in every table (subscriptions i
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
 
-    store.settings.set({ theme: 'ash', accent: 'rose', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
+    store.settings.set({ theme: 'ash', accent: 'rose', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' }, architectureDeepModel: { runner: 'claude', model: 'opus', effort: 'high' } });
     store.settings.set({ notify: false, spillWatermarkPercent: 60, governorTestSlots: 3 }); // a field left out is kept
   });
 
@@ -64,6 +64,7 @@ test('the global store reads back what it writes in every table (subscriptions i
       expect(store.settings.get()).toMatchObject({
         theme: 'ash', accent: 'rose', notify: false, notifyEvents: { failures: false, questions: true },
         leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' }, spillWatermarkPercent: 60,
+        architectureModel: null, architectureDeepModel: { runner: 'claude', model: 'opus', effort: 'high' },
         governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null,
       });
     },
@@ -73,8 +74,8 @@ test('the global store reads back what it writes in every table (subscriptions i
   await withinBudget(db, { maxQueries: 20 }, (counted) => {
     const store = storeAt(counted, clock);
     expect(store.pushSubscriptions.remove('https://push/a')).toBe(true);
-    store.settings.set({ leadDefault: null, governorTestSlots: null });
-    expect(store.settings.get()).toMatchObject({ leadDefault: null, governorTestSlots: null });
+    store.settings.set({ leadDefault: null, architectureDeepModel: null, governorTestSlots: null });
+    expect(store.settings.get()).toMatchObject({ leadDefault: null, architectureDeepModel: null, governorTestSlots: null });
     expect(store.projects.remove('p1')).toBe(true);
     expect(store.previews.get('p1')).toBeUndefined();
   });

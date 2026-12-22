@@ -98,8 +98,8 @@ export function normalizeTint(value: unknown): Tint {
 
 /**
  * Relay's own settings, one typed object: what `get` answers and what `set` changes (a field left out is left as it is).
- * Models are chosen per workflow step, so the only model here is the Lead chat's default (null: not set), beside the
- * usage percent at which work spills sideways to another subscription.
+ * Models are chosen per workflow step, so the only ones here are the Lead chat's default and the Architecture review
+ * overrides (null: not set), beside the usage percent at which work spills sideways to another subscription.
  */
 const settings = object({
   theme: optional(settingsTint),
@@ -120,6 +120,10 @@ const settings = object({
     }),
   ),
   leadDefault: optional(nullable(stepSlotConfig)),
+  /** The model that runs Architecture reviews; null (not set) runs them on the Lead default. */
+  architectureModel: optional(nullable(stepSlotConfig)),
+  /** The model that runs Deep audits; null (not set) runs them on `architectureModel`. */
+  architectureDeepModel: optional(nullable(stepSlotConfig)),
   spillWatermarkPercent: optional(number({ integer: true, min: 1, max: 100 })),
   /**
    * The resource governor's core partition: cores kept back for the server, how many disjoint test slots, and cores

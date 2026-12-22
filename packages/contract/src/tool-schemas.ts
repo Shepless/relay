@@ -209,7 +209,8 @@ const launch: JsonSchema = { description: 'How its tool is started ("add" and "e
 const PROJECT_SETTINGS = [
   'check_command', 'release_by_itself', 'merge_pull_requests', 'target_branch', 'delivery_mode', 'pr_merge_mode', 'milestone_merge_mode', 'release_policy',
   'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days',
-  'inline_payload_max_bytes', 'theme', 'accent', 'notify', 'spillWatermarkPercent', 'leadDefault', 'governorReservedCores',
+  'inline_payload_max_bytes', 'theme', 'accent', 'notify', 'spillWatermarkPercent', 'leadDefault', 'architectureModel',
+  'architectureDeepModel', 'governorReservedCores',
   'governorTestSlots', 'governorCoresPerTest', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
   'notifyEvents.previewFailed', 'notifyEvents.leadReplied', 'notifyEvents.highLoad',
@@ -444,7 +445,7 @@ const ACTION_SETS = {
   project: {
     fields: {
       setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
-      value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON for leadDefault, '
+      value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON (or null) for leadDefault, architectureModel and architectureDeepModel, '
         + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days), '
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),

@@ -227,6 +227,38 @@ export function defaultLeadRoute({ config, workflows }: DefaultSources): StepSlo
   return first ? { runner: first.runner, model: first.model } : null;
 }
 
+// ---- Architecture reviews ----
+
+/** What an Architecture review's route is read from: the owner's picks, the model catalog and the signed-in subscriptions. */
+interface ArchitectureSources {
+  readonly config: {
+    readonly settings: {
+      readonly leadDefault?: StepSlotConfig | null | undefined;
+      readonly architectureModel?: StepSlotConfig | null | undefined;
+      readonly architectureDeepModel?: StepSlotConfig | null | undefined;
+    };
+  } | null;
+  readonly workflows: DefaultSources['workflows'];
+  readonly quota: { readonly subscriptions: readonly Subscription[] } | null;
+}
+
+/**
+ * The route a review of `depth` runs on: a `deep` one on the Deep model, else the Architecture model; a `fast` one on
+ * the Architecture model; either way the default Lead route when none of those is set. A pick whose model is gone or
+ * whose subscription is signed out is passed over; one that is only over quota is kept, never silently swapped. Until
+ * the host has pushed its catalog and subscriptions, nothing can be told about a pick, so it is taken as is.
+ */
+export function architectureRoute(sources: ArchitectureSources, depth: 'fast' | 'deep'): StepSlotConfig | null {
+  const { config, workflows, quota } = sources;
+  const picks = [depth === 'deep' ? config?.settings.architectureDeepModel : null, config?.settings.architectureModel];
+  const canRun = (route: StepSlotConfig): boolean => {
+    if (!workflows || !quota) return true;
+    const standing = standingOf(route, { catalog: workflows.catalog, subscriptions: quota.subscriptions, now: 0 });
+    return standing.usable || standing.blocker === 'over_quota';
+  };
+  return picks.find((route): route is StepSlotConfig => route != null && canRun(route)) ?? defaultLeadRoute(sources);
+}
+
 export function routeLead(request: LeadRequest, availability: Availability): LeadRoute {
   const { picked, sessionRoute } = request;
   const standing = standingOf(picked, availability);
