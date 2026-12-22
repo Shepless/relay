@@ -5,9 +5,8 @@ import type { IconName } from '../relay/Icon';
 export type ArchitectureView = RpcOutput<'architecture.get'>;
 export type ArchitecturePart = ArchitectureView['parts'][number];
 export type ArchitectureLink = ArchitectureView['links'][number];
-export type ArchitectureFileMetric = ArchitecturePart['topFiles'][number];
 export type ArchitectureFinding = ArchitectureView['findings'][number];
-export type ArchitectureTone = ArchitecturePart['tone'];
+type ArchitectureTone = ArchitecturePart['tone'];
 export type BlueprintRole = NonNullable<ArchitectureView['roles']>[number];
 
 /** Plain-English names of the AI finding categories; scan findings keep the engine's own label. */
@@ -27,8 +26,8 @@ export const FINDING_LABELS: Readonly<Partial<Record<ArchitectureFinding['kind']
 /** Open means still to do: not kept, and its quoted code has not gone. */
 export const isOpenFinding = (finding: ArchitectureFinding): boolean => !finding.keptAsIs && finding.status !== 'may_be_fixed';
 
-/** Shared semantic pill/border styles derived solely from CSS tokens so tones stay consistent across the diagram and drill-down. */
-export const TONE_DOT: Readonly<Record<ArchitectureTone, string>> = {
+/** Shared semantic pill/border styles derived solely from CSS tokens so tones stay consistent across the map and its details. */
+const TONE_DOT: Readonly<Record<ArchitectureTone, string>> = {
   calm: 'var(--success)',
   watch: 'var(--warning)',
   trouble: 'var(--destructive)',
@@ -49,18 +48,6 @@ const PILL_STYLE: Readonly<Record<ArchitectureTone, CSSProperties>> = {
   },
 };
 
-export const NODE_TONE_STYLE: Readonly<Record<ArchitectureTone, CSSProperties | undefined>> = {
-  calm: undefined,
-  watch: {
-    borderColor: 'color-mix(in srgb, var(--warning) 50%, transparent)',
-    boxShadow: '0 0 0 3px color-mix(in srgb, var(--warning) 9%, transparent), 0 8px 28px color-mix(in srgb, var(--warning) 12%, transparent)',
-  },
-  trouble: {
-    borderColor: 'color-mix(in srgb, var(--destructive) 55%, transparent)',
-    boxShadow: '0 0 0 3px color-mix(in srgb, var(--destructive) 9%, transparent), 0 8px 28px color-mix(in srgb, var(--destructive) 12%, transparent)',
-  },
-};
-
 const PART_ICON_MATCHES: readonly (readonly [RegExp, IconName])[] = [
   [/(?:^|[\s\-_/])(?:web|ui|front|frontend|client|app|dashboard|site)(?:$|[\s\-_/])/i, 'monitor'],
   [/(?:^|[\s\-_/])(?:server|host|api|backend|gateway|http)(?:$|[\s\-_/])/i, 'server'],
@@ -77,10 +64,6 @@ const EXTRA_ROLE_ICONS: readonly (readonly [RegExp, IconName])[] = [
   [/(?:^|[\s\-_/])(?:auth|shield|security)(?:$|[\s\-_/])/i, 'shield'],
   [/(?:^|[\s\-_/])(?:mcp|plug|external|webhook)(?:$|[\s\-_/])/i, 'plug'],
 ];
-
-/** Optional or external roles draw with dashed borders and muted status pills. */
-export const isDashedRole = (role: Pick<BlueprintRole, 'optional' | 'kind'>): boolean =>
-  role.optional || role.kind === 'external';
 
 /** Chooses a Lucide glyph matching a role's id/name; falls back to `partIconOf`. */
 export function roleIconOf(role: Pick<BlueprintRole, 'id' | 'name'>): IconName {

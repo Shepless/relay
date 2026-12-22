@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { cn } from '../../ui/cn';
 import { Button } from '../relay/Button';
 import { Icon } from '../relay/Icon';
-import { FlatGroup, FlatList, FlatListRow } from '../relay/Panel';
+import { FlatList, FlatListRow } from '../relay/Panel';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { FINDING_LABELS, type ArchitectureFinding } from './tone';
 
@@ -11,12 +11,11 @@ interface WorthFixingListProps {
   readonly findings: readonly ArchitectureFinding[];
   readonly busyAction: boolean;
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
-  /** Compact mode for the `?part=` drill-down: tighter padding and `"Worth fixing here"` overline heading. */
-  readonly variant?: 'section' | 'drill';
+  /** A finding arrived at from the map: the whole list opens so it is there to scroll to. */
+  readonly focusKey?: string | null;
 }
 
 const TOP_FIXES = 3;
-const DRILL_VISIBLE_FINDINGS = 10;
 
 const SEVERITY_DOT: Readonly<Record<ArchitectureFinding['severity'], { readonly color: string; readonly label: string }>> = {
   trouble: { color: 'var(--destructive)', label: 'Needs attention' },
@@ -42,7 +41,7 @@ const displayLabelOf = (finding: ArchitectureFinding): string => FINDING_LABELS[
 const isGone = (finding: ArchitectureFinding): number => Number(finding.status === 'may_be_fixed');
 
 // The engine already ranks findings by impact; a stable sort keeps that order within each severity, "May be fixed" last.
-export function rankFindings(findings: readonly ArchitectureFinding[]): ArchitectureFinding[] {
+function rankFindings(findings: readonly ArchitectureFinding[]): ArchitectureFinding[] {
   return [...findings].sort((a, b) => isGone(a) - isGone(b) || SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
 }
 
@@ -64,6 +63,9 @@ function buildFindingBrief(finding: ArchitectureFinding): string {
   }
   return lines.join('\n');
 }
+
+export const draftFindingFix = (projectId: string, finding: ArchitectureFinding): void =>
+  enqueueLeadDraftHandoff(projectId, buildFindingBrief(finding));
 
 const PILL = 'inline-flex h-5 w-fit shrink-0 items-center rounded-full border border-edge bg-foreground/[0.03] px-2 text-[11.5px] whitespace-nowrap text-muted-foreground';
 
@@ -96,9 +98,8 @@ function Evidence({ finding }: { readonly finding: ArchitectureFinding }) {
   );
 }
 
-function FindingRow({ finding, compact, recommended, busyAction, suppressed, onFix, onToggleKeep }: {
+function FindingRow({ finding, recommended, busyAction, suppressed, onFix, onToggleKeep }: {
   readonly finding: ArchitectureFinding;
-  readonly compact: boolean;
   /** The one row whose button is primary: the place to start. */
   readonly recommended?: boolean;
   readonly busyAction: boolean;
@@ -118,7 +119,7 @@ function FindingRow({ finding, compact, recommended, busyAction, suppressed, onF
       <div
         className={cn(
           'grid grid-cols-1 items-start gap-x-4 px-2 md:grid-cols-[minmax(0,1fr)_auto]',
-          compact ? 'py-2.5 max-md:py-3' : 'py-3 max-md:py-3.5',
+          'py-3 max-md:py-3.5',
           suppressed && 'opacity-70',
         )}
       >
@@ -166,10 +167,9 @@ function FindingRow({ finding, compact, recommended, busyAction, suppressed, onF
   );
 }
 
-function KeptAsIsDrawer({ projectId, kept, compact, busyAction, onKeepAsIs }: {
+function KeptAsIsDrawer({ projectId, kept, busyAction, onKeepAsIs }: {
   readonly projectId: string;
   readonly kept: readonly ArchitectureFinding[];
-  readonly compact: boolean;
   readonly busyAction: boolean;
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
 }) {
@@ -197,10 +197,9 @@ function KeptAsIsDrawer({ projectId, kept, compact, busyAction, onKeepAsIs }: {
             <FindingRow
               key={finding.key}
               finding={finding}
-              compact={compact}
               busyAction={busyAction}
               suppressed
-              onFix={() => enqueueLeadDraftHandoff(projectId, buildFindingBrief(finding))}
+              onFix={() => draftFindingFix(projectId, finding)}
               onToggleKeep={() => onKeepAsIs(finding)}
             />
           ))}
@@ -235,41 +234,13 @@ function ShowMoreFindingsToggle({ hiddenCount, expanded, onToggle }: {
 }
 
 /** Plain-English action list built on `FlatGroup` + `FlatList` with Lead Chat draft handoff and collapsible Keep as-is footer. */
-export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, variant = 'section' }: WorthFixingListProps) {
-  const [showAll, setShowAll] = useState(false);
+export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, focusKey = null }: WorthFixingListProps) {
+  const [showAll, setShowAll] = useState(focusKey !== null);
   const active = rankFindings(findings.filter((finding) => !finding.keptAsIs));
   const kept = findings.filter((finding) => finding.keptAsIs);
   const emptyMessage = kept.length > 0 ? 'All listed items are marked "Keep as-is".' : 'No open fixes are listed.';
-  const limit = variant === 'drill' ? DRILL_VISIBLE_FINDINGS : TOP_FIXES;
-  const hiddenCount = Math.max(0, active.length - limit);
-  const visible = showAll || hiddenCount === 0 ? active : active.slice(0, limit);
-
-  if (variant === 'drill') {
-    return (
-      <FlatGroup label="Worth fixing here" count={active.length > 0 ? active.length : undefined} className="pt-0">
-        {active.length === 0 ? (
-          <p className="m-0 border-t border-hairline px-2 py-3 text-[12.5px] text-muted-foreground">
-            {emptyMessage}
-          </p>
-        ) : (
-          <FlatList aria-label="Worth fixing here" className="border-t border-hairline md:mx-0">
-            {visible.map((finding) => (
-              <FindingRow
-                key={finding.key}
-                finding={finding}
-                compact
-                busyAction={busyAction}
-                onFix={() => enqueueLeadDraftHandoff(projectId, buildFindingBrief(finding))}
-                onToggleKeep={() => onKeepAsIs(finding)}
-              />
-            ))}
-          </FlatList>
-        )}
-        <ShowMoreFindingsToggle hiddenCount={hiddenCount} expanded={showAll} onToggle={() => setShowAll((open) => !open)} />
-        <KeptAsIsDrawer projectId={projectId} kept={kept} compact busyAction={busyAction} onKeepAsIs={onKeepAsIs} />
-      </FlatGroup>
-    );
-  }
+  const hiddenCount = Math.max(0, active.length - TOP_FIXES);
+  const visible = showAll || hiddenCount === 0 ? active : active.slice(0, TOP_FIXES);
 
   return (
     <section aria-labelledby="arch-worth-fixing-heading" className="flex flex-col gap-3.5 tabular-nums">
@@ -292,17 +263,16 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
               <FindingRow
                 key={finding.key}
                 finding={finding}
-                compact={false}
                 recommended={index === 0 && finding.status !== 'may_be_fixed'}
                 busyAction={busyAction}
-                onFix={() => enqueueLeadDraftHandoff(projectId, buildFindingBrief(finding))}
+                onFix={() => draftFindingFix(projectId, finding)}
                 onToggleKeep={() => onKeepAsIs(finding)}
               />
             ))}
           </FlatList>
         )}
         <ShowMoreFindingsToggle hiddenCount={hiddenCount} expanded={showAll} onToggle={() => setShowAll((open) => !open)} />
-        <KeptAsIsDrawer projectId={projectId} kept={kept} compact={false} busyAction={busyAction} onKeepAsIs={onKeepAsIs} />
+        <KeptAsIsDrawer projectId={projectId} kept={kept} busyAction={busyAction} onKeepAsIs={onKeepAsIs} />
       </div>
     </section>
   );

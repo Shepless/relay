@@ -1,4 +1,4 @@
-// What the Architecture page says about the map itself: mapping progress, a failed AI review and what the map doesn't cover.
+// What the Architecture page says about the map itself: mapping progress and a failed update.
 import { openSettings } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Button } from '../relay/Button';
@@ -57,34 +57,20 @@ export function CheckingCard({ checking }: { readonly checking: ArchitectureView
   );
 }
 
-export function ReviewErrorCard({ error, onRetry }: { readonly error: string; readonly onRetry: () => void }) {
+/** A failed update over a map that is still good: what stopped it, and the two ways on. */
+export function UpdateFailedCard({ cause, onRetry }: { readonly cause: string; readonly onRetry: () => void }) {
   return (
-    <div role="alert" aria-label="AI review failed">
+    <div role="alert" aria-label="Update failed">
       <Callout
-        tone="destructive" icon="triangle-alert" title="Couldn't finish the AI review"
-        description={`${reviewErrorCopy(error)} What you see below is the last good map.`}
+        icon="triangle-alert" title="Couldn't finish the update"
+        description={`${cause} You're seeing the last good map.`}
         actions={(
           <>
-            <Button variant="primary" size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>
-            <Button size="sm" onClick={() => openSettings('general', 'lead')}>Use another model</Button>
+            <Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>
+            <Button variant="ghost" size="sm" onClick={() => openSettings('general', 'lead')}>Use another model</Button>
           </>
         )}
       />
-    </div>
-  );
-}
-
-/** Says plainly what the map had to leave out, so what is listed is not read as "everything was checked". */
-export function CoverageNotice({ view }: { readonly view: ArchitectureView }) {
-  const gaps = [
-    view.truncated && 'This project is too large to show in full, so some of it is left out.',
-    view.historyUnavailable && "Change history couldn't be read, so how often files change is unknown.",
-    !view.hasBuildHistory && "Relay has no build history here yet, so past failed builds weren't considered.",
-  ].filter((gap): gap is string => typeof gap === 'string');
-  if (gaps.length === 0) return null;
-  return (
-    <div role="note" aria-label="What this map doesn't cover">
-      <Callout tone="neutral" icon="eye-off" title="What this map doesn't cover" description={gaps.join(' ')} />
     </div>
   );
 }

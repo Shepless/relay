@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { pendingLeadDraft, setPendingLeadDraft } from '../components/architecture/lead-draft-handoff';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { Architecture } from './Architecture';
@@ -162,9 +162,15 @@ const body = (selector: string) => Array.from(document.body.querySelectorAll<HTM
 const click = (node: Element | null | undefined) => act(() => void node?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const btn = (label: string) => body('button').find((el) => el.textContent?.trim() === label);
 
-const renderPage = (phone = false) => {
+beforeAll(() => {
+  // jsdom has no layout: React Flow only needs these to exist; every size it draws with comes from the layout.
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  globalThis.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} } as unknown as typeof DOMMatrixReadOnly;
+});
+
+const renderPage = (phone = false, query = '') => {
   setPhone(phone);
-  window.location.hash = '#/p/p-a/architecture';
+  window.location.hash = `#/p/p-a/architecture${query}`;
   return renderOnWire(<Architecture projectId="p-a" />);
 };
 
@@ -179,76 +185,149 @@ afterEach(() => {
 const finding = (key: string, severity: ArchView['findings'][number]['severity'], subject: string): ArchView['findings'][number] => ({
   ...sampleView().findings[0]!, key, severity, subject, path: `packages/server/src/${subject}`,
 });
-const fiveFindings = [finding('a', 'watch', 'tools.ts'), finding('b', 'trouble', 'runner.ts'), finding('c', 'watch', 'hub.ts'), finding('d', 'info', 'notes.md'), finding('e', 'trouble', 'manager.ts')];
 const text = () => document.body.textContent ?? '';
 
-test('leads with the verdict and top 3 fixes, then the parts, then the conventions, with plain freshness', async () => {
+const tabLabels = () => body('[role="tab"]').map((el) => el.textContent);
+const node = (id: string) => document.body.querySelector<HTMLButtonElement>(`[data-role-node="${id}"]`)!;
+const press = (el: Element | null | undefined) => act(() => void el?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
+const tab = (label: string) => body('[role="tab"]').find((el) => el.textContent?.startsWith(label));
+
+test('three tabs follow the URL, count open issues and never show a coverage notice', async () => {
   const screen = renderPage(false);
   expect(document.body.querySelector('[aria-busy="true"]')).not.toBeNull();
-  expect(screen.calls('architecture.get')).toEqual([{}]);
-  await screen.answer('architecture.get', sampleView({ findings: fiveFindings }));
+  await screen.answer('architecture.get', sampleView({ truncated: true, historyUnavailable: true, hasBuildHistory: false }));
 
-  expect(text()).toContain('Updated 4m ago · 3 files to review');
-  expect(document.body.querySelector('[data-coverage]')?.textContent).toContain('515files scannedAI quality check 4m ago');
-  expect(text()).not.toContain('% clean');
-  expect(text()).not.toContain('abc1234');
-  expect(btn('7d')).toBeUndefined();
-  expect(body('[data-verdict]')[0]?.textContent).toBe('2 trouble spots need attention, starting with runner.ts.');
-  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['b', 'e', 'a']);
-  expect(body('button').filter((el) => el.textContent?.trim() === 'Review draft with Lead').length).toBeGreaterThanOrEqual(3);
-  click(btn('Show 2 more items'));
-  expect(body('[data-finding-key]')).toHaveLength(5);
-
-  const headings = body('h2').map((el) => el.textContent?.trim());
-  expect(headings).toEqual(['Recommended fixes', 'How the parts fit together', 'Conventions spotted in code']);
-  expect(body('nav[aria-label="Sections"] button').map((el) => el.textContent?.trim())).toEqual(['Fixes', 'Parts', 'Conventions']);
-  expect(text()).toContain('1 of 2');
-  expect(document.body.querySelector('[role="note"]')).toBeNull();
+  expect(tabLabels()).toEqual(['System Map', 'Design & Patterns', 'Issues1']);
+  expect(text()).not.toContain("What this map doesn't cover");
+  expect(document.body.querySelector('[data-map-layout="canvas"]')).not.toBeNull();
+  press(tab('Design'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=patterns');
+  expect(document.body.querySelector('[data-pattern-id="push-views"]')).not.toBeNull();
+  press(tab('Issues'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=issues');
+  expect(document.body.querySelector('[data-finding-key="sub-trouble"]')).not.toBeNull();
 });
 
-test('Worth fixing trend compares finding counts of distinct commits only', async () => {
-  const [first, second] = sampleView().history;
-  const rescan = renderPage(false);
-  await rescan.answer('architecture.get', sampleView({ history: [{ ...first!, findingCount: 14 }, { ...second!, commitSha: first!.commitSha, findingCount: 9 }] }));
-  expect(body('svg[aria-label^="Worth fixing"]')).toHaveLength(0);
-  unmountPages();
+test('phones label the tabs briefly and read the map as one column, with the part in a bottom sheet', async () => {
+  const screen = renderPage(true);
+  await screen.answer('architecture.get', sampleView());
 
-  const changed = renderPage(false);
-  await changed.answer('architecture.get', sampleView());
-  expect(text()).toContain('2 fewer than 20d ago');
-  expect(body('svg[aria-label="Worth fixing over recent changes: 3, 2, 1"]')).toHaveLength(1);
+  expect(tabLabels()).toEqual(['Map', 'Patterns', 'Issues1']);
+  expect(document.body.querySelector('[data-slot="mobile-tab-bar"]')).not.toBeNull();
+  expect(document.body.querySelector('[data-map-layout="canvas"]')).toBeNull();
+  expect(body('[data-map-layout="stack"] [data-role-node]')).toHaveLength(7);
+  expect(document.body.querySelector('[data-map-layout="stack"]')?.textContent).toContain('Project Engine · Supervised IPC + leases');
+  click(node('engine'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=map&part=engine');
+  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Connected boundaries');
 });
 
-test('Worth fixing counts kept and unlisted items in both its number and its trend, and says what is open', async () => {
-  const [first, , last] = sampleView().history;
-  const cell = () => document.body.querySelector('[data-worth-fixing]')?.textContent;
-  const items = [finding('a', 'trouble', 'runner.ts'), finding('b', 'watch', 'hub.ts'), finding('c', 'watch', 'tools.ts')];
-  const history = [{ ...first!, findingCount: 2 }, { ...last!, findingCount: 3 }];
+test('parts are labelled buttons, external ones dashed, and Sub-modules swaps chips for the summary', async () => {
+  const view = sampleView();
+  const roles = view.roles!.map((role) => (role.id === 'engine' ? { ...role, subModules: [{ name: 'Slice Pipeline', fileCount: 36 }] } : role));
   const screen = renderPage(false);
-  await screen.answer('architecture.get', sampleView({ findings: items.map((item) => ({ ...item, keptAsIs: item.key === 'c' })), history }));
-  expect(cell()).toContain('3items found2 open · 1 kept as-is1 more than 20d ago');
+  await screen.answer('architecture.get', { ...view, roles });
 
-  click(body('[data-finding-key="b"] button').find((el) => el.textContent?.trim() === 'Keep as-is'));
-  await screen.answer('architecture.act', sampleView({ findings: items.map((item) => ({ ...item, keptAsIs: item.key !== 'a' })), history }));
-  expect(cell()).toContain('3items found1 open · 2 kept as-is1 more than 20d ago');
-  unmountPages();
+  expect(node('engine').getAttribute('aria-label')).toBe('Project Engine, 3 trouble spots');
+  expect(node('docker').dataset.external).toBe('true');
+  expect(node('engine').textContent).toContain('Slice Pipeline36');
+  expect(node('engine').textContent).not.toContain('Runs pipelines');
+  click(btn('Sub-modules'));
+  expect(btn('Sub-modules')?.getAttribute('aria-pressed')).toBe('false');
+  expect(node('engine').textContent).not.toContain('Slice Pipeline');
+  expect(node('engine').textContent).toContain('Runs pipelines');
+});
 
-  const trimmed = renderPage(false);
-  await trimmed.answer('architecture.get', sampleView({ truncated: true, findings: items, history: [{ ...first!, findingCount: 50 }, { ...last!, findingCount: 42 }] }));
-  expect(cell()).toContain('42items found3 open · 39 not listed8 fewer than 20d ago');
-  expect(body('[data-verdict]')[0]?.textContent).toBe('At least 1 trouble spot needs attention, starting with runner.ts.');
+const detailView = sampleView({
+  roles: sampleView().roles!.map((role) => (role.id === 'engine' ? {
+    ...role,
+    owns: [{ label: 'Worktrees & merge queue' }],
+    staysOutOf: [{ label: 'Sign-in', detail: 'Host Server' }],
+    subModules: [{ name: 'Slice Pipeline', fileCount: 36 }],
+    patternIds: ['one-job'],
+  } : role)),
+  findings: [
+    { ...sampleView().findings[0]!, key: 'eng', path: 'packages/engine/src/runner.ts', partId: 'engine', why: 'Too many jobs.', quoteLine: 12 },
+    ...sampleView().findings,
+  ],
+});
 
-  click(btn('Keep as-is'));
-  await trimmed.answer('architecture.act', sampleView({
-    truncated: true, findings: items.map((item) => ({ ...item, keptAsIs: true })), history: [{ ...last!, findingCount: 42 }],
-  }));
-  expect(cell()).toContain('No open items shown · 3 kept as-is · 39 not listed');
-  expect(body('[data-verdict]')[0]?.textContent).toContain('Unlisted items may still need attention');
-  expect(text()).toContain('All listed items are marked "Keep as-is".');
+test('selecting a part opens its details; boundaries select, patterns and issues jump tabs, Fix with Lead drafts', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', detailView);
+  expect(document.body.querySelector('aside[aria-label$="details"]')).toBeNull();
+
+  click(node('engine'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=map&part=engine');
+  expect(node('engine').getAttribute('aria-pressed')).toBe('true');
+  const panel = () => document.body.querySelector('aside[aria-label$="details"]')!;
+  for (const fact of ['Worktrees & merge queue', 'Sign-in: Host Server', 'Slice Pipeline36', 'One job per orchestrator', 'Drifting', 'Too many jobs.', 'runner.ts:12']) {
+    expect(panel().textContent).toContain(fact);
+  }
+  expect(body('[data-part-finding]').map((el) => el.dataset.partFinding)).toEqual(['eng']);
+
+  click(body('[data-part-link="storage"]')[0]);
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=map&part=storage');
+  click(body('button[aria-label="Close details"]')[0]);
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=map');
+
+  click(node('engine'));
+  click(body('[data-part-pattern="one-job"]')[0]);
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=patterns&part=engine');
+  press(tab('System Map'));
+  click(btn('Inspect'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=issues&part=engine');
+  press(tab('System Map'));
+  click(btn('Fix with Lead'));
+  expect(pendingLeadDraft('p-a')).toContain('Too many jobs.');
+});
+
+test('an update leaves the map and tabs usable under a progress bar with Cancel', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView());
+
+  click(btn('Update'));
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }]);
+  expect(btn('Update')).toBeUndefined();
+  await screen.answer('architecture.act', sampleView());
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze' }]);
+
+  act(() => { vi.advanceTimersByTime(1_500); });
+  await screen.answer('architecture.get', sampleView({ checking: { active: true, total: 4, done: 1, files: [], startedAt: NOW, error: null } }));
+  expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('25');
+  expect(body('[data-role-node]')).toHaveLength(7);
+  expect(body('[role="tab"]')).toHaveLength(3);
+  click(btn('Cancel'));
+  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'cancel' });
+});
+
+test('a failed AI review reads in plain words and offers the Lead model setting', async () => {
+  const screen = renderPage(false);
+  const failed = sampleView({ checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: '429 usage limit reached {"request_id":"req_9"}' } });
+  await screen.answer('architecture.get', failed);
+  const alert = () => document.body.querySelector('[role="alert"]');
+  expect(alert()?.textContent).toContain('The AI model has hit its usage limit.');
+  expect(alert()?.textContent).toContain("You're seeing the last good map.");
+  expect(body('[data-role-node]')).toHaveLength(7);
+  expect(text()).not.toContain('req_9');
+
+  click(btn('Retry'));
+  await screen.answer('architecture.act', sampleView());
+  expect(alert()).toBeNull();
+  await screen.fail('architecture.act', 'Architecture review returned invalid JSON.');
+  await screen.answer('architecture.get', sampleView());
+  expect(alert()?.textContent).toContain('The AI sent back an incomplete answer.');
+
+  click(btn('Retry'));
+  await screen.answer('architecture.act', failed);
+  await screen.answer('architecture.act', failed);
+  click(btn('Use another model'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
 });
 
 test('a capped map that leaves out the finding just kept still offers its Undo', async () => {
-  const screen = renderPage(false);
+  const screen = renderPage(false, '?tab=issues');
   const first = { ...finding('a', 'trouble', 'runner.ts'), note: 'Later' };
   const second = finding('b', 'watch', 'hub.ts');
   await screen.answer('architecture.get', sampleView({ truncated: true, findings: [first] }));
@@ -263,19 +342,14 @@ test('a capped map that leaves out the finding just kept still offers its Undo',
   expect(btn('Undo')).toBeUndefined();
 });
 
-test('with nothing open it calls the code fine only after an AI quality check, and a new result forgets what was kept', async () => {
-  const unchecked = renderPage(false);
-  await unchecked.answer('architecture.get', sampleView({ review: null, findings: [], history: [] }));
-  expect(body('[data-verdict]')[0]?.textContent).toBe('Code quality has not been checked yet: no AI quality review has run.');
-  unmountPages();
-
-  const screen = renderPage(false);
+test('a new result forgets what was kept', async () => {
+  const screen = renderPage(false, '?tab=issues');
   const only = finding('a', 'trouble', 'runner.ts');
   await screen.answer('architecture.get', sampleView({ truncated: true, findings: [only] }));
   click(btn('Keep as-is'));
   await screen.answer('architecture.act', sampleView({ truncated: true, findings: [] }));
   expect(text()).toContain('1 item marked "Keep as-is"');
-  click(btn('Update map'));
+  click(btn('Update'));
   await screen.answer('architecture.act', sampleView({ truncated: true, findings: [], scannedAt: NOW }));
   expect(text()).not.toContain('marked "Keep as-is"');
 });
@@ -289,12 +363,11 @@ test('quality findings read in plain categories, show their quoted code on reque
     ...finding(kind, 'watch', `${kind}.ts`), kind, source: 'architect', quote: 'child.kill();', quoteLine: 7,
     costToOwner: 'Runs hang.', simplerAlternative: 'Use one runner.', status: idx === 0 ? 'may_be_fixed' : 'open',
   }));
-  const screen = renderPage(false);
+  const screen = renderPage(false, '?tab=issues');
   await screen.answer('architecture.get', sampleView({ findings }));
 
   // The gone one ranks last, so it never takes a top place.
   expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['over_complicated', 'poor_approach', 'competing_approaches']);
-  expect(document.body.querySelector('[data-worth-fixing]')?.textContent).toContain('5 open · 1 may be fixed');
   click(btn('Show 3 more items'));
   for (const [kind, label] of kinds) expect(document.body.querySelector(`[data-finding-key="${kind}"]`)?.textContent).toContain(label);
 
@@ -314,7 +387,7 @@ test('a review whose commit is gone never claims the whole project changed', asy
   expect(text()).not.toMatch(/files? changed/);
 });
 
-test('a slow progress read is never doubled up, and its finished answer brings back Update map', async () => {
+test('a slow progress read is never doubled up, and its finished answer brings back Update', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const screen = renderPage(false);
   const checking = { ...sampleView().checking, active: true, total: 3, startedAt: NOW };
@@ -325,7 +398,7 @@ test('a slow progress read is never doubled up, and its finished answer brings b
   expect(screen.calls('architecture.get')).toHaveLength(2);
   await screen.answer('architecture.get', sampleView());
   expect(btn('Cancel')).toBeUndefined();
-  expect(btn('Update map')).toBeDefined();
+  expect(btn('Update')).toBeDefined();
   act(() => { vi.advanceTimersByTime(10_000); });
   expect(screen.calls('architecture.get')).toHaveLength(2);
 });
@@ -334,7 +407,7 @@ test('after a dropped local analysis, retry resumes progress reads without start
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView());
-  click(btn('Update map'));
+  click(btn('Update'));
   await screen.answer('architecture.act', sampleView());
   act(() => { vi.advanceTimersByTime(1_500); });
   await screen.answer('architecture.get', sampleView({ checking: { ...sampleView().checking, active: true, total: 3, startedAt: NOW } }));
@@ -356,19 +429,19 @@ test('after a dropped local analysis, retry resumes progress reads without start
   await screen.answer('architecture.get', sampleView());
   expect(document.body.querySelector('[role="alert"]')).toBeNull();
   expect(btn('Cancel')).toBeUndefined();
-  expect(btn('Update map')).toBeDefined();
+  expect(btn('Update')).toBeDefined();
 });
 
 test('a review whose reply drops before any progress read stays pending until a status read settles it', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView());
-  click(btn('Update map'));
+  click(btn('Update'));
   await screen.answer('architecture.act', sampleView());
   await screen.fail('architecture.act', 'The connection to Relay was lost');
   await screen.fail('architecture.get', 'The connection to Relay was lost');
   expect(btn('Cancel')).toBeDefined();
-  expect(btn('Update map')).toBeUndefined();
+  expect(btn('Update')).toBeUndefined();
   expect(document.body.querySelector('[role="alert"]')).toBeNull();
 
   act(() => { vi.advanceTimersByTime(1_500); });
@@ -377,113 +450,12 @@ test('a review whose reply drops before any progress read stays pending until a 
   act(() => { vi.advanceTimersByTime(1_500); });
   await screen.answer('architecture.get', sampleView());
   expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze' }]);
-  expect(btn('Update map')).toBeDefined();
+  expect(btn('Update')).toBeDefined();
   expect(document.body.querySelector('[role="alert"]')).toBeNull();
 });
 
-test('says what the map could not cover, never claims slowed builds without history, and hides unfound conventions', async () => {
-  const screen = renderPage(false);
-  await screen.answer('architecture.get', sampleView({
-    truncated: true, historyUnavailable: true, hasBuildHistory: false,
-    reviewCommitId: null, review: null, patterns: [], patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 },
-  }));
-  const note = document.body.querySelector('[role="note"]')?.textContent;
-  expect(note).toContain('too large to show in full');
-  expect(note).toContain("Change history couldn't be read");
-  expect(note).toContain('no build history here yet');
-  expect(document.body.innerHTML).not.toMatch(/slowing builds/i);
-  expect(text()).toContain('Run Update map for an AI quality review');
-  expect(text()).not.toContain('to review');
-  expect(text()).not.toContain('Conventions');
-});
-
-test('Update map scans, then runs the AI review, with one Cancel while it runs', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  const screen = renderPage(false);
-  await screen.answer('architecture.get', sampleView());
-
-  click(btn('Update map'));
-  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }]);
-  expect(btn('Update map')).toBeUndefined();
-  await screen.answer('architecture.act', sampleView());
-  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze' }]);
-
-  act(() => { vi.advanceTimersByTime(1_500); });
-  await screen.answer('architecture.get', sampleView({ checking: { active: true, total: 3, done: 0, files: [], startedAt: NOW, error: null } }));
-  expect(document.body.querySelector('[role="progressbar"]')).not.toBeNull();
-  expect(body('button').filter((el) => el.textContent?.trim() === 'Cancel')).toHaveLength(1);
-  click(btn('Cancel'));
-  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'cancel' });
-});
-
-test('a failed AI review reads in plain words and offers the Lead model setting', async () => {
-  const screen = renderPage(false);
-  const failed = sampleView({ checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: '429 usage limit reached {"request_id":"req_9"}' } });
-  await screen.answer('architecture.get', failed);
-  const alert = () => document.body.querySelector('[role="alert"]');
-  expect(alert()?.textContent).toContain('The AI model has hit its usage limit.');
-  expect(text()).not.toContain('req_9');
-
-  click(btn('Retry'));
-  await screen.answer('architecture.act', sampleView());
-  expect(alert()).toBeNull();
-  await screen.fail('architecture.act', 'Architecture review returned invalid JSON.');
-  await screen.answer('architecture.get', sampleView());
-  expect(alert()?.textContent).toContain('The AI sent back an incomplete answer.');
-
-  click(btn('Try again'));
-  await screen.answer('architecture.act', failed);
-  await screen.answer('architecture.act', failed);
-  click(btn('Use another model'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
-});
-
-test('the parts diagram keeps every AI flow label, including ones that skip a band, and marks those no import confirms', async () => {
-  const screen = renderPage(false);
-  const view = sampleView();
-  const flows = [
-    ...view.flows!.map((flow) => (flow.id === 'server->docker' ? { ...flow, busy: true } : flow)),
-    { id: 'web->contract', fromRoleId: 'web', toRoleId: 'contract', label: 'Typed messages', busy: false, verified: true },
-  ];
-  await screen.answer('architecture.get', { ...view, flows });
-
-  expect(body('[data-blueprint-layout="stage"] [data-blueprint-tier]')).toHaveLength(4);
-  expect(body('[data-blueprint-layout="stage"] button[data-role-node]')).toHaveLength(7);
-  const pills = (layout: string) => body(`[data-blueprint-layout="${layout}"] [data-flow-pill]`);
-  const labels = (layout: string) => pills(layout).map((el) => el.textContent).sort();
-  expect(labels('stage')).toEqual(['ACP + stdio MCP? (unconfirmed)', 'Docker socket? (unconfirmed)', 'Live Views & RPCs (/ws)', 'Supervised IPC + leases? (unconfirmed)', 'WAL + >2 KB blobs']);
-  expect(body('[data-blueprint-unplaced] li').map((el) => el.textContent)).toEqual(['Web App & PWAShared ContractTyped messages']);
-  expect(labels('stack')).toEqual(['ACP + stdio MCP (unconfirmed)', 'Docker socket (unconfirmed)', 'Live Views & RPCs (/ws)', 'Supervised IPC + leases (unconfirmed)', 'Typed messages', 'WAL + >2 KB blobs']);
-  expect(document.body.querySelector('[data-unconfirmed-note]')?.textContent).toContain('found no import between those parts');
-  expect(text()).not.toContain('Shared with AI builders');
-
-  click(body('[data-blueprint-layout="stage"] button[data-role-node="engine"]')[0]);
-  expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
-});
-
-test('the stacked diagram joins only neighbouring cards, in the direction each connection runs, and names both ends of the rest', async () => {
-  const screen = renderPage(true);
-  const view = sampleView();
-  await screen.answer('architecture.get', { ...view, flows: view.flows!.map((flow) => (flow.id === 'web->server' ? { ...flow, fromRoleId: 'server', toRoleId: 'web' } : flow)) });
-  expect(body('[data-inline-flow]').map((el) => el.querySelector('.sr-only')?.textContent)).toEqual([
-    'Host Server & Auth to Web App & PWA: ', 'Host Server & Auth to Docker Sidecar: ', 'Project Engine to AI CLI Runners: ',
-  ]);
-  const listed = document.body.querySelector('[data-blueprint-layout="stack"] [data-blueprint-connections]')?.textContent;
-  expect(listed).toContain('Host Server & AuthProject EngineSupervised IPC + leases (unconfirmed)');
-  expect(listed).toContain('Project EngineSQLite & Blob StoreWAL + >2 KB blobs');
-});
-
-test('static connections read as Imports and name both endpoints when a card blocks the route', async () => {
-  const screen = renderPage(false);
-  await screen.answer('architecture.get', sampleView({ review: null, reviewCommitId: null, tiers: [], roles: [], flows: [], patterns: [] }));
-  const pills = body('[data-blueprint-layout="stage"] [data-flow-pill]');
-  expect(pills).toHaveLength(3);
-  expect(new Set(pills.map((el) => el.textContent))).toEqual(new Set(['Imports']));
-  expect(body('[data-blueprint-unplaced] li').map((el) => el.textContent)).toEqual(['Host ServerDatabase & FilesImports', 'Web AppShared TypesImports']);
-});
-
 test('conventions read as Good or Mixed and draft a Lead brief', async () => {
-  const screen = renderPage(false);
+  const screen = renderPage(false, '?tab=patterns');
   await screen.answer('architecture.get', sampleView());
 
   const section = document.body.querySelector('section#arch-patterns')!;
@@ -501,7 +473,7 @@ test('conventions read as Good or Mixed and draft a Lead brief', async () => {
 });
 
 test('an approach worth rethinking offers a Lead draft even when nothing drifts from it', async () => {
-  const screen = renderPage(false);
+  const screen = renderPage(false, '?tab=patterns');
   const view = sampleView();
   await screen.answer('architecture.get', { ...view, patterns: [{ ...view.patterns![0]!, status: 'rethink' }] });
 
@@ -527,7 +499,7 @@ test('the first mapping shows its checklist with Cancel in the header', async ()
 
 test('a checking poll cannot hide a failed Keep as-is request or change its retry', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  const screen = renderPage();
+  const screen = renderPage(false, '?tab=issues');
   const view = sampleView();
   const checking = { ...view.checking, active: true, total: 3, startedAt: NOW };
   await screen.answer('architecture.get', { ...view, checking });
@@ -542,18 +514,8 @@ test('a checking poll cannot hide a failed Keep as-is request or change its retr
   expect(actions).toEqual([actions[0], actions[0]]);
 });
 
-test('390px mobile stacks the same verdict, fixes, parts and conventions with one Update map', async () => {
-  const screen = renderPage(true);
-  await screen.answer('architecture.get', sampleView());
-
-  expect(body('nav[aria-label="Sections"] button').map((el) => el.textContent?.trim())).toEqual(['Fixes', 'Parts', 'Conventions']);
-  expect(body('[data-verdict]')).toHaveLength(1);
-  expect(body('[data-blueprint-layout="stack"] [data-blueprint-tier]')).toHaveLength(4);
-  expect(body('button').filter((el) => el.textContent?.trim() === 'Update map')).toHaveLength(1);
-});
-
-test('Worth fixing renders semantic AI badges, enriched Fix with Lead briefs, Show N more, and Keep as-is + Undo', async () => {
-  const screen = renderPage(false);
+test('Issues render semantic AI badges, enriched Fix with Lead briefs, Show N more, and Keep as-is + Undo', async () => {
+  const screen = renderPage(false, '?tab=issues');
   const semanticFindings: ArchView['findings'] = [
     {
       key: 'f-drift', kind: 'pattern_drift', label: 'Raw drift', severity: 'trouble', source: 'architect',
@@ -599,15 +561,6 @@ test('Worth fixing renders semantic AI badges, enriched Fix with Lead briefs, Sh
   click(Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('Show 8 more items')));
   expect(section.textContent).toContain('Show fewer');
 
-  const fixLeakBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-leak"] button'))
-    .find((el) => el.textContent?.includes('Review draft with Lead'));
-  click(fixLeakBtn);
-  expect(window.location.hash).toBe('#/p/p-a/lead');
-  expect(pendingLeadDraft('p-a')).toContain('Boundary leak');
-  expect(pendingLeadDraft('p-a')).toContain('owning part');
-  expect(pendingLeadDraft('p-a')).toContain('290 lines · 3 repairs');
-  expect(screen.calls('chat.send')).toEqual([]);
-
   const keepBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-dup"] button'))
     .find((el) => el.textContent?.trim() === 'Keep as-is');
   click(keepBtn);
@@ -620,164 +573,37 @@ test('Worth fixing renders semantic AI badges, enriched Fix with Lead briefs, Sh
   const undoBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="kept-one"] button')).find((el) => el.textContent?.trim() === 'Undo');
   click(undoBtn);
   expect(screen.calls('architecture.act')[1]).toEqual({ op: 'keepAsIs', findingKey: 'kept-one', keptAsIs: false, note: 'Acceptable for now' });
-});
 
-test('?part= (and the old ?role=) drill-down: Parts rail, Owns vs Stays out of, AI steps only, key files, and only this part\'s conventions and fixes', async () => {
-  const drillView = sampleView({
-    roles: sampleView().roles!.map((role) => (role.id === 'engine' ? {
-      ...role,
-      overview: 'One worker per project that does the real building.',
-      owns: [{ label: 'The project database & saved blobs', detail: 'only writer' }, { label: 'Worktrees & merge queue' }],
-      staysOutOf: [{ label: 'Sign-in & access tokens', detail: 'Host Server' }, { label: 'The Docker socket', detail: 'Sidecar' }],
-      flowSteps: [
-        { order: 1, title: 'Wake & lease', summary: 'Host grants a slot', file: 'packages/engine/src/main.ts' },
-        { order: 2, title: 'Run each step', summary: 'Hands work to an AI CLI', file: 'packages/engine/src/pipeline/adapters.ts', tone: 'trouble' },
-      ],
-      patternIds: ['push-views', 'one-job'],
-    } : role)),
-    patterns: [
-      { ...sampleView().patterns![0]!, files: ['packages/web/src/Work.tsx'] },
-      { ...sampleView().patterns![1]!, files: ['packages/engine/src/runner.ts'] },
-    ],
-    findings: [
-      ...sampleView().findings,
-      {
-        key: 'eng-drift', kind: 'pattern_drift', label: 'Pattern drift', severity: 'trouble', source: 'architect',
-        subject: 'pipeline/adapters.ts', path: 'packages/engine/src/pipeline/adapters.ts', partId: 'engine',
-        why: '40+ helpers for three runner dialects in one file.', stats: '1,086 lines · 4 failed builds',
-        linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: null,
-      },
-    ],
-  });
-
-  setPhone(false);
-  window.location.hash = '#/p/p-a/architecture';
-  window.history.pushState(null, '', '#/p/p-a/architecture?role=engine');
-  const desktop = renderOnWire(<Architecture projectId="p-a" />);
-  await desktop.answer('architecture.get', drillView);
-  const rail = document.body.querySelector('aside[aria-label="Parts"]')!;
-  expect(rail.textContent).toContain('Optional');
-  expect(rail.textContent).toContain('External');
-  expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Project Engine');
-  expect(document.body.querySelector('[data-boundary-col="owns"]')?.textContent).toContain('only writer');
-  expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('Host Server');
-  expect(document.body.querySelector('[data-flow-step="2"]')?.textContent).toContain('pipeline/adapters.ts');
-  expect(body('[data-role-pattern]').map((el) => el.dataset.rolePattern)).toEqual(['one-job']);
-  expect(body('[data-key-file]').map((el) => el.textContent)).toEqual([
-    'src/runner.ts842 lines · 14 edits · 4 repairs', 'src/tools.ts520 lines · 12 edits', 'src/router.ts480 lines · 2 edits',
-  ]);
-  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['eng-drift']);
-
-  // External part with partId: null opens cleanly in the Parts rail
-  click(Array.from(rail.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => el.textContent?.includes('Docker Sidecar')));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?part=docker');
-  expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Docker Sidecar');
-  expect(document.body.querySelector('[data-key-file]')).toBeNull();
-  // No AI-written steps means no process section at all, never one guessed from folders.
-  expect(text()).not.toContain('How work moves through it');
-  click(document.body.querySelector('button[aria-label="Back to Architecture"]'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture');
-  unmountPages();
-
-  // 390px mobile pushes DrillPage with Back to Architecture
-  setPhone(true);
-  window.location.hash = '#/p/p-a/architecture?part=engine';
-  const mobile = renderOnWire(<Architecture projectId="p-a" />);
-  await mobile.answer('architecture.get', drillView);
-  expect(document.body.querySelector('aside[aria-label="Parts"]')).toBeNull();
-  expect(document.body.querySelector('button[aria-label="Back to Architecture"]')).not.toBeNull();
-  expect(document.body.querySelector('[data-boundary-col="owns"]')?.textContent).toContain('The project database & saved blobs');
-  expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('The Docker socket');
-});
-
-test('two parts sharing one folder list only their own files and fixes', async () => {
-  setPhone(false);
-  window.location.hash = '#/p/p-a/architecture?part=engine-tools';
-  const screen = renderOnWire(<Architecture projectId="p-a" />);
-  const view = sampleView();
-  const engine = view.roles!.find((role) => role.id === 'engine')!;
-  await screen.answer('architecture.get', {
-    ...view,
-    roles: [...view.roles!, { ...engine, id: 'engine-tools', name: 'Tools', paths: ['packages/engine/src/tools.ts'] }],
-    findings: [{ ...view.findings[0]!, key: 'elsewhere', path: 'packages/engine/src/runner.ts', partId: 'engine' }],
-  });
-
-  expect(body('[data-key-file]').map((el) => el.dataset.keyFile)).toEqual(['packages/engine/src/tools.ts']);
-  expect(body('[data-finding-key]')).toHaveLength(0);
-});
-
-test('?part=root shows only findings and patterns belonging to Repo Tools', async () => {
-  setPhone(false);
-  window.location.hash = '#/p/p-a/architecture?part=root';
-  const screen = renderOnWire(<Architecture projectId="p-a" />);
-  const view = sampleView();
-  const path = 'scripts/release.ts';
-  await screen.answer('architecture.get', {
-    ...view,
-    parts: [...view.parts, { ...view.parts[1]!, id: 'root', name: 'Repo Tools', path: '.', topFiles: [fileMetric(path, 'release.ts', 'root', 'scripts/', 706, 5, 3, 'trouble', '706 lines')] }],
-    findings: [...view.findings, { ...view.findings[0]!, key: 'release', subject: 'release.ts', path, partId: 'root' }],
-    patterns: [
-      { ...view.patterns![0]!, id: 'release-checks', files: [path] },
-      { ...view.patterns![1]!, files: ['packages/engine/src/runner.ts'], driftingFiles: ['packages/server/src/subscriptions.ts'] },
-    ],
-  });
-
-  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['release']);
-  expect(body('[data-role-pattern]').map((el) => el.dataset.rolePattern)).toEqual(['release-checks']);
-});
-
-test('a part with another part nested inside it lists only its own files, conventions and fixes', async () => {
-  const view = sampleView();
-  const [main, big] = ['src/index.ts', 'src/ui/big.ts'];
-  const base = view.parts[0]!;
-  const nested: ArchView = {
-    ...view,
-    roles: [],
-    parts: [
-      { ...base, id: 'src', name: 'Source', path: 'src', topFiles: [fileMetric(main, 'index.ts', 'src', '', 20, 1, 0, 'calm', '20 lines')] },
-      { ...base, id: 'src/ui', name: 'UI', path: 'src/ui', topFiles: [fileMetric(big, 'big.ts', 'src/ui', '', 900, 5, 3, 'trouble', '900 lines')] },
-    ],
-    patterns: [{ ...view.patterns![0]!, id: 'entry', files: [main] }, { ...view.patterns![0]!, id: 'views', files: [big] }],
-    findings: [
-      { ...view.findings[0]!, key: 'big', path: big, partId: 'src/ui' },
-      { ...view.findings[0]!, key: 'index-doc', path: 'src/README.md', partId: null },
-      { ...view.findings[0]!, key: 'ui-doc', path: 'src/ui/README.md', partId: null },
-    ],
-  };
-  const shown = () => ({
-    files: body('[data-key-file]').map((el) => el.dataset.keyFile),
-    conventions: body('[data-role-pattern]').map((el) => el.dataset.rolePattern),
-    fixes: body('[data-finding-key]').map((el) => el.dataset.findingKey),
-  });
-  setPhone(false);
-  window.location.hash = '#/p/p-a/architecture?part=src';
-  const screen = renderOnWire(<Architecture projectId="p-a" />);
-  await screen.answer('architecture.get', nested);
-  expect(shown()).toEqual({ files: [main], conventions: ['entry'], fixes: ['index-doc'] });
-
-  click(body('aside[aria-label="Parts"] [role="option"]').find((el) => el.textContent?.includes('UI')));
-  expect(shown()).toEqual({ files: [big], conventions: ['views'], fixes: ['big', 'ui-doc'] });
+  const fixLeakBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-leak"] button'))
+    .find((el) => el.textContent?.includes('Review draft with Lead'));
+  click(fixLeakBtn);
+  expect(window.location.hash).toBe('#/p/p-a/lead');
+  expect(pendingLeadDraft('p-a')).toContain('Boundary leak');
+  expect(pendingLeadDraft('p-a')).toContain('owning part');
+  expect(pendingLeadDraft('p-a')).toContain('290 lines · 3 repairs');
+  expect(screen.calls('chat.send')).toEqual([]);
 });
 
 test('renders first-run, disabled and load-failure states', async () => {
   const firstRun = renderPage(false);
   await firstRun.answer('architecture.get', emptyView());
-  expect(text()).toContain('See how your project fits together');
-  click(btn('Map this project'));
+  expect(text()).toContain('No map yet');
+  click(btn('Map this codebase'));
   expect(firstRun.calls('architecture.act')).toEqual([{ op: 'scan' }]);
   unmountPages();
 
   const disabled = renderPage(false);
   await disabled.answer('architecture.get', emptyView({ enabled: false }));
   expect(text()).toContain('Architecture map is off');
-  expect((btn('Update map') as HTMLButtonElement | undefined)?.disabled).toBe(true);
+  expect((btn('Update') as HTMLButtonElement | undefined)?.disabled).toBe(true);
+  expect(body('[role="tab"]')).toHaveLength(0);
   click(btn('Open settings'));
   expect(window.location.hash).toBe('#/p/p-a/settings?tab=general');
   window.location.hash = '#/p/p-a/architecture';
   click(btn('Enable architecture map'));
   expect(disabled.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }]);
   await disabled.answer('architecture.act', sampleView({ enabled: true }));
-  expect(text()).toContain('515files scanned');
+  expect(text()).toContain('System Map');
   unmountPages();
 
   const broken = renderPage(false);

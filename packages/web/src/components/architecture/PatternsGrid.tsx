@@ -23,7 +23,7 @@ const mixedCountOf = (pattern: ArchitecturePattern): number =>
   pattern.driftCount > 0 ? pattern.driftCount : pattern.driftingFiles.length;
 
 /** `Good`, `Worth rethinking`, or how many files do it differently. */
-export function conventionStatusOf(pattern: ArchitecturePattern): string {
+function conventionStatusOf(pattern: ArchitecturePattern): string {
   if (pattern.status !== 'mixed') return pattern.status === 'good' ? 'Good' : 'Worth rethinking';
   const count = mixedCountOf(pattern);
   return count > 0 ? `Mixed in ${count} ${count === 1 ? 'file' : 'files'}` : 'Mixed';
@@ -52,7 +52,7 @@ function buildPatternBrief(pattern: ArchitecturePattern): string {
   return lines.join('\n');
 }
 
-export const draftPatternReview = (projectId: string, pattern: ArchitecturePattern): void =>
+const draftPatternReview = (projectId: string, pattern: ArchitecturePattern): void =>
   enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern));
 
 function PatternCard({ projectId, pattern }: {

@@ -1,31 +1,24 @@
 import type { RpcInput } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArchitecturePartDrill, resolveDrillTarget } from '../components/architecture/ArchitecturePartDrill';
-import { HealthStrip } from '../components/architecture/HealthStrip';
-import { CheckingCard, CoverageNotice, ReviewErrorCard, reviewErrorCopy } from '../components/architecture/MapStatus';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CheckingCard, reviewErrorCopy, UpdateFailedCard } from '../components/architecture/MapStatus';
+import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import { PatternsGrid } from '../components/architecture/PatternsGrid';
-import { SystemBlueprint } from '../components/architecture/SystemBlueprint';
-import type { ArchitectureFinding, ArchitectureView } from '../components/architecture/tone';
+import { resolveMapData } from '../components/architecture/system-map-layout';
+import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
+import { isOpenFinding, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
 import { WorthFixingList } from '../components/architecture/WorthFixingList';
-import { Button, ButtonGroup } from '../components/relay/Button';
+import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
-import { Icon } from '../components/relay/Icon';
+import { Icon, Spinner } from '../components/relay/Icon';
 import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
-import { Page } from '../components/relay/Templates';
+import { MobileTabBar, Tabs, TabViewport } from '../components/relay/Tabs';
+import { CanvasPage, Page } from '../components/relay/Templates';
 import { ago } from '../components/work-index';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useTransport } from '../transport/react';
-import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
-const SECTIONS = [
-  { id: 'fixes', label: 'Fixes' },
-  { id: 'blueprint', label: 'Parts' },
-  { id: 'patterns', label: 'Conventions' },
-] as const;
-type Section = (typeof SECTIONS)[number];
-type SectionId = Section['id'];
 type Loaded =
   | { readonly status: 'loading' }
   | { readonly status: 'ready'; readonly view: ArchitectureView }
@@ -33,9 +26,10 @@ type Loaded =
 type ArchitectureAction = RpcInput<'architecture.act'>;
 type SingleAction = Extract<ArchitectureAction, { readonly op: 'scan' | 'cancel' | 'keepAsIs' | 'setEnabled' }>;
 type BusyAction = 'scan' | 'keep' | 'enable' | 'cancel';
-/** The two halves of `Update map`: the free scan, then the AI review. */
+/** The two halves of `Update`: the free scan, then the AI review. */
 type Updating = 'scan' | 'analyze';
-type ActionFailure = { readonly message: string; readonly review: boolean; readonly retry: () => void };
+/** `update` failures are shown over the last good map; `review` ones are settled by the next status read. */
+type ActionFailure = { readonly message: string; readonly update: boolean; readonly review: boolean; readonly retry: () => void };
 /** An AI review whose reply was lost or refused before its outcome was known. */
 type Unsettled = { readonly failure: ActionFailure; readonly reviewedAt: number | null };
 type LeadState = { readonly phase: 'idle' | 'sending' | 'sent' } | { readonly phase: 'failed'; readonly text: string };
@@ -43,7 +37,8 @@ type LeadState = { readonly phase: 'idle' | 'sending' | 'sent' } | { readonly ph
 const POLL_MS = 1_500;
 /** Failed progress reads in a row, each waiting twice as long as the last, before the page stops and offers a retry. */
 const MAX_POLL_FAILURES = 5;
-const anchorId = (id: SectionId) => `arch-${id}`;
+const TAB_ORDER = ['map', 'patterns', 'issues'] as const;
+type ArchitectureTab = (typeof TAB_ORDER)[number];
 const busyNameOf = (op: SingleAction['op']): BusyAction => (op === 'keepAsIs' ? 'keep' : op === 'setEnabled' ? 'enable' : op);
 const ACTION_ERRORS: Readonly<Record<SingleAction['op'], string>> = {
   scan: "Couldn't update the map.",
@@ -52,52 +47,24 @@ const ACTION_ERRORS: Readonly<Record<SingleAction['op'], string>> = {
   setEnabled: "Couldn't turn on the architecture map.",
 };
 
-/** Architecture (`#/p/<id>/architecture`): verdict and top fixes, how the parts fit together, conventions spotted in code, and drill-down. */
+/** Architecture (`#/p/<id>/architecture`): the system map, the patterns spotted in the code and the issues worth fixing. */
 export function Architecture({ projectId }: { readonly projectId: string }) {
   return <ProjectArchitecture key={projectId} projectId={projectId} />;
 }
 
 function ArchitectureLoading() {
   return (
-    <div aria-busy="true" className="flex flex-col gap-6 tabular-nums">
+    <div aria-busy="true" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 p-4">
       <span role="status" className="sr-only">Loading architecture map…</span>
-      <div className="grid grid-cols-1 overflow-hidden rounded-[var(--radius-lg)] border border-edge bg-card md:grid-cols-[1.15fr_1fr_1fr]">
-        {[0, 1, 2].map((cell) => (
-          <div key={cell} className={cell > 0 ? 'flex flex-col gap-2.5 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l' : 'flex flex-col gap-2.5 px-5 py-4'}>
-            <Skeleton className="h-3 w-24" /><Skeleton className="h-8 w-20" /><Skeleton className="h-2.5 w-full" />
-          </div>
-        ))}
-      </div>
-      <div className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-edge bg-card p-4">
-        <Skeleton className="h-4 w-44" />
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
-          <Skeleton className="h-24 w-full" /><Skeleton className="h-24 w-full" /><Skeleton className="hidden h-24 w-full md:block" />
-        </div>
-      </div>
+      <Skeleton className="h-16 w-72" />
+      <Skeleton className="h-28 w-72" />
+      <div className="flex gap-3"><Skeleton className="h-14 w-36" /><Skeleton className="h-14 w-36" /></div>
     </div>
   );
 }
 
-function SectionJumpNav({ sections, active, onJump }: { readonly sections: readonly Section[]; readonly active: SectionId; readonly onJump: (id: SectionId) => void }) {
-  return (
-    <nav aria-label="Sections" className="flex shrink-0 items-center gap-4 overflow-x-auto border-b border-hairline px-4 scrollbar-none md:gap-5 md:px-6">
-      {sections.map((s) => (
-        <button
-          key={s.id} type="button" aria-current={s.id === active ? 'true' : undefined} onClick={() => onJump(s.id)}
-          className={cn(
-            'cursor-pointer py-2.5 text-[13px] whitespace-nowrap outline-none transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary',
-            s.id === active ? 'font-medium text-foreground shadow-[inset_0_-2px_0_var(--primary)]' : 'text-muted-foreground hover:text-foreground',
-          )}
-        >
-          {s.label}
-        </button>
-      ))}
-    </nav>
-  );
-}
-
-/** When the map was last refreshed; the summary says when the AI last checked quality. The count is of files the next
- *  review covers, not files changed: when the reviewed commit is gone, the engine lists every file. */
+/** When the map was last refreshed. The count is of files the next review covers, not files changed: when the reviewed
+ *  commit is gone, the engine lists every file. */
 function freshnessOf(view: ArchitectureView, scannedAt: number): string {
   const facts = [`Updated ${ago(scannedAt)}`];
   const toReview = view.review ? view.changedFilesSinceReview : 0;
@@ -105,38 +72,39 @@ function freshnessOf(view: ArchitectureView, scannedAt: number): string {
   return facts.join(' · ');
 }
 
-function HeaderMeta({ view, scannedAt }: { readonly view: ArchitectureView; readonly scannedAt: number }) {
-  return (
-    <>
-      <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', view.checking.error ? 'bg-warning' : 'bg-success')} />
-      <span className="truncate tabular-nums">{freshnessOf(view, scannedAt)}</span>
-    </>
-  );
+const mappedOf = (view: ArchitectureView | null): ArchitectureView | null => (view?.enabled && view.hasSnapshot ? view : null);
+
+function tabItems(phone: boolean, openCount: number) {
+  return [
+    { value: 'map', label: phone ? 'Map' : 'System Map' },
+    { value: 'patterns', label: phone ? 'Patterns' : 'Design & Patterns' },
+    { value: 'issues', label: 'Issues', count: openCount },
+  ];
 }
 
-function ArchitectureHeader(props: {
-  readonly phone: boolean; readonly view: ArchitectureView | null; readonly active: boolean; readonly busyAction: BusyAction | null;
-  readonly sections: readonly Section[] | null; readonly activeSection: SectionId; readonly onJump: (id: SectionId) => void;
+function headerMeta(mapped: ArchitectureView | null, active: boolean): ReactNode {
+  if (active && mapped) return <><Spinner size={14} className="shrink-0 text-primary" /><span className="truncate text-foreground">Updating map &amp; patterns…</span></>;
+  if (!mapped || mapped.scannedAt === null) return undefined;
+  return <span className="truncate tabular-nums">{freshnessOf(mapped, mapped.scannedAt)}</span>;
+}
+
+function HeaderButton({ phone, active, disabled, cancelling, onUpdate, onCancel }: {
+  readonly phone: boolean; readonly active: boolean; readonly disabled: boolean; readonly cancelling: boolean;
   readonly onUpdate: () => void; readonly onCancel: () => void;
 }) {
-  const { view, busyAction } = props;
-  const mapped = view?.enabled && view.hasSnapshot ? view : null;
-  const button = props.active
-    ? <Button size="sm" icon="x" loading={busyAction === 'cancel'} onClick={props.onCancel}>Cancel</Button>
-    : <Button size="sm" icon="refresh-cw" disabled={mapped === null || busyAction !== null} onClick={props.onUpdate}>Update map</Button>;
-  const meta = mapped && mapped.scannedAt !== null ? <HeaderMeta view={mapped} scannedAt={mapped.scannedAt} /> : undefined;
+  if (active) return <Button size="sm" loading={cancelling} onClick={onCancel}>Cancel</Button>;
+  if (phone) return <IconButton icon="refresh-cw" label="Update" disabled={disabled} onClick={onUpdate} />;
+  return <Button size="sm" icon="refresh-cw" disabled={disabled} onClick={onUpdate}>Update</Button>;
+}
+
+/** A thin bar under the header while the map updates; the tabs beneath stay usable. */
+function UpdateProgress({ checking }: { readonly checking: ArchitectureView['checking'] }) {
+  // The scan reports no progress of its own, so it shows a short stub until the review does.
+  const pct = checking.progressPct ?? (checking.total > 0 ? Math.round((checking.done / checking.total) * 100) : 10);
   return (
-    <>
-      {props.phone ? (
-        <>
-          <PageHeader title="Architecture" actions={button} />
-          {meta && <div className="flex shrink-0 items-center gap-1.5 border-b border-hairline px-4 py-2.5 text-xs text-muted-foreground">{meta}</div>}
-        </>
-      ) : (
-        <PageHeader title="Architecture" meta={meta} actions={button} />
-      )}
-      {props.sections && <SectionJumpNav sections={props.sections} active={props.activeSection} onJump={props.onJump} />}
-    </>
+    <div role="progressbar" aria-label="Update progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-0.5 shrink-0 bg-track">
+      <i className="block h-full bg-primary transition-[width] duration-200" style={{ width: `${Math.min(100, pct)}%` }} />
+    </div>
   );
 }
 
@@ -148,20 +116,17 @@ const FailureNotice = ({ message, onRetry }: { readonly message: string; readonl
   </div>
 );
 
-function ArchitectureBody(props: {
-  readonly projectId: string; readonly loaded: Loaded; readonly selectedPartId: string | null;
-  readonly busyAction: BusyAction | null; readonly reviewError: string | null;
-  readonly onRetryLoad: () => void; readonly onEnable: () => void; readonly onScan: () => void;
-  readonly onUpdate: () => void; readonly onAskLead: (text: string) => void;
-  readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
+/** What stands in for the workspace until there is a map. */
+function ArchitectureStart({ projectId, loaded, busyAction, onRetryLoad, onEnable, onScan, onAskLead }: {
+  readonly projectId: string; readonly loaded: Loaded; readonly busyAction: BusyAction | null;
+  readonly onRetryLoad: () => void; readonly onEnable: () => void; readonly onScan: () => void; readonly onAskLead: (text: string) => void;
 }) {
-  const { projectId, loaded, busyAction } = props;
   if (loaded.status === 'loading') return <ArchitectureLoading />;
   if (loaded.status === 'failed') {
     return (
       <EmptyState
         tone="error" icon="triangle-alert" title="Couldn't read the code" description="Relay couldn't load the map for this project. Try again, or ask Lead to look into it."
-        action={<ButtonGroup><Button icon="refresh-cw" onClick={props.onRetryLoad}>Try again</Button><Button variant="ghost" onClick={() => props.onAskLead('The Architecture page failed to load. Please inspect why.')}>Ask Lead</Button></ButtonGroup>}
+        action={<ButtonGroup><Button icon="refresh-cw" onClick={onRetryLoad}>Try again</Button><Button variant="ghost" onClick={() => onAskLead('The Architecture page failed to load. Please inspect why.')}>Ask Lead</Button></ButtonGroup>}
       />
     );
   }
@@ -170,73 +135,99 @@ function ArchitectureBody(props: {
     return (
       <EmptyState
         icon="network" title="Architecture map is off"
-        description="Turn it on to see your project's parts, the conventions in its code and the spots worth fixing."
-        action={<ButtonGroup><Button variant="primary" icon="network" loading={busyAction === 'enable'} onClick={props.onEnable}>Enable architecture map</Button><Button variant="ghost" onClick={() => navigate(projectHref(projectId, 'settings', { tab: 'general' }))}>Open settings</Button></ButtonGroup>}
+        description="Turn it on to see your project's parts, the patterns in its code and the spots worth fixing."
+        action={<ButtonGroup><Button variant="primary" icon="network" loading={busyAction === 'enable'} onClick={onEnable}>Enable architecture map</Button><Button variant="ghost" onClick={() => navigate(projectHref(projectId, 'settings', { tab: 'general' }))}>Open settings</Button></ButtonGroup>}
       />
     );
   }
-  if (!view.hasSnapshot) {
-    if (view.checking.active) return <CheckingCard checking={view.checking} />;
-    return (
-      <EmptyState
-        icon="map" title="See how your project fits together" description="Relay reads your code and draws a simple map of its parts."
-        action={<Button variant="primary" icon="map" loading={busyAction === 'scan'} onClick={props.onScan}>Map this project</Button>}
-      />
-    );
-  }
+  if (view.checking.active) return <CheckingCard checking={view.checking} />;
   return (
-    <div className="flex flex-col gap-10 pb-8">
-      {view.checking.active && <CheckingCard checking={view.checking} />}
-      {props.reviewError !== null && <ReviewErrorCard error={props.reviewError} onRetry={props.onUpdate} />}
-      <div id="arch-fixes" className="flex scroll-mt-4 flex-col gap-4">
-        <HealthStrip view={view} />
-        <CoverageNotice view={view} />
-        <WorthFixingList projectId={projectId} findings={view.findings} busyAction={busyAction !== null} onKeepAsIs={props.onKeepAsIs} />
-      </div>
-      <SystemBlueprint view={view} selectedRoleId={props.selectedPartId} onSelectRole={(part) => navigate(projectHref(projectId, 'architecture', { part }))} />
-      <PatternsGrid projectId={projectId} patterns={view.patterns ?? []} />
-    </div>
+    <EmptyState
+      icon="network" title="No map yet" description="Relay reads the code and draws its parts, patterns and issues. Nothing in the project changes."
+      action={<Button variant="primary" loading={busyAction === 'scan'} onClick={onScan}>Map this codebase</Button>}
+    />
   );
 }
 
-function useSectionTracking(sections: readonly Section[] | null) {
-  const [activeSection, setActiveSection] = useState<SectionId>('fixes');
-  const scrollingRef = useRef(false);
-  const count = sections?.length ?? 0;
-  const onJump = useCallback((id: SectionId) => {
-    setActiveSection(id);
-    scrollingRef.current = true;
-    const target = document.getElementById(anchorId(id));
-    if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    globalThis.setTimeout(() => { scrollingRef.current = false; }, 400);
-  }, []);
+/** A row to scroll to once the tab holding it is drawn. */
+type Focus = { readonly attribute: 'findingKey' | 'patternId'; readonly value: string };
+
+function useScrollTo(focus: Focus | null, tab: ArchitectureTab) {
   useEffect(() => {
-    if (count === 0 || typeof IntersectionObserver === 'undefined') return;
-    const nodes = SECTIONS.map((s) => document.getElementById(anchorId(s.id))).filter((el): el is HTMLElement => el !== null);
-    if (nodes.length === 0) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (scrollingRef.current) return;
-      const topId = entries.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0]?.target.id.replace(/^arch-/, '') as SectionId | undefined;
-      if (topId !== undefined && SECTIONS.some((s) => s.id === topId)) setActiveSection(topId);
-    }, { rootMargin: '-15% 0px -65% 0px', threshold: 0 });
-    for (const node of nodes) observer.observe(node);
-    return () => observer.disconnect();
-  }, [count]);
-  return { activeSection, onJump };
+    if (!focus) return;
+    const name = focus.attribute === 'findingKey' ? 'data-finding-key' : 'data-pattern-id';
+    const row = Array.from(document.querySelectorAll<HTMLElement>(`[${name}]`)).find((each) => each.dataset[focus.attribute] === focus.value);
+    row?.scrollIntoView?.({ block: 'center' });
+  }, [focus, tab]);
 }
 
-function ArchitectureNotices({ projectId, failure, retryPoll, lead, onRetryLead }: {
-  readonly projectId: string; readonly failure: { readonly message: string; readonly retry: (() => void) | undefined } | null;
-  readonly retryPoll: (() => void) | null;
-  readonly lead: LeadState; readonly onRetryLead: ((text: string) => void) | undefined;
-}) {
+/** The tab and part the URL names, and the ways to change them. */
+function useWorkspaceLocation(projectId: string) {
+  const { params } = useLocation();
+  const raw = params.get('tab');
+  const tab: ArchitectureTab = TAB_ORDER.find((each) => each === raw) ?? 'map';
+  const part = params.get('part');
+  const [focus, setFocus] = useState<Focus | null>(null);
+  useScrollTo(focus, tab);
+  const href = (next: ArchitectureTab, nextPart: string | null) => projectHref(projectId, 'architecture', { tab: next, ...(nextPart ? { part: nextPart } : {}) });
+  return {
+    tab, part, focus,
+    openTab: (next: string, to: Focus | null = null) => {
+      setFocus(to);
+      navigate(href(TAB_ORDER.find((each) => each === next) ?? 'map', part), { replace: true });
+    },
+    selectPart: (id: string | null) => navigate(href('map', id)),
+  };
+}
+
+type Workspace = ReturnType<typeof useWorkspaceLocation>;
+
+/** The part `?part=` names, by its own id or the scanned folder's. */
+function roleNamed({ roles }: ReturnType<typeof resolveMapData>, id: string | null) {
+  if (id === null) return null;
+  return roles.find((each) => each.id === id) ?? roles.find((each) => each.partId === id) ?? null;
+}
+
+function MapTab({ projectId, view, location, notices }: { readonly projectId: string; readonly view: ArchitectureView; readonly location: Workspace; readonly notices: ReactNode }) {
+  const data = useMemo(() => resolveMapData(view), [view]);
+  const role = roleNamed(data, location.part);
   return (
-    <>
-      {retryPoll && <FailureNotice message="Couldn't follow the update's progress." onRetry={retryPoll} />}
-      {failure && <FailureNotice message={failure.message} onRetry={failure.retry} />}
-      {lead.phase === 'failed' && <FailureNotice message="Couldn't send that to Lead." onRetry={onRetryLead && (() => onRetryLead(lead.text))} />}
-      {lead.phase === 'sent' && <p role="status" className="m-0 text-xs text-muted-foreground">Sent to Lead · <a className="text-foreground underline underline-offset-4" href={projectHref(projectId, 'lead')}>Open Lead chat</a></p>}
-    </>
+    <CanvasPage toolbar={notices}>
+      <div className="relative flex h-full min-h-0 flex-col md:flex-row">
+        <SystemMapCanvas data={data} selectedId={role?.id ?? null} onSelect={location.selectPart} />
+        {role && (
+          <PartDetailsPanel
+            projectId={projectId} view={view} data={data} role={role} onSelectPart={location.selectPart} onClose={() => location.selectPart(null)}
+            onOpenPattern={(id) => location.openTab('patterns', { attribute: 'patternId', value: id })}
+            onInspect={(key) => location.openTab('issues', { attribute: 'findingKey', value: key })}
+          />
+        )}
+      </div>
+    </CanvasPage>
+  );
+}
+
+function WorkspaceTab(props: {
+  readonly projectId: string; readonly view: ArchitectureView; readonly location: Workspace; readonly notices: ReactNode;
+  readonly busyAction: boolean; readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
+}) {
+  const { projectId, view, location, notices } = props;
+  if (location.tab === 'map') return <MapTab projectId={projectId} view={view} location={location} notices={notices} />;
+  const patterns = view.patterns ?? [];
+  return (
+    <Page>
+      {notices}
+      {location.tab === 'issues' ? (
+        <WorthFixingList
+          projectId={projectId} findings={view.findings} busyAction={props.busyAction} onKeepAsIs={props.onKeepAsIs}
+          focusKey={location.focus?.attribute === 'findingKey' ? location.focus.value : null}
+        />
+      ) : patterns.length > 0 ? (
+        <PatternsGrid projectId={projectId} patterns={patterns} />
+      ) : (
+        <EmptyState icon="layers" title="No patterns yet" description="The AI review lists the approaches it spots in your code here." />
+      )}
+    </Page>
   );
 }
 
@@ -351,7 +342,7 @@ function useArchitectureData(projectId: string) {
     setActionError(null);
     act(payload)
       .then((view) => onDone?.(view))
-      .catch(() => setActionError({ message: ACTION_ERRORS[payload.op], review: false, retry: () => run(payload, onDone) }))
+      .catch(() => setActionError({ message: ACTION_ERRORS[payload.op], update: payload.op === 'scan', review: false, retry: () => run(payload, onDone) }))
       .finally(() => setBusyAction(null));
   }, [act]);
 
@@ -374,7 +365,7 @@ function useArchitectureData(projectId: string) {
       // Once the engine has reported progress, its status determines the outcome even if the action reply is lost.
       if (review && reviewObserved.current) return;
       const message = review ? reviewErrorCopy(error instanceof Error ? error.message : '') : ACTION_ERRORS.scan;
-      const failure: ActionFailure = { message, review, retry: () => void update() };
+      const failure: ActionFailure = { message, update: true, review, retry: () => void update() };
       // The engine may be running a review it never reported: stay active until a status read says.
       if (review) {
         unsettled.current = { failure, reviewedAt };
@@ -410,61 +401,72 @@ function useArchitectureData(projectId: string) {
   return { loaded: shown, activeView, active, reviewError, retryPoll, busyAction, actionError, lead, loadView, runAct, updateMap, cancel, askLead, handleKeepAsIs };
 }
 
-/** On the overview a failed AI review has its own card. */
-function failureOf(data: ReturnType<typeof useArchitectureData>, hasReviewCard: boolean) {
+/** Failures other than an update's, which has its own card over the map. */
+function failureOf(data: ReturnType<typeof useArchitectureData>, mapped: boolean) {
   const { actionError, activeView, reviewError } = data;
-  if (actionError && !(actionError.review && hasReviewCard)) return { message: actionError.message, retry: activeView ? actionError.retry : undefined };
-  if (!actionError && reviewError !== null && activeView && !activeView.hasSnapshot) return { message: reviewErrorCopy(reviewError), retry: () => void data.updateMap() };
+  if (actionError) return actionError.update && mapped ? null : { message: actionError.message, retry: activeView ? actionError.retry : undefined };
+  if (reviewError !== null && activeView && !mapped) return { message: reviewErrorCopy(reviewError), retry: () => void data.updateMap() };
   return null;
 }
 
-/** The overview's jump-nav entries, or none while it shows no map. */
-function sectionsOf(view: ArchitectureView | null): readonly Section[] | null {
-  if (!view?.enabled || !view.hasSnapshot) return null;
-  return SECTIONS.filter((s) => s.id !== 'patterns' || (view.patterns ?? []).length > 0);
+/** Why the last update of a map that is still shown failed, or null. */
+function updateFailureOf({ actionError, reviewError, active }: ReturnType<typeof useArchitectureData>): string | null {
+  if (active) return null;
+  if (actionError?.update) return actionError.message;
+  return reviewError === null ? null : reviewErrorCopy(reviewError);
+}
+
+function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureData>, mapped: boolean): ReactNode {
+  const failure = failureOf(data, mapped);
+  const updateFailure = mapped ? updateFailureOf(data) : null;
+  const { retryPoll, lead } = data;
+  const quiet = lead.phase === 'idle' || lead.phase === 'sending';
+  if (![failure, updateFailure, retryPoll].some(Boolean) && quiet) return null;
+  return (
+    <div className="flex shrink-0 flex-col gap-2 has-[+*]:px-4 has-[+*]:pt-3">
+      {updateFailure !== null && <UpdateFailedCard cause={updateFailure} onRetry={() => void data.updateMap()} />}
+      {retryPoll && <FailureNotice message="Couldn't follow the update's progress." onRetry={retryPoll} />}
+      {failure && <FailureNotice message={failure.message} onRetry={failure.retry} />}
+      {lead.phase === 'failed' && <FailureNotice message="Couldn't send that to Lead." onRetry={data.loaded.status === 'failed' ? undefined : () => data.askLead(lead.text)} />}
+      {lead.phase === 'sent' && <p role="status" className="m-0 text-xs text-muted-foreground">Sent to Lead · <a className="text-foreground underline underline-offset-4" href={projectHref(projectId, 'lead')}>Open Lead chat</a></p>}
+    </div>
+  );
 }
 
 function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const phone = useMediaQuery(BELOW_MD);
-  const partParam = useLocation().params.get('part');
+  const location = useWorkspaceLocation(projectId);
   const data = useArchitectureData(projectId);
-  const { activeView } = data;
-  const drilledTarget = resolveDrillTarget(activeView, partParam);
-  const sections = drilledTarget ? null : sectionsOf(activeView);
-  const { activeSection, onJump } = useSectionTracking(sections);
-
-  const notices = (
-    <ArchitectureNotices
-      projectId={projectId} failure={failureOf(data, sections !== null && data.reviewError !== null)} retryPoll={data.retryPoll} lead={data.lead}
-      onRetryLead={data.loaded.status === 'failed' ? undefined : data.askLead}
-    />
-  );
-
-  if (phone && activeView && drilledTarget) {
-    return <ArchitecturePartDrill projectId={projectId} view={activeView} target={drilledTarget} phone notices={notices} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />;
-  }
-
+  const mapped = mappedOf(data.activeView);
+  const tabs = mapped && <Tabs items={tabItems(phone, mapped.findings.filter(isOpenFinding).length)} value={location.tab} onValueChange={(tab) => location.openTab(tab)} variant={phone ? 'touch' : 'bar'} />;
+  const notices = noticesOf(projectId, data, mapped !== null);
   return (
     <>
-      <ArchitectureHeader
-        phone={phone} view={activeView} active={data.active} busyAction={data.busyAction}
-        sections={sections} activeSection={activeSection} onJump={onJump}
-        onUpdate={() => void data.updateMap()} onCancel={data.cancel}
-      />
-      <Page gap={6}>
-        {notices}
-        {activeView && drilledTarget ? (
-          <ArchitecturePartDrill projectId={projectId} view={activeView} target={drilledTarget} phone={false} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />
-        ) : (
-          <ArchitectureBody
-            projectId={projectId} loaded={data.loaded} selectedPartId={partParam}
-            busyAction={data.busyAction} reviewError={data.reviewError}
-            onRetryLoad={() => void data.loadView()} onEnable={() => data.runAct({ op: 'setEnabled', enabled: true })}
-            onScan={() => data.runAct({ op: 'scan' })} onUpdate={() => void data.updateMap()}
-            onAskLead={data.askLead} onKeepAsIs={data.handleKeepAsIs}
+      <PageHeader
+        title="Architecture" tabs={phone ? undefined : tabs} meta={headerMeta(mapped, data.active)}
+        actions={(
+          <HeaderButton
+            phone={phone} active={data.active} disabled={mapped === null || data.busyAction !== null} cancelling={data.busyAction === 'cancel'}
+            onUpdate={() => void data.updateMap()} onCancel={data.cancel}
           />
         )}
-      </Page>
+      />
+      {phone && tabs && <MobileTabBar>{tabs}</MobileTabBar>}
+      {mapped && data.active && <UpdateProgress checking={mapped.checking} />}
+      {mapped ? (
+        <TabViewport order={TAB_ORDER} value={location.tab} className="flex min-h-0 flex-1 flex-col">
+          <WorkspaceTab projectId={projectId} view={mapped} location={location} notices={notices} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />
+        </TabViewport>
+      ) : (
+        <Page>
+          {notices}
+          <ArchitectureStart
+            projectId={projectId} loaded={data.loaded} busyAction={data.busyAction}
+            onRetryLoad={() => void data.loadView()} onEnable={() => data.runAct({ op: 'setEnabled', enabled: true })}
+            onScan={() => data.runAct({ op: 'scan' })} onAskLead={data.askLead}
+          />
+        </Page>
+      )}
     </>
   );
 }
