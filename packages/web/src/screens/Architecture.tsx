@@ -36,6 +36,8 @@ type BusyAction = 'scan' | 'keep' | 'enable' | 'cancel';
 /** The two halves of `Update map`: the free scan, then the AI review. */
 type Updating = 'scan' | 'analyze';
 type ActionFailure = { readonly message: string; readonly review: boolean; readonly retry: () => void };
+/** An AI review whose reply was lost or refused before its outcome was known. */
+type Unsettled = { readonly failure: ActionFailure; readonly reviewedAt: number | null };
 type LeadState = { readonly phase: 'idle' | 'sending' | 'sent' } | { readonly phase: 'failed'; readonly text: string };
 
 const POLL_MS = 1_500;
@@ -240,6 +242,31 @@ function ArchitectureNotices({ projectId, failure, retryPoll, lead, onRetryLead 
   );
 }
 
+/** A capped map can leave a just-kept finding out of its reply; it is listed again so its Undo stays. */
+function withKept(view: ArchitectureView, kept: readonly ArchitectureFinding[]): ArchitectureView {
+  if (!view.truncated) return view;
+  const listed = new Set(view.findings.map((finding) => finding.key));
+  const omitted = kept.filter((finding) => !listed.has(finding.key));
+  return omitted.length === 0 ? view : { ...view, findings: [...view.findings, ...omitted] };
+}
+
+/** `Keep as-is` and its Undo, with the view that lists what was kept on this visit. */
+function useKeepAsIs(loaded: Loaded, runAct: (payload: SingleAction, onDone: () => void) => void) {
+  const [kept, setKept] = useState<readonly ArchitectureFinding[]>([]);
+  const shown: Loaded = loaded.status === 'ready' ? { status: 'ready', view: withKept(loaded.view, kept) } : loaded;
+  const handleKeepAsIs = useCallback((finding: ArchitectureFinding) => {
+    const keptAsIs = !finding.keptAsIs;
+    runAct({ op: 'keepAsIs', findingKey: finding.key, keptAsIs, note: finding.note ?? null }, () => setKept((earlier) => {
+      const others = earlier.filter((each) => each.key !== finding.key);
+      return keptAsIs ? [...others, { ...finding, keptAsIs }] : others;
+    }));
+  }, [runAct]);
+  return { shown, activeView: shown.status === 'ready' ? shown.view : null, handleKeepAsIs };
+}
+
+const reviewErrorOf = (view: ArchitectureView | null, busy: boolean): string | null =>
+  busy ? null : (view?.checking.error ?? null);
+
 function useArchitectureData(projectId: string) {
   const socket = useTransport();
   const [loaded, setLoaded] = useState<Loaded>({ status: 'loading' });
@@ -248,14 +275,22 @@ function useArchitectureData(projectId: string) {
   const [pollLost, setPollLost] = useState(false);
   const [actionError, setActionError] = useState<ActionFailure | null>(null);
   const [lead, setLead] = useState<LeadState>({ phase: 'idle' });
+  const [reconciling, setReconciling] = useState(false);
+  const unsettled = useRef<Unsettled | null>(null);
   const requestSeq = useRef(0);
   const cancelRequested = useRef(false);
   const reviewObserved = useRef(false);
 
   const accept = useCallback((view: ArchitectureView) => {
+    // Any answer carries the review's status, so it settles one whose own reply never came.
+    const pending = unsettled.current;
+    unsettled.current = null;
+    setReconciling(false);
     if (view.checking.active) {
       reviewObserved.current = true;
       setActionError((failure) => failure?.review ? null : failure);
+    } else if (pending && !cancelRequested.current && (view.review?.reviewedAt ?? null) === pending.reviewedAt) {
+      setActionError((failure) => failure ?? pending.failure);
     }
     setLoaded({ status: 'ready', view });
     setPollLost(false);
@@ -277,10 +312,9 @@ function useArchitectureData(projectId: string) {
 
   useEffect(() => { void loadView(); }, [loadView]);
 
-  const activeView = loaded.status === 'ready' ? loaded.view : null;
-  const isChecking = activeView?.checking.active === true;
+  const isChecking = loaded.status === 'ready' && loaded.view.checking.active;
   // The AI review's progress only shows in reads made while it runs.
-  const following = isChecking || updating === 'analyze';
+  const following = isChecking || updating === 'analyze' || reconciling;
   const polling = following && !pollLost;
 
   // The next read is booked once the last one settles, so a slow engine is never asked twice at once and its answer always counts.
@@ -305,13 +339,15 @@ function useArchitectureData(projectId: string) {
     // An action's answer is newer than any read still in flight.
     requestSeq.current += 1;
     accept(view);
+    return view;
   }, [socket, projectId, accept]);
 
-  const runAct = useCallback(function run(payload: SingleAction) {
+  const runAct = useCallback(function run(payload: SingleAction, onDone?: () => void) {
     setBusyAction(busyNameOf(payload.op));
     setActionError(null);
     act(payload)
-      .catch(() => setActionError({ message: ACTION_ERRORS[payload.op], review: false, retry: () => run(payload) }))
+      .then(() => onDone?.())
+      .catch(() => setActionError({ message: ACTION_ERRORS[payload.op], review: false, retry: () => run(payload, onDone) }))
       .finally(() => setBusyAction(null));
   }, [act]);
 
@@ -320,9 +356,11 @@ function useArchitectureData(projectId: string) {
     reviewObserved.current = false;
     setActionError(null);
     let phase: Updating = 'scan';
+    let reviewedAt: number | null = null;
     setUpdating(phase);
     try {
-      await act({ op: 'scan' });
+      const scanned = await act({ op: 'scan' });
+      reviewedAt = scanned.review?.reviewedAt ?? null;
       if (cancelRequested.current) return;
       phase = 'analyze';
       setUpdating(phase);
@@ -332,7 +370,12 @@ function useArchitectureData(projectId: string) {
       // Once the engine has reported progress, its status determines the outcome even if the action reply is lost.
       if (review && reviewObserved.current) return;
       const message = review ? reviewErrorCopy(error instanceof Error ? error.message : '') : ACTION_ERRORS.scan;
-      setActionError((failure) => failure ?? { message, review, retry: () => void update() });
+      const failure: ActionFailure = { message, review, retry: () => void update() };
+      // The engine may be running a review it never reported: stay active until a status read says.
+      if (review) {
+        unsettled.current = { failure, reviewedAt };
+        setReconciling(true);
+      } else setActionError((earlier) => earlier ?? failure);
       void loadView(true);
     } finally {
       setUpdating(null);
@@ -353,17 +396,14 @@ function useArchitectureData(projectId: string) {
       .catch(() => setLead({ phase: 'failed', text }));
   }, [socket, projectId, lead.phase]);
 
-  const handleKeepAsIs = useCallback(
-    (finding: ArchitectureFinding) => runAct({ op: 'keepAsIs', findingKey: finding.key, keptAsIs: !finding.keptAsIs, note: finding.note ?? null }),
-    [runAct],
-  );
+  const { shown, activeView, handleKeepAsIs } = useKeepAsIs(loaded, runAct);
 
-  const active = updating !== null || isChecking;
-  const reviewError = !active && busyAction === null ? (activeView?.checking.error ?? null) : null;
+  const active = updating !== null || reconciling || isChecking;
+  const reviewError = reviewErrorOf(activeView, active || busyAction !== null);
 
   const retryPoll = following && pollLost ? () => setPollLost(false) : null;
 
-  return { loaded, activeView, active, reviewError, retryPoll, busyAction, actionError, lead, loadView, runAct, updateMap, cancel, askLead, handleKeepAsIs };
+  return { loaded: shown, activeView, active, reviewError, retryPoll, busyAction, actionError, lead, loadView, runAct, updateMap, cancel, askLead, handleKeepAsIs };
 }
 
 /** On the overview a failed AI review has its own card. */

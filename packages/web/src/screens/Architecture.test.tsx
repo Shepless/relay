@@ -241,6 +241,22 @@ test('Worth fixing counts kept and unlisted items in both its number and its tre
   expect(text()).toContain('All listed items are marked "Keep as-is".');
 });
 
+test('a capped map that leaves out the finding just kept still offers its Undo', async () => {
+  const screen = renderPage(false);
+  const first = { ...finding('a', 'trouble', 'runner.ts'), note: 'Later' };
+  const second = finding('b', 'watch', 'hub.ts');
+  await screen.answer('architecture.get', sampleView({ truncated: true, findings: [first] }));
+  click(btn('Keep as-is'));
+  await screen.answer('architecture.act', sampleView({ truncated: true, findings: [second] }));
+  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['b']);
+
+  click(body('button').find((el) => el.textContent?.includes('1 item marked "Keep as-is"')));
+  click(btn('Undo'));
+  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'keepAsIs', findingKey: 'a', keptAsIs: false, note: 'Later' });
+  await screen.answer('architecture.act', sampleView({ truncated: true, findings: [first] }));
+  expect(btn('Undo')).toBeUndefined();
+});
+
 test('a review whose commit is gone never claims the whole project changed', async () => {
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView({ reviewCommitId: 'deadbee', changedFilesSinceReview: 515 }));
@@ -291,6 +307,28 @@ test('after a dropped local analysis, retry resumes progress reads without start
   expect(document.body.querySelector('[role="alert"]')).toBeNull();
   expect(btn('Cancel')).toBeUndefined();
   expect(btn('Update map')).toBeDefined();
+});
+
+test('a review whose reply drops before any progress read stays pending until a status read settles it', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView());
+  click(btn('Update map'));
+  await screen.answer('architecture.act', sampleView());
+  await screen.fail('architecture.act', 'The connection to Relay was lost');
+  await screen.fail('architecture.get', 'The connection to Relay was lost');
+  expect(btn('Cancel')).toBeDefined();
+  expect(btn('Update map')).toBeUndefined();
+  expect(document.body.querySelector('[role="alert"]')).toBeNull();
+
+  act(() => { vi.advanceTimersByTime(1_500); });
+  await screen.answer('architecture.get', sampleView({ checking: { ...sampleView().checking, active: true, total: 3, startedAt: NOW } }));
+  expect(btn('Cancel')).toBeDefined();
+  act(() => { vi.advanceTimersByTime(1_500); });
+  await screen.answer('architecture.get', sampleView());
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze' }]);
+  expect(btn('Update map')).toBeDefined();
+  expect(document.body.querySelector('[role="alert"]')).toBeNull();
 });
 
 test('says what the map could not cover, never claims slowed builds without history, and hides unfound conventions', async () => {
