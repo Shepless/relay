@@ -13,7 +13,7 @@ import { detectOutdatedDocs, type ArchitectureOutdatedDoc } from './doc-drift';
 import { readGitHistory } from './git-history';
 import {
   buildResolverContext, collectDeferredRefs, discoverParts, extractImports,
-  IGNORED_DIRS, isProductSource, isSupportedSource, resolveDeferredRefs, type DiscoveredPart,
+  IGNORED_DIRS, isProductSource, isSourceExtension, isSupportedSource, resolveDeferredRefs, testMatcher, type DiscoveredPart,
 } from './polyglot';
 
 type ArchView = RpcOutput<'architecture.get'>;
@@ -58,7 +58,7 @@ export interface ArchitectureScanSnapshot {
   readonly findings: readonly ArchitectureFinding[]; readonly changedFiles: number;
 }
 
-export const SCANNER_VERSION = 6;
+export const SCANNER_VERSION = 7;
 
 const DEFAULT_WINDOW_DAYS = 30;
 const DEFAULT_MAX_FILES = 25_000;
@@ -98,8 +98,9 @@ const topFolder = (path: string): string => (path.includes('/') ? path.slice(0, 
 /** Vendored `deps/` sits at the repo root; deeper folders of that name are usually the owner's own. */
 const isSkippedDir = (name: string, atRoot: boolean): boolean => IGNORED_DIRS.has(name) || (atRoot && name === 'deps');
 
-async function listSourceFiles(repoDir: string, signal?: AbortSignal): Promise<string[]> {
-  const found: string[] = [];
+/** `found` is what gets scanned; `all` adds the test files beside it, which are only ever matched by name. */
+async function listSourceFiles(repoDir: string, signal?: AbortSignal): Promise<{ found: string[]; all: string[] }> {
+  const all: string[] = [];
   const stack: string[] = [repoDir];
   while (stack.length > 0) {
     signal?.throwIfAborted();
@@ -108,12 +109,13 @@ async function listSourceFiles(repoDir: string, signal?: AbortSignal): Promise<s
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
         if (!isSkippedDir(entry.name, dir === repoDir)) stack.push(join(dir, entry.name));
-      } else if (entry.isFile() && isSupportedSource(entry.name)) {
-        found.push(toPosix(relative(repoDir, join(dir, entry.name))));
+      } else if (entry.isFile() && isSourceExtension(entry.name)) {
+        all.push(toPosix(relative(repoDir, join(dir, entry.name))));
       }
     }
   }
-  return found.sort();
+  all.sort();
+  return { found: all.filter((path) => isSupportedSource(basename(path))), all };
 }
 
 /** Picks the files to read in full. Every listed file is still counted and placed in a part. */
@@ -370,6 +372,15 @@ function computeHealthPcts(fileCount: number, watchCount: number) {
   return { healthPct: 100 - watchPct, watchPct, troublePct: 0 };
 }
 
+/** Product files with the two signals only nomination needs. */
+function candidateFiles(
+  files: readonly ArchitectureFileMetric[], digests: ReadonlyMap<string, SourceDigest>, all: readonly string[],
+) {
+  const hasTest = testMatcher(all);
+  return files.filter((f) => digests.has(f.path))
+    .map((f) => ({ ...f, importsCount: f.imports.length, hasMatchingTest: digests.get(f.path)?.inlineTests === true || hasTest(f.path) }));
+}
+
 /**
  * Scans a repository using zero LLM tokens: static file metrics, cross-part dependency links, circular imports,
  * bounded git edit churn & co-change groups, optional `project.db` repair correlation, and Living Doc freshness.
@@ -380,7 +391,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const maxCommits = options.maxCommits ?? DEFAULT_MAX_COMMITS;
   const nowMs = options.nowMs ?? Date.now();
   const sinceMs = nowMs - windowDays * MS_PER_DAY;
-  const found = await listSourceFiles(options.repoDir, options.signal);
+  const { found, all } = await listSourceFiles(options.repoDir, options.signal);
   const { filePaths, skippedFolders } = pickDeepParse(found, maxFiles);
   const { parts: discoveredParts, byFile } = discoverParts(options.repoDir, found);
   const resolver = buildResolverContext(options.repoDir, found, discoveredParts, byFile);
@@ -449,7 +460,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     cycleCount: cycles.length, cycles, outdatedDocCount: outdatedDocs.length, outdatedDocs,
     parts: buildParts(discoveredParts, files, folders), links: buildLinks(files, byFile), files, folders,
     coChangeGroups: git.coChangeGroups,
-    candidates: nominateCandidates(files.filter((f) => digests.has(f.path)), digests),
+    candidates: nominateCandidates(candidateFiles(files, digests, all), digests),
     findings: buildFindings(files, cycles, outdatedDocs),
     changedFiles: git.changedFiles,
   };

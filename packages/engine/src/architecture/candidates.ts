@@ -1,8 +1,11 @@
 // Zero-token nomination of places for the AI quality review to inspect. A candidate is never a verdict.
 import { extname } from 'node:path';
 import { countDecisions } from './complexity';
+import { JS_EXTENSIONS } from './code-strip';
 
-type CandidateKind = 'tangled_function' | 'duplicate_logic' | 'widely_used' | 'recently_changed' | 'spot_check';
+type CandidateKind =
+  | 'tangled_function' | 'duplicate_logic' | 'dead_file' | 'thin_wrapper' | 'untested_hub'
+  | 'widely_used' | 'recently_changed' | 'spot_check';
 
 export interface ArchitectureCandidate {
   readonly kind: CandidateKind;
@@ -15,17 +18,24 @@ export interface ArchitectureCandidate {
 export interface CandidateFile {
   readonly path: string; readonly partId: string; readonly lines: number;
   readonly importedByCount: number; readonly edits: number; readonly failedBuilds: number;
+  /** Local files this one imports. */
+  readonly importsCount: number;
+  /** 1 plus the file's branch count. */
+  readonly complexity: number;
+  readonly hasMatchingTest: boolean;
 }
 
 /** What nomination keeps of one file, so file contents are not held for the whole scan. */
 export interface SourceDigest {
   readonly functions: readonly { readonly name: string; readonly decisions: number }[];
   readonly blocks: readonly number[];
+  /** Rust keeps unit tests in the file they test. */
+  readonly inlineTests?: boolean;
 }
 
 const MAX_CANDIDATES = 40;
 const QUOTAS: Readonly<Record<Exclude<CandidateKind, 'spot_check'>, number>> = {
-  tangled_function: 10, duplicate_logic: 10, widely_used: 6, recently_changed: 6,
+  tangled_function: 8, duplicate_logic: 8, dead_file: 3, thin_wrapper: 2, untested_hub: 3, widely_used: 4, recently_changed: 4,
 };
 /** The sample grows past this when more parts are still unread. */
 const MIN_SPOT_CHECKS = 8;
@@ -40,6 +50,16 @@ const MIN_SHARED_BLOCKS = 2;
 /** A block or name in more files than this is convention, not a copy. */
 const MAX_SHARING_FILES = 5;
 const MAX_LINKED = 3;
+const MAX_WRAPPER_LINES = 30;
+const MAX_WRAPPER_COMPLEXITY = 2;
+const LARGE_FILE_LINES = 250;
+
+/** Only where using a file takes an explicit import of it; package-scoped and autoloaded languages would all look dead. */
+const EXPLICIT_IMPORT_EXTENSIONS = new Set<string>([...JS_EXTENSIONS, '.vue', '.svelte', '.astro', '.py']);
+/** Files a runtime, framework or tool loads by name or place, so nothing needs to import them. */
+const ENTRY_NAMES = /^(?:\..*|(?:.*[-_.])?(?:main|index|app|cli|server|worker|entry|bootstrap|config|setup|preload)|sw|service-worker|client|mod|lib|manage|manifest|wsgi|asgi|conftest|__init__|__main__|page|layout|route|loading|error|not-found|template|middleware|instrumentation)(?:\.[^.]+)?\.[^.]+$|\.(?:config|stories|setup)\.[^.]+$/i;
+const ENTRY_DIRS = /(?:^|\/)(?:migrations|scripts|bin|cmd|pages|routes|public|examples)\//i;
+const isEntrypoint = (path: string): boolean => ENTRY_DIRS.test(path) || ENTRY_NAMES.test(path.slice(path.lastIndexOf('/') + 1));
 
 const COMMON_NAMES = new Set([
   'constructor', 'render', 'main', 'init', 'setup', 'index', 'default', 'handle', 'handler', 'toString', 'equals',
@@ -100,7 +120,7 @@ export function digestSource(path: string, content: string, cleaned: string): So
     const name = functionName(line);
     return name ? [{ name, decisions: countDecisions(bodyFrom(lines, i), ext) }] : [];
   });
-  return { functions, blocks: blockHashes(content) };
+  return { functions, blocks: blockHashes(content), inlineTests: ext === '.rs' && content.includes('#[cfg(test)]') };
 }
 
 type Draft = Omit<ArchitectureCandidate, 'partId'> & { readonly score: number };
@@ -145,6 +165,23 @@ function sameNames(files: readonly CandidateFile[], digests: ReadonlyMap<string,
   return [...owners].map(([name, [path = '', ...others]]) => ({
     kind: 'duplicate_logic' as const, path, detail: `${name} is defined in ${others.length + 1} files`,
     linkedFiles: others.slice(0, MAX_LINKED), score: others.length,
+  }));
+}
+
+function deadFiles(files: readonly CandidateFile[]): Draft[] {
+  return files.filter((f) => f.importedByCount === 0 && EXPLICIT_IMPORT_EXTENSIONS.has(extname(f.path)) && !isEntrypoint(f.path))
+    .map((f) => ({ kind: 'dead_file', path: f.path, detail: 'No product file imports it', linkedFiles: [], score: f.lines }));
+}
+
+function thinWrappers(files: readonly CandidateFile[]): Draft[] {
+  return files.filter((f) => f.importsCount === 1 && f.lines <= MAX_WRAPPER_LINES && f.complexity <= MAX_WRAPPER_COMPLEXITY && !isEntrypoint(f.path))
+    .map((f) => ({ kind: 'thin_wrapper', path: f.path, detail: `${f.lines} lines around one import; may only pass calls through`, linkedFiles: [], score: -f.lines }));
+}
+
+function untestedHubs(files: readonly CandidateFile[]): Draft[] {
+  return files.filter((f) => !f.hasMatchingTest && (f.lines >= LARGE_FILE_LINES || f.importedByCount >= MIN_HUB_CALLERS)).map((f) => ({
+    kind: 'untested_hub', path: f.path, detail: `No matching test file; ${f.lines} lines, used by ${f.importedByCount} files`,
+    linkedFiles: [], score: f.lines * (1 + f.importedByCount),
   }));
 }
 
@@ -225,6 +262,9 @@ export function nominateCandidates(files: readonly CandidateFile[], digests: Rea
   const signals: readonly (readonly [keyof typeof QUOTAS, Draft[]])[] = [
     ['tangled_function', tangled(files, digests)],
     ['duplicate_logic', [...copiedBlocks(files, digests), ...sameNames(files, digests)]],
+    ['dead_file', deadFiles(files)],
+    ['thin_wrapper', thinWrappers(files)],
+    ['untested_hub', untestedHubs(files)],
     ['widely_used', hubs(files)],
     ['recently_changed', churned(files)],
   ];

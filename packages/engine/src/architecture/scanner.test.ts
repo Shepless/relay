@@ -104,7 +104,7 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
-  expect(snap.scannerVersion).toBe(6);
+  expect(snap.scannerVersion).toBe(7);
   expect(snap.parts.map((p) => p.id)).toEqual(['packages/contract', 'packages/engine', 'packages/web', 'scripts']);
   expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1, summary: '1 file' });
   expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'scripts', folder: '.' });
@@ -820,7 +820,8 @@ test('leaves vendored code out, and keeps test and data files out of findings an
   const snap = await scanProjectArchitecture({ repoDir: repo });
   expect(snap.files.map((f) => f.path).sort()).toEqual(['src/deps/own.ts', 'src/weights.ts', 'tests/a.ts', 'tests/b.ts']);
   expect(snap.findings).toEqual([]);
-  expect(snap.candidates).toEqual([]);
+  // Only the owner's unimported file; nothing from the test or data files.
+  expect(snap.candidates.map((c) => c.path)).toEqual(['src/deps/own.ts']);
 });
 
 test('shares the file cap between folders and reports what each one lost', async () => {
@@ -850,3 +851,16 @@ test('counts every part and folder of a repository past 5,000 files without call
     ['packages/big', 1], ['packages/big/src/area', 5_100], ['packages/big/src/other', 1],
   ]);
 }, 30_000);
+
+test('tells nominations which files have a test and how many local files each imports', async () => {
+  const repo = makeTemp('relay-arch-signals-');
+  const body = 'export const x = 1;\n'.repeat(300);
+  for (const name of ['tested', 'mirrored', 'bare']) write(repo, `src/${name}.ts`, body);
+  write(repo, 'src/tested.test.ts', "import './tested';\n");
+  write(repo, 'tests/mirrored.spec.ts', '');
+  write(repo, 'src/pass.ts', "import { x } from './bare';\nexport const y = () => x;\n");
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.candidates.filter((c) => c.kind === 'untested_hub').map((c) => c.path)).toEqual(['src/bare.ts']);
+  expect(snap.candidates.find((c) => c.path === 'src/pass.ts')?.kind).toBe('dead_file');
+  expect(snap.files.map((f) => f.path)).not.toContain('src/tested.test.ts');
+});

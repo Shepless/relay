@@ -63,6 +63,16 @@ const patternReadingLines = ({ patternFiles }: RepoInventory, scoped = false): s
     ? [] : ['', `Likely abstraction layers, listed to help you find design patterns (read the promising ones): ${patternFiles.join(', ')}`]
 );
 
+/** Failures typical of AI-written code; each maps onto one of the categories above. */
+const SYSTEMIC_CHECKLIST: readonly string[] = [
+  'Much of this code may be AI-written, so also check for these silent failures. Quote the offending lines exactly, as for any finding:',
+  '- fragile: errors swallowed by an empty or log-only catch, so a failure looks like success',
+  '- fragile: an auth or permission check that sibling routes or handlers apply but one of them lacks',
+  '- poor_approach: a database, network or file call inside a loop (N+1)',
+  '- fragile: timers, listeners or child processes never cleared, and in-memory caches or queues with no bound',
+  '- over_complicated: unused code, or a wrapper or abstraction layer that only passes calls through (check for dynamic loading before calling a file unused)',
+];
+
 export function buildQualityReviewPrompt(input: {
   readonly inventory: RepoInventory; readonly candidates: readonly ArchitectureCandidate[];
   /** Scanned source files only, so docs and lockfiles never crowd code out of the list. */
@@ -90,6 +100,8 @@ export function buildQualityReviewPrompt(input: {
     '',
     'Look explicitly for these, and use no other kind:',
     ...Object.entries(CATEGORIES).map(([kind, c]) => `- ${kind}: ${c.meaning}`),
+    '',
+    ...SYSTEMIC_CHECKLIST,
     '',
     `Report 0-${MAX_FINDINGS} findings. There is no minimum: an empty list is a good answer when nothing qualifies.`,
     'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',

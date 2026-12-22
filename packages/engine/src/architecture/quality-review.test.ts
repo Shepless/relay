@@ -150,3 +150,10 @@ test('a full review is told to catalog named patterns and where to look; a scope
   }
   expect(buildQualityReviewPrompt({ inventory: withSignals, candidates: [], changedPaths: [], scoped: true })).not.toContain('src/run-adapter.ts');
 });
+
+test('the prompt carries the systemic reliability and security checklist', () => {
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [] });
+  for (const expected of ['empty or log-only catch', 'permission check', '(N+1)', 'child processes', 'passes calls through', 'Quote the offending lines exactly']) {
+    expect(prompt).toContain(expected);
+  }
+});
