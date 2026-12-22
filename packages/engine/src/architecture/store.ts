@@ -72,9 +72,28 @@ export const latestSnapshotRow = (conn: Pick<SqlConnection, 'prepare'>, windowDa
 export const latestAnySnapshotRow = (conn: Pick<SqlConnection, 'prepare'>) =>
   conn.prepare(LATEST_SNAPSHOT_ANY).get() as SnapshotRow | undefined;
 
-const readLatestReview = (conn: Pick<SqlConnection, 'prepare'>): ArchitectureReviewData | null => {
+/** Moves a review written against an older scanner's part IDs onto the parts now at the same paths, clearing IDs with no match. */
+function remapReviewParts(review: ArchitectureReviewData, before: StoredSnapshot['parts'], after: StoredSnapshot['parts']): ArchitectureReviewData {
+  const pathByOldId = new Map(before.map((part) => [part.id, part.path]));
+  const idByPath = new Map(after.map((part) => [part.path, part.id]));
+  const ids = new Set(idByPath.values());
+  const remap = (id: string): string | null => {
+    const path = pathByOldId.get(id);
+    if (path !== undefined) return idByPath.get(path) ?? null;
+    return ids.has(id) ? id : null;
+  };
+  const parts = Object.entries(review.parts).flatMap(([id, part]) => { const next = remap(id); return next ? [[next, part] as const] : []; });
+  return {
+    ...review, parts: Object.fromEntries(parts),
+    ...(review.roles ? { roles: review.roles.map((role) => ({ ...role, partId: role.partId ? remap(role.partId) : null })) } : {}),
+  };
+}
+
+const readLatestReview = (conn: Pick<SqlConnection, 'prepare'>, parts: StoredSnapshot['parts']): ArchitectureReviewData | null => {
   const row = latestAnySnapshotRow(conn);
-  return row ? (parseStoredSnapshot(row.snapshotJson)?.review ?? null) : null;
+  const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
+  if (!stored?.review) return null;
+  return (stored.scannerVersion ?? 0) < SCANNER_VERSION ? remapReviewParts(stored.review, stored.parts, parts) : stored.review;
 };
 
 export const readHistory = (conn: Pick<SqlConnection, 'prepare'>, windowDays: number): HistoryPoint[] =>
@@ -108,7 +127,7 @@ export function saveSnapshotRow(conn: SqlConnection, scan: ArchitectureScanSnaps
   const id = randomUUID();
   conn.transaction(() => {
     const previousVersion = latestScannerVersion(conn, scan.windowDays);
-    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn) };
+    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: readLatestReview(conn, scan.parts) };
     conn.prepare(INSERT_SNAPSHOT).run(
       id, payload.commitSha, payload.windowDays, payload.fileCount, payload.healthPct, payload.watchPct,
       payload.troublePct, payload.troubleCount, payload.watchCount, payload.cycleCount, payload.outdatedDocCount,

@@ -4,10 +4,9 @@
 // and checks Living Docs (`records/docs/*.md`) for freshness. All user-facing labels stay in plain human English.
 import type { RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { existsSync, statSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, extname, join, relative } from 'node:path';
-import { loadLivingDocs } from '../files/docs';
+import { detectOutdatedDocs, type ArchitectureOutdatedDoc } from './doc-drift';
 import { readGitHistory } from './git-history';
 import {
   buildResolverContext, collectDeferredRefs, discoverParts, extractImports,
@@ -20,7 +19,6 @@ type ArchitectureFileMetric = ArchView['files'][number];
 type ArchitecturePart = Omit<ArchView['parts'][number], 'overview' | 'flowSteps'>;
 type ArchitectureLink = ArchView['links'][number];
 type ArchitectureCoChangeGroup = ArchView['coChangeGroups'][number];
-type ArchitectureOutdatedDoc = ArchView['outdatedDocs'][number];
 type ArchitectureBentoTile = ArchView['tiles'][number];
 type ArchitectureFinding = Omit<ArchView['findings'][number], 'keptAsIs' | 'note'>;
 
@@ -46,7 +44,7 @@ export interface ArchitectureScanSnapshot {
   readonly findings: readonly ArchitectureFinding[]; readonly changedFiles: number;
 }
 
-export const SCANNER_VERSION = 3;
+export const SCANNER_VERSION = 4;
 
 const DEFAULT_WINDOW_DAYS = 30;
 const DEFAULT_MAX_FILES = 5000;
@@ -262,37 +260,6 @@ function buildLinks(files: readonly ArchitectureFileMetric[], byFile: ReadonlyMa
     .sort((a, b) => b.count - a.count || a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
 }
 
-const DOC_PATH_RE = /(?:https?:\/\/[^\s"'`)>]+)|(?<![A-Za-z0-9_./:-])([A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|astro|py|go|rs|java|kt|kts|scala|c|h|cc|cpp|cxx|hpp|hh|hxx|cs|swift|dart|rb|php|ex|exs|lua|sh|bash))\b/g;
-
-function detectDocPathDrift(body: string, docMtimeMs: number, repoDir: string, lastCommitMs: ReadonlyMap<string, number>): string | null {
-  const refs = new Set<string>();
-  for (const match of body.matchAll(DOC_PATH_RE)) {
-    const candidate = match[1];
-    if (candidate && !candidate.split('/').includes('..')) refs.add(candidate);
-  }
-  if (refs.size === 0) return null;
-  const missing = [...refs].filter((ref) => !existsSync(join(repoDir, ref)));
-  if (missing.length > 0) return `References ${missing.length} ${missing.length === 1 ? 'file' : 'files'} no longer in the code.`;
-  const newer = [...refs].filter((ref) => (lastCommitMs.get(ref) ?? 0) > docMtimeMs + MS_PER_DAY);
-  if (newer.length > 0) return `Describes ${newer.length} ${newer.length === 1 ? 'file' : 'files'} updated more recently than this doc.`;
-  return null;
-}
-
-async function detectOutdatedDocs(recordsDir: string | undefined, repoDir: string, lastCommitMs: ReadonlyMap<string, number>, nowMs: number): Promise<ArchitectureOutdatedDoc[]> {
-  if (!recordsDir) return [];
-  const docs = await loadLivingDocs(recordsDir);
-  const outdated: ArchitectureOutdatedDoc[] = [];
-  for (const doc of docs) {
-    let mtimeMs = nowMs;
-    try { mtimeMs = Math.floor(statSync(join(recordsDir, doc.path)).mtimeMs); } catch { continue; }
-    const reason = detectDocPathDrift(doc.body, mtimeMs, repoDir, lastCommitMs);
-    if (!reason) continue;
-    const daysOld = Math.max(0, Math.floor((nowMs - mtimeMs) / MS_PER_DAY));
-    outdated.push({ path: doc.path, title: doc.title, reason, detail: daysOld === 0 ? 'updated today' : `updated ${daysOld} ${daysOld === 1 ? 'day' : 'days'} ago`, daysOld });
-  }
-  return outdated.sort((a, b) => b.daysOld - a.daysOld || a.path.localeCompare(b.path));
-}
-
 function buildParts(discovered: readonly DiscoveredPart[], files: readonly ArchitectureFileMetric[]): ArchitecturePart[] {
   return discovered.flatMap((part) => {
     const owned = files.filter((f) => f.partId === part.id);
@@ -371,7 +338,7 @@ function historyWatchReason(file: ArchitectureFileMetric, windowDays: number) {
     return { kind: 'hard_to_change_safely' as const, label: repeated ? 'Repeated repair history' : 'Recent repair history', why: `Touched by ${file.failedBuilds} failed or repaired ${repeated ? 'slices' : 'slice'} in the last ${windowDays} days.` };
   }
   if (file.edits > 0 && file.complexity >= 20) {
-    return { kind: 'hard_to_change_safely' as const, label: 'Large complex file', why: `Changed ${file.edits} ${file.edits === 1 ? 'time' : 'times'} in ${windowDays} days with ${file.complexity} decision points.` };
+    return { kind: 'hard_to_change_safely' as const, label: 'Many decision points', why: `Changed ${file.edits} ${file.edits === 1 ? 'time' : 'times'} in ${windowDays} days with ${file.complexity} decision points.` };
   }
   return null;
 }
@@ -516,7 +483,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const git = await readGitHistory(options.repoDir, readFileSet, lineCounts, sinceMs, maxCommits, options.signal);
   const coChangeFiles = new Set(git.coChangeGroups.flatMap((g) => g.files));
   const { counts: failedBuilds, hasBuildHistory } = readFailedBuilds(options.conn, readFileSet, sinceMs, options.repoDir);
-  const outdatedDocs = await detectOutdatedDocs(options.recordsDir, options.repoDir, git.lastCommitMs, nowMs);
+  const outdatedDocs = await detectOutdatedDocs({ recordsDir: options.recordsDir, repoDir: options.repoDir, filePaths, lastCommitMs: git.lastCommitMs, nowMs });
   options.signal?.throwIfAborted();
 
   const files: ArchitectureFileMetric[] = Array.from(byFile).flatMap(([filePath, part]) => {

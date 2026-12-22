@@ -2,10 +2,9 @@
 // and 18+ language local-import extraction for the zero-token architecture scanner.
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, join, posix } from 'node:path';
-import { stripCommentsOnly, stripNoise } from './code-strip';
+import { JS_EXTENSIONS, stripCommentsOnly, stripNoise } from './code-strip';
 import { loadAliasConfigs, resolvePathAlias, type AliasConfig } from './tsconfig-paths';
 
-const JS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'] as const;
 const SFC_EXTENSIONS = new Set(['.vue', '.svelte', '.astro']);
 const JVM_EXTENSIONS = new Set(['.java', '.kt', '.kts', '.scala']);
 const C_EXTENSIONS = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hh', '.hxx']);
@@ -53,8 +52,7 @@ function extractScriptContent(code: string, ext: string): string {
 }
 
 export function measureComplexity(code: string, ext: string): number {
-  const source = SFC_EXTENSIONS.has(ext) ? extractScriptContent(code, ext) : code;
-  const cleaned = stripNoise(source, ext, false);
+  const cleaned = SFC_EXTENSIONS.has(ext) ? stripNoise(extractScriptContent(code, ext), '.ts', false) : stripNoise(code, ext, false);
   const keywords = cleaned.match(/\b(?:if|else\s+if|elif|elsif|elseif|for|foreach|while|case|catch|except|rescue|match|when|guard)\b/g)?.length ?? 0;
   const wordOps = ext === '.py' || ext === '.rb' || ext === '.lua';
   const ops = wordOps
@@ -157,7 +155,7 @@ function discoverGoModules(repoDir: string, files: readonly string[], parts: rea
     const moduleName = extractRegexFirst(modPath, /^module\s+(\S+)/m);
     if (moduleName) modules.push({ dir, moduleName });
   }
-  return modules.sort((a, b) => b.dir.length - a.dir.length);
+  return modules.sort((a, b) => b.moduleName.length - a.moduleName.length || b.dir.length - a.dir.length);
 }
 
 export function buildResolverContext(repoDir: string, files: readonly string[], parts: readonly DiscoveredPart[], byFile?: ReadonlyMap<string, DiscoveredPart>): ResolverContext {
@@ -222,10 +220,15 @@ function isTypeOnlyClause(typeKeyword: string | undefined, clause: string): bool
   return items.length > 0 && items.every((item) => /^type\s+/.test(item));
 }
 
+const DYNAMIC_IMPORT_RE = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
+/** A real dynamic import is a promise, so `typeof import('x')` or any member but then/catch/finally is an inline type. */
+const RUNTIME_DYNAMIC_IMPORT_RE = /(?<!\btypeof\s+)\bimport\(\s*['"]([^'"]+)['"]\s*\)(?!\s*\.\s*(?!(?:then|catch|finally)\b)\w)/g;
+
 function extractJsImports(filePath: string, code: string, ctx: ResolverContext, runtimeOnly = false): string[] {
   const specs: string[] = [
     ...collectMatches(code, /^\s*import\s+['"]([^'"]+)['"]/gm),
-    ...collectMatches(code, /\b(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)/g),
+    ...collectMatches(code, /\brequire\(\s*['"]([^'"]+)['"]\s*\)/g),
+    ...collectMatches(code, runtimeOnly ? RUNTIME_DYNAMIC_IMPORT_RE : DYNAMIC_IMPORT_RE),
   ];
   const fromRe = /\b(?:import|export)\s+(type\s+)?([^;'"\n]*(?:\{[^}]*\}[^;'"\n]*)?)\s+from\s+['"]([^'"]+)['"]/g;
   for (const m of code.matchAll(fromRe)) {
@@ -259,7 +262,7 @@ function stripPythonTypeCheckingBlocks(code: string): string {
       if (indent > skipIndent) continue;
       skipIndent = null;
     }
-    const guard = /^(\s*)if\s+(?:typing\.)?TYPE_CHECKING\s*:\s*$/.exec(line);
+    const guard = /^(\s*)if\s+(?:\w+\.)?TYPE_CHECKING\s*:\s*$/.exec(line);
     if (guard?.[1] !== undefined) { skipIndent = guard[1].length; continue; }
     out.push(line);
   }
@@ -327,20 +330,21 @@ function extractPythonImports(filePath: string, code: string, ctx: ResolverConte
   return [...out];
 }
 
+/** Finds the module owning a Go import path: longest module name wins, then the importer's own module when names repeat. */
+function goModuleFor(filePath: string, spec: string, modules: readonly GoModuleEntry[]): GoModuleEntry | undefined {
+  const longest = modules.find((m) => spec === m.moduleName || spec.startsWith(`${m.moduleName}/`));
+  return modules.find((m) => m.moduleName === longest?.moduleName && (m.dir === '' || filePath.startsWith(`${m.dir}/`))) ?? longest;
+}
+
 function extractGoImports(filePath: string, code: string, ctx: ResolverContext): string[] {
-  const mod = ctx.goModules.find((m) => m.dir === '' || filePath.startsWith(`${m.dir}/`));
-  if (!mod) return [];
   const specs = [
     ...collectMatches(code, /^\s*import\s+(?:[\w.]+\s+)?"([^"]+)"/gm),
     ...collectMatches(code, /import\s*\(([\s\S]*?)\)/g).flatMap((b) => collectMatches(b, /"([^"]+)"/g)),
   ];
-  const prefix = `${mod.moduleName}/`;
   const out = new Set<string>();
   for (const spec of specs) {
-    if (!spec.startsWith(prefix)) continue;
-    const relDir = spec.slice(prefix.length);
-    const targetDir = mod.dir ? posix.join(mod.dir, relDir) : relDir;
-    addIfNew(out, ctx.goDirEntryMap.get(targetDir), filePath);
+    const mod = goModuleFor(filePath, spec, ctx.goModules);
+    if (mod) addIfNew(out, ctx.goDirEntryMap.get(posix.join(mod.dir, spec.slice(mod.moduleName.length + 1))), filePath);
   }
   return [...out];
 }

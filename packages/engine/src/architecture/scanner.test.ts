@@ -104,7 +104,7 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
-  expect(snap.scannerVersion).toBe(3);
+  expect(snap.scannerVersion).toBe(4);
   expect(snap.parts.map((p) => p.id)).toEqual(['packages/contract', 'packages/engine', 'packages/web', 'scripts']);
   expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1, summary: '1 file' });
   expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'scripts', folder: '.' });
@@ -426,12 +426,15 @@ test('flags outdated Living Docs for nested prefixes and polyglot extensions whi
   write(repo, 'packages/storage/src/migrations/project/002_next.ts', 'export default "";\n');
   write(repo, 'packages/engine/src/live.ts', 'export const v = 1;\n');
   write(repo, 'frontend/src/app.ts', 'export const app = 1;\n');
+  write(repo, 'backend/native/kept.cpp', 'int kept();\n');
   commitAll(repo, 'initial', '2026-12-20T12:00:00Z');
 
   const docMigration = write(records, 'docs/storage.md', '---\ntitle: Storage\n---\n\nMigrations cover project 001-001.\n');
   const docMissing = write(records, 'docs/missing.md', '---\ntitle: Missing\n---\n\nSee `packages/engine/src/deleted.ts`.\n');
   const docMissingCpp = write(records, 'docs/cpp.md', '---\ntitle: Native\n---\n\nSee `backend/native/removed.cpp` and https://example.com/a/b.ts.\n');
   const docNestedOk = write(records, 'docs/nested.md', '---\ntitle: Nested\n---\n\nSee `frontend/src/app.ts`.\n');
+  // Package-relative shorthand and paths outside any real top-level folder are not proof that a file is gone.
+  write(records, 'docs/shorthand.md', '---\ntitle: Shorthand\n---\n\nSee `src/live.ts`, `project/002_next.ts` and `example/of/prose.ts`.\n');
   const docStale = write(records, 'docs/stale.md', '---\ntitle: Stale\n---\n\nSee `packages/engine/src/live.ts`.\n');
   const docFresh = write(records, 'docs/fresh.md', '---\ntitle: Fresh\n---\n\nSee `packages/engine/src/live.ts`.\n');
   utimesSync(docMigration, oldDate, oldDate);
@@ -448,6 +451,7 @@ test('flags outdated Living Docs for nested prefixes and polyglot extensions whi
   const byPath = new Map(snap.outdatedDocs.map((d) => [d.path, d]));
   expect(byPath.has('docs/storage.md')).toBe(false);
   expect(byPath.has('docs/nested.md')).toBe(false);
+  expect(byPath.has('docs/shorthand.md')).toBe(false);
   expect(byPath.get('docs/missing.md')?.reason).toBe('References 1 file no longer in the code.');
   expect(byPath.get('docs/cpp.md')?.reason).toBe('References 1 file no longer in the code.');
   expect(byPath.get('docs/stale.md')?.reason).toBe('Describes 1 file updated more recently than this doc.');
@@ -717,6 +721,82 @@ test('discovers workspace manifests alongside sibling product folders with colli
   expect(manifested.files.find((f) => f.path === 'components/beta/src/main.rs')?.imports).toEqual(['components/alpha/src/lib.rs']);
 });
 
+test('keeps a real top-level root/ folder separate from repo-root files', async () => {
+  const repo = makeTemp('relay-arch-root-dir-');
+  write(repo, 'root/a.ts', 'export const a = 1;\n');
+  write(repo, 'x.ts', 'export const x = 1;\n');
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.parts.map((p) => [p.id, p.path, p.name, p.fileCount])).toEqual([
+    ['root', '.', 'Root', 1],
+    ['./root', 'root', 'Root (root/)', 1],
+  ]);
+});
+
+test.each([
+  ['an unindented pnpm list', 'pnpm-workspace.yaml', 'packages:\n- "kits/*"\ncatalog:\n  a: 1\n', ['kits/a', 'kits/b']],
+  ['a multi-line Groovy include', 'settings.gradle', "include ':app',\n  ':feature:login', // sign-in\n  ':feature:home'\nrootProject.name = 'demo'\n", ['app', 'feature/login', 'feature/home']],
+  ['Gradle includes without a leading colon', 'settings.gradle', 'include("core:model", "core:data")\n', ['core/model', 'core/data']],
+  ['Cargo default-members listed before members', 'Cargo.toml', '[workspace]\ndefault-members = ["kits/a"]\nmembers = ["kits/*"]\n', ['kits/a', 'kits/b']],
+])('reads %s as separate parts', async (_form, manifest, content, dirs) => {
+  const repo = makeTemp('relay-arch-manifest-form-');
+  write(repo, manifest, content);
+  for (const dir of dirs) write(repo, `${dir}/main.rs`, 'fn main() {}\n');
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.parts.map((p) => p.id)).toEqual([...dirs].sort());
+});
+
+test('links Go modules across a go.work workspace, including root-package and nested-module imports', async () => {
+  const repo = makeTemp('relay-arch-gowork-');
+  write(repo, 'go.work', 'go 1.22\nuse (\n  ./svc\n  ./shared\n  ./shared/deep\n)\n');
+  write(repo, 'shared/go.mod', 'module example.com/shared\n');
+  write(repo, 'shared/shared.go', 'package shared\n');
+  write(repo, 'shared/log/log.go', 'package log\n');
+  write(repo, 'shared/deep/go.mod', 'module example.com/shared/deep\n');
+  write(repo, 'shared/deep/deep.go', 'package deep\n');
+  write(repo, 'svc/go.mod', 'module example.com/svc\n');
+  write(repo, 'svc/main.go', 'package main\nimport (\n\t"example.com/shared"\n\t"example.com/shared/log"\n\t"example.com/shared/deep"\n\t"example.com/sharedother/x"\n)\n');
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.files.find((f) => f.path === 'svc/main.go')?.imports).toEqual(['shared/shared.go', 'shared/log/log.go', 'shared/deep/deep.go']);
+  expect(snap.links).toEqual([
+    { from: 'svc', to: 'shared', count: 2, busy: false },
+    { from: 'svc', to: 'shared/deep', count: 1, busy: false },
+  ]);
+});
+
+test('labels a small branchy file in an import loop by what was measured, not as large', async () => {
+  const repo = makeTemp('relay-arch-small-loop-');
+  initRepo(repo);
+  write(repo, 'src/a.ts', `import { b } from './b';\nexport const a = (n: number) => ${'n > 1 && '.repeat(20)}b;\n`);
+  write(repo, 'src/b.ts', "import { a } from './a';\nexport const b = () => a;\n");
+  commitAll(repo, 'initial');
+  const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
+  expect(snap.findings.find((f) => f.key === 'file:src/a.ts')).toMatchObject({
+    label: 'Many decision points', why: 'Changed 1 time in 30 days with 21 decision points.',
+  });
+});
+
+test('never mistakes regex literals, docstrings, template text, or inline type imports for runtime imports', async () => {
+  const repo = makeTemp('relay-arch-lexing-');
+  write(repo, 'src/re_a.ts', "const r=/[/*]/;\nconst half = (n: number) => n / 2 / 1;\nexport { b } from './re_b'; // it's kept\n");
+  write(repo, 'src/re_b.ts', "export const b = 1;\n");
+  write(repo, 'src/ty_a.ts', "import { b } from './ty_b';\nexport type A = typeof b;\n");
+  write(repo, 'src/ty_b.ts', "type T = import('./ty_a').A;\ntype M = typeof import('./ty_a');\nexport const b = 1 as unknown as T & M;\n");
+  write(repo, 'src/dyn_a.ts', "export const load = () => import('./dyn_b').then((m) => m);\n");
+  write(repo, 'src/dyn_b.ts', "import { load } from './dyn_a';\nexport const b = load;\n");
+  write(repo, 'src/tpl_a.ts', "import { b } from './tpl_b';\nexport const a = b;\n");
+  write(repo, 'src/tpl_b.ts', "export const b = `\nimport { a } from './tpl_a';\n`;\n");
+  write(repo, 'src/p/a.py', '"""It\'s "quoted" # text\n\nfrom p.b import B\n"""\nclass A: pass\n');
+  write(repo, 'src/p/b.py', '"""Doc."""\nfrom p.a import A\nclass B: pass\n');
+  write(repo, 'src/x_a.ex', 'defmodule X.A do\n  @moduledoc """\n  alias X.B\n  """\nend\n');
+  write(repo, 'src/x_b.ex', 'defmodule X.B do\n  alias X.A\nend\n');
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  const importsOf = (path: string) => snap.files.find((f) => f.path === path)?.imports;
+  expect(importsOf('src/re_a.ts')).toEqual(['src/re_b.ts']);
+  expect(importsOf('src/ty_b.ts')).toEqual(['src/ty_a.ts']);
+  expect(importsOf('src/p/b.py')).toEqual(['src/p/a.py']);
+  expect(snap.cycles).toEqual([['src/dyn_a.ts', 'src/dyn_b.ts']]);
+});
+
 test('resolves Python src/ layout, Vite aliases, nested go.mod, and skips ambiguous C/C++ includes', async () => {
   const repo = makeTemp('relay-arch-resolvers-');
   write(repo, 'src/shop/models.py', 'class User: pass\n');
@@ -748,7 +828,8 @@ test('strips comments before imports, ignores compile-time cycles, excludes gene
   write(repo, 'src/ts_b.ts', "import { type A } from './ts_a';\nexport type { A as AA } from './ts_a';\nexport interface B { a?: A; }\n");
   // Python TYPE_CHECKING block must NOT count as a runtime cycle
   write(repo, 'src/py_a.py', 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .py_b import B\nclass A: pass\n');
-  write(repo, 'src/py_b.py', 'from .py_a import A\nclass B: pass\n');
+  write(repo, 'src/py_b.py', 'import typing as t\nfrom .py_a import A\nif t.TYPE_CHECKING:  # pragma: no cover\n    from .py_c import C\nclass B: pass\n');
+  write(repo, 'src/py_c.py', 'from .py_b import B\nclass C: pass\n');
   // Rust parent mod declaration + child use crate:: must NOT count as a runtime cycle
   write(repo, 'crates/demo/src/lib.rs', 'mod child;\npub fn parent() {}\n');
   write(repo, 'crates/demo/src/child.rs', 'use crate::parent;\npub fn run() { parent(); }\n');
@@ -772,6 +853,6 @@ test('strips comments before imports, ignores compile-time cycles, excludes gene
   expect(snap.truncated).toBe(true);
   expect(snap.hasBuildHistory).toBe(false);
   expect(byPath.has('src/huge.ts')).toBe(false);
-  expect(snap.fileCount).toBe(8);
+  expect(snap.fileCount).toBe(9);
   expect(snap.findings.every((f) => !f.why.includes('Changed 0 times') && f.label !== 'Mixed responsibilities')).toBe(true);
 });

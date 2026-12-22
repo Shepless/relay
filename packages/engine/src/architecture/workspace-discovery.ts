@@ -66,7 +66,8 @@ function parsePnpmWorkspaces(repoDir: string): string[] {
     const line = rawLine.replace(/#.*$/, '').trimEnd();
     if (!line.trim()) continue;
     if (/^packages\s*:\s*$/.test(line.trim())) { inPackages = true; continue; }
-    if (inPackages && /^\S/.test(line)) break;
+    // YAML allows list items at the same indent as their key, so only a new top-level key ends the list.
+    if (inPackages && /^[^\s-]/.test(line)) break;
     if (!inPackages) continue;
     const match = /^\s*-\s+['"]?([^'"]+)['"]?\s*$/.exec(line);
     if (match?.[1]) patterns.push(match[1].trim());
@@ -81,7 +82,7 @@ function parseCargoWorkspaces(repoDir: string): string[] {
   if (!match?.[1]) return [];
   const nextSection = match[1].search(/^\[/m);
   const section = (nextSection === -1 ? match[1] : match[1].slice(0, nextSection)).replace(/#.*$/gm, '');
-  const arrayBody = /\bmembers\s*=\s*\[([\s\S]*?)\]/.exec(section)?.[1];
+  const arrayBody = /(?<![\w-])members\s*=\s*\[([\s\S]*?)\]/.exec(section)?.[1];
   if (!arrayBody) return [];
   return [...arrayBody.matchAll(/["']([^"']+)["']/g)].map((m) => m[1] ?? '').filter(Boolean);
 }
@@ -112,10 +113,11 @@ function collectGradleOverrides(stripped: string): Map<string, string> {
 
 function collectGradleIncludes(stripped: string, overrides: ReadonlyMap<string, string>): string[] {
   const patterns: string[] = [];
-  for (const m of stripped.matchAll(/\binclude\s*\(([^)]+)\)|\binclude\s+([^\r\n]+)/g)) {
-    for (const ref of (m[1] ?? m[2] ?? '').matchAll(/['"](:[^'"]+)['"]/g)) {
+  // Groovy's paren-less `include 'a',` may continue over several lines; the leading `:` of a project path is optional.
+  for (const m of stripped.matchAll(/\binclude\s*\(([^)]+)\)|\binclude\s+((?:['"][^'"]+['"]\s*,\s*)*['"][^'"]+['"])/g)) {
+    for (const ref of (m[1] ?? m[2] ?? '').matchAll(/['"]:?([^'":][^'"]*)['"]/g)) {
       if (!ref[1]) continue;
-      const mapped = overrides.get(ref[1]) ?? cleanRel(ref[1].slice(1).replaceAll(':', '/'));
+      const mapped = overrides.get(`:${ref[1]}`) ?? cleanRel(ref[1].replaceAll(':', '/'));
       if (mapped) patterns.push(mapped);
     }
   }
@@ -199,6 +201,9 @@ function humanizeSegment(segment: string): string {
   return words.map((w) => ACRONYMS[w.toLowerCase()] ?? (w[0] ? w[0].toUpperCase() + w.slice(1) : w)).join(' ');
 }
 
+/** `root` is reserved for repo-root files, so a real top-level `root/` folder gets `./root`. */
+const partIdOf = (partPath: string): string => (partPath === '.' ? 'root' : partPath === 'root' ? './root' : partPath);
+
 function buildDisplayNames(paths: readonly string[]): Map<string, string> {
   const baseByPath = new Map(paths.map((p) => [p, p === '.' ? 'Root' : humanizeSegment(posix.basename(p))]));
   const byBase = new Map<string, string[]>();
@@ -212,7 +217,7 @@ function buildDisplayNames(paths: readonly string[]): Map<string, string> {
   for (const [p, base] of baseByPath) {
     const siblings = byBase.get(base.toLowerCase()) ?? [];
     if (siblings.length <= 1 || p === '.') { names.set(p, base); continue; }
-    const qual = qualifierFor(p, siblings);
+    const qual = qualifierFor(p, siblings) || (siblings.includes('.') ? `${p}/` : '');
     names.set(p, qual ? `${base} (${qual})` : base);
   }
   return names;
@@ -296,7 +301,7 @@ export function discoverParts(repoDir: string, files: readonly string[]) {
   const partPaths = [...candidateDirs, ...(hasRootFiles ? ['.'] : [])].sort((a, b) => (a === '.' ? -1 : b === '.' ? 1 : a.localeCompare(b)));
   const names = buildDisplayNames(partPaths);
   const parts: DiscoveredPart[] = partPaths.map((partPath) => ({
-    id: partPath === '.' ? 'root' : partPath,
+    id: partIdOf(partPath),
     path: partPath,
     name: names.get(partPath) ?? (partPath === '.' ? 'Root' : humanizeSegment(posix.basename(partPath))),
     packageName: partPath === '.' ? null : readPkgOrCargoName(join(repoDir, partPath)),

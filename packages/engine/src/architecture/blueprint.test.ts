@@ -72,6 +72,7 @@ test('parseBlueprintResponse validates repo paths, strips jargon, drops hallucin
     existingRoleIds: [], existingPatternIds: [], isIncremental: false,
   });
   expect(prompt).toContain('strict read-only mode');
+  expect(prompt.slice(prompt.indexOf('JSON shape'))).not.toMatch(/packages\/web|Engine|\/ws|push-views/);
   expect(prompt).toContain(join(recordsDir, 'docs', 'rules.md'));
   expect(prompt).toContain('packages/server/src/main.ts');
 
