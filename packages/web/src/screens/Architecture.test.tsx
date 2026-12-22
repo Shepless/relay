@@ -409,7 +409,7 @@ test('the parts diagram keeps every AI flow label, including ones that skip a ba
   expect(text()).not.toContain('Shared with AI builders');
 
   click(body('[data-blueprint-layout="stage"] button[data-role-node="engine"]')[0]);
-  expect(window.location.hash).toBe('#/p/p-a/architecture?role=engine');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
 });
 
 test('the stacked diagram joins only neighbouring cards, in the direction each connection runs, and names both ends of the rest', async () => {
@@ -562,7 +562,7 @@ test('Worth fixing renders semantic AI badges, enriched Fix with Lead briefs, Sh
   expect(screen.calls('architecture.act')[1]).toEqual({ op: 'keepAsIs', findingKey: 'kept-one', keptAsIs: false, note: 'Acceptable for now' });
 });
 
-test('?role= and legacy ?part= drill-down render the Parts rail, Owns vs Stays out of, steps, patterns, folders & Back unwind', async () => {
+test('?part= (and the old ?role=) drill-down: Parts rail, Owns vs Stays out of, AI steps only, key files, and only this part\'s conventions and fixes', async () => {
   const drillView = sampleView({
     roles: sampleView().roles!.map((role) => (role.id === 'engine' ? {
       ...role,
@@ -575,11 +575,10 @@ test('?role= and legacy ?part= drill-down render the Parts rail, Owns vs Stays o
       ],
       patternIds: ['push-views', 'one-job'],
     } : role)),
-    parts: sampleView().parts.map((part) => (part.id === 'engine' ? {
-      ...part,
-      folderSummaries: [{ folder: 'pipeline/', label: 'Pipeline', fileCount: 28, troubleCount: 1, watchCount: 0, tone: 'trouble', topFiles: [] }],
-      keyFiles: [fileMetric('packages/engine/src/pipeline/runner.ts', 'runner.ts', 'engine', 'pipeline/', 842, 14, 4, 'trouble', '842 lines · 4 failed builds')],
-    } : part)),
+    patterns: [
+      { ...sampleView().patterns![0]!, files: ['packages/web/src/Work.tsx'] },
+      { ...sampleView().patterns![1]!, files: ['packages/engine/src/runner.ts'] },
+    ],
     findings: [
       ...sampleView().findings,
       {
@@ -603,20 +602,24 @@ test('?role= and legacy ?part= drill-down render the Parts rail, Owns vs Stays o
   expect(document.body.querySelector('[data-boundary-col="owns"]')?.textContent).toContain('only writer');
   expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('Host Server');
   expect(document.body.querySelector('[data-flow-step="2"]')?.textContent).toContain('pipeline/adapters.ts');
-  expect(document.body.querySelector('[data-role-pattern="one-job"]')?.textContent).toContain('Mixed in 4 files');
-  expect(document.body.querySelector('[data-drill-folder="pipeline/"]')?.textContent).toContain('+ 27');
-  expect(document.body.querySelector('[data-finding-key="eng-drift"]')?.textContent).toContain('Pattern drift');
+  expect(body('[data-role-pattern]').map((el) => el.dataset.rolePattern)).toEqual(['one-job']);
+  expect(body('[data-key-file]').map((el) => el.textContent)).toEqual([
+    'src/runner.ts842 lines · 14 edits · 4 repairs', 'src/tools.ts520 lines · 12 edits', 'src/router.ts480 lines · 2 edits',
+  ]);
+  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['eng-drift']);
 
   // External part with partId: null opens cleanly in the Parts rail
   click(Array.from(rail.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => el.textContent?.includes('Docker Sidecar')));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?role=docker');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?part=docker');
   expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Docker Sidecar');
-  expect(document.body.querySelector('[data-drill-folder]')).toBeNull();
+  expect(document.body.querySelector('[data-key-file]')).toBeNull();
+  // No AI-written steps means no process section at all, never one guessed from folders.
+  expect(text()).not.toContain('How work moves through it');
   click(document.body.querySelector('button[aria-label="Back to Architecture"]'));
   expect(window.location.hash).toBe('#/p/p-a/architecture');
   unmountPages();
 
-  // Legacy ?part= alias on 390px mobile pushes DrillPage with Back to Architecture
+  // 390px mobile pushes DrillPage with Back to Architecture
   setPhone(true);
   window.location.hash = '#/p/p-a/architecture?part=engine';
   const mobile = renderOnWire(<Architecture projectId="p-a" />);
@@ -627,9 +630,25 @@ test('?role= and legacy ?part= drill-down render the Parts rail, Owns vs Stays o
   expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('The Docker socket');
 });
 
-test('?role=root shows only findings and patterns belonging to Repo Tools', async () => {
+test('two parts sharing one folder list only their own files and fixes', async () => {
   setPhone(false);
-  window.location.hash = '#/p/p-a/architecture?role=root';
+  window.location.hash = '#/p/p-a/architecture?part=engine-tools';
+  const screen = renderOnWire(<Architecture projectId="p-a" />);
+  const view = sampleView();
+  const engine = view.roles!.find((role) => role.id === 'engine')!;
+  await screen.answer('architecture.get', {
+    ...view,
+    roles: [...view.roles!, { ...engine, id: 'engine-tools', name: 'Tools', paths: ['packages/engine/src/tools.ts'] }],
+    findings: [{ ...view.findings[0]!, key: 'elsewhere', path: 'packages/engine/src/runner.ts', partId: 'engine' }],
+  });
+
+  expect(body('[data-key-file]').map((el) => el.dataset.keyFile)).toEqual(['packages/engine/src/tools.ts']);
+  expect(body('[data-finding-key]')).toHaveLength(0);
+});
+
+test('?part=root shows only findings and patterns belonging to Repo Tools', async () => {
+  setPhone(false);
+  window.location.hash = '#/p/p-a/architecture?part=root';
   const screen = renderOnWire(<Architecture projectId="p-a" />);
   const view = sampleView();
   const path = 'scripts/release.ts';

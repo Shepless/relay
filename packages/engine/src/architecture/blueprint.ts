@@ -5,7 +5,7 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
-  buildPartFlowSteps, extractJsonObject, parseReviewResponse, sanitizePlainEnglish,
+  extractJsonObject, parseReviewResponse, sanitizePlainEnglish,
   type ArchitectureFlow, type ArchitecturePartReview, type ArchitecturePattern,
   type ArchitectureReviewData, type ArchitectureRole, type ArchitectureSemanticFinding,
   type ArchitectureTier, type StoredBlueprintRole,
@@ -133,9 +133,10 @@ const statusLabelFor = (trouble: number, watch: number, optional: boolean, kind:
     : watch > 0 ? `${watch} worth a look`
       : kind === 'external' ? 'External tools' : optional ? 'Optional' : 'Clean';
 
-/** Synthesizes deterministic fallback tiers, roles, and labeled boundary flows directly from discovered parts and links. */
+/** Synthesizes deterministic fallback tiers, roles, and labeled boundary flows directly from discovered parts and links.
+ *  Ownership and process steps stay empty: only the AI Architect, having read the code, may claim them. */
 export function buildFallbackBlueprint(
-  parts: readonly PartInput[], links: readonly LinkInput[], files: readonly FileInput[],
+  parts: readonly PartInput[], links: readonly LinkInput[],
   partReviews: Readonly<Record<string, ArchitecturePartReview>> = {},
 ): { tiers: ArchitectureTier[]; roles: StoredBlueprintRole[]; flows: ArchitectureFlow[] } {
   const tierMap = new Map<string, ArchitectureTier>();
@@ -143,15 +144,10 @@ export function buildFallbackBlueprint(
     const tier = classifyTier(part);
     tierMap.set(tier.id, tier);
     const ai = partReviews[part.id];
-    const flowSteps = buildPartFlowSteps(part, files, ai?.flowSteps).slice(0, MAX_ROLE_STEPS).map((step) => ({
-      order: step.order, title: step.name, summary: step.summary, file: step.topFile, tone: step.tone,
-    }));
-    const owns = flowSteps.slice(0, 4).map((step) => ({ label: step.title, detail: step.file ? basename(step.file) : null }));
     return {
       id: part.id, tierId: tier.id, kind: isSharedPart(part) ? 'shared' : 'internal', optional: false,
       name: part.name, summary: ai?.summary || part.summary, ...(ai?.overview ? { overview: ai.overview } : {}),
-      paths: [part.path], owns: owns.length > 0 ? owns : [{ label: ai?.summary || part.summary }],
-      staysOutOf: [], flowSteps, patternIds: [], partId: part.id,
+      paths: [part.path], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: part.id,
     };
   });
   const roleById = new Map(roles.map((r) => [r.id, r]));
@@ -211,7 +207,7 @@ export function buildBlueprintPrompt(input: {
     ...(input.targetParts.length > 0 ? ['', 'Parts to describe:', ...input.targetParts.map((p) => `- id="${p.id}" path="${p.path}" top=[${p.topFiles.slice(0, 4).map((f) => f.path).join(', ')}]`)] : []),
     ...(input.targetFindings.length > 0 ? ['', 'Findings to explain (1 sentence each):', ...input.targetFindings.slice(0, 16).map((f) => `- key="${f.key}" path="${f.path}" label="${f.label}" stats="${f.stats}"`)] : []),
     '',
-    'JSON shape (example names only; every partId and "parts" key must be an id from "Discovered parts"): {"systemSummary":"<=2 plain sentences","tiers":[{"id":"ui","order":1,"label":"Interface","subtitle":"What people use"}],"roles":[{"id":"storefront","tierId":"ui","kind":"internal|external|shared","optional":false,"name":"Storefront","summary":"1 short phrase","overview":"1-2 sentences","paths":["apps/storefront"],"owns":[{"label":"Checkout pages","detail":"optional note"}],"staysOutOf":[{"label":"Payment rules","detail":"Billing module"}],"flowSteps":[{"order":1,"title":"Step","summary":"1 short phrase","file":"path"}],"patternIds":["one-client"],"partId":"apps/storefront"}],"flows":[{"id":"storefront->billing","fromRoleId":"storefront","toRoleId":"billing","label":"Submits orders","busy":false,"dashed":false}],"patterns":[{"id":"one-client","category":"Data access","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"consistent|drifting","driftingFiles":["path"]}],"semanticFindings":[{"key":"unique-key","kind":"pattern_drift|duplicated_logic|boundary_leak|mixed_responsibilities","label":"Short label","severity":"trouble|watch|info","subject":"file","path":"path","why":"1 plain sentence","linkedFiles":["path"]}],"parts":{"apps/storefront":{"summary":"","overview":"","flowSteps":[{"folder":"dir/","name":"","summary":""}]}},"findings":{"findingKey":"1 plain sentence"}}',
+    'JSON shape (example names only; every partId and "parts" key must be an id from "Discovered parts"): {"systemSummary":"<=2 plain sentences","tiers":[{"id":"ui","order":1,"label":"Interface","subtitle":"What people use"}],"roles":[{"id":"storefront","tierId":"ui","kind":"internal|external|shared","optional":false,"name":"Storefront","summary":"1 short phrase","overview":"1-2 sentences","paths":["apps/storefront"],"owns":[{"label":"Checkout pages","detail":"optional note"}],"staysOutOf":[{"label":"Payment rules","detail":"Billing module"}],"flowSteps":[{"order":1,"title":"Step","summary":"1 short phrase","file":"path"}],"patternIds":["one-client"],"partId":"apps/storefront"}],"flows":[{"id":"storefront->billing","fromRoleId":"storefront","toRoleId":"billing","label":"Submits orders","busy":false,"dashed":false}],"patterns":[{"id":"one-client","category":"Data access","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"consistent|drifting","driftingFiles":["path"]}],"semanticFindings":[{"key":"unique-key","kind":"pattern_drift|duplicated_logic|boundary_leak|mixed_responsibilities","label":"Short label","severity":"trouble|watch|info","subject":"file","path":"path","why":"1 plain sentence","linkedFiles":["path"]}],"parts":{"apps/storefront":{"summary":"","overview":""}},"findings":{"findingKey":"1 plain sentence"}}',
   ];
   return lines.join('\n');
 }
@@ -478,22 +474,23 @@ export function fuseFindings(
 
 function roleHealth(role: StoredBlueprintRole, partById: ReadonlyMap<string, PartInput>, findings: readonly ViewFinding[]) {
   const part = role.partId ? partById.get(role.partId) : undefined;
+  const wholePart = part && (role.paths.length === 0 || role.paths.includes(part.path)) ? part : undefined;
   const matching = findings.filter((f) => !f.keptAsIs && f.severity !== 'info' && (
-    (role.partId && f.partId === role.partId) || role.paths.some((p) => f.path === p || f.path.startsWith(`${p}/`))
+    (wholePart && f.partId === wholePart.id) || role.paths.some((p) => f.path === p || f.path.startsWith(`${p}/`))
   ));
-  const troubleCount = part ? part.troubleCount : matching.filter((f) => f.severity === 'trouble').length;
-  const watchCount = part ? part.watchCount : matching.filter((f) => f.severity === 'watch').length;
-  return { troubleCount, watchCount, tone: part ? part.tone : groupTone(Math.max(1, matching.length), troubleCount, watchCount), statusLabel: statusLabelFor(troubleCount, watchCount, role.optional, role.kind) };
+  const troubleCount = wholePart ? wholePart.troubleCount : matching.filter((f) => f.severity === 'trouble').length;
+  const watchCount = wholePart ? wholePart.watchCount : matching.filter((f) => f.severity === 'watch').length;
+  return { troubleCount, watchCount, tone: wholePart ? wholePart.tone : groupTone(Math.max(1, matching.length), troubleCount, watchCount), statusLabel: statusLabelFor(troubleCount, watchCount, role.optional, role.kind) };
 }
 
-const blueprintSource = (stored: Pick<ArchitectureScanSnapshot, 'parts' | 'links' | 'files'>, review: ArchitectureReviewData | null) => {
-  if (!review?.roles?.length) return buildFallbackBlueprint(stored.parts, stored.links, stored.files, review?.parts ?? {});
+const blueprintSource = (stored: Pick<ArchitectureScanSnapshot, 'parts' | 'links'>, review: ArchitectureReviewData | null) => {
+  if (!review?.roles?.length) return buildFallbackBlueprint(stored.parts, stored.links, review?.parts ?? {});
   return { tiers: review.tiers ?? [], roles: review.roles, flows: review.flows ?? [] };
 };
 
 /** Resolves the unified v3 blueprint view (falling back deterministically to discovered parts+links when no AI blueprint exists). */
 export function resolveBlueprintView(
-  stored: Pick<ArchitectureScanSnapshot, 'parts' | 'links' | 'files'>,
+  stored: Pick<ArchitectureScanSnapshot, 'parts' | 'links'>,
   review: ArchitectureReviewData | null, findings: readonly ViewFinding[],
 ): { tiers: ArchitectureTier[]; roles: ArchitectureRole[]; flows: ArchitectureFlow[]; patterns: ArchitecturePattern[]; patternSummary: PatternSummary } {
   const base = blueprintSource(stored, review);

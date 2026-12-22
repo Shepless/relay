@@ -36,16 +36,6 @@ const architectureFileMetric = object({
   subtitle: string(),
 });
 
-const architectureFlowStep = object({
-  order: count,
-  folder: string(1),
-  name: string(1),
-  summary: string(),
-  tone,
-  statusLabel: string(),
-  topFile: nullable(string(1)),
-});
-
 const architectureFolderSummary = object({
   folder: string(1),
   label: string(1),
@@ -68,7 +58,6 @@ const architecturePart = object({
   statusLabel: string(),
   summary: string(),
   overview: optional(string()),
-  flowSteps: optional(array(architectureFlowStep)),
   topFiles: array(architectureFileMetric),
   keyFiles: optional(array(architectureFileMetric)),
   folderSummaries: optional(array(architectureFolderSummary)),

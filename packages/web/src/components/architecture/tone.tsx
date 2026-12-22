@@ -44,26 +44,6 @@ export const NODE_TONE_STYLE: Readonly<Record<ArchitectureTone, CSSProperties | 
   },
 };
 
-export const TILE_TONE_STYLE: Readonly<Record<ArchitectureTone, CSSProperties | undefined>> = {
-  calm: undefined,
-  watch: {
-    backgroundColor: 'color-mix(in srgb, var(--warning) 13%, var(--card))',
-    borderColor: 'color-mix(in srgb, var(--warning) 50%, transparent)',
-    boxShadow: 'inset 0 0 24px color-mix(in srgb, var(--warning) 8%, transparent)',
-  },
-  trouble: {
-    backgroundColor: 'color-mix(in srgb, var(--destructive) 15%, var(--card))',
-    borderColor: 'color-mix(in srgb, var(--destructive) 55%, transparent)',
-    boxShadow: 'inset 0 0 24px color-mix(in srgb, var(--destructive) 10%, transparent)',
-  },
-};
-
-export const TILE_SUB_COLOR: Readonly<Record<ArchitectureTone, string | undefined>> = {
-  calm: undefined,
-  watch: 'color-mix(in srgb, var(--warning) 85%, var(--foreground))',
-  trouble: 'color-mix(in srgb, var(--destructive) 80%, var(--foreground))',
-};
-
 const PART_ICON_MATCHES: readonly (readonly [RegExp, IconName])[] = [
   [/(?:^|[\s\-_/])(?:web|ui|front|frontend|client|app|dashboard|site)(?:$|[\s\-_/])/i, 'monitor'],
   [/(?:^|[\s\-_/])(?:server|host|api|backend|gateway|http)(?:$|[\s\-_/])/i, 'server'],

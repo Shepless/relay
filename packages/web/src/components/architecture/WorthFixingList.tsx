@@ -11,7 +11,7 @@ interface WorthFixingListProps {
   readonly findings: readonly ArchitectureFinding[];
   readonly busyAction: boolean;
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
-  /** Compact mode for `?role=` / `?part=` drill-down: tighter padding and `"Worth fixing here"` overline heading. */
+  /** Compact mode for the `?part=` drill-down: tighter padding and `"Worth fixing here"` overline heading. */
   readonly variant?: 'section' | 'drill';
 }
 

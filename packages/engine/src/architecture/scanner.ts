@@ -16,7 +16,7 @@ import {
 type ArchView = RpcOutput<'architecture.get'>;
 type ArchitectureTone = ArchView['parts'][number]['tone'];
 type ArchitectureFileMetric = ArchView['parts'][number]['topFiles'][number];
-type ArchitecturePart = Omit<ArchView['parts'][number], 'overview' | 'flowSteps' | 'keyFiles' | 'folderSummaries'>;
+type ArchitecturePart = Omit<ArchView['parts'][number], 'overview' | 'keyFiles' | 'folderSummaries'>;
 type ArchitectureLink = ArchView['links'][number];
 type ArchitectureCoChangeGroup = ArchView['coChangeGroups'][number];
 interface ArchitectureBentoTile {

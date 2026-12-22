@@ -1,12 +1,11 @@
 // Pure helpers for incremental plain-English architecture review: JSON parsing, jargon/markdown sanitization,
-// and deterministic sub-folder flow steps.
+// and the byte-bounded view projection.
 import type { RpcOutput } from '@relay-v3/contract';
-import { groupTone, type ArchitectureScanSnapshot } from './scanner';
+import type { ArchitectureScanSnapshot } from './scanner';
 
 type ArchitectureTone = 'calm' | 'watch' | 'trouble';
 type PartInput = ArchitectureScanSnapshot['parts'][number];
 type FileInput = ArchitectureScanSnapshot['files'][number];
-type FlowStepOutput = NonNullable<RpcOutput<'architecture.get'>['parts'][number]['flowSteps']>[number];
 export type ArchitectureTier = NonNullable<RpcOutput<'architecture.get'>['tiers']>[number];
 export type ArchitectureRole = NonNullable<RpcOutput<'architecture.get'>['roles']>[number];
 export type ArchitectureFlow = NonNullable<RpcOutput<'architecture.get'>['flows']>[number];
@@ -39,17 +38,9 @@ export interface StoredBlueprintRole {
   readonly partId?: string | null;
 }
 
-interface ArchitectureFlowStepReview {
-  readonly order: number;
-  readonly folder: string;
-  readonly name: string;
-  readonly summary: string;
-}
-
 export interface ArchitecturePartReview {
   readonly summary: string;
   readonly overview: string;
-  readonly flowSteps: readonly ArchitectureFlowStepReview[];
 }
 
 export interface ArchitectureReviewData {
@@ -67,7 +58,6 @@ export interface ArchitectureReviewData {
   readonly semanticFindings?: readonly ArchitectureSemanticFinding[];
 }
 
-const MAX_FLOW_STEPS = 6;
 const MAX_SYSTEM_SUMMARY_CHARS = 320;
 const MAX_PART_SUMMARY_CHARS = 120;
 const MAX_PART_OVERVIEW_CHARS = 360;
@@ -121,46 +111,6 @@ function folderLabel(folder: string): string {
   return !folder || folder === '.' ? 'root' : folder.endsWith('/') ? folder : `${folder}/`;
 }
 
-/** Deterministic sub-folder flow steps for a part's drill-down, enriched by AI text when available. */
-export function buildPartFlowSteps(
-  part: PartInput,
-  allFiles: readonly FileInput[],
-  aiSteps?: readonly ArchitectureFlowStepReview[],
-): FlowStepOutput[] {
-  const owned = allFiles.filter((file) => file.partId === part.id);
-  const byFolder = new Map<string, FileInput[]>();
-  for (const file of owned) {
-    const key = folderLabel(file.folder);
-    const list = byFolder.get(key) ?? [];
-    list.push(file);
-    byFolder.set(key, list);
-  }
-  const aiByFolder = new Map((aiSteps ?? []).map((step) => [folderLabel(step.folder), step]));
-  const sorted = [...byFolder.entries()]
-    .filter(([key]) => key !== 'root' || byFolder.size === 1)
-    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-    .slice(0, MAX_FLOW_STEPS);
-
-  return sorted.map(([folder, files], index) => {
-    const ai = aiByFolder.get(folder);
-    const troubleCount = files.filter((file) => file.tone === 'trouble').length;
-    const watchCount = files.filter((file) => file.tone === 'watch').length;
-    const tone = groupTone(files.length, troubleCount, watchCount);
-    const top = [...files].sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.lines - a.lines)[0] ?? null;
-    const statusLabel = tone === 'calm' ? 'Clean' : top ? top.name : `${files.length} files`;
-    const fallbackSummary = `${files.length} ${files.length === 1 ? 'file' : 'files'} inside ${folder}`;
-    return {
-      order: index + 1,
-      folder,
-      name: ai?.name || humanizeFolder(folder),
-      summary: ai?.summary || fallbackSummary,
-      tone,
-      statusLabel,
-      topFile: top?.path ?? null,
-    };
-  });
-}
-
 /** Extracts the first JSON object from raw or fenced model output. */
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
@@ -176,21 +126,6 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-function parseFlowSteps(raw: unknown): ArchitectureFlowStepReview[] {
-  if (!Array.isArray(raw)) return [];
-  const out: ArchitectureFlowStepReview[] = [];
-  for (const item of raw.slice(0, MAX_FLOW_STEPS)) {
-    if (!item || typeof item !== 'object') continue;
-    const entry = item as Record<string, unknown>;
-    const folder = typeof entry.folder === 'string' && entry.folder.trim() ? folderLabel(entry.folder.trim()) : '';
-    const name = sanitizePlainEnglish(entry.name, 48, 1);
-    const summary = sanitizePlainEnglish(entry.summary, MAX_PART_SUMMARY_CHARS, 1);
-    if (!folder || !name) continue;
-    out.push({ order: out.length + 1, folder, name, summary });
-  }
-  return out;
-}
-
 function parsePartReviews(raw: unknown, validPartIds: ReadonlySet<string>): Record<string, ArchitecturePartReview> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const result: Record<string, ArchitecturePartReview> = {};
@@ -199,8 +134,7 @@ function parsePartReviews(raw: unknown, validPartIds: ReadonlySet<string>): Reco
     const entry = value as Record<string, unknown>;
     const summary = sanitizePlainEnglish(entry.summary, MAX_PART_SUMMARY_CHARS, 1);
     const overview = sanitizePlainEnglish(entry.overview, MAX_PART_OVERVIEW_CHARS, 2);
-    const flowSteps = parseFlowSteps(entry.flowSteps);
-    if (summary || overview || flowSteps.length > 0) result[id] = { summary, overview, flowSteps };
+    if (summary || overview) result[id] = { summary, overview };
   }
   return result;
 }
@@ -282,7 +216,6 @@ export function compactPartsView(
     const owned = [...(byPart.get(part.id) ?? [])].sort(byRisk);
     return {
       ...part, summary: ai?.summary || part.summary, ...(ai?.overview ? { overview: ai.overview } : {}),
-      flowSteps: count > 20 ? [] : buildPartFlowSteps(part, owned, ai?.flowSteps),
       topFiles: owned.slice(0, maxTop).map(slimFile),
       keyFiles: owned.slice(0, maxKey).map(slimFile),
       folderSummaries: folderSummariesFor(owned, maxFolders, perFolder),
@@ -307,7 +240,7 @@ function sampleParts(parts: ArchView['parts'], limit: number): ArchView['parts']
 
 function trimPartSecondary(parts: ArchView['parts'], keyLimit: number): ArchView['parts'] {
   return sampleParts(parts, keyLimit).map((part) => ({
-    ...part, flowSteps: [], folderSummaries: (part.folderSummaries ?? []).slice(0, 1),
+    ...part, folderSummaries: (part.folderSummaries ?? []).slice(0, 1),
   }));
 }
 

@@ -104,9 +104,20 @@ function screenOf(name: string, params: URLSearchParams): { readonly screen: Pro
 
 type Place = Exclude<AppLocation, { readonly kind: 'legacyProject' }>;
 
+/** `?role=<id>` is the old spelling of `?part=<id>`. */
+function withPartParam(params: URLSearchParams): URLSearchParams {
+  const role = params.get('role');
+  if (role === null) return params;
+  const next = new URLSearchParams(params);
+  next.delete('role');
+  if (!next.get('part') && role !== '') next.set('part', role);
+  return next;
+}
+
 /** A project's page; an unknown or missing page is its Lead chat. */
 function projectPlace(projectId: string, name: string | undefined, params: URLSearchParams, settings: SettingsOverlay | null): Place {
   const resolved = (name === undefined ? null : screenOf(name, params)) ?? { screen: 'lead' as const, params };
+  if (resolved.screen === 'architecture') return { kind: 'project', projectId, screen: 'architecture', params: withPartParam(resolved.params), settings };
   return { kind: 'project', projectId, ...resolved, settings };
 }
 
@@ -207,7 +218,7 @@ const hasParam = (params: URLSearchParams, key: string): boolean => {
 export function navDepthOf(location: AppLocation): number {
   if (location.kind !== 'project') return 0;
   let depth = 0;
-  if (hasParam(location.params, 'milestone') || hasParam(location.params, 'release') || hasParam(location.params, 'trigger') || hasParam(location.params, 'role') || hasParam(location.params, 'part')) depth += 1;
+  if (hasParam(location.params, 'milestone') || hasParam(location.params, 'release') || hasParam(location.params, 'trigger') || hasParam(location.params, 'part')) depth += 1;
   if (hasParam(location.params, 'slice') || hasParam(location.params, 'run')) depth += 1;
   return depth;
 }
@@ -215,7 +226,7 @@ export function navDepthOf(location: AppLocation): number {
 const screenKeyOf = (location: AppLocation): string =>
   location.kind === 'project' ? `${location.kind}:${location.projectId}:${location.screen}` : location.kind;
 
-const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger', 'run', 'role', 'part'] as const;
+const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger', 'run', 'part'] as const;
 
 const drillTargetOf = (location: AppLocation): string =>
   location.kind === 'project'

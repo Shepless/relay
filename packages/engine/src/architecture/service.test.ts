@@ -15,7 +15,7 @@ import { ReminderEngine } from '../pipeline/reminders';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { HostBridge } from '../tools/preview';
 import { ToolServer } from '../tools/server';
-import { buildPartFlowSteps, parseReviewResponse, sanitizePlainEnglish } from './review';
+import { parseReviewResponse, sanitizePlainEnglish } from './review';
 import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
 import { saveSnapshotRow } from './store';
 import { architectureHandlers, ArchitectureService } from './service';
@@ -92,9 +92,8 @@ test('sanitizePlainEnglish and parseReviewResponse strip markdown/jargon and cap
         web: {
           summary: '`Screens` and **previews**',
           overview: 'Shows live pages. Handles clicks. Third sentence dropped.',
-          flowSteps: [{ folder: 'screens', name: '**Screens**', summary: 'Main views' }],
         },
-        unknown: { summary: 'Ignored', overview: 'Ignored', flowSteps: [] },
+        unknown: { summary: 'Ignored', overview: 'Ignored' },
       },
       findings: {
         'file:packages/server/src/auth/login.ts': 'Too much **cyclomatic complexity** here. Extra sentence dropped.',
@@ -111,7 +110,6 @@ test('sanitizePlainEnglish and parseReviewResponse strip markdown/jargon and cap
       web: {
         summary: 'Screens and previews',
         overview: 'Shows live pages. Handles clicks.',
-        flowSteps: [{ order: 1, folder: 'screens/', name: 'Screens', summary: 'Main views' }],
       },
     },
     findings: {
@@ -141,7 +139,6 @@ test('ArchitectureService caches snapshots, builds sparkline history, persists k
   expect(scanned.commitSha).toBe(firstCommit);
   expect(scanned.fileCount).toBe(2);
   expect(scanned.history).toHaveLength(1);
-  expect(scanned.parts.every((p) => Array.isArray(p.flowSteps))).toBe(true);
 
   const key = 'file:packages/server/src/auth/login.ts';
   await service.keepAsIs({ findingKey: key, keptAsIs: true, note: 'Intentional' });
@@ -189,12 +186,10 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
             'packages/web': {
               summary: 'Screens and live updates',
               overview: 'Web App renders screens in the browser.',
-              flowSteps: [{ folder: 'src/screens/', name: 'Screens', summary: 'Main pages' }],
             },
             'packages/server': {
               summary: 'Sign-in and accounts',
               overview: 'Host Server checks user sign-in.',
-              flowSteps: [{ folder: 'src/auth/', name: 'Sign-In', summary: 'Checks login' }],
             },
           },
           findings: {},
@@ -491,7 +486,7 @@ test('promptAssembler never injects # Project architecture even when snapshots a
       model: 'claude/sonnet',
       text: JSON.stringify({
         systemSummary: 'Web App shows pages. Host Server handles sign-in.', roles: webRoles,
-        parts: { 'packages/web': { summary: 'Screens and previews', overview: 'UI screens.', flowSteps: [] } },
+        parts: { 'packages/web': { summary: 'Screens and previews', overview: 'UI screens.' } },
         findings: {},
       }),
     }),
@@ -540,7 +535,7 @@ test('ArchitectureService heals older snapshots per window, carrying the paid AI
       reviewedAt: 500,
       model: 'claude/sonnet',
       systemSummary: 'Preserved summary across v2 rescan.',
-      parts: { web: { summary: 'Preserved web summary', overview: 'UI screens.', flowSteps: [] } },
+      parts: { web: { summary: 'Preserved web summary', overview: 'UI screens.' } },
       findings: {},
       roles: ['web', 'gone'].map((id) => ({
         id, tierId: 'client', kind: 'internal', optional: false, name: id, summary: '', paths: [], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: id,
@@ -578,30 +573,6 @@ test('ArchitectureService heals older snapshots per window, carrying the paid AI
 
   expect((await service.get(7)).scannedAt).toBe(2_000);
   expect((rows() as { windowDays: number; v: number }[]).map((row) => [row.windowDays, row.v])).toEqual([[7, 4], [30, 4]]);
-});
-
-test('buildPartFlowSteps uses density-based folder tone', () => {
-  const part = {
-    id: 'engine', name: 'Project Engine', path: 'packages/engine', fileCount: 30, totalLines: 3000,
-    troubleCount: 1, watchCount: 0, tone: 'watch' as const, statusLabel: '1 trouble spot', summary: '', topFiles: [],
-  };
-  const files = Array.from({ length: 30 }, (_, i) => ({
-    path: `packages/engine/src/pipeline/f${i}.ts`,
-    name: `f${i}.ts`,
-    partId: 'engine',
-    folder: 'pipeline',
-    lines: 100,
-    complexity: 5,
-    edits: 1,
-    failedBuilds: i === 0 ? 2 : 0,
-    imports: [],
-    importedByCount: 0,
-    tone: (i === 0 ? 'trouble' : 'calm') as 'trouble' | 'calm',
-    subtitle: '',
-  }));
-  const steps = buildPartFlowSteps(part, files);
-  expect(steps[0]?.tone).toBe('watch');
-  expect(steps[0]?.statusLabel).toBe('f0.ts');
 });
 
 test('ArchitectureService gates scheduleScan when disabled, scans on enable and prunes to 20 snapshots per window', async () => {

@@ -1,6 +1,6 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArchitectureRoleDrill, resolveDrillTarget } from '../components/architecture/ArchitecturePartDrill';
+import { ArchitecturePartDrill, resolveDrillTarget } from '../components/architecture/ArchitecturePartDrill';
 import { HealthStrip } from '../components/architecture/HealthStrip';
 import { CheckingCard, CoverageNotice, ReviewErrorCard, reviewErrorCopy } from '../components/architecture/MapStatus';
 import { PatternsGrid } from '../components/architecture/PatternsGrid';
@@ -151,7 +151,7 @@ const FailureNotice = ({ message, onRetry }: { readonly message: string; readonl
 );
 
 function ArchitectureBody(props: {
-  readonly projectId: string; readonly loaded: Loaded; readonly selectedRoleId: string | null;
+  readonly projectId: string; readonly loaded: Loaded; readonly selectedPartId: string | null;
   readonly busyAction: BusyAction | null; readonly reviewError: string | null;
   readonly onRetryLoad: () => void; readonly onEnable: () => void; readonly onScan: () => void;
   readonly onUpdate: () => void; readonly onAskLead: (text: string) => void;
@@ -195,7 +195,7 @@ function ArchitectureBody(props: {
         <CoverageNotice view={view} />
         <WorthFixingList projectId={projectId} findings={view.findings} busyAction={busyAction !== null} onKeepAsIs={props.onKeepAsIs} />
       </div>
-      <SystemBlueprint view={view} selectedRoleId={props.selectedRoleId} onSelectRole={(roleId) => navigate(projectHref(projectId, 'architecture', { role: roleId }))} />
+      <SystemBlueprint view={view} selectedRoleId={props.selectedPartId} onSelectRole={(part) => navigate(projectHref(projectId, 'architecture', { part }))} />
       <PatternsGrid projectId={projectId} patterns={view.patterns ?? []} />
     </div>
   );
@@ -422,12 +422,10 @@ function sectionsOf(view: ArchitectureView | null): readonly Section[] | null {
 
 function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const phone = useMediaQuery(BELOW_MD);
-  const params = useLocation().params;
-  const partParam = params.get('part');
-  const roleParam = params.get('role');
+  const partParam = useLocation().params.get('part');
   const data = useArchitectureData(projectId);
   const { activeView } = data;
-  const drilledTarget = resolveDrillTarget(activeView, partParam, roleParam);
+  const drilledTarget = resolveDrillTarget(activeView, partParam);
   const sections = drilledTarget ? null : sectionsOf(activeView);
   const { activeSection, onJump } = useSectionTracking(sections);
 
@@ -439,7 +437,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   );
 
   if (phone && activeView && drilledTarget) {
-    return <ArchitectureRoleDrill projectId={projectId} view={activeView} target={drilledTarget} phone notices={notices} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />;
+    return <ArchitecturePartDrill projectId={projectId} view={activeView} target={drilledTarget} phone notices={notices} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />;
   }
 
   return (
@@ -452,10 +450,10 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
       <Page gap={6}>
         {notices}
         {activeView && drilledTarget ? (
-          <ArchitectureRoleDrill projectId={projectId} view={activeView} target={drilledTarget} phone={false} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />
+          <ArchitecturePartDrill projectId={projectId} view={activeView} target={drilledTarget} phone={false} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />
         ) : (
           <ArchitectureBody
-            projectId={projectId} loaded={data.loaded} selectedRoleId={roleParam ?? partParam}
+            projectId={projectId} loaded={data.loaded} selectedPartId={partParam}
             busyAction={data.busyAction} reviewError={data.reviewError}
             onRetryLoad={() => void data.loadView()} onEnable={() => data.runAct({ op: 'setEnabled', enabled: true })}
             onScan={() => data.runAct({ op: 'scan' })} onUpdate={() => void data.updateMap()}

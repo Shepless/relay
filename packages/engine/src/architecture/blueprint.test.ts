@@ -45,7 +45,9 @@ function makeInventory() {
 }
 
 test('buildFallbackBlueprint synthesizes ordered tiers, roles, and verified boundary flows from static parts and links', () => {
-  const bp = buildFallbackBlueprint(SAMPLE_PARTS, SAMPLE_LINKS, SAMPLE_FILES);
+  const bp = buildFallbackBlueprint(SAMPLE_PARTS, SAMPLE_LINKS);
+  // No ownership or process is guessed from folders: those come only from the AI Architect.
+  expect(bp.roles.flatMap((r) => [...r.owns, ...r.flowSteps])).toEqual([]);
   expect(bp.tiers.map((t) => t.id)).toEqual(['client', 'service', 'foundation']);
   expect(bp.roles.find((r) => r.id === 'contract')?.kind).toBe('shared');
   expect(bp.flows).toEqual([
@@ -53,7 +55,7 @@ test('buildFallbackBlueprint synthesizes ordered tiers, roles, and verified boun
     expect.objectContaining({ fromRoleId: 'web', toRoleId: 'contract', busy: false, dashed: true, verified: true, count: 12 }),
   ]);
 
-  const view = resolveBlueprintView({ parts: SAMPLE_PARTS, links: SAMPLE_LINKS, files: SAMPLE_FILES }, null, []);
+  const view = resolveBlueprintView({ parts: SAMPLE_PARTS, links: SAMPLE_LINKS }, null, []);
   expect(view.roles.find((r) => r.id === 'server')?.statusLabel).toBe('1 trouble spot');
   expect(view.patternSummary).toEqual({ consistentCount: 0, totalCount: 0, driftingCount: 0 });
 });

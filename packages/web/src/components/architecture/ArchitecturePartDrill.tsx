@@ -3,16 +3,18 @@ import { navigate, projectHref } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 import { Icon } from '../relay/Icon';
 import { DrillPage } from '../relay/Mobile';
+import { FlatGroup, FlatList, FlatListRow } from '../relay/Panel';
 import { DetailHeader, MasterDetail, Rail, RailItem } from '../relay/Templates';
 import {
-  isDashedRole, roleIconOf, StatusPill, TILE_SUB_COLOR, TILE_TONE_STYLE, TONE_DOT,
-  type ArchitectureFileMetric, type ArchitectureFinding, type ArchitecturePart, type ArchitectureTone, type ArchitectureView, type BlueprintRole,
+  isDashedRole, roleIconOf, StatusPill, TONE_DOT,
+  type ArchitectureFileMetric, type ArchitecturePart, type ArchitectureFinding, type ArchitectureTone, type ArchitectureView, type BlueprintRole,
 } from './tone';
 import { conventionStatusOf } from './PatternsGrid';
 import { WorthFixingList } from './WorthFixingList';
 
 type ArchitecturePattern = NonNullable<ArchitectureView['patterns']>[number];
 type RoleBound = BlueprintRole['owns'][number];
+type FlowStep = BlueprintRole['flowSteps'][number];
 
 interface ResolvedDrillTarget {
   readonly role: BlueprintRole;
@@ -20,7 +22,7 @@ interface ResolvedDrillTarget {
   readonly roles: readonly BlueprintRole[];
 }
 
-interface ArchitectureRoleDrillProps {
+interface ArchitecturePartDrillProps {
   readonly projectId: string;
   readonly view: ArchitectureView;
   readonly target: ResolvedDrillTarget;
@@ -31,46 +33,20 @@ interface ArchitectureRoleDrillProps {
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
 }
 
-interface DisplayStep {
-  readonly order: number; readonly title: string; readonly summary: string;
-  readonly file: string | null; readonly tone: ArchitectureTone; readonly statusLabel: string | null;
-}
-
-interface FolderTile {
-  readonly folder: string;
-  readonly path: string; readonly name: string; readonly lines: number; readonly failedBuilds: number;
-  readonly tone: ArchitectureTone; readonly subtitle: string; readonly linked: boolean;
-}
-
-interface FolderGroup {
-  readonly folder: string; readonly label: string; readonly tiles: readonly FolderTile[]; readonly overflow: number;
-}
-
 const STEP_BORDER: Readonly<Record<ArchitectureTone, string | undefined>> = {
   calm: undefined,
   watch: 'color-mix(in srgb, var(--warning) 50%, transparent)',
   trouble: 'color-mix(in srgb, var(--destructive) 55%, transparent)',
 };
-const LINKED_STYLE = {
-  borderStyle: 'dashed',
-  borderColor: 'color-mix(in srgb, var(--warning) 50%, transparent)',
-  backgroundColor: 'color-mix(in srgb, var(--warning) 6%, var(--card))',
-} as const;
 const MUTED_PILL_STYLE = { backgroundColor: 'color-mix(in srgb, var(--foreground) 5%, transparent)', color: 'var(--muted-foreground)' } as const;
 
 const toneRank = (tone: ArchitectureTone): number => (tone === 'trouble' ? 2 : tone === 'watch' ? 1 : 0);
-const fileNameOf = (filePath: string): string => filePath.split('/').pop() ?? filePath;
 const cleanDir = (p: string): string => p.replace(/\/+$/, '');
 const shortFileLabel = (filePath: string): string => filePath.split('/').filter(Boolean).slice(-2).join('/');
-const titleFromFolder = (folder: string): string =>
-  (cleanDir(folder).split('/').filter(Boolean).pop() ?? 'root').replace(/[-_]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
-
-function folderOfPath(filePath: string, partPath: string): string {
-  const prefix = partPath === '.' ? '' : `${cleanDir(partPath)}/`;
-  const rel = prefix !== '' && filePath.startsWith(prefix) ? filePath.slice(prefix.length) : filePath;
-  const parts = rel.replace(/^src\//, '').split('/');
-  return parts.length <= 1 ? 'src/' : `${parts[0]}/`;
-}
+const isUnder = (filePath: string, dir: string): boolean => {
+  const base = cleanDir(dir);
+  return base !== '' && base !== '.' && (filePath === base || filePath.startsWith(`${base}/`));
+};
 
 function synthesizeRole(part: ArchitecturePart): BlueprintRole {
   const shared = /contract|shared|common|types/i.test(`${part.id} ${part.path}`);
@@ -82,131 +58,46 @@ function synthesizeRole(part: ArchitecturePart): BlueprintRole {
   };
 }
 
-function findRoleMatch(roles: readonly BlueprintRole[], roleParam: string | null, partParam: string | null): BlueprintRole | null {
-  if (roleParam !== null) {
-    const byRole = roles.find((r) => r.id === roleParam) ?? roles.find((r) => r.partId === roleParam);
-    if (byRole) return byRole;
+/** Resolves `?part=<id>` against the AI's parts (including external/optional ones) and the scanned folders. */
+export function resolveDrillTarget(view: ArchitectureView | null, id: string | null): ResolvedDrillTarget | null {
+  if (view === null || !view.enabled || !view.hasSnapshot || id === null) return null;
+  const roles = view.roles && view.roles.length > 0 ? view.roles : view.parts.map(synthesizeRole);
+  const matched = roles.find((r) => r.id === id) ?? roles.find((r) => r.partId === id);
+  if (matched) {
+    const part = matched.partId ? (view.parts.find((p) => p.id === matched.partId) ?? null) : null;
+    return { role: matched, part, roles };
   }
-  return partParam === null ? null : (roles.find((r) => r.partId === partParam) ?? roles.find((r) => r.id === partParam) ?? null);
-}
-
-function resolveFallbackTarget(view: ArchitectureView, roles: readonly BlueprintRole[], id: string | null): ResolvedDrillTarget | null {
-  const part = id === null ? null : (view.parts.find((p) => p.id === id) ?? null);
+  const part = view.parts.find((p) => p.id === id);
   if (!part) return null;
   const role = synthesizeRole(part);
-  return { role, part, roles: roles.some((r) => r.id === role.id) ? roles : [...roles, role] };
+  return { role, part, roles: [...roles, role] };
 }
 
-/** Resolves `?role=<id>` (and legacy `?part=<id>`) across AI-enriched roles (including external/optional) and fallback static parts. */
-export function resolveDrillTarget(view: ArchitectureView | null, partParam: string | null, roleParam: string | null): ResolvedDrillTarget | null {
-  if (view === null || !view.enabled || !view.hasSnapshot || (partParam === null && roleParam === null)) return null;
-  const roles = view.roles && view.roles.length > 0 ? view.roles : view.parts.map(synthesizeRole);
-  const matched = findRoleMatch(roles, roleParam, partParam);
-  if (!matched) return resolveFallbackTarget(view, roles, partParam ?? roleParam);
-  const part = matched.partId ? (view.parts.find((p) => p.id === matched.partId) ?? null) : null;
-  return { role: matched, part, roles };
-}
-
-function collectLinkedPaths(view: ArchitectureView, partId: string): ReadonlySet<string> {
-  const linked = new Set<string>();
-  const addExcept = (files: readonly string[], primary: string) => {
-    for (const file of files) if (file !== primary) linked.add(file);
+/** Whether a path belongs to this part: its own paths, plus the whole scanned folder when it claims all of it. */
+function ownershipOf(view: ArchitectureView, role: BlueprintRole, part: ArchitecturePart | null) {
+  const wholePart = part !== null && (role.paths.length === 0 || role.paths.includes(part.path)) ? part : null;
+  // The top-level `.` part owns whatever no other folder does, so its path alone cannot say.
+  const inRoot = (path: string): boolean => !view.parts.some((p) => isUnder(path, p.path));
+  return (path: string, partId?: string | null): boolean => {
+    if (role.paths.some((dir) => isUnder(path, dir))) return true;
+    if (wholePart === null) return false;
+    if (partId !== undefined) return partId === wholePart.id;
+    return wholePart.path === '.' ? inRoot(path) : isUnder(path, wholePart.path);
   };
-  for (const group of view.coChangeGroups) addExcept(group.files, group.primaryFile);
-  for (const finding of view.findings) {
-    if (finding.partId === partId || finding.partId === null) addExcept(finding.linkedFiles, finding.path);
-  }
-  return linked;
 }
 
-function ownedFilesForPart(part: ArchitecturePart | null): readonly ArchitectureFileMetric[] {
-  if (!part) return [];
-  const merged = new Map<string, ArchitectureFileMetric>();
-  for (const file of [...(part.keyFiles ?? []), ...part.topFiles]) merged.set(file.path, file);
-  for (const folder of part.folderSummaries ?? []) for (const file of folder.topFiles) merged.set(file.path, file);
-  return [...merged.values()];
-}
-
-function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles: readonly ArchitectureFileMetric[]): readonly FolderTile[] {
-  const linkedPaths = collectLinkedPaths(view, part.id);
-  const byPath = new Map<string, FolderTile>();
-  for (const file of ownedFiles) {
-    byPath.set(file.path, {
-      folder: file.folder && file.folder !== '.' ? `${cleanDir(file.folder)}/` : 'src/',
-      path: file.path, name: file.name, lines: file.lines, failedBuilds: file.failedBuilds,
-      tone: file.tone, subtitle: file.subtitle || `${file.lines} lines`, linked: linkedPaths.has(file.path),
-    });
-  }
-  const owned = new Set(ownedFiles.map((file) => file.path));
-  for (const group of view.coChangeGroups) {
-    if (!owned.has(group.primaryFile)) continue;
-    for (const lp of group.files.filter((path) => path !== group.primaryFile)) {
-      if (!byPath.has(lp)) {
-        byPath.set(lp, { folder: folderOfPath(lp, part.path), path: lp, name: fileNameOf(lp), lines: 0, failedBuilds: 0, tone: 'calm', subtitle: 'Edited together', linked: true });
-      }
-    }
+function keyFilesOf(view: ArchitectureView, owns: ReturnType<typeof ownershipOf>): readonly ArchitectureFileMetric[] {
+  const byPath = new Map<string, ArchitectureFileMetric>();
+  for (const part of view.parts) {
+    for (const file of [...(part.keyFiles ?? []), ...part.topFiles]) if (owns(file.path, file.partId)) byPath.set(file.path, file);
   }
   return [...byPath.values()].sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.failedBuilds - a.failedBuilds || b.lines - a.lines);
 }
 
-function folderGroupsOf(part: ArchitecturePart, files: readonly FolderTile[]): readonly FolderGroup[] {
-  const grouped = new Map<string, FolderTile[]>();
-  const totals = new Map(part.folderSummaries?.map(({ folder, fileCount }) => [folder, fileCount]));
-  for (const file of files) {
-    const items = grouped.get(file.folder) ?? [];
-    items.push(file);
-    grouped.set(file.folder, items);
-  }
-  return [...grouped.entries()]
-    .sort((a, b) => Math.max(...b[1].map((i) => toneRank(i.tone))) - Math.max(...a[1].map((i) => toneRank(i.tone))) || b[1].length - a[1].length)
-    .slice(0, 4)
-    .map(([folder, items]) => {
-      const tiles = items.slice(0, 3);
-      const total = totals.get(folder) ?? items.length;
-      return { folder, label: titleFromFolder(folder), tiles, overflow: Math.max(0, total - tiles.length) };
-    });
+/** The conventions seen in this part's files. */
+function patternsOf(view: ArchitectureView, owns: ReturnType<typeof ownershipOf>): readonly ArchitecturePattern[] {
+  return (view.patterns ?? []).filter((p) => [...p.files, ...p.driftingFiles].some((path) => owns(path)));
 }
-
-function deriveDisplaySteps(role: BlueprintRole, part: ArchitecturePart | null, groups: readonly FolderGroup[]): readonly DisplayStep[] {
-  if (role.flowSteps.length > 0) {
-    return role.flowSteps.slice(0, 4).map((step) => ({
-      order: step.order, title: step.title, summary: step.summary, file: step.file, tone: step.tone ?? 'calm', statusLabel: null,
-    }));
-  }
-  if (part?.flowSteps && part.flowSteps.length > 0) {
-    return part.flowSteps.slice(0, 4).map((step) => ({
-      order: step.order, title: step.name, summary: step.summary, file: step.topFile, tone: step.tone, statusLabel: step.statusLabel,
-    }));
-  }
-  return groups.slice(0, 4).map((group, idx) => {
-    const lead = group.tiles[0];
-    const tone: ArchitectureTone = group.tiles.some((t) => t.tone === 'trouble') ? 'trouble' : group.tiles.some((t) => t.tone === 'watch') ? 'watch' : 'calm';
-    const total = group.tiles.length + group.overflow;
-    return {
-      order: idx + 1, title: group.label, summary: `${total} ${total === 1 ? 'file' : 'files'} inside ${group.folder}`,
-      file: lead?.path ?? null, tone, statusLabel: tone === 'calm' ? 'Clean' : (lead?.name ?? 'Watch'),
-    };
-  });
-}
-
-const pathMatchesRole = (filePath: string, rolePaths: readonly string[]): boolean =>
-  rolePaths.some((raw) => {
-    const base = cleanDir(raw);
-    return base !== '' && base !== '.' && (filePath === base || filePath.startsWith(`${base}/`));
-  });
-
-function patternsForRole(role: BlueprintRole, view: ArchitectureView, part: ArchitecturePart | null, ownedFiles: readonly ArchitectureFileMetric[]): readonly ArchitecturePattern[] {
-  const { patterns } = view;
-  if (!patterns?.length) return [];
-  if (role.patternIds.length > 0) { const ids = new Set(role.patternIds); return patterns.filter((pattern) => ids.has(pattern.id)); }
-  // The scanner assigns leftover files to ".". Its path alone cannot identify them.
-  const rootPaths = part?.path === '.' ? new Set(ownedFiles.map((file) => file.path)) : null;
-  const matches = (path: string) => rootPaths?.has(path) ?? pathMatchesRole(path, role.paths);
-  return patterns.filter((p) => p.files.some(matches) || p.driftingFiles.some(matches));
-}
-
-const findingsForRole = (view: ArchitectureView, role: BlueprintRole, part: ArchitecturePart | null): readonly ArchitectureFinding[] =>
-  view.findings.filter((f) => part !== null ? f.partId === part.id : pathMatchesRole(f.path, role.paths));
 
 function BoundaryColumn({ testId, icon, iconClass, heading, items }: {
   readonly testId: 'owns' | 'stays-out'; readonly icon: 'circle-check' | 'ban';
@@ -233,33 +124,36 @@ function BoundaryColumn({ testId, icon, iconClass, heading, items }: {
   );
 }
 
-function FlowCards({ steps }: { readonly steps: readonly DisplayStep[] }) {
+function FlowCards({ steps }: { readonly steps: readonly FlowStep[] }) {
   if (steps.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
       <span className="relay-overline text-muted-foreground">How work moves through it</span>
       <div className="flex flex-col items-stretch lg:flex-row">
-        {steps.map((step, idx) => (
-          <Fragment key={`${step.order}-${step.title}`}>
-            {idx > 0 && (
-              <div aria-hidden="true" className="grid h-5 shrink-0 place-items-center text-foreground/42 lg:h-auto lg:w-6">
-                <Icon name="arrow-right" size={16} className="rotate-90 lg:rotate-0" />
+        {steps.map((step, idx) => {
+          const tone = step.tone ?? 'calm';
+          return (
+            <Fragment key={`${step.order}-${step.title}`}>
+              {idx > 0 && (
+                <div aria-hidden="true" className="grid h-5 shrink-0 place-items-center text-foreground/42 lg:h-auto lg:w-6">
+                  <Icon name="arrow-right" size={16} className="rotate-90 lg:rotate-0" />
+                </div>
+              )}
+              <div data-flow-step={step.order} className="flex min-w-0 flex-1 flex-col gap-1.5 rounded-[12px] border border-edge bg-card p-3" style={STEP_BORDER[tone] ? { borderColor: STEP_BORDER[tone] } : undefined}>
+                <div className="flex items-center gap-2 whitespace-nowrap">
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-secondary text-[11px] font-semibold text-muted-foreground tabular-nums">{step.order}</span>
+                  <b className="truncate text-[13px] font-semibold text-foreground">{step.title}</b>
+                </div>
+                <p className="m-0 flex-1 text-xs leading-[17px] text-muted-foreground">{step.summary}</p>
+                {step.file && (
+                  <span title={step.file} className={cn('w-fit max-w-full truncate rounded-[5px] border border-edge bg-foreground/[0.04] px-1.5 font-mono text-[11px] leading-4', tone === 'trouble' ? 'text-destructive' : 'text-muted-foreground')} style={tone === 'trouble' ? { borderColor: STEP_BORDER.trouble } : undefined}>
+                    {shortFileLabel(step.file)}
+                  </span>
+                )}
               </div>
-            )}
-            <div data-flow-step={step.order} className="flex min-w-0 flex-1 flex-col gap-1.5 rounded-[12px] border border-edge bg-card p-3" style={STEP_BORDER[step.tone] ? { borderColor: STEP_BORDER[step.tone] } : undefined}>
-              <div className="flex items-center gap-2 whitespace-nowrap">
-                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-secondary text-[11px] font-semibold text-muted-foreground tabular-nums">{step.order}</span>
-                <b className="truncate text-[13px] font-semibold text-foreground">{step.title}</b>
-              </div>
-              <p className="m-0 flex-1 text-xs leading-[17px] text-muted-foreground">{step.summary}</p>
-              {step.file ? (
-                <span title={step.file} className={cn('w-fit max-w-full truncate rounded-[5px] border border-edge bg-foreground/[0.04] px-1.5 font-mono text-[11px] leading-4', step.tone === 'trouble' ? 'text-destructive' : 'text-muted-foreground')} style={step.tone === 'trouble' ? { borderColor: STEP_BORDER.trouble } : undefined}>
-                  {shortFileLabel(step.file)}
-                </span>
-              ) : step.statusLabel ? <StatusPill tone={step.tone} label={step.statusLabel} className="h-5 w-fit text-[11px]" /> : null}
-            </div>
-          </Fragment>
-        ))}
+            </Fragment>
+          );
+        })}
       </div>
     </div>
   );
@@ -269,8 +163,8 @@ function ActivePatternsList({ patterns }: { readonly patterns: readonly Architec
   if (patterns.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
-      <span className="relay-overline text-muted-foreground">Conventions spotted here</span>
-      <ul aria-label="Conventions spotted here" className="m-0 list-none border-t border-hairline p-0">
+      <span className="relay-overline text-muted-foreground">Conventions active here</span>
+      <ul aria-label="Conventions active here" className="m-0 list-none border-t border-hairline p-0">
         {patterns.map((pattern) => {
           const drifting = pattern.status === 'drifting';
           const label = conventionStatusOf(pattern);
@@ -287,44 +181,31 @@ function ActivePatternsList({ patterns }: { readonly patterns: readonly Architec
   );
 }
 
-function FolderBentoGrid({ groups }: { readonly groups: readonly FolderGroup[] }) {
-  if (groups.length === 0) return null;
+function KeyFilesList({ files, showEdits, showRepairs }: {
+  readonly files: readonly ArchitectureFileMetric[]; readonly showEdits: boolean; readonly showRepairs: boolean;
+}) {
+  if (files.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2">
-      <span className="relay-overline text-muted-foreground">{`Its ${groups.length} ${groups.length === 1 ? 'folder' : 'folders'}`}</span>
-      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-        {groups.map((group) => (
-          <div key={group.folder} data-drill-folder={group.folder} className="flex min-w-0 flex-col rounded-[12px] border border-edge bg-foreground/[0.025] p-2 md:min-h-[168px]">
-            <div className="flex items-center gap-2 px-1 pb-2 text-xs whitespace-nowrap">
-              <b className="truncate text-[12.5px] font-semibold text-foreground">{group.label}</b>
-              <span className="rounded-[5px] border border-edge bg-foreground/5 px-1.5 font-mono text-[11px] leading-4 text-muted-foreground">{group.folder}</span>
-            </div>
-            <div className="grid min-h-0 flex-1 grid-cols-2 gap-1 md:grid-cols-3 md:grid-rows-2">
-              {group.tiles.map((tile, idx) => {
-                const isLead = idx === 0;
-                const style = tile.linked && tile.tone === 'calm' ? LINKED_STYLE : { ...TILE_TONE_STYLE[tile.tone], ...(tile.linked ? { borderStyle: 'dashed' as const } : {}) };
-                return (
-                  <div key={tile.path} data-drill-tile={tile.name} data-linked={tile.linked ? 'true' : undefined} className={cn('relative flex min-h-[60px] min-w-0 flex-col justify-end overflow-hidden rounded-[8px] border border-edge bg-card px-[9px] py-[7px]', isLead && 'col-span-2 md:row-span-2')} style={style}>
-                    {tile.tone !== 'calm' && <span aria-hidden="true" className="absolute top-[7px] right-2 size-[7px] rounded-full" style={{ backgroundColor: TONE_DOT[tile.tone] }} />}
-                    <b className="break-words font-mono text-[12px] leading-4 font-medium text-foreground md:truncate md:whitespace-nowrap">{tile.name}</b>
-                    {(isLead || tile.linked) && (
-                      <small className="mt-0.5 truncate text-[11.5px] leading-4 text-muted-foreground" style={TILE_SUB_COLOR[tile.tone] ? { color: TILE_SUB_COLOR[tile.tone] } : undefined}>
-                        {tile.linked && tile.tone === 'calm' ? 'Edited together' : tile.subtitle}
-                      </small>
-                    )}
-                  </div>
-                );
-              })}
-              {group.overflow > 0 && (
-                <div className="flex min-h-[60px] min-w-0 items-center justify-center rounded-[8px] border border-dashed border-edge px-[9px] py-[7px] text-center">
-                  <small className="text-[11.5px] leading-4 text-muted-foreground tabular-nums">+ {group.overflow}</small>
-                </div>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
+    <FlatGroup label="Key files" count={files.length} className="pt-0">
+      <FlatList aria-label="Key files" className="border-t border-hairline md:mx-0">
+        {files.map((file) => {
+          const facts = [
+            `${file.lines.toLocaleString('en-US')} ${file.lines === 1 ? 'line' : 'lines'}`,
+            ...(showEdits ? [`${file.edits} ${file.edits === 1 ? 'edit' : 'edits'}`] : []),
+            ...(showRepairs && file.failedBuilds > 0 ? [`${file.failedBuilds} ${file.failedBuilds === 1 ? 'repair' : 'repairs'}`] : []),
+          ];
+          return (
+            <FlatListRow key={file.path} data-key-file={file.path} className="before:left-2 md:before:right-2 md:before:left-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-2 py-2.5">
+                <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: TONE_DOT[file.tone] }} />
+                <span className="min-w-0 flex-1 font-mono text-[12.5px] leading-[18px] break-all text-foreground" title={file.path}>{shortFileLabel(file.path)}</span>
+                <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums max-md:w-full max-md:pl-5">{facts.join(' · ')}</span>
+              </div>
+            </FlatListRow>
+          );
+        })}
+      </FlatList>
+    </FlatGroup>
   );
 }
 
@@ -336,13 +217,13 @@ function railCue(item: BlueprintRole): { readonly text: string; readonly color: 
   return { text: 'Clean', color: TONE_DOT[item.tone] };
 }
 
-function RoleRail({ projectId, roles, selectedId }: { readonly projectId: string; readonly roles: readonly BlueprintRole[]; readonly selectedId: string }) {
+function PartRail({ projectId, roles, selectedId }: { readonly projectId: string; readonly roles: readonly BlueprintRole[]; readonly selectedId: string }) {
   return (
     <Rail label="Parts" resize={{ width: 240, handle: null }}>
       {roles.map((item) => {
         const cue = railCue(item);
         return (
-          <RailItem key={item.id} selected={item.id === selectedId} onClick={() => navigate(projectHref(projectId, 'architecture', { role: item.id }))}>
+          <RailItem key={item.id} selected={item.id === selectedId} onClick={() => navigate(projectHref(projectId, 'architecture', { part: item.id }))}>
             <Icon name={roleIconOf(item)} size={16} className="mt-0.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate text-[13px] leading-5 font-medium text-foreground">{item.name}</span>
             <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
@@ -356,9 +237,8 @@ function RoleRail({ projectId, roles, selectedId }: { readonly projectId: string
   );
 }
 
-function RoleDrillBody({ projectId, view, target: { role, part }, busyAction, onKeepAsIs }: Omit<ArchitectureRoleDrillProps, 'phone' | 'notices'>) {
-  const ownedFiles = ownedFilesForPart(part);
-  const groups = part ? folderGroupsOf(part, filesForPart(view, part, ownedFiles)) : [];
+function PartDrillBody({ projectId, view, target: { role, part }, busyAction, onKeepAsIs }: Omit<ArchitecturePartDrillProps, 'phone' | 'notices'>) {
+  const owns = ownershipOf(view, role, part);
   const overview = role.overview?.trim() || part?.overview?.trim() || role.summary;
   const hasBounds = role.owns.length > 0 || role.staysOutOf.length > 0;
   return (
@@ -370,16 +250,16 @@ function RoleDrillBody({ projectId, view, target: { role, part }, busyAction, on
           <BoundaryColumn testId="stays-out" icon="ban" iconClass="text-muted-foreground" heading="Stays out of" items={role.staysOutOf} />
         </div>
       )}
-      <FlowCards steps={deriveDisplaySteps(role, part, groups)} />
-      <ActivePatternsList patterns={patternsForRole(role, view, part, ownedFiles)} />
-      <FolderBentoGrid groups={groups} />
-      <WorthFixingList projectId={projectId} findings={findingsForRole(view, role, part)} busyAction={busyAction} onKeepAsIs={onKeepAsIs} variant="drill" />
+      <FlowCards steps={role.flowSteps} />
+      <KeyFilesList files={keyFilesOf(view, owns)} showEdits={!view.historyUnavailable} showRepairs={view.hasBuildHistory === true} />
+      <ActivePatternsList patterns={patternsOf(view, owns)} />
+      <WorthFixingList projectId={projectId} findings={view.findings.filter((f) => owns(f.path, f.partId))} busyAction={busyAction} onKeepAsIs={onKeepAsIs} variant="drill" />
     </div>
   );
 }
 
-/** `?role=<id>` (legacy `?part=<id>`) part drill-down: 2-pane `MasterDetail` Parts rail on desktop, `DrillPage` push on mobile. */
-export function ArchitectureRoleDrill({ projectId, view, target, phone, notices, busyAction, onKeepAsIs }: ArchitectureRoleDrillProps) {
+/** `?part=<id>` drill-down: 2-pane `MasterDetail` Parts rail on desktop, `DrillPage` push on mobile. */
+export function ArchitecturePartDrill({ projectId, view, target, phone, notices, busyAction, onKeepAsIs }: ArchitecturePartDrillProps) {
   const { role, roles } = target;
   const backTo = projectHref(projectId, 'architecture');
   const pathText = role.paths[0] && role.kind !== 'external' ? role.paths[0] : null;
@@ -389,7 +269,7 @@ export function ArchitectureRoleDrill({ projectId, view, target, phone, notices,
       <span aria-hidden="true" className="size-1.5 rounded-full bg-foreground/40" />{role.statusLabel}
     </span>
   ) : <StatusPill tone={role.tone} label={role.statusLabel} />;
-  const body = <RoleDrillBody projectId={projectId} view={view} target={target} busyAction={busyAction} onKeepAsIs={onKeepAsIs} />;
+  const body = <PartDrillBody projectId={projectId} view={view} target={target} busyAction={busyAction} onKeepAsIs={onKeepAsIs} />;
   if (phone) {
     return (
       <DrillPage
@@ -402,7 +282,7 @@ export function ArchitectureRoleDrill({ projectId, view, target, phone, notices,
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-lg)] border border-edge bg-background">
       <MasterDetail
-        rail={<RoleRail projectId={projectId} roles={roles} selectedId={role.id} />}
+        rail={<PartRail projectId={projectId} roles={roles} selectedId={role.id} />}
         detailHeader={(
           <DetailHeader
             className="px-0 pt-0 pb-0 md:px-0 md:pt-0"
