@@ -129,7 +129,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
     Object.fromEntries(['start', 'restart', 'rebuild', 'stop', 'refresh', 'pin', 'unpin', 'restart_service', 'stdin', 'clear_logs', 'configure', 'open_browser', 'close_browser'].map((action) => [action, { audiences: CHAT }]))),
   recipe: change(LEAD, ['preview.configure'], SAME),
   // Settings, set-up and the host's AI tools
-  project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.rules', 'pipeline.tests', 'global.projects.remove', 'global.host.access', 'project.onboarding'], {}, { remove: OWNER, set_host_access: OWNER }),
+  project: destroy(LEAD, ['global.settings.set', 'global.rules', 'release.settings', 'files.settings', 'roadmap.rules', 'pipeline.tests', 'global.projects.remove', 'global.projects.setIcon', 'global.host.access', 'project.onboarding'], {}, { remove: OWNER, set_host_access: OWNER }),
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get', 'global.usage.summary']),
   workflow: destroy(LEAD, ['global.workflows.change', 'pipeline.runWorkflow', 'pipeline.stop', 'pipeline.resolve', 'pipeline.abTest', 'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead'], {}, { remove: OWNER, settle_gate: OWNER }),
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE),

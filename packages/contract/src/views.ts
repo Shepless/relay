@@ -20,7 +20,8 @@ export const projectSummary = object({
   architectureEnabled: optional(boolean()),
 });
 
-const projects = object({ projects: array(object({ projectId: name, path: optional(name), engine: engineState, summary: projectSummary })) });
+/** `iconUrl`: where the project's custom icon is served; null when it has none. */
+const projects = object({ projects: array(object({ projectId: name, path: optional(name), iconUrl: optional(nullable(name)), engine: engineState, summary: projectSummary })) });
 
 /** A view of one project, so the subscription names the project: served by its engine unless said otherwise. */
 const projectView = <const N extends string, P extends Record<string, Schema<unknown>>, V>(view: N, params: P, value: Schema<V>) => ({

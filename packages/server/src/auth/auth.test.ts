@@ -185,7 +185,7 @@ test('guardedHandler serves exact public PWA manifest and icon paths unauthentic
       end: () => res,
     });
     const req = { method, url, headers: { host }, socket: { remoteAddress: '203.0.113.9' } } as unknown as IncomingMessage;
-    const publicAssets = { serve: (_req: IncomingMessage, out: ServerResponse) => { reached.push('public'); serve(_req, out); }, isPreviewHost: (h: string | undefined) => h === PREVIEW };
+    const publicAssets = { serve: (_req: IncomingMessage, out: ServerResponse) => { reached.push('public'); serve(_req, out); }, isPreviewHost: (h: string | undefined) => h === PREVIEW, isProjectIcon: (path: string) => path === '/icons/project/p-a-0123456789abcdef.png' };
     const proxied = (_req: IncomingMessage, out: ServerResponse) => { reached.push('serve'); serve(_req, out); };
     await guardedHandler({ db: openDatabase(':memory:'), auth: cloudflare, version: '3.0.0', bootId: 'b', serve: proxied, publicAssets })(req, res as unknown as ServerResponse);
     return status;
@@ -202,6 +202,7 @@ test('guardedHandler serves exact public PWA manifest and icon paths unauthentic
     '/icons/badge-96.png',
     '/icons/monogram/r-0.png',
     '/icons/monogram/7-7.png',
+    '/icons/project/p-a-0123456789abcdef.png',
   ];
   for (const path of publicPaths) {
     expect(await run('GET', path), `GET ${path}`).toBe(200);

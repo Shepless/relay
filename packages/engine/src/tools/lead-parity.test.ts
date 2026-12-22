@@ -76,6 +76,7 @@ const MCP_CREDENTIAL_OWNER_ONLY = 'Raw credentials are owner-only: a header valu
  * sends, each with why: what only the owner's window can do, what a Lead tool does another way, and what the plan
  * below does not call. Like the lists above, it only ever shrinks: a key some call does send fails here.
  */
+const ICON_UPLOAD = 'Lead gives an icon by its repository path (op set); uploading bytes is the owner\'s window picking a local file.';
 const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'pipeline.resolve#of=gate': 'An owner gate waits on the owner\'s own approval: Lead approving it would void the gate. Lead settles failures (slice_run settle).',
   'pipeline.resolve#of=gate.sliceId': 'The owner\'s gate approval, above.',
@@ -113,6 +114,10 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'integrations.mcp#op=oauthFinish.callbackUrl': MCP_CREDENTIAL_OWNER_ONLY,
   'global.host.access#op=revealToken': ACCESS_TOKEN_OWNER_ONLY,
   'global.host.access#op=rotateToken': ACCESS_TOKEN_OWNER_ONLY,
+  'global.projects.setIcon#op=upload': ICON_UPLOAD,
+  'global.projects.setIcon#op=upload.projectId': ICON_UPLOAD,
+  'global.projects.setIcon#op=upload.data': ICON_UPLOAD,
+  'global.projects.setIcon#op=upload.mime': ICON_UPLOAD,
   'global.host.environment#op=probe.autoAdd': 'First-run CLI auto-setup is a browser onboarding action; Lead manages subscriptions explicitly with subscription.',
   'global.host.environment#op=installCli': CLI_INSTALL_OWNER_ONLY,
   'global.host.environment#op=installCli.clis': CLI_INSTALL_OWNER_ONLY,
@@ -197,6 +202,7 @@ const STATUS = {
 
 /** What the server answers a host call: just what the tools read of it. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
+  'global.projects.setIcon': { iconUrl: null },
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
@@ -403,6 +409,11 @@ const PLAN: readonly Plan[] = [
       const items = (answers.at(-1) as { items: { id: string; done: boolean; state: string | null }[] }).items;
       expect(['check', 'rules', 'release'].map((id) => items.find((item) => item.id === id))).toMatchObject([{ done: true }, { done: true }, { state: 'hidden' }]);
     },
+  },
+  {
+    tool: 'project',
+    calls: () => acts('icon', { iconAction: 'set', path: 'logo.png' }, { iconAction: 'detect' }, { iconAction: 'clear' }),
+    proves: () => expect(reached.filter(({ name }) => name === 'global.projects.setIcon').map(({ input }) => (input as { op: string }).op)).toEqual(['set', 'detect', 'clear']),
   },
   {
     tool: 'project',

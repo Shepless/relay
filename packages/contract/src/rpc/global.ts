@@ -197,6 +197,8 @@ export type ProjectSetupInput = Infer<typeof projectSetup>;
 /** Where a workflow is defined: `global` for the host's own, `project` for one project's override of it. */
 const scope = { projectId: optional(name) };
 
+export const PROJECT_ICON_MIMES = ['image/png', 'image/svg+xml', 'image/webp', 'image/jpeg', 'image/x-icon'] as const;
+
 /** Host-wide: workflows, projects, the server itself, settings and runner subscriptions. Answered from `global.db`. */
 export const GLOBAL_PROCEDURES = {
   /**
@@ -280,6 +282,21 @@ export const GLOBAL_PROCEDURES = {
         }),
       ),
     }),
+  ),
+  /**
+   * The project's custom icon (PNG, SVG, WebP, JPEG or ICO, at most 256 KB): taken from a file of its repository
+   * (`set`), from uploaded bytes (base64), found in the repository (`detect`; unchanged when none is found) or removed
+   * (`clear`). Answers where it is now served, null for none.
+   */
+  'global.projects.setIcon': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('set'), projectId: name, path: name }),
+      object({ op: literal('upload'), projectId: name, data: name, mime: oneOf(PROJECT_ICON_MIMES) }),
+      object({ op: literal('detect'), projectId: name }),
+      object({ op: literal('clear'), projectId: name }),
+    ),
+    object({ iconUrl: nullable(name) }),
   ),
   'global.projects.remove': procedure(object({ projectId: name, deleteFiles: boolean() }), done),
   'global.projects.restartEngine': procedure(object({ projectId: name }), done),

@@ -1,6 +1,7 @@
 import { INTEGRATION_CATALOG, type IntegrationConnection,
   type McpServer, type Subscription, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
+import { projectIconUrl } from '../control/project-icon';
 import type { EngineState } from '../supervisor/lifecycle';
 
 type ViewRef = ViewSub['view'];
@@ -46,7 +47,7 @@ export function systemViews(
       case 'projects':
         return {
           name,
-          value: { projects: store.projects.list().map(({ id, path, summary }) => ({ projectId: id, path, engine: engineState(id), summary })) },
+          value: { projects: store.projects.list().map(({ id, path, summary, icon }) => ({ projectId: id, path, iconUrl: projectIconUrl(id, icon), engine: engineState(id), summary })) },
         };
       case 'workflows':
         return { name, value: { workflows: store.workflows.list() } };

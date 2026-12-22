@@ -276,6 +276,12 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         if (mode === undefined) throw new Error('setLegacyMode needs legacyMode');
         return onboarding['project.onboarding']({ op: 'setLegacyMode', mode });
       },
+      icon: (args) => {
+        const op = text(args, 'iconAction') as 'set' | 'detect' | 'clear';
+        if (op === 'set') return bridge.host('global.projects.setIcon', { op, projectId, path: text(args, 'path') });
+        if (args.path !== undefined) throw new Error('path goes with iconAction "set"');
+        return bridge.host('global.projects.setIcon', { op, projectId });
+      },
       set_setting: async (args) => {
         const setting = text(args, 'setting');
         const value = args.value as string;

@@ -38,7 +38,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'integrations.mcp': { servers: [{ id: 'm1', transport: 'http', url: 'https://a.example.com', authMode: 'none', entries: [] }, { id: 'm2', transport: 'stdio', url: null, authMode: 'none', entries: [] }, {
     id: 'm3', transport: 'http', url: 'https://h.example.com', authMode: 'headers', entries: [{ kind: 'header', key: 'Authorization' }, { kind: 'header', key: 'X-Team' }],
   }] },
-  'global.subscriptions.registry': REGISTRY, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS },
+  'global.subscriptions.registry': REGISTRY, 'global.projects.setIcon': { iconUrl: null }, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS },
   'global.subscriptions.signIn': {
     status: 'waiting',
     flow: {
@@ -183,6 +183,9 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['project', { action: 'set_setting', setting: 'governorTestSlots', value: ' Auto ' }, [
       { name: 'global.settings.set', input: { changes: { governorTestSlots: null } } },
     ]],
+    ['project', { action: 'icon', iconAction: 'set', path: 'public/logo.png' }, [{ name: 'global.projects.setIcon', input: { op: 'set', projectId: 'p1', path: 'public/logo.png' } }]],
+    ['project', { action: 'icon', iconAction: 'detect' }, [{ name: 'global.projects.setIcon', input: { op: 'detect', projectId: 'p1' } }]],
+    ['project', { action: 'icon', iconAction: 'clear' }, [{ name: 'global.projects.setIcon', input: { op: 'clear', projectId: 'p1' } }]],
     ['workflow', { action: 'save', workflow: QUICK, projectScoped: true }, [
       { name: 'global.workflows.change', input: { op: 'save', workflow: { ...QUICK, steps: [{ ...STEP, role: null, adapter: null, idle_timeout_ms: null }] }, projectId: 'p1' } },
     ]],

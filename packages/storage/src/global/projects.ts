@@ -12,15 +12,23 @@ interface Project {
   readonly position: number;
   readonly createdAt: number;
   readonly summary: ProjectSummary;
+  /** The custom icon's content hash and type; null when the project has none. */
+  readonly icon: { readonly version: string; readonly mime: string } | null;
 }
 
-type ProjectRow = Omit<Project, 'summary'> & Omit<ProjectSummary, 'architectureEnabled'> & { readonly architectureEnabled: number };
+type ProjectRow = Omit<Project, 'summary' | 'icon'> & Omit<ProjectSummary, 'architectureEnabled'> & {
+  readonly architectureEnabled: number;
+  readonly iconVersion: string | null;
+  readonly iconMime: string | null;
+};
 
 const COLUMNS = `id, name, path, position, created_at AS createdAt, title, active_count AS active, queued_count AS queued,
-  needs_count AS needs, release_ready_count AS releaseReady, updated_at AS updatedAt, architecture_enabled AS architectureEnabled`;
+  needs_count AS needs, release_ready_count AS releaseReady, updated_at AS updatedAt, architecture_enabled AS architectureEnabled,
+  icon_version AS iconVersion, icon_mime AS iconMime`;
 
-const toProject = ({ id, name, path, position, createdAt, architectureEnabled, ...summary }: ProjectRow): Project => ({
+const toProject = ({ id, name, path, position, createdAt, architectureEnabled, iconVersion, iconMime, ...summary }: ProjectRow): Project => ({
   id, name, path, position, createdAt,
+  icon: iconVersion === null || iconMime === null ? null : { version: iconVersion, mime: iconMime },
   summary: architectureEnabled === 1 ? { ...summary, architectureEnabled: true } : summary,
 });
 
@@ -78,6 +86,19 @@ export class Projects {
       summary.releaseReady,
       summary.updatedAt,
       summary.architectureEnabled ? 1 : 0,
+      id,
+    );
+  }
+
+  /** Records the project's custom icon, or (null) that it has none; true when the project exists. */
+  setIcon(id: string, icon: Project['icon']): boolean {
+    return writeOne(
+      this.conn,
+      'projects',
+      id,
+      'UPDATE projects SET icon_version = ?, icon_mime = ? WHERE id = ?',
+      icon?.version ?? null,
+      icon?.mime ?? null,
       id,
     );
   }

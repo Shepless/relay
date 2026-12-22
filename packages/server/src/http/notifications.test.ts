@@ -19,7 +19,7 @@ const OTHER_CHAT = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d';
  * The assembled path, routed as `main.ts` routes it: an engine's raw IPC message through a real `EngineLink`, the
  * real multiplexer's watch presence and `NotificationService` to `WebPush`, whose decrypted push requests land in `posted`.
  */
-async function host(projectName?: (projectId: string) => string | null) {
+async function host(projectName?: (projectId: string) => string | null, projectIconPath?: (projectId: string) => string | null) {
   const store = controlStore({ now: 1_000 });
   const browser = createECDH('prime256v1');
   const publicKey = browser.generateKeys();
@@ -47,6 +47,7 @@ async function host(projectName?: (projectId: string) => string | null) {
     },
     now: () => 1_234,
     ...(projectName && { projectName }),
+    ...(projectIconPath && { projectIconPath }),
   });
   let sending: Promise<boolean> = Promise.resolve(false);
   let toLink: (raw: unknown) => void = () => undefined;
@@ -209,4 +210,10 @@ test('a project notification title is led by its project name once, on the toast
   const icon = projectMonogramIconPath('relay');
   expect(icon).toMatch(/^\/icons\/monogram\/r-[0-7]\.png$/);
   expect(posted.map((message) => message['icon'])).toEqual([...Array<string>(7).fill(icon), undefined, undefined]);
+});
+
+test('a project with its own PNG icon sends that as the push picture instead of the monogram', async () => {
+  const { posted, engine } = await host(() => 'relay', () => '/icons/project/p-a-0123456789abcdef.png');
+  await engine('lead', 'leadReplied', null, { title: 'Main' });
+  expect(posted.map((message) => message['icon'])).toEqual(['/icons/project/p-a-0123456789abcdef.png']);
 });

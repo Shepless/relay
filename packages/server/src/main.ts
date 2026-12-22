@@ -19,6 +19,7 @@ import { cliInstallerOf } from './control/cli-installer';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { createPressureAlertWatch, HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
+import { projectIconRoutes, publicProjectIcon, publicProjectIconPath } from './http/project-icon';
 import { answerHostCall, globalHandlers, hostAccessHandlers, hostEnvironmentHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
 import { McpServersService } from './control/mcp-servers';
 import { McpOAuth } from './mcp/oauth-flows';
@@ -595,6 +596,7 @@ const notifications = new NotificationService({
   push,
   onToast: (toast) => mux.broadcastToast(toast),
   projectName: (projectId) => store.projects.get(projectId)?.name ?? null,
+  projectIconPath: (projectId) => publicProjectIconPath(projectId, store.projects.get(projectId)?.icon ?? null),
 });
 await recoverImports(home);
 /** Folder `name` of a known project's data folder; null for an unknown project. */
@@ -619,6 +621,7 @@ const routes = router(
       unregister: (projectId) => store.projects.remove(projectId),
     }),
     ...pushRoutes(store, push, vapid.publicKey),
+    ...projectIconRoutes(store.projects, home),
     ...mcpOAuthRoutes(mcpOAuth),
     '/preview/:id/*': previews.pathRoute,
     ...spaRoutes(webDir),
@@ -631,7 +634,11 @@ const routeProber = new PreviewRouteProber();
 const handle = guardedHandler({
   db: conn.db, auth, authGate: auth.gate, routeProber, version: env.version, bootId,
   serve: previews.serve(routes),
-  publicAssets: { serve: routes, isPreviewHost: (host) => previews.isPreviewHost(host) },
+  publicAssets: {
+    serve: routes,
+    isPreviewHost: (host) => previews.isPreviewHost(host),
+    isProjectIcon: (path) => publicProjectIcon(store.projects, path) !== null,
+  },
 });
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)), previews.upgrades);
 const server = new LiveHttpServer((req, res) => void handle(req, res), (req, socket, head) => void upgrade(req, socket, head));

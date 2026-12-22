@@ -88,6 +88,8 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
 /** Relay's own static files (bypassing the preview proxy), and which hosts are previews' rather than Relay's. */
 interface PublicAssets {
   serve: Serve;
+  /** Whether the path names a project's current PNG icon. */
+  isProjectIcon?: (path: string) => boolean;
   isPreviewHost: (host: string | undefined) => boolean;
 }
 
@@ -108,7 +110,7 @@ const PUBLIC_PWA_PATHS = new Set([
 ]);
 
 const isPublicPwaAsset = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
-  (req.method === 'GET' || req.method === 'HEAD') && (PUBLIC_PWA_PATHS.has(path) || MONOGRAM_PATH.test(path)) && !assets.isPreviewHost(req.headers.host);
+  (req.method === 'GET' || req.method === 'HEAD') && (PUBLIC_PWA_PATHS.has(path) || MONOGRAM_PATH.test(path) || assets.isProjectIcon?.(path) === true) && !assets.isPreviewHost(req.headers.host);
 
 const isSessionRoute = (req: IncomingMessage, path: string): boolean =>
   req.method === 'POST' && (path === '/api/auth/unlock' || path === '/api/auth/logout');

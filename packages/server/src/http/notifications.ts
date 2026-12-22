@@ -48,6 +48,8 @@ interface NotificationOptions {
   readonly now?: () => number;
   /** The project's display name, which leads its notification titles; null for an unknown project. */
   readonly projectName?: (projectId: string) => string | null;
+  /** The public path of the project's own PNG icon; null when it has none. */
+  readonly projectIconPath?: (projectId: string) => string | null;
 }
 
 /** Sends each project or host notification at most once, unless the owner is looking at it or turned it off. */
@@ -117,8 +119,10 @@ export class NotificationService {
     return `${name} - ${title}`;
   }
 
-  /** The project's monogram as the push's picture; none for a project with no name. */
+  /** The project's own icon, else its monogram, as the push's picture; none for a project with neither. */
   private iconOf(projectId: string): { icon?: string } {
+    const custom = this.options.projectIconPath?.(projectId);
+    if (custom) return { icon: custom };
     const name = this.options.projectName?.(projectId);
     return name ? { icon: projectMonogramIconPath(name) } : {};
   }

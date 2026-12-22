@@ -47,6 +47,9 @@ export const HTTP_ROUTES = {
   '/api/push/unsubscribe': json('POST', object({ endpoint: name }), done),
   '/api/push/test': json('POST', none, done),
   '/api/mcp/oauth/callback': raw('bytes', 'GET'),
+  '/api/projects/:id/icon': raw('bytes', 'GET', 'HEAD'),
+  /** A project's PNG icon as `<projectId>-<version>.png`: public, as a push notification's picture is fetched without sign-in. */
+  '/icons/project/:id': raw('bytes', 'GET', 'HEAD'),
   '/api/page/*': raw('bytes', 'GET'),
   '/api/file/*': raw('bytes', 'GET', 'HEAD'),
   '/preview/:id/*': raw('proxy', 'GET', 'POST', 'PUT', 'DELETE'),

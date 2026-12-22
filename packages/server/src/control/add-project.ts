@@ -10,6 +10,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError } from '../ws/project-served';
 import { expandHome, inspectFolder } from './folder-inspect';
+import { detectProjectIcon } from './project-icon';
 import { checkRepository, cloneRepository, hasLocalBranch, initRepository, listFolder, makeFolder, undoInit } from './projects';
 import { stagedClones, type StagedClones } from './staged-clones';
 
@@ -129,6 +130,9 @@ export function addProjectHandlers({ store, projectsDir, home, now = Date.now }:
     if (existing) throw new CodedError('conflict', `${path} is already a project (${existing.name}): open it from the project list instead of adding it again`);
     const projectId = randomUUID();
     insert(projectId, name, path, setup);
+    if (home !== undefined) {
+      await detectProjectIcon(store, home, projectId, path).catch((error: unknown) => console.warn('Could not detect a project icon', error));
+    }
     // the project is added whatever happens here: a clone still listed is never deleted while it is a project
     await staged?.adopt(path).catch((error: unknown) => console.warn('Could not stop tracking a staged clone', error));
     return { projectId, said: `Added ${name}` };

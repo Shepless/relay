@@ -33,6 +33,7 @@ import mcpOauthGrantedAt from './031_mcp_oauth_granted_at';
 import notifyHighLoad from './032_notify_high_load';
 import projectArchitectureEnabled from './033_project_architecture_enabled';
 import architectureModels from './034_architecture_models';
+import projectIcon from './035_project_icon';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -70,4 +71,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 32, name: 'notify_high_load', sql: notifyHighLoad },
   { version: 33, name: 'project_architecture_enabled', sql: projectArchitectureEnabled },
   { version: 34, name: 'architecture_models', sql: architectureModels },
+  { version: 35, name: 'project_icon', sql: projectIcon },
 ];

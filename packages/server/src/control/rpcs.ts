@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
 import { addProjectHandlers } from './add-project';
+import { projectIconHandlers, removeProjectIconFile } from './project-icon';
 import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
@@ -27,6 +28,7 @@ type GlobalName =
   | 'global.workflows.replaceModel'
   | 'global.projects.add'
   | 'global.projects.browse'
+  | 'global.projects.setIcon'
   | 'global.settings.get'
   | 'global.settings.set'
   | 'global.usage.summary'
@@ -104,7 +106,7 @@ interface ServerPlane {
 
 /** Every `global.*` handler over one control plane. A change pushes the matching snapshot to the engines it affects. */
 export function globalHandlers(plane: ControlPlane): GlobalHandlers {
-  return { ...workflowHandlers(plane), ...addProjectHandlers(plane), ...settingsHandlers(plane), ...subscriptionHandlers(plane) };
+  return { ...workflowHandlers(plane), ...addProjectHandlers(plane), ...projectIconHandlers(plane), ...settingsHandlers(plane), ...subscriptionHandlers(plane) };
 }
 
 function workflowHandlers({ store, engines, subscriptions }: ControlPlane) {
@@ -290,6 +292,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       await Promise.all([
         rm(projectDataDir(home, projectId), { recursive: true, force: true }),
         rm(join(home, 'project-backups', projectId), { recursive: true, force: true }),
+        removeProjectIconFile(home, projectId),
         deleteFiles ? rm(project.path, { recursive: true, force: true }) : undefined,
       ]);
       return DONE;
@@ -678,6 +681,8 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       assertEngineBindingOp(call.input);
       return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'global.projects.remove':
+      return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
+    case 'global.projects.setIcon':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.server.status':
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
