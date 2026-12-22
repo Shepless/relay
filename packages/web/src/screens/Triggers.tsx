@@ -263,13 +263,12 @@ function Browser(props: BrowserProps) {
 /** The Architecture audit or the reminders, beside the rail on desktop or pushed as a `DrillPage`. */
 function BuiltinBrowser({ builtin, onNew, projectId, listing, selection, phone, workflowTitle, changes, onStarter }: BrowserProps & { readonly builtin: Builtin }) {
   const title = builtin === 'architecture' ? AUDIT_TITLE : REMINDERS_TITLE;
-  const header = <DetailHeader className={phone ? undefined : 'p-0 md:p-0'} title={title} />;
   const body = builtin === 'architecture' && listing.architectureSchedule
     ? <AuditDetail projectId={projectId} schedule={listing.architectureSchedule} phone={phone} />
     : <RemindersDetail projectId={projectId} reminders={listing.reminders} phone={phone} />;
   if (phone) {
     return (
-      <DrillPage flush title={title} backLabel="Triggers & Schedules" backTo={projectHref(projectId, 'triggers')} header={header}>
+      <DrillPage flush title={title} backLabel="Triggers & Schedules" backTo={projectHref(projectId, 'triggers')}>
         {body}
       </DrillPage>
     );
@@ -277,7 +276,7 @@ function BuiltinBrowser({ builtin, onNew, projectId, listing, selection, phone, 
   const titleOf = (each: Trigger): string => each.name || workflowTitle(each.workflowSlug);
   const rail = <TriggerRail listing={listing} selectedId={builtin} titleOf={titleOf} changes={changes} onNew={onNew} onChoose={selection.choose} />;
   return (
-    <MasterDetail rail={rail} detailHeader={header}>
+    <MasterDetail rail={rail} detailHeader={<DetailHeader className="p-0 md:p-0" title={title} />}>
       {body}
       {listing.triggers.length === 0 && <Starters onStarter={onStarter} />}
     </MasterDetail>

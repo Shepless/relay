@@ -6,7 +6,7 @@ import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Button } from './relay/Button';
 import { Switch } from './relay/Form';
-import { EmptyState, FlatGroup, FlatList, FlatListRow, SettingRow } from './relay/Panel';
+import { EmptyState, FlatList, FlatListRow, SettingRow } from './relay/Panel';
 import { describeCron, utcText } from './trigger-schedule';
 
 type Listed = RpcOutput<'triggers.list'>;
@@ -51,6 +51,11 @@ const ErrorLine = ({ error }: { readonly error: string | null }) => (error === n
 export function AuditDetail({ projectId, schedule, phone }: { readonly projectId: string; readonly schedule: AuditSchedule; readonly phone: boolean }) {
   const socket = useTransport();
   const { busy, error, run } = useAction();
+  // Scans first, as Architecture's own update does: the audit alone would judge the last scanned map, however old.
+  const runDeep = async (): Promise<void> => {
+    await socket.call('architecture.act', { op: 'scan' }, projectId);
+    await socket.call('architecture.act', { op: 'analyze', depth: 'deep' }, projectId);
+  };
   const reviewed = schedule.lastReviewedAt === null
     ? 'Not reviewed yet'
     : `Last reviewed ${utcText(schedule.lastReviewedAt)}${schedule.lastDepth === null ? '' : ` · ${schedule.lastDepth === 'deep' ? 'Deep audit' : 'Fast review'}`}`;
@@ -79,7 +84,7 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
           icon="play"
           size={phone ? 'md' : 'sm'}
           disabled={busy === 'deep'}
-          onClick={() => run('deep', () => socket.call('architecture.act', { op: 'analyze', depth: 'deep' }, projectId), 'Deep audit failed')}
+          onClick={() => run('deep', runDeep, 'Deep audit failed')}
         >
           {busy === 'deep' ? 'Running…' : 'Run Deep now'}
         </Button>
@@ -91,7 +96,7 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
 }
 
 /** A note as plain words: its Markdown emphasis, code and heading marks dropped. */
-const plain = (note: string): string => note.replace(/\*\*|`|^#+\s*/gm, '');
+const plain = (note: string): string => note.replace(/\*\*|`|^#+\s+/gm, '');
 
 function statusText(reminder: Reminder): string {
   if (reminder.enabled && reminder.dueAt !== null) {
@@ -107,7 +112,7 @@ export function RemindersDetail({ projectId, reminders, phone }: { readonly proj
     return <EmptyState size="panel" icon="clock" title="Nothing scheduled" description="Ask Lead to report back on something at a time, and it is listed here." />;
   }
   return (
-    <FlatGroup label={REMINDERS_TITLE} count={reminders.length}>
+    <div className="flex min-w-0 flex-col gap-2">
       <ErrorLine error={error} />
       <FlatList aria-label={REMINDERS_TITLE}>
         {reminders.map((reminder) => (
@@ -135,6 +140,6 @@ export function RemindersDetail({ projectId, reminders, phone }: { readonly proj
           </FlatListRow>
         ))}
       </FlatList>
-    </FlatGroup>
+    </div>
   );
 }

@@ -359,17 +359,29 @@ test('mobile renders FlatList -> Trigger DrillPage -> Run DrillPage -> Back -> B
 });
 
 const AUDIT = { autoRefresh: true, lastAutoRefreshAt: null, lastReviewedAt: NOW - 3_600_000, lastDepth: 'deep', active: true };
+/** What a scan answers: a map with nothing on it. */
+const SCANNED = {
+  enabled: true, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: true, commitSha: 'abc1234', reviewCommitId: null, historyUnavailable: false,
+  hasBuildHistory: false, truncated: false, windowDays: 30, scannedAt: NOW, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0,
+  watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [],
+  systemSummary: null, review: null, parts: [], links: [], tiers: [], roles: [], flows: [], patterns: [], coChangeGroups: [], findings: [], history: [],
+  patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 },
+  checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+};
 const REMINDER = { reminderId: 'rem-1', sessionId: SESSION, sessionTitle: 'Ship notes', note: 'Report back', cron: null, dueAt: NOW + 3_600_000, enabled: true, fireCount: 0, lastFiredAt: null };
 
 test('the audit schedule toggles, runs Deep and links to Architecture; a pending reminder opens its chat or is cancelled', async () => {
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: AUDIT, reminders: [REMINDER] });
+  await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: AUDIT, reminders: [{ ...REMINDER, note: '## **Check**\n#42 merged?' }] });
   expect(heading()).toBe('Architecture Deep Audit');
   click('Daily auto-refresh');
   click('Run Deep now');
-  expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([{ op: 'setAutoRefresh', enabled: false }, { op: 'analyze', depth: 'deep' }]);
+  expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([{ op: 'setAutoRefresh', enabled: false }, { op: 'scan' }]);
+  await screen.answer('architecture.act', SCANNED);
+  expect(screen.calls('architecture.act').at(-1)?.input).toEqual({ op: 'analyze', depth: 'deep' });
   await press(rows()[1]);
+  expect(document.body.textContent).toContain('Check\n#42 merged?');
   expect(document.body.textContent).toContain('Once · next 2026-12-10 02:00 UTC');
   click('Cancel');
   expect(screen.calls('triggers.cancelReminder')).toEqual([{ input: { reminderId: 'rem-1' }, projectId: 'p1' }]);

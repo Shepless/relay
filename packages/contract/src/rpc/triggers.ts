@@ -110,7 +110,7 @@ const triggerRun = object({
 export const TRIGGER_PROCEDURES = {
   /**
    * Everything scheduled or automatic in the project: every trigger (oldest first) and how many are unread, the
-   * Architecture audit schedule (null while the map is off), and the pending then most recently finished reminders.
+   * Architecture audit schedule (null while the map is off), and the reminders: pending, then the most recently created finished ones.
    */
   'triggers.list': procedure(none, object({
     triggers: array(trigger), unreadCount: count, architectureSchedule: nullable(architectureSchedule), reminders: array(reminder),

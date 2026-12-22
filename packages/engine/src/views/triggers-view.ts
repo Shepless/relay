@@ -69,14 +69,17 @@ const listed = (triggers: Pick<Triggers, 'list'>, scheduled: Scheduled): Trigger
 /** `work`'s result, or its throw as a rejection, so a refused save reaches the caller as a failed call. */
 const settled = <T>(work: () => T): Promise<T> => new Promise((resolve) => resolve(work()));
 
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
 /**
  * The `triggers` view. Each part is read again only for what alters it: triggers when one is written (a read mark
- * included) or a run it last started changes, reminders on `chat_reminders`, and the audit schedule on the project's
- * settings or a saved snapshot (an unchanged schedule keeps the value as it is).
+ * included) or a run it last started changes, reminders on `chat_reminders` or a change to a chat that owns a listed one
+ * (a rename, or a delete, whose cascade reports no `chat_reminders` change), and the audit schedule on the project's
+ * settings or a saved snapshot. Reminders and a schedule that read the same keep their value, so nothing is sent.
  */
 export function triggersSource(triggers: Pick<Triggers, 'list'>, scheduled: Scheduled): ViewSource<TriggersValue> {
   return {
-    tables: new Set(['workflow_triggers', 'runs', 'chat_reminders', 'project_settings', 'architecture_snapshots']),
+    tables: new Set(['workflow_triggers', 'runs', 'chat_reminders', 'sessions', 'project_settings', 'architecture_snapshots']),
     load: () => listed(triggers, scheduled),
     update(current: TriggersValue, changes: Changes): TriggersValue {
       let next = current;
@@ -84,10 +87,14 @@ export function triggersSource(triggers: Pick<Triggers, 'list'>, scheduled: Sche
       if (changes.has('workflow_triggers') || (runs && current.triggers.some(({ lastRunId }) => lastRunId !== null && runs.has(lastRunId)))) {
         next = { ...next, ...listedTriggers(triggers) };
       }
-      if (changes.has('chat_reminders')) next = { ...next, reminders: scheduled.reminders() };
+      const chats = changes.get('sessions');
+      if (changes.has('chat_reminders') || (chats && current.reminders.some(({ sessionId }) => chats.has(sessionId)))) {
+        const reminders = scheduled.reminders();
+        if (!same(reminders, current.reminders)) next = { ...next, reminders };
+      }
       if (changes.has('project_settings') || changes.has('architecture_snapshots')) {
         const architectureSchedule = scheduled.architecture();
-        if (JSON.stringify(architectureSchedule) !== JSON.stringify(current.architectureSchedule)) next = { ...next, architectureSchedule };
+        if (!same(architectureSchedule, current.architectureSchedule)) next = { ...next, architectureSchedule };
       }
       return next;
     },

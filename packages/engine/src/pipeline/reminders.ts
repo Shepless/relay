@@ -87,7 +87,7 @@ const TITLED = `SELECT r.id, r.session_id AS sessionId, r.note, r.cron_expr AS c
   r.fire_count AS fireCount, r.last_fired_at AS lastFiredAt, r.created_at AS createdAt, r.updated_at AS updatedAt,
   coalesce(s.title, '') AS sessionTitle FROM chat_reminders r LEFT JOIN sessions s ON s.id = r.session_id`;
 const SCHEDULED_PENDING = `${TITLED} WHERE r.enabled = 1 AND r.due_at IS NOT NULL ORDER BY r.due_at ASC, r.id ASC LIMIT ${SCHEDULED_PENDING_MAX}`;
-// Newest first by rowid, so the read stops at its limit without sorting the finished history.
+// Most recently created first (by rowid, not by when they finished), so the read stops at its limit without sorting the finished history.
 const SCHEDULED_DONE = `${TITLED} WHERE r.enabled = 0 ORDER BY r.rowid DESC LIMIT ${SCHEDULED_DONE_MAX}`;
 // Predicates match `chat_reminders_due` exactly so due and next-schedule queries never scan.
 const ACTIVE = 'FROM chat_reminders WHERE enabled = 1 AND due_at IS NOT NULL';
@@ -200,7 +200,7 @@ export class ReminderEngine {
     return (rows as unknown as Row[]).map(itemOf);
   }
 
-  /** Pending reminders (soonest first), then the newest finished ones, each with its chat's title; both bounded. */
+  /** Pending reminders (soonest first), then the most recently created finished ones, each with its chat's title; both bounded. */
   scheduled(): ScheduledReminder[] {
     const rows = [SCHEDULED_PENDING, SCHEDULED_DONE].flatMap((sql) => this.conn.prepare(sql).all() as unknown as (Row & { sessionTitle: string })[]);
     return rows.map((row) => ({ ...itemOf(row), sessionTitle: row.sessionTitle }));

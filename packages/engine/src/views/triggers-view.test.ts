@@ -11,7 +11,8 @@ import type { TriggerItem } from '../pipeline/triggers';
 import { TriggerEngine } from '../pipeline/triggers';
 import { EngineSession } from './session';
 import { ReminderEngine } from '../pipeline/reminders';
-import { setArchitectureEnabled, setAutoRefresh } from '../architecture/store';
+import { SCANNER_VERSION, type ArchitectureScanSnapshot } from '../architecture/scanner';
+import { latestSnapshotRow, saveSnapshotRow, setArchitectureEnabled, setAutoRefresh, updateSnapshotReview } from '../architecture/store';
 import { triggersSource } from './triggers-view';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -22,6 +23,14 @@ const T0 = Date.UTC(2026, 11, 10, 0, 30);
 const ADD_RUN = "INSERT INTO runs (id, trigger_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, '{}', 'running', ?, ?)";
 /** Lets the session's post-commit work, view flush and `sync.*` debounce (0 ms here) run. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+const CHAT = "INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'Ship notes', 'idle', 1, 1)";
+const EMPTY_SCAN: ArchitectureScanSnapshot = {
+  scannerVersion: SCANNER_VERSION, commitSha: 'c0ffee1', historyUnavailable: false, hasBuildHistory: false, truncated: false,
+  windowDays: 30, scannedAt: T0, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0, watchCount: 0,
+  cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], parts: [], links: [], files: [], coChangeGroups: [],
+  candidates: [], skippedFolders: [], findings: [], changedFiles: 0,
+};
 
 /** The playbook runner a trigger starts runs on: each run a plain `runs` row, left open. */
 const openRuns = (conn: ReturnType<typeof openProjectDatabase>) => ({
@@ -199,7 +208,7 @@ test('a milestone release completing fires an enabled release_shipped trigger wi
 test('the view lists the audit schedule only while the map is on, and reminders with their chat, live until cancelled', async () => {
   const e = engine();
   const chat = randomUUID();
-  e.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'Ship notes', 'idle', 1, 1)").run(chat);
+  e.conn.prepare(CHAT).run(chat);
   await e.session.receive({ type: 'view.sub', subId: 't', view: { name: 'triggers', projectId: 'p1' } });
 
   setArchitectureEnabled(e.conn, true);
@@ -215,4 +224,41 @@ test('the view lists the audit schedule only while the map is on, and reminders 
   setArchitectureEnabled(e.conn, false);
   await settle();
   expect(e.view()).toMatchObject({ value: { architectureSchedule: null, reminders: [] } });
+});
+
+test('a chat renamed then deleted takes its reminder along in the live view, and its other activity sends nothing', async () => {
+  const e = engine();
+  const chat = randomUUID();
+  e.conn.prepare(CHAT).run(chat);
+  const { reminderId } = e.reminders.set(chat, { note: 'Report back', afterSeconds: 60 });
+  await e.session.receive({ type: 'view.sub', subId: 't', view: { name: 'triggers', projectId: 'p1' } });
+
+  await e.rpc('chat.update', { set: 'title', sessionId: chat, title: 'Launch' });
+  await settle();
+  expect(e.view()).toMatchObject({ value: { reminders: [{ reminderId, sessionTitle: 'Launch' }] } });
+
+  const patches = (): number => e.sent.filter((m) => m.type === 'view.patch').length;
+  const before = patches();
+  e.conn.transaction(() => e.conn.changed('sessions', chat));
+  await settle();
+  expect(patches()).toBe(before);
+
+  await e.rpc('chat.end', { how: 'delete', sessionIds: [chat] });
+  await settle();
+  expect(e.view()).toMatchObject({ value: { reminders: [] } });
+});
+
+test('a review saved on the map patches the live audit schedule with when and how deep it ran', async () => {
+  const e = engine();
+  setArchitectureEnabled(e.conn, true);
+  setAutoRefresh(e.conn, true);
+  saveSnapshotRow(e.conn, EMPTY_SCAN);
+  await e.session.receive({ type: 'view.sub', subId: 't', view: { name: 'triggers', projectId: 'p1' } });
+  expect(e.view()).toMatchObject({ value: { architectureSchedule: { autoRefresh: true, lastReviewedAt: null, lastDepth: null, active: false } } });
+
+  updateSnapshotReview(e.conn, latestSnapshotRow(e.conn, 30)!.id, 30, {
+    reviewCommitId: 'c0ffee1', reviewedAt: T0, model: null, systemSummary: '', parts: {}, findings: {}, depth: 'deep',
+  }, 0);
+  await settle();
+  expect(e.view()).toMatchObject({ value: { architectureSchedule: { lastReviewedAt: T0, lastDepth: 'deep', active: true } } });
 });
