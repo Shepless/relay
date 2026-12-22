@@ -223,7 +223,7 @@ test('Cmd+K opens the quick switcher over the views already followed: opening it
   const subs = () => app.sent.filter((message) => message.type === 'view.sub').length;
   const before = subs();
   act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })));
-  const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((each) => each.textContent === 'p2');
+  const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((each) => each.querySelector(':scope > :not([aria-hidden])')?.textContent === 'p2');
   expect(option).toBeDefined();
   expect(subs()).toBe(before);
   act(() => option?.click());
