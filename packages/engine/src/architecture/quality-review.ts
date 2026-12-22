@@ -74,6 +74,8 @@ export function buildQualityReviewPrompt(input: {
     '',
     'Candidates below were picked by simple counting. None is a problem until you have read the code: confirm it, reject it, or replace it with something worse you found while reading.',
     ...input.candidates.map((c) => `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`),
+    '',
+    'Your time is limited. Read files in parallel batches, not one at a time. Focus on the 15–20 highest-signal files rather than opening every candidate. Return the JSON as soon as your findings are verified against the code.',
     ...(input.changedPaths.length > 0 ? ['', changedPathsLine(input.changedPaths, MAX_CHANGED_PATHS[input.scoped ? 'scoped' : 'full'])] : []),
     ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again with the same kind, path and quote only if it still holds:', ...priorFindings] : []),
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),

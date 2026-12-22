@@ -64,6 +64,8 @@ export interface ArchitectureReviewData {
   readonly mapCommitId?: string | null;
   /** The parts and links the map was drawn from. */
   readonly mapSignature?: string;
+  /** Set on a map saved ahead of its quality review, so the review stays due until one finishes. */
+  readonly qualityPending?: boolean;
   readonly tiers?: readonly ArchitectureTier[];
   readonly roles?: readonly StoredBlueprintRole[];
   readonly flows?: readonly ArchitectureFlow[];

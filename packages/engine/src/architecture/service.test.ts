@@ -566,11 +566,64 @@ test('ArchitectureService rejects invalid JSON, empty {}, and missing-role repli
     expect(kept.checking.active).toBe(false);
   }
 
-  // A good map with an unreadable quality reply saves neither.
+  // A good map is kept when the quality reply is unreadable; the earlier quality results stay.
   reply = JSON.stringify({ systemSummary: 'New summary.', roles: webRoles });
   qualityReply = '{}';
   await expect(service.analyze(30)).rejects.toThrow('Quality review returned invalid JSON');
-  expect((await service.get(30)).review).toEqual(good.review);
+  expect((await service.get(30)).review).toEqual({ ...good.review, systemSummary: 'New summary.' });
+  expect((await service.get(30)).reviewCommitId).toBe(firstCommit);
+});
+
+test('a working ACP review outlives the idle limit, a stalled one fails, and its saved map lets Retry skip to quality', async () => {
+  const { root, repoDir, conn, firstCommit } = makeFixture();
+  const passes: string[] = [];
+  const held: { say: () => Promise<void>; finish: () => void }[] = [];
+  const flush = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
+  const service = new ArchitectureService({
+    conn, repoDir, blobs: new BlobStore(join(root, 'blobs')), snapshots: architectSnapshots,
+    spawn: () => {
+      const runner = mockRunner(7002, {
+        notification: () => undefined,
+        request: async (method, params) => {
+          if (method === 'session/new') return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
+          if (method !== 'session/prompt') return {};
+          const quality = JSON.stringify(params).includes('You are reviewing the quality');
+          passes.push(quality ? 'quality' : 'map');
+          const notify = async (sessionUpdate: string, text: string): Promise<void> => {
+            runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate, content: { type: 'text', text } } });
+            await flush();
+          };
+          if (quality) {
+            await new Promise<void>((finish) => { held.push({ say: () => notify('agent_thought_chunk', 'Reading.'), finish }); });
+          }
+          await notify('agent_message_chunk', quality ? NO_QUALITY : JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }));
+          return CAPTURED.claude.promptResult;
+        },
+      });
+      return runner.child;
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  await service.scan();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  cleanups.push(() => vi.useRealTimers());
+  const untilHeld = async (count: number): Promise<void> => { while (held.length < count) await flush(); };
+
+  const stalled = expect(service.analyze()).rejects.toThrow('stalled');
+  await untilHeld(1);
+  vi.advanceTimersByTime(180_000);
+  await stalled;
+  expect(await service.get()).toMatchObject({ systemSummary: 'Shows pages.', reviewCommitId: null, review: null });
+
+  const retry = service.analyze();
+  await untilHeld(2);
+  for (let i = 0; i < 2; i += 1) {
+    vi.advanceTimersByTime(170_000);
+    await held[1]!.say();
+  }
+  held[1]!.finish();
+  expect((await retry).reviewCommitId).toBe(firstCommit);
+  expect(passes).toEqual(['map', 'quality', 'quality']);
 });
 
 test('promptAssembler never injects # Project architecture even when snapshots and reviews exist', async () => {

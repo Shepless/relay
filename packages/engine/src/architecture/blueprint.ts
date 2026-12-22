@@ -348,7 +348,7 @@ export function mergeBlueprintData(params: {
     mapSignature: mapSignature(params.parts, params.links), mapCommitId: keep(params.nextCommitSha, mapBaseline(prior), null),
   } : { systemSummary: '', parts: {}, findings: {}, ...prior, mapCommitId: mapBaseline(prior) };
   return {
-    ...drawn, reviewCommitId: keep(params.nextCommitSha, prior?.reviewCommitId, null), reviewedAt: params.reviewedAt,
+    ...drawn, qualityPending: false, reviewCommitId: keep(params.nextCommitSha, prior?.reviewCommitId, null), reviewedAt: params.reviewedAt,
     model: keep(params.model, prior?.model, null), blueprintVersion: BLUEPRINT_VERSION,
     patterns: quality.patterns, semanticFindings: quality.semanticFindings,
   };

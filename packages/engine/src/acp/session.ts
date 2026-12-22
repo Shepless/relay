@@ -78,6 +78,8 @@ export interface AcpSessionOptions {
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
   readonly onIdle?: (sessionId: string) => void;
+  /** Told of every update or request from the runner, so a caller can tell a working session from a stalled one. */
+  readonly onActivity?: () => void;
   /** Told once when the runner rejects authentication, so the host can mark the subscription `auth_required`. */
   readonly onAuthFailed?: (subscriptionId: string, reason: string) => void;
   /** Told of each finished turn once it is recorded, for the host's token ledger; it must not block or throw. */
@@ -522,6 +524,7 @@ export class AcpSession {
 
   /** A sign of life from the runner: beats the dispatch's heartbeat and renews the lease, each at most so often. */
   private alive(): void {
+    this.options.onActivity?.();
     const at = this.now();
     const dispatchId = this.options.caller.dispatchId;
     if (dispatchId !== null && at - this.lastBeat >= HEARTBEAT_EVERY_MS) {

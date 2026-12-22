@@ -111,6 +111,8 @@ test('the prompt offers candidates to reject and passes earlier finding IDs back
   });
   expect(prompt).toContain(`- tangled_function ${FILE}: start has 12 branches`);
   expect(prompt).toContain(`id="${prior!.key}"`);
+  expect(prompt).toContain('parallel batches');
+  expect(prompt).toContain('15–20 highest-signal files');
 });
 
 test('a scoped prompt says how many changed files did not fit', () => {

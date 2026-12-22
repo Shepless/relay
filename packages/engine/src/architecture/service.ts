@@ -1,5 +1,5 @@
 // ArchitectureService: cached zero-token snapshots, sparkline history, "Keep as-is" suppressions,
-// debounced post-merge scans, atomic code-reading AI passes (map, then quality review) under one `agent` lease,
+// debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under one `agent` lease,
 // live multi-stage checking progress, cancel support, and compact RPC views.
 import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput, StepSlotConfig, Subscription, Workflow } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
@@ -38,7 +38,9 @@ type CheckingFile = CheckingProgress['files'][number];
 const DEFAULT_WINDOW_DAYS: ArchitectureWindowDays = 30;
 const DEFAULT_DEBOUNCE_MS = 250;
 const MAX_CHECKING_FILES = 24;
-const PASS_TIMEOUT_MS = { map: 180_000, quality: 300_000 } as const;
+const PASS_TIMEOUT_MS = { map: 300_000, quality: 600_000 } as const;
+/** A pass that says nothing for this long is stalled; anything it streams starts the wait again. */
+const IDLE_TIMEOUT_MS = 180_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 const CANCEL_REASON = 'Blueprint update cancelled.';
 
@@ -166,7 +168,7 @@ const isMapDue = (stored: StoredSnapshot, review: ArchitectureReviewData | null)
 function duePasses(stored: StoredSnapshot, review: ArchitectureReviewData | null, changedPaths: readonly string[]) {
   const map = isMapDue(stored, review);
   // Reviews from before quote verification are redone once.
-  const quality = map || isReviewVersionStale(review) || changedPaths.length > 0;
+  const quality = map || Boolean(review?.qualityPending) || isReviewVersionStale(review) || changedPaths.length > 0;
   return { map, quality };
 }
 
@@ -506,27 +508,50 @@ export class ArchitectureService {
     return response;
   }
 
-  /** Both passes are saved together, so a failed one leaves the earlier review and its baseline in place. */
-  private async runAnalyzePasses(params: AnalyzePassParams, drawMap: boolean): Promise<ArchitectureView> {
-    const { rowId, stored, priorReview, targets, windowDays, signal } = params;
-    this.setAllFileStatuses('checking');
-    const map = drawMap ? await this.runMapPass(params) : null;
-    const { quality, model } = await this.runQualityPass(params);
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
+  private mergePasses(
+    { stored, priorReview, targets }: AnalyzePassParams, map: Parameters<typeof mergeBlueprintData>[0]['map'],
+    quality: Parameters<typeof mergeBlueprintData>[0]['quality'], model: string | null,
+  ): ArchitectureReviewData {
     const targetPartIds = new Set(targets.targetParts.map((part) => part.id));
     const targetFindingKeys = new Set(targets.targetFindings.map((finding) => finding.key));
-    const merged = mergeBlueprintData({
+    return mergeBlueprintData({
       prior: priorReview, map, quality, nextCommitSha: stored.commitSha, reviewedAt: this.now(), model,
       unchangedPartIds: new Set(stored.parts.map((part) => part.id).filter((id) => !targetPartIds.has(id))),
       unchangedFindingKeys: new Set(stored.findings.map((finding) => finding.key).filter((key) => !targetFindingKeys.has(key))),
       parts: stored.parts, links: stored.links,
     });
+  }
+
+  private async saveReview({ rowId, stored, windowDays, signal }: AnalyzePassParams, merged: ArchitectureReviewData): Promise<void> {
     // Merges may have landed while the AI worked, so findings carried over from before are checked against today's files.
     const refresh = await reverifyStoredReviewQuotes(this.options.repoDir, merged);
     signal.throwIfAborted();
     const review = refresh(merged);
-    const findingCount = listedFindingCount(stored.findings, review);
-    if (!this.closed && this.options.conn.db.isOpen) updateSnapshotReview(this.options.conn, rowId, windowDays, review, findingCount);
+    if (!this.closed && this.options.conn.db.isOpen) {
+      updateSnapshotReview(this.options.conn, rowId, windowDays, review, listedFindingCount(stored.findings, review));
+    }
+  }
+
+  /** Saves a new map at once, so a quality review that fails or is cancelled cannot discard it. The earlier quality
+   *  results and their baseline stay as they were. */
+  private async checkpointMap(params: AnalyzePassParams, map: Awaited<ReturnType<ArchitectureService['runMapPass']>>): Promise<void> {
+    const prior = params.priorReview;
+    const quality = { patterns: prior?.patterns ?? [], semanticFindings: prior?.semanticFindings ?? [] };
+    await this.saveReview(params, {
+      ...this.mergePasses(params, map, quality, null),
+      reviewCommitId: prior?.reviewCommitId ?? null, reviewedAt: prior?.reviewedAt ?? 0, model: prior?.model ?? null,
+      blueprintVersion: prior?.blueprintVersion ?? 0, qualityPending: true,
+    });
+  }
+
+  private async runAnalyzePasses(params: AnalyzePassParams, drawMap: boolean): Promise<ArchitectureView> {
+    const { stored, windowDays } = params;
+    this.setAllFileStatuses('checking');
+    const map = drawMap ? await this.runMapPass(params) : null;
+    if (map) await this.checkpointMap(params, map);
+    const { quality, model } = await this.runQualityPass(params);
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
+    await this.saveReview(params, this.mergePasses(params, map, quality, model));
     this.setAllFileStatuses('done');
     this.updateCheckingSteps(stored.fileCount, windowDays, 'done', undefined, 100);
     this.checking = { ...this.checking, active: false, done: this.checking.total, error: null };
@@ -620,6 +645,13 @@ export class ArchitectureService {
     request.signal.addEventListener('abort', onCallerAbort, { once: true });
     const timer = setTimeout(() => abort.abort(new Error('Architecture review timed out')), PASS_TIMEOUT_MS[request.pass]);
     timer.unref();
+    let idleTimer: NodeJS.Timeout | undefined;
+    const onActivity = (): void => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => abort.abort(new Error('Architecture review stalled with no activity')), IDLE_TIMEOUT_MS);
+      idleTimer.unref();
+    };
+    onActivity();
     let seenCalls = 0;
     let lastCallId: number | null = null;
     const offItems = conn.onChange?.(({ table }) => {
@@ -634,7 +666,7 @@ export class ArchitectureService {
     try {
       const acp = await AcpSession.start({
         conn, blobs, spawn: this.options.spawn ?? spawnRunner, cwd: this.options.repoDir, route, now: this.now, resume: null, deferThreadSave: true,
-        env: launch.launch.env, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', permissions: 'read-only',
+        env: launch.launch.env, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', permissions: 'read-only', onActivity,
         command: [launch.launch.command, ...launch.launch.args], caller: { role: 'chat', sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
@@ -651,6 +683,7 @@ export class ArchitectureService {
     } finally {
       offItems();
       clearTimeout(timer);
+      clearTimeout(idleTimer);
       request.signal.removeEventListener('abort', onCallerAbort);
       conn.transaction(() => { conn.prepare(CLOSE_REVIEW_SESSION).run(this.now(), sessionId); conn.changed('sessions', sessionId); });
     }
