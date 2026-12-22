@@ -1,12 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { RpcOutput } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import {
   buildBlueprintPrompt, buildFallbackBlueprint, buildRepoInventory, computePatternSummary,
   extractToolCallLabel, fuseFindings, mergeBlueprintData, normalizeRepoPath,
   parseBlueprintResponse, resolveBlueprintView,
 } from './blueprint';
+import { boundViewSize } from './review';
 import type { ArchitectureScanSnapshot } from './scanner';
 
 const cleanups: (() => void)[] = [];
@@ -214,4 +216,21 @@ test('fusion keeps the scan order of equally severe findings instead of sorting 
   });
   const fused = fuseFindings([found('zebra.ts', 'trouble'), found('alpha.ts', 'trouble'), found('mid.ts', 'watch')], [], [], new Map(), {});
   expect(fused.map((finding) => finding.subject)).toEqual(['zebra.ts', 'alpha.ts', 'mid.ts']);
+});
+
+test.each([2_000, 4_000])('both response limits keep open fixes ahead of kept trouble spots (%i bytes per note)', (size) => {
+  const findings: RpcOutput<'architecture.get'>['findings'] = Array.from({ length: 42 }, (_, i) => ({
+    key: `file:${i}`, kind: 'hard_to_change_safely', label: 'Repeated repair history',
+    severity: i < 41 ? 'trouble' : 'watch', subject: `${i}.ts`, path: `${i}.ts`, partId: 'server',
+    why: 'Static text.', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: i < 41, note: 'x'.repeat(size),
+  }));
+  const view = boundViewSize({
+    enabled: true, hasSnapshot: true, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: true,
+    truncated: false, windowDays: 30, scannedAt: 1, fileCount: 42, healthPct: 0, watchPct: 2, troublePct: 98, troubleCount: 41,
+    watchCount: 1, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
+    changedPathsSinceReview: [], systemSummary: null, review: null, parts: SAMPLE_PARTS, links: SAMPLE_LINKS,
+    coChangeGroups: [], findings, history: [], checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+  });
+  expect(view.truncated).toBe(true);
+  expect(view.findings[0]?.key).toBe('file:41');
 });

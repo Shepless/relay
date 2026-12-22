@@ -209,6 +209,7 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
   const [showAll, setShowAll] = useState(false);
   const active = rankFindings(findings.filter((finding) => !finding.keptAsIs));
   const kept = findings.filter((finding) => finding.keptAsIs);
+  const emptyMessage = kept.length > 0 ? 'All listed items are marked "Keep as-is".' : 'No open fixes are listed.';
   const limit = variant === 'drill' ? DRILL_VISIBLE_FINDINGS : TOP_FIXES;
   const hiddenCount = Math.max(0, active.length - limit);
   const visible = showAll || hiddenCount === 0 ? active : active.slice(0, limit);
@@ -218,7 +219,7 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
       <FlatGroup label="Worth fixing here" count={active.length > 0 ? active.length : undefined} className="pt-0">
         {active.length === 0 ? (
           <p className="m-0 border-t border-hairline px-2 py-3 text-[12.5px] text-muted-foreground">
-            {kept.length > 0 ? 'All items here are marked "Keep as-is".' : 'Nothing needs fixing in this part right now.'}
+            {emptyMessage}
           </p>
         ) : (
           <FlatList aria-label="Worth fixing here" className="border-t border-hairline md:mx-0">
@@ -253,7 +254,7 @@ export function WorthFixingList({ projectId, findings, busyAction, onKeepAsIs, v
       <div className="min-w-0">
         {active.length === 0 ? (
           <p className="m-0 border-t border-b border-hairline px-2 py-4 text-[13px] text-muted-foreground">
-            {kept.length > 0 ? 'Everything worth fixing is marked "Keep as-is".' : 'No trouble spots or outdated docs right now.'}
+            {emptyMessage}
           </p>
         ) : (
           <FlatList aria-label="Recommended fixes" className="border-t border-hairline md:mx-0">

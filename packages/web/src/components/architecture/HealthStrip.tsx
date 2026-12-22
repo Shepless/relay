@@ -16,15 +16,17 @@ const SPARK_PAD_Y = 5;
 /** One sentence: is anything wrong, and where to start. */
 function verdictOf(view: ArchitectureView, active: readonly ArchitectureFinding[]): string {
   const [first] = rankFindings(active);
+  const incomplete = foundCount(view).total > view.findings.length;
   if (!first) {
+    if (incomplete) return 'Unlisted items may still need attention even though no open fixes are shown.';
     return view.truncated
-      ? 'Nothing needs fixing in the part of your project Relay could check.'
+      ? 'No open fixes appear in this partial map.'
       : 'Your project is in good shape, with nothing to fix right now.';
   }
   const trouble = active.filter((finding) => finding.severity === 'trouble').length;
-  const atLeast = foundCount(view).total > view.findings.length ? 'At least ' : '';
+  const atLeast = incomplete ? 'At least ' : '';
   if (trouble > 0) return `${atLeast}${trouble} ${trouble === 1 ? 'trouble spot needs' : 'trouble spots need'} attention, starting with ${first.subject}.`;
-  return `No serious problems: ${atLeast.toLowerCase()}${active.length} ${active.length === 1 ? 'thing is' : 'things are'} worth a look, starting with ${first.subject}.`;
+  return `${atLeast}${active.length} ${active.length === 1 ? 'thing is' : 'things are'} worth a look, starting with ${first.subject}.`;
 }
 
 /** The latest finding count of each distinct commit, oldest first; the same count measured the same way at every point. */
@@ -139,13 +141,16 @@ function ConventionsCell({ view }: HealthStripProps) {
   );
 }
 
+function findingBreakdown(active: number, kept: number, unlisted: number): string[] {
+  const open = unlisted > 0 && active === 0 ? 'No open items shown' : `${active} open`;
+  return [open, kept > 0 && `${kept} kept as-is`, unlisted > 0 && `${unlisted} not listed`].filter((part) => typeof part === 'string');
+}
+
 function WorthFixingCell({ view, active }: HealthStripProps & { readonly active: number }) {
   // The number and its trend count the same things; what is still open is said separately.
   const { total, comparable } = foundCount(view);
   const trend = comparable ? trendInfo(view.history) : null;
-  const kept = view.findings.length - active;
-  const unlisted = total - view.findings.length;
-  const split = [`${active} open`, kept > 0 && `${kept} kept as-is`, unlisted > 0 && `${unlisted} not listed`].filter((part) => typeof part === 'string');
+  const split = findingBreakdown(active, view.findings.length - active, total - view.findings.length);
   return (
     <div data-worth-fixing className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
       <div className="relay-overline text-muted-foreground">Worth fixing</div>

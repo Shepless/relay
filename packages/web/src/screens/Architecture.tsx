@@ -225,12 +225,14 @@ function useSectionTracking(sections: readonly Section[] | null) {
   return { activeSection, onJump };
 }
 
-function ArchitectureNotices({ projectId, failure, lead, onRetryLead }: {
+function ArchitectureNotices({ projectId, failure, retryPoll, lead, onRetryLead }: {
   readonly projectId: string; readonly failure: { readonly message: string; readonly retry: (() => void) | undefined } | null;
+  readonly retryPoll: (() => void) | null;
   readonly lead: LeadState; readonly onRetryLead: ((text: string) => void) | undefined;
 }) {
   return (
     <>
+      {retryPoll && <FailureNotice message="Couldn't follow the update's progress." onRetry={retryPoll} />}
       {failure && <FailureNotice message={failure.message} onRetry={failure.retry} />}
       {lead.phase === 'failed' && <FailureNotice message="Couldn't send that to Lead." onRetry={onRetryLead && (() => onRetryLead(lead.text))} />}
       {lead.phase === 'sent' && <p role="status" className="m-0 text-xs text-muted-foreground">Sent to Lead · <a className="text-foreground underline underline-offset-4" href={projectHref(projectId, 'lead')}>Open Lead chat</a></p>}
@@ -248,8 +250,13 @@ function useArchitectureData(projectId: string) {
   const [lead, setLead] = useState<LeadState>({ phase: 'idle' });
   const requestSeq = useRef(0);
   const cancelRequested = useRef(false);
+  const reviewObserved = useRef(false);
 
   const accept = useCallback((view: ArchitectureView) => {
+    if (view.checking.active) {
+      reviewObserved.current = true;
+      setActionError((failure) => failure?.review ? null : failure);
+    }
     setLoaded({ status: 'ready', view });
     setPollLost(false);
   }, []);
@@ -310,6 +317,7 @@ function useArchitectureData(projectId: string) {
 
   const updateMap = useCallback(async function update() {
     cancelRequested.current = false;
+    reviewObserved.current = false;
     setActionError(null);
     let phase: Updating = 'scan';
     setUpdating(phase);
@@ -321,8 +329,10 @@ function useArchitectureData(projectId: string) {
       await act({ op: 'analyze' });
     } catch (error) {
       const review = phase === 'analyze';
+      // Once the engine has reported progress, its status determines the outcome even if the action reply is lost.
+      if (review && reviewObserved.current) return;
       const message = review ? reviewErrorCopy(error instanceof Error ? error.message : '') : ACTION_ERRORS.scan;
-      setActionError({ message, review, retry: () => void update() });
+      setActionError((failure) => failure ?? { message, review, retry: () => void update() });
       void loadView(true);
     } finally {
       setUpdating(null);
@@ -356,11 +366,10 @@ function useArchitectureData(projectId: string) {
   return { loaded, activeView, active, reviewError, retryPoll, busyAction, actionError, lead, loadView, runAct, updateMap, cancel, askLead, handleKeepAsIs };
 }
 
-/** The one failure to show above the page; on the overview a failed AI review has its own card instead. */
+/** On the overview a failed AI review has its own card. */
 function failureOf(data: ReturnType<typeof useArchitectureData>, hasReviewCard: boolean) {
-  const { actionError, activeView, reviewError, retryPoll } = data;
+  const { actionError, activeView, reviewError } = data;
   if (actionError && !(actionError.review && hasReviewCard)) return { message: actionError.message, retry: activeView ? actionError.retry : undefined };
-  if (retryPoll) return { message: "Couldn't follow the update's progress.", retry: retryPoll };
   if (!actionError && reviewError !== null && activeView && !activeView.hasSnapshot) return { message: reviewErrorCopy(reviewError), retry: () => void data.updateMap() };
   return null;
 }
@@ -384,7 +393,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
 
   const notices = (
     <ArchitectureNotices
-      projectId={projectId} failure={failureOf(data, sections !== null && data.reviewError !== null)} lead={data.lead}
+      projectId={projectId} failure={failureOf(data, sections !== null && data.reviewError !== null)} retryPoll={data.retryPoll} lead={data.lead}
       onRetryLead={data.loaded.status === 'failed' ? undefined : data.askLead}
     />
   );

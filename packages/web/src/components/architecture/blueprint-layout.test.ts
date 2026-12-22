@@ -10,10 +10,21 @@ const flow = (fromRoleId: string, toRoleId: string): BlueprintFlow => ({ id: `${
 const tier = (id: string, order: number) => ({ id, order, label: id, subtitle: '' });
 
 function draw(roles: readonly BlueprintRole[], flows: readonly BlueprintFlow[]) {
-  const layout = layoutStage([tier('top', 1), tier('low', 2)], roles, flows);
+  const layout = layoutStage([tier('top', 1), tier('middle', 2), tier('low', 3)], roles, flows);
   const curves = routeFlows(flows, layout.roles, layout.bands);
   return { cards: layout.roles, curves, pills: placePills(curves, layout.roles) };
 }
+
+test('a connection skipping a tier is left to the named list when it would pass through the middle card', () => {
+  const { curves } = draw([role('a', 'top'), role('b', 'middle'), role('c', 'low')], [flow('a', 'c')]);
+  expect(curves).toEqual([]);
+});
+
+test('cross-tier routes avoid extra rows in either direction and keep clear routes', () => {
+  const roles = [...['a', 'b', 'c', 'd'].map((id) => role(id, 'top')), role('e', 'low')];
+  const { curves } = draw(roles, [flow('a', 'e'), flow('e', 'a'), flow('d', 'e')]);
+  expect(curves.map((curve) => curve.flow.id)).toEqual(['d->e']);
+});
 
 test('a link past the middle of three cards loops through the gap between bands, its label clear of every card', () => {
   const { cards, pills } = draw([role('a', 'top'), role('b', 'top'), role('c', 'top'), role('d', 'low')], [flow('a', 'c'), flow('a', 'b'), flow('c', 'd')]);

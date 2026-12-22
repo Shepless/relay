@@ -192,11 +192,22 @@ function sideRoute(from: PlacedRole, to: PlacedRole, bands: readonly PlacedBand[
   return loopRoute(from, to, bands, bandNodes) ?? straight;
 }
 
+/** The curve is monotone on both axes, so its horizontal extent within a card's height is set by the two edges. */
+function crossesCard(start: Point, end: Point, card: PlacedRole): boolean {
+  const top = Math.max(Math.min(start.y, end.y), card.y);
+  const bottom = Math.min(Math.max(start.y, end.y), card.y + card.height);
+  if (top >= bottom) return false;
+  const a = xAtY(start, end, top);
+  const b = xAtY(start, end, bottom);
+  return Math.min(a, b) <= card.x + card.width && Math.max(a, b) >= card.x;
+}
+
 /** Parts in different bands: the label can sit in any gap the line crosses. */
-function downRoute(from: PlacedRole, to: PlacedRole, bands: readonly PlacedBand[]) {
+function downRoute(from: PlacedRole, to: PlacedRole, bands: readonly PlacedBand[], roles: readonly PlacedRole[]) {
   const down = from.bandIndex < to.bandIndex;
   const start = { x: from.x + from.width / 2, y: down ? from.y + from.height : from.y };
   const end = { x: to.x + to.width / 2, y: down ? to.y - 3 : to.y + to.height + 3 };
+  if (roles.some((node) => node !== from && node !== to && crossesCard(start, end, node))) return null;
   const cY = (start.y + end.y) / 2;
   const crossed = bands.slice(Math.min(from.bandIndex, to.bandIndex), Math.max(from.bandIndex, to.bandIndex));
   return {
@@ -211,7 +222,7 @@ export function routeFlows(flows: readonly BlueprintFlow[], roles: readonly Plac
   return flows.flatMap((flow) => {
     const from = placed.get(flow.fromRoleId)!;
     const to = placed.get(flow.toRoleId)!;
-    const route = from.bandIndex === to.bandIndex ? sideRoute(from, to, bands, roles, pillHalfWidth(flow)) : downRoute(from, to, bands);
+    const route = from.bandIndex === to.bandIndex ? sideRoute(from, to, bands, roles, pillHalfWidth(flow)) : downRoute(from, to, bands, roles);
     if (!route) return [];
     return [{ flow, dashed: Boolean(flow.dashed || isDashedRole(to.role) || to.role.kind === 'shared'), d: route.d, anchors: route.anchors }];
   });

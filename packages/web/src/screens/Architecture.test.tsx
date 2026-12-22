@@ -231,6 +231,14 @@ test('Worth fixing counts kept and unlisted items in both its number and its tre
   await trimmed.answer('architecture.get', sampleView({ truncated: true, findings: items, history: [{ ...first!, findingCount: 50 }, { ...last!, findingCount: 42 }] }));
   expect(cell()).toContain('42items found3 open · 39 not listed8 fewer than 20d ago');
   expect(body('[data-verdict]')[0]?.textContent).toBe('At least 1 trouble spot needs attention, starting with runner.ts.');
+
+  click(btn('Keep as-is'));
+  await trimmed.answer('architecture.act', sampleView({
+    truncated: true, findings: items.map((item) => ({ ...item, keptAsIs: true })), history: [{ ...last!, findingCount: 42 }],
+  }));
+  expect(cell()).toContain('No open items shown · 3 kept as-is · 39 not listed');
+  expect(body('[data-verdict]')[0]?.textContent).toContain('Unlisted items may still need attention');
+  expect(text()).toContain('All listed items are marked "Keep as-is".');
 });
 
 test('a review whose commit is gone never claims the whole project changed', async () => {
@@ -256,23 +264,32 @@ test('a slow progress read is never doubled up, and its finished answer brings b
   expect(screen.calls('architecture.get')).toHaveLength(2);
 });
 
-test('progress reads that keep failing stop with a notice whose retry resumes them', async () => {
+test('after a dropped local analysis, retry resumes progress reads without starting a second update', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView());
+  click(btn('Update map'));
+  await screen.answer('architecture.act', sampleView());
+  act(() => { vi.advanceTimersByTime(1_500); });
   await screen.answer('architecture.get', sampleView({ checking: { ...sampleView().checking, active: true, total: 3, startedAt: NOW } }));
+  await screen.fail('architecture.act', 'The connection to Relay was lost');
+  expect(btn('Try again')).toBeUndefined();
   for (let failed = 0; failed < 5; failed += 1) {
     act(() => { vi.advanceTimersByTime(1_500 * 2 ** failed); });
-    expect(screen.calls('architecture.get')).toHaveLength(failed + 2);
+    expect(screen.calls('architecture.get')).toHaveLength(failed + 3);
     await screen.fail('architecture.get', 'engine restarting');
   }
   act(() => { vi.advanceTimersByTime(120_000); });
-  expect(screen.calls('architecture.get')).toHaveLength(6);
+  expect(screen.calls('architecture.get')).toHaveLength(7);
   expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("Couldn't follow the update's progress.");
 
   click(btn('Try again'));
   act(() => { vi.advanceTimersByTime(1_500); });
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze' }]);
+  expect(screen.calls('architecture.get')).toHaveLength(8);
   await screen.answer('architecture.get', sampleView());
   expect(document.body.querySelector('[role="alert"]')).toBeNull();
+  expect(btn('Cancel')).toBeUndefined();
   expect(btn('Update map')).toBeDefined();
 });
 
@@ -347,7 +364,8 @@ test('the parts diagram keeps every AI flow label, including ones that skip a ba
   expect(body('[data-blueprint-layout="stage"] button[data-role-node]')).toHaveLength(7);
   const pills = (layout: string) => body(`[data-blueprint-layout="${layout}"] [data-flow-pill]`);
   const labels = (layout: string) => pills(layout).map((el) => el.textContent).sort();
-  expect(labels('stage')).toEqual(['ACP + stdio MCP? (unconfirmed)', 'Docker socket? (unconfirmed)', 'Live Views & RPCs (/ws)', 'Supervised IPC + leases? (unconfirmed)', 'Typed messages', 'WAL + >2 KB blobs']);
+  expect(labels('stage')).toEqual(['ACP + stdio MCP? (unconfirmed)', 'Docker socket? (unconfirmed)', 'Live Views & RPCs (/ws)', 'Supervised IPC + leases? (unconfirmed)', 'WAL + >2 KB blobs']);
+  expect(body('[data-blueprint-unplaced] li').map((el) => el.textContent)).toEqual(['Web App & PWAShared ContractTyped messages']);
   expect(labels('stack')).toEqual(['ACP + stdio MCP (unconfirmed)', 'Docker socket (unconfirmed)', 'Live Views & RPCs (/ws)', 'Supervised IPC + leases (unconfirmed)', 'Typed messages', 'WAL + >2 KB blobs']);
   expect(document.body.querySelector('[data-unconfirmed-note]')?.textContent).toContain('found no import between those parts');
   expect(text()).not.toContain('Shared with AI builders');
@@ -368,13 +386,13 @@ test('the stacked diagram joins only neighbouring cards, in the direction each c
   expect(listed).toContain('Project EngineSQLite & Blob StoreWAL + >2 KB blobs');
 });
 
-test('connections the AI has not described read as Imports, and one with no room on its line is listed', async () => {
+test('static connections read as Imports and name both endpoints when a card blocks the route', async () => {
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView({ review: null, reviewCommitId: null, tiers: [], roles: [], flows: [], patterns: [] }));
   const pills = body('[data-blueprint-layout="stage"] [data-flow-pill]');
-  expect(pills).toHaveLength(4);
+  expect(pills).toHaveLength(3);
   expect(new Set(pills.map((el) => el.textContent))).toEqual(new Set(['Imports']));
-  expect(document.body.querySelector('[data-blueprint-unplaced]')?.textContent).toContain('Host ServerDatabase & FilesImports');
+  expect(body('[data-blueprint-unplaced] li').map((el) => el.textContent)).toEqual(['Host ServerDatabase & FilesImports', 'Web AppShared TypesImports']);
 });
 
 test('conventions read as Followed or Mixed and draft a Lead brief', async () => {
@@ -418,8 +436,8 @@ test('a checking poll cannot hide a failed Keep as-is request or change its retr
   click(btn('Keep as-is'));
   act(() => { vi.advanceTimersByTime(1_500); });
   expect(screen.calls('architecture.get')).toHaveLength(2);
-  await screen.answer('architecture.get', { ...view, checking: { ...checking, done: 1 } });
   await screen.fail('architecture.act', 'SQLITE_BUSY');
+  await screen.answer('architecture.get', { ...view, checking: { ...checking, done: 1 } });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("Couldn't save that choice.");
   click(btn('Try again'));
   const actions = screen.calls('architecture.act');

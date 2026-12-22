@@ -337,15 +337,12 @@ function trimPartsToFit(sampled: ArchView): ArchView | null {
 
 function trimFindingsAndRolesToFit(sampled: ArchView): ArchView | null {
   const base: ArchView = { ...sampled, parts: trimPartSecondary(sampled.parts, 1) };
-  const sorted = [...base.findings]
-    .filter((finding) => Buffer.byteLength(finding.key) < MAX_VIEW_BYTES)
-    .sort((a, b) => severityRank(b.severity) - severityRank(a.severity));
   for (const limit of [30, 20, 10]) {
-    const findings = sorted.slice(0, limit);
+    const findings = base.findings.slice(0, limit);
     const candidate: ArchView = { ...base, findings, truncated: base.truncated || findings.length < base.findings.length };
     if (fitsView(candidate)) return candidate;
   }
-  const capped: ArchView = { ...base, findings: sorted.slice(0, 10), truncated: true };
+  const capped: ArchView = { ...base, findings: base.findings.slice(0, 10), truncated: true };
   if (capped.roles && capped.roles.length > 0) {
     for (const [boundsLimit, stepLimit] of [[3, 2], [2, 0], [1, 0]] as const) {
       const candidate: ArchView = { ...capped, roles: trimRoleDetails(capped.roles, boundsLimit, stepLimit) };
@@ -384,12 +381,17 @@ export function boundViewSize(view: ArchView): ArchView {
     findings: view.findings.map((finding) => ({ ...finding, linkedFiles: finding.linkedFiles.slice(0, 10) })),
     changedPathsSinceReview: view.changedPathsSinceReview.slice(0, 20),
   };
-  const trimmed = trimPartsToFit(sampled) ?? trimFindingsAndRolesToFit(sampled);
+  const partsOnly = trimPartsToFit(sampled);
+  if (partsOnly) return partsOnly;
+  // Both limits take a prefix. Keep open fixes first and never shorten a key used by Keep as-is.
+  const findings = sampled.findings
+    .filter((finding) => Buffer.byteLength(finding.key) < MAX_VIEW_BYTES)
+    .sort((a, b) => Number(a.keptAsIs) - Number(b.keptAsIs) || severityRank(b.severity) - severityRank(a.severity));
+  const ranked = { ...sampled, findings, truncated: sampled.truncated || findings.length < sampled.findings.length };
+  const trimmed = trimFindingsAndRolesToFit(ranked);
   if (trimmed) return trimmed;
   const compact: ArchView = {
-    ...sampled,
-    // A cycle key contains all member paths. Never shorten an identifier used by Keep as-is.
-    findings: sampled.findings.filter((finding) => Buffer.byteLength(finding.key) < MAX_VIEW_BYTES),
+    ...ranked,
     parts: trimPartSecondary([...view.parts].sort(byPartPriority).slice(0, 40), 1),
     roles: [...(view.roles ?? [])].sort(byPartPriority).slice(0, 40)
       .map((role) => ({ ...role, owns: [], staysOutOf: [], flowSteps: [], patternIds: [] })),
