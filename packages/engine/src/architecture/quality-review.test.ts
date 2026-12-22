@@ -112,3 +112,10 @@ test('the prompt offers candidates to reject and passes earlier finding IDs back
   expect(prompt).toContain(`- tangled_function ${FILE}: start has 12 branches`);
   expect(prompt).toContain(`id="${prior!.key}"`);
 });
+
+test('a scoped prompt says how many changed files did not fit', () => {
+  const changedPaths = Array.from({ length: 62 }, (_, i) => `src/f${i}.ts`);
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths, scoped: true });
+  expect(prompt).toContain('src/f59.ts (and 2 more changed files not listed here)');
+  expect(prompt).not.toContain('src/f60.ts');
+});

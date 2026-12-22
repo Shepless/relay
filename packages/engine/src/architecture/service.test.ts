@@ -304,57 +304,104 @@ test('PipelineCoordinator schedules a scan on a merged slice without losing an i
   }
 });
 
-test('merges start at most one scoped AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
+const HOME = 'packages/web/src/screens/Home.ts';
+const LOGIN = 'packages/server/src/auth/login.ts';
+
+/** A project already reviewed once, with one open finding on HOME and one on LOGIN; `reply` answers later quality passes. */
+async function reviewedProject(reply: (prompt: string) => Promise<string>) {
   const { repoDir, conn } = makeFixture();
-  const home = 'packages/web/src/screens/Home.ts';
-  const login = 'packages/server/src/auth/login.ts';
   const claim = (path: string, quote: string) => ({
     kind: 'fragile', path, quote, quoteLine: 1, why: 'Breaks easily.', costToOwner: 'Bugs.', simplerAlternative: 'Simplify it.',
   });
+  const firstReply = JSON.stringify({ approaches: [], findings: [
+    claim(HOME, 'export const home = () => "ok";'), claim(LOGIN, 'export const login = (x: number) => (x > 0 ? x : 0);'),
+  ] });
   const prompts: string[] = [];
-  let tick = 1_000;
+  const clock = { now: 1_000 };
   const service = new ArchitectureService({
-    conn, repoDir, now: () => ++tick, debounceMs: 0,
+    conn, repoDir, now: () => ++clock.now, debounceMs: 0,
     analyzeRunner: async ({ pass, prompt }) => {
       if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
       prompts.push(prompt);
-      return { model: null, text: prompts.length > 1 ? NO_QUALITY : JSON.stringify({ approaches: [], findings: [
-        claim(home, 'export const home = () => "ok";'), claim(login, 'export const login = (x: number) => (x > 0 ? x : 0);'),
-      ] }) };
+      return { model: null, text: prompts.length > 1 ? await reply(prompt) : firstReply };
     },
   });
   cleanups.push(() => { void service.close(); });
   await service.analyze();
-  const merge = async (content: string): Promise<void> => {
-    writeFiles(repoDir, { [login]: content });
-    git(repoDir, 'commit', '-am', 'merge');
+  const merge = async (files: Record<string, string>): Promise<void> => {
+    writeFiles(repoDir, files);
+    git(repoDir, 'add', '.');
+    git(repoDir, 'commit', '-m', 'merge');
     const saved = nextSnapshot(conn);
     service.onPostMerge();
     await saved;
   };
+  const statuses = async () => (await service.get()).findings.map((f) => [f.path, f.status]).sort();
+  return { service, prompts, clock, merge, statuses };
+}
+
+test('merges start at most one scoped AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
+  const { service, prompts, clock, merge, statuses } = await reviewedProject(async () => NO_QUALITY);
 
   await service.setAutoRefresh(false);
-  await merge('export const login = 1;\n');
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
   // The changed quote is marked at once, without asking the AI.
-  const marked = await service.get();
-  expect(marked.findings.map((f) => [f.path, f.status]).sort()).toEqual([[login, 'may_be_fixed'], [home, 'open']]);
-  expect(marked).toMatchObject({ autoRefresh: false, lastAutoRefreshAt: null });
+  expect(await statuses()).toEqual([[LOGIN, 'may_be_fixed'], [HOME, 'open']]);
+  expect(await service.get()).toMatchObject({ autoRefresh: false, lastAutoRefreshAt: null });
   expect(prompts).toHaveLength(1);
 
   await service.setAutoRefresh(true);
-  await merge('export const login = 2;\n');
+  await merge({ [LOGIN]: 'export const login = 2;\n', 'docs/notes.md': 'Notes\n' });
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const refreshed = await service.get();
   expect(refreshed.lastAutoRefreshAt).toBeGreaterThan(1_000);
   expect(prompts[1]).toContain('This is an incremental review');
-  expect(prompts[1]).toContain(`path="${login}"`);
-  expect(prompts[1]).not.toContain(`path="${home}"`);
-  expect(refreshed.findings.map((f) => f.path)).toEqual([home]);
+  expect(prompts[1]).toContain(`path="${LOGIN}"`);
+  expect(prompts[1]).not.toContain(`path="${HOME}"`);
+  // Only scanned source is listed as changed.
+  expect(prompts[1]).toContain(`Changed since the last review: ${LOGIN}\n`);
+  expect(refreshed.findings.map((f) => f.path)).toEqual([HOME]);
 
-  tick += 60_000;
-  await merge('export const login = 3;\n');
+  clock.now += 60_000;
+  await merge({ [LOGIN]: 'export const login = 3;\n' });
   expect((await service.get()).lastAutoRefreshAt).toBe(refreshed.lastAutoRefreshAt);
   expect(prompts).toHaveLength(2);
+});
+
+test('a refresh finishing after another merge keeps that merge\'s "may be fixed" marks', async () => {
+  let release!: (reply: string) => void;
+  const held = new Promise<string>((resolve) => { release = resolve; });
+  const { service, prompts, merge, statuses } = await reviewedProject(() => held);
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
+  await vi.waitFor(() => expect(prompts).toHaveLength(2));
+  await merge({ [HOME]: 'export const home = 1;\n' });
+  expect(await statuses()).toEqual([[LOGIN, 'may_be_fixed'], [HOME, 'may_be_fixed']]);
+
+  release(NO_QUALITY);
+  await vi.waitFor(async () => expect((await service.get()).checking.active).toBe(false));
+  const view = await service.get();
+  expect(await statuses()).toEqual([[HOME, 'may_be_fixed']]);
+  expect(view.history.at(-1)?.findingCount).toBe(0);
+});
+
+test('a failed daily refresh is retried once after a short wait, then waits out the day', async () => {
+  const { service, prompts, clock, merge } = await reviewedProject(async () => 'not JSON');
+  const failedRun = () => vi.waitFor(async () => expect((await service.get()).checking).toMatchObject({ active: false, error: expect.any(String) }));
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
+  await vi.waitFor(() => expect(prompts).toHaveLength(2));
+  await failedRun();
+  await merge({ [LOGIN]: 'export const login = 2;\n' });
+  await service.get();
+  expect(prompts).toHaveLength(2);
+
+  clock.now += 16 * 60_000;
+  await merge({ [LOGIN]: 'export const login = 3;\n' });
+  await vi.waitFor(() => expect(prompts).toHaveLength(3));
+  await failedRun();
+  clock.now += 16 * 60_000;
+  await merge({ [LOGIN]: 'export const login = 4;\n' });
+  await service.get();
+  expect(prompts).toHaveLength(3);
 });
 
 test('concurrent scans and reviews return only snapshots for their requested windows', async () => {

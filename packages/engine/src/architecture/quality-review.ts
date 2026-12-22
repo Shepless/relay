@@ -23,7 +23,7 @@ const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonl
 
 export const MAX_FINDINGS = 8;
 export const MAX_APPROACHES = 6;
-const MAX_SCOPED_PATHS = 60;
+const MAX_CHANGED_PATHS = { full: 16, scoped: 60 } as const;
 const MAX_APPROACH_FILES = 8;
 /** Shorter quotes (a brace, a lone keyword) appear everywhere and prove nothing. */
 const MIN_QUOTE_CHARS = 12;
@@ -51,8 +51,14 @@ interface QualityReviewReply {
   readonly approaches: readonly ArchitecturePattern[];
 }
 
+function changedPathsLine(paths: readonly string[], limit: number): string {
+  const omitted = paths.length - limit;
+  return `Changed since the last review: ${paths.slice(0, limit).join(', ')}${omitted > 0 ? ` (and ${omitted} more changed files not listed here)` : ''}`;
+}
+
 export function buildQualityReviewPrompt(input: {
   readonly inventory: RepoInventory; readonly candidates: readonly ArchitectureCandidate[];
+  /** Scanned source files only, so docs and lockfiles never crowd code out of the list. */
   readonly changedPaths: readonly string[]; readonly priorReview?: ArchitectureReviewData | null;
   /** A daily refresh: only the changed code is judged, and everything else already stored is kept. */
   readonly scoped?: boolean;
@@ -68,7 +74,7 @@ export function buildQualityReviewPrompt(input: {
     '',
     'Candidates below were picked by simple counting. None is a problem until you have read the code: confirm it, reject it, or replace it with something worse you found while reading.',
     ...input.candidates.map((c) => `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`),
-    ...(input.changedPaths.length > 0 ? ['', `Changed since the last review: ${input.changedPaths.slice(0, input.scoped ? MAX_SCOPED_PATHS : 16).join(', ')}`] : []),
+    ...(input.changedPaths.length > 0 ? ['', changedPathsLine(input.changedPaths, MAX_CHANGED_PATHS[input.scoped ? 'scoped' : 'full'])] : []),
     ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again with the same kind, path and quote only if it still holds:', ...priorFindings] : []),
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
     '',

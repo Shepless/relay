@@ -46,11 +46,13 @@ test('reviews older than the current blueprint version are stale', () => {
 test('the daily refresh waits 24 hours, needs both switches, a first review and something new to judge', () => {
   const day = 24 * 60 * 60 * 1_000;
   const base = {
-    enabled: true, autoRefresh: true, lastAutoRefreshAt: 1_000, nowMs: 1_000 + day, review: review(),
+    enabled: true, autoRefresh: true, lastAutoRefreshAt: 1_000, nowMs: 1_000 + day, retryAt: null, review: review(),
     changedPaths: ['a.ts'], trackedPaths: new Set(['a.ts']), mapChanged: false,
   };
   expect(shouldAutoRefreshDaily(base)).toBe(true);
   expect(shouldAutoRefreshDaily({ ...base, nowMs: base.nowMs - 1 })).toBe(false);
+  expect(shouldAutoRefreshDaily({ ...base, nowMs: 5_000, retryAt: 5_001 })).toBe(false);
+  expect(shouldAutoRefreshDaily({ ...base, nowMs: 5_001, retryAt: 5_001 })).toBe(true);
   expect(shouldAutoRefreshDaily({ ...base, autoRefresh: false })).toBe(false);
   expect(shouldAutoRefreshDaily({ ...base, enabled: false })).toBe(false);
   expect(shouldAutoRefreshDaily({ ...base, review: null })).toBe(false);

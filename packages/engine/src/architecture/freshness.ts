@@ -7,6 +7,8 @@ import { findQuoteLine, MAX_APPROACHES, MAX_FINDINGS, readQuotableLines } from '
 import type { ArchitecturePattern, ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
 
 const AUTO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+/** How long after a failed daily refresh a merge may try it once more. */
+export const AUTO_REFRESH_RETRY_MS = 15 * 60 * 1_000;
 
 type Finding = ArchitectureSemanticFinding;
 interface QuoteCheck { readonly quote: string | undefined; readonly quoteLine: number | undefined; readonly status: 'open' | 'may_be_fixed' }
@@ -61,15 +63,18 @@ export function reviewedPaths(
   ]);
 }
 
-/** A first review is never started here; after it, at most one a day, and only when there is something new to judge. */
+/** A first review is never started here; after it, at most one a day (`retryAt` lets a failed one run again sooner), and
+ *  only when there is something new to judge. */
 export function shouldAutoRefreshDaily(input: {
   readonly enabled: boolean; readonly autoRefresh: boolean; readonly lastAutoRefreshAt: number | null; readonly nowMs: number;
+  readonly retryAt: number | null;
   readonly review: ArchitectureReviewData | null; readonly changedPaths: readonly string[];
   readonly trackedPaths: ReadonlySet<string>; readonly mapChanged: boolean;
 }): boolean {
-  const { review, lastAutoRefreshAt } = input;
+  const { review, lastAutoRefreshAt, retryAt } = input;
   if (!input.enabled || !input.autoRefresh || !review?.reviewCommitId) return false;
-  if (lastAutoRefreshAt !== null && input.nowMs - lastAutoRefreshAt < AUTO_REFRESH_INTERVAL_MS) return false;
+  const cooling = lastAutoRefreshAt !== null && input.nowMs - lastAutoRefreshAt < AUTO_REFRESH_INTERVAL_MS;
+  if (cooling && (retryAt === null || input.nowMs < retryAt)) return false;
   return isReviewVersionStale(review) || input.mapChanged || input.changedPaths.some((path) => input.trackedPaths.has(path));
 }
 

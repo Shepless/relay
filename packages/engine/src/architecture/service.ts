@@ -18,7 +18,7 @@ import {
   fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import {
-  isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
+  AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
 } from './freshness';
 import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse } from './quality-review';
 import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData } from './review';
@@ -215,6 +215,8 @@ export class ArchitectureService {
   private readonly analyses = new Map<ArchitectureWindowDays, { work: Promise<ArchitectureView>; controller: AbortController }>();
   /** Windows whose next saved scan follows a merge, and so may start the daily refresh. */
   private readonly mergedWindows = new Set<ArchitectureWindowDays>();
+  /** When a merge may retry a failed daily refresh. Kept in memory: after a restart the 24-hour wait simply applies. */
+  private refreshRetryAt: number | null = null;
   private readonly versionChecked = new Set<ArchitectureWindowDays>();
   private checking: CheckingProgress = idleChecking();
   private closed = false;
@@ -371,12 +373,24 @@ export class ArchitectureService {
     if (!this.isOpen() || this.analyses.size > 0) return;
     const nowMs = this.now();
     const due = shouldAutoRefreshDaily({
-      enabled: isArchitectureEnabled(conn), ...readAutoRefresh(conn), nowMs, review, changedPaths,
+      enabled: isArchitectureEnabled(conn), ...readAutoRefresh(conn), nowMs, retryAt: this.refreshRetryAt, review, changedPaths,
       trackedPaths: reviewedPaths(review, stored.files, stored.candidates ?? []), mapChanged: isMapDue(stored, review),
     });
     if (!due) return;
     recordAutoRefresh(conn, nowMs);
-    await this.startAnalysis(windowDays, true);
+    await this.runDailyRefresh(windowDays);
+  }
+
+  private async runDailyRefresh(windowDays: ArchitectureWindowDays): Promise<void> {
+    const isRetry = this.refreshRetryAt !== null;
+    this.refreshRetryAt = null;
+    try {
+      await this.startAnalysis(windowDays, true);
+    } catch (error) {
+      // One retry per failure, so a lasting fault costs two runs a day at most. A cancelled run does not throw.
+      if (!isRetry) this.refreshRetryAt = this.now() + AUTO_REFRESH_RETRY_MS;
+      throw error;
+    }
   }
 
   private snapshotChecking(): CheckingProgress {
@@ -457,8 +471,9 @@ export class ArchitectureService {
   private async runQualityPass(params: AnalyzePassParams) {
     const { stored, priorReview, changedPaths, inventory, signal } = params;
     const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], changedPaths) : null;
+    const scanned = new Set(stored.files.map((file) => file.path));
     const prompt = buildQualityReviewPrompt({
-      inventory, changedPaths, scoped: scope !== null,
+      inventory, changedPaths: changedPaths.filter((path) => scanned.has(path)), scoped: scope !== null,
       candidates: scope?.candidates ?? stored.candidates ?? [], priorReview: scope?.promptReview ?? priorReview,
     });
     const response = await this.runPass(params, 'quality', prompt, 'Checking code quality…');
@@ -500,9 +515,12 @@ export class ArchitectureService {
       unchangedFindingKeys: new Set(stored.findings.map((finding) => finding.key).filter((key) => !targetFindingKeys.has(key))),
       parts: stored.parts, links: stored.links,
     });
+    // Merges may have landed while the AI worked, so findings carried over from before are checked against today's files.
+    const refresh = await reverifyStoredReviewQuotes(this.options.repoDir, merged);
     signal.throwIfAborted();
-    const findingCount = listedFindingCount(stored.findings, merged);
-    if (!this.closed && this.options.conn.db.isOpen) updateSnapshotReview(this.options.conn, rowId, windowDays, merged, findingCount);
+    const review = refresh(merged);
+    const findingCount = listedFindingCount(stored.findings, review);
+    if (!this.closed && this.options.conn.db.isOpen) updateSnapshotReview(this.options.conn, rowId, windowDays, review, findingCount);
     this.setAllFileStatuses('done');
     this.updateCheckingSteps(stored.fileCount, windowDays, 'done', undefined, 100);
     this.checking = { ...this.checking, active: false, done: this.checking.total, error: null };
