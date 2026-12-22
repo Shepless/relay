@@ -78,7 +78,7 @@ test('badge-96.png is a transparent 96x96 pure-white Relay mark wired into manif
 
 
 /** Runs sw.js against a fake worker scope and returns the options its push handler shows a notification with. */
-function pushOptions(navigator: { userAgent: string; userAgentData?: { platform: string } }): Record<string, unknown> {
+function pushOptions(navigator: { userAgent: string; userAgentData?: { platform: string } }, payload: object | null = null): Record<string, unknown> {
   const handlers = new Map<string, (event: unknown) => void>();
   let shown: Record<string, unknown> = {};
   const self = {
@@ -86,7 +86,7 @@ function pushOptions(navigator: { userAgent: string; userAgentData?: { platform:
     registration: { showNotification: (_title: string, options: Record<string, unknown>) => (shown = options) },
   };
   runInNewContext(readFileSync(resolve(webDir, 'public/sw.js'), 'utf8'), { self, navigator });
-  handlers.get('push')?.({ data: null, waitUntil: () => {} });
+  handlers.get('push')?.({ data: payload && { json: () => payload }, waitUntil: () => {} });
   return shown;
 }
 
@@ -104,4 +104,17 @@ test.each([
   ['iOS', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1' }],
 ])('a push on %s shows both the icon and the badge', (_name, navigator) => {
   expect(pushOptions(navigator)).toMatchObject({ icon: '/icons/icon-192.png', badge: '/icons/badge-96.png' });
+});
+
+const ANDROID = { userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36' };
+const DESKTOP = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36' };
+
+test('a push that names one of Relay\'s icons shows it on Android and desktop; any other value is ignored', () => {
+  for (const navigator of [ANDROID, DESKTOP]) {
+    expect(pushOptions(navigator, { icon: '/icons/monogram/r-3.png' })).toMatchObject({ icon: '/icons/monogram/r-3.png' });
+  }
+  for (const icon of ['https://evil.example/icons/a.png', '//evil.example/a.png', '/icons/../api/x.png', '/api/x.png', 7]) {
+    expect(pushOptions(ANDROID, { icon })).not.toHaveProperty('icon');
+    expect(pushOptions(DESKTOP, { icon })).toMatchObject({ icon: '/icons/icon-192.png' });
+  }
 });

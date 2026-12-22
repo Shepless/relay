@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { brotliDecompressSync, gunzipSync } from 'node:zlib';
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import { afterEach, expect, test } from 'vitest';
 import { scratch } from './fixture';
 import { router } from './router';
@@ -87,6 +87,30 @@ test('built files are served with their type and caching, and paths that leave t
   }
   // a link inside the web folder that leads out of it is not served
   expect((await fetch(`${base}/assets/leak.js`)).status).toBe(404);
+});
+
+test('a monogram path is answered with a cached 192x192 PNG; any other monogram path is a 404, never the shell', async () => {
+  const { base } = await serveBuild();
+  const res = await fetch(`${base}/icons/monogram/r-0.png?v=1`);
+  expect([res.status, res.headers.get('content-type'), res.headers.get('cache-control')]).toEqual([200, 'image/png', 'public, max-age=31536000, immutable']);
+  const png = Buffer.from(await res.arrayBuffer());
+  expect(res.headers.get('content-length')).toBe(String(png.length));
+  // signature, then IHDR: width, height, 8-bit RGBA
+  expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  expect([png.readUInt32BE(16), png.readUInt32BE(20), png[24], png[25]]).toEqual([192, 192, 8, 6]);
+  const pixels = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
+  const pixel = (x: number, y: number) => [...pixels.subarray(y * 769 + 1 + x * 4, y * 769 + 5 + x * 4)];
+  expect(pixel(0, 0)[3]).toBe(0); // outside the disc
+  expect(pixel(12, 96)).toEqual([0x25, 0x63, 0xeb, 255]); // the tone
+  expect(pixel(66, 96)).toEqual([255, 255, 255, 255]); // the R's stem
+
+  const head = await fetch(`${base}/icons/monogram/r-0.png`, { method: 'HEAD' });
+  expect([head.status, head.headers.get('content-length'), await head.text()]).toEqual([200, String(png.length), '']);
+  // every initial has a glyph
+  for (const char of 'abcdefghijklmnopqrstuvwxyz0123456789') expect([char, (await fetch(`${base}/icons/monogram/${char}-7.png`)).status]).toEqual([char, 200]);
+  for (const path of ['/icons/monogram/r-8.png', '/icons/monogram/rr-0.png', '/icons/monogram/R-0.png', '/icons/monogram/', '/icons/monogram/r-0.svg']) {
+    expect([path, (await fetch(`${base}${path}`)).status]).toEqual([path, 404]);
+  }
 });
 
 /** A GET for `path` exactly as written, unnormalised and undecoded. */

@@ -11,7 +11,10 @@ const isAppWindow = (client) => {
 /** Only an in-app hash route may be opened; anything else falls back to the app root. */
 const safeHash = (url) => (typeof url === 'string' && /^\/#\/[^\s]*$/.test(url) ? url.slice(1) : '#/');
 
-/** An Android WebAPK already shows the app icon beside the notification, so a large `icon` would repeat the logo. */
+/** Only one of Relay's own icon PNGs may be shown: a plain same-origin path, with no way out of `/icons/`. */
+const safeIcon = (icon) => (typeof icon === 'string' && /^\/icons\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.png$/.test(icon) ? icon : undefined);
+
+/** An Android WebAPK already shows the app icon beside the notification, so Relay's logo as `icon` would repeat it. */
 const isAndroid = () => navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
 
 self.addEventListener('push', (event) => {
@@ -25,10 +28,11 @@ self.addEventListener('push', (event) => {
     data = { body: event.data ? event.data.text() : '' };
   }
   const title = typeof data.title === 'string' && data.title !== '' ? data.title : 'Relay';
+  const icon = safeIcon(data.icon) ?? (isAndroid() ? undefined : '/icons/icon-192.png');
   event.waitUntil(
     self.registration.showNotification(title, {
       body: typeof data.body === 'string' ? data.body : '',
-      ...(isAndroid() ? {} : { icon: '/icons/icon-192.png' }),
+      ...(icon === undefined ? {} : { icon }),
       badge: '/icons/badge-96.png',
       tag: typeof data.tag === 'string' ? data.tag : undefined,
       data: { hash: safeHash(data.url) },

@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream';
 import { isLoopback, type AuthProvider } from './auth/provider';
 import type { TokenGate } from './auth/token';
 import { unlockPage } from './auth/unlock-page';
+import { MONOGRAM_PATH } from './http/monogram-icon';
 import { json } from './http/router';
 import type { PreviewUpgrade } from './previews/manager';
 import type { PreviewRouteProber } from './previews/route-probe';
@@ -107,7 +108,7 @@ const PUBLIC_PWA_PATHS = new Set([
 ]);
 
 const isPublicPwaAsset = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
-  (req.method === 'GET' || req.method === 'HEAD') && PUBLIC_PWA_PATHS.has(path) && !assets.isPreviewHost(req.headers.host);
+  (req.method === 'GET' || req.method === 'HEAD') && (PUBLIC_PWA_PATHS.has(path) || MONOGRAM_PATH.test(path)) && !assets.isPreviewHost(req.headers.host);
 
 const isSessionRoute = (req: IncomingMessage, path: string): boolean =>
   req.method === 'POST' && (path === '/api/auth/unlock' || path === '/api/auth/logout');

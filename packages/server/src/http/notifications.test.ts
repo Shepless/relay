@@ -5,6 +5,7 @@ import { controlStore } from '../control/fixture';
 import { EngineLink, type EngineChild } from '../supervisor/ipc-bridge';
 import { Multiplexer } from '../ws/multiplexer';
 import { scratch } from './fixture';
+import { projectMonogramIconPath } from './monogram-icon';
 import { NotificationService } from './notifications';
 import { loadVapidKeys, WebPush } from './push';
 
@@ -204,4 +205,8 @@ test('a project notification title is led by its project name once, on the toast
   ];
   expect(posted.map((message) => message['title'])).toEqual(titles);
   expect(toasts.map((toast) => toast.title)).toEqual(titles);
+  // a named project's pushes carry its monogram; an unnamed or host-only one carries no icon
+  const icon = projectMonogramIconPath('relay');
+  expect(icon).toMatch(/^\/icons\/monogram\/r-[0-7]\.png$/);
+  expect(posted.map((message) => message['icon'])).toEqual([...Array<string>(7).fill(icon), undefined, undefined]);
 });

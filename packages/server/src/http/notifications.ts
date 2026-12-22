@@ -2,6 +2,7 @@
 // decides, against the owner's settings in `global.db` and whether a tab is viewing that chat, whether a desktop toast
 // and Web Push go out.
 import type { EngineToServer, RpcOutput, ServerToast } from '@relay-v3/contract';
+import { projectMonogramIconPath } from './monogram-icon';
 import type { WebPush } from './push';
 
 type NotifyEvent = Extract<EngineToServer, { type: 'notify.event' }>;
@@ -76,7 +77,7 @@ export class NotificationService {
       url,
       at: (this.options.now ?? Date.now)(),
     });
-    await this.options.push.dispatch({ title, body: event.body, tag: event.eventId, url });
+    await this.options.push.dispatch({ title, body: event.body, tag: event.eventId, url, ...this.iconOf(projectId) });
     return true;
   }
 
@@ -105,7 +106,7 @@ export class NotificationService {
       url,
       at: (this.options.now ?? Date.now)(),
     });
-    await this.options.push.dispatch({ title, body: message.body, tag, url });
+    await this.options.push.dispatch({ title, body: message.body, tag, url, ...(projectId !== null && this.iconOf(projectId)) });
     return true;
   }
 
@@ -114,6 +115,12 @@ export class NotificationService {
     const name = this.options.projectName?.(projectId);
     if (!name || title === name || title.startsWith(`${name} - `)) return title;
     return `${name} - ${title}`;
+  }
+
+  /** The project's monogram as the push's picture; none for a project with no name. */
+  private iconOf(projectId: string): { icon?: string } {
+    const name = this.options.projectName?.(projectId);
+    return name ? { icon: projectMonogramIconPath(name) } : {};
   }
 
   private remember(key: string): void {

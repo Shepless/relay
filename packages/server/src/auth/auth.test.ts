@@ -200,6 +200,8 @@ test('guardedHandler serves exact public PWA manifest and icon paths unauthentic
     '/icons/icon-512.png',
     '/icons/icon-512-maskable.png',
     '/icons/badge-96.png',
+    '/icons/monogram/r-0.png',
+    '/icons/monogram/7-7.png',
   ];
   for (const path of publicPaths) {
     expect(await run('GET', path), `GET ${path}`).toBe(200);
@@ -208,7 +210,7 @@ test('guardedHandler serves exact public PWA manifest and icon paths unauthentic
     expect(await run('POST', path), `POST ${path}`).toBe(401);
     expect(await run('GET', path, PREVIEW), `GET ${path} on a preview host`).toBe(401);
   }
-  for (const blocked of ['/', '/sw.js', '/index.html', '/assets/app.js', '/icons/other.png', '/manifest.json/', '/icons/%2e%2e/secret', '/api/projects']) {
+  for (const blocked of ['/', '/sw.js', '/index.html', '/assets/app.js', '/icons/other.png', '/manifest.json/', '/icons/%2e%2e/secret', '/icons/monogram/r-8.png', '/icons/monogram/rr-0.png', '/icons/monogram/R-0.png', '/icons/monogram/r-0.png/', '/icons/monogram/../secret', '/api/projects']) {
     expect(await run('GET', blocked), `GET ${blocked}`).toBe(401);
   }
   // public files never pass through the preview layer in front of `serve`, and nothing unauthenticated reaches it

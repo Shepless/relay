@@ -7,6 +7,7 @@ import { extname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream';
 import { promisify } from 'node:util';
 import { brotliCompress, constants, createBrotliCompress, createGzip, gzip } from 'node:zlib';
+import { monogramIcon } from './monogram-icon';
 import { HttpError, type RouteHandlers } from './router';
 
 const TYPES: Readonly<Record<string, string>> = {
@@ -96,12 +97,21 @@ const isMissing = (error: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e
 async function serveShell(root: RealRoot, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const { pathname } = new URL(req.url ?? '/', 'http://relay');
   if ((req.method !== 'GET' && req.method !== 'HEAD') || SERVER_PATHS.test(pathname)) throw new HttpError(404, 'Not found');
+  if (pathname.startsWith('/icons/monogram/')) return sendMonogram(req, res);
   const parts = pathParts(req);
   const asked = parts.length > 0 ? await fileAt(root, parts) : null;
   if (asked !== null) return sendFile(req, res, asked, REVALIDATE);
   const shell = await fileAt(root, ['index.html']);
   if (shell === null) throw new HttpError(404, 'The web app is not built');
   return sendFile(req, res, shell, REVALIDATE);
+}
+
+/** A drawn icon, never a file: read from the raw `req.url`, so only the exact path names one. */
+function sendMonogram(req: IncomingMessage, res: ServerResponse): void {
+  const png = monogramIcon((req.url ?? '').split('?', 1)[0] ?? '');
+  if (png === null) throw new HttpError(404, 'Not found');
+  res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(png.length), 'cache-control': IMMUTABLE, 'x-content-type-options': 'nosniff' });
+  res.end(req.method === 'HEAD' ? undefined : png);
 }
 
 /** The built file the request names; a missing one is 404, never the shell (a stale page must not run HTML as script). */
