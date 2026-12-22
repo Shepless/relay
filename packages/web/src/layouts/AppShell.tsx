@@ -1,14 +1,16 @@
-import { formatSemver, parseSemver } from '@relay-v3/contract';
-import { Fragment, useState, type ComponentProps, type ReactNode } from 'react';
-import { Icon, type IconName } from '../components/relay/Icon';
+import { useState, type ComponentProps, type ReactNode } from 'react';
+import { HomeCommandBar, HomePhoneHeader } from '../components/home/HomeCommandBar';
+import { Icon } from '../components/relay/Icon';
 import { NavDrawer, NavGroups, NavRail, TopBar } from '../components/relay/Shell';
 import { AppShell as ShellFrame } from '../components/relay/Templates';
 import { ContextSwitcher } from '../components/ContextSwitcher';
+import { SettingsDock } from '../components/SettingsDock';
 import { cn } from '../ui/cn';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { useMediaQuery } from '../ui/use-media-query';
 import { HeaderSlotOutlet, HeaderSlotProvider, RightRailSlotOutlet, useMobileBackAction } from './header-slot';
-import { closeSettings, navigate, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsOverlayHref, type AppLocation, type ProjectScreen, type SettingsSection } from './nav';
+import { closeSettings, navigate, PROJECT_NAV, projectHref, settingsOverlayHref, type AppLocation, type ProjectScreen } from './nav';
+import { NAV_ICON, shownVersion } from './nav-labels';
 
 interface AppShellProps {
   readonly location: AppLocation;
@@ -34,17 +36,6 @@ interface AppShellProps {
 type NavItem = ComponentProps<typeof NavRail>['groups'][number][number];
 
 const NONE: ReadonlySet<ProjectScreen> = new Set();
-
-export const NAV_ICON: Readonly<Record<ProjectScreen | SettingsSection, IconName>> = {
-  lead: 'message-square', work: 'square-kanban', releases: 'rocket', preview: 'app-window', triggers: 'zap', documents: 'file-text', architecture: 'network', efficiency: 'gauge', settings: 'sliders-horizontal',
-  general: 'settings', subscriptions: 'key-round', connections: 'plug', workflows: 'workflow', server: 'server',
-};
-
-/** `3.20.0` as `v3.20.0`; a version that is not semver is shown as it is. */
-export const shownVersion = (version: string): string => {
-  const semver = parseSemver(version);
-  return semver === null ? version : formatSemver(semver);
-};
 
 /** Whether the phone's drawer is open. Its unmounting (widening to desktop) never reports a close, so losing `available` closes it; else it would reopen on return. */
 function useDrawerOpen(available: boolean): readonly [boolean, (open: boolean) => void] {
@@ -94,17 +85,23 @@ export function AppShell({ children, offline = false, projectTitle = null, ...pr
   const { location, unreadScreens = NONE, updateTo } = props;
   const phone = useMediaQuery('(max-width: 999px)');
   const [drawerOpen, setDrawerOpen] = useDrawerOpen(phone);
+  const home = location.kind === 'home';
   const leading = phone ? (
     <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} onMenu={() => setDrawerOpen(true)} />
   ) : undefined;
   return (
     <HeaderSlotProvider>
       <div className="flex h-full min-w-0 bg-background">
-        <Navigation {...props} offline={offline} projectTitle={projectTitle} phone={phone} drawerOpen={drawerOpen} setDrawerOpen={setDrawerOpen} />
+        {/* Desktop Home has no sidebar: its command bar stands in, and `--workspace-left` falls to 0 with no `data-desktop-sidebar`. */}
+        {(phone || !home) && <Navigation {...props} offline={offline} projectTitle={projectTitle} phone={phone} drawerOpen={drawerOpen} setDrawerOpen={setDrawerOpen} />}
         <ShellFrame
           className="min-w-0 flex-1"
           aside={<RightRailSlotOutlet />}
-          topBar={<TopBar leading={leading}><HeaderSlotOutlet /></TopBar>}
+          topBar={home && !phone ? (
+            <HomeCommandBar location={location} onOpenQuickSwitcher={props.onOpenQuickSwitcher} version={props.version} updateTo={updateTo} offline={offline} onReload={props.onReload ?? null} />
+          ) : (
+            <TopBar leading={leading}>{home ? <HomePhoneHeader offline={offline} onOpenQuickSwitcher={props.onOpenQuickSwitcher} /> : <HeaderSlotOutlet />}</TopBar>
+          )}
         >
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto">{children}</div>
         </ShellFrame>
@@ -165,62 +162,6 @@ function SidebarFooter({ location, touch, offline, version, updateTo, onReload, 
     </footer>
   );
   return touch ? footer : <TooltipProvider>{footer}</TooltipProvider>;
-}
-
-interface SettingsDockProps {
-  readonly activeSection: SettingsSection | null;
-  readonly touch: boolean;
-  readonly offline: boolean;
-  readonly onPick: (id: SettingsSection) => void;
-}
-
-const DOCK_SHORT_LABEL: Readonly<Record<SettingsSection, string>> = {
-  general: 'General',
-  subscriptions: 'Accounts',
-  connections: 'Connections',
-  workflows: 'Workflows',
-  server: 'Server',
-};
-
-const dockLabel = (name: string, offline: boolean): string =>
-  offline ? `${name}, unavailable while offline` : name;
-
-/** One icon per System settings area, in `SETTINGS_NAV`'s order. Touch screens show short labels with no tooltips. */
-function SettingsDock({ activeSection, touch, offline, onPick }: SettingsDockProps) {
-  return (
-    <div role="toolbar" aria-label="System settings" className={touch ? 'grid grid-cols-5 gap-0.5' : 'flex justify-between'}>
-      {SETTINGS_NAV.map((item) => {
-        const active = activeSection === item.id;
-        const button = (
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={active}
-            aria-label={dockLabel(item.label, offline)}
-            data-settings-section={item.id}
-            disabled={offline}
-            onClick={() => onPick(item.id)}
-            className={cn(
-              'relative cursor-pointer rounded-md text-muted-foreground transition-colors duration-100 hover:bg-hairline hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
-              touch ? 'flex min-w-0 flex-col items-center justify-center gap-0.5 px-0.5 py-1.5 touch-target' : 'grid size-9 place-items-center touch-target',
-              active && 'bg-sidebar-accent text-foreground',
-            )}
-          >
-            <Icon name={NAV_ICON[item.id]} size={18} />
-            {touch && <span className="max-w-full truncate text-[10px] leading-3 font-medium">{DOCK_SHORT_LABEL[item.id]}</span>}
-          </button>
-        );
-        return touch ? (
-          <Fragment key={item.id}>{button}</Fragment>
-        ) : (
-          <Tooltip key={item.id}>
-            <TooltipTrigger asChild>{button}</TooltipTrigger>
-            <TooltipContent side="top">{item.label}</TooltipContent>
-          </Tooltip>
-        );
-      })}
-    </div>
-  );
 }
 
 const LEADING_BTN = 'relative grid size-9 touch-target cursor-pointer shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary';

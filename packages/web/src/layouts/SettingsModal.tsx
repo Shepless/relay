@@ -6,7 +6,7 @@ import { segmentSize } from '../ui/segmented';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cn } from '../ui/cn';
-import { NAV_ICON } from './AppShell';
+import { NAV_ICON } from './nav-labels';
 import { closeSettings, navigate, SETTINGS_NAV, SETTINGS_TABS, settingsOverlayHref, type AppLocation, type SettingsOverlay, type SettingsSection } from './nav';
 
 /** What each tab is called; `nav.ts` names the tabs, the modal words them. */

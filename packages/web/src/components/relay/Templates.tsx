@@ -34,14 +34,16 @@ export function AppShell({ topBar, nav, aside, children, className }: AppShellPr
 }
 
 interface PageProps {
-  /** default 1024 for dashboards and grids; narrow 768 for forms and reading. */
-  readonly width?: 'default' | 'narrow';
+  /** default 1024 for dashboards and grids; narrow 768 for forms and reading; wide 1280, centred, for Home's Bento. */
+  readonly width?: 'default' | 'narrow' | 'wide';
   /** 6 between unrelated panels (default); 4 inside Settings. */
   readonly gap?: 4 | 6;
   /** Optional Toolbar above the scroll area. */
   readonly toolbar?: ReactNode;
   readonly children: ReactNode;
 }
+
+const PAGE_WIDTH = { default: 'max-w-5xl', narrow: 'max-w-3xl', wide: 'mx-auto max-w-7xl' } as const;
 
 /**
  * One scrolling column that starts at the same left edge as a MasterDetail detail pane. It is not centred, except
@@ -54,7 +56,7 @@ export function Page({ width = 'default', gap = 6, toolbar, children }: PageProp
     <>
       {toolbar}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 md:p-6">
-        <div className={cn('flex min-h-full w-full shrink-0 flex-col has-[[data-empty-state=page]]:mx-auto has-[>[data-empty-state=page]:only-child]:max-w-none has-[>:only-child>[data-empty-state=page]:only-child]:max-w-none', width === 'narrow' ? 'max-w-3xl' : 'max-w-5xl', gap === 4 ? 'gap-4' : 'gap-4 md:gap-6')}>{children}</div>
+        <div className={cn('flex min-h-full w-full shrink-0 flex-col has-[[data-empty-state=page]]:mx-auto has-[>[data-empty-state=page]:only-child]:max-w-none has-[>:only-child>[data-empty-state=page]:only-child]:max-w-none', PAGE_WIDTH[width], gap === 4 ? 'gap-4' : 'gap-4 md:gap-6')}>{children}</div>
       </div>
     </>
   );

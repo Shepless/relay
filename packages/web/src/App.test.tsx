@@ -116,25 +116,23 @@ test('a server.lifecycle frame replaces the whole app with the update splash, wh
   act(() => app.root.unmount());
 });
 const reloadButton = () => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.startsWith('Reload for'));
-const pillText = () => document.querySelector('footer .rounded-full')?.textContent;
+const homePill = () => document.querySelector('header span.rounded-full, header button.rounded-full')?.textContent;
 test('a tab behind the host after a reconnect offers a reload in the status pill, which never reloads by itself; matching versions, offline and the update splash show none', async () => {
   const app = renderApp('#/home', { bundleVersion: '3.20.0' });
   expect(reloadButton()).toBeUndefined();
   await app.patch('host', { ...EXISTING_HOST, version: 'v3.21.0', updateAvailable: 'v3.22.0' });
   expect(reloadButton()?.textContent).toBe('Reload for v3.21.0');
   expect(document.querySelector('[role="status"]')).toBeNull();
-  expect(document.querySelector('footer a')).toBeNull();
   expect(app.reload).not.toHaveBeenCalled();
   act(() => reloadButton()?.click());
   expect(app.reload).toHaveBeenCalledTimes(1);
   await app.patch('host', { ...EXISTING_HOST, version: 'v3.20.0', updateAvailable: 'v3.22.0' });
   expect(reloadButton()).toBeUndefined();
-  expect(document.querySelector('footer a')?.textContent).toBe('v3.20.0');
+  expect(homePill()).toBe('v3.20.0 · Update to v3.22.0');
   await app.patch('host', { ...EXISTING_HOST, version: 'v3.21.0' });
   act(() => app.events?.closed());
   expect(reloadButton()).toBeUndefined();
-  expect(pillText()).toContain('Offline');
-  expect(pillText()).toContain('v3.21.0');
+  expect(homePill()).toBe('Offline · v3.21.0');
   act(() => app.root.unmount());
 });
 test('the reload control is reachable in the phone drawer', async () => {

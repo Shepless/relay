@@ -66,6 +66,15 @@ const clickButton = (el: HTMLButtonElement | undefined) => {
   act(() => el.click());
 };
 
+/** Desktop Home has no sidebar, so Home's switcher is reached through the phone drawer. */
+function openHomeDrawer(extra: ShellOptions) {
+  setPhone(true);
+  renderShell(null, { ...extra, location: HOME_LOC, projectTitle: null });
+  clickButton(buttonsByLabel('Open navigation', topBar())[0]);
+}
+
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
 beforeAll(() => {
   // jsdom has no layout: Radix tooltip only needs ResizeObserver to exist.
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
@@ -354,7 +363,7 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
   expect(window.location.hash).toBe('#/home');
 
   unmountPages();
-  renderShell(<PageHeader title="Home" />, { location: HOME_LOC, projectTitle: null, projectChoices });
+  openHomeDrawer({ projectChoices });
   const homeTrigger = buttonsByLabel('Switch project: Home')[0]!;
   expect(homeTrigger.querySelector('[aria-hidden] svg.lucide-house')).not.toBeNull();
 
@@ -409,13 +418,13 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
   expect(loadingMenu.querySelector('[role="status"][aria-label="Loading projects"]')).not.toBeNull();
 
   unmountPages();
-  renderShell(<PageHeader title="Home" />, { location: HOME_LOC, projectTitle: null, projectChoices: { projects: [], error: null } });
+  openHomeDrawer({ projectChoices: { projects: [], error: null } });
   clickButton(buttonsByLabel('Switch project: Home')[0]);
   const emptyMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
   expect(emptyMenu.querySelector('[role="status"]')?.textContent).toContain('No projects yet');
 
   unmountPages();
-  renderShell(<PageHeader title="Home" />, { location: HOME_LOC, projectTitle: null, projectChoices: { projects: null, error: 'Server unreachable' } });
+  openHomeDrawer({ projectChoices: { projects: null, error: 'Server unreachable' } });
   clickButton(buttonsByLabel('Switch project: Home')[0]);
   const errorMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Projects"]')!;
   const alert = errorMenu.querySelector('[role="alert"]');
@@ -432,4 +441,50 @@ test('sidebar hides Architecture unless architectureEnabled is true', () => {
   unmountPages();
   renderShell(<PageHeader title="Work" />, { architectureEnabled: true });
   expect(navLabels()).toContain('Architecture');
+});
+
+test('desktop Home drops the sidebar for the command bar: settings links, connection, update and offline states', async () => {
+  setPhone(false);
+  window.location.hash = '#/home';
+  let searches = 0;
+  renderShell(<p>Home body</p>, { location: HOME_LOC, onOpenQuickSwitcher: () => { searches += 1; } });
+  expect(document.querySelector('[data-desktop-sidebar]')).toBeNull();
+  const links = () => Array.from(topBar().querySelectorAll<HTMLButtonElement>('button[data-settings-section]'));
+  expect(links().map((link) => link.textContent)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
+  expect(topBar().textContent).toContain('Connected · v3.40.0');
+  expect(topBar().querySelector('[aria-label="Update available"]')).toBeNull();
+  clickButton(buttonsByLabel('Search projects and commands')[0]);
+  expect(searches).toBe(1);
+  clickButton(links()[1]);
+  await settle();
+  expect(window.location.hash).toBe('#/home?settings=subscriptions');
+  clickButton(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'Add project'));
+  await settle();
+  expect(window.location.hash).toBe('#/home?add=1');
+
+  unmountPages();
+  window.location.hash = '#/home';
+  renderShell(null, { location: HOME_LOC, updateTo: '3.41.0' });
+  expect(links()[4]!.querySelector('[aria-label="Update available"]')).not.toBeNull();
+  clickButton(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'v3.40.0 · Update to v3.41.0'));
+  await settle();
+  expect(window.location.hash).toBe('#/home?settings=server.updates');
+
+  unmountPages();
+  renderShell(null, { location: HOME_LOC, updateTo: '3.41.0', offline: true });
+  expect(topBar().textContent).toContain('Offline · v3.40.0');
+  expect(topBar().textContent).not.toContain('Update to');
+  expect(links().every((link) => link.disabled)).toBe(true);
+  expect(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'Add project')?.disabled).toBe(true);
+});
+
+test('phone Home keeps the standard top bar with menu, title, search and add', async () => {
+  window.location.hash = '#/home';
+  renderShell(null, { location: HOME_LOC });
+  expect(buttonsByLabel('Open navigation', topBar())).toHaveLength(1);
+  expect(topBar().querySelector('h1')?.textContent).toBe('Home');
+  expect(buttonsByLabel('Search', topBar())).toHaveLength(1);
+  clickButton(buttonsByLabel('Add project', topBar())[0]);
+  await settle();
+  expect(window.location.hash).toBe('#/home?add=1');
 });

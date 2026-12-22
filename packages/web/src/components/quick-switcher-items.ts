@@ -1,4 +1,4 @@
-import { NAV_ICON, shownVersion } from '../layouts/AppShell';
+import { NAV_ICON, shownVersion } from '../layouts/nav-labels';
 import { homeHref, PROJECT_NAV, projectHref, SETTINGS_NAV, settingsOverlayHref, type AppLocation } from '../layouts/nav';
 import type { IconName } from './relay/Icon';
 
