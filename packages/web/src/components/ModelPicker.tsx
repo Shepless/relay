@@ -314,7 +314,7 @@ function ModelList({ provider, models, route, inStack, onPick }: ModelListProps)
             role="radio"
             aria-checked={chosen}
             onClick={() => onPick(model.id)}
-            className={cn('flex min-w-0 items-center gap-2 touch-row px-4 py-2 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary max-md:min-h-11 md:rounded-md md:px-2 md:py-1.5', chosen && 'bg-selected font-medium')}
+            className={cn('flex min-w-0 items-center gap-2 touch-row px-4 py-2 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:rounded-md md:px-2 md:py-1.5', chosen && 'bg-selected font-medium')}
           >
             <BrandIcon name={modelBrandOf(`${model.label} ${model.id}`, provider.providerKey)} size={14} />
             <span className="min-w-0 flex-1 truncate">{model.label}</span>
