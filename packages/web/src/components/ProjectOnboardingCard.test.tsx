@@ -1,0 +1,63 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { afterEach, expect, test, vi } from 'vitest';
+import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { ProjectOnboardingCard, useProjectOnboarding } from './ProjectOnboardingCard';
+
+const readiness = (over: object = {}) => ({
+  branch: 'main', checksCount: 2, worktreeEnv: true, livingDocsCount: 0, legacyRelay: null, pending: true, mode: 'paused', dismissedAt: null, ...over,
+});
+const LEGACY = { rulesFile: true, releaseFile: true, knowledgeCount: 6, files: [] };
+
+const ignore = () => undefined;
+
+function Harness({ deliver }: { readonly deliver: (text: string) => Promise<void> }) {
+  const card = useProjectOnboarding('p-a', true, deliver, ignore);
+  return <ProjectOnboardingCard card={card} />;
+}
+
+const text = () => document.body.textContent ?? '';
+const button = (label: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === label)!;
+const press = (label: string) => act(async () => button(label).click());
+
+afterEach(unmountPages);
+
+test('a fresh repository shows what is ready, says why a start failed, and a retry hands Lead the audit and completes onboarding', async () => {
+  const deliver = vi.fn<(prompt: string) => Promise<void>>();
+  let refuse: (error: Error) => void = () => undefined;
+  deliver.mockReturnValueOnce(new Promise<void>((_, reject) => (refuse = reject))).mockResolvedValueOnce();
+  const wire = renderOnWire(<Harness deliver={deliver} />);
+  await wire.answer('project.onboarding', readiness());
+  expect(text()).toContain('Branchmain');
+  expect(text()).toContain('Checks2 saved');
+  expect(text()).toContain('Living Docsnone yet');
+  expect(text()).not.toContain('needs review');
+  await press('Start onboarding with Lead');
+  expect(button('Starting…').disabled).toBe(true);
+  expect(button('Dismiss').disabled).toBe(true);
+  await act(async () => refuse(new Error('No signed-in subscription is available.')));
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Lead could not start. No signed-in subscription is available.');
+  await press('Try again');
+  expect(deliver).toHaveBeenLastCalledWith(expect.stringContaining('Draft starter Living Docs'));
+  expect(deliver.mock.lastCall?.[0]).not.toContain('.relay/');
+  expect(wire.calls('project.onboarding')).toEqual([{ op: 'get' }, { op: 'complete' }]);
+  expect(document.querySelector('section')).toBeNull();
+});
+
+test('a legacy .relay/ repository is flagged and briefed as a migration', async () => {
+  const deliver = vi.fn<(prompt: string) => Promise<void>>().mockResolvedValue();
+  const wire = renderOnWire(<Harness deliver={deliver} />);
+  await wire.answer('project.onboarding', readiness({ legacyRelay: LEGACY }));
+  expect(text()).toContain('Legacy .relay/needs review');
+  await press('Start onboarding with Lead');
+  expect(deliver.mock.lastCall?.[0]).toMatch(/Migrate .*\.relay\/[\s\S]*rules\.md[\s\S]*House Rules[\s\S]*Living Docs[\s\S]*slice that removes \.relay\//);
+});
+
+test('Dismiss is persisted and the card goes once the project says so', async () => {
+  const wire = renderOnWire(<Harness deliver={vi.fn()} />);
+  await wire.answer('project.onboarding', readiness());
+  await press('Dismiss');
+  expect(wire.calls('project.onboarding')).toEqual([{ op: 'get' }, { op: 'dismiss' }]);
+  await wire.answer('project.onboarding', readiness({ pending: false, dismissedAt: 5 }));
+  expect(document.querySelector('section')).toBeNull();
+});

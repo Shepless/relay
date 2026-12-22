@@ -187,7 +187,7 @@ test('a clean repository is reviewed with its defaults, and the chosen setup is 
   expect(revealed).toEqual([alert()]);
   click('Add & start onboarding');
   await wire.answer('global.projects.add', { projectId: 'p2', said: null });
-  expect(window.location.hash).toBe('#/p/p2/lead');
+  expect(window.location.hash).toBe('#/p/p2/lead?onboard=1');
 });
 
 test('a legacy .relay repository defaults to modernizing with onboarding; keeping it drops the onboarding and the rules import', async () => {

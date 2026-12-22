@@ -21,6 +21,7 @@ import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../compone
 import type { SlashCommand } from '../components/slash-commands';
 import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { PlaybookSlideOver } from '../components/PlaybookSlideOver';
+import { ProjectOnboardingCard, useProjectOnboarding } from '../components/ProjectOnboardingCard';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import { Button, IconButton } from '../components/relay/Button';
 import { EmptyState } from '../components/relay/Panel';
@@ -85,6 +86,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       throw failure;
     }
   };
+
+  const onboarding = useLeadOnboarding(socket, projectId, thread, stream, sessionFor, history.add, fail);
 
   const stop = () => {
     if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
@@ -162,6 +165,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         footer={
           <>
             <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
+            <ProjectOnboardingCard card={onboarding} />
             <Composer
               running={running}
               onSend={send}
@@ -218,6 +222,28 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       <AgentTranscriptSlideOver projectId={projectId} agent={abTest.watched} onClose={abTest.close} />
     </>
   );
+}
+
+/**
+ * The first-run card of an empty chat. Its brief goes to the chat beside the composer, so a draft typed there is left
+ * alone.
+ */
+function useLeadOnboarding(
+  socket: RelaySocket,
+  projectId: string,
+  { known, opened }: ReturnType<typeof useLeadThread>,
+  { caughtUp, items }: ReturnType<typeof useChatItems>,
+  sessionFor: () => Promise<SessionId>,
+  remember: (sessionId: SessionId, text: string) => void,
+  fail: (failure: unknown) => void,
+) {
+  const empty = known && (opened === null || (caughtUp && items.length === 0));
+  const deliver = async (text: string) => {
+    const sessionId = await sessionFor();
+    await socket.call('chat.send', { kind: 'message', sessionId, text }, projectId);
+    remember(sessionId, text);
+  };
+  return useProjectOnboarding(projectId, empty, deliver, fail);
 }
 
 /**

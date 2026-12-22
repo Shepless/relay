@@ -1,0 +1,153 @@
+// The first-run card above the composer of an empty Lead chat: what is ready, and one click that hands the rest to Lead.
+import type { RpcOutput } from '@relay-v3/contract';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
+import { messageOf } from '../transport/error';
+import { useLastReady, useTransport, useView } from '../transport/react';
+import { cn } from '../ui/cn';
+import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
+
+type Readiness = RpcOutput<'project.onboarding'>;
+
+/** `.relay/` files Relay is not reading and nobody has migrated. */
+const needsMigration = ({ legacyRelay, mode }: Readiness): boolean => legacyRelay !== null && mode === 'paused';
+
+/** What Lead is asked to do, for a fresh repository or one with a legacy `.relay/` folder. */
+function onboardingPrompt(readiness: Readiness): string {
+  if (!needsMigration(readiness)) {
+    return [
+      'Onboard this repository into Relay.',
+      '1. Audit the code: structure and stack, how it builds and tests, and how to preview it. Compare that with the saved checks and preview setup, and tell me what is missing or wrong.',
+      '2. Draft starter Living Docs from what the code actually does: architecture, conventions, and how to run and verify it.',
+      '3. Draft House Rules that every agent should follow, and ask me to approve them.',
+    ].join('\n');
+  }
+  return [
+    "Migrate this repository's legacy .relay/ folder to Relay v3. Relay is not reading it at the moment.",
+    '1. Audit .relay/ (rules.md, knowledge/, release.json and anything else in it) against the current code.',
+    '2. Modernize and import only what is still true: rules into House Rules, knowledge into Living Docs, release steps into the release settings. Tell me what you left out and why.',
+    '3. Check the saved checks and preview setup, and tell me what is missing or wrong.',
+    '4. Once everything worth keeping is imported, mark the legacy folder as migrated and propose a small slice that removes .relay/. Do not delete it yourself.',
+  ].join('\n');
+}
+
+/**
+ * The card's state for a project: read while the chat is empty, started by the button (or once by itself on arriving
+ * with `?onboard=1`), and gone once started or dismissed. `deliver` sends the prompt as the owner's message.
+ */
+export function useProjectOnboarding(projectId: string, empty: boolean, deliver: (text: string) => Promise<void>, fail: (failure: unknown) => void) {
+  const socket = useTransport();
+  const location = useLocation();
+  const asked = location.kind === 'project' && location.params.get('onboard') === '1';
+  const project = useLastReady(useView({ name: 'projects' }))?.projects.find((each) => each.projectId === projectId);
+  const [readiness, setReadiness] = useState<Readiness | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [failure, setFailure] = useState<{ readonly title: string; readonly message: string } | null>(null);
+  const busy = useRef(false);
+
+  useEffect(() => {
+    if (!empty) return undefined;
+    let live = true;
+    socket.call('project.onboarding', { op: 'get' }, projectId).then(
+      (read) => live && setReadiness(read),
+      (error: unknown) => live && fail(error),
+    );
+    return () => {
+      live = false;
+    };
+  }, [socket, projectId, empty, fail]);
+
+  const start = async () => {
+    if (busy.current || readiness === null) return;
+    busy.current = true;
+    setStarting(true);
+    setFailure(null);
+    try {
+      await deliver(onboardingPrompt(readiness));
+      setReadiness(null);
+      // Lead has the brief whatever happens here, so a failure to record it is only reported.
+      await socket.call('project.onboarding', { op: 'complete' }, projectId).catch(fail);
+    } catch (error) {
+      setFailure({ title: 'Lead could not start.', message: messageOf(error) });
+    } finally {
+      busy.current = false;
+      setStarting(false);
+    }
+  };
+
+  const dismiss = () => {
+    setFailure(null);
+    socket.call('project.onboarding', { op: 'dismiss' }, projectId).then(setReadiness, (error: unknown) => setFailure({ title: 'Could not dismiss.', message: messageOf(error) }));
+  };
+
+  useEffect(() => {
+    if (!asked || !empty || readiness === null || location.kind !== 'project') return;
+    const params = new URLSearchParams(location.params);
+    params.delete('onboard');
+    navigate(projectHref(projectId, 'lead', Object.fromEntries(params)), { replace: true });
+    if (readiness.pending) void start();
+  }, [asked, empty, readiness]);
+
+  // a first send opens the chat, which reads as not empty until it has caught up: the card stays through that
+  if (readiness?.pending !== true || !(empty || starting)) return null;
+  return { name: project?.summary.title || project?.path?.split('/').pop() || 'this project', readiness, starting, failure, start: () => void start(), dismiss };
+}
+
+function Fact({ done, label, value, className }: { readonly done: boolean; readonly label: ReactNode; readonly value: string; readonly className?: string }) {
+  return (
+    <li className={cn('flex min-w-0 items-center gap-1.5 whitespace-nowrap', className)}>
+      <Icon name={done ? 'circle-check' : 'circle-dashed'} size={14} className={done ? 'text-success' : 'text-muted-foreground'} />
+      <span className="text-muted-foreground">{label}</span>
+      <span className="truncate" title={value}>{value}</span>
+    </li>
+  );
+}
+
+function ReadinessStrip({ readiness }: { readonly readiness: Readiness }) {
+  const { branch, checksCount, worktreeEnv, livingDocsCount } = readiness;
+  return (
+    <ul aria-label="Setup status" className="m-0 flex list-none flex-wrap gap-x-[18px] gap-y-1.5 p-0 text-xs tabular-nums max-md:grid max-md:grid-cols-2 max-md:gap-x-3 max-md:gap-y-2">
+      <Fact done={branch !== null} label="Branch" value={branch ?? 'unknown'} />
+      <Fact done={checksCount > 0} label="Checks" value={checksCount > 0 ? `${checksCount} saved` : 'none yet'} />
+      <Fact done={worktreeEnv} label={<>Worktree <code>.env</code></>} value={worktreeEnv ? 'on' : 'off'} />
+      <Fact done={livingDocsCount > 0} label="Living Docs" value={livingDocsCount > 0 ? `${livingDocsCount} saved` : 'none yet'} />
+      {needsMigration(readiness) && (
+        <li className="col-span-full flex items-center gap-1.5 whitespace-nowrap">
+          <Icon name="triangle-alert" size={14} className="text-warning" />
+          <span className="text-muted-foreground">Legacy <code>.relay/</code></span>
+          <span className="text-warning">needs review</span>
+        </li>
+      )}
+    </ul>
+  );
+}
+
+/** Nothing at all while there is nothing to onboard. */
+export function ProjectOnboardingCard({ card }: { readonly card: ReturnType<typeof useProjectOnboarding> }) {
+  if (card === null) return null;
+  const { name, readiness, starting, failure, start, dismiss } = card;
+  return (
+    <section aria-labelledby="project-onboarding" aria-busy={starting} className="mx-auto mb-2.5 flex w-full flex-col gap-3 rounded-lg border border-hairline bg-card px-4 py-3.5 [max-inline-size:41rem]">
+      <div className="min-w-0">
+        <h2 id="project-onboarding" className="m-0 text-sm font-semibold wrap-anywhere">Finish setting up {name}</h2>
+        <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">
+          {needsMigration(readiness) ? <>Lead reviews <code>.relay/</code>, drafts House rules and Living Docs, and proposes a slice that removes the old folder.</> : 'Lead reads the code and drafts Living Docs.'}
+        </p>
+      </div>
+      <ReadinessStrip readiness={readiness} />
+      {failure !== null && (
+        <p role="alert" className="m-0 flex gap-2 text-[13px] text-destructive">
+          <Icon name="circle-alert" size={14} className="mt-0.5" />
+          <span className="min-w-0 wrap-anywhere">{failure.title} <span className="text-muted-foreground">{failure.message}</span></span>
+        </p>
+      )}
+      <div className="flex gap-2">
+        <Button variant="primary" className="max-md:h-11 max-md:flex-1" loading={starting} onClick={start}>
+          {starting ? 'Starting…' : failure === null ? 'Start onboarding with Lead' : 'Try again'}
+        </Button>
+        <Button variant="ghost" className="max-md:h-11" disabled={starting} onClick={dismiss}>Dismiss</Button>
+      </div>
+    </section>
+  );
+}

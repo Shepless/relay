@@ -41,7 +41,7 @@ function useAddProject(onClose: () => void) {
   const socket = useTransport();
   const [adding, setAdding] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const add = (request: RpcInput<'global.projects.add'>, onFailed?: () => void) => {
+  const add = (request: RpcInput<'global.projects.add'>, onFailed?: () => void, onboard = false) => {
     setAdding(true);
     setFailure(null);
     const failed = (message: string) => {
@@ -54,7 +54,8 @@ function useAddProject(onClose: () => void) {
         if (projectId === null) return failed(said ?? 'Relay could not add this project');
         // The query goes first so Back from the new project does not reopen this dialog.
         onClose();
-        navigate(projectHref(projectId, 'lead'));
+        // the Lead chat starts onboarding by itself when the owner asked for it here
+        navigate(projectHref(projectId, 'lead', onboard ? { onboard: '1' } : undefined));
       },
       (error: unknown) => failed(messageOf(error)),
     );
@@ -119,7 +120,7 @@ function useWizard(onClose: () => void) {
   const addReviewed = () => {
     if (found === null || choices === null) return;
     // A staged clone is on disk already, so it is added as a folder.
-    adder.add({ op: 'folder', path: found.path, setup: setupOf(found, choices) }, locate.source === 'clone' ? staged.release() : undefined);
+    adder.add({ op: 'folder', path: found.path, setup: setupOf(found, choices) }, locate.source === 'clone' ? staged.release() : undefined, startsOnboarding(found, choices));
   };
   const forward: Readonly<Record<Step, () => void>> = {
     start: () => go(kind === 'blank' ? 'blank' : 'locate'),
