@@ -374,7 +374,8 @@ export class ArchitectureService {
 
   private async refreshDaily(windowDays: ArchitectureWindowDays): Promise<void> {
     const { conn, repoDir } = this.options;
-    if (!this.isOpen() || !this.canAutoAnalyze()) return;
+    // Read before the diff below, so turning the toggle on meanwhile cannot spend the day's refresh on a merge from while it was off.
+    if (!this.isOpen() || !readAutoRefresh(conn).autoRefresh || !this.canAutoAnalyze()) return;
     const row = latestSnapshotRow(conn, windowDays);
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
     if (!stored?.review?.reviewCommitId) return;
