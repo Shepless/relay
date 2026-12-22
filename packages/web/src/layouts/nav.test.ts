@@ -684,6 +684,97 @@ test('an overlay over ?settings= or ?part= dismisses first, leaving the URL-back
   await overlay.unmount();
 });
 
+/**
+ * Closes `name` as if an in-page link had been followed in its iframe: the first `silent` steps back only pass the iframe's
+ * entries, with no popstate. Then runs `during` while the unwind is in flight, and lets it finish.
+ */
+async function hideOverIframeEntries(overlay: ReturnType<typeof overlayHarness>, name: string, silent: number, during: () => void) {
+  const go = vi.spyOn(window.history, 'go');
+  for (let i = 0; i < silent; i += 1) go.mockImplementationOnce(() => undefined);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => overlay.hideNow(name));
+    expect(go).toHaveBeenCalledTimes(1);
+    act(during);
+    await overlay.traversal(() => {
+      vi.advanceTimersByTime(silent * 250);
+      vi.useRealTimers();
+    });
+  } finally {
+    vi.useRealTimers();
+    go.mockRestore();
+  }
+}
+
+test('closing a viewer whose iframe added history entries still lands navigation made meanwhile', async () => {
+  startAt('#/p/p1/lead');
+  const overlay = overlayHarness();
+  await overlay.show('file');
+  await hideOverIframeEntries(overlay, 'file', 2, () => navigate('#/p/p1/work'));
+  expect(window.location.hash).toBe('#/p/p1/work');
+
+  // Later overlays still get their own Back step, and the page's own Back follows it.
+  await overlay.show('slice');
+  await overlay.back();
+  expect(overlay.dismissed).toEqual(['slice']);
+  expect(window.location.hash).toBe('#/p/p1/work');
+  await overlay.back();
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  await overlay.unmount();
+});
+
+test('closing a viewer whose iframe added history entries still lets Settings close', async () => {
+  startAt('#/p/p1/lead');
+  openSettings('server');
+  const overlay = overlayHarness();
+  await overlay.show('file');
+  await hideOverIframeEntries(overlay, 'file', 1, () => closeSettings(parseHash(window.location.hash)));
+  await act(async () => {
+    if (window.location.hash.includes('settings')) await nextPopstate();
+    await nextTask();
+  });
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  await overlay.unmount();
+});
+
+test('an unwind that never lands gives up and releases the navigation it held', async () => {
+  startAt('#/p/p1/lead');
+  const overlay = overlayHarness();
+  await overlay.show('file');
+  const go = vi.spyOn(window.history, 'go').mockImplementation(() => undefined);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => overlay.hideNow('file'));
+    act(() => navigate('#/p/p1/work'));
+    act(() => vi.runAllTimers());
+    expect(go).toHaveBeenCalledTimes(10);
+    expect(window.location.hash).toBe('#/p/p1/work');
+  } finally {
+    vi.useRealTimers();
+    go.mockRestore();
+  }
+  await overlay.unmount();
+});
+
+test('navigations held together land in order, each planned from the one before', async () => {
+  startAt('#/p/p1/lead', '#/p/p1/work');
+  const overlay = overlayHarness();
+  await overlay.show('nav');
+  await overlay.traversal(() => {
+    overlay.hideNow('nav');
+    navigate('#/p/p1/lead');
+    navigate('#/p/p1/work');
+  });
+  await act(async () => {
+    if (window.history.state.relayTrail !== 2) await nextPopstate();
+    await nextTask();
+  });
+  expect(window.location.hash).toBe('#/p/p1/work');
+  await overlay.back();
+  expect(window.location.hash).toBe('#/p/p1/lead');
+  await overlay.unmount();
+});
+
 // Last: the fresh module instance it imports keeps listening to the window.
 test('relayStack in history.state restores hierarchy across simulated reloads', async () => {
   // Simulate reloading on #/p/p1/work after Lead?chat=c1 -> Work, with a fresh nav module instance

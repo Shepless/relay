@@ -362,8 +362,16 @@ const BACK_DISMISS_ID = 'relayBackDismiss';
 const overlays: (() => void)[] = [];
 /** Sentinel entries at and beneath the current history entry. */
 let sentinelDepth = 0;
-/** Our own step back over sentinels has not landed yet. */
-let unwindingSentinels = false;
+/** Our own step back over sentinels, until it lands at `target` or gives up. */
+interface SentinelUnwind {
+  readonly target: number;
+  stepsLeft: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+let sentinelUnwind: SentinelUnwind | null = null;
+/** Long enough for a slow phone's popstate: stepping again too soon would leave the page. */
+const SENTINEL_STEP_MS = 250;
+const MAX_SENTINEL_STEPS = 10;
 /** Navigation held until the sentinels above the page's entry are gone. */
 const deferred: (() => void)[] = [];
 let syncQueued = false;
@@ -373,24 +381,67 @@ const sentinelDepthOf = (state: unknown): number => {
   return typeof value === 'number' ? value : 0;
 };
 
-function unwindSentinels(count: number): void {
-  unwindingSentinels = true;
-  window.history.go(-count);
+function unwindSentinels(target: number): void {
+  sentinelUnwind = { target, stepsLeft: MAX_SENTINEL_STEPS, timer: undefined };
+  stepOverSentinels(sentinelUnwind);
+}
+
+/**
+ * An iframe's own navigation (an in-page link in an HTML viewer) adds a history entry above our sentinel. Stepping back over
+ * one fires no popstate here and leaves `history.state` on the sentinel, so a step that stays silent is taken again.
+ */
+function stepOverSentinels(unwind: SentinelUnwind): void {
+  unwind.stepsLeft -= 1;
+  unwind.timer = setTimeout(() => {
+    sentinelDepth = sentinelDepthOf(window.history.state);
+    if (sentinelDepth > unwind.target && unwind.stepsLeft > 0) {
+      stepOverSentinels(unwind);
+      return;
+    }
+    if (sentinelDepth > unwind.target) adoptSentinelAsPage();
+    endSentinelUnwind();
+    pendingHref = null;
+    runDeferred();
+    scheduleSentinelSync();
+    notify();
+  }, SENTINEL_STEP_MS);
+  window.history.go(unwind.target - sentinelDepth);
+}
+
+/** Giving up: one spare Back step is better than navigation held for good. */
+function adoptSentinelAsPage(): void {
+  const state = { ...stateObj(window.history.state) };
+  delete state[BACK_DISMISS_ID];
+  window.history.replaceState(state, '', window.location.href);
+  sentinelDepth = 0;
+}
+
+/** Whether an unwind of ours was in flight. */
+function endSentinelUnwind(): boolean {
+  if (sentinelUnwind === null) return false;
+  clearTimeout(sentinelUnwind.timer);
+  sentinelUnwind = null;
+  return true;
+}
+
+/** Callers clear `pendingHref` first, once: each held navigation then plans from the one before it, even if that is still landing. */
+function runDeferred(): void {
+  for (const run of deferred.splice(0)) run();
 }
 
 /** Holds `run` until the current entry is the page's own again; false (nothing held) when it already is. */
 function afterSentinels(run: () => void): boolean {
-  if (!unwindingSentinels && sentinelDepth === 0) return false;
+  if (sentinelUnwind === null && sentinelDepth === 0) return false;
   deferred.push(run);
-  if (!unwindingSentinels) unwindSentinels(sentinelDepth);
+  if (sentinelUnwind === null) unwindSentinels(0);
   return true;
 }
 
 function syncSentinels(): void {
-  // Each of these lands with a popstate, which schedules another sync.
-  if (unwindingSentinels || pendingUnwind !== null || steppingBack) return;
+  // Each of these schedules another sync when it lands.
+  if (sentinelUnwind !== null || pendingUnwind !== null || steppingBack) return;
   if (sentinelDepth > overlays.length) {
-    unwindSentinels(sentinelDepth - overlays.length);
+    unwindSentinels(overlays.length);
     return;
   }
   if (sentinelDepth === overlays.length) return;
@@ -441,8 +492,7 @@ export function useBackDismiss(active: boolean, onDismiss: () => void): void {
 function handlePopState(): void {
   const leftDepth = sentinelDepth;
   sentinelDepth = sentinelDepthOf(window.history.state);
-  const ownUnwind = unwindingSentinels;
-  unwindingSentinels = false;
+  const ownUnwind = endSentinelUnwind();
   scheduleSentinelSync();
   const idx = trailIndexOf(window.history.state);
   if (pendingUnwind !== null) {
@@ -465,7 +515,7 @@ function handlePopState(): void {
   pendingHref = null;
   syncTrailFromBrowser();
   if (ownUnwind) {
-    for (const run of deferred.splice(0)) run();
+    runDeferred();
   } else {
     // Back stepped off these sentinels: dismiss their overlays, topmost first.
     for (const dismiss of overlays.splice(sentinelDepth, Math.max(0, leftDepth - sentinelDepth)).reverse()) dismiss();
@@ -688,10 +738,7 @@ export function navigate(href: string, options: { readonly replace?: boolean } =
   const current = currentHash();
   if (href === current) return;
   attachWindowListeners();
-  const held = afterSentinels(() => {
-    pendingHref = null;
-    navigate(href, options);
-  });
+  const held = afterSentinels(() => navigate(href, options));
   if (held) {
     // Screens move on at once; the history follows when the sentinels are gone.
     pendingHref = href;
