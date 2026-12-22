@@ -9,9 +9,12 @@ import { withoutHostSecrets } from '../providers/launch';
 
 const run = promisify(execFile);
 
-/** Runs git in `cwd` without a shell or a credential prompt; a failure throws with git's own message. */
+/**
+ * Runs git in `cwd` without a shell or a credential prompt; a failure throws with git's own message. The repository may
+ * be one the owner is only looking at, so its own `core.fsmonitor` command never runs.
+ */
 export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await run('git', args, { cwd, env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0' }, encoding: 'utf8' });
+  const { stdout } = await run('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0' }, encoding: 'utf8' });
   return stdout;
 }
 
@@ -84,6 +87,18 @@ export async function checkRepository(path: string): Promise<string> {
   return top;
 }
 
+/** Whether the repository has a local branch of exactly this name. */
+export async function hasLocalBranch(repoDir: string, branch: string): Promise<boolean> {
+  try {
+    await git(repoDir, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`);
+    return true;
+  } catch (error) {
+    // exit 1 says there is none; anything else is a real failure
+    if ((error as { code?: unknown }).code === 1) return false;
+    throw error;
+  }
+}
+
 /** Refuses a branch name git or a command line could read as anything but a branch. */
 function checkBranchName(branch: string): void {
   if (!BRANCH_NAME.test(branch) || branch.includes('..')) throw new Error(`"${branch}" is not a valid branch name`);
@@ -92,18 +107,27 @@ function checkBranchName(branch: string): void {
 /**
  * Makes `path` a new repository on `branch` (`main` by default) with one empty initial commit, so worktrees have a base at once, and returns
  * its real path (links resolved, as `checkRepository` does). The folder is created when missing and must be empty when
- * it exists. The commit uses the host's git identity when it has one, and Relay's otherwise.
+ * it exists; a failure removes the `.git` it made, so the call can be repeated. The commit uses the host's git identity
+ * when it has one, and Relay's otherwise.
  */
 export async function initRepository(path: string, branch = 'main'): Promise<string> {
   checkBranchName(branch);
   await mkdir(absolute(path), { recursive: true });
   const real = await realpath(path);
   if (!(await stat(real)).isDirectory() || (await readdir(real)).length > 0) throw new Error(`${path} is not an empty folder`);
-  await git(real, 'init', '--quiet', '-b', branch);
-  const identity = [...(await fallback(real, 'user.name', 'Relay')), ...(await fallback(real, 'user.email', 'relay@localhost'))];
-  await git(real, ...identity, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Initial commit');
+  try {
+    await git(real, 'init', '--quiet', '-b', branch);
+    const identity = [...(await fallback(real, 'user.name', 'Relay')), ...(await fallback(real, 'user.email', 'relay@localhost'))];
+    await git(real, ...identity, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'Initial commit');
+  } catch (error) {
+    await undoInit(real);
+    throw error;
+  }
   return real;
 }
+
+/** Undoes `initRepository`: removes the `.git` it made, and nothing else that has since appeared in the folder. */
+export const undoInit = (path: string): Promise<void> => rm(join(path, '.git'), { recursive: true, force: true });
 
 /** `-c key=value` when the host's git config leaves `key` unset or empty; nothing when it has one. */
 async function fallback(path: string, key: string, value: string): Promise<string[]> {

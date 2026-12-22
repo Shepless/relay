@@ -48,10 +48,10 @@ function origin(files: Record<string, string> = {}): string {
 }
 const URL_ = 'https://example.test/o/r.git';
 
-test('inspect reports branches, untracked .env files, AI docs and legacy .relay/, and list flags added and legacy repositories', async () => {
+test('inspect reports branches, gitignored .env files, AI docs and legacy .relay/, and list flags added and legacy repositories', async () => {
   const { handlers } = setup();
   const root = repo('shop', {
-    '.env': 'A=1', '.env.example': 'A=', 'apps/web/.env.local': 'B=1', 'apps/web/package.json': '{"scripts":{"test":"x"}}', 'api/.env.test': 'C=1',
+    '.gitignore': '.env\n.env.local\n', '.env': 'A=1', '.env.production': 'NOT=ignored', '.env.example': 'A=', 'apps/web/.env.local': 'B=1', 'apps/web/package.json': '{"scripts":{"test":"x"}}', 'api/.env.test': 'C=1',
     'CLAUDE.md': '# rules', '.relay/rules.md': 'old', '.relay/knowledge/a.md': 'k',
   }, ['api/.env.test']);
   commit(root, 'branch', 'dev');
@@ -71,7 +71,7 @@ test('add expands ~ and writes the reviewed setup into the new project before an
   const saved = process.env['HOME'];
   restored.push(() => { process.env['HOME'] = saved; });
   process.env['HOME'] = dir;
-  const root = repo('shop', { '.env': 'A=1', 'AGENTS.md': 'Be plain.', 'web/x': '', '.relay/rules.md': 'old' });
+  const root = repo('shop', { '.gitignore': '.env\n', '.env': 'A=1', '.env.local': 'NOT=ignored', 'AGENTS.md': 'Be plain.', 'web/x': '', '.relay/rules.md': 'old' });
   const { projectId } = await handlers['global.projects.add']({
     op: 'folder', path: '~/shop',
     setup: { targetBranch: 'main', checks: [{ cwd: 'web', command: 'npm test' }], copyEnvFiles: true, importAiDoc: 'AGENTS.md', legacyRelayMode: 'modernize', enableArchitecture: true, startOnboarding: true },
@@ -90,21 +90,47 @@ test('add expands ~ and writes the reviewed setup into the new project before an
 
 test('a setup the repository refuses adds nothing', async () => {
   const { handlers, store } = setup();
-  const root = repo('shop');
+  const root = repo('shop', { '.relay/rules.md': 'old', 'AGENTS.md': 'new' });
   writeFileSync(join(dir, 'secret'), 's');
   symlinkSync(join(dir, 'secret'), join(root, 'CLAUDE.md'));
   const before = store.projects.count();
   for (const [bad, reason] of [
     [{ targetBranch: 'nope' }, 'no local branch'], [{ checks: [{ cwd: 'gone', command: 'x' }] }, 'no folder gone'], [{ importAiDoc: 'CLAUDE.md' as const }, 'no CLAUDE.md'],
+    [{ importAiDoc: 'AGENTS.md' as const, legacyRelayMode: 'keep' as const }, 'one source of House rules'],
   ] as const) {
     await expect(handlers['global.projects.add']({ op: 'folder', path: root, setup: { ...bad, ...('checks' in bad ? { checks: [...bad.checks] } : {}) } })).rejects.toThrow(reason);
   }
   expect(store.projects.count()).toBe(before);
 });
 
-test('init takes a branch', async () => {
+test('past the branch list\'s cap the checked-out branch is still listed, and any local branch can be the target', async () => {
   const { handlers } = setup();
-  await handlers['global.projects.add']({ op: 'init', path: join(dir, 'blank'), branch: 'trunk' });
+  const root = repo('busy');
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+  const refs = [...Array.from({ length: 201 }, (_, i) => `feature/${i}`), 'zeta'].map((name) => `create refs/heads/${name} ${head}\n`).join('');
+  execFileSync('git', ['update-ref', '--stdin'], { cwd: root, input: refs });
+  const { inspection } = await handlers['global.projects.browse']({ op: 'inspect', path: root });
+  expect(inspection?.branches).toHaveLength(200);
+  expect(inspection?.branches).toContain('main');
+  expect(inspection?.branches).not.toContain('zeta');
+  expect((await handlers['global.projects.add']({ op: 'folder', path: root, setup: { targetBranch: 'zeta' } })).projectId).not.toBeNull();
+});
+
+test('inspecting a repository never runs its own fsmonitor command', async () => {
+  const { handlers } = setup();
+  const root = repo('trap', { '.gitignore': '.env\n', '.env': 'A=1' });
+  const ran = join(dir, 'ran');
+  writeFileSync(join(dir, 'hook.sh'), `#!/bin/sh\ntouch '${ran}'\n`, { mode: 0o755 });
+  commit(root, 'config', 'core.fsmonitor', join(dir, 'hook.sh'));
+  expect((await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection?.envFiles).toEqual(['.env']);
+  expect(existsSync(ran)).toBe(false);
+});
+
+test('init takes a branch, and a refused setup leaves the folder ready for another try', async () => {
+  const { handlers } = setup();
+  const blank = { op: 'init' as const, path: join(dir, 'blank'), branch: 'trunk' };
+  await expect(handlers['global.projects.add']({ ...blank, setup: { targetBranch: 'main' } })).rejects.toThrow('no local branch');
+  await handlers['global.projects.add']({ ...blank, setup: { targetBranch: 'trunk' } });
   expect(execFileSync('git', ['branch', '--show-current'], { cwd: join(dir, 'blank'), encoding: 'utf8' }).trim()).toBe('trunk');
 });
 

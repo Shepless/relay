@@ -943,3 +943,18 @@ test('036 starts legacy .relay/ files paused, constrains both columns, and write
   expect(readOnboarding(conn)).toEqual({ mode: 'keep', state });
   db.close();
 });
+
+test.each([
+  ['a brand-new project', '', 'paused'],
+  ['a project whose engine has woken', "UPDATE project_settings SET target_branch = 'main'", 'keep'],
+  ['a project with only a chat', "INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'open', 1, 1)", 'keep'],
+  ['a project with only a slice', `INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'M', 1, 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, created_at, updated_at) VALUES ('s1', 'm1', 'S', 1, 1, 1)`, 'keep'],
+])('036 upgrading %s at 035 leaves its legacy .relay/ files as they were used', (_, used, mode) => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 35));
+  db.exec(used);
+  const conn = plainConnection(db);
+  migrate(conn, PROJECT_MIGRATIONS);
+  expect(readOnboarding(conn).mode).toBe(mode);
+  db.close();
+});

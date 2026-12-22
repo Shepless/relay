@@ -100,6 +100,8 @@ test.each([
   [{ 'Web.csproj': '' }, 'dotnet test'],
   [{ 'build.gradle.kts': '', gradlew: '' }, './gradlew test'],
   [{ 'build.gradle': '' }, 'gradle test'],
+  [{ 'settings.gradle': '', gradlew: '' }, './gradlew test'],
+  [{ 'settings.gradle.kts': '', gradlew: '' }, './gradlew test'],
   [{ 'pom.xml': '', mvnw: '' }, './mvnw test'],
   [{ 'pom.xml': '' }, 'mvn test'],
   [{ Gemfile: "gem 'rspec-rails'\n", Rakefile: '' }, 'bundle exec rspec'],

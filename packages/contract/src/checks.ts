@@ -98,10 +98,12 @@ export const isProjectFolder = (name: string): boolean => !name.startsWith('.') 
 export const DETECTION_TEXT_FILES = [
   'package.json', 'Cargo.toml', 'go.mod', 'pyproject.toml', 'pytest.ini', 'tox.ini', 'setup.cfg', 'Gemfile', 'composer.json', 'pubspec.yaml', 'mix.exs', 'Makefile',
 ] as const;
+/** Any of these makes a folder a Gradle build; `gradle init` puts only the settings file beside `gradlew` at the root. */
+const GRADLE_FILES = ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'] as const;
 /** Files only their presence matters of; reading a lockfile's text would be wasted work. */
 const DETECTION_MARKER_FILES: ReadonlySet<string> = new Set([
   'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'package-lock.json', 'uv.lock', 'poetry.lock',
-  'gradlew', 'build.gradle', 'build.gradle.kts', 'mvnw', 'pom.xml', 'Package.swift', 'Rakefile',
+  'gradlew', ...GRADLE_FILES, 'mvnw', 'pom.xml', 'Package.swift', 'Rakefile',
 ]);
 /** .NET names its solution and project files after the project, so they are known by their ending. */
 const DOTNET_FILE = /\.(sln|slnx|csproj|fsproj|vbproj)$/;
@@ -168,7 +170,7 @@ function detectDotnet(files: DirectoryFiles): Detection | null {
 }
 
 function detectJvm(files: DirectoryFiles): Detection | null {
-  if (files['build.gradle'] !== undefined || files['build.gradle.kts'] !== undefined) return { name: null, check: files['gradlew'] !== undefined ? './gradlew test' : 'gradle test' };
+  if (GRADLE_FILES.some((file) => files[file] !== undefined)) return { name: null, check: files['gradlew'] !== undefined ? './gradlew test' : 'gradle test' };
   return files['pom.xml'] === undefined ? null : { name: null, check: files['mvnw'] !== undefined ? './mvnw test' : 'mvn test' };
 }
 

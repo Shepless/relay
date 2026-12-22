@@ -80,7 +80,10 @@ async function subfolderChecks(root: string, folders: readonly string[]): Promis
   return checks;
 }
 
-/** The untracked `.env*` files at the root and in its project folders: what a fresh worktree of it would lack. */
+/**
+ * The gitignored `.env*` files at the root and in its project folders: what a fresh worktree of it would lack. One git
+ * does not ignore is left out, as a copy of it in a worktree would be committed with the slice's work.
+ */
 async function envFiles(top: string, folders: readonly string[]): Promise<string[]> {
   const found = await Promise.all(['', ...folders].map(async (folder) => {
     const entries = await readdir(join(top, folder), { withFileTypes: true }).catch(() => []);
@@ -89,8 +92,8 @@ async function envFiles(top: string, folders: readonly string[]): Promise<string
   }));
   const files = found.flat().sort().slice(0, MAX_ENV_FILES);
   if (files.length === 0) return [];
-  const tracked = new Set((await git(top, '--literal-pathspecs', 'ls-files', '-z', '--', ...files)).split('\0'));
-  return files.filter((file) => !tracked.has(file));
+  const ignored = new Set((await git(top, '--literal-pathspecs', 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', ...files)).split('\0'));
+  return files.filter((file) => ignored.has(file));
 }
 
 /** The AI instruction files at the root; a link counts when it leads to a file. */
@@ -99,22 +102,26 @@ async function aiDocFiles(top: string): Promise<(typeof AI_DOC_FILES)[number][]>
   return AI_DOC_FILES.filter((_, index) => present[index]);
 }
 
-async function localBranches(top: string): Promise<string[]> {
+/** The local branches by name, up to the cap; the checked-out one leads the list when the cap would have cut it. */
+async function localBranches(top: string, current: string | null): Promise<string[]> {
   const listed = await git(top, 'for-each-ref', `--count=${MAX_BRANCHES}`, '--format=%(refname:lstrip=2)', 'refs/heads');
-  return listed.split('\n').filter(Boolean);
+  const branches = listed.split('\n').filter(Boolean);
+  if (current === null || branches.includes(current)) return branches;
+  return [current, ...branches.slice(0, MAX_BRANCHES - 1)];
 }
 
 /** Inspects the git repository's top folder at `path` (`~` expanded); throws, naming why, when it is not one. */
 export async function inspectFolder(path: string, home?: string): Promise<FolderInspection> {
   const top = await checkRepository(expandHome(path, home));
-  const branch = (await git(top, 'rev-parse', '--abbrev-ref', 'HEAD').catch(() => '')).trim();
+  const head = (await git(top, 'rev-parse', '--abbrev-ref', 'HEAD').catch(() => '')).trim();
+  const branch = head && head !== 'HEAD' ? head : null;
   const root = detectDirectory(await readDirectory(top));
   const folders = await workspaceFolders(top);
   // A root check decides the repository alone; only a root without one is searched for subfolder checks.
   const detectedChecks = root.check === null ? await subfolderChecks(top, folders) : [{ cwd: '.', command: root.check }];
-  const [branches, env, aiDocs, legacyRelay] = await Promise.all([localBranches(top), envFiles(top, folders), aiDocFiles(top), readLegacyRelay(top)]);
+  const [branches, env, aiDocs, legacyRelay] = await Promise.all([localBranches(top, branch), envFiles(top, folders), aiDocFiles(top), readLegacyRelay(top)]);
   return {
-    path: top, name: root.name ?? basename(top), branch: branch && branch !== 'HEAD' ? branch : null, checkCommand: root.check, detectedChecks,
+    path: top, name: root.name ?? basename(top), branch, checkCommand: root.check, detectedChecks,
     branches, envFiles: env, aiDocFiles: aiDocs, legacyRelay,
   };
 }

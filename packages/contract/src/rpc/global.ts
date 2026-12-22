@@ -266,9 +266,9 @@ export const GLOBAL_PROCEDURES = {
           checkCommand: nullable(name),
           /** Every detected check, sorted: the root's, else those of its subfolders; [] when none. */
           detectedChecks: array(object({ cwd: name, command: name })),
-          /** The repository's local branches. */
+          /** The repository's local branches, the checked-out one always among them; a long list is cut. */
           branches: array(name),
-          /** Its untracked `.env*` files, as paths within it. */
+          /** Its gitignored `.env*` files, as paths within it. */
           envFiles: array(name),
           /** Which of the AI tool instruction files it has at its root. */
           aiDocFiles: array(oneOf(AI_DOC_FILES)),

@@ -10,7 +10,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError } from '../ws/project-served';
 import { expandHome, inspectFolder } from './folder-inspect';
-import { checkRepository, cloneRepository, initRepository, listFolder, makeFolder } from './projects';
+import { checkRepository, cloneRepository, hasLocalBranch, initRepository, listFolder, makeFolder, undoInit } from './projects';
 import { stagedClones, type StagedClones } from './staged-clones';
 
 const MAX_AI_DOC_BYTES = 128 * 1024;
@@ -73,7 +73,11 @@ async function carriedOver(top: string, { copyEnvFiles, importAiDoc }: ProjectSe
 async function resolveSetup(top: string, input: ProjectSetupInput): Promise<ProjectSetup> {
   const found = await inspectFolder(top);
   const { targetBranch, checks } = input;
-  if (targetBranch !== undefined && !found.branches.includes(targetBranch)) throw new Error(`The repository has no local branch ${targetBranch}`);
+  if (targetBranch !== undefined && !(await hasLocalBranch(top, targetBranch))) throw new Error(`The repository has no local branch ${targetBranch}`);
+  // imported House rules replace `.relay/rules.md`, so keeping that file would do nothing, unseen
+  if (input.legacyRelayMode === 'keep' && input.importAiDoc !== undefined && found.legacyRelay?.rulesFile === true) {
+    throw new Error(`Choose one source of House rules: import ${input.importAiDoc}, or keep the ones in .relay/rules.md`);
+  }
   return {
     targetBranch,
     ...(checks === undefined ? {} : { checks: await reviewedChecks(top, checks) }),
@@ -168,7 +172,12 @@ export function addProjectHandlers({ store, projectsDir, home, now = Date.now }:
       }
       if (input.op === 'init') {
         const real = await initRepository(expandHome(input.path), input.branch);
-        return register(real, input.name ?? basename(real), input.setup);
+        try {
+          return await register(real, input.name ?? basename(real), input.setup);
+        } catch (error) {
+          await undoInit(real);
+          throw error;
+        }
       }
       if (input.op === 'clone') {
         const cloned = await clone(input);
