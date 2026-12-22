@@ -17,6 +17,7 @@ import { CanvasPage, Page } from '../components/relay/Templates';
 import { ago } from '../components/work-index';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useTransport } from '../transport/react';
+import { ExitPresence } from '../ui/presence';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 
 type Loaded =
@@ -169,7 +170,8 @@ function useWorkspaceLocation(projectId: string) {
   const part = params.get('part');
   const [focus, setFocus] = useState<Focus | null>(null);
   useScrollTo(focus, tab);
-  const href = (next: ArchitectureTab, nextPart: string | null) => projectHref(projectId, 'architecture', { tab: next, ...(nextPart ? { part: nextPart } : {}) });
+  // The default tab stays out of the URL, so the page the sidebar opens and the one a closed part returns to are one entry.
+  const href = (next: ArchitectureTab, nextPart: string | null) => projectHref(projectId, 'architecture', { ...(next === 'map' ? {} : { tab: next }), ...(nextPart ? { part: nextPart } : {}) });
   return {
     tab, part, focus,
     openTab: (next: string, to: Focus | null = null) => {
@@ -191,17 +193,19 @@ function roleNamed({ roles }: ReturnType<typeof resolveMapData>, id: string | nu
 function MapTab({ projectId, view, location, notices }: { readonly projectId: string; readonly view: ArchitectureView; readonly location: Workspace; readonly notices: ReactNode }) {
   const data = useMemo(() => resolveMapData(view), [view]);
   const role = roleNamed(data, location.part);
+  const phone = useMediaQuery(BELOW_MD);
+  const details = (shown: NonNullable<typeof role>) => (
+    <PartDetailsPanel
+      projectId={projectId} view={view} data={data} role={shown} onSelectPart={location.selectPart} onClose={() => location.selectPart(null)}
+      onOpenPattern={(id) => location.openTab('patterns', { attribute: 'patternId', value: id })}
+      onInspect={(key) => location.openTab('issues', { attribute: 'findingKey', value: key })}
+    />
+  );
   return (
     <CanvasPage toolbar={notices}>
       <div className="relative flex h-full min-h-0 flex-col md:flex-row">
         <SystemMapCanvas data={data} selectedId={role?.id ?? null} onSelect={location.selectPart} />
-        {role && (
-          <PartDetailsPanel
-            projectId={projectId} view={view} data={data} role={role} onSelectPart={location.selectPart} onClose={() => location.selectPart(null)}
-            onOpenPattern={(id) => location.openTab('patterns', { attribute: 'patternId', value: id })}
-            onInspect={(key) => location.openTab('issues', { attribute: 'findingKey', value: key })}
-          />
-        )}
+        {phone ? <ExitPresence value={role}>{details}</ExitPresence> : role && details(role)}
       </div>
     </CanvasPage>
   );

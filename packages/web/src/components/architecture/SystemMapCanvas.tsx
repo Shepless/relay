@@ -23,6 +23,9 @@ const NODE_TYPES: NodeTypes = { part: PartNode };
 const EDGE_TYPES: EdgeTypes = { flow: FlowEdge };
 // The controls and legend float over the bottom edge, so fitting leaves them their own strip.
 const FIT = { padding: { top: '16px', right: '16px', bottom: '60px', left: '16px' }, maxZoom: 1 } as const;
+// Below this width the part's details float over the map's right edge (`PartDetailsPanel`, 360px) instead of docking beside it.
+const PANEL_DOCKS = '(min-width: 1240px)';
+const FIT_BESIDE_PANEL = { ...FIT, padding: { ...FIT.padding, right: '376px' } } as const;
 const PRO_OPTIONS = { hideAttribution: true } as const;
 const THEME = { '--xy-background-color': 'var(--background)', '--xy-handle-background-color': 'transparent' } as CSSProperties;
 const DOT = 'color-mix(in oklab, var(--foreground) 14%, transparent)';
@@ -31,6 +34,8 @@ function toNode(node: MapNode, data: Pick<PartNodeData, 'subModules' | 'onSelect
   const { role, width, height } = node;
   return {
     id: role.id, type: 'part', position: { x: node.x, y: node.y }, width, height, handles: declaredHandles(width, height),
+    // Selecting rebuilds every node, and React Flow holds each later fit until a node without its measured size is resized.
+    measured: { width, height },
     draggable: false, focusable: false, selectable: false, connectable: false, deletable: false,
     // React Flow turns pointer events off for a node that can be neither dragged nor selected; its button still needs them.
     style: { pointerEvents: 'all' },
@@ -46,23 +51,32 @@ function SubModulesToggle({ on, onToggle }: { readonly on: boolean; readonly onT
   );
 }
 
-function MapControls({ subModules, onToggle }: { readonly subModules: boolean; readonly onToggle: () => void }) {
+interface MapControlsProps {
+  readonly subModules: boolean;
+  readonly onToggle: () => void;
+  readonly panelOpen: boolean;
+  readonly fit: typeof FIT | typeof FIT_BESIDE_PANEL;
+}
+
+function MapControls({ subModules, onToggle, panelOpen, fit }: MapControlsProps) {
   const { fitView, zoomIn, zoomOut } = useReactFlow();
   const { zoom } = useViewport();
-  // Sub-modules changes every node's height, so the picture is fitted again once the new one is committed.
+  // Sub-modules changes every node's height and the details panel the room left for them, so either fits the picture
+  // again; moving between parts does not, which keeps the owner's zoom. React Flow measures its new width after the
+  // first frame's callbacks, so the fit waits for the second.
   const first = useRef(true);
   useEffect(() => {
     if (first.current) { first.current = false; return; }
-    const frame = requestAnimationFrame(() => void fitView(FIT));
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => void fitView(fit)); });
     return () => cancelAnimationFrame(frame);
-  }, [subModules, fitView]);
+  }, [subModules, panelOpen, fit, fitView]);
   return (
     <Panel position="bottom-left" role="toolbar" aria-label="Map controls" className="flex items-center gap-0.5 rounded-full border border-edge bg-composer p-1">
       <IconButton icon="minus" label="Zoom out" onClick={() => void zoomOut()} />
       <span className="min-w-10 text-center text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
       <IconButton icon="plus" label="Zoom in" onClick={() => void zoomIn()} />
       <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />
-      <Button variant="ghost" size="sm" className="rounded-full" onClick={() => void fitView(FIT)}>Fit</Button>
+      <Button variant="ghost" size="sm" className="rounded-full" onClick={() => void fitView(fit)}>Fit</Button>
       <SubModulesToggle on={subModules} onToggle={onToggle} />
     </Panel>
   );
@@ -99,7 +113,7 @@ function StackedMap({ data, selectedId, onSelect, subModules, onToggle }: System
               {out.map((edge) => (
                 <span key={edge.id} className={cn('ml-4 flex min-w-0 items-baseline gap-1.5 border-l pl-3 text-[11px] leading-4', edge.runtime && 'border-dashed', edge.on ? 'border-primary text-foreground' : 'border-foreground/30 text-muted-foreground')}>
                   <Icon name="arrow-right" size={12} className="shrink-0 self-center" />
-                  <span className="min-w-0 wrap-anywhere">{names.get(edge.target)} · {edge.label}{edge.note ? ` ${edge.note}` : ''}</span>
+                  <span className="min-w-0 wrap-anywhere">{names.get(edge.target)}{edge.label && ` · ${edge.label}`}{edge.note && ` ${edge.note}`}</span>
                 </span>
               ))}
             </li>
@@ -115,6 +129,9 @@ function StackedMap({ data, selectedId, onSelect, subModules, onToggle }: System
 }
 
 function DesktopMap({ data, selectedId, onSelect, subModules, onToggle }: SystemMapCanvasProps & { readonly subModules: boolean; readonly onToggle: () => void }) {
+  const docks = useMediaQuery(PANEL_DOCKS);
+  const panelOpen = selectedId !== null;
+  const fit = panelOpen && !docks ? FIT_BESIDE_PANEL : FIT;
   // The screen's callback changes on every render; nodes call it through a stable wrapper.
   const latest = useRef(onSelect);
   useLayoutEffect(() => { latest.current = onSelect; });
@@ -134,11 +151,11 @@ function DesktopMap({ data, selectedId, onSelect, subModules, onToggle }: System
       <ReactFlow<CanvasNode, CanvasEdge>
         proOptions={PRO_OPTIONS} nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
         nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} deleteKeyCode={null}
-        minZoom={0.3} maxZoom={2} fitView fitViewOptions={FIT} className="dark" style={THEME}
+        minZoom={0.3} maxZoom={2} fitView fitViewOptions={fit} className="dark" style={THEME}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} bgColor="var(--background)" color={DOT} />
         <MapEdgeMarkers />
-        <MapControls subModules={subModules} onToggle={onToggle} />
+        <MapControls subModules={subModules} onToggle={onToggle} panelOpen={panelOpen} fit={fit} />
         <Panel position="bottom-right" className="pointer-events-none"><Legend /></Panel>
       </ReactFlow>
     </div>

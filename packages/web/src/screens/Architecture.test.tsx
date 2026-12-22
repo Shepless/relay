@@ -177,6 +177,8 @@ const renderPage = (phone = false, query = '') => {
 afterEach(() => {
   unmountPages();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   setPendingLeadDraft('p-a', null);
   window.location.hash = '';
   delete (window as Partial<Window>).matchMedia;
@@ -218,8 +220,91 @@ test('phones label the tabs briefly and read the map as one column, with the par
   expect(body('[data-map-layout="stack"] [data-role-node]')).toHaveLength(7);
   expect(document.body.querySelector('[data-map-layout="stack"]')?.textContent).toContain('Project Engine · Supervised IPC + leases');
   click(node('engine'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=map&part=engine');
-  expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Connected boundaries');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
+  const sheet = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
+  expect(sheet()?.textContent).toContain('Connected boundaries');
+
+  // Stands in for the stylesheet: Radix keeps a closing dialog only while a close animation runs.
+  document.body.appendChild(document.createElement('style')).textContent = '[role="dialog"][data-state="closed"] { animation-name: sheet-out; }';
+  act(() => void sheet()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture')));
+  // Still mounted, playing its exit.
+  expect(sheet()?.dataset.state).toBe('closed');
+});
+
+test('a shared part selected on a phone leaves no dangling separator on its unlabelled lines', async () => {
+  const view = sampleView();
+  const uses = (from: string) => ({ id: `${from}->contract`, fromRoleId: from, toRoleId: 'contract', label: '3 links', busy: false, verified: true });
+  const screen = renderPage(true, '?part=contract');
+  await screen.answer('architecture.get', { ...view, flows: [...view.flows!, uses('web'), uses('engine')] });
+  const lines = body('[data-map-layout="stack"] li > span').map((el) => el.textContent).filter((line) => line?.startsWith('Shared Contract'));
+  expect(lines.sort()).toEqual(['Shared Contract', 'Shared Contract · Shared types used by 2']);
+});
+
+test.each([['docked beside', true], ['floating over', false]])('details %s the map re-fit it clear of the panel, and moving between parts keeps the zoom', async (_, docks) => {
+  // jsdom has no layout: the canvas is 1040px wide, less the panel's 360px when that docks.
+  const panel = () => document.body.querySelector('aside[aria-label$="details"]');
+  const width = () => 1040 - (docks && panel() ? 360 : 0);
+  const observers = new Set<() => void>();
+  let frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('ResizeObserver', class {
+    readonly sizes = new Map<HTMLElement, number>();
+    readonly report: () => void;
+    constructor(callback: ResizeObserverCallback) {
+      this.report = () => {
+        const resized = [...this.sizes].filter(([target, size]) => target.offsetWidth !== size).map(([target]) => target);
+        resized.forEach((target) => this.sizes.set(target, target.offsetWidth));
+        if (resized.length > 0) callback(resized.map((target) => ({ target }) as unknown as ResizeObserverEntry), this as unknown as ResizeObserver);
+      };
+      observers.add(this.report);
+    }
+    observe(target: HTMLElement) { this.sizes.set(target, -1); }
+    unobserve(target: HTMLElement) { this.sizes.delete(target); }
+    disconnect() { observers.delete(this.report); }
+  });
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames[id - 1] = () => undefined; });
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('react-flow__node') ? Number.parseFloat(this.style.width) : width();
+  });
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800);
+  /** As a browser does: a frame's callbacks run first, then resize observers report what changed size. */
+  const settle = async () => {
+    for (let frame = 0; frame < 6; frame += 1) {
+      await act(async () => {
+        const due = frames;
+        frames = [];
+        due.forEach((callback) => callback(0));
+        observers.forEach((report) => report());
+      });
+    }
+  };
+  const viewport = () => document.body.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+  const rightEdge = (id: string) => {
+    const [, x, zoom] = /translate\(([-\d.]+)px.*scale\(([\d.]+)\)/.exec(viewport())!.map(Number) as [number, number, number];
+    const box = document.body.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!;
+    const left = Number(/translate\(([-\d.]+)px/.exec(box.style.transform)![1]);
+    return x + (left + Number.parseFloat(box.style.width)) * zoom;
+  };
+
+  const screen = renderPage(false);
+  if (docks) window.matchMedia = ((query: string) => ({ matches: query.includes('1240'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+  await screen.answer('architecture.get', sampleView());
+  await settle();
+  expect(rightEdge('docker')).toBeGreaterThan(680);
+
+  click(node('docker'));
+  await settle();
+  expect(rightEdge('docker')).toBeLessThanOrEqual(680);
+  const fitted = viewport();
+
+  click(body('button[aria-label="Zoom out"]')[0]);
+  await settle();
+  const zoomed = viewport();
+  expect(zoomed).not.toBe(fitted);
+  click(node('engine'));
+  await settle();
+  expect(viewport()).toBe(zoomed);
 });
 
 test('parts are labelled buttons, external ones dashed, and Sub-modules swaps chips for the summary', async () => {
@@ -258,7 +343,7 @@ test('selecting a part opens its details; boundaries select, patterns and issues
   expect(document.body.querySelector('aside[aria-label$="details"]')).toBeNull();
 
   click(node('engine'));
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=map&part=engine');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
   expect(node('engine').getAttribute('aria-pressed')).toBe('true');
   const panel = () => document.body.querySelector('aside[aria-label$="details"]')!;
   for (const fact of ['Worktrees & merge queue', 'Sign-in: Host Server', 'Slice Pipeline36', 'One job per orchestrator', 'Drifting', 'Too many jobs.', 'runner.ts:12']) {
@@ -267,9 +352,11 @@ test('selecting a part opens its details; boundaries select, patterns and issues
   expect(body('[data-part-finding]').map((el) => el.dataset.partFinding)).toEqual(['eng']);
 
   click(body('[data-part-link="storage"]')[0]);
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=map&part=storage');
+  expect(window.location.hash).toBe('#/p/p-a/architecture?part=storage');
+  // Closing steps back to the entry the sidebar opened, which the browser does a task later.
   click(body('button[aria-label="Close details"]')[0]);
-  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=map');
+  await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture')));
+  expect(document.body.querySelector('aside[aria-label$="details"]')).toBeNull();
 
   click(node('engine'));
   click(body('[data-part-pattern="one-job"]')[0]);
