@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode } from 'react';
+import { type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Icon, type IconName } from './Icon';
 import { StatusIcon, WorkTypeLabel, type StatusTone, type WorkType } from './Status';
@@ -49,7 +49,8 @@ const TILE_TONE = {
 } as const;
 
 interface IconTileProps {
-  readonly icon: IconName;
+  /** A glyph name, or an element for a live one (a `StatusIcon`). */
+  readonly icon: IconName | ReactElement;
   /** attention: amber wash, for LeadRail items waiting on the owner. */
   readonly tone?: keyof typeof TILE_TONE;
   readonly size?: keyof typeof TILE_SIZE;
@@ -58,7 +59,7 @@ interface IconTileProps {
 export function IconTile({ icon, tone = 'neutral', size = 'md' }: IconTileProps) {
   return (
     <span className={cn('grid shrink-0 place-items-center rounded-md', TILE_TONE[tone], TILE_SIZE[size], size === 'lg' && tone !== 'error' && 'text-foreground')}>
-      <Icon name={icon} size={TILE_ICON[size]} />
+      {typeof icon === 'string' ? <Icon name={icon} size={TILE_ICON[size]} /> : icon}
     </span>
   );
 }

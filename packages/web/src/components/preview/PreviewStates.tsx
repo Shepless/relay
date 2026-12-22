@@ -175,7 +175,7 @@ export function Starting({ status }: { readonly status: Status }) {
   return (
     <Centered>
       <div role="status" className="flex items-center gap-3">
-        <IconTile icon="loader-circle" size="lg" />
+        <IconTile icon={<StatusIcon tone="building" size={18} />} size="lg" />
         <div className="flex min-w-0 flex-col">
           <span className="title">Starting preview</span>
           <span className="small truncate text-muted-foreground">{branch} · {status.adapter}</span>

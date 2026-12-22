@@ -229,6 +229,7 @@ test('desktop Console: ANSI lines, Shift-click range to a floating send bar, ann
   expect(document.querySelector('input[aria-label="Standard input"]')).toBeNull();
   screen.show(consoleStatus('starting', { lastExitCode: 0 }), 3);
   expect([document.querySelector('[role="log"]'), textOf('main [role="status"]')]).toEqual([null, expect.stringContaining('Starting preview')]);
+  expect(find('main [role="status"] .lucide-loader-circle').getAttribute('class')).toContain('motion-safe:animate-spin');
   screen.show(consoleStatus('failed', { lastExitCode: 0, services: [], lastError: '\x1b[31mspawn npm ENOENT\x1b[0m' }), 4);
   expect([document.querySelector('[role="log"]'), textOf('main section'), find('main section pre').textContent]).toEqual([null, expect.stringContaining('Preview failed to start'), 'spawn npm ENOENT']);
   expect(textOf('main section')).not.toContain('code 0');
@@ -658,7 +659,9 @@ test('Preview Browser control: hidden when unavailable or omitted; Preview Brows
   await screen.answer('preview.control', { ok: true });
   expect(hasMenuItem('Close Preview Browser')).toBe(false);
   screen.show(web('running', { browser: { state: 'launching', reason: null } }), ++rev);
-  expect(menuEntry('Opening…')?.hasAttribute('data-disabled')).toBe(true);
+  const opening = menuEntry('Opening…');
+  expect(opening?.hasAttribute('data-disabled')).toBe(true);
+  expect(opening?.querySelector('.lucide-loader-circle')?.getAttribute('class')).toContain('motion-safe:animate-spin');
   press(document.body, 'Escape');
   screen.show(web('running', { browser: { state: 'open', reason: null } }), ++rev);
   expect(menuEntry('Preview Browser')?.textContent).toContain('Open');

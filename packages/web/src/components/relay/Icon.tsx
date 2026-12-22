@@ -16,12 +16,13 @@ interface IconProps {
   readonly className?: string | undefined;
 }
 
+/** `loader-circle` always spins (except under reduced motion): a still C-arc reads as a frozen app. */
 export function Icon({ name, size = 16, className }: IconProps) {
   const Glyph = ICONS[name];
-  return <Glyph size={size} aria-hidden strokeWidth={ICON_STROKE_WIDTH} className={cn('shrink-0', SIZE_CLASS[size], className)} />;
+  return <Glyph size={size} aria-hidden strokeWidth={ICON_STROKE_WIDTH} className={cn('shrink-0', SIZE_CLASS[size], name === 'loader-circle' && 'motion-safe:animate-spin', className)} />;
 }
 
 /** Decorative loader. Its surrounding label or busy control conveys progress. */
 export function Spinner({ size, className }: Pick<IconProps, 'size' | 'className'>) {
-  return <Icon name="loader-circle" size={size ?? 16} className={cn('motion-safe:animate-spin', className)} />;
+  return <Icon name="loader-circle" size={size ?? 16} className={className} />;
 }
