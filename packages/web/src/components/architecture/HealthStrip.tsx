@@ -1,6 +1,8 @@
 import { cn } from '../../ui/cn';
 import { Icon } from '../relay/Icon';
-import type { ArchitectureView } from './tone';
+import { ago } from '../work-index';
+import type { ArchitectureFinding, ArchitectureView } from './tone';
+import { rankFindings } from './WorthFixingList';
 
 interface HealthStripProps {
   readonly view: ArchitectureView;
@@ -11,60 +13,56 @@ const SPARK_H = 28;
 const SPARK_PAD_X = 4;
 const SPARK_PAD_Y = 5;
 
-function trendInfo(view: ArchitectureView, activeCount: number): {
-  readonly label: string;
-  readonly tone: 'good' | 'warn' | 'flat';
-  readonly points: readonly { readonly x: number; readonly y: number; readonly value: number }[];
-  readonly summary: string;
-} {
-  const series = view.history.length >= 2
-    ? view.history.map((point) => point.troubleCount)
-    : [activeCount];
-  const current = series[series.length - 1] ?? activeCount;
-  const baseline = series[0] ?? current;
-  const min = Math.min(...series);
-  const max = Math.max(...series);
-  const span = Math.max(1, max - min);
-  const points = series.map((value, idx) => {
-    const x = series.length === 1
-      ? SPARK_W / 2
-      : SPARK_PAD_X + (idx / (series.length - 1)) * (SPARK_W - SPARK_PAD_X * 2);
-    const y = max === min
-      ? SPARK_H / 2
-      : SPARK_PAD_Y + ((max - value) / span) * (SPARK_H - SPARK_PAD_Y * 2);
-    return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), value };
-  });
-  const label = series.length < 2
-    ? 'First snapshot in window'
-    : current < baseline
-      ? `Down from ${baseline}`
-      : current > baseline
-        ? `Up from ${baseline}`
-        : `Steady at ${current}`;
-  const tone = series.length < 2 || current === baseline ? 'flat' : current < baseline ? 'good' : 'warn';
-  const summary = `Worth fixing over ${view.windowDays} days: ${series.join(', ')}`;
-  return { label, tone, points, summary };
+/** One sentence: is anything wrong, and where to start. */
+function verdictOf(view: ArchitectureView, active: readonly ArchitectureFinding[]): string {
+  const [first] = rankFindings(active);
+  if (!first) {
+    return view.truncated
+      ? 'Nothing needs fixing in the part of your project Relay could check.'
+      : 'Your project is in good shape, with nothing to fix right now.';
+  }
+  const trouble = active.filter((finding) => finding.severity === 'trouble').length;
+  if (trouble > 0) return `${trouble} ${trouble === 1 ? 'trouble spot needs' : 'trouble spots need'} attention, starting with ${first.subject}.`;
+  return `No serious problems: ${active.length} ${active.length === 1 ? 'thing is' : 'things are'} worth a look, starting with ${first.subject}.`;
 }
 
-function Sparkline({ points, tone, summary }: ReturnType<typeof trendInfo>) {
-  if (points.length === 0) return null;
+/** The latest finding count of each distinct commit, oldest first; the same count measured the same way at every point. */
+function countsByCommit(history: ArchitectureView['history']): { readonly count: number; readonly scannedAt: number }[] {
+  const byCommit = new Map<string, { readonly count: number; readonly scannedAt: number }>();
+  for (const point of history) {
+    if (point.commitSha === null || point.findingCount === undefined) continue;
+    byCommit.delete(point.commitSha);
+    byCommit.set(point.commitSha, { count: point.findingCount, scannedAt: point.scannedAt });
+  }
+  return [...byCommit.values()];
+}
+
+// A change rather than an absolute number: history counts include "Keep as-is" items, the headline does not.
+function trendInfo(history: ArchitectureView['history']) {
+  const series = countsByCommit(history);
+  if (series.length < 2) return null;
+  const values = series.map((point) => point.count);
+  const change = values[values.length - 1]! - values[0]!;
+  const since = ago(series[0]!.scannedAt);
+  const label = change === 0 ? `No change since ${since}` : `${Math.abs(change)} ${change < 0 ? 'fewer' : 'more'} than ${since}`;
+  const tone: 'good' | 'warn' | 'flat' = change === 0 ? 'flat' : change < 0 ? 'good' : 'warn';
+  return { label, tone, values };
+}
+
+function Sparkline({ values, tone }: NonNullable<ReturnType<typeof trendInfo>>) {
+  const max = Math.max(...values);
+  const span = max - Math.min(...values);
+  const points = values.map((value, idx) => ({
+    x: Number((SPARK_PAD_X + (idx / (values.length - 1)) * (SPARK_W - SPARK_PAD_X * 2)).toFixed(1)),
+    y: span === 0 ? SPARK_H / 2 : Number((SPARK_PAD_Y + ((max - value) / span) * (SPARK_H - SPARK_PAD_Y * 2)).toFixed(1)),
+  }));
   const path = points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt.x} ${pt.y}`).join(' ');
   const last = points[points.length - 1]!;
   const endFill = tone === 'good' ? 'var(--success)' : tone === 'warn' ? 'var(--warning)' : 'var(--muted-foreground)';
   const shownDots = points.length <= 5 ? points.slice(0, -1) : [points[0]!, points[Math.floor(points.length / 2)]!];
   return (
-    <svg className="h-7 w-24 shrink-0" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} role="img" aria-label={summary}>
-      {points.length >= 2 && (
-        <path
-          d={path}
-          fill="none"
-          stroke="var(--muted-foreground)"
-          strokeOpacity={0.55}
-          strokeWidth={1.75}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      )}
+    <svg className="h-7 w-24 shrink-0" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} role="img" aria-label={`Worth fixing over recent changes: ${values.join(', ')}`}>
+      <path d={path} fill="none" stroke="var(--muted-foreground)" strokeOpacity={0.55} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
       {shownDots.map((pt, idx) => (
         <circle key={idx} cx={pt.x} cy={pt.y} r={2.5} fill="var(--muted-foreground)" />
       ))}
@@ -73,119 +71,76 @@ function Sparkline({ points, tone, summary }: ReturnType<typeof trendInfo>) {
   );
 }
 
-function patternCounts(view: ArchitectureView): {
-  readonly consistent: number;
-  readonly total: number;
-  readonly drifting: number;
-} {
-  if (view.patternSummary) {
-    return {
-      consistent: view.patternSummary.consistentCount,
-      total: view.patternSummary.totalCount,
-      drifting: view.patternSummary.driftingCount,
-    };
-  }
-  const patterns = view.patterns ?? [];
-  const consistent = patterns.filter((p) => p.status === 'consistent').length;
-  const drifting = patterns.filter((p) => p.status === 'drifting').length;
-  return { consistent, total: patterns.length, drifting };
-}
+const LegendItem = ({ color, text }: { readonly color: string; readonly text: string }) => (
+  <span className="inline-flex items-center gap-1.5">
+    <i aria-hidden="true" className={cn('size-[7px] rounded-[2px]', color)} />
+    {text}
+  </span>
+);
 
-function PatternsCell({ view }: HealthStripProps) {
-  const patterns = patternCounts(view);
-  const patternBarLabel = patterns.total > 0
-    ? `${patterns.consistent} patterns consistent, ${patterns.drifting} drifting`
-    : 'No patterns mapped yet';
-  const patternNote = patterns.total === 0
-    ? { text: 'No patterns mapped yet', color: 'bg-muted-foreground/50' }
-    : patterns.drifting > 0
-      ? { text: `${patterns.drifting} ${patterns.drifting === 1 ? 'pattern' : 'patterns'} drifting`, color: 'bg-warning' }
-      : { text: 'All patterns consistent', color: 'bg-success' };
-  const cycleNote = view.cycleCount > 0
-    ? { text: `${view.cycleCount} circular ${view.cycleCount === 1 ? 'import' : 'imports'}`, color: 'bg-warning' }
-    : { text: '0 circular imports', color: 'bg-success' };
+function HealthCell({ view }: HealthStripProps) {
+  // Without build history nothing shows that a file slows builds, only that it looks hard to change.
+  const troubleLabel = `${view.troublePct}% ${view.hasBuildHistory ? 'slowing builds' : 'risky to change'}`;
   return (
-    <div className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
-      <div className="relay-overline text-muted-foreground">Patterns &amp; boundaries</div>
+    <div className="min-w-0 px-5 py-4">
+      <div className="relay-overline text-muted-foreground">Codebase health</div>
       <div className="mt-1.5 flex items-baseline gap-2 whitespace-nowrap">
-        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">
-          {patterns.total > 0 ? `${patterns.consistent} of ${patterns.total}` : '—'}
-        </b>
-        <span className="text-[13px] text-muted-foreground">{patterns.total > 0 ? 'consistent' : 'not mapped'}</span>
+        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{view.healthPct}%</b>
+        <span className="text-[13px] text-muted-foreground">clean</span>
       </div>
-      {patterns.total > 0 ? (
-        <div
-          className="mt-3.5 grid h-2 gap-[3px]"
-          style={{ gridTemplateColumns: `repeat(${patterns.total}, minmax(0, 1fr))` }}
-          role="img"
-          aria-label={patternBarLabel}
-        >
-          {Array.from({ length: patterns.consistent }, (_, idx) => (
-            <i key={`c-${idx}`} className="block rounded-[4px] bg-success" />
-          ))}
-          {Array.from({ length: patterns.drifting }, (_, idx) => (
-            <i key={`d-${idx}`} className="block rounded-[4px] bg-warning" />
-          ))}
-        </div>
-      ) : (
-        <div className="mt-3.5 h-2 rounded-[4px] bg-track" role="img" aria-label={patternBarLabel} />
-      )}
+      <div className="mt-3.5 flex h-2 gap-[3px]" role="img" aria-label={`${view.healthPct}% clean, ${view.watchPct}% worth a look, ${troubleLabel}`}>
+        {view.healthPct > 0 && <i className="block rounded-[4px] bg-success" style={{ flexGrow: view.healthPct }} />}
+        {view.watchPct > 0 && <i className="block rounded-[4px] bg-warning" style={{ flexGrow: view.watchPct }} />}
+        {view.troublePct > 0 && <i className="block rounded-[4px] bg-destructive" style={{ flexGrow: view.troublePct }} />}
+      </div>
       <div className="mt-2 flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          <i aria-hidden="true" className={cn('size-[7px] rounded-[2px]', patternNote.color)} />
-          {patternNote.text}
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <i aria-hidden="true" className={cn('size-[7px] rounded-[2px]', cycleNote.color)} />
-          {cycleNote.text}
-        </span>
+        <LegendItem color="bg-warning" text={`${view.watchPct}% worth a look`} />
+        <LegendItem color="bg-destructive" text={troubleLabel} />
+        {view.cycleCount > 0 && <LegendItem color="bg-warning" text={`${view.cycleCount} circular ${view.cycleCount === 1 ? 'import' : 'imports'}`} />}
       </div>
     </div>
   );
 }
 
-/** 3-cell Architecture v3 summary strip: Codebase health, Patterns & boundaries, and Worth fixing with sparkline. */
-export function HealthStrip({ view }: HealthStripProps) {
-  const activeCount = view.findings.filter((finding) => !finding.keptAsIs).length;
-  const trend = trendInfo(view, activeCount);
-  const itemUnit = activeCount === 1 ? 'item' : 'items';
-  const barLabel = `${view.healthPct}% clean, ${view.watchPct}% worth a look, ${view.troublePct}% slowing builds`;
+function ConventionsCell({ view }: HealthStripProps) {
+  const patterns = view.patterns ?? [];
+  const total = view.patternSummary?.totalCount ?? patterns.length;
+  const mixed = view.patternSummary?.driftingCount ?? patterns.filter((p) => p.status === 'drifting').length;
+  const followed = total - mixed;
   return (
-    <section
-      aria-label="Summary"
-      className="grid grid-cols-1 overflow-hidden rounded-[var(--radius-lg)] border border-edge bg-card tabular-nums md:grid-cols-[1.15fr_1fr_1fr]"
-    >
-      <div className="min-w-0 px-5 py-4">
-        <div className="relay-overline text-muted-foreground">Codebase health</div>
-        <div className="mt-1.5 flex items-baseline gap-2 whitespace-nowrap">
-          <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{view.healthPct}%</b>
-          <span className="text-[13px] text-muted-foreground">clean</span>
-        </div>
-        <div className="mt-3.5 flex h-2 gap-[3px]" role="img" aria-label={barLabel}>
-          {view.healthPct > 0 && <i className="block rounded-[4px] bg-success" style={{ flexGrow: view.healthPct }} />}
-          {view.watchPct > 0 && <i className="block rounded-[4px] bg-warning" style={{ flexGrow: view.watchPct }} />}
-          {view.troublePct > 0 && <i className="block rounded-[4px] bg-destructive" style={{ flexGrow: view.troublePct }} />}
-        </div>
-        <div className="mt-2 flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5">
-            <i aria-hidden="true" className="size-[7px] rounded-[2px] bg-warning" />
-            {view.watchPct}% worth a look
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <i aria-hidden="true" className="size-[7px] rounded-[2px] bg-destructive" />
-            {view.troublePct}% slowing builds
-          </span>
-        </div>
+    <div className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
+      <div className="relay-overline text-muted-foreground">Conventions</div>
+      <div className="mt-1.5 flex items-baseline gap-2 whitespace-nowrap">
+        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{followed} of {total}</b>
+        <span className="text-[13px] text-muted-foreground">followed</span>
       </div>
+      <div
+        className="mt-3.5 grid h-2 gap-[3px]"
+        style={{ gridTemplateColumns: `repeat(${total}, minmax(0, 1fr))` }}
+        role="img"
+        aria-label={`${followed} conventions followed, ${mixed} mixed`}
+      >
+        {Array.from({ length: total }, (_, idx) => (
+          <i key={idx} className={cn('block rounded-[4px]', idx < followed ? 'bg-success' : 'bg-warning')} />
+        ))}
+      </div>
+      <div className="mt-2 text-xs text-muted-foreground">
+        <LegendItem color={mixed > 0 ? 'bg-warning' : 'bg-success'} text={mixed > 0 ? `${mixed} mixed` : 'All followed'} />
+      </div>
+    </div>
+  );
+}
 
-      <PatternsCell view={view} />
-
-      <div className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
-        <div className="relay-overline text-muted-foreground">Worth fixing</div>
-        <div className="mt-1.5 flex items-baseline gap-2 whitespace-nowrap">
-          <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{activeCount}</b>
-          <span className="text-[13px] text-muted-foreground">{itemUnit}</span>
-        </div>
+function WorthFixingCell({ view, count }: HealthStripProps & { readonly count: number }) {
+  const trend = trendInfo(view.history);
+  return (
+    <div className="min-w-0 border-t border-hairline px-5 py-4 md:border-t-0 md:border-l">
+      <div className="relay-overline text-muted-foreground">Worth fixing</div>
+      <div className="mt-1.5 flex items-baseline gap-2 whitespace-nowrap">
+        <b className="text-[28px] leading-8 font-semibold tracking-[-0.02em] text-foreground">{count}</b>
+        <span className="text-[13px] text-muted-foreground">{count === 1 ? 'item' : 'items'}</span>
+      </div>
+      {trend && (
         <div className="mt-2.5 flex items-center justify-between gap-3">
           <div className={cn(
             'inline-flex items-center gap-1.5 text-xs whitespace-nowrap',
@@ -197,6 +152,24 @@ export function HealthStrip({ view }: HealthStripProps) {
           </div>
           <Sparkline {...trend} />
         </div>
+      )}
+    </div>
+  );
+}
+
+/** The verdict sentence over the health summary; the Conventions cell appears once the AI review has found some. */
+export function HealthStrip({ view }: HealthStripProps) {
+  const active = view.findings.filter((finding) => !finding.keptAsIs);
+  const hasConventions = (view.patterns ?? []).length > 0;
+  return (
+    <section aria-label="Summary" className="overflow-hidden rounded-[var(--radius-lg)] border border-edge bg-card tabular-nums">
+      <p data-verdict className="m-0 border-b border-hairline px-5 py-4 text-[15px] leading-[22px] font-semibold tracking-[-0.015em] text-foreground wrap-anywhere">
+        {verdictOf(view, active)}
+      </p>
+      <div className={cn('grid grid-cols-1', hasConventions ? 'md:grid-cols-[1.15fr_1fr_1fr]' : 'md:grid-cols-[1.15fr_1fr]')}>
+        <HealthCell view={view} />
+        {hasConventions && <ConventionsCell view={view} />}
+        <WorthFixingCell view={view} count={active.length} />
       </div>
     </section>
   );

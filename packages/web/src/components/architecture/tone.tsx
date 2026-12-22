@@ -10,52 +10,7 @@ export type ArchitectureFinding = ArchitectureView['findings'][number];
 export type ArchitectureTone = ArchitecturePart['tone'];
 export type BlueprintRole = NonNullable<ArchitectureView['roles']>[number];
 
-export interface ArchitectureTile {
-  readonly id: string;
-  readonly kind: 'file' | 'group';
-  readonly partId: string;
-  readonly label: string;
-  readonly subtitle: string;
-  readonly weight: number;
-  readonly tone: ArchitectureTone;
-  readonly path: string;
-  readonly linkedFiles: readonly string[];
-  readonly edits: number;
-  readonly failedBuilds: number;
-}
-
-/** Synthesizes Bento tiles from compact per-part keyFiles/topFiles and co-change groups. */
-export function tilesFromView(view: Pick<ArchitectureView, 'parts' | 'coChangeGroups'>): ArchitectureTile[] {
-  const byPath = new Map<string, ArchitectureFileMetric>();
-  for (const part of view.parts) {
-    for (const file of part.keyFiles ?? part.topFiles) byPath.set(file.path, file);
-  }
-  const groupedPaths = new Set<string>();
-  const tiles: ArchitectureTile[] = [];
-  for (const group of view.coChangeGroups) {
-    const primary = byPath.get(group.primaryFile);
-    if (!primary) continue;
-    for (const filePath of group.files) groupedPaths.add(filePath);
-    const weight = group.files.reduce((sum, p) => sum + (byPath.get(p)?.lines ?? 0), 0);
-    const failedBuilds = group.files.reduce((sum, p) => sum + (byPath.get(p)?.failedBuilds ?? 0), 0);
-    tiles.push({
-      id: `group:${group.primaryFile}`, kind: 'group', partId: primary.partId, label: group.label, subtitle: group.detail,
-      weight, tone: failedBuilds >= 2 ? 'trouble' : 'watch', path: group.primaryFile,
-      linkedFiles: group.files.filter((p) => p !== group.primaryFile), edits: group.sharedCommits, failedBuilds,
-    });
-  }
-  for (const file of byPath.values()) {
-    if (groupedPaths.has(file.path)) continue;
-    tiles.push({
-      id: file.path, kind: 'file', partId: file.partId, label: file.name, subtitle: file.subtitle,
-      weight: Math.max(1, file.lines), tone: file.tone, path: file.path, linkedFiles: [], edits: file.edits, failedBuilds: file.failedBuilds,
-    });
-  }
-  const rank = (tone: ArchitectureTone) => (tone === 'trouble' ? 2 : tone === 'watch' ? 1 : 0);
-  return tiles.sort((a, b) => rank(b.tone) - rank(a.tone) || b.weight - a.weight || a.id.localeCompare(b.id));
-}
-
-/** Shared semantic pill/border styles derived solely from CSS tokens so tones stay consistent across map and bento. */
+/** Shared semantic pill/border styles derived solely from CSS tokens so tones stay consistent across the diagram and drill-down. */
 export const TONE_DOT: Readonly<Record<ArchitectureTone, string>> = {
   calm: 'var(--success)',
   watch: 'var(--warning)',

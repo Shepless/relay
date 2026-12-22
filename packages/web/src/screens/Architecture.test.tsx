@@ -30,6 +30,7 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
   commitSha: 'abc1234',
   reviewCommitId: 'abc1234',
   historyUnavailable: false,
+  hasBuildHistory: true,
   truncated: false,
   windowDays: 30,
   scannedAt: NOW - 4 * 60_000,
@@ -95,7 +96,7 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
     { id: 'push-views', category: 'Live state', title: 'Push-only typed views', rule: 'Screens subscribe over WebSocket instead of polling.', files: ['views/hub.ts', 'transport/react.tsx'], status: 'consistent', driftCount: 0, driftingFiles: [] },
     { id: 'one-job', category: 'Module structure', title: 'One job per orchestrator (< 600 lines)', rule: 'Core files stay focused instead of mixing unrelated jobs.', files: ['pipeline/runner.ts'], status: 'drifting', driftCount: 4, driftingFiles: ['previews/manager.ts', 'pipeline/adapters.ts', 'ChatFeed.tsx', 'SystemSettings.tsx'] },
   ],
-  patternSummary: { consistentCount: 5, totalCount: 6, driftingCount: 1 },
+  patternSummary: { consistentCount: 1, totalCount: 2, driftingCount: 1 },
   coChangeGroups: [],
   findings: [
     {
@@ -115,9 +116,9 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
     },
   ],
   history: [
-    { scannedAt: NOW - 20 * 86_400_000, commitSha: '1111111', healthPct: 90, watchPct: 6, troublePct: 4, troubleCount: 6, watchCount: 3, fileCount: 500 },
-    { scannedAt: NOW - 10 * 86_400_000, commitSha: '2222222', healthPct: 92, watchPct: 5, troublePct: 3, troubleCount: 5, watchCount: 2, fileCount: 510 },
-    { scannedAt: NOW - 4 * 60_000, commitSha: 'abc1234', healthPct: 94, watchPct: 4, troublePct: 2, troubleCount: 4, watchCount: 2, fileCount: 515 },
+    { scannedAt: NOW - 20 * 86_400_000, commitSha: '1111111', findingCount: 6, healthPct: 90, watchPct: 6, troublePct: 4, troubleCount: 6, watchCount: 3, fileCount: 500 },
+    { scannedAt: NOW - 10 * 86_400_000, commitSha: '2222222', findingCount: 5, healthPct: 92, watchPct: 5, troublePct: 3, troubleCount: 5, watchCount: 2, fileCount: 510 },
+    { scannedAt: NOW - 4 * 60_000, commitSha: 'abc1234', findingCount: 4, healthPct: 94, watchPct: 4, troublePct: 2, troubleCount: 4, watchCount: 2, fileCount: 515 },
   ],
   checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
   ...over,
@@ -171,120 +172,163 @@ afterEach(() => {
   delete (window as Partial<Window>).matchMedia;
 });
 
-test('renders v3 header, SectionJumpNav, 3-cell Patterns summary strip, and window/update/refresh actions', async () => {
+const finding = (key: string, severity: ArchView['findings'][number]['severity'], subject: string): ArchView['findings'][number] => ({
+  ...sampleView().findings[0]!, key, severity, subject, path: `packages/server/src/${subject}`,
+});
+const fiveFindings = [finding('a', 'watch', 'tools.ts'), finding('b', 'trouble', 'runner.ts'), finding('c', 'watch', 'hub.ts'), finding('d', 'info', 'notes.md'), finding('e', 'trouble', 'manager.ts')];
+const text = () => document.body.textContent ?? '';
+
+test('leads with the verdict and top 3 fixes, then the parts, then the conventions, with plain freshness', async () => {
   const screen = renderPage(false);
   expect(document.body.querySelector('[aria-busy="true"]')).not.toBeNull();
-  expect(screen.calls('architecture.get')).toEqual([{ windowDays: 30 }]);
+  expect(screen.calls('architecture.get')).toEqual([{}]);
+  await screen.answer('architecture.get', sampleView({ findings: fiveFindings }));
 
-  await screen.answer('architecture.get', sampleView());
-  const text = document.body.textContent ?? '';
-  expect(text).toContain('Mapped at abc1234 · 3 files changed');
-  expect(text).toContain('Codebase health');
-  expect(text).toContain('94%');
-  expect(text).toContain('Patterns & boundaries');
-  expect(text).toContain('5 of 6');
-  expect(text).toContain('1 pattern drifting');
-  expect(text).toContain('0 circular imports');
-  expect(text).toContain('Worth fixing');
-  expect(body('span').some((el) => el.textContent === 'Down from 6')).toBe(true);
-  expect(body('svg[aria-label^="Worth fixing over 30 days"]')).toHaveLength(1);
+  expect(text()).toContain('Updated 4m ago · AI review 4m ago · 3 files changed since');
+  expect(text()).not.toContain('abc1234');
+  expect(btn('7d')).toBeUndefined();
+  expect(body('[data-verdict]')[0]?.textContent).toBe('2 trouble spots need attention, starting with runner.ts.');
+  expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['b', 'e', 'a']);
+  expect(body('button').filter((el) => el.textContent?.trim() === 'Review draft with Lead').length).toBeGreaterThanOrEqual(3);
+  click(btn('Show 2 more items'));
+  expect(body('[data-finding-key]')).toHaveLength(5);
 
-  const jumpLabels = body('nav[aria-label="Sections"] button').map((el) => el.textContent?.trim());
-  expect(jumpLabels).toEqual(['Blueprint', 'Patterns', 'Codebase map', 'Worth fixing']);
-  click(btn('Patterns'));
-  expect(btn('Patterns')?.getAttribute('aria-current')).toBe('true');
-
-  click(btn('7d'));
-  expect(screen.calls('architecture.get')).toEqual([{ windowDays: 30 }, { windowDays: 7 }]);
-  await screen.answer('architecture.get', sampleView({ windowDays: 7 }));
-
-  click(btn('Update blueprint (3)'));
-  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'analyze', windowDays: 7 });
-  await screen.fail('architecture.act', 'Review unavailable');
-  click(btn('Try again'));
-  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'analyze', windowDays: 7 });
-  await screen.answer('architecture.act', sampleView({ windowDays: 7, changedFilesSinceReview: 0 }));
-
-  click(body('button[aria-label="Refresh vital signs"]')[0]);
-  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'scan', windowDays: 7 });
-  await screen.answer('architecture.act', sampleView({ windowDays: 7 }));
+  const headings = body('h2').map((el) => el.textContent?.trim());
+  expect(headings).toEqual(['Recommended fixes', 'How the parts fit together', 'Conventions spotted in code']);
+  expect(body('nav[aria-label="Sections"] button').map((el) => el.textContent?.trim())).toEqual(['Fixes', 'Parts', 'Conventions']);
+  expect(text()).toContain('1 of 2');
+  expect(document.body.querySelector('[role="note"]')).toBeNull();
 });
 
-test('SystemBlueprint renders tiered bands, solid/dashed role cards, labeled flow pills, and ?role= navigation', async () => {
+test('Worth fixing trend compares finding counts of distinct commits only', async () => {
+  const [first, second] = sampleView().history;
+  const rescan = renderPage(false);
+  await rescan.answer('architecture.get', sampleView({ history: [{ ...first!, findingCount: 14 }, { ...second!, commitSha: first!.commitSha, findingCount: 9 }] }));
+  expect(body('svg[aria-label^="Worth fixing"]')).toHaveLength(0);
+  unmountPages();
+
+  const changed = renderPage(false);
+  await changed.answer('architecture.get', sampleView());
+  expect(text()).toContain('2 fewer than 20d ago');
+  expect(body('svg[aria-label="Worth fixing over recent changes: 6, 5, 4"]')).toHaveLength(1);
+});
+
+test('says what the map could not cover, never claims slowed builds without history, and hides unfound conventions', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView({
+    truncated: true, historyUnavailable: true, hasBuildHistory: false,
+    reviewCommitId: null, review: null, patterns: [], patternSummary: { consistentCount: 0, totalCount: 0, driftingCount: 0 },
+  }));
+  const note = document.body.querySelector('[role="note"]')?.textContent;
+  expect(note).toContain('too large to show in full');
+  expect(note).toContain("Change history couldn't be read");
+  expect(note).toContain('no build history here yet');
+  expect(text()).toContain('2% risky to change');
+  expect(document.body.innerHTML).not.toMatch(/slowing builds/i);
+  expect(text()).toContain('Updated 4m ago · Not reviewed by AI yet');
+  expect(text()).not.toContain('changed since');
+  expect(text()).not.toContain('Conventions');
+});
+
+test('Update map scans, then runs the AI review, with one Cancel while it runs', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView());
+
+  click(btn('Update map'));
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }]);
+  expect(btn('Update map')).toBeUndefined();
+  await screen.answer('architecture.act', sampleView());
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze' }]);
+
+  act(() => { vi.advanceTimersByTime(1_500); });
+  await screen.answer('architecture.get', sampleView({ checking: { active: true, total: 3, done: 0, files: [], startedAt: NOW, error: null } }));
+  expect(document.body.querySelector('[role="progressbar"]')).not.toBeNull();
+  expect(body('button').filter((el) => el.textContent?.trim() === 'Cancel')).toHaveLength(1);
+  click(btn('Cancel'));
+  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'cancel' });
+});
+
+test('a failed AI review reads in plain words and offers the Lead model setting', async () => {
+  const screen = renderPage(false);
+  const failed = sampleView({ checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: '429 usage limit reached {"request_id":"req_9"}' } });
+  await screen.answer('architecture.get', failed);
+  const alert = () => document.body.querySelector('[role="alert"]');
+  expect(alert()?.textContent).toContain('The AI model has hit its usage limit.');
+  expect(text()).not.toContain('req_9');
+
+  click(btn('Retry'));
+  await screen.answer('architecture.act', sampleView());
+  expect(alert()).toBeNull();
+  await screen.fail('architecture.act', 'Architecture review returned invalid JSON.');
+  await screen.answer('architecture.get', sampleView());
+  expect(alert()?.textContent).toContain('The AI sent back an incomplete answer.');
+
+  click(btn('Try again'));
+  await screen.answer('architecture.act', failed);
+  await screen.answer('architecture.act', failed);
+  click(btn('Use another model'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
+});
+
+test('the parts diagram keeps every AI flow label, including ones that skip a band', async () => {
+  const screen = renderPage(false);
+  const view = sampleView();
+  await screen.answer('architecture.get', { ...view, flows: [...view.flows!, { id: 'web->contract', fromRoleId: 'web', toRoleId: 'contract', label: 'Typed messages', busy: false }] });
 
   expect(body('[data-blueprint-layout="stage"] [data-blueprint-tier]')).toHaveLength(4);
   expect(body('[data-blueprint-layout="stage"] button[data-role-node]')).toHaveLength(7);
-  expect(body('[data-blueprint-layout="stack"] button[data-role-node]')).toHaveLength(7);
   expect(body('[data-blueprint-layout="stage"] button[data-role-node="docker"]')[0]?.className).toContain('border-dashed');
-  expect(body('[data-blueprint-layout="stage"] button[data-role-node="ai-cli"]')[0]?.className).toContain('border-dashed');
-  expect(body('[data-blueprint-layout="stage"] [data-flow-pill="web->server"]')[0]?.textContent).toBe('Live Views & RPCs (/ws)');
-  expect(body('[data-blueprint-layout="stage"] [data-flow-pill="engine->ai-cli"]')[0]?.textContent).toBe('ACP + stdio MCP');
-  expect(body('[data-blueprint-layout="stack"] [data-flow-pill]').length).toBeGreaterThanOrEqual(3);
-  expect(document.body.textContent).toContain('Shared with AI builders');
+  const labels = (layout: string) => body(`[data-blueprint-layout="${layout}"] [data-flow-pill]`).map((el) => el.textContent).sort();
+  const all = ['ACP + stdio MCP', 'Docker socket', 'Live Views & RPCs (/ws)', 'Supervised IPC + leases', 'Typed messages', 'WAL + >2 KB blobs'];
+  expect(labels('stage')).toEqual(all);
+  expect(labels('stack')).toEqual(all);
+  expect(document.body.querySelector('[data-blueprint-layout="stack"] [data-blueprint-connections]')?.textContent).toContain('Web App & PWAShared ContractTyped messages');
+  expect(text()).not.toContain('Shared with AI builders');
 
   click(body('[data-blueprint-layout="stage"] button[data-role-node="engine"]')[0]);
   expect(window.location.hash).toBe('#/p/p-a/architecture?role=engine');
 });
 
-test('PatternsGrid renders drift cues, file chips with overflow, and Fix with Lead draft handoff', async () => {
+test('connections the AI has not described read as Imports, and one with no room on its line is listed', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView({ review: null, reviewCommitId: null, tiers: [], roles: [], flows: [], patterns: [] }));
+  const pills = body('[data-blueprint-layout="stage"] [data-flow-pill]');
+  expect(pills).toHaveLength(4);
+  expect(new Set(pills.map((el) => el.textContent))).toEqual(new Set(['Imports']));
+  expect(document.body.querySelector('[data-blueprint-unplaced]')?.textContent).toContain('Host ServerDatabase & FilesImports');
+});
+
+test('conventions read as Followed or Mixed and draft a Lead brief', async () => {
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView());
 
   const section = document.body.querySelector('section#arch-patterns')!;
-  expect(section.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Consistent');
-  const drifting = section.querySelector('[data-pattern-id="one-job"]')!;
-  expect(drifting.textContent).toContain('Drifting in 4 files');
-  expect(drifting.textContent).toContain('previews/manager.ts');
-  expect(drifting.textContent).toContain('+1');
+  expect(section.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Followed');
+  const mixed = section.querySelector('[data-pattern-id="one-job"]')!;
+  expect(mixed.textContent).toContain('Mixed in 4 files');
+  expect(mixed.textContent).toContain('+1');
+  expect(section.textContent).not.toContain('House rules');
 
-  click(Array.from(drifting.querySelectorAll('button')).find((el) => el.textContent?.includes('Fix with Lead')));
+  click(Array.from(mixed.querySelectorAll('button')).find((el) => el.textContent?.includes('Review draft with Lead')));
   expect(window.location.hash).toBe('#/p/p-a/lead');
   expect(pendingLeadDraft('p-a')).toContain('One job per orchestrator');
   expect(pendingLeadDraft('p-a')).toContain('previews/manager.ts');
   expect(screen.calls('chat.send')).toEqual([]);
 });
 
-test('renders multi-step mapping checklist with Cancel and retryable blueprint error alongside live vital signs', async () => {
-  const mapping = renderPage(false);
-  await mapping.answer('architecture.get', emptyView({
+test('the first mapping shows its checklist with Cancel in the header', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', emptyView({
     checking: {
-      active: true,
-      total: 3,
-      done: 2,
-      startedAt: NOW,
-      error: null,
-      progressPct: 58,
-      files: [],
-      steps: [
-        { id: 'count', label: 'Counted 551 files', status: 'done', detail: 'vital signs' },
-        { id: 'read', label: 'Reading engine/pipeline…', status: 'running', detail: '58%' },
-        { id: 'write', label: 'Write blueprint & patterns', status: 'pending' },
-      ],
+      active: true, total: 3, done: 2, startedAt: NOW, error: null, progressPct: 58, files: [],
+      steps: [{ id: 'read', label: 'Reading engine/pipeline…', status: 'running', detail: '58%' }],
     },
   }));
-  expect(document.body.textContent).toContain('Mapping roles, patterns & trouble spots…');
-  expect(document.body.textContent).toContain('Counted 551 files');
-  expect(document.body.textContent).toContain('Reading engine/pipeline…');
+  expect(text()).toContain('Reading engine/pipeline…');
   expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('58');
   click(btn('Cancel'));
-  expect(mapping.calls('architecture.act')).toEqual([{ op: 'cancel', windowDays: 30 }]);
-  await mapping.answer('architecture.act', emptyView());
-  unmountPages();
-
-  const errored = renderPage(false);
-  await errored.answer('architecture.get', sampleView({
-    checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: 'The Architect model hit its usage limit at 41%.' },
-  }));
-  expect(document.body.textContent).toContain("Couldn't finish the blueprint");
-  expect(document.body.textContent).toContain('Vital signs · still current');
-  expect(document.body.textContent).toContain('runner.ts');
-  expect(document.body.textContent).toContain('abc1234');
-  click(btn('Retry'));
-  expect(errored.calls('architecture.act')).toEqual([{ op: 'analyze', windowDays: 30 }]);
-  await errored.answer('architecture.act', sampleView());
-  expect(document.body.textContent).not.toContain("Couldn't finish the blueprint");
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'cancel' }]);
 });
 
 test('a checking poll cannot hide a failed Keep as-is request or change its retry', async () => {
@@ -293,67 +337,25 @@ test('a checking poll cannot hide a failed Keep as-is request or change its retr
   const view = sampleView();
   const checking = { ...view.checking, active: true, total: 3, startedAt: NOW };
   await screen.answer('architecture.get', { ...view, checking });
-  click(body('button[data-bento-tile="packages/server/src/subscriptions.ts"]')[0]);
   click(btn('Keep as-is'));
   act(() => { vi.advanceTimersByTime(1_500); });
   expect(screen.calls('architecture.get')).toHaveLength(2);
   await screen.answer('architecture.get', { ...view, checking: { ...checking, done: 1 } });
-  await screen.fail('architecture.act', 'Could not save decision');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not save decision');
+  await screen.fail('architecture.act', 'SQLITE_BUSY');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Couldn't save that choice.");
   click(btn('Try again'));
   const actions = screen.calls('architecture.act');
   expect(actions).toEqual([actions[0], actions[0]]);
-  await screen.answer('architecture.act', { ...view, checking: { ...view.checking, error: 'Background review failed' } });
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Background review failed');
-  click(btn('Retry'));
-  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'analyze', windowDays: 30 });
-  await screen.answer('architecture.act', view);
-  expect(document.querySelector('[role="alert"]')).toBeNull();
 });
 
-test('bento lens switching updates labels and tile popover triggers Fix with Lead and Keep as-is', async () => {
-  const screen = renderPage(false);
-  await screen.answer('architecture.get', sampleView());
-
-  click(body('button[data-bento-tile="packages/server/src/subscriptions.ts"]')[0]);
-  const dialog = document.body.querySelector('[role="dialog"][aria-label="subscriptions.ts"]');
-  expect(dialog?.textContent).toContain('Sign-in, plan limits and billing checks');
-
-  click(body('[role="dialog"] button').find((el) => el.textContent?.includes('Keep as-is')));
-  expect(screen.calls('architecture.act')[0]).toEqual({
-    op: 'keepAsIs',
-    findingKey: 'sub-trouble',
-    keptAsIs: true,
-    note: null,
-    windowDays: 30,
-  });
-  await screen.answer('architecture.act', sampleView());
-
-  click(body('button[data-bento-tile="packages/server/src/subscriptions.ts"]')[0]);
-  click(body('[role="dialog"] button').find((el) => el.textContent?.includes('Fix with Lead')));
-  expect(window.location.hash).toBe('#/p/p-a/lead');
-  expect(pendingLeadDraft('p-a')).toContain('subscriptions.ts');
-  expect(screen.calls('chat.send')).toEqual([]);
-
-  click(btn('Most edited'));
-  expect(body('button[data-bento-tile="packages/engine/src/runner.ts"]')[0]?.textContent).toContain('14 edits');
-  click(btn('Size'));
-  expect(body('button[data-bento-tile="packages/storage/src/migrator.ts"]')[0]?.textContent).toContain('930 lines · Stable');
-});
-
-test('390px mobile renders compact jump labels, stacked blueprint, inline tile popover, and actions cleanly', async () => {
+test('390px mobile stacks the same verdict, fixes, parts and conventions with one Update map', async () => {
   const screen = renderPage(true);
   await screen.answer('architecture.get', sampleView());
 
-  const jumpLabels = body('nav[aria-label="Sections"] button').map((el) => el.textContent?.trim());
-  expect(jumpLabels).toEqual(['Blueprint', 'Patterns', 'Map', 'Fixes']);
+  expect(body('nav[aria-label="Sections"] button').map((el) => el.textContent?.trim())).toEqual(['Fixes', 'Parts', 'Conventions']);
+  expect(body('[data-verdict]')).toHaveLength(1);
   expect(body('[data-blueprint-layout="stack"] [data-blueprint-tier]')).toHaveLength(4);
-  expect(btn('Update blueprint (3)')).toBeDefined();
-
-  click(body('button[data-bento-tile="packages/server/src/subscriptions.ts"]')[0]);
-  expect(document.body.querySelector('[role="dialog"][aria-label="subscriptions.ts"]')).not.toBeNull();
-  act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
-  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  expect(body('button').filter((el) => el.textContent?.trim() === 'Update map')).toHaveLength(1);
 });
 
 test('Worth fixing renders semantic AI badges, enriched Fix with Lead briefs, Show N more, and Keep as-is + Undo', async () => {
@@ -399,23 +401,23 @@ test('Worth fixing renders semantic AI badges, enriched Fix with Lead briefs, Sh
   expect(section.querySelector('[data-finding-key="f-leak"]')?.textContent).toContain('Boundary leak');
   expect(section.querySelector('[data-finding-key="kept-one"]')).toBeNull();
   expect(section.textContent).toContain('1 item marked "Keep as-is"');
-  expect(section.textContent).toContain('Show 1 more item');
-  click(Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('Show 1 more item')));
+  expect(section.textContent).toContain('Show 8 more items');
+  click(Array.from(section.querySelectorAll<HTMLElement>('button')).find((el) => el.textContent?.includes('Show 8 more items')));
   expect(section.textContent).toContain('Show fewer');
 
   const fixLeakBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-leak"] button'))
-    .find((el) => el.textContent?.includes('Fix with Lead'));
+    .find((el) => el.textContent?.includes('Review draft with Lead'));
   click(fixLeakBtn);
   expect(window.location.hash).toBe('#/p/p-a/lead');
   expect(pendingLeadDraft('p-a')).toContain('Boundary leak');
-  expect(pendingLeadDraft('p-a')).toContain('owning role boundary');
+  expect(pendingLeadDraft('p-a')).toContain('owning part');
   expect(pendingLeadDraft('p-a')).toContain('290 lines · 3 repairs');
   expect(screen.calls('chat.send')).toEqual([]);
 
   const keepBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="f-dup"] button'))
     .find((el) => el.textContent?.trim() === 'Keep as-is');
   click(keepBtn);
-  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'keepAsIs', findingKey: 'f-dup', keptAsIs: true, note: null, windowDays: 30 });
+  expect(screen.calls('architecture.act')[0]).toEqual({ op: 'keepAsIs', findingKey: 'f-dup', keptAsIs: true, note: null });
   await screen.answer('architecture.act', sampleView({ findings: findings.map((f) => (f.key === 'f-dup' ? { ...f, keptAsIs: true } : f)) }));
   expect(section.textContent).toContain('2 items marked "Keep as-is"');
 
@@ -423,10 +425,10 @@ test('Worth fixing renders semantic AI badges, enriched Fix with Lead briefs, Sh
   expect(section.querySelector('[data-finding-key="kept-one"]')?.textContent).toContain('Mixed responsibilities');
   const undoBtn = Array.from(section.querySelectorAll<HTMLElement>('[data-finding-key="kept-one"] button')).find((el) => el.textContent?.trim() === 'Undo');
   click(undoBtn);
-  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'keepAsIs', findingKey: 'kept-one', keptAsIs: false, note: 'Acceptable for now', windowDays: 30 });
+  expect(screen.calls('architecture.act')[1]).toEqual({ op: 'keepAsIs', findingKey: 'kept-one', keptAsIs: false, note: 'Acceptable for now' });
 });
 
-test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out of, steps, patterns, folders & Back unwind', async () => {
+test('?role= and legacy ?part= drill-down render the Parts rail, Owns vs Stays out of, steps, patterns, folders & Back unwind', async () => {
   const drillView = sampleView({
     roles: sampleView().roles!.map((role) => (role.id === 'engine' ? {
       ...role,
@@ -460,18 +462,18 @@ test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out o
   window.history.pushState(null, '', '#/p/p-a/architecture?role=engine');
   const desktop = renderOnWire(<Architecture projectId="p-a" />);
   await desktop.answer('architecture.get', drillView);
-  const rail = document.body.querySelector('aside[aria-label="Roles"]')!;
+  const rail = document.body.querySelector('aside[aria-label="Parts"]')!;
   expect(rail.textContent).toContain('Optional');
   expect(rail.textContent).toContain('External');
   expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Project Engine');
   expect(document.body.querySelector('[data-boundary-col="owns"]')?.textContent).toContain('only writer');
   expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('Host Server');
   expect(document.body.querySelector('[data-flow-step="2"]')?.textContent).toContain('pipeline/adapters.ts');
-  expect(document.body.querySelector('[data-role-pattern="one-job"]')?.textContent).toContain('4 files drifting');
+  expect(document.body.querySelector('[data-role-pattern="one-job"]')?.textContent).toContain('Mixed in 4 files');
   expect(document.body.querySelector('[data-drill-folder="pipeline/"]')?.textContent).toContain('+ 27');
   expect(document.body.querySelector('[data-finding-key="eng-drift"]')?.textContent).toContain('Pattern drift');
 
-  // External role with partId: null opens cleanly in the ROLES rail
+  // External part with partId: null opens cleanly in the Parts rail
   click(Array.from(rail.querySelectorAll<HTMLElement>('[role="option"]')).find((el) => el.textContent?.includes('Docker Sidecar')));
   expect(window.location.hash).toBe('#/p/p-a/architecture?role=docker');
   expect(document.body.querySelector('[data-slot="detail-header"] h2')?.textContent).toContain('Docker Sidecar');
@@ -485,7 +487,7 @@ test('?role= and legacy ?part= drill-down render ROLES rail, Owns vs Stays out o
   window.location.hash = '#/p/p-a/architecture?part=engine';
   const mobile = renderOnWire(<Architecture projectId="p-a" />);
   await mobile.answer('architecture.get', drillView);
-  expect(document.body.querySelector('aside[aria-label="Roles"]')).toBeNull();
+  expect(document.body.querySelector('aside[aria-label="Parts"]')).toBeNull();
   expect(document.body.querySelector('button[aria-label="Back to Architecture"]')).not.toBeNull();
   expect(document.body.querySelector('[data-boundary-col="owns"]')?.textContent).toContain('The project database & saved blobs');
   expect(document.body.querySelector('[data-boundary-col="stays-out"]')?.textContent).toContain('The Docker socket');
@@ -511,23 +513,29 @@ test('?role=root shows only findings and patterns belonging to Repo Tools', asyn
   expect(body('[data-role-pattern]').map((el) => el.dataset.rolePattern)).toEqual(['release-checks']);
 });
 
-test('renders first-run and disabled empty states with one-click enable and settings link', async () => {
+test('renders first-run, disabled and load-failure states', async () => {
   const firstRun = renderPage(false);
   await firstRun.answer('architecture.get', emptyView());
-  expect(document.body.textContent).toContain('See how your project fits together');
+  expect(text()).toContain('See how your project fits together');
   click(btn('Map this project'));
-  expect(firstRun.calls('architecture.act')).toEqual([{ op: 'scan', windowDays: 30 }]);
+  expect(firstRun.calls('architecture.act')).toEqual([{ op: 'scan' }]);
   unmountPages();
 
   const disabled = renderPage(false);
   await disabled.answer('architecture.get', emptyView({ enabled: false }));
-  expect(document.body.textContent).toContain('Architecture map is off');
-  expect(document.body.querySelector<HTMLButtonElement>('button[aria-label="Refresh vital signs"]')?.disabled).toBe(true);
+  expect(text()).toContain('Architecture map is off');
+  expect((btn('Update map') as HTMLButtonElement | undefined)?.disabled).toBe(true);
   click(btn('Open settings'));
   expect(window.location.hash).toBe('#/p/p-a/settings?tab=general');
   window.location.hash = '#/p/p-a/architecture';
   click(btn('Enable architecture map'));
-  expect(disabled.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true, windowDays: 30 }]);
+  expect(disabled.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }]);
   await disabled.answer('architecture.act', sampleView({ enabled: true }));
-  expect(document.body.textContent).toContain('94%');
+  expect(text()).toContain('94%');
+  unmountPages();
+
+  const broken = renderPage(false);
+  await broken.fail('architecture.get', 'ENOENT /home/secret');
+  expect(text()).toContain("Couldn't read the code");
+  expect(text()).not.toContain('ENOENT');
 });

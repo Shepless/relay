@@ -5,9 +5,10 @@ import { Icon } from '../relay/Icon';
 import { DrillPage } from '../relay/Mobile';
 import { DetailHeader, MasterDetail, Rail, RailItem } from '../relay/Templates';
 import {
-  isDashedRole, roleIconOf, StatusPill, TILE_SUB_COLOR, TILE_TONE_STYLE, tilesFromView, TONE_DOT,
+  isDashedRole, roleIconOf, StatusPill, TILE_SUB_COLOR, TILE_TONE_STYLE, TONE_DOT,
   type ArchitectureFileMetric, type ArchitectureFinding, type ArchitecturePart, type ArchitectureTone, type ArchitectureView, type BlueprintRole,
 } from './tone';
+import { conventionStatusOf } from './PatternsGrid';
 import { WorthFixingList } from './WorthFixingList';
 
 type ArchitecturePattern = NonNullable<ArchitectureView['patterns']>[number];
@@ -136,9 +137,10 @@ function filesForPart(view: ArchitectureView, part: ArchitecturePart, ownedFiles
       tone: file.tone, subtitle: file.subtitle || `${file.lines} lines`, linked: linkedPaths.has(file.path),
     });
   }
-  for (const tile of tilesFromView(view)) {
-    if (tile.partId !== part.id) continue;
-    for (const lp of tile.linkedFiles) {
+  const owned = new Set(ownedFiles.map((file) => file.path));
+  for (const group of view.coChangeGroups) {
+    if (!owned.has(group.primaryFile)) continue;
+    for (const lp of group.files.filter((path) => path !== group.primaryFile)) {
       if (!byPath.has(lp)) {
         byPath.set(lp, { folder: folderOfPath(lp, part.path), path: lp, name: fileNameOf(lp), lines: 0, failedBuilds: 0, tone: 'calm', subtitle: 'Edited together', linked: true });
       }
@@ -267,12 +269,11 @@ function ActivePatternsList({ patterns }: { readonly patterns: readonly Architec
   if (patterns.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
-      <span className="relay-overline text-muted-foreground">Patterns active here</span>
-      <ul aria-label="Patterns active here" className="m-0 list-none border-t border-hairline p-0">
+      <span className="relay-overline text-muted-foreground">Conventions spotted here</span>
+      <ul aria-label="Conventions spotted here" className="m-0 list-none border-t border-hairline p-0">
         {patterns.map((pattern) => {
           const drifting = pattern.status === 'drifting';
-          const count = pattern.driftCount > 0 ? pattern.driftCount : pattern.driftingFiles.length;
-          const label = !drifting ? 'Consistent' : count > 0 ? `${count} ${count === 1 ? 'file' : 'files'} drifting` : 'Drifting';
+          const label = conventionStatusOf(pattern);
           return (
             <li key={pattern.id} data-role-pattern={pattern.id} className="flex items-center gap-2.5 border-b border-hairline px-2 py-2.5 text-[13px]">
               <Icon name={drifting ? 'triangle-alert' : 'circle-check'} size={14} className={drifting ? 'text-warning' : 'text-success'} />
@@ -337,7 +338,7 @@ function railCue(item: BlueprintRole): { readonly text: string; readonly color: 
 
 function RoleRail({ projectId, roles, selectedId }: { readonly projectId: string; readonly roles: readonly BlueprintRole[]; readonly selectedId: string }) {
   return (
-    <Rail label="Roles" resize={{ width: 240, handle: null }}>
+    <Rail label="Parts" resize={{ width: 240, handle: null }}>
       {roles.map((item) => {
         const cue = railCue(item);
         return (
@@ -377,7 +378,7 @@ function RoleDrillBody({ projectId, view, target: { role, part }, busyAction, on
   );
 }
 
-/** `?role=<id>` (legacy `?part=<id>`) role drill-down: 2-pane `MasterDetail` ROLES rail on desktop, `DrillPage` push on mobile. */
+/** `?role=<id>` (legacy `?part=<id>`) part drill-down: 2-pane `MasterDetail` Parts rail on desktop, `DrillPage` push on mobile. */
 export function ArchitectureRoleDrill({ projectId, view, target, phone, notices, busyAction, onKeepAsIs }: ArchitectureRoleDrillProps) {
   const { role, roles } = target;
   const backTo = projectHref(projectId, 'architecture');
