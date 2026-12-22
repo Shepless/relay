@@ -1,7 +1,8 @@
-import { formatCheckLabel, MAX_PROJECT_CHECKS, type RpcOutput } from '@relay-v3/contract';
-import { Fragment, useState, type ReactNode } from 'react';
+import { formatCheckLabel, MAX_PROJECT_CHECKS, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { Fragment, useRef, useState, type ReactNode } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
+import { Monogram } from '../components/relay/Badge';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
 import { Button, IconButton } from '../components/relay/Button';
 import { Input, Switch } from '../components/relay/Form';
@@ -133,6 +134,79 @@ function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) 
   );
 }
 
+const MAX_ICON_BYTES = 256 * 1024;
+const ICON_ACCEPT = [...PROJECT_ICON_MIMES, '.ico'].join(',');
+type IconMime = (typeof PROJECT_ICON_MIMES)[number];
+type IconChange = RpcInput<'global.projects.setIcon'>;
+
+/** Browsers name `.ico` files several ways, or not at all. */
+const iconMimeOf = (file: File): IconMime | undefined =>
+  file.name.toLowerCase().endsWith('.ico') ? 'image/x-icon' : PROJECT_ICON_MIMES.find((mime) => mime === file.type);
+
+const base64Of = (file: File): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+  reader.onerror = () => reject(new Error('The file could not be read'));
+  reader.readAsDataURL(file);
+});
+
+/** The project's custom icon: its live preview, and upload, detect-from-repository and reset. */
+function ProjectIconRow({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const project = useLastReady(useView({ name: 'projects' }))?.projects.find((entry) => entry.projectId === projectId);
+  const iconUrl = project?.iconUrl ?? null;
+  const picker = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<IconChange['op'] | null>(null);
+  const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  const change = async (op: IconChange['op'], input: () => Promise<IconChange>) => {
+    setBusy(op);
+    setOutcome(null);
+    try {
+      const { iconUrl: next } = await socket.call('global.projects.setIcon', await input());
+      const unchanged = op === 'detect' && next === iconUrl;
+      setOutcome({ ok: true, text: unchanged ? 'No new icon found in the repository' : op === 'clear' ? 'Icon reset' : 'Icon saved' });
+    } catch (error) {
+      setOutcome({ ok: false, text: `Not saved: ${messageOf(error)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const upload = (file: File) => {
+    const mime = iconMimeOf(file);
+    if (mime === undefined) return setOutcome({ ok: false, text: 'Choose a PNG, SVG, WebP, JPEG or ICO file' });
+    if (file.size > MAX_ICON_BYTES) return setOutcome({ ok: false, text: `An icon may be at most ${MAX_ICON_BYTES / 1024} KB` });
+    void change('upload', async () => ({ op: 'upload', projectId, mime, data: await base64Of(file) }));
+  };
+  return (
+    <FlatSettingRow
+      icon="image"
+      stack
+      label="Project icon"
+      description="Shown beside the project’s name. PNG, SVG, WebP, JPEG or ICO, up to 256 KB"
+      control={<div className="flex flex-wrap items-center gap-2">
+        <Monogram name={project?.summary.title || projectId} iconUrl={iconUrl} size="lg" />
+        <input
+          ref={picker}
+          type="file"
+          accept={ICON_ACCEPT}
+          hidden
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (file !== undefined) upload(file);
+          }}
+        />
+        <Button size="sm" loading={busy === 'upload'} disabled={busy !== null} onClick={() => picker.current?.click()}>Upload</Button>
+        <Button size="sm" loading={busy === 'detect'} disabled={busy !== null} onClick={() => void change('detect', async () => ({ op: 'detect', projectId }))}>Detect from repo</Button>
+        {iconUrl !== null && <Button size="sm" variant="ghost" loading={busy === 'clear'} disabled={busy !== null} onClick={() => void change('clear', async () => ({ op: 'clear', projectId }))}>Reset</Button>}
+      </div>}
+      note={outcome !== null ? (
+        <p role={outcome.ok ? 'status' : 'alert'} className={cn('small px-4 pb-2.5 md:px-3', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>{outcome.text}</p>
+      ) : null}
+    />
+  );
+}
+
 /** General's single-row defaults unified into one pure-flat hairline group. */
 function ProjectDefaults({ projectId }: { readonly projectId: string }) {
   const view = useView({ name: 'projectWorkflows', projectId });
@@ -148,6 +222,7 @@ function ProjectDefaults({ projectId }: { readonly projectId: string }) {
   return (
     <FlatGroup label="Project defaults" className="max-md:-mx-4">
       <FlatList aria-label="Project defaults">
+        <ProjectIconRow projectId={projectId} />
         <FlatSettingRow
           icon="workflow"
           label="Project workflows"

@@ -1,7 +1,7 @@
 import type { ChartSpec, RpcOutput } from '@relay-v3/contract';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
-import { useTransport } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ChartPanel } from './ChartBlock';
 import { percent } from './efficiency/format';
@@ -168,6 +168,9 @@ function ModelSubRow({ model }: { readonly model: UsageSummary['bySubscription']
 }
 
 function Breakdown({ summary }: { readonly summary: UsageSummary }) {
+  // the ledger names projects; their icons come from the host's projects view, the initial until it arrives
+  const projects = useLastReady(useView({ name: 'projects' }))?.projects;
+  const iconUrls = new Map(projects?.map((project) => [project.projectId, project.iconUrl]));
   return (
     <>
       <FlatGroup label="By subscription" actions={<SplitLegend />} className="max-md:-mx-4">
@@ -189,7 +192,7 @@ function Breakdown({ summary }: { readonly summary: UsageSummary }) {
           {summary.byProject.map((project) => (
             <UsageRow
               key={project.projectId}
-              leading={<Monogram name={project.projectName} />}
+              leading={<Monogram name={project.projectName} iconUrl={iconUrls.get(project.projectId)} />}
               label={project.projectName}
               counters={project}
             />

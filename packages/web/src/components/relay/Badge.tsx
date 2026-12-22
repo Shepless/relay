@@ -1,5 +1,5 @@
 import { normalizePlanTier } from '@relay-v3/contract';
-import type { ComponentProps } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 
 interface BadgeProps extends ComponentProps<'span'> {
@@ -30,16 +30,25 @@ export function PlanBadge({ plan, className }: { readonly plan: string | null | 
   );
 }
 
+/** A project's custom icon filling its tile; `fallback` while it has none or once it fails to load. */
+export function ProjectIconImage({ iconUrl, fallback }: { readonly iconUrl: string | null | undefined; readonly fallback: ReactNode }) {
+  // the failed address, not a flag: a new icon gets its own try without an effect to reset it
+  const [failed, setFailed] = useState<string | null>(null);
+  if (!iconUrl || iconUrl === failed) return fallback;
+  return <img src={iconUrl} alt="" draggable={false} onError={() => setFailed(iconUrl)} className="size-full rounded-[inherit] object-contain" />;
+}
+
 interface MonogramProps {
-  /** The project name; the first letter is shown. */
+  /** The project name; the first letter is shown when there is no icon. */
   readonly name: string;
+  readonly iconUrl?: string | null | undefined;
   readonly size?: 'sm' | 'lg';
 }
 
-export function Monogram({ name, size = 'sm' }: MonogramProps) {
+export function Monogram({ name, iconUrl, size = 'sm' }: MonogramProps) {
   return (
-    <span className={cn('grid shrink-0 place-items-center bg-secondary font-bold text-foreground border border-hairline', size === 'lg' ? 'size-9 rounded-md text-[15px]' : 'size-[22px] rounded-sm text-xs')} aria-hidden="true">
-      {name.charAt(0).toUpperCase()}
+    <span className={cn('grid shrink-0 place-items-center overflow-hidden bg-secondary font-bold text-foreground border border-hairline', size === 'lg' ? 'size-9 rounded-md text-[15px]' : 'size-[22px] rounded-sm text-xs')} aria-hidden="true">
+      <ProjectIconImage iconUrl={iconUrl} fallback={name.charAt(0).toUpperCase()} />
     </span>
   );
 }

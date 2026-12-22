@@ -3,6 +3,7 @@ import { homeHref, navigate, projectHref } from '../layouts/nav';
 import type { ViewValue } from '../transport/ws';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { ProjectIconImage } from './relay/Badge';
 import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { StatusDot } from './relay/Status';
@@ -33,7 +34,7 @@ function Tile({ tone, active = false, children }: { readonly tone: TileTone; rea
     <span
       aria-hidden
       className={cn(
-        'grid size-5 shrink-0 place-items-center rounded-[5px] text-[11px] leading-none font-semibold',
+        'grid size-5 shrink-0 place-items-center overflow-hidden rounded-[5px] text-[11px] leading-none font-semibold',
         TILE_TONE[tone],
         tone === 'bare' && active && 'text-foreground',
       )}
@@ -135,7 +136,7 @@ function ProjectList({ choices, projectId, phone, onPick }: ProjectListProps) {
   }
   return (
     <div className="space-y-0.5">
-      {choices.projects.map(({ projectId: id, summary }) => {
+      {choices.projects.map(({ projectId: id, summary, iconUrl }) => {
         const name = summary.title || id;
         const active = id === projectId;
         return (
@@ -143,7 +144,7 @@ function ProjectList({ choices, projectId, phone, onPick }: ProjectListProps) {
             key={id}
             active={active}
             phone={phone}
-            tile={<Tile tone={active ? 'active' : 'inactive'}>{name[0]?.toUpperCase()}</Tile>}
+            tile={<Tile tone={active ? 'active' : 'inactive'}><ProjectIconImage iconUrl={iconUrl} fallback={name[0]?.toUpperCase()} /></Tile>}
             label={name}
             trailing={<ActivityCount waiting={summary.needs + summary.releaseReady} active={summary.active} />}
             onClick={() => onPick(id)}
@@ -198,6 +199,16 @@ function SearchSegment({ phone, disabled, onClick }: { readonly phone: boolean; 
   );
 }
 
+/** The trigger's tile: a house on Home, else the open project's icon or initial. */
+function TriggerTile({ choices, projectId, title }: Pick<Props, 'choices' | 'projectId' | 'title'>) {
+  const iconUrl = choices?.projects?.find((project) => project.projectId === projectId)?.iconUrl;
+  return (
+    <Tile tone="active">
+      {projectId === null ? <Icon name="house" size={12} /> : <ProjectIconImage iconUrl={iconUrl} fallback={title[0]?.toUpperCase()} />}
+    </Tile>
+  );
+}
+
 export function ContextSwitcher({ choices, projectId, title, onNavigate, onOpenQuickSwitcher, phone = false }: Props) {
   const [open, setOpen] = useState(false);
   const go = (href: string) => {
@@ -241,7 +252,7 @@ export function ContextSwitcher({ choices, projectId, title, onNavigate, onOpenQ
                 phone ? 'h-11 text-[15px]' : 'h-8 text-sm',
               )}
             >
-              <Tile tone="active">{isHome ? <Icon name="house" size={12} /> : title[0]?.toUpperCase()}</Tile>
+              <TriggerTile choices={choices} projectId={projectId} title={title} />
               <span className="min-w-0 flex-1 truncate">{title}</span>
               <Icon name="chevron-down" size={14} className="text-muted-foreground" />
             </button>

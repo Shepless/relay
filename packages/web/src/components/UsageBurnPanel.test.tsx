@@ -4,7 +4,7 @@ import { act } from 'react';
 import { afterEach, expect, test } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { UsageBurnPanel } from './UsageBurnPanel';
-type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: { readonly days?: number } } };
+type Sent = { readonly subId?: string; readonly view?: { readonly name: string }; readonly callId?: number; readonly call?: { readonly name: string; readonly input: { readonly days?: number } } };
 afterEach(unmountPages);
 function renderPanel() {
   const { sent, events, socket } = openWire<Sent>();
@@ -18,7 +18,7 @@ function renderPanel() {
     const call = sent.findLast((message) => message.call?.name === 'global.usage.summary');
     await act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: call?.callId, error: { code: 'invalid', message: 'ledger down' } })));
   };
-  return { sent, answer, fail };
+  return { sent, events, answer, fail };
 }
 const counters = (over: object = {}) => ({ turns: 3, inputTokens: 1000, cacheReadTokens: 3000, cacheWriteTokens: 0, outputTokens: 500, costUsd: 1.5, partialTurns: 0, cacheHitRate: 0.75, ...over });
 const summary = (days: number, over: object = {}) => ({
@@ -33,10 +33,15 @@ const text = () => document.body.textContent ?? '';
 const buttonNamed = (name: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="radio"], button')).find((each) => each.textContent === name)!;
 
 test('loads, then shows stats, the daily chart, and formatted FlatList breakdowns; switching range reads that range again', async () => {
-  const { sent, answer } = renderPanel();
+  const { sent, events, answer } = renderPanel();
   expect(document.querySelector('[aria-label="Loading usage"]')).not.toBeNull();
   await answer(summary(30));
-  expect(sent.at(-1)?.call?.input).toEqual({ days: 30 });
+  expect(sent.findLast((message) => message.call !== undefined)?.call?.input).toEqual({ days: 30 });
+  // the ledger has no icons: they come from the host's projects view
+  const subId = sent.findLast((message) => message.view?.name === 'projects')?.subId;
+  const projects = [{ projectId: 'p1', iconUrl: '/api/projects/p1/icon?v=a', engine: 'cold', summary: { title: 'Relay', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }];
+  await act(async () => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name: 'projects', value: { projects } } })));
+  expect(document.querySelector('[aria-label="By project"] img')?.getAttribute('src')).toBe('/api/projects/p1/icon?v=a');
   expect(text()).toContain('Claude Opus 4.6');
   expect(document.querySelector('[title="claude-opus-4-6"]')).not.toBeNull();
   expect(text()).toContain('approx.');

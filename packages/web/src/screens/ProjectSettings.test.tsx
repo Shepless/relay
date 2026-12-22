@@ -25,7 +25,7 @@ function render(page: (socket: RelaySocket) => ReactNode) {
     projects: () => new Set(sent.filter((message) => message.call !== undefined).map((message) => message.projectId ?? (message.call?.input as { projectId?: string }).projectId)),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
-    show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: 1, view: { name, value } }),
+    show: (name: string, value: object, rev = 1) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev, view: { name, value } }),
   };
 }
 const SETTINGS = '#/p/p1/settings';
@@ -197,4 +197,31 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
   click('Remove and delete files', dialog() as HTMLElement);
   await screen.answer('global.projects.remove', { ok: true });
   expect(screen.calls('global.projects.remove')).toEqual([{ projectId: 'p1', deleteFiles: true }]);
+});
+
+test('General uploads, detects and resets the project icon, refusing a file over 256 KB before sending it', async () => {
+  const screen = renderSettings();
+  const project = (iconUrl: string | null, rev = 1) => screen.show('projects', { projects: [{ projectId: 'p1', iconUrl, engine: 'active', summary: { title: 'Relay', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] }, rev);
+  await project(null);
+  const row = () => region('Project defaults') as HTMLElement;
+  const pick = (file: File) => act(async () => {
+    const input = row().querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(() => button('Reset', row())).toThrow();
+  await pick(new File([new Uint8Array(256 * 1024 + 1)], 'big.png', { type: 'image/png' }));
+  expect(row().querySelector('[role="alert"]')?.textContent).toBe('An icon may be at most 256 KB');
+  await pick(new File(['ico'], 'favicon.ico', { type: 'image/vnd.microsoft.icon' }));
+  await vi.waitFor(() => expect(screen.calls('global.projects.setIcon')).toEqual([{ op: 'upload', projectId: 'p1', mime: 'image/x-icon', data: btoa('ico') }]));
+  await screen.answer('global.projects.setIcon', { iconUrl: '/api/projects/p1/icon?v=a' });
+  await project('/api/projects/p1/icon?v=a', 2);
+  expect(row().querySelector('img')?.getAttribute('src')).toBe('/api/projects/p1/icon?v=a');
+  await act(async () => button('Detect from repo', row()).click());
+  await screen.answer('global.projects.setIcon', { iconUrl: '/api/projects/p1/icon?v=a' });
+  expect(row().querySelector('[role="status"]')?.textContent).toBe('No new icon found in the repository');
+  await act(async () => button('Reset', row()).click());
+  await screen.fail('global.projects.setIcon', 'disk full');
+  expect(row().querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
+  expect(screen.calls('global.projects.setIcon').slice(1)).toEqual([{ op: 'detect', projectId: 'p1' }, { op: 'clear', projectId: 'p1' }]);
 });

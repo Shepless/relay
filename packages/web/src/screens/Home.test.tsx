@@ -74,7 +74,7 @@ test('the Bento shows Needs you, project quick links and thresholded subscriptio
   expect(document.querySelector('[role="status"][aria-label="Loading projects"]')).not.toBeNull();
   expect(document.querySelector('[role="status"][aria-label="Loading subscription usage"]')).not.toBeNull();
 
-  const architect = { ...RELAY, summary: { ...RELAY.summary, architectureEnabled: true } };
+  const architect = { ...RELAY, iconUrl: '/api/projects/p1/icon?v=a', summary: { ...RELAY.summary, architectureEnabled: true } };
   await wire.show('projects', { projects: [architect, ATLAS, LEDGER] });
   await wire.show('subscriptions', {
     subscriptions: [
@@ -107,6 +107,8 @@ test('the Bento shows Needs you, project quick links and thresholded subscriptio
   ]);
   expect(projects[0]?.querySelector('nav a:last-child')?.getAttribute('href')).toBe('#/p/p1/architecture');
   expect(projects[0]?.textContent).toContain('Waiting on you');
+  expect(projects[0]?.querySelector('img')?.getAttribute('src')).toBe('/api/projects/p1/icon?v=a');
+  expect(projects[1]?.querySelector('img')).toBeNull();
   expect(projects[1]?.textContent).toContain('Release ready');
   expect(projects[2]?.textContent).toContain('Idle');
 

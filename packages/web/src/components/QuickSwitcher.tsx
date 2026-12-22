@@ -4,6 +4,7 @@ import { navigate } from '../layouts/nav';
 import type { TypedViewEntry } from '../transport/react';
 import { cn } from '../ui/cn';
 import { Separator } from '../ui/separator';
+import { Monogram } from './relay/Badge';
 import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { StatusBadge } from './relay/Status';
@@ -109,7 +110,9 @@ export function QuickSwitcher({ open, onOpenChange, offline, unreadProjects, ...
                   onMouseMove={() => setIndex(at)}
                   onClick={() => go(item.href)}
                 >
-                  <Icon name={item.icon} className="text-muted-foreground" />
+                  {item.project === undefined
+                    ? <Icon name={item.icon} className="text-muted-foreground" />
+                    : <Monogram name={item.label} iconUrl={item.project.iconUrl} />}
                   <span className="flex-1 truncate">{item.label}</span>
                   {item.needsYou === true && <StatusBadge tone="needs_user">Needs you</StatusBadge>}
                 </div>

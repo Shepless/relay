@@ -79,7 +79,7 @@ const QUICK_LINKS: readonly { readonly screen: ProjectScreen; readonly label: st
 
 function ProjectRow({ project, onRemove }: { readonly project: Project; readonly onRemove: (target: RemoveTarget) => void }) {
   const socket = useTransport();
-  const { projectId, path, summary } = project;
+  const { projectId, path, summary, iconUrl } = project;
   const title = summary.title || projectId;
   const status = statusOf(project);
   const restart = () => {
@@ -90,7 +90,7 @@ function ProjectRow({ project, onRemove }: { readonly project: Project; readonly
   };
   return (
     <li className="relative grid min-h-15 flex-1 grid-cols-[2.25rem_minmax(0,1fr)_2rem] content-center items-center gap-x-3 rounded-md px-2 py-2 not-first:before:absolute not-first:before:inset-x-2 not-first:before:top-0 not-first:before:h-px not-first:before:bg-hairline hover:bg-secondary md:grid-cols-[2.25rem_minmax(0,1fr)_auto_2rem] md:px-3 md:not-first:before:left-15 md:not-first:before:right-3 min-[77.5rem]:grid-cols-[2.25rem_minmax(0,1fr)_7.25rem_15.25rem_2rem]">
-      <span className="col-start-1 row-span-2 row-start-1 md:row-span-1"><Monogram name={title} size="lg" /></span>
+      <span className="col-start-1 row-span-2 row-start-1 md:row-span-1"><Monogram name={title} iconUrl={iconUrl} size="lg" /></span>
       <div className="col-start-2 row-start-1 flex min-w-0 flex-col">
         <a href={projectHref(projectId, 'lead')} className="truncate rounded-sm text-[13px] leading-[18px] font-medium after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-primary">{title}</a>
         {path !== undefined && <span className="hidden truncate font-mono text-xs leading-[18px] text-muted-foreground md:block">{path}</span>}

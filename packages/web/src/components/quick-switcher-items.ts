@@ -7,6 +7,8 @@ export interface QuickSwitcherItem {
   readonly group: string;
   readonly label: string;
   readonly icon: IconName;
+  /** Set on a project's place: its tile (custom icon, else initial) stands in for `icon`. */
+  readonly project?: { readonly iconUrl: string | null | undefined };
   readonly href: string;
   /** Shown as the "Needs you" badge. */
   readonly needsYou?: boolean;
@@ -15,6 +17,7 @@ export interface QuickSwitcherItem {
 export interface QuickSwitcherSource {
   readonly projects: readonly {
     readonly projectId: string;
+    readonly iconUrl?: string | null | undefined;
     readonly summary: { readonly title: string; readonly needs: number };
   }[];
   /** Where the owner is: Settings links open over this page. */
@@ -26,7 +29,7 @@ export interface QuickSwitcherSource {
 export function buildQuickSwitcherItems({ projects, location, updateTo }: QuickSwitcherSource): QuickSwitcherItem[] {
   const items: QuickSwitcherItem[] = [{ id: 'home', group: 'Go to', label: 'Home', icon: 'house', href: homeHref() }];
   for (const project of projects) {
-    items.push({ id: `project:${project.projectId}`, group: 'Go to', label: project.summary.title || project.projectId, icon: 'layers', href: projectHref(project.projectId, 'lead'), needsYou: project.summary.needs > 0 });
+    items.push({ id: `project:${project.projectId}`, group: 'Go to', label: project.summary.title || project.projectId, icon: 'layers', project: { iconUrl: project.iconUrl }, href: projectHref(project.projectId, 'lead'), needsYou: project.summary.needs > 0 });
   }
   items.push({ id: 'add-project', group: 'Go to', label: 'Add project', icon: 'plus', href: homeHref({ add: '1' }) });
   for (const section of SETTINGS_NAV) items.push({ id: `settings:${section.id}`, group: 'System settings', label: section.label, icon: NAV_ICON[section.id], href: settingsOverlayHref(location, section.id) });

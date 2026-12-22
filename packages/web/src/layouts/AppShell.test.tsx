@@ -307,7 +307,7 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
   const projectChoices = {
     projects: [
       { projectId: 'p1', engine: 'active' as const, summary: { title: 'Relay v3', active: 4, queued: 0, needs: 1, releaseReady: 2, updatedAt: 3 } },
-      { projectId: 'p2', engine: 'active' as const, summary: { title: 'Docs Site', active: 2, queued: 0, needs: 0, releaseReady: 0, updatedAt: 2 } },
+      { projectId: 'p2', iconUrl: '/api/projects/p2/icon?v=a', engine: 'active' as const, summary: { title: 'Docs Site', active: 2, queued: 0, needs: 0, releaseReady: 0, updatedAt: 2 } },
       { projectId: 'p3', engine: 'cold' as const, summary: { title: 'Idle App', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } },
     ],
     error: null,
@@ -334,7 +334,12 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
   expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(2);
 
   const rows = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-  expect(rows.map((row) => row.textContent?.trim())).toEqual(['Home', 'RRelay v33', 'DDocs Site2', 'IIdle App', 'Add project']);
+  expect(rows.map((row) => row.textContent?.trim())).toEqual(['Home', 'RRelay v33', 'Docs Site2', 'IIdle App', 'Add project']);
+  const icon = rows[2]!.querySelector('img')!;
+  expect(icon.getAttribute('src')).toBe('/api/projects/p2/icon?v=a');
+  // an image that fails to load gives way to the initial
+  act(() => void icon.dispatchEvent(new Event('error')));
+  expect(rows[2]!.textContent).toBe('DDocs Site2');
   expect(rows.filter((row) => row.getAttribute('aria-current') === 'page')).toEqual([rows[1]]);
   expect(rows.filter((row) => row.hasAttribute('aria-current'))).toEqual([rows[1]]);
 
